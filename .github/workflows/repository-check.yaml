@@ -417,7 +417,7 @@ jobs:
       - name: Check prek
         uses: j178/prek-action@7b101f8338a08d2bd6fdb3625e4e7692428763a3 # v3.1.1
         with:
-          prek-version: 'v0.5.11'
+          prek-version: 'v0.5.12'
           extra-args: '--all-files --skip no-commit-to-branch'
 
   check-typos:
