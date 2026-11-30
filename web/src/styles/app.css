@@ -146,6 +146,11 @@ a.reference:hover {
   color: var(--state-stale);
 }
 
+/* Established by the approvals of others: the hue of an established node. */
+.pill--review-approved_by_others {
+  color: var(--state-established);
+}
+
 .pill--review-declined {
   color: var(--state-declined);
 }
@@ -282,6 +287,11 @@ a.reference:hover {
 
 .queue__heading--stale {
   color: var(--state-stale);
+}
+
+/* Established by the approvals of others: the hue of an established node. */
+.queue__heading--approved_by_others {
+  color: var(--state-established);
 }
 
 .queue__heading--declined {
@@ -449,6 +459,11 @@ a.reference:hover {
 
 .local--stale {
   --state: var(--state-stale);
+}
+
+/* Established by the approvals of others: the hue of an established node. */
+.local--approved_by_others {
+  --state: var(--state-established);
 }
 
 .local--declined {

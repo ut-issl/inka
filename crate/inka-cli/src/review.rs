@@ -16,7 +16,8 @@
 //! the edit.
 //!
 //! Standard output is styled through the `console` crate. A hue means one of
-//! three things: the review state (unapproved, stale, declined, blocked), the
+//! three things: the review state (unapproved, stale, approved by others,
+//! declined, blocked), the
 //! status `inka eval` gives a child (established, blamed, not established)
 //! or, in blue, a block id. The state is always spelled out too, so the
 //! uncoloured rendering loses nothing. Styling wraps text that has already
@@ -154,6 +155,7 @@ impl Screen {
         self.styled(match group {
             Group::Unapproved => Style::new().yellow(),
             Group::Stale => Style::new().magenta(),
+            Group::ApprovedByOthers => Style::new().green(),
             Group::Declined => Style::new().red(),
             Group::Blocked => Style::new().dim(),
         })
@@ -190,6 +192,7 @@ impl Screen {
 enum Group {
     Unapproved,
     Stale,
+    ApprovedByOthers,
     Declined,
     Blocked,
 }
@@ -199,6 +202,7 @@ impl Group {
         match state {
             QueueState::Missing => Group::Unapproved,
             QueueState::Stale { .. } => Group::Stale,
+            QueueState::ApprovedByOthers { .. } => Group::ApprovedByOthers,
             QueueState::Declined { .. } => Group::Declined,
         }
     }
@@ -208,6 +212,7 @@ impl Group {
         match self {
             Group::Unapproved => "unapproved",
             Group::Stale => "stale",
+            Group::ApprovedByOthers => "approved by others",
             Group::Declined => "declined",
             Group::Blocked => "blocked",
         }
@@ -218,6 +223,7 @@ impl Group {
         match self {
             Group::Unapproved => "Unapproved",
             Group::Stale => "Stale",
+            Group::ApprovedByOthers => "Approved by others",
             Group::Declined => "Declined",
             Group::Blocked => "Blocked",
         }
@@ -260,6 +266,10 @@ pub fn run(
         phase: &manifest.phases.current,
     };
 
+    // The queue is this reviewer's: what only others approved is theirs to
+    // judge too.
+    let reviewer = Some(request.approver.as_str());
+
     match &request.action {
         Action::Single { target, decision } => {
             let answer = single(&context, view, evidence, target, decision, &mut session);
@@ -272,7 +282,7 @@ pub fn run(
             }
         }
         Action::List => {
-            let queue = match derive_queue(view, &manifest.phases, &records, evidence) {
+            let queue = match derive_queue(view, &manifest.phases, &records, evidence, reviewer) {
                 Ok(queue) => queue,
                 Err(error) => return fail(&error.to_string(), err, color),
             };
@@ -280,7 +290,7 @@ pub fn run(
             Ok(Outcome::Ok)
         }
         Action::Interactive => {
-            let queue = match derive_queue(view, &manifest.phases, &records, evidence) {
+            let queue = match derive_queue(view, &manifest.phases, &records, evidence, reviewer) {
                 Ok(queue) => queue,
                 Err(error) => return fail(&error.to_string(), err, color),
             };
@@ -342,7 +352,7 @@ fn statuses_of(nodes: &[NodeData]) -> Statuses<'_> {
 /// child.
 fn standing(argument: &Argument, context: &Reviewer<'_>) -> Result<Snapshot, String> {
     let records = approvals::load_dir(context.approvals_dir).map_err(|error| error.to_string())?;
-    wire::snapshot(argument, &records).map_err(|error| error.to_string())
+    wire::snapshot(argument, &records, Some(context.approver)).map_err(|error| error.to_string())
 }
 
 /// Walks the actionable queue one target at a time, reading `a`/`d`/`s`/`q`.
@@ -375,7 +385,7 @@ fn interactive(
     let actionable: Vec<&QueueItem> = queue
         .items
         .iter()
-        .filter(|item| !matches!(item.state, QueueState::Declined { .. }))
+        .filter(|item| item.state.takes_decision())
         .collect();
     if actionable.is_empty() {
         writeln!(out, "nothing needs a decision")?;
@@ -589,6 +599,7 @@ fn write_queue(queue: &ReviewQueue, screen: Screen, out: &mut impl Write) -> io:
         &[
             Group::Unapproved,
             Group::Stale,
+            Group::ApprovedByOthers,
             Group::Declined,
             Group::Blocked,
         ],
@@ -609,7 +620,8 @@ struct Row {
 /// The details share one column across sections.
 ///
 /// `--list` shows every group. The interactive loop shows, as its `prelude`,
-/// the declined and blocked targets it will not prompt on.
+/// the blocked targets and the declined ones it will not prompt on: those the
+/// reviewer has already judged.
 fn write_sections(
     queue: &ReviewQueue,
     groups: &[Group],
@@ -666,6 +678,8 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         .items
         .iter()
         .filter(|item| Group::of(&item.state) == group)
+        // The prelude lists what the walk will not prompt on.
+        .filter(|item| !(prelude && item.state.takes_decision()))
         .map(|item| Row {
             target: screen.target(item.mode, &item.id),
             detail: state_detail(&item.state).map(|detail| {
@@ -1076,7 +1090,10 @@ fn state_detail(state: &QueueState) -> Option<String> {
             "{} approved an earlier version",
             sanitize(&approvers.join(", "))
         )),
-        QueueState::Declined { by } => Some(format!("by {}", sanitize(&by.join(", ")))),
+        QueueState::ApprovedByOthers { approvers } => {
+            Some(format!("by {}", sanitize(&approvers.join(", "))))
+        }
+        QueueState::Declined { by, .. } => Some(format!("by {}", sanitize(&by.join(", ")))),
     }
 }
 
@@ -1163,8 +1180,13 @@ mod tests {
     /// Runs the interactive form against `dir` with `answers` as scripted
     /// terminal input, returning the outcome and the captured stdout.
     fn run_interactive_bytes(dir: &Path, answers: &[u8]) -> (Outcome, String) {
+        run_interactive_as("alice", dir, answers)
+    }
+
+    /// As [`run_interactive_bytes`], reviewing as `approver`.
+    fn run_interactive_as(approver: &str, dir: &Path, answers: &[u8]) -> (Outcome, String) {
         let request = Request {
-            approver: "alice".to_owned(),
+            approver: approver.to_owned(),
             key_id: None,
             action: Action::Interactive,
         };
@@ -1204,6 +1226,39 @@ mod tests {
         fs::read_to_string(dir.join("approvals/alice.jsonl"))
             .map(|text| text.lines().map(str::to_owned).collect())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_target_another_reviewer_declined_is_walked_until_this_one_has_judged_it() {
+        // Arrange: alice vetoes the leaf.
+        let dir = scenario_project();
+        run_interactive(dir.path(), "d\nnot so\nq\n");
+
+        // Act: bob walks the queue and approves the first target; alice and
+        // bob each look again.
+        let (_, bob) = run_interactive_as("bob", dir.path(), b"a\nq\n");
+        let (_, alice) = run_interactive_as("alice", dir.path(), b"q\n");
+        let (_, bob_again) = run_interactive_as("bob", dir.path(), b"q\n");
+
+        // Assert: bob is prompted on the declined leaf, not merely told of
+        // it, and his approval is recorded.
+        assert!(!bob.contains("Declined (1)"), "{bob}");
+        assert!(bob.contains("[1/3] fiat:leaf ── declined"), "{bob}");
+        assert!(bob.contains("   by alice\n"), "{bob}");
+        assert!(bob.contains("recorded approve of fiat:leaf"), "{bob}");
+        // Whoever has judged it is told of the veto and prompted on the rest.
+        for transcript in [&alice, &bob_again] {
+            assert!(
+                transcript.starts_with(
+                    "Declined (1)\n  fiat:leaf  by alice (edit or retract to resolve)\n"
+                ),
+                "{transcript}"
+            );
+            assert!(
+                transcript.contains("[1/2] structure:branch"),
+                "{transcript}"
+            );
+        }
     }
 
     #[test]

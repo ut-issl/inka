@@ -89,7 +89,7 @@ export function blameReason(reason: BlameReason): string {
 
 /** A review state as a target's header spells it. */
 export function reviewLabel(state: ReviewState): string {
-  return state.state
+  return state.state === 'approved_by_others' ? 'approved by others' : state.state
 }
 
 /** A queue section's heading. */
@@ -99,6 +99,8 @@ export function groupHeading(group: ReviewGroup): string {
       return 'Unapproved'
     case 'stale':
       return 'Stale'
+    case 'approved_by_others':
+      return 'Approved by others'
     case 'declined':
       return 'Declined'
     case 'blocked':
@@ -113,6 +115,8 @@ export function reviewDetail(state: ReviewState): string | null {
       return null
     case 'stale':
       return `${state.approvers.join(', ')} approved an earlier version`
+    case 'approved_by_others':
+      return `by ${state.approvers.join(', ')}`
     case 'declined':
       return `by ${state.by.join(', ')} (edit or retract to resolve)`
     case 'blocked':
@@ -131,7 +135,21 @@ function blockedReason(reason: BlockedReason): string {
   }
 }
 
-/** Whether a decision can be taken on a node in this review state. */
+/**
+ * Whether a decision can be taken on a node in this review state. What others
+ * have said of a node does not settle it for the reviewer: one the approvals
+ * of others establish, or one others declined, is still theirs to judge.
+ */
 export function takesDecision(state: ReviewState | null): boolean {
-  return state !== null && (state.state === 'unapproved' || state.state === 'stale')
+  if (state === null) return false
+  switch (state.state) {
+    case 'unapproved':
+    case 'stale':
+    case 'approved_by_others':
+      return true
+    case 'declined':
+      return state.undecided
+    case 'blocked':
+      return false
+  }
 }

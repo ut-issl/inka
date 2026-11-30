@@ -8,8 +8,18 @@
 //!
 //! A target enters the queue when it is missing an approval, when its
 //! approvals cover only earlier content, or when a decline vetoes the current
-//! content — the last shown for information, since the way out of a veto is an
-//! edit or a retraction, not another approval. Satisfied targets stay out.
+//! content. The way out of a veto is an edit or a retraction, not another
+//! approval, so a declined target is listed whoever reads the queue.
+//!
+//! The queue is one reviewer's: every reviewer is entitled to judge every
+//! target, whatever the others have said of it. A target someone else's
+//! approval already satisfies still enters the queue of a reviewer who has
+//! not approved its current content, and leaves it when they do. A target
+//! someone else declined still takes the judgement of a reviewer who has
+//! recorded none on its current content — an approval that will count once
+//! the veto is gone, or a veto of their own. Derived for no reviewer in
+//! particular, the queue holds exactly the targets evaluation blames,
+//! satisfied targets stay out, and a declined target is information only.
 //!
 //! Some unestablished targets cannot be acted on from the queue at all: a bind
 //! whose evidence has not been delivered has no interface hash and therefore
@@ -44,12 +54,39 @@ pub enum QueueState {
         /// Who approved an earlier version, sorted and deduplicated.
         approvers: Vec<String>,
     },
-    /// A decline vetoes the current content. Informational: approving over a
-    /// veto changes nothing, the way out is an edit or a retraction.
+    /// Approvals cover the current content, but none of them is the
+    /// reviewer's own. Evaluation is satisfied; the reviewer has still not
+    /// judged the target.
+    ApprovedByOthers {
+        /// Who approved the current content, sorted and deduplicated.
+        approvers: Vec<String>,
+    },
+    /// A decline vetoes the current content. Approving over a veto does not
+    /// lift it: the way out is an edit or a retraction.
     Declined {
         /// Who declined the current content, sorted and deduplicated.
         by: Vec<String>,
+        /// Whether the reviewer has yet to judge the current content: no
+        /// record of theirs, approval or decline, names it. `false` when the
+        /// queue is derived for no reviewer.
+        undecided: bool,
     },
+}
+
+impl QueueState {
+    /// Whether a walk of the queue offers the target for a decision. Only a
+    /// declined target the reviewer has already judged, or that is read for
+    /// no reviewer, is listed for information alone.
+    #[must_use]
+    pub const fn takes_decision(&self) -> bool {
+        !matches!(
+            self,
+            QueueState::Declined {
+                undecided: false,
+                ..
+            }
+        )
+    }
 }
 
 /// One target needing a decision, with the hash a decision would bind to.
@@ -100,14 +137,21 @@ pub struct BlockedItem {
 /// leaves first, each subtree before the node it hangs from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewQueue {
-    /// Targets a decision can be recorded on (`Declined` included, as
-    /// information).
+    /// Targets a decision can be recorded on, including the declined ones
+    /// that are listed for information (see [`QueueState::takes_decision`]).
     pub items: Vec<QueueItem>,
     /// Unestablished targets no decision can reach.
     pub blocked: Vec<BlockedItem>,
 }
 
 /// Derives the review queue from the same inputs evaluation reads.
+///
+/// `reviewer` is whose queue it is. A target the approvals of others satisfy
+/// is queued for a reviewer who has not approved its current content, as
+/// [`QueueState::ApprovedByOthers`], and a target others declined is theirs to
+/// judge until a record of theirs names its current content. With `None` no
+/// satisfied target is queued, no declined target takes a decision, and the
+/// queue is the same for everyone.
 ///
 /// # Errors
 ///
@@ -120,6 +164,7 @@ pub fn derive_queue(
     phases: &PhasesSection,
     records: &[Record],
     evidence: &EvidenceSet,
+    reviewer: Option<&str>,
 ) -> Result<ReviewQueue, EvalError> {
     let order = PhaseOrder::new(phases)?;
     let mut queue = ReviewQueue::default();
@@ -133,7 +178,18 @@ pub fn derive_queue(
             Resolution::Hashable(interface) => {
                 let current_hash = LocalView::of_node(view, node, interface)?.view_hash();
                 match approval_status(records, node, current_hash, &order)? {
-                    ApprovalStatus::Satisfied { .. } => {}
+                    ApprovalStatus::Satisfied { approvals } => {
+                        if let Some(reviewer) = reviewer
+                            && approvals.iter().all(|record| record.approver() != reviewer)
+                        {
+                            let approvers = names(&approvals);
+                            queue.push_item(
+                                node,
+                                current_hash,
+                                QueueState::ApprovedByOthers { approvers },
+                            );
+                        }
+                    }
                     ApprovalStatus::Missing => {
                         queue.push_item(node, current_hash, QueueState::Missing);
                     }
@@ -141,13 +197,11 @@ pub fn derive_queue(
                         queue.push_item(node, current_hash, QueueState::Stale { approvers });
                     }
                     ApprovalStatus::Declined { declines } => {
-                        let mut by: Vec<String> = declines
-                            .iter()
-                            .map(|decline| decline.approver().to_owned())
-                            .collect();
-                        by.sort_unstable();
-                        by.dedup();
-                        queue.push_item(node, current_hash, QueueState::Declined { by });
+                        let by = names(&declines);
+                        let undecided = reviewer.is_some_and(|reviewer| {
+                            !has_judged(records, node, current_hash, reviewer)
+                        });
+                        queue.push_item(node, current_hash, QueueState::Declined { by, undecided });
                     }
                     ApprovalStatus::Expired { until } => queue.blocked.push(BlockedItem {
                         id: node.id.clone(),
@@ -159,6 +213,28 @@ pub fn derive_queue(
         }
     }
     Ok(queue)
+}
+
+/// Whether a record of `reviewer`, approval or decline, names the current
+/// content of `node`.
+fn has_judged(records: &[Record], node: &ViewNode, current_hash: ViewHash, reviewer: &str) -> bool {
+    records.iter().any(|record| {
+        record.approver() == reviewer
+            && record.target().kind() == node.mode
+            && record.target().id() == node.id
+            && record.view_hash() == current_hash
+    })
+}
+
+/// Who wrote `records`, sorted and deduplicated.
+fn names(records: &[&Record]) -> Vec<String> {
+    let mut names: Vec<String> = records
+        .iter()
+        .map(|record| record.approver().to_owned())
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    names
 }
 
 impl ReviewQueue {
@@ -687,8 +763,14 @@ mod tests {
         let records = approve_all(&view);
 
         // Act
-        let queue = derive_queue(&view, &phases("M1"), &records, &EvidenceSet::default())
-            .expect("the queue derives");
+        let queue = derive_queue(
+            &view,
+            &phases("M1"),
+            &records,
+            &EvidenceSet::default(),
+            None,
+        )
+        .expect("the queue derives");
 
         // Assert
         assert_eq!(queue, ReviewQueue::default());
@@ -698,7 +780,7 @@ mod tests {
     fn every_bare_target_queues_as_missing_leaves_first() {
         // Arrange & Act
         let view = chain();
-        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default())
+        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
             .expect("the queue derives");
 
         // Assert: leaves first, every state Missing, and the hash a decision
@@ -743,7 +825,7 @@ mod tests {
         ]);
 
         // Act
-        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default())
+        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
             .expect("the queue derives");
 
         // Assert: each structure follows its own leaves, siblings keep their
@@ -783,7 +865,7 @@ mod tests {
         ]);
 
         // Act
-        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default())
+        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
             .expect("the queue derives");
 
         // Assert
@@ -805,11 +887,86 @@ mod tests {
         )];
 
         // Act
-        let queue = derive_queue(&view, &phases("M1"), &records, &EvidenceSet::default())
-            .expect("the queue derives");
+        let queue = derive_queue(
+            &view,
+            &phases("M1"),
+            &records,
+            &EvidenceSet::default(),
+            None,
+        )
+        .expect("the queue derives");
 
         // Assert
         assert_eq!(queued_ids(&queue), ["leaf", "root"]);
+    }
+
+    #[test]
+    fn a_target_others_approved_is_queued_for_a_reviewer_who_has_not() {
+        // Arrange: iwata approved everything; sato has approved only the leaf.
+        let view = chain();
+        let mut records = approve_all(&view);
+        records.push(approve(Mode::Fiat, "leaf", hash_of(&view, "leaf"), "sato"));
+        let queue_of = |reviewer: Option<&str>| {
+            derive_queue(
+                &view,
+                &phases("M1"),
+                &records,
+                &EvidenceSet::default(),
+                reviewer,
+            )
+            .expect("the queue derives")
+        };
+
+        // Act
+        let sato = queue_of(Some("sato"));
+        let iwata = queue_of(Some("iwata"));
+        let nobody = queue_of(None);
+
+        // Assert: sato is offered what only iwata approved, and nothing they
+        // approved themselves; iwata and a queue without a reviewer see none.
+        assert_eq!(queued_ids(&sato), ["branch", "root"]);
+        assert!(sato.items.iter().all(|item| item.state
+            == QueueState::ApprovedByOthers {
+                approvers: vec!["iwata".to_owned()],
+            }));
+        assert_eq!(iwata, ReviewQueue::default());
+        assert_eq!(nobody, ReviewQueue::default());
+    }
+
+    #[test]
+    fn an_approval_of_earlier_content_does_not_count_as_the_reviewer_s_own() {
+        // Arrange: sato approved an earlier wording of the leaf, iwata the
+        // current one.
+        let view = chain();
+        let old_hash = LocalView::fiat("an earlier wording", None).view_hash();
+        let records = vec![
+            approve(Mode::Fiat, "leaf", old_hash, "sato"),
+            approve(Mode::Fiat, "leaf", hash_of(&view, "leaf"), "iwata"),
+            approve(Mode::Fiat, "leaf", hash_of(&view, "leaf"), "abe"),
+        ];
+
+        // Act
+        let queue = derive_queue(
+            &view,
+            &phases("M1"),
+            &records,
+            &EvidenceSet::default(),
+            Some("sato"),
+        )
+        .expect("the queue derives");
+
+        // Assert
+        assert_eq!(
+            queue.items[0],
+            QueueItem {
+                id: "leaf".to_owned(),
+                mode: Mode::Fiat,
+                current_hash: hash_of(&view, "leaf"),
+                state: QueueState::ApprovedByOthers {
+                    approvers: vec!["abe".to_owned(), "iwata".to_owned()],
+                },
+            }
+        );
     }
 
     #[test]
@@ -829,7 +986,7 @@ mod tests {
         ]);
 
         // Act
-        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default())
+        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
             .expect("the queue derives");
 
         // Assert
@@ -849,7 +1006,7 @@ mod tests {
         ]);
 
         // Act
-        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default())
+        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
             .expect("the queue derives");
 
         // Assert
@@ -889,8 +1046,14 @@ mod tests {
         ]);
 
         // Act
-        let queue = derive_queue(&after, &phases("M1"), &records, &EvidenceSet::default())
-            .expect("the queue derives");
+        let queue = derive_queue(
+            &after,
+            &phases("M1"),
+            &records,
+            &EvidenceSet::default(),
+            None,
+        )
+        .expect("the queue derives");
 
         // Assert: exactly the leaf and its direct parent come back, as Stale.
         assert_eq!(queued_ids(&queue), ["leaf", "branch"]);
@@ -914,8 +1077,14 @@ mod tests {
         ));
 
         // Act
-        let queue = derive_queue(&view, &phases("M1"), &records, &EvidenceSet::default())
-            .expect("the queue derives");
+        let queue = derive_queue(
+            &view,
+            &phases("M1"),
+            &records,
+            &EvidenceSet::default(),
+            None,
+        )
+        .expect("the queue derives");
 
         // Assert
         assert_eq!(queued_ids(&queue), ["leaf"]);
@@ -923,8 +1092,51 @@ mod tests {
             queue.items[0].state,
             QueueState::Declined {
                 by: vec!["sato".to_owned()],
+                undecided: false,
             }
         );
+    }
+
+    #[test]
+    fn a_target_others_declined_takes_the_decision_of_a_reviewer_who_has_recorded_none() {
+        // Arrange: iwata approved the leaf, sato declined it; abe has said
+        // nothing of its current content, only of an earlier wording.
+        let view = chain();
+        let old_hash = LocalView::fiat("an earlier wording", None).view_hash();
+        let leaf = hash_of(&view, "leaf");
+        let records = vec![
+            approve(Mode::Fiat, "leaf", leaf, "iwata"),
+            decline(Mode::Fiat, "leaf", leaf, "sato", "the margin math is wrong"),
+            approve(Mode::Fiat, "leaf", old_hash, "abe"),
+        ];
+        let state_for = |reviewer: Option<&str>| {
+            derive_queue(
+                &view,
+                &phases("M1"),
+                &records,
+                &EvidenceSet::default(),
+                reviewer,
+            )
+            .expect("the queue derives")
+            .items
+            .into_iter()
+            .find(|item| item.id == "leaf")
+            .expect("a declined target is queued")
+            .state
+        };
+        let declined = |undecided: bool| QueueState::Declined {
+            by: vec!["sato".to_owned()],
+            undecided,
+        };
+
+        // Act & Assert: abe may still judge it; the one who declined it, the
+        // one who approved it and a queue without a reviewer may not.
+        assert_eq!(state_for(Some("abe")), declined(true));
+        assert!(state_for(Some("abe")).takes_decision());
+        assert_eq!(state_for(Some("sato")), declined(false));
+        assert_eq!(state_for(Some("iwata")), declined(false));
+        assert_eq!(state_for(None), declined(false));
+        assert!(!state_for(None).takes_decision());
     }
 
     #[test]
@@ -939,7 +1151,7 @@ mod tests {
         let view = view(nodes);
 
         // Act
-        let queue = derive_queue(&view, &phases("M3"), &[], &EvidenceSet::default())
+        let queue = derive_queue(&view, &phases("M3"), &[], &EvidenceSet::default(), None)
             .expect("the queue derives");
 
         // Assert
@@ -960,7 +1172,7 @@ mod tests {
     fn a_bind_without_imported_evidence_is_blocked() {
         // Arrange & Act
         let view = view(vec![node("tested", Mode::Bind, "checked in CI", &[])]);
-        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default())
+        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
             .expect("the queue derives");
 
         // Assert: no interface hash, so nothing to decide on.
@@ -988,7 +1200,7 @@ mod tests {
         let view = view(nodes);
 
         // Act
-        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default())
+        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
             .expect("the queue derives");
 
         // Assert
@@ -1021,8 +1233,14 @@ mod tests {
         ];
 
         // Act
-        let queue = derive_queue(&view, &phases("M1"), &records, &EvidenceSet::default())
-            .expect("the queue derives");
+        let queue = derive_queue(
+            &view,
+            &phases("M1"),
+            &records,
+            &EvidenceSet::default(),
+            None,
+        )
+        .expect("the queue derives");
         let evaluation =
             crate::eval::evaluate(&view, &phases("M1"), &records, &EvidenceSet::default())
                 .expect("evaluation runs");

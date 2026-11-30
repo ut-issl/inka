@@ -16,7 +16,7 @@ use common::fixture_dir;
 const FIXTURES: [&str; 2] = ["aocs", "dogfood"];
 
 fn snapshot(name: &str) -> Snapshot {
-    match page(&fixture_dir(name)) {
+    match page(&fixture_dir(name), None) {
         Page::Argument(snapshot) => snapshot,
         Page::Rejected(rejection) => panic!("fixture `{name}` should present: {rejection:?}"),
     }
@@ -39,8 +39,8 @@ fn the_front_end_fixtures_are_the_pages_of_the_fixture_projects() {
         let path = fixture_file(name);
 
         // Act
-        let mut fresh =
-            serde_json::to_string_pretty(&page(&fixture_dir(name))).expect("a page serializes");
+        let mut fresh = serde_json::to_string_pretty(&page(&fixture_dir(name), None))
+            .expect("a page serializes");
         fresh.push('\n');
 
         // Assert
@@ -115,7 +115,12 @@ fn statuses_agree_with_eval() {
 
 #[test]
 fn the_queue_agrees_with_review() {
-    for name in FIXTURES {
+    // Without a reviewer, and for one who has recorded nothing and so is
+    // offered every target the others approved.
+    let cases = FIXTURES
+        .into_iter()
+        .flat_map(|name| [(name, None), (name, Some("a newcomer"))]);
+    for (name, reviewer) in cases {
         // Arrange
         let dir = fixture_dir(name);
         let argument = load_argument(&dir).expect("the fixture loads");
@@ -125,6 +130,7 @@ fn the_queue_agrees_with_review() {
             &argument.manifest.phases,
             &records,
             &argument.evidence,
+            reviewer,
         )
         .expect("the fixture's queue derives");
         let of = |wanted: fn(&QueueState) -> bool| -> Vec<&str> {
@@ -137,18 +143,21 @@ fn the_queue_agrees_with_review() {
         };
 
         // Act
-        let snapshot = snapshot(name);
+        let snapshot = match page(&dir, reviewer) {
+            Page::Argument(snapshot) => snapshot,
+            Page::Rejected(rejection) => panic!("fixture `{name}` should present: {rejection:?}"),
+        };
 
         // Assert: the walk is the interactive session's, the groups are
         // `--list`'s sections.
-        assert_eq!(
-            snapshot.queue.walk,
-            of(|state| !matches!(state, QueueState::Declined { .. }))
-        );
+        assert_eq!(snapshot.queue.walk, of(QueueState::takes_decision));
         for group in &snapshot.queue.groups {
             let expected: Vec<&str> = match group.state {
                 ReviewGroup::Unapproved => of(|state| matches!(state, QueueState::Missing)),
                 ReviewGroup::Stale => of(|state| matches!(state, QueueState::Stale { .. })),
+                ReviewGroup::ApprovedByOthers => {
+                    of(|state| matches!(state, QueueState::ApprovedByOthers { .. }))
+                }
                 ReviewGroup::Declined => of(|state| matches!(state, QueueState::Declined { .. })),
                 ReviewGroup::Blocked => queue.blocked.iter().map(|item| item.id.as_str()).collect(),
             };
