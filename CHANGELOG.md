@@ -5,6 +5,37 @@ Each `## v<version>` section becomes the body of its GitHub Release, and `CHANGE
 GitHub Releases keep line breaks, so write one sentence per line.
 See [RELEASING.md](RELEASING.md) for how a release is cut.
 
+## v0.0.9
+
+This release gives every reviewer a review queue of their own.
+What one reviewer decides no longer takes a target away from the others.
+
+### Breaking changes
+
+- The queue of `inka review --as <approver>` and `inka serve --as <approver>` is the one of that approver.
+  It is longer than before for a reviewer who shares a project with others.
+- The page `inka serve` sends can carry the review state and queue group `approved_by_others`.
+  A `declined` review state carries `undecided`.
+- In `inka-core`, `review::derive_queue`, `wire::page` and `wire::snapshot` take the reviewer the queue is derived for.
+  `QueueState`, `ReviewState` and `ReviewGroup` have a new variant, and their `Declined` variants a new field.
+
+### Review (`inka review` and `inka serve`)
+
+- A target that only other reviewers have approved stays in your queue, as approved by others.
+  It leaves the queue when you approve its current content yourself.
+  It used to disappear for everyone as soon as one reviewer approved it.
+- `inka review --list` and the sidebar of the Web UI list these targets under `Approved by others`, with who approved.
+- A target another reviewer declined takes your decision until you have recorded one on its current content.
+  It used to be listed for information only.
+- An approval still does not lift a veto: that takes an edit or a retraction.
+- A read-only `inka serve` has no reviewer, and its queue is as before.
+- What `inka eval` reports is unchanged.
+- A target shows where each direct child stands.
+  That is its status, each reason it is blamed, or how many blamed nodes lie below it.
+  A parent can come up before the claims under it, and this says why.
+- A declined child that is a structure says who declined it and not why.
+  The comment is about the structure's own children, so it is read in the structure's own local view.
+
 ## v0.0.8
 
 This release brings `inka review` to the browser and redraws the graph as cards.
