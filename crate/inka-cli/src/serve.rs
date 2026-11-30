@@ -310,12 +310,21 @@ fn router(app: App, assets: Assets) -> Router {
     }
 }
 
-/// Reads the project and answers with its page.
+/// Reads the project and answers with its page. A recording server reads the
+/// review queue of its approver, who is also offered what only others have
+/// approved.
 ///
 /// The response is never cached: it is a reading of files that may have
 /// changed by the next request.
 async fn page(State(app): State<App>) -> Response {
-    match tokio::task::spawn_blocking(move || wire::page(&app.project_dir)).await {
+    let read = move || {
+        let reviewer = app
+            .recording
+            .as_deref()
+            .map(|recording| &*recording.approver);
+        wire::page(&app.project_dir, reviewer)
+    };
+    match tokio::task::spawn_blocking(read).await {
         Ok(page) => page_response(&page),
         // The load panicked; the core does not, so this is a bug to surface
         // rather than a state to present.
@@ -712,11 +721,17 @@ mod tests {
 
     /// A server recording as `iwata` over `project_dir`, answering to [`HOST`].
     fn recording(project_dir: &Path) -> Router {
+        recording_as("iwata", project_dir)
+    }
+
+    /// A server recording as `approver` over `project_dir`, answering to
+    /// [`HOST`].
+    fn recording_as(approver: &str, project_dir: &Path) -> Router {
         router(
             App {
                 project_dir: project_dir.to_path_buf(),
                 recording: Some(Arc::new(Recording {
-                    approver: "iwata".to_owned(),
+                    approver: approver.to_owned(),
                     key_id: None,
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(local(8080)),
@@ -868,6 +883,48 @@ mod tests {
         let page: serde_json::Value =
             serde_json::from_str(&body_of(page).await).expect("the page is JSON");
         assert_eq!(page["established"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_page_offers_its_reviewer_what_only_others_have_approved() {
+        // Arrange: iwata approves the leaf.
+        let dir = project();
+        let iwata = recording(dir.path());
+        let hash = hash_of(iwata.clone(), "leaf").await;
+        let response = send(
+            iwata.clone(),
+            Method::POST,
+            DECISIONS_PATH,
+            &OWN_PAGE,
+            Some(&approval("leaf", &hash)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let review_of_leaf = async |app: Router| {
+            let page = send(app, Method::GET, PAGE_PATH, &[("host", HOST)], None).await;
+            let page: serde_json::Value =
+                serde_json::from_str(&body_of(page).await).expect("the page is JSON");
+            page["nodes"]
+                .as_array()
+                .expect("a page lists its nodes")
+                .iter()
+                .find(|node| node["id"] == "leaf")
+                .expect("the node is listed")["review"]
+                .clone()
+        };
+
+        // Act
+        let for_sato = review_of_leaf(recording_as("sato", dir.path())).await;
+        let for_iwata = review_of_leaf(iwata).await;
+        let for_nobody = review_of_leaf(read_only(dir.path(), Assets::None)).await;
+
+        // Assert: the leaf is still sato's to judge, and nobody else's.
+        assert_eq!(
+            for_sato,
+            serde_json::json!({"state": "approved_by_others", "approvers": ["iwata"]})
+        );
+        assert_eq!(for_iwata, serde_json::Value::Null);
+        assert_eq!(for_nobody, serde_json::Value::Null);
     }
 
     #[tokio::test]

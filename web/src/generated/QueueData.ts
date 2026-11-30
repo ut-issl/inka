@@ -6,8 +6,9 @@ import type { QueueGroup } from "./QueueGroup";
  */
 export type QueueData = {
 /**
- * The targets a session walks — unapproved and stale — from the leaves
- * up, as the interactive `inka review` visits them.
+ * The targets a session walks — unapproved, stale and approved only by
+ * others — from the leaves up, as the interactive `inka review` visits
+ * them.
  */
 walk: Array<string>,
 /**

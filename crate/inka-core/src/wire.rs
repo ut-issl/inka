@@ -128,19 +128,23 @@ pub enum ReviewState {
     Unapproved,
     /// Approvals exist, but only for earlier content.
     Stale { approvers: Vec<String> },
+    /// Approvals cover the current content, but none is the reviewer's own.
+    /// Only a page read for a reviewer carries it.
+    ApprovedByOthers { approvers: Vec<String> },
     /// A decline vetoes the current content; shown for information.
     Declined { by: Vec<String> },
     /// No decision can be recorded until something else changes.
     Blocked { reason: BlockedReason },
 }
 
-/// The four states the queue is grouped by, in the order it lists them.
+/// The states the queue is grouped by, in the order it lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewGroup {
     Unapproved,
     Stale,
+    ApprovedByOthers,
     Declined,
     Blocked,
 }
@@ -152,6 +156,7 @@ impl ReviewState {
         match self {
             ReviewState::Unapproved => ReviewGroup::Unapproved,
             ReviewState::Stale { .. } => ReviewGroup::Stale,
+            ReviewState::ApprovedByOthers { .. } => ReviewGroup::ApprovedByOthers,
             ReviewState::Declined { .. } => ReviewGroup::Declined,
             ReviewState::Blocked { .. } => ReviewGroup::Blocked,
         }
@@ -162,8 +167,9 @@ impl ReviewState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct QueueData {
-    /// The targets a session walks — unapproved and stale — from the leaves
-    /// up, as the interactive `inka review` visits them.
+    /// The targets a session walks — unapproved, stale and approved only by
+    /// others — from the leaves up, as the interactive `inka review` visits
+    /// them.
     pub walk: Vec<String>,
     /// What `inka review --list` prints: one section per state that has
     /// targets, each from the leaves up.
@@ -331,11 +337,15 @@ pub fn decide(
 
 /// Reads the project rooted at `project_dir` and answers with its page.
 ///
+/// `reviewer` is whose review queue the page carries: a reviewer is also
+/// offered the targets only others have approved. `None` reads the queue
+/// that is the same for everyone.
+///
 /// Never fails: whatever keeps the argument from being presented — a source
 /// that does not check, an unreadable approvals store, a phase the manifest
 /// does not order — is the content of a [`Page::Rejected`].
 #[must_use]
-pub fn page(project_dir: &Path) -> Page {
+pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
     let argument = match load_argument(project_dir) {
         Ok(argument) => argument,
         Err(Rejected {
@@ -352,7 +362,7 @@ pub fn page(project_dir: &Path) -> Page {
         Ok(records) => records,
         Err(error) => return rejected(&argument, &error.to_string()),
     };
-    match snapshot(&argument, &records) {
+    match snapshot(&argument, &records, reviewer) {
         Ok(snapshot) => Page::Argument(snapshot),
         Err(error) => rejected(&argument, &error.to_string()),
     }
@@ -372,13 +382,17 @@ fn rejected(argument: &Argument, message: &str) -> Page {
 }
 
 /// Evaluates `argument` against `records` and arranges the result for
-/// presentation.
+/// presentation, with the review queue of `reviewer` (see [`page`]).
 ///
 /// # Errors
 ///
 /// Returns the [`EvalError`] evaluation or the queue reports; a checked
 /// project only trips the phase errors.
-pub fn snapshot(argument: &Argument, records: &[Record]) -> Result<Snapshot, EvalError> {
+pub fn snapshot(
+    argument: &Argument,
+    records: &[Record],
+    reviewer: Option<&str>,
+) -> Result<Snapshot, EvalError> {
     let Argument {
         manifest,
         evidence,
@@ -387,7 +401,7 @@ pub fn snapshot(argument: &Argument, records: &[Record]) -> Result<Snapshot, Eva
         warnings,
     } = argument;
     let evaluation = evaluate(view, &manifest.phases, records, evidence)?;
-    let queue = derive_queue(view, &manifest.phases, records, evidence)?;
+    let queue = derive_queue(view, &manifest.phases, records, evidence, reviewer)?;
 
     let blame: HashMap<&str, &[BlameReason]> = evaluation
         .blame
@@ -478,6 +492,9 @@ fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
             QueueState::Stale { approvers } => ReviewState::Stale {
                 approvers: approvers.clone(),
             },
+            QueueState::ApprovedByOthers { approvers } => ReviewState::ApprovedByOthers {
+                approvers: approvers.clone(),
+            },
             QueueState::Declined { by } => ReviewState::Declined { by: by.clone() },
         };
         (item.id.as_str(), state)
@@ -503,6 +520,7 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
                     == match item.state {
                         QueueState::Missing => ReviewGroup::Unapproved,
                         QueueState::Stale { .. } => ReviewGroup::Stale,
+                        QueueState::ApprovedByOthers { .. } => ReviewGroup::ApprovedByOthers,
                         QueueState::Declined { .. } => ReviewGroup::Declined,
                     }
             })
@@ -512,6 +530,10 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
     let groups = [
         (ReviewGroup::Unapproved, of(ReviewGroup::Unapproved)),
         (ReviewGroup::Stale, of(ReviewGroup::Stale)),
+        (
+            ReviewGroup::ApprovedByOthers,
+            of(ReviewGroup::ApprovedByOthers),
+        ),
         (ReviewGroup::Declined, of(ReviewGroup::Declined)),
         (
             ReviewGroup::Blocked,
@@ -713,7 +735,7 @@ mod tests {
     }
 
     fn snapshot_of(dir: &Path) -> Snapshot {
-        match page(dir) {
+        match page(dir, None) {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("the project should present: {rejection:?}"),
         }
@@ -893,6 +915,37 @@ mod tests {
     }
 
     #[test]
+    fn a_node_others_approved_stays_in_the_queue_of_a_reviewer_who_has_not() {
+        // Arrange: iwata approved `lonely`.
+        let dir = diamond();
+        approve(dir.path(), &["lonely"]);
+        let snapshot_for = |reviewer: &str| match page(dir.path(), Some(reviewer)) {
+            Page::Argument(snapshot) => snapshot,
+            Page::Rejected(rejection) => panic!("the fixture presents: {rejection:?}"),
+        };
+
+        // Act
+        let sato = snapshot_for("sato");
+        let iwata = snapshot_for("iwata");
+
+        // Assert: sato can still take a decision on it; iwata is done with it.
+        assert_eq!(
+            node(&sato, "lonely").review,
+            Some(ReviewState::ApprovedByOthers {
+                approvers: vec!["iwata".to_owned()],
+            })
+        );
+        assert!(sato.queue.walk.contains(&"lonely".to_owned()));
+        assert!(sato.queue.groups.contains(&QueueGroup {
+            state: ReviewGroup::ApprovedByOthers,
+            targets: vec!["lonely".to_owned()],
+        }));
+        assert_eq!(node(&sato, "lonely").status, Status::Established);
+        assert_eq!(node(&iwata, "lonely").review, None);
+        assert!(!iwata.queue.walk.contains(&"lonely".to_owned()));
+    }
+
+    #[test]
     fn a_source_that_does_not_parse_is_rejected_with_where_it_points() {
         // Arrange
         let dir = diamond();
@@ -900,7 +953,7 @@ mod tests {
             .expect("the file is written");
 
         // Act
-        let page = page(dir.path());
+        let page = page(dir.path(), None);
 
         // Assert
         let Page::Rejected(rejection) = page else {
@@ -930,7 +983,7 @@ mod tests {
 
         for dir in [empty.path(), broken.path()] {
             // Act
-            let page = page(dir);
+            let page = page(dir, None);
 
             // Assert
             let Page::Rejected(rejection) = page else {
@@ -957,7 +1010,7 @@ mod tests {
         .expect("the record file is written");
 
         // Act
-        let page = page(dir.path());
+        let page = page(dir.path(), None);
 
         // Assert: the anchored warning first, then the unanchored error.
         let Page::Rejected(rejection) = page else {
@@ -1108,7 +1161,7 @@ mod tests {
         let empty = tempfile::tempdir().expect("a temporary directory");
 
         // Act
-        let json = serde_json::to_value(page(empty.path())).expect("a page serializes");
+        let json = serde_json::to_value(page(empty.path(), None)).expect("a page serializes");
 
         // Assert
         assert_eq!(json["kind"], "rejected");

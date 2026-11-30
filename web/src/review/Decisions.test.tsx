@@ -30,8 +30,28 @@ function queued(): Snapshot {
   return page
 }
 
-function renderAt(path: string, options: { reviewer?: typeof reviewer | null; onReload?: () => void } = {}) {
+/** As {@link queued}, after sato approved the leaf: established, and still iwata's to judge. */
+function approvedBySato(): Snapshot {
   const page = queued()
+  const leaf = page.nodes.find((candidate) => candidate.id === 'leaf')!
+  leaf.status = { state: 'established' }
+  leaf.review = { state: 'approved_by_others', approvers: ['sato'] }
+  page.queue = {
+    walk: ['leaf', 'root'],
+    groups: [
+      { state: 'unapproved', targets: ['root'] },
+      { state: 'approved_by_others', targets: ['leaf'] },
+      { state: 'declined', targets: ['vetoed'] },
+    ],
+  }
+  return page
+}
+
+function renderAt(
+  path: string,
+  options: { reviewer?: typeof reviewer | null; onReload?: () => void; page?: Snapshot } = {},
+) {
+  const page = options.page ?? queued()
   render(
     <MemoryRouter initialEntries={[path]}>
       <Routes>
@@ -86,6 +106,19 @@ describe('recording a decision', () => {
 
     expect(screen.getByRole('heading', { name: 'structure:vetoed' })).toBeInTheDocument()
     expect(screen.queryByRole('form', { name: 'Decision' })).toBeNull()
+  })
+
+  test('a target only others approved is listed as theirs and still takes a decision', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer({ outcome: 'recorded' })
+    renderAt('/review/leaf', { page: approvedBySato() })
+
+    const section = screen.getByRole('heading', { name: 'Approved by others (1)' }).parentElement!
+    expect(section).toHaveTextContent('by sato')
+    expect(screen.getByRole('article')).toHaveTextContent('approved by others')
+    await user.click(screen.getByRole('button', { name: 'Approve' }))
+
+    expect(sent(fetcher)).toMatchObject({ target: 'leaf', decision: { label: 'approve' } })
   })
 
   test('approving records against the hash on screen and moves on to the next target', async () => {

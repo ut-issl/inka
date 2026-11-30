@@ -143,6 +143,55 @@ fn editing_a_description_returns_the_target_and_its_direct_parent_as_stale() {
 }
 
 #[test]
+fn a_target_another_reviewer_approved_is_still_queued_for_the_next_one() {
+    // Arrange: alice approves everything, bob only the leaf.
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    scenario_project(dir.path());
+    let approve = |approver: &str, id: &str| {
+        inka()
+            .arg("review")
+            .arg("--path")
+            .arg(dir.path())
+            .arg("--as")
+            .arg(approver)
+            .arg(id)
+            .arg("--approve")
+            .assert()
+            .success();
+    };
+    for id in ["root", "branch", "leaf"] {
+        approve("alice", id);
+    }
+    approve("bob", "leaf");
+    let list = |approver: &str| {
+        inka()
+            .arg("review")
+            .arg("--path")
+            .arg(dir.path())
+            .arg("--as")
+            .arg(approver)
+            .arg("--list")
+            .assert()
+            .success()
+    };
+
+    // Act & Assert: bob is offered what only alice approved, leaves first,
+    // and not the leaf he approved himself; alice has nothing left.
+    list("bob").stdout(
+        "2 targets need review\n\n\
+         Approved by others (2)\n  \
+         structure:branch  by alice\n  \
+         objective:root    by alice\n",
+    );
+    list("alice").stdout("nothing needs review\n");
+
+    // And once bob has approved them too, his queue is empty as well.
+    approve("bob", "branch");
+    approve("bob", "root");
+    list("bob").stdout("nothing needs review\n");
+}
+
+#[test]
 fn a_declined_target_shows_as_declined_in_the_queue() {
     // Arrange
     let dir = tempfile::tempdir().expect("a temp dir creates");

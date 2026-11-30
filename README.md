@@ -168,6 +168,10 @@ child is blamed. Every decision is appended to
 given for, so editing a block makes its approval stale, and its parents' too, since they rest on its
 contract. Each block with a stale approval goes back in the queue.
 
+The queue is the one of the reviewer named by `--as`. Everyone may review every block, so a block
+someone else has approved is still offered, as approved by others, until you approve its current
+content yourself.
+
 ### 7. Format and edit
 
 `fmt` rewrites every argument file in the canonical layout, and `fmt --check` lists the files it

@@ -16,7 +16,8 @@
 //! the edit.
 //!
 //! Standard output is styled through the `console` crate. A hue means one of
-//! three things: the review state (unapproved, stale, declined, blocked), the
+//! three things: the review state (unapproved, stale, approved by others,
+//! declined, blocked), the
 //! status `inka eval` gives a child (established, blamed, not established)
 //! or, in blue, a block id. The state is always spelled out too, so the
 //! uncoloured rendering loses nothing. Styling wraps text that has already
@@ -154,6 +155,7 @@ impl Screen {
         self.styled(match group {
             Group::Unapproved => Style::new().yellow(),
             Group::Stale => Style::new().magenta(),
+            Group::ApprovedByOthers => Style::new().green(),
             Group::Declined => Style::new().red(),
             Group::Blocked => Style::new().dim(),
         })
@@ -190,6 +192,7 @@ impl Screen {
 enum Group {
     Unapproved,
     Stale,
+    ApprovedByOthers,
     Declined,
     Blocked,
 }
@@ -199,6 +202,7 @@ impl Group {
         match state {
             QueueState::Missing => Group::Unapproved,
             QueueState::Stale { .. } => Group::Stale,
+            QueueState::ApprovedByOthers { .. } => Group::ApprovedByOthers,
             QueueState::Declined { .. } => Group::Declined,
         }
     }
@@ -208,6 +212,7 @@ impl Group {
         match self {
             Group::Unapproved => "unapproved",
             Group::Stale => "stale",
+            Group::ApprovedByOthers => "approved by others",
             Group::Declined => "declined",
             Group::Blocked => "blocked",
         }
@@ -218,6 +223,7 @@ impl Group {
         match self {
             Group::Unapproved => "Unapproved",
             Group::Stale => "Stale",
+            Group::ApprovedByOthers => "Approved by others",
             Group::Declined => "Declined",
             Group::Blocked => "Blocked",
         }
@@ -260,6 +266,10 @@ pub fn run(
         phase: &manifest.phases.current,
     };
 
+    // The queue is this reviewer's: what only others approved is theirs to
+    // judge too.
+    let reviewer = Some(request.approver.as_str());
+
     match &request.action {
         Action::Single { target, decision } => {
             let answer = single(&context, view, evidence, target, decision, &mut session);
@@ -272,7 +282,7 @@ pub fn run(
             }
         }
         Action::List => {
-            let queue = match derive_queue(view, &manifest.phases, &records, evidence) {
+            let queue = match derive_queue(view, &manifest.phases, &records, evidence, reviewer) {
                 Ok(queue) => queue,
                 Err(error) => return fail(&error.to_string(), err, color),
             };
@@ -280,7 +290,7 @@ pub fn run(
             Ok(Outcome::Ok)
         }
         Action::Interactive => {
-            let queue = match derive_queue(view, &manifest.phases, &records, evidence) {
+            let queue = match derive_queue(view, &manifest.phases, &records, evidence, reviewer) {
                 Ok(queue) => queue,
                 Err(error) => return fail(&error.to_string(), err, color),
             };
@@ -342,7 +352,7 @@ fn statuses_of(nodes: &[NodeData]) -> Statuses<'_> {
 /// child.
 fn standing(argument: &Argument, context: &Reviewer<'_>) -> Result<Snapshot, String> {
     let records = approvals::load_dir(context.approvals_dir).map_err(|error| error.to_string())?;
-    wire::snapshot(argument, &records).map_err(|error| error.to_string())
+    wire::snapshot(argument, &records, Some(context.approver)).map_err(|error| error.to_string())
 }
 
 /// Walks the actionable queue one target at a time, reading `a`/`d`/`s`/`q`.
@@ -589,6 +599,7 @@ fn write_queue(queue: &ReviewQueue, screen: Screen, out: &mut impl Write) -> io:
         &[
             Group::Unapproved,
             Group::Stale,
+            Group::ApprovedByOthers,
             Group::Declined,
             Group::Blocked,
         ],
@@ -1076,6 +1087,9 @@ fn state_detail(state: &QueueState) -> Option<String> {
             "{} approved an earlier version",
             sanitize(&approvers.join(", "))
         )),
+        QueueState::ApprovedByOthers { approvers } => {
+            Some(format!("by {}", sanitize(&approvers.join(", "))))
+        }
         QueueState::Declined { by } => Some(format!("by {}", sanitize(&by.join(", ")))),
     }
 }
