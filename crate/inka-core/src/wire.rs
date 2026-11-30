@@ -131,8 +131,10 @@ pub enum ReviewState {
     /// Approvals cover the current content, but none is the reviewer's own.
     /// Only a page read for a reviewer carries it.
     ApprovedByOthers { approvers: Vec<String> },
-    /// A decline vetoes the current content; shown for information.
-    Declined { by: Vec<String> },
+    /// A decline vetoes the current content. `undecided` says whether the
+    /// page's reviewer has yet to judge that content and may still do so;
+    /// otherwise the state is shown for information.
+    Declined { by: Vec<String>, undecided: bool },
     /// No decision can be recorded until something else changes.
     Blocked { reason: BlockedReason },
 }
@@ -167,9 +169,9 @@ impl ReviewState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct QueueData {
-    /// The targets a session walks — unapproved, stale and approved only by
-    /// others — from the leaves up, as the interactive `inka review` visits
-    /// them.
+    /// The targets a session walks — unapproved, stale, approved only by
+    /// others, and declined ones the reviewer has yet to judge — from the
+    /// leaves up, as the interactive `inka review` visits them.
     pub walk: Vec<String>,
     /// What `inka review --list` prints: one section per state that has
     /// targets, each from the leaves up.
@@ -495,7 +497,10 @@ fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
             QueueState::ApprovedByOthers { approvers } => ReviewState::ApprovedByOthers {
                 approvers: approvers.clone(),
             },
-            QueueState::Declined { by } => ReviewState::Declined { by: by.clone() },
+            QueueState::Declined { by, undecided } => ReviewState::Declined {
+                by: by.clone(),
+                undecided: *undecided,
+            },
         };
         (item.id.as_str(), state)
     });
@@ -547,7 +552,7 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
     let walk = queue
         .items
         .iter()
-        .filter(|item| !matches!(item.state, QueueState::Declined { .. }))
+        .filter(|item| item.state.takes_decision())
         .map(|item| item.id.clone())
         .collect();
     QueueData { walk, groups }
@@ -870,6 +875,7 @@ mod tests {
             node(&snapshot, "shared").review,
             Some(ReviewState::Declined {
                 by: vec!["iwata".to_owned()],
+                undecided: false,
             })
         );
         assert_eq!(
@@ -943,6 +949,54 @@ mod tests {
         assert_eq!(node(&sato, "lonely").status, Status::Established);
         assert_eq!(node(&iwata, "lonely").review, None);
         assert!(!iwata.queue.walk.contains(&"lonely".to_owned()));
+    }
+
+    #[test]
+    fn a_node_others_declined_is_walked_by_a_reviewer_who_has_not_judged_it() {
+        // Arrange: iwata declines `lonely`.
+        let dir = diamond();
+        let argument = load_argument(dir.path()).expect("the project loads");
+        let approvals_dir = dir.path().join(APPROVALS_DIR);
+        record(
+            &Reviewer {
+                approvals_dir: &approvals_dir,
+                approver: "iwata",
+                key_id: None,
+                phase: "M1",
+            },
+            &argument.view,
+            &argument.evidence,
+            "lonely",
+            None,
+            Decision::Decline {
+                comment: "not yet".to_owned(),
+            },
+            "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
+        )
+        .expect("the decline records");
+        let snapshot_for = |reviewer: Option<&str>| match page(dir.path(), reviewer) {
+            Page::Argument(snapshot) => snapshot,
+            Page::Rejected(rejection) => panic!("the fixture presents: {rejection:?}"),
+        };
+        let declined = |undecided: bool| {
+            Some(ReviewState::Declined {
+                by: vec!["iwata".to_owned()],
+                undecided,
+            })
+        };
+
+        // Act
+        let sato = snapshot_for(Some("sato"));
+        let iwata = snapshot_for(Some("iwata"));
+        let nobody = snapshot_for(None);
+
+        // Assert: listed as declined for everyone, walked only by sato.
+        assert_eq!(node(&sato, "lonely").review, declined(true));
+        assert!(sato.queue.walk.contains(&"lonely".to_owned()));
+        for snapshot in [&iwata, &nobody] {
+            assert_eq!(node(snapshot, "lonely").review, declined(false));
+            assert!(!snapshot.queue.walk.contains(&"lonely".to_owned()));
+        }
     }
 
     #[test]

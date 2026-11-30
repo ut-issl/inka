@@ -136,12 +136,20 @@ function blockedReason(reason: BlockedReason): string {
 }
 
 /**
- * Whether a decision can be taken on a node in this review state. A node the
- * approvals of others establish is still the reviewer's to judge.
+ * Whether a decision can be taken on a node in this review state. What others
+ * have said of a node does not settle it for the reviewer: one the approvals
+ * of others establish, or one others declined, is still theirs to judge.
  */
 export function takesDecision(state: ReviewState | null): boolean {
-  return (
-    state !== null &&
-    (state.state === 'unapproved' || state.state === 'stale' || state.state === 'approved_by_others')
-  )
+  if (state === null) return false
+  switch (state.state) {
+    case 'unapproved':
+    case 'stale':
+    case 'approved_by_others':
+      return true
+    case 'declined':
+      return state.undecided
+    case 'blocked':
+      return false
+  }
 }

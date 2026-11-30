@@ -170,7 +170,8 @@ contract. Each block with a stale approval goes back in the queue.
 
 The queue is the one of the reviewer named by `--as`. Everyone may review every block, so a block
 someone else has approved is still offered, as approved by others, until you approve its current
-content yourself.
+content yourself. A block someone else declined is offered too, until you have recorded a decision
+of your own on it; an approval does not lift the veto, which takes an edit or a retraction.
 
 ### 7. Format and edit
 

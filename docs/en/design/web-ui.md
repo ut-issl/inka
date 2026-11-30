@@ -97,9 +97,12 @@ The local view is the unit both surfaces present a node in. It is what an approv
   approvals of others already establish stays in the queue of a reviewer who has not approved its current
   content, as approved by others, and leaves it when they do. A read-only server has no reviewer and lists no
   such target.
-- A session walks the targets that can take a decision — unapproved, stale and approved by others — one local
-  view at a time, in queue order. Declined and blocked targets are listed with what resolves them and offer no
-  decision.
+- A declined target is listed for everyone with what resolves it: an approval does not lift a veto. It still
+  takes the decision of a reviewer who has recorded none on its current content — an approval that counts once
+  the veto is gone, or a veto of their own. Once they have, or on a read-only server, it offers no decision.
+- A session walks the targets that can take a decision — unapproved, stale, approved by others, and declined
+  ones the reviewer has yet to judge — one local view at a time, in queue order. Blocked targets are listed
+  with what resolves them and offer no decision.
 - A stale target names who approved the earlier content; a target approved by others names who approved the
   current content; a declined one names who declined.
 - The reviewer may approve, decline, or skip. Any queued target can also be opened directly; the queue's order

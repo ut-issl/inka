@@ -19,7 +19,7 @@ function queued(): Snapshot {
     edge('root', 'leaf'),
     edge('root', 'vetoed'),
   ])
-  page.nodes.find((candidate) => candidate.id === 'vetoed')!.review = { state: 'declined', by: ['sato'] }
+  page.nodes.find((candidate) => candidate.id === 'vetoed')!.review = { state: 'declined', by: ['sato'], undecided: false }
   page.queue = {
     walk: ['leaf', 'root'],
     groups: [
@@ -119,6 +119,23 @@ describe('recording a decision', () => {
     await user.click(screen.getByRole('button', { name: 'Approve' }))
 
     expect(sent(fetcher)).toMatchObject({ target: 'leaf', decision: { label: 'approve' } })
+  })
+
+  test('a target others declined takes the decision of a reviewer who has not judged it', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer({ outcome: 'recorded' })
+    const page = queued()
+    page.nodes.find((candidate) => candidate.id === 'vetoed')!.review = {
+      state: 'declined',
+      by: ['sato'],
+      undecided: true,
+    }
+    page.queue.walk = ['leaf', 'vetoed', 'root']
+    renderAt('/review/vetoed', { page })
+
+    await user.click(screen.getByRole('button', { name: 'Approve' }))
+
+    expect(sent(fetcher)).toMatchObject({ target: 'vetoed', decision: { label: 'approve' } })
   })
 
   test('approving records against the hash on screen and moves on to the next target', async () => {

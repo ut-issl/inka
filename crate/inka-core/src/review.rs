@@ -8,15 +8,18 @@
 //!
 //! A target enters the queue when it is missing an approval, when its
 //! approvals cover only earlier content, or when a decline vetoes the current
-//! content — the last shown for information, since the way out of a veto is an
-//! edit or a retraction, not another approval.
+//! content. The way out of a veto is an edit or a retraction, not another
+//! approval, so a declined target is listed whoever reads the queue.
 //!
 //! The queue is one reviewer's: every reviewer is entitled to judge every
-//! target, so a target someone else's approval already satisfies still enters
-//! the queue of a reviewer who has not approved its current content. It leaves
-//! that reviewer's queue when they do. Derived for no reviewer in particular,
-//! the queue holds exactly the targets evaluation blames, and satisfied
-//! targets stay out.
+//! target, whatever the others have said of it. A target someone else's
+//! approval already satisfies still enters the queue of a reviewer who has
+//! not approved its current content, and leaves it when they do. A target
+//! someone else declined still takes the judgement of a reviewer who has
+//! recorded none on its current content — an approval that will count once
+//! the veto is gone, or a veto of their own. Derived for no reviewer in
+//! particular, the queue holds exactly the targets evaluation blames,
+//! satisfied targets stay out, and a declined target is information only.
 //!
 //! Some unestablished targets cannot be acted on from the queue at all: a bind
 //! whose evidence has not been delivered has no interface hash and therefore
@@ -58,12 +61,32 @@ pub enum QueueState {
         /// Who approved the current content, sorted and deduplicated.
         approvers: Vec<String>,
     },
-    /// A decline vetoes the current content. Informational: approving over a
-    /// veto changes nothing, the way out is an edit or a retraction.
+    /// A decline vetoes the current content. Approving over a veto does not
+    /// lift it: the way out is an edit or a retraction.
     Declined {
         /// Who declined the current content, sorted and deduplicated.
         by: Vec<String>,
+        /// Whether the reviewer has yet to judge the current content: no
+        /// record of theirs, approval or decline, names it. `false` when the
+        /// queue is derived for no reviewer.
+        undecided: bool,
     },
+}
+
+impl QueueState {
+    /// Whether a walk of the queue offers the target for a decision. Only a
+    /// declined target the reviewer has already judged, or that is read for
+    /// no reviewer, is listed for information alone.
+    #[must_use]
+    pub const fn takes_decision(&self) -> bool {
+        !matches!(
+            self,
+            QueueState::Declined {
+                undecided: false,
+                ..
+            }
+        )
+    }
 }
 
 /// One target needing a decision, with the hash a decision would bind to.
@@ -114,8 +137,8 @@ pub struct BlockedItem {
 /// leaves first, each subtree before the node it hangs from.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ReviewQueue {
-    /// Targets a decision can be recorded on (`Declined` included, as
-    /// information).
+    /// Targets a decision can be recorded on, including the declined ones
+    /// that are listed for information (see [`QueueState::takes_decision`]).
     pub items: Vec<QueueItem>,
     /// Unestablished targets no decision can reach.
     pub blocked: Vec<BlockedItem>,
@@ -125,8 +148,10 @@ pub struct ReviewQueue {
 ///
 /// `reviewer` is whose queue it is. A target the approvals of others satisfy
 /// is queued for a reviewer who has not approved its current content, as
-/// [`QueueState::ApprovedByOthers`]; with `None` no such target is queued and
-/// the queue is the same for everyone.
+/// [`QueueState::ApprovedByOthers`], and a target others declined is theirs to
+/// judge until a record of theirs names its current content. With `None` no
+/// satisfied target is queued, no declined target takes a decision, and the
+/// queue is the same for everyone.
 ///
 /// # Errors
 ///
@@ -173,7 +198,10 @@ pub fn derive_queue(
                     }
                     ApprovalStatus::Declined { declines } => {
                         let by = names(&declines);
-                        queue.push_item(node, current_hash, QueueState::Declined { by });
+                        let undecided = reviewer.is_some_and(|reviewer| {
+                            !has_judged(records, node, current_hash, reviewer)
+                        });
+                        queue.push_item(node, current_hash, QueueState::Declined { by, undecided });
                     }
                     ApprovalStatus::Expired { until } => queue.blocked.push(BlockedItem {
                         id: node.id.clone(),
@@ -185,6 +213,17 @@ pub fn derive_queue(
         }
     }
     Ok(queue)
+}
+
+/// Whether a record of `reviewer`, approval or decline, names the current
+/// content of `node`.
+fn has_judged(records: &[Record], node: &ViewNode, current_hash: ViewHash, reviewer: &str) -> bool {
+    records.iter().any(|record| {
+        record.approver() == reviewer
+            && record.target().kind() == node.mode
+            && record.target().id() == node.id
+            && record.view_hash() == current_hash
+    })
 }
 
 /// Who wrote `records`, sorted and deduplicated.
@@ -1053,8 +1092,51 @@ mod tests {
             queue.items[0].state,
             QueueState::Declined {
                 by: vec!["sato".to_owned()],
+                undecided: false,
             }
         );
+    }
+
+    #[test]
+    fn a_target_others_declined_takes_the_decision_of_a_reviewer_who_has_recorded_none() {
+        // Arrange: iwata approved the leaf, sato declined it; abe has said
+        // nothing of its current content, only of an earlier wording.
+        let view = chain();
+        let old_hash = LocalView::fiat("an earlier wording", None).view_hash();
+        let leaf = hash_of(&view, "leaf");
+        let records = vec![
+            approve(Mode::Fiat, "leaf", leaf, "iwata"),
+            decline(Mode::Fiat, "leaf", leaf, "sato", "the margin math is wrong"),
+            approve(Mode::Fiat, "leaf", old_hash, "abe"),
+        ];
+        let state_for = |reviewer: Option<&str>| {
+            derive_queue(
+                &view,
+                &phases("M1"),
+                &records,
+                &EvidenceSet::default(),
+                reviewer,
+            )
+            .expect("the queue derives")
+            .items
+            .into_iter()
+            .find(|item| item.id == "leaf")
+            .expect("a declined target is queued")
+            .state
+        };
+        let declined = |undecided: bool| QueueState::Declined {
+            by: vec!["sato".to_owned()],
+            undecided,
+        };
+
+        // Act & Assert: abe may still judge it; the one who declined it, the
+        // one who approved it and a queue without a reviewer may not.
+        assert_eq!(state_for(Some("abe")), declined(true));
+        assert!(state_for(Some("abe")).takes_decision());
+        assert_eq!(state_for(Some("sato")), declined(false));
+        assert_eq!(state_for(Some("iwata")), declined(false));
+        assert_eq!(state_for(None), declined(false));
+        assert!(!state_for(None).takes_decision());
     }
 
     #[test]

@@ -192,6 +192,55 @@ fn a_target_another_reviewer_approved_is_still_queued_for_the_next_one() {
 }
 
 #[test]
+fn a_target_another_reviewer_declined_still_takes_an_approval() {
+    // Arrange: alice vetoes the leaf.
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    scenario_project(dir.path());
+    inka()
+        .arg("review")
+        .arg("--path")
+        .arg(dir.path())
+        .arg("--as")
+        .arg("alice")
+        .arg("leaf")
+        .arg("--decline")
+        .arg("--comment")
+        .arg("not yet")
+        .assert()
+        .success();
+
+    // Act: bob approves it all the same.
+    inka()
+        .arg("review")
+        .arg("--path")
+        .arg(dir.path())
+        .arg("--as")
+        .arg("bob")
+        .arg("leaf")
+        .arg("--approve")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("approvals/bob.jsonl"));
+
+    // Assert: the approval is on record and the veto stands.
+    let stored = fs::read_to_string(dir.path().join("approvals/bob.jsonl")).expect("bob's file");
+    assert!(stored.contains("\"target\":\"fiat:leaf\""));
+    assert!(stored.contains("\"label\":\"approve\""));
+    inka()
+        .arg("review")
+        .arg("--path")
+        .arg(dir.path())
+        .arg("--as")
+        .arg("bob")
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Declined (1)\n  fiat:leaf  by alice\n",
+        ));
+}
+
+#[test]
 fn a_declined_target_shows_as_declined_in_the_queue() {
     // Arrange
     let dir = tempfile::tempdir().expect("a temp dir creates");

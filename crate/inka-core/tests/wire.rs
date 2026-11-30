@@ -150,10 +150,7 @@ fn the_queue_agrees_with_review() {
 
         // Assert: the walk is the interactive session's, the groups are
         // `--list`'s sections.
-        assert_eq!(
-            snapshot.queue.walk,
-            of(|state| !matches!(state, QueueState::Declined { .. }))
-        );
+        assert_eq!(snapshot.queue.walk, of(QueueState::takes_decision));
         for group in &snapshot.queue.groups {
             let expected: Vec<&str> = match group.state {
                 ReviewGroup::Unapproved => of(|state| matches!(state, QueueState::Missing)),

@@ -35,7 +35,7 @@ function queued(): Snapshot {
   const set = (id: string, review: Snapshot['nodes'][number]['review']) => {
     page.nodes.find((candidate) => candidate.id === id)!.review = review
   }
-  set('vetoed', { state: 'declined', by: ['iwata'] })
+  set('vetoed', { state: 'declined', by: ['iwata'], undecided: false })
   set('waiting', { state: 'blocked', reason: { cause: 'missing_evidence', target: 'tests/x.rs' } })
   page.queue = {
     walk: ['leaf', 'other', 'root'],

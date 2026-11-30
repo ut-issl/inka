@@ -385,7 +385,7 @@ fn interactive(
     let actionable: Vec<&QueueItem> = queue
         .items
         .iter()
-        .filter(|item| !matches!(item.state, QueueState::Declined { .. }))
+        .filter(|item| item.state.takes_decision())
         .collect();
     if actionable.is_empty() {
         writeln!(out, "nothing needs a decision")?;
@@ -620,7 +620,8 @@ struct Row {
 /// The details share one column across sections.
 ///
 /// `--list` shows every group. The interactive loop shows, as its `prelude`,
-/// the declined and blocked targets it will not prompt on.
+/// the blocked targets and the declined ones it will not prompt on: those the
+/// reviewer has already judged.
 fn write_sections(
     queue: &ReviewQueue,
     groups: &[Group],
@@ -677,6 +678,8 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         .items
         .iter()
         .filter(|item| Group::of(&item.state) == group)
+        // The prelude lists what the walk will not prompt on.
+        .filter(|item| !(prelude && item.state.takes_decision()))
         .map(|item| Row {
             target: screen.target(item.mode, &item.id),
             detail: state_detail(&item.state).map(|detail| {
@@ -1090,7 +1093,7 @@ fn state_detail(state: &QueueState) -> Option<String> {
         QueueState::ApprovedByOthers { approvers } => {
             Some(format!("by {}", sanitize(&approvers.join(", "))))
         }
-        QueueState::Declined { by } => Some(format!("by {}", sanitize(&by.join(", ")))),
+        QueueState::Declined { by, .. } => Some(format!("by {}", sanitize(&by.join(", ")))),
     }
 }
 
@@ -1177,8 +1180,13 @@ mod tests {
     /// Runs the interactive form against `dir` with `answers` as scripted
     /// terminal input, returning the outcome and the captured stdout.
     fn run_interactive_bytes(dir: &Path, answers: &[u8]) -> (Outcome, String) {
+        run_interactive_as("alice", dir, answers)
+    }
+
+    /// As [`run_interactive_bytes`], reviewing as `approver`.
+    fn run_interactive_as(approver: &str, dir: &Path, answers: &[u8]) -> (Outcome, String) {
         let request = Request {
-            approver: "alice".to_owned(),
+            approver: approver.to_owned(),
             key_id: None,
             action: Action::Interactive,
         };
@@ -1218,6 +1226,39 @@ mod tests {
         fs::read_to_string(dir.join("approvals/alice.jsonl"))
             .map(|text| text.lines().map(str::to_owned).collect())
             .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_target_another_reviewer_declined_is_walked_until_this_one_has_judged_it() {
+        // Arrange: alice vetoes the leaf.
+        let dir = scenario_project();
+        run_interactive(dir.path(), "d\nnot so\nq\n");
+
+        // Act: bob walks the queue and approves the first target; alice and
+        // bob each look again.
+        let (_, bob) = run_interactive_as("bob", dir.path(), b"a\nq\n");
+        let (_, alice) = run_interactive_as("alice", dir.path(), b"q\n");
+        let (_, bob_again) = run_interactive_as("bob", dir.path(), b"q\n");
+
+        // Assert: bob is prompted on the declined leaf, not merely told of
+        // it, and his approval is recorded.
+        assert!(!bob.contains("Declined (1)"), "{bob}");
+        assert!(bob.contains("[1/3] fiat:leaf ── declined"), "{bob}");
+        assert!(bob.contains("   by alice\n"), "{bob}");
+        assert!(bob.contains("recorded approve of fiat:leaf"), "{bob}");
+        // Whoever has judged it is told of the veto and prompted on the rest.
+        for transcript in [&alice, &bob_again] {
+            assert!(
+                transcript.starts_with(
+                    "Declined (1)\n  fiat:leaf  by alice (edit or retract to resolve)\n"
+                ),
+                "{transcript}"
+            );
+            assert!(
+                transcript.contains("[1/2] structure:branch"),
+                "{transcript}"
+            );
+        }
     }
 
     #[test]
