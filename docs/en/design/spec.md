@@ -133,9 +133,14 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   support in one place and defeat in another.
 - A cycle over the `supporters:` and `defeaters:` edges taken together is a
   `check` error.
-- A defeater in the source that no hold record is addressed to is a `check`
-  error (see [Recording](#recording)): a defeater lives in the source, where it
-  can be removed without a trace, so each one is mirrored by a record.
+- A defeater in the source that is not *registered* is a `check` error (see
+  [Recording](#recording)): a defeater lives in the source, where it can be
+  removed without a trace, so each one is mirrored by a record. A defeater is
+  registered when some hold record, released or not, either is addressed to its
+  id or holds a text whose kind and hash equal the defeater's. A rename that
+  leaves the text alone therefore keeps the registration, and a released hold
+  stays released. A defeater whose id and text have both changed is a new
+  defeater as far as the records can tell, and is registered again.
 
 ## Project layout
 
@@ -217,7 +222,9 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   the record was written, as a list of levels, nearest first), `tags` (the tags
   the target carried then), `approver`, `key_id`, `timestamp` (RFC3339 UTC;
   audit only — eval never reads it), `phase` (current phase at the time of the
-  record), `until` (approver-side reservation), `policy_hash`, `sig`.
+  record), `until` (approver-side reservation), `policy_hash`, `sig`. A release
+  and an abstain with `re` carry the `target`, `view_hash` and `side` of the
+  hold they refer to.
 - Canonical signing bytes: sorted-key compact JSON of the record minus `sig`;
   absent optional fields serialize as `null`. The identifier of a record is the
   SHA-256 of these bytes.
@@ -233,9 +240,10 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   the argument source only: no record line is rewritten and none is added.
 - Stored local views. Writing a record also writes the local view it refers to,
   to `approvals/views/<hash in hex>.json`. The file holds the components the
-  hash is computed from — the node's own description, deadline annotations and
-  comments; the description and comment of each supporter and defeater entry;
-  a bind's interface hash — so the hash recomputed from a file equals its name.
+  hash is computed from — the kind, which selects the domain tag; the node's
+  own description, deadline annotations and comments; the description and
+  comment of each supporter and defeater entry; a bind's interface hash — so
+  the hash recomputed from a file equals its name.
   The directory is add-only, and eval does not read it. The stored text
   contains values after interpolation; removing them from the argument does
   not remove them from the store.
@@ -253,6 +261,10 @@ UI alike.
 - Two records have the *same target* when their approver, kind and view hash
   are equal. A judgement on the same node after its text has changed is not on
   the same target.
+- A *judgement on a node* is an accept, a resolved, a hold, or an abstain
+  without `re`. A release and an abstain with `re` are about a hold, not about
+  the node: they neither replace the approver's judgement on the node nor count
+  as one.
 - While a node has a hold in force, an accept or a resolved on it is not
   recorded. A hold and an abstain can always be recorded.
 - An abstain replaces the approver's earlier accept or resolved on the same
@@ -265,13 +277,18 @@ UI alike.
   it. Who may release is decided by policy; with no policy, anyone may. A
   policy rule for a release uses the predicates of approval rules and `holder`,
   the approver who placed the hold.
+- A release needs only the hold it refers to. It can be recorded when
+  evaluation fails, which is how a hold that has lost its node and every
+  recorded ancestor is dealt with: the failure names the hold, and
+  `inka review` and the Web UI list such holds and offer the release without
+  evaluating the argument.
 - No operation makes a judgement not to have happened. A correction is a
   further record with a reason.
 - Each defeater carries a hold from the moment it exists. A defeater written
   through the review receives the reviewer's hold with the comment
   `raised in review`. `inka review`, when it starts, writes a hold on every
-  defeater in the source that has none, under the approver who started it, with
-  the comment `registered from source`.
+  defeater in the source that is not registered (see [Sides](#sides)), under
+  the approver who started it, with the comment `registered from source`.
 - A node can be judged from its own local view while its supporters and
   defeaters are still unestablished.
 
@@ -281,8 +298,10 @@ UI alike.
   (the id in the record is not compared, so a rename loses nothing and two
   nodes with the same local view share their approvals); its label fits the
   node's side (`accept` on the claim side, `resolved` on the defeater side); it
-  is the last record of its approver on that target; and the node's `until:`
-  has not expired (compared via the declared phase order). **Expiry is hard**:
+  is its approver's last judgement on that target (see
+  [Recording](#recording): a release or an abstain on a hold written later does
+  not displace it); and the node's `until:` has not expired (compared via the
+  declared phase order). **Expiry is hard**:
   once the current phase is past `until:`, no approval of that node counts —
   including approvals granted after the deadline. An `until:` is a
   jointly-approved hold placed toward the future; lifting it requires editing
@@ -293,12 +312,19 @@ UI alike.
   1. the node with the id the hold was addressed to, whatever its text has
      become;
   2. every node whose kind and hash equal the held text;
-  3. when the addressed node no longer exists, the nearest level of the
-     recorded `ancestors` that has a surviving node, and every surviving node
-     of that level;
-  4. when no recorded ancestor survives either, evaluation fails.
+  3. every node of the first recorded level of `ancestors` — the nodes that
+     listed the addressed node when the hold was recorded — that still exists
+     and no longer lists it, whether the addressed node was removed or only
+     taken out of that node's list;
+  4. when the addressed node no longer exists and no node of the first level
+     survives, every surviving node of the nearest later level that has one;
+  5. when the addressed node no longer exists and no recorded ancestor
+     survives either, evaluation fails.
 
-  Tags play no part in this; they exist to find holds.
+  A hold therefore cannot be shaken off by unlisting the node it was placed on:
+  the node that listed it stays unestablished until the hold is released, even
+  when the held node lives on under another parent. Tags play no part in this;
+  they exist to find holds.
 - established, for a claim-side node: fiat = satisfied fiat approval;
   structure = satisfied structure approval ∧ all supporters established;
   bind = satisfied bind approval ∧ evidence match; objective = satisfied
@@ -311,10 +337,11 @@ UI alike.
   unestablished, whether or not the defeater has any approval. A defeater whose
   supporter is defeated is not thereby defeated. A defeater past its `until:`
   can no longer be defeated and goes on blocking.
-- A defeater removed from the source, taken out of `defeaters:`, or reworded
-  leaves its holds in force by the rule above, so the node it hung from stays
-  unestablished until they are released. Releasing them is how removing a
-  defeater is allowed.
+- A defeater removed from the source, taken out of a `defeaters:` list, or
+  reworded leaves its holds in force by the rule above, so each node it hung
+  from stays unestablished until they are released — including a node that
+  dropped it from its list while another node still lists it. Releasing every
+  hold on a defeater is how removing it is allowed.
 - Adding a defeater to a node expires that node's own approvals and no other
   record; every hold stays in force.
 - An argument with unapproved nodes, holds in force and undefeated defeaters
@@ -324,15 +351,21 @@ UI alike.
   whose addressed node is gone is listed with the node it is now in force on.
 - What eval reads: the working tree and the git history reachable from HEAD,
   and nothing else — no clock, no network. A commit's ancestors are part of
-  what the commit is, so the same commit evaluates identically.
+  what the commit is, so the same working tree on the same commit evaluates
+  identically.
 - Record lines against the history: every record line present in a parent
   commit of HEAD must be present, in the same order, in HEAD and in the working
   tree. A missing line stops the evaluation, naming the file and the line;
   putting the line back where it was lets it run again. A line that is in no
   commit is not checked. When the parent commits cannot be read — outside a git
   repository, in a shallow clone — eval reports that the check was not made and
-  goes on. `inka eval --since <commit>` makes the same check for every commit
-  from the given one to HEAD.
+  goes on.
+- The check in eval covers one step, from the parents of HEAD to HEAD and the
+  working tree. A line removed in an earlier commit is not seen by it.
+  `inka eval --since <commit>` makes the same check for every commit from the
+  given one to HEAD, and a shared branch is protected by running it in CI over
+  the commits of every pull request: each step onto the branch is then checked
+  once, when it is made.
 - A shared record is a line in a commit on a shared branch. Its finality rests
   on git and on the branch protection of the hosting service.
 

@@ -79,6 +79,9 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   Defeater standing、`until:` 失効、証拠なし、証拠が fail)か、下にあるものが established でないためだけに
   established でないか。
 - 自身のノードが消えた hold は、どこに一覧されるときも Hold without a target と呼ぶ。
+- ノードも、記録された祖先もすべて失った hold があると、評価は失敗する。そのときページは、論証の代わりに
+  それらの hold を示す(誰が置いたか、コメント、当時の文面)。それぞれに Release hold を出し、1 つも
+  残らなくなったら論証に戻る。これらの解除は、評価に依存しない。
 - ノードを状態とともに名指す箇所(カード、局所ビューのヘッダ、並べているノードの局所ビュー内の並べられた
   ノード、サイドバーの項目、ホバーのプレビュー)で示すのは、このステータスである。必ず文字で書き、色は
   それを繰り返すだけで、色だけに担わせない。
@@ -122,7 +125,9 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
 ためである。
 
 1. 局所ビューを見せ、判断を選ばせる: Accept(defeater の側のノードでは Mark resolved)、Place hold、
-   Abstain のいずれか。あわせて、そのノードに defeater をいくつでも足せる。
+   Abstain のいずれか。あわせて、そのノードに defeater をいくつでも足せる。defeater を足すと局所ビューが
+   変わるので、新しい defeater を含めた局所ビューを見せ直し、判断をもう一度選ばせる: 有効な判断は、
+   最後に見せた局所ビューに対して下されたものであり、判断が名指すのはそのビューのハッシュである。
 2. 足した defeater を記録する。判断が hold か abstain であれば、それも記録する。
 3. そのノードにすでに効いていた hold を 1 つずつ見せ、Release hold・Abstain・Turn into defeater を出す。
 4. hold ごとの選択を記録する。
@@ -145,8 +150,9 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   Answer defeater(defeater に defeater を吊るす)、Turn into defeater(hold から defeater を書き、
   その hold を解除する)である。
 - レビューする人がすでに判断した対象には Change decision を出す。理由を求め、レコードを追記する。
-- 退けられていない defeater への Release hold は、解除するとその defeater を論証から消せるようになることを
-  示す。
+- 退けられていない defeater への Release hold は、解除が何につながるかを示す: その defeater を、止める
+  ものを残さずに論証から消せるのは、その defeater の hold がすべて解除されてからである。ページは、
+  ほかにいくつ残っているか、誰のものかを示す。
 
 ## 判断の記録
 

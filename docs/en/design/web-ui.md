@@ -80,6 +80,9 @@ The local view is the unit both surfaces present a node in. It is what an approv
   standing, `until:` expired, evidence missing, evidence failed) — or unestablished only because something
   below it is.
 - A hold whose own node is gone is named Hold without a target, wherever it is listed.
+- A hold that has lost its node and every recorded ancestor makes evaluation fail. The page then shows those
+  holds — who placed each, its comment, the text as it was — with Release hold on each, in place of the
+  argument, and returns to the argument once none is left. Releasing them does not depend on an evaluation.
 - This status is what is shown wherever a node is named with a state: a card, a local view's header, a listed
   node in the local view of the node that lists it, a sidebar entry, a hover preview. It is always spelled out;
   colour repeats it and never carries it alone.
@@ -124,7 +127,9 @@ One target is taken in a fixed order, so that the judgement on the node and the 
 separate, recorded steps.
 
 1. The local view is shown and the judgement is offered: Accept (Mark resolved on a defeater-side node), Place
-   hold, or Abstain. Any number of defeaters can be added to the node here.
+   hold, or Abstain. Any number of defeaters can be added to the node here. Adding one changes the local view,
+   so the view is shown again with the new defeater in it and the judgement is offered again: the judgement
+   that stands is the one made on the view as it was last shown, and that view's hash is the one it names.
 2. The defeaters that were added are recorded. The judgement is recorded if it was a hold or an abstain.
 3. Each hold already in force on the node is shown, one at a time, with Release hold, Abstain, and Turn into
    defeater.
@@ -149,7 +154,9 @@ The words say what an operation means in the place it is offered.
   release the hold).
 - A target the reviewer has already judged offers Change decision, which asks for the reason and appends a
   further record.
-- Release hold on a defeater that is not defeated says that the defeater can then be removed from the argument.
+- Release hold on a defeater that is not defeated says what the release leads to: the defeater can be removed
+  from the argument without leaving a block behind only once every hold on it has been released, and the page
+  says how many others remain and whose they are.
 
 ## Recording a decision
 

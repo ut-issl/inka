@@ -65,7 +65,8 @@ inka makes the argument, its approvals, its objections, and their invalidation
    A defeater is *defeated* when its own local view is approved, at least one
    of its defeaters is established, and no hold is in force on it. eval reads the
    working tree and the git history reachable from HEAD — no clock, no
-   network — so the same commit always evaluates identically.
+   network — so the same working tree on the same commit always evaluates
+   identically.
 
 6. **Policy is reviewable text.** Which targets need whose approvals, and who
    may release a hold, is written as selectors (mode × id/namespace/`#tag`) and
