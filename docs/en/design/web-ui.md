@@ -80,9 +80,10 @@ The local view is the unit both surfaces present a node in. It is what an approv
   standing, `until:` expired, evidence missing, evidence failed) — or unestablished only because something
   below it is.
 - A hold whose own node is gone is named Hold without a target, wherever it is listed.
-- A hold that has lost its node and every recorded ancestor makes evaluation fail. The page then shows those
-  holds — who placed each, its comment, the text as it was — with Release hold on each, in place of the
-  argument, and returns to the argument once none is left. Releasing them does not depend on an evaluation.
+- A hold that has lost its node and every recorded ancestor is in force on no node and fails the overall
+  result: every node still carries its status, but the argument is not shown as established, and the page says
+  which holds are the cause. Such a hold stays listed until it is released, also after a reviewer has abstained
+  on it.
 - This status is what is shown wherever a node is named with a state: a card, a local view's header, a listed
   node in the local view of the node that lists it, a sidebar entry, a hover preview. It is always spelled out;
   colour repeats it and never carries it alone.
@@ -121,6 +122,18 @@ The local view is the unit both surfaces present a node in. It is what an approv
 - Any queued target can also be opened directly; the queue's order is a recommendation, not a gate.
 - Progress — the position in the queue and what remains — is always visible.
 
+### Holds without a target come first
+
+A hold that has lost its node and every recorded ancestor turns up in no target's local view, so a session
+starts with them. Each is shown with who placed it, its comment and the text as it was, and offers three
+operations.
+
+- Release hold ends it.
+- Reattach hold places it on a node the reviewer chooses, among the nodes of the hold's side: a new hold that
+  quotes the old one, and a release of the old one that names the new (`spec.md`, Recording).
+- Abstain leaves it in force. The session goes on to the queue, since the evaluation still runs, and the
+  reviewer is not asked about that hold again; it stays in the list.
+
 ### The order of one target
 
 One target is taken in a fixed order, so that the judgement on the node and the handling of each objection are
@@ -150,8 +163,8 @@ The words say what an operation means in the place it is offered.
 - Mark resolved is not offered on a defeater that nothing answers yet: it could not defeat it.
 - Not resolved records a hold; Mark resolved records a `resolved`; Accept records an `accept`.
 - The other operations are named Change decision, Release hold, Raise defeater (write a defeater on this node),
-  Answer defeater (hang a defeater from a defeater) and Turn into defeater (write a defeater from a hold and
-  release the hold).
+  Answer defeater (hang a defeater from a defeater), Turn into defeater (write a defeater from a hold and
+  release the hold) and Reattach hold (place a hold without a target on a chosen node).
 - A target the reviewer has already judged offers Change decision, which asks for the reason and appends a
   further record.
 - Release hold on a defeater that is not defeated says what the release leads to: the defeater can be removed

@@ -277,11 +277,15 @@ UI alike.
   it. Who may release is decided by policy; with no policy, anyone may. A
   policy rule for a release uses the predicates of approval rules and `holder`,
   the approver who placed the hold.
-- A release needs only the hold it refers to. It can be recorded when
-  evaluation fails, which is how a hold that has lost its node and every
-  recorded ancestor is dealt with: the failure names the hold, and
-  `inka review` and the Web UI list such holds and offer the release without
-  evaluating the argument.
+- A hold that has lost its node and every recorded ancestor can be released,
+  reattached, or abstained on; the review offers the three before anything
+  else. *Reattaching* places a new hold on a chosen node, quoting the comment
+  and the approver of the old hold, and releases the old hold with a comment
+  naming the new one. It is a hold plus a release, not a record of its own
+  kind. The chosen node must be on the side of the old hold. The new hold
+  belongs to the approver who reattached it, and because reattaching includes
+  a release, only someone who may release the old hold can do it. Which node
+  is chosen is the reattacher's call; the tool does not judge the choice.
 - No operation makes a judgement not to have happened. A correction is a
   further record with a reason.
 - Each defeater carries a hold from the moment it exists. A defeater written
@@ -319,7 +323,10 @@ UI alike.
   4. when the addressed node no longer exists and no node of the first level
      survives, every surviving node of the nearest later level that has one;
   5. when the addressed node no longer exists and no recorded ancestor
-     survives either, evaluation fails.
+     survives either, the hold is in force on no node and fails the overall
+     result instead: eval still runs to the end and reports every node, but
+     does not report the argument as established while such a hold is
+     unreleased. This is not the stop a missing record line causes.
 
   A hold therefore cannot be shaken off by unlisting the node it was placed on:
   the node that listed it stays unestablished until the hold is released, even
@@ -349,6 +356,8 @@ UI alike.
   (missing / stale / on hold / defeater standing / expired / evidence
   mismatch), not nodes failing solely through the nodes they list. A hold
   whose addressed node is gone is listed with the node it is now in force on.
+  One with no surviving ancestor is listed on its own until it is released,
+  also after a reviewer has abstained on it.
 - What eval reads: the working tree and the git history reachable from HEAD,
   and nothing else — no clock, no network. A commit's ancestors are part of
   what the commit is, so the same working tree on the same commit evaluates
