@@ -68,8 +68,13 @@ The local view is the unit both surfaces present a node in. It is what an approv
   no contract content is reachable only through an interaction. The one exception is the exact spacing of a
   description — the whitespace and line breaks that rendering it as Markdown folds — which is read in the
   description's source (see [Contract text](#contract-text)).
-- The header names the target (`<mode>:<id>`) and its [status](#node-status), and, for a queued target, its
-  review state.
+- The header names the target (`<mode>:<id>`), its side — claim or defeater — and its
+  [status](#node-status), and, for a queued target, its review state.
+- The side of the node under judgement cannot be missed: besides the word in the header, the local view of a
+  defeater-side node has a different background from that of a claim-side node. What Accept, Mark resolved and a
+  hold mean depends on the side, so a reviewer must not have to work it out. The word carries it; the colour
+  repeats it and never carries it alone. `inka review` does the same on the command line: the side is printed in
+  the header, and coloured when the output is coloured.
 
 ## Node status
 
