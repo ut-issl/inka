@@ -151,7 +151,7 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 - `inka.toml`: `[project] name`; `[phases] order` (total order) + `current`
   (validated against order); `[values] files`. Unknown keys are rejected.
 - The argument is read by convention: every `*.inka` under `argument/`.
-- Records live under `approvals/`: one `<name>.jsonl` per approver, the
+- Records live under `records/`: one `<name>.jsonl` per approver, the
   registered public keys in `allowed_signers`, and the stored local views in
   `views/` (see [Records](#records-v2)).
 - Values files are TOML maps; top-level keys match the identifier grammar, so
@@ -233,17 +233,17 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   absent optional fields serialize as `null`. The identifier of a record is the
   SHA-256 of these bytes.
 - Signature: `sig` is an SSH signature (sshsig, ed25519) over the canonical
-  bytes. Public keys are registered in `approvals/allowed_signers`, in
+  bytes. Public keys are registered in `records/allowed_signers`, in
   OpenSSH's allowed-signers format, with the approver name as the principal.
   A record whose signature does not verify under the key registered for its
   `approver` fails loudly, like a malformed line.
-- jsonl, append-only, one file per approver (`approvals/<name>.jsonl`);
+- jsonl, append-only, one file per approver (`records/<name>.jsonl`);
   a malformed line fails loudly with file and line; unknown fields are
   rejected. v1 records are not read: there is no compatibility with them.
 - A line, once written, is never changed or removed. Renaming a block changes
   the argument source only: no record line is rewritten and none is added.
 - Stored local views. Writing a record also writes the local view it refers to,
-  to `approvals/views/<hash in hex>.json`. The file holds the components the
+  to `records/views/<hash in hex>.json`. The file holds the components the
   hash is computed from — the kind, which selects the domain tag; the node's
   own description, deadline annotations and comments; the description and
   comment of each supporter and defeater entry; a bind's interface hash — so

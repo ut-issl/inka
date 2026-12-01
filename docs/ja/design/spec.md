@@ -128,7 +128,7 @@ fiat <id> {
 - `inka.toml`: `[project] name`、`[phases] order`(全順序)+ `current`(order に
   対して検証)、`[values] files`。未知キーは拒否。
 - 論証は規約読み込み: `argument/` 配下のすべての `*.inka`。
-- レコードは `approvals/` に置く: 承認者ごとの `<name>.jsonl`、登録された公開鍵の
+- レコードは `records/` に置く: 承認者ごとの `<name>.jsonl`、登録された公開鍵の
   `allowed_signers`、保存された局所ビューの `views/`(後述「レコード」節)。
 - values ファイルは TOML マップ。トップレベルのキーは識別子文法に一致し、必ず
   `{$key}` で参照できる。文字列値はそのまま、それ以外の TOML 値 — 数値・真偽値・
@@ -191,16 +191,16 @@ fiat <id> {
 - 署名対象の正規化バイト列: `sig` を除くキー昇順 compact JSON。省略可フィールドは
   `null` として出す。レコードの識別子は、このバイト列の SHA-256 である。
 - 署名: `sig` は、正規化バイト列への SSH 署名(sshsig、ed25519)。公開鍵は
-  `approvals/allowed_signers` に、OpenSSH の allowed_signers の形式で、承認者名を principal
+  `records/allowed_signers` に、OpenSSH の allowed_signers の形式で、承認者名を principal
   として登録する。`approver` に登録された鍵で署名を検証できないレコードは、不正行と同じく
   大きく失敗する。
-- jsonl は追記専用、承認者ごとに1ファイル(`approvals/<name>.jsonl`)。不正行は
+- jsonl は追記専用、承認者ごとに1ファイル(`records/<name>.jsonl`)。不正行は
   ファイル名+行番号付きで大きく失敗。未知フィールドは拒否。v1 のレコードは読まない:
   互換は取らない。
 - 一度書かれた行は、変更も削除もされない。ブロックの rename が変えるのは論証のソース
   だけである: レコードの行は書き換えられず、足されもしない。
 - 局所ビューの保存。レコードを書くとき、それが指す局所ビューも
-  `approvals/views/<ハッシュの16進>.json` に書く。ファイルは、ハッシュの計算に使う構成要素 —
+  `records/views/<ハッシュの16進>.json` に書く。ファイルは、ハッシュの計算に使う構成要素 —
   ドメインタグを決める kind、そのノード自身の description・期限注釈・コメント、supporter と defeater の各要素の
   description とコメント、bind の interface hash — を持つので、ファイルから再計算した
   ハッシュはファイル名と一致する。このディレクトリは追加専用で、eval は読まない。保存された
