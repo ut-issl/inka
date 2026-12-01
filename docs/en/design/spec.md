@@ -4,8 +4,9 @@ Test evidence uses `test:`. The [test evidence contracts](test-evidence.md) defi
 boundary and the evidence JSON semantics.
 
 Everything on this page is settled. Hash and record layouts become frozen the
-moment their golden vectors land (append-only from then on; incompatible
-changes ship as a parallel v2). Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/spec/).
+moment their golden vectors land (append-only from then on; an incompatible
+change ships as a new version beside the old one).
+Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/spec/).
 
 ## DSL syntax
 
@@ -15,15 +16,19 @@ structure <id> #tag1 #tag2 {
     ```
     description (markdown allowed; {$var} interpolation; fence ``` or longer)
     ```
-    children:
+    supporters:
         <id>,
-        // Comment on this child.
+        // Comment on this supporter.
+        <id>
+    defeaters:
+        // Comment on this defeater.
         <id>
 }
 
 bind <id> {
     ```...```
     test: "<test-id>"
+    defeaters: <id>
 }
 
 fiat <id> {
@@ -45,8 +50,10 @@ itself accepts any layout.
 - Exactly one fenced description per block. Fence info strings are accepted and
   reserved. Inside fences: natural language only; outside: keywords only.
 - Mode-required properties, enforced at parse time: `structure`/`objective` →
-  `children:` required; `bind` → exactly one of `test:` / `veriq:` required;
+  `supporters:` required; `bind` → exactly one of `test:` / `veriq:` required;
   `fiat` → neither allowed.
+- `defeaters:` is optional on a block of every mode. It lists the nodes that
+  argue against the block; see [Sides](#sides).
 - Annotations form a group anchored on `until:` — `promote:` may only appear
   together with `until:`. `until: <phase>` may appear on any block; `check`
   rejects an `until:` phase that `phases.order` does not list. `promote:` names
@@ -83,8 +90,9 @@ comments — are contract content that enters the view hash. A comment is never
 a syntax error: every `//` outside a fence attaches to exactly one place.
 
 - **Anchors.** A comment attaches to a block, to one property of a block
-  (`children`, `test`, `veriq`, `until`, `promote`), to one entry of a
-  `children:` list, or to the file. The description fence is not an anchor.
+  (`supporters`, `defeaters`, `test`, `veriq`, `until`, `promote`), to one
+  entry of a `supporters:` or `defeaters:` list, or to the file. The
+  description fence is not an anchor.
 - **Text.** A comment runs from `//` to the end of the line. Its text drops the
   `//`, then one following space if present, then trailing whitespace, and is
   NFC-normalized. `//` inside a fence is description text, not a comment.
@@ -93,7 +101,7 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
      attaches to the file when a blank line follows it.
   2. *Trailing.* A comment that follows a token on the same line attaches to
      the innermost anchor that token belongs to: a block header or its `{` →
-     the block; `children:` → the property; a child entry and its `,` → that
+     the block; `supporters:` → the property; a list entry and its `,` → that
      entry; `until: M3` → the property.
   3. *Leading.* A comment on its own line attaches to the anchor that the
      next token after it begins, blank lines notwithstanding. When that token
@@ -111,11 +119,32 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 - **Presentation.** `inka review` and the exported view show each comment with
   its anchor. File comments are not shown: they belong to no node.
 
+## Sides
+
+- A defeater is an ordinary node: a structure, a bind or a fiat. Which way it
+  points is decided by the list that names it, `supporters:` or `defeaters:`,
+  not by the node.
+- Every node belongs to one side. The side follows from the number of
+  `defeaters:` edges on a path from a root to the node: an even number puts it
+  on the *claim* side, an odd number on the *defeater* side. A supporter of a
+  defeater is therefore on the defeater side, and a defeater of a defeater on
+  the claim side.
+- A node reachable on both sides is a `check` error: the same node cannot
+  support in one place and defeat in another.
+- A cycle over the `supporters:` and `defeaters:` edges taken together is a
+  `check` error.
+- A defeater in the source that no hold record is addressed to is a `check`
+  error (see [Recording](#recording)): a defeater lives in the source, where it
+  can be removed without a trace, so each one is mirrored by a record.
+
 ## Project layout
 
 - `inka.toml`: `[project] name`; `[phases] order` (total order) + `current`
   (validated against order); `[values] files`. Unknown keys are rejected.
 - The argument is read by convention: every `*.inka` under `argument/`.
+- Records live under `approvals/`: one `<name>.jsonl` per approver, the
+  registered public keys in `allowed_signers`, and the stored local views in
+  `views/` (see [Records](#records-v2)).
 - Values files are TOML maps; top-level keys match the identifier grammar, so
   every key is referenceable as `{$key}`. A string value is taken verbatim; any
   other TOML value — numbers, booleans, arrays, tables (e.g. a vector
@@ -130,7 +159,7 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   whole subtree. Paths are addressing, not computation, and interpolation runs
   before normalization, so the hash never sees a path.
 
-## Hashing (v1)
+## Hashing (v2)
 
 - Normalization of a rendered description, in order: NFC; CRLF/CR→LF; strip
   per-line trailing whitespace; drop leading/trailing blank lines; strip common
@@ -140,59 +169,172 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   (e.g. `["promote:bind", "until:M3"]`).
 - Comment canonical form: one `anchor:text` string per anchor of the node that
   carries a comment, sorted bytewise, where the anchor is `block` or the
-  property name (`children` / `test` / `veriq` / `until` / `promote`) and the
-  text is the merged comment text (e.g. `["block:shared with momentum_ok",
-  "until:awaiting the mass-properties test"]`). Child-entry comments are not
-  in this list; they travel with the child entry.
-- Child entry: the child's normalized description followed by the comment on
-  that entry (empty when there is none), each as a field.
+  property name (`supporters` / `defeaters` / `test` / `veriq` / `until` /
+  `promote`) and the text is the merged comment text (e.g. `["block:shared with
+  momentum_ok", "until:awaiting the mass-properties test"]`). Comments on list
+  entries are not in this list; they travel with the entry.
+- List entry: the listed node's normalized description followed by the comment
+  on that entry (empty when there is none), each as a field. An entry of
+  `supporters:` and an entry of `defeaters:` have the same form.
 - Framing: every field is u64-LE length-prefixed; lists carry a u64-LE element
-  count. Domain tags: `inka:objective:v1` / `inka:structure:v1` /
-  `inka:fiat:v1` / `inka:bind:v1`.
-  - objective = tag ‖ desc ‖ annotations ‖ comments ‖ child entries (sorted
-    by description, then by comment, bytewise)
-  - structure = tag ‖ desc ‖ annotations ‖ comments ‖ child entries (sorted
-    by description, then by comment, bytewise)
-  - fiat = tag ‖ desc ‖ annotations ‖ comments
+  count. Domain tags: `inka:objective:v2` / `inka:structure:v2` /
+  `inka:fiat:v2` / `inka:bind:v2`. A list of entries is sorted by description,
+  then by comment, bytewise.
+  - objective = tag ‖ desc ‖ annotations ‖ comments ‖ supporter entries ‖
+    defeater entries
+  - structure = tag ‖ desc ‖ annotations ‖ comments ‖ supporter entries ‖
+    defeater entries
+  - fiat = tag ‖ desc ‖ annotations ‖ comments ‖ defeater entries
   - bind = tag ‖ desc ‖ annotations ‖ comments ‖ interface_hash (raw 32 bytes)
     ‖ assumption list (empty until assumption aggregation lands; the slot
-    exists so filling it later is not a layout change)
+    exists so filling it later is not a layout change) ‖ defeater entries
 - Excluded from hashes: IDs, tags, file comments, `test:` / `veriq:` reference
-  strings. Included: deadline annotations and every other comment.
-  Interpolation happens before normalization and hashing — hashes never see
-  placeholders.
+  strings, and the side of the node. Included: deadline annotations and every
+  other comment. Interpolation happens before normalization and hashing —
+  hashes never see placeholders.
+- Consequences of the layout: adding a defeater to a node changes that node's
+  hash only; editing a defeater's description changes the defeater's hash and
+  the hash of each node that lists it. In both cases the parents of the listing
+  node keep their hashes.
+- The v1 vectors stay in their directory, frozen. No record refers to a v1
+  hash.
 
-## Approval records (v1)
+## Records (v2)
 
-- Fields: `v` (=1), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
-  bind | fiat), `view_hash` (`"sha256:<hex>"`),
-  `label` (approve | decline), `comment` (required for decline), `approver`,
-  `key_id`, `timestamp` (RFC3339 UTC; audit only — eval never reads it),
-  `phase` (current phase at approval time), `until` (approver-side reservation),
-  `policy_hash`, `sig` (reserved; empty until signatures land).
+- Labels. Four state a judgement: `accept` ("here the project is in a good
+  state", on a claim-side node), `resolved` (the same, on a defeater-side node:
+  the defeaters hung from this counterclaim have answered it), `hold` (not in a
+  good state, on either side) and `abstain` (no judgement). A fifth, `release`,
+  states no judgement: it ends the hold it refers to. An *approval* is an
+  accept or a resolved.
+- Fields: `v` (=2), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
+  bind | fiat; where the record was addressed when it was written),
+  `view_hash` (`"sha256:<hex>"`), `side` (claim | defeater, as it was when the
+  record was written), `label` (accept | resolved | hold | abstain | release),
+  `comment`, `re` (the identifier of the hold a release ends, or of the hold an
+  abstain declines to judge; required on a release, otherwise `null` unless the
+  abstain is on a hold), `ancestors` (the ids of the target's ancestors when
+  the record was written, as a list of levels, nearest first), `tags` (the tags
+  the target carried then), `approver`, `key_id`, `timestamp` (RFC3339 UTC;
+  audit only — eval never reads it), `phase` (current phase at the time of the
+  record), `until` (approver-side reservation), `policy_hash`, `sig`.
 - Canonical signing bytes: sorted-key compact JSON of the record minus `sig`;
-  absent optional fields serialize as `null`.
+  absent optional fields serialize as `null`. The identifier of a record is the
+  SHA-256 of these bytes.
+- Signature: `sig` is an SSH signature (sshsig, ed25519) over the canonical
+  bytes. Public keys are registered in `approvals/allowed_signers`, in
+  OpenSSH's allowed-signers format, with the approver name as the principal.
+  A record whose signature does not verify under the key registered for its
+  `approver` fails loudly, like a malformed line.
 - jsonl, append-only, one file per approver (`approvals/<name>.jsonl`);
-  a malformed line fails loudly with file and line; unknown fields are rejected.
+  a malformed line fails loudly with file and line; unknown fields are
+  rejected. v1 records are not read: there is no compatibility with them.
+- A line, once written, is never changed or removed. Renaming a block changes
+  the argument source only: no record line is rewritten and none is added.
+- Stored local views. Writing a record also writes the local view it refers to,
+  to `approvals/views/<hash in hex>.json`. The file holds the components the
+  hash is computed from — the node's own description, deadline annotations and
+  comments; the description and comment of each supporter and defeater entry;
+  a bind's interface hash — so the hash recomputed from a file equals its name.
+  The directory is add-only, and eval does not read it. The stored text
+  contains values after interpolation; removing them from the argument does
+  not remove them from the store.
+
+## Recording
+
+What may be recorded is decided in one place, for the command line and the Web
+UI alike.
+
+- A record is written only under the approver name that the signing key is
+  registered for.
+- A comment is required on a hold, on a release, and on any record whose
+  target already has a record from the same approver. A first accept and a
+  first abstain need none.
+- Two records have the *same target* when their approver, kind and view hash
+  are equal. A judgement on the same node after its text has changed is not on
+  the same target.
+- While a node has a hold in force, an accept or a resolved on it is not
+  recorded. A hold and an abstain can always be recorded.
+- An abstain replaces the approver's earlier accept or resolved on the same
+  target. An abstain with `re` says "I do not judge whether this hold should be
+  released": the hold stays in force, and the review does not ask the same
+  approver about that hold again until it is released, even when the text of
+  its node changes.
+- A hold ends only by a release that refers to it. An accept, a resolved, an
+  abstain or a new hold does not end a hold, even from the approver who placed
+  it. Who may release is decided by policy; with no policy, anyone may. A
+  policy rule for a release uses the predicates of approval rules and `holder`,
+  the approver who placed the hold.
+- No operation makes a judgement not to have happened. A correction is a
+  further record with a reason.
+- Each defeater carries a hold from the moment it exists. A defeater written
+  through the review receives the reviewer's hold with the comment
+  `raised in review`. `inka review`, when it starts, writes a hold on every
+  defeater in the source that has none, under the approver who started it, with
+  the comment `registered from source`.
+- A node can be judged from its own local view while its supporters and
+  defeaters are still unestablished.
 
 ## Evaluation semantics
 
-- A record counts iff: its target and view_hash match the current values; no
-  decline exists on the same hash (a decline is a veto regardless of quorum);
-  and the node's `until:` has not expired (compared via the declared phase
-  order). **Expiry is hard**: once the current phase is past `until:`, no
-  approval of that node counts — including approvals granted after the
-  deadline. An `until:` is a jointly-approved decline placed toward the future;
-  lifting it requires editing the annotation, which changes the contract and
-  demands fresh approval.
-- established: fiat = satisfied fiat approval; structure = satisfied structure
-  approval ∧ all children established; bind = satisfied bind approval ∧
-  evidence match; objective = satisfied objective approval ∧ all children
-  established (each root's wording is agreed inside inka like any other
-  contract).
-- blame lists only nodes whose failure cause is their own (missing / stale /
-  declined / expired / evidence mismatch), not nodes failing solely through
-  their children.
+- An approval counts for a node iff: its kind and view_hash equal the node's
+  (the id in the record is not compared, so a rename loses nothing and two
+  nodes with the same local view share their approvals); its label fits the
+  node's side (`accept` on the claim side, `resolved` on the defeater side); it
+  is the last record of its approver on that target; and the node's `until:`
+  has not expired (compared via the declared phase order). **Expiry is hard**:
+  once the current phase is past `until:`, no approval of that node counts —
+  including approvals granted after the deadline. An `until:` is a
+  jointly-approved hold placed toward the future; lifting it requires editing
+  the annotation, which changes the contract and demands fresh approval.
+- A hold is in force from the record that places it until a release that
+  refers to it, regardless of quorum. The nodes it is in force on are decided
+  in this order:
+  1. the node with the id the hold was addressed to, whatever its text has
+     become;
+  2. every node whose kind and hash equal the held text;
+  3. when the addressed node no longer exists, the nearest level of the
+     recorded `ancestors` that has a surviving node, and every surviving node
+     of that level;
+  4. when no recorded ancestor survives either, evaluation fails.
+
+  Tags play no part in this; they exist to find holds.
+- established, for a claim-side node: fiat = satisfied fiat approval;
+  structure = satisfied structure approval ∧ all supporters established;
+  bind = satisfied bind approval ∧ evidence match; objective = satisfied
+  objective approval ∧ all supporters established (each root's wording is
+  agreed inside inka like any other contract) — and, for every mode, ∧ no hold
+  in force on the node ∧ every defeater of the node defeated.
+- defeated, for a defeater-side node: a satisfied approval of its own local
+  view (`resolved`) ∧ at least one of its defeaters established ∧ no hold in
+  force on it. A defeater that is not defeated keeps the node it hangs from
+  unestablished, whether or not the defeater has any approval. A defeater whose
+  supporter is defeated is not thereby defeated. A defeater past its `until:`
+  can no longer be defeated and goes on blocking.
+- A defeater removed from the source, taken out of `defeaters:`, or reworded
+  leaves its holds in force by the rule above, so the node it hung from stays
+  unestablished until they are released. Releasing them is how removing a
+  defeater is allowed.
+- Adding a defeater to a node expires that node's own approvals and no other
+  record; every hold stays in force.
+- An argument with unapproved nodes, holds in force and undefeated defeaters
+  still evaluates. blame lists only nodes whose failure cause is their own
+  (missing / stale / on hold / defeater standing / expired / evidence
+  mismatch), not nodes failing solely through the nodes they list. A hold
+  whose addressed node is gone is listed with the node it is now in force on.
+- What eval reads: the working tree and the git history reachable from HEAD,
+  and nothing else — no clock, no network. A commit's ancestors are part of
+  what the commit is, so the same commit evaluates identically.
+- Record lines against the history: every record line present in a parent
+  commit of HEAD must be present, in the same order, in HEAD and in the working
+  tree. A missing line stops the evaluation, naming the file and the line;
+  putting the line back where it was lets it run again. A line that is in no
+  commit is not checked. When the parent commits cannot be read — outside a git
+  repository, in a shallow clone — eval reports that the check was not made and
+  goes on. `inka eval --since <commit>` makes the same check for every commit
+  from the given one to HEAD.
+- A shared record is a line in a commit on a shared branch. Its finality rests
+  on git and on the branch protection of the hosting service.
 
 ## Test evidence provider
 

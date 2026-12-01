@@ -26,9 +26,10 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - The server keeps no state of its own. Every answer is derived from the repository's files at the time of the
   request, so the page and the command line never disagree about what the project says. A project that fails
   `check` is shown as its diagnostics, never as a partial argument.
-- The only thing the Web UI can change is the approval log, and only by appending one record
-  (see [Recording a decision](#recording-a-decision)). Nothing in it edits the argument, the values, the
-  evidence, or an existing record.
+- The Web UI changes two things and no others. It appends records
+  (see [Recording a decision](#recording-a-decision)), and it adds a defeater to the argument: one new block and
+  one entry in a `defeaters:` list (see [Raising a defeater](#raising-a-defeater)). Nothing in it edits text that
+  is already in the argument, the values, the evidence, or an existing record.
 - The argument is a DAG. Every node appears exactly once in the graph; a node with multiple parents is shown
   through edges, never by duplication.
 - Rendering is deterministic: identity and ordering derive from the view's sorted block-ID order and from the
@@ -42,20 +43,27 @@ The local view is the unit both surfaces present a node in. It is what an approv
 (`concept.md` core idea 2), so it is what a reviewer reads.
 
 - A node's local view shows, in this order: the comment on the block, the description, the evidence reference,
-  the direct children's descriptions — each with the comment on its entry — and the deadline annotations, each
-  property with the comment attached to it. This is the content and the order `inka review` prints.
-- The description under judgement is visually set apart from the children's descriptions around it.
-- Nothing deeper is shown, and nothing is expanded in place: a child appears as its description only. Reading
-  below a child means navigating to that child's own local view.
-- Each child also says where it stands: its [status](#node-status), and what the status needs said beyond its
-  name — every reason a blamed child fails on, or how many blamed nodes lie below a child that is not
-  established only because of them. The queue offers a parent whatever state its children are in, and a blocked
-  child is never offered at all, so without this a reviewer could not tell why a parent turned up before the
-  claims under it. `inka review` writes the same in the child's frame. The status is not contract content — no
-  approval binds to it — and it is set apart from the child's description.
-- A declined child that is a structure says who declined it and not why. The comment on such a decline argues
-  about how the structure is built from its own children, which the parent's local view does not show; quoted
-  there it would read as a remark on the parent's content. It is read in the structure's own local view.
+  the descriptions of the direct supporters and then of the direct defeaters — each with the comment on its
+  entry — and the deadline annotations, each property with the comment attached to it. This is the content and
+  the order `inka review` prints.
+- The description under judgement is visually set apart from the descriptions of the listed nodes around it,
+  and the defeaters are set apart from the supporters: which way a listed node points is never left to its
+  wording.
+- Nothing deeper is shown, and nothing is expanded in place: a listed node appears as its description only.
+  Reading below it means navigating to that node's own local view.
+- Each listed node also says where it stands: its [status](#node-status), and what the status needs said beyond
+  its name — every reason a blamed node fails on, or how many blamed nodes lie below a node that is not
+  established only because of them. The queue offers a node whatever state the nodes it lists are in, and a
+  blocked node is never offered at all, so without this a reviewer could not tell why a node turned up before
+  the claims under it. `inka review` writes the same in the listed node's frame. The status is not contract
+  content — no approval binds to it — and it is set apart from the description.
+- A listed structure that is on hold says who holds it and not why. The comment on such a hold argues about how
+  the structure is built from the nodes it lists, which the parent's local view does not show; quoted there it
+  would read as a remark on the parent's content. It is read in the structure's own local view.
+- The holds in force on the node itself are shown with the local view and apart from it: who placed each one,
+  its comment, and the text as it was when the hold was placed. A hold whose own node is gone, and that is now
+  in force here, says which node it was placed on. Holds are not contract content.
+- A node the reviewer approved in an earlier version shows what has changed since the text they approved.
 - Everything that enters the view hash is on screen without a hover, a click or a scroll inside a nested box:
   no contract content is reachable only through an interaction. The one exception is the exact spacing of a
   description — the whitespace and line breaks that rendering it as Markdown folds — which is read in the
@@ -65,15 +73,18 @@ The local view is the unit both surfaces present a node in. It is what an approv
 
 ## Node status
 
-- Every node carries the verdict `inka eval` gives it: established or not.
+- Every node carries the verdict `inka eval` gives it. A claim-side node is Established or Not established. A
+  defeater-side node is Defeater standing or Defeater resolved: whether it still stops the node it hangs from.
 - A node that is not established is one of two things, and the two are told apart: *blamed* — it fails through a
-  cause of its own, named as `inka eval` names it (no approval, stale approval, declined, `until:` expired,
-  evidence missing, evidence failed) — or unestablished only because something below it is.
-- This status is what is shown wherever a node is named with a state: a card, a local view's header, a child in
-  its parent's local view, a sidebar entry, a hover preview. It is always spelled out; colour repeats it and
-  never carries it alone.
+  cause of its own, named as `inka eval` names it (no approval, Changed since accepted, On hold, Defeater
+  standing, `until:` expired, evidence missing, evidence failed) — or unestablished only because something
+  below it is.
+- A hold whose own node is gone is named Hold without a target, wherever it is listed.
+- This status is what is shown wherever a node is named with a state: a card, a local view's header, a listed
+  node in the local view of the node that lists it, a sidebar entry, a hover preview. It is always spelled out;
+  colour repeats it and never carries it alone.
 - The count `inka eval` prints — established nodes out of all nodes — is always visible.
-- The review queue's states (unapproved, stale, approved by others, declined, blocked) are the same validity
+- The review queue's states (unapproved, stale, approved by others, on hold, blocked) are the same validity
   function read from the approver's side, so a node's status and its place in the queue never disagree.
 
 ## Contract text
@@ -92,22 +103,53 @@ The local view is the unit both surfaces present a node in. It is what an approv
 ## Review surface
 
 - The queue is the one `inka review --list` prints: the same targets, grouped by state — unapproved, stale,
-  approved by others, declined, blocked — and ordered from the leaves up within each group.
+  approved by others, on hold, blocked — and ordered from the leaves up within each group.
 - The queue is the reviewer's own. Every reviewer is entitled to judge every target, so a target that the
   approvals of others already establish stays in the queue of a reviewer who has not approved its current
   content, as approved by others, and leaves it when they do. A read-only server has no reviewer and lists no
   such target.
-- A declined target is listed for everyone with what resolves it: an approval does not lift a veto. It still
-  takes the decision of a reviewer who has recorded none on its current content — an approval that counts once
-  the veto is gone, or a veto of their own. Once they have, or on a read-only server, it offers no decision.
-- A session walks the targets that can take a decision — unapproved, stale, approved by others, and declined
-  ones the reviewer has yet to judge — one local view at a time, in queue order. Blocked targets are listed
-  with what resolves them and offer no decision.
+- A target on hold is listed for everyone with what resolves it: an approval does not end a hold, a release
+  does. It stays in the queue of a reviewer who has neither released nor abstained on each hold in force on it.
+- A session walks the targets that can take a decision — unapproved, stale, approved by others, and those on
+  hold that the reviewer has yet to deal with — one local view at a time, in queue order. Blocked targets are
+  listed with what resolves them and offer no decision.
 - A stale target names who approved the earlier content; a target approved by others names who approved the
-  current content; a declined one names who declined.
-- The reviewer may approve, decline, or skip. Any queued target can also be opened directly; the queue's order
-  is a recommendation, not a gate.
+  current content; one on hold names who holds it.
+- Any queued target can also be opened directly; the queue's order is a recommendation, not a gate.
 - Progress — the position in the queue and what remains — is always visible.
+
+### The order of one target
+
+One target is taken in a fixed order, so that the judgement on the node and the handling of each objection are
+separate, recorded steps.
+
+1. The local view is shown and the judgement is offered: Accept (Mark resolved on a defeater-side node), Place
+   hold, or Abstain. Any number of defeaters can be added to the node here.
+2. The defeaters that were added are recorded. The judgement is recorded if it was a hold or an abstain.
+3. Each hold already in force on the node is shown, one at a time, with Release hold, Abstain, and Turn into
+   defeater.
+4. The choice for each hold is recorded.
+5. If the judgement in step 1 was Accept or Mark resolved, it is recorded when every hold has been released;
+   otherwise nothing is recorded for it, and the page says so.
+
+### Words
+
+The words say what an operation means in the place it is offered.
+
+| Situation | Offered |
+| --- | --- |
+| A claim-side node | Accept, Place hold, Abstain |
+| A defeater-side node with no defeater hung from it yet | Place hold, Abstain, Answer defeater |
+| A defeater-side node with a defeater hung from it | Mark resolved, Not resolved, Abstain |
+
+- Mark resolved is not offered on a defeater that nothing answers yet: it could not defeat it.
+- Not resolved records a hold; Mark resolved records a `resolved`; Accept records an `accept`.
+- The other operations are named Change decision, Release hold, Raise defeater (write a defeater on this node),
+  Answer defeater (hang a defeater from a defeater) and Turn into defeater (write a defeater from a hold and
+  release the hold).
+- A target the reviewer has already judged offers Change decision, which asks for the reason and appends a
+  further record.
+- Release hold on a defeater that is not defeated says that the defeater can then be removed from the argument.
 
 ## Recording a decision
 
@@ -116,7 +158,8 @@ by the same code path. Nothing in the record tells the two apart.
 
 - **Opt-in.** Recording exists only when the server was started with an approver (`inka serve --as <approver>`).
   Without one the server offers no route that writes, and the Web UI is read-only throughout.
-- **Identity is the server's.** The approver, and the key id, are fixed when the server starts. The page shows
+- **Identity is the server's.** The approver, and the key that signs, are fixed when the server starts, and the
+  key must be the one registered for that approver; otherwise recording is refused at startup. The page shows
   who it records as at all times and cannot choose or change it.
 - **Loopback only.** A server that records listens on a loopback address; asking for recording on any other
   address is refused at startup.
@@ -125,10 +168,26 @@ by the same code path. Nothing in the record tells the two apart.
 - **The hash on screen.** A decision names the view hash of the local view that was displayed. The server
   records it only if that is still the target's current hash; otherwise nothing is written and the page shows
   the current content. An edit made while the page is open can never be approved unseen.
-- **The whole local view.** Approve and decline are offered only on a local view shown in full, for a target
-  that can take a decision. No control anywhere else — a graph card, a list entry, a hover — records anything.
-- **Decline needs a reason.** A decline requires a comment; an approval may carry one.
-- **Append-only.** One decision appends one record. No retraction, edit or deletion of a record is offered.
+- **The whole local view.** A judgement is offered only on a local view shown in full, for a target that can
+  take a decision. No control anywhere else — a graph card, a list entry, a hover — records anything.
+- **The same rules.** What may be recorded is decided by the rules of `spec.md` (Recording), through the
+  function the command line uses. A decision they refuse writes nothing, and the page says what is missing.
+- **A reason where one is required.** A hold, a release, and a change of a decision already recorded each
+  require a comment; a first accept or abstain may carry one.
+- **Append-only.** One decision appends one record. No retraction, edit or deletion of a record is offered:
+  changing a decision appends a further record, and a hold ends by a release, not by removing it.
+
+## Raising a defeater
+
+Raise defeater, Answer defeater and Turn into defeater write to the argument, under the same conditions as a
+decision: opt-in, loopback, own pages, and a current view of the block being written next to.
+
+- The new defeater is written directly after the block it argues against, and its id is added to that block's
+  `defeaters:`. Nothing else in the source changes, and the result is in the canonical layout.
+- The reviewer's hold on the new defeater is recorded in the same step, with the comment `raised in review`.
+- Turn into defeater writes the defeater from a hold and releases that hold in the same step; the release's
+  comment names the defeater.
+- The write is what `inka review` makes: the same block, the same records, by the same code path.
 
 ## Graph surface
 
@@ -137,13 +196,17 @@ by the same code path. Nothing in the record tells the two apart.
 - The four discharge modes (objective / structure / bind / fiat) are visually distinct and also named on the
   card.
 - The layout is a top-down layered DAG — roots at the top, edges flowing downward. An edge points from a
-  parent to each of its children (arrowhead at the child), and every edge is drawn with the same weight.
-- An edge whose `children:` entry carries a comment shows that it does; the comment itself is read in the
-  parent's local view.
+  node to each node it lists (arrowhead at the listed node), and every edge is drawn with the same weight.
+- A node hung as a defeater is told apart from a supporting node, and so is the edge to it: a defeater's card
+  and edge never look like a supporter's. A defeater's card says whether it is standing or resolved. The
+  difference is spelled out; colour repeats it and never carries it alone.
+- An edge whose list entry carries a comment shows that it does; the comment itself is read in the listing
+  node's local view.
 
 ### Exploring
 
-- The graph hangs from its roots: the nodes no other node names as a child. They are the objectives the
+- In this section a node's *children* are the nodes it lists, supporters and defeaters alike.
+- The graph hangs from its roots: the nodes no other node lists. They are the objectives the
   argument rests on and, when `inka check` warns of nodes no objective reaches, the topmost of those. Every node
   lies below at least one root, so none is left out of the graph.
 - A root that no objective reaches is set apart from the objectives and marked as unreachable, as the warning
@@ -174,9 +237,10 @@ the local view's contract content.
 
 - **Sidebar.** On both surfaces a sidebar lists the review queue and every node of the argument, and finds
   nodes by id and by description text. An entry shows the node's mode and status; choosing one opens the node.
-- **Hover.** Hovering a reference to a node — a child in a local view, a parent, a sidebar entry, a clipped
-  card — previews that node's mode, id, status and description. A preview never offers a decision, and nothing
-  is reachable only through one.
+- **Hover.** Hovering a reference to a node — a listed node in a local view, a parent, a sidebar entry, a
+  clipped card — previews that node's mode, id, status and description. A preview never offers a decision, and
+  nothing is reachable only through one.
+- **Holds by tag.** The holds in force can be listed by the tags their nodes carried when they were placed.
 - **Namespace.** A node's namespace is shown with its id wherever the node is named. Until namespace resolution
   lands, a node's namespace is its argument-file stem.
 - **Links between surfaces.** A local view on the review surface can be located in the graph, and a queued
@@ -189,8 +253,8 @@ the local view's contract content.
 
 ## References
 
-- `concept.md` core idea 1 (the four discharge modes the cards make visible) and core idea 2 (the local view an
-  approval binds to)
-- `spec.md` Comments (presentation at review), Approval records (the record a decision appends), Evaluation
-  semantics (established and blame)
+- `concept.md` core idea 1 (the four discharge modes the cards make visible), core idea 2 (the local view an
+  approval binds to), core idea 4 (defeaters and sides) and core idea 5 (the labels, and a hold that stays)
+- `spec.md` Comments (presentation at review), Sides, Records (the record a decision appends), Recording (what
+  may be recorded and when), Evaluation semantics (established, defeated and blame)
 - `full-plan.md` capability 2 (approval-session upgrades) and capability 10 (visualization)

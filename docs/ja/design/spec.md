@@ -3,7 +3,7 @@
 テスト証拠は `test:` で参照する。[テスト証拠の契約](test-evidence.md)が責務分担と証拠jsonの意味論を定義する。
 
 このページの内容はすべて確定済み。ハッシュとレコードのレイアウトは、ゴールデンベクタが
-入った時点で凍結される(以後追記専用。非互換の変更は v2 として並存)。
+入った時点で凍結される(以後追記専用。非互換の変更は、古い版と並べて新しい版として入れる)。
 英語版(正): [English](https://www.space.t.u-tokyo.ac.jp/inka/design/spec/)
 
 ## DSL 構文
@@ -14,15 +14,19 @@ structure <id> #tag1 #tag2 {
     ```
     description(markdown 可。{$var} の値埋め込み可。フェンスは ``` 以上)
     ```
-    children:
+    supporters:
         <id>,
-        // この子へのコメント。
+        // この supporter へのコメント。
+        <id>
+    defeaters:
+        // この defeater へのコメント。
         <id>
 }
 
 bind <id> {
     ```...```
     test: "<test-id>"
+    defeaters: <id>
 }
 
 fiat <id> {
@@ -41,8 +45,10 @@ fiat <id> {
   名前空間付き参照は識別子を `::` で連結する。
 - ブロックにつきフェンス付き description をちょうど1つ。インフォ文字列は受理して予約。
   フェンス内=自然言語のみ、フェンス外=キーワードのみ。
-- モード別必須プロパティ(パース時に強制): `structure`/`objective` → `children:`
+- モード別必須プロパティ(パース時に強制): `structure`/`objective` → `supporters:`
   必須、`bind` → `test:` か `veriq:` を厳密に1つ必須、`fiat` → どちらも不可。
+- `defeaters:` は、どのモードのブロックにも任意で書ける。そのブロックに反対するノードを
+  並べる。後述「側」節を参照。
 - 注釈は `until:` をアンカーとするグループ — `promote:` は `until:` がある場合に
   のみ書ける。`until: <phase>` は全ブロックに書ける。`phases.order` にないフェーズを
   `until:` に書くと check がエラーにする。`promote:` は後継モードの宣言で任意
@@ -72,16 +78,16 @@ fiat <id> {
 一緒に提示され、ファイルコメントを除いて契約内容としてビューハッシュに入る。コメントが構文エラーに
 なることはない: フェンス外の `//` はすべて、ちょうど1か所に付着する。
 
-- **付着先(アンカー)。** コメントはブロック、ブロックのプロパティ1つ(`children`・`test`・
-  `veriq`・`until`・`promote`)、`children:` リストの要素1つ、またはファイルに付着する。
-  description のフェンスはアンカーではない。
+- **付着先(アンカー)。** コメントはブロック、ブロックのプロパティ1つ(`supporters`・`defeaters`・
+  `test`・`veriq`・`until`・`promote`)、`supporters:` か `defeaters:` のリストの要素1つ、
+  またはファイルに付着する。description のフェンスはアンカーではない。
 - **本文。** コメントは `//` から行末まで。本文は `//` を除き、続く空白があれば1つ除き、
   行末空白を除いて NFC 正規化したもの。フェンス内の `//` は description の本文でありコメントではない。
 - **付着規則。** 次の順に適用する:
   1. *ファイルコメント。* ファイル最先頭のコメント行の連なりは、直後に空行があればファイルに付着する。
   2. *行末。* 同じ行のトークンの後ろに続くコメントは、そのトークンが属する最も内側のアンカーに
-     付着する: ブロックヘッダやその `{` → ブロック、`children:` → そのプロパティ、子要素とその
-     `,` → その子要素、`until: M3` → そのプロパティ。
+     付着する: ブロックヘッダやその `{` → ブロック、`supporters:` → そのプロパティ、リストの要素と
+     その `,` → その要素、`until: M3` → そのプロパティ。
   3. *直前行。* 単独行のコメントは、その次のトークンが始めるアンカーに付着する(間に空行が
      あっても)。そのトークンがどのアンカーも始めない場合、プロパティの内側 — 名前から値の終わり
      まで — にあるコメントはそのプロパティに付着する。
@@ -95,11 +101,27 @@ fiat <id> {
 - **提示。** `inka review` とエクスポートされるビューは、各コメントを付着先と一緒に表示する。
   ファイルコメントはどのノードにも属さないので表示しない。
 
+## 側
+
+- defeater は普通のノードである: structure・bind・fiat のいずれか。どちらを向くかは、
+  それを並べているリスト(`supporters:` か `defeaters:`)が決め、ノード自身は決めない。
+- どのノードも一方の側に属する。側は、ルートからそのノードまでの道にある `defeaters:` の
+  辺の数で決まる: 偶数なら *claim* の側、奇数なら *defeater* の側。したがって、defeater の
+  supporter は defeater の側に、defeater の defeater は claim の側に属する。
+- 両方の側から辿れるノードは check のエラー: 同じノードを、ある場所では支えに、別の場所では
+  反論に使うことはできない。
+- `supporters:` と `defeaters:` の辺を合わせた循環は check のエラー。
+- ソースにある defeater で、それを宛先とする hold のレコードが1つもないものは check の
+  エラー(後述「記録」節)。defeater はソースにあり、痕跡なく消せるので、1つずつレコードに
+  写しておく。
+
 ## プロジェクト構成
 
 - `inka.toml`: `[project] name`、`[phases] order`(全順序)+ `current`(order に
   対して検証)、`[values] files`。未知キーは拒否。
 - 論証は規約読み込み: `argument/` 配下のすべての `*.inka`。
+- レコードは `approvals/` に置く: 承認者ごとの `<name>.jsonl`、登録された公開鍵の
+  `allowed_signers`、保存された局所ビューの `views/`(後述「レコード」節)。
 - values ファイルは TOML マップ。トップレベルのキーは識別子文法に一致し、必ず
   `{$key}` で参照できる。文字列値はそのまま、それ以外の TOML 値 — 数値・真偽値・
   配列・テーブル(ベクトル要求値など)— は TOML 表記のまま展開される。再帰展開なし
@@ -112,58 +134,142 @@ fiat <id> {
   する — 1 つのファイルがサブツリー全体を持つ。パスは計算ではなく参照の手段で、補間は
   正規化より前に行われるので、ハッシュがパスを見ることはない。
 
-## ハッシュ(v1)
+## ハッシュ(v2)
 
 - 展開済み description の正規化(順に): NFC、CRLF/CR→LF、行末空白除去、先頭末尾の
   空行除去、共通スペースインデントの剥ぎ取り、`\n` で連結。冪等。内部の改行と空白は
   契約の一部(ほぼ verbatim。markdown-AST 正規化はしない)。
 - 注釈の正規形: キーでソートした `key:value` 文字列列(例 `["promote:bind", "until:M3"]`)。
 - コメントの正規形: ノードのアンカーのうちコメントを持つものごとに1つの `anchor:text` 文字列を
-  バイト列順にソートした列。anchor は `block` またはプロパティ名(`children` / `test` /
-  `veriq` / `until` / `promote`)、text は連結後のコメント本文(例
+  バイト列順にソートした列。anchor は `block` またはプロパティ名(`supporters` / `defeaters` /
+  `test` / `veriq` / `until` / `promote`)、text は連結後のコメント本文(例
   `["block:shared with momentum_ok", "until:awaiting the mass-properties test"]`)。
-  子要素へのコメントはこの列に入らず、子要素と一緒に運ばれる。
-- 子要素: 子の正規化済み description と、その子要素へのコメント(無ければ空)を、それぞれ
-  フィールドとして並べたもの。
+  リストの要素へのコメントはこの列に入らず、要素と一緒に運ばれる。
+- リストの要素: 並べられたノードの正規化済み description と、その要素へのコメント(無ければ空)を、
+  それぞれフィールドとして並べたもの。`supporters:` の要素と `defeaters:` の要素は同じ形である。
 - フレーミング: 全フィールドは u64-LE の長さ接頭辞付き。リストは u64-LE の要素数を
-  前置。ドメインタグ: `inka:objective:v1` / `inka:structure:v1` /
-  `inka:fiat:v1` / `inka:bind:v1`。
-  - objective = tag ‖ desc ‖ annotations ‖ comments ‖ 子要素群(description、次にコメントの
-    バイト列順でソート)
-  - structure = tag ‖ desc ‖ annotations ‖ comments ‖ 子要素群(description、次にコメントの
-    バイト列順でソート)
-  - fiat = tag ‖ desc ‖ annotations ‖ comments
+  前置。ドメインタグ: `inka:objective:v2` / `inka:structure:v2` /
+  `inka:fiat:v2` / `inka:bind:v2`。要素の列は、description、次にコメントのバイト列順でソートする。
+  - objective = tag ‖ desc ‖ annotations ‖ comments ‖ supporter の要素群 ‖ defeater の要素群
+  - structure = tag ‖ desc ‖ annotations ‖ comments ‖ supporter の要素群 ‖ defeater の要素群
+  - fiat = tag ‖ desc ‖ annotations ‖ comments ‖ defeater の要素群
   - bind = tag ‖ desc ‖ annotations ‖ comments ‖ interface_hash(生32バイト)‖ 仮定リスト
-    (仮定集約が入るまでは空。席があるので後から埋めてもレイアウト変更にならない)
-- ハッシュ非包含: ID、タグ、ファイルコメント、`test:` / `veriq:` の参照文字列。包含: 期限注釈と
-  それ以外のすべてのコメント。値展開は正規化・ハッシュの前段 — ハッシュはプレースホルダを見ない。
+    (仮定集約が入るまでは空。席があるので後から埋めてもレイアウト変更にならない)‖
+    defeater の要素群
+- ハッシュ非包含: ID、タグ、ファイルコメント、`test:` / `veriq:` の参照文字列、ノードの側。
+  包含: 期限注釈とそれ以外のすべてのコメント。値展開は正規化・ハッシュの前段 — ハッシュは
+  プレースホルダを見ない。
+- このレイアウトの帰結: ノードに defeater を足すと、そのノードのハッシュだけが変わる。
+  defeater の description を編集すると、その defeater のハッシュと、それを並べている各ノードの
+  ハッシュが変わる。どちらの場合も、並べているノードの親のハッシュは変わらない。
+- v1 のベクタは、凍結されたまま元のディレクトリに残る。v1 のハッシュを指すレコードはない。
 
-## 承認レコード(v1)
+## レコード(v2)
 
-- フィールド: `v`(=1)、`target`(`"<kind>:<id>"`。kind ∈ objective | structure |
-  bind | fiat)、`view_hash`
-  (`"sha256:<hex>"`)、`label`(approve | decline)、`comment`(decline では必須)、
-  `approver`、`key_id`、`timestamp`(RFC3339 UTC。監査用のみ — eval は読まない)、
-  `phase`(承認時点の現在フェーズ)、`until`(承認者側留保)、`policy_hash`、`sig`
-  (予約。署名導入まで空)。
+- ラベル。判断を表すものは4つ: `accept`(「この箇所について、プロジェクトは正の状態にある」。
+  claim の側のノードで使う)、`resolved`(同じ判断を defeater の側のノードで表す: この反論は、
+  吊るされた defeater によって解消された)、`hold`(正の状態にあると認めない。どちらの側でも
+  使う)、`abstain`(判断しない)。5つ目の `release` は判断を表さない: 参照先の hold を解除する。
+  accept と resolved を*承認*と呼ぶ。
+- フィールド: `v`(=2)、`target`(`"<kind>:<id>"`。kind ∈ objective | structure |
+  bind | fiat。記録時の宛先)、`view_hash`(`"sha256:<hex>"`)、`side`(claim | defeater。
+  記録時の側)、`label`(accept | resolved | hold | abstain | release)、`comment`、
+  `re`(release が解除する hold、または abstain が判断を見送る hold の識別子。release では必須。
+  hold を参照しない abstain とそれ以外のラベルでは `null`)、`ancestors`(記録時の対象の祖先の
+  id を、近い段から順に並べた段のリスト)、`tags`(記録時に対象が持っていたタグ)、`approver`、
+  `key_id`、`timestamp`(RFC3339 UTC。監査用のみ — eval は読まない)、`phase`(記録時点の
+  現在フェーズ)、`until`(承認者側留保)、`policy_hash`、`sig`。
 - 署名対象の正規化バイト列: `sig` を除くキー昇順 compact JSON。省略可フィールドは
-  `null` として出す。
+  `null` として出す。レコードの識別子は、このバイト列の SHA-256 である。
+- 署名: `sig` は、正規化バイト列への SSH 署名(sshsig、ed25519)。公開鍵は
+  `approvals/allowed_signers` に、OpenSSH の allowed_signers の形式で、承認者名を principal
+  として登録する。`approver` に登録された鍵で署名を検証できないレコードは、不正行と同じく
+  大きく失敗する。
 - jsonl は追記専用、承認者ごとに1ファイル(`approvals/<name>.jsonl`)。不正行は
-  ファイル名+行番号付きで大きく失敗。未知フィールドは拒否。
+  ファイル名+行番号付きで大きく失敗。未知フィールドは拒否。v1 のレコードは読まない:
+  互換は取らない。
+- 一度書かれた行は、変更も削除もされない。ブロックの rename が変えるのは論証のソース
+  だけである: レコードの行は書き換えられず、足されもしない。
+- 局所ビューの保存。レコードを書くとき、それが指す局所ビューも
+  `approvals/views/<ハッシュの16進>.json` に書く。ファイルは、ハッシュの計算に使う構成要素 —
+  そのノード自身の description・期限注釈・コメント、supporter と defeater の各要素の
+  description とコメント、bind の interface hash — を持つので、ファイルから再計算した
+  ハッシュはファイル名と一致する。このディレクトリは追加専用で、eval は読まない。保存された
+  文面は値を展開した後のものであり、論証から消しても、保存場所からは消えない。
+
+## 記録
+
+何を記録できるかは、コマンドラインと Web UI に共通の1か所で決める。
+
+- レコードは、署名する鍵が登録されている承認者名でだけ書かれる。
+- コメントは、hold、release、および同じ承認者のレコードがすでにある対象へのレコードで
+  必須である。最初の accept と最初の abstain には要らない。
+- 2つのレコードの*対象が同じ*であるとは、承認者・kind・view_hash が一致することをいう。
+  文面が変わったあとの同じノードへの判断は、同じ対象への判断ではない。
+- ノードに hold が効いているあいだ、そのノードへの accept と resolved は記録されない。
+  hold と abstain は、いつでも記録できる。
+- abstain は、同じ対象への自分の前の accept または resolved に取って代わる。`re` を持つ
+  abstain は「この hold を解除するかどうかを、自分は判断しない」を表す: hold は効いたままで、
+  review は、その hold が解除されるまで、そのノードの文面が変わっても、同じ承認者にその hold を
+  尋ね直さない。
+- hold を解除するのは、それを参照する release だけである。accept・resolved・abstain・
+  新しい hold は、hold を出した承認者のものであっても、hold を解除しない。誰が解除できるかは
+  ポリシーが決める。ポリシーがなければ、誰でも解除できる。release を対象とするポリシーの
+  規則は、承認の規則の述語と、hold を出した承認者を表す `holder` を使う。
+- 判断をなかったことにする操作はない。訂正は、理由を付けた追記である。
+- defeater は、存在した時点から hold を持つ。review の中で書かれた defeater には、書いた人の
+  hold が `raised in review` というコメントで付く。`inka review` は、起動時に、ソースにあって
+  hold のない defeater すべてに、起動した承認者の hold を `registered from source` という
+  コメントで書き足す。
+- ノードは、その supporter や defeater が未確立でも、それ自身の局所ビューだけで判断できる。
 
 ## 評価の意味論
 
-- レコードが数えられる条件: target と view_hash が現在値に一致し、同一ハッシュへの
-  decline が存在せず(decline はクォーラムに関係なく拒否権)、ノードの `until:` が
-  失効していない(宣言されたフェーズ順序で比較)。**失効はハード**: 現在フェーズが
-  `until:` を過ぎたら、そのノードの承認は**期限後に付けられたものも含めて**一切
-  カウントしない。`until:` は全員が承認した「未来へ先置きされた decline」であり、
-  解除は注釈の編集=契約変更+再承認のみ。
-- established: fiat = 有効な fiat 承認 / structure = 有効な structure 承認 ∧ 全子
-  established / bind = 有効な bind 承認 ∧ 証拠の照合 / objective = 有効な objective
-  承認 ∧ 全子 established(各ルートの文言も他の契約と同様に inka の中で合意される)。
-- blame は原因が自分自身にあるノードだけを列挙(不足・stale・decline・失効・証拠
-  不一致)。子経由でのみ未確立のノードは出さない。
+- 承認がノードについて数えられる条件: kind と view_hash がノードのものと一致し(レコードの
+  id は比べない。rename で何も失われず、局所ビューが同じ2つのノードは承認を共有する)、
+  ラベルがノードの側に合い(claim の側では `accept`、defeater の側では `resolved`)、
+  その対象についてその承認者の最後のレコードであり、ノードの `until:` が失効していない
+  (宣言されたフェーズ順序で比較)。**失効はハード**: 現在フェーズが `until:` を過ぎたら、
+  そのノードの承認は**期限後に付けられたものも含めて**一切カウントしない。`until:` は
+  全員が承認した「未来へ先置きされた hold」であり、解除は注釈の編集=契約変更+再承認のみ。
+- hold は、それを置くレコードから、それを参照する release まで、クォーラムに関係なく効く。
+  どのノードに効くかは、次の順に決まる:
+  1. hold の宛先の id を持つノード。文面がどう変わっていてもよい。
+  2. kind とハッシュが、hold された文面と一致するすべてのノード。
+  3. 宛先のノードがもうないときは、記録された `ancestors` のうち、現存するノードを持つ
+     最も近い段と、その段の現存するすべてのノード。
+  4. 記録された祖先も残っていないときは、評価が失敗する。
+
+  タグはここに関わらない。hold を探すためにある。
+- established(claim の側のノード): fiat = 有効な fiat 承認 / structure = 有効な structure
+  承認 ∧ 全 supporter established / bind = 有効な bind 承認 ∧ 証拠の照合 / objective =
+  有効な objective 承認 ∧ 全 supporter established(各ルートの文言も他の契約と同様に
+  inka の中で合意される)。どのモードでも、これに加えて ∧ そのノードに hold が効いていない
+  ∧ そのノードの defeater がすべて退けられている。
+- 退けられる(defeater の側のノード): 自身の局所ビューへの有効な承認(`resolved`)∧ 自身の
+  defeater の1つ以上が established ∧ 自身に hold が効いていない。退けられていない defeater は、
+  defeater 自身に承認があるかどうかにかかわらず、吊るされたノードを未確立にする。supporter が
+  退けられた defeater は、それだけでは退けられない。`until:` を過ぎた defeater は、もう
+  退けられず、止め続ける。
+- ソースから消された、`defeaters:` から外された、または文面を書き換えられた defeater の hold は、
+  上の規則で効き続ける。吊るされていたノードは、それらが解除されるまで未確立のままである。
+  hold を解除することが、defeater を消してよいと認める方法である。
+- ノードに defeater を足すと、そのノード自身の承認が失効し、ほかのレコードは失効しない。
+  hold はすべて効き続ける。
+- 未承認のノード、効いている hold、退けられていない defeater を含む論証も評価できる。blame は
+  原因が自分自身にあるノードだけを列挙(不足・stale・hold・defeater が立っている・失効・
+  証拠不一致)。並べているノード経由でのみ未確立のノードは出さない。宛先のノードが消えた
+  hold は、いま効いている先のノードと一緒に列挙する。
+- eval が読むもの: 作業ツリーと、HEAD から辿れる git の履歴だけ — 時計もネットワークも
+  読まない。コミットの祖先はコミットの同一性の一部なので、同一コミットは同一に評価される。
+- レコードの行と履歴の照合: HEAD の各親コミットにあったレコードの行は、HEAD と作業ツリーに、
+  同じ順序で残っていなければならない。欠けた行があれば、ファイルと行を示して評価を中断する。
+  行を元の位置に戻せば、評価は再開する。どのコミットにも入っていない行は検査しない。親コミットを
+  読めないとき — git リポジトリの外、浅い clone — は、検査できなかったことを報告して評価を
+  続ける。`inka eval --since <コミット>` は、指定したコミットから HEAD までのすべてのコミットに
+  ついて、同じ検査を行う。
+- 共有された記録とは、共有ブランチのコミットに入った行のことである。その確定は、git と
+  ホスティングのブランチ保護が担う。
 
 ## テスト証拠provider
 

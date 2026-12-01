@@ -5,9 +5,9 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 
 ## DSL and semantics
 
-- **Multiset vs. set children.** No example has wanted the same child twice.
-  Tentative: a set, with duplicates as an error. Revisit only if a real
-  argument needs multiplicity.
+- **Multiset vs. set entries.** No example has wanted the same node twice in a
+  `supporters:` or `defeaters:` list. Tentative: a set, with duplicates as an
+  error. Revisit only if a real argument needs multiplicity.
 - **Values typing and units.** Values accept any TOML value, rendered with its
   TOML spelling (`"0.05 deg (3σ)"`, `42`, `[1.5, 2.0, 3.25]`), so numeric
   parameters and vectors need no quoting. Whether units deserve structure is
@@ -23,6 +23,9 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 - **Tag vocabulary.** Tags are free vocabulary today. Whether teams may declare
   a closed vocabulary (making unknown tags an error rather than relying on
   selector-side warnings) is open.
+- **Who may release a hold.** The predicates are decided (`spec.md`,
+  Recording), but they wait for the policy language. Until it exists the
+  built-in rule applies: anyone may release.
 
 ## Evidence
 
@@ -49,9 +52,17 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 
 ## Audit and operations
 
-- **Anchoring strength.** The lightweight hash chain makes deletion
-  tamper-evident locally; upgrading to a transparency log is a reserved
-  extension point, adopted if certification demands it.
+- **Anchoring strength.** A record line removed after it was committed is
+  detected against the git history, and finality rests on git and branch
+  protection. Whether anything stronger is needed — a transparency log — is a
+  reserved extension point, adopted if certification demands it.
+- **How git history is read.** eval reads the parent commits of HEAD. Whether
+  it does so through a library or by calling `git` is undecided; settled by
+  the work that implements the check.
+- **`--as` and the signing key.** The approver name must be the one the signing
+  key is registered under. Tentative: `--as` stays and is checked against the
+  key. Deriving the name from the key and dropping the flag is the
+  alternative; settled by the signature work.
 - **LLM-lint override UX.** A human override with a logged reason exists as a
   concept; its concrete interface is undecided.
 - **Large assumption sets at approval time.** How to present a large aggregated
