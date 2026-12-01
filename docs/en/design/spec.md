@@ -133,6 +133,10 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   support in one place and defeat in another.
 - A cycle over the `supporters:` and `defeaters:` edges taken together is a
   `check` error.
+- The side is nowhere in the source, so the language server shows it: an inlay
+  hint before each block's keyword reads `(claim)` or `(defeater)`, as in
+  `(defeater) fiat <id> {`. A block whose side is not determined — it is
+  reachable on both sides — gets no hint; the `check` error on it says why.
 - A defeater in the source that is not *registered* is a `check` error (see
   [Recording](#recording)): a defeater lives in the source, where it can be
   removed without a trace, so each one is mirrored by a record. A defeater is
