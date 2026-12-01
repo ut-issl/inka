@@ -222,8 +222,9 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   record was written), `label` (accept | resolved | hold | abstain | release),
   `comment`, `re` (the identifier of the hold a release ends, or of the hold an
   abstain declines to judge; required on a release, otherwise `null` unless the
-  abstain is on a hold), `ancestors` (the ids of the target's ancestors when
-  the record was written, as a list of levels, nearest first), `tags` (the tags
+  abstain is on a hold), `ancestors` (the edges above the target when the
+  record was written: a list of `[lister, listed]` id pairs, from the nodes
+  that listed the target up to the roots), `tags` (the tags
   the target carried then), `approver`, `key_id`, `timestamp` (RFC3339 UTC;
   audit only — eval never reads it), `phase` (current phase at the time of the
   record), `until` (approver-side reservation), `policy_hash`, `sig`. A release
@@ -315,27 +316,33 @@ UI alike.
   jointly-approved hold placed toward the future; lifting it requires editing
   the annotation, which changes the contract and demands fresh approval.
 - A hold is in force from the record that places it until a release that
-  refers to it, regardless of quorum. The nodes it is in force on are decided
-  in this order:
-  1. the node with the id the hold was addressed to, whatever its text has
-     become;
-  2. every node whose kind and hash equal the held text;
-  3. every node of the first recorded level of `ancestors` — the nodes that
-     listed the addressed node when the hold was recorded — that still exists
-     and no longer lists it, whether the addressed node was removed or only
-     taken out of that node's list;
-  4. when the addressed node no longer exists and no node of the first level
-     survives, every surviving node of the nearest later level that has one;
-  5. when the addressed node no longer exists and no recorded ancestor
-     survives either, the hold is in force on no node and fails the overall
-     result instead: eval still runs to the end and reports every node, but
-     does not report the argument as established while such a hold is
-     unreleased. This is not the stop a missing record line causes.
+  refers to it, regardless of quorum. The nodes it is in force on are the
+  following, taken together:
+  1. the *successors* of the held node: the node with the id the hold was
+     addressed to, whatever its text has become, and every node whose kind and
+     hash equal the held text;
+  2. the nodes found by climbing the recorded `ancestors`, branch by branch.
+     Starting at the held node, for each node that listed it when the hold was
+     recorded: if that lister still exists and lists none of the held node's
+     successors, the hold is in force on the lister, and the branch ends; if
+     the lister still exists and lists one, the branch ends with nothing
+     added; if the lister is gone, the climb continues from it in the same
+     way, with the listers recorded for it, a surviving one being taken as
+     soon as it is reached.
 
-  A hold therefore cannot be shaken off by unlisting the node it was placed on:
-  the node that listed it stays unestablished until the hold is released, even
-  when the held node lives on under another parent. Tags play no part in this;
-  they exist to find holds.
+  When these give no node at all — the held node has no successor and no
+  branch reaches a surviving node — the hold is in force on no node and fails
+  the overall result instead: eval still runs to the end and reports every
+  node, but does not report the argument as established while such a hold is
+  unreleased. This is not the stop a missing record line causes. A node that
+  was only renamed keeps its hold by rule 1, so it never falls into this case
+  while its text is unchanged.
+
+  A hold therefore cannot be shaken off by unlisting or removing nodes: each
+  node that listed the held node stays unestablished until the hold is
+  released, even when the held node lives on under another parent, and when a
+  lister is removed too, the nodes that listed that lister take its place.
+  Tags play no part in this; they exist to find holds.
 - established, for a claim-side node: fiat = satisfied fiat approval;
   structure = satisfied structure approval ∧ all supporters established;
   bind = satisfied bind approval ∧ evidence match; objective = satisfied

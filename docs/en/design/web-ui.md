@@ -153,7 +153,10 @@ separate, recorded steps.
    defeater.
 4. The choice for each hold is recorded.
 5. If the judgement in step 1 was Accept or Mark resolved, it is recorded when every hold has been released;
-   otherwise nothing is recorded for it, and the page says so.
+   otherwise nothing is recorded for it, and the page says so. When step 3 turned a hold into a defeater, the
+   local view has changed since the judgement was made, so the view is shown again with the new defeater in it
+   and the judgement is offered again first, as in step 1: an accept or a resolved always names the view that
+   was on screen when it was given.
 
 ### Words
 
