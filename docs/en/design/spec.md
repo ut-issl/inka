@@ -282,9 +282,10 @@ UI alike.
   it. Who may release is decided by policy; with no policy, anyone may. A
   policy rule for a release uses the predicates of approval rules and `holder`,
   the approver who placed the hold.
-- A hold that has lost its node and every recorded ancestor can be released,
-  reattached, or abstained on; the review offers the three before anything
-  else. *Reattaching* places a new hold on a chosen node, quoting the comment
+- A hold that fails the overall result — it is in force on no node, or one of
+  its branches was lost (see [Evaluation semantics](#evaluation-semantics)) —
+  can be released, reattached, or abstained on; the review offers the three
+  before anything else. *Reattaching* places a new hold on a chosen node, quoting the comment
   and the approver of the old hold, and releases the old hold with a comment
   naming the new one. It is a hold plus a release, not a record of its own
   kind. The chosen node must be on the side of the old hold. The new hold
@@ -330,18 +331,23 @@ UI alike.
      way, with the listers recorded for it, a surviving one being taken as
      soon as it is reached.
 
-  When these give no node at all — the held node has no successor and no
-  branch reaches a surviving node — the hold is in force on no node and fails
-  the overall result instead: eval still runs to the end and reports every
-  node, but does not report the argument as established while such a hold is
-  unreleased. This is not the stop a missing record line causes. A node that
-  was only renamed keeps its hold by rule 1, so it never falls into this case
-  while its text is unchanged.
+  A hold fails the overall result in two cases: when rules 1 and 2 give no
+  node at all, and when a branch of the climb is *lost* — it runs out of
+  recorded listers at a node that is gone, without reaching a surviving node.
+  eval still runs to the end and reports every node, but does not report the
+  argument as established while such a hold is unreleased. This is not the
+  stop a missing record line causes. A lost branch counts even when the hold
+  is in force elsewhere: a renamed node whose text has also changed cannot be
+  told from a removed one, so a root that was renamed, reworded and made to
+  unlist the held node would otherwise walk free. A node that was only renamed
+  keeps its hold by rule 1. Reattaching the hold (see
+  [Recording](#recording)) records its place afresh and ends the failure.
 
-  A hold therefore cannot be shaken off by unlisting or removing nodes: each
-  node that listed the held node stays unestablished until the hold is
-  released, even when the held node lives on under another parent, and when a
-  lister is removed too, the nodes that listed that lister take its place.
+  A hold therefore cannot be shaken off by unlisting, removing or renaming
+  nodes: each node that listed the held node stays unestablished until the
+  hold is released, even when the held node lives on under another parent;
+  when a lister is removed too, the nodes that listed that lister take its
+  place; and when there is none to take its place, the overall result fails.
   Tags play no part in this; they exist to find holds.
 - established, for a claim-side node: fiat = satisfied fiat approval;
   structure = satisfied structure approval ∧ all supporters established;
@@ -351,10 +357,15 @@ UI alike.
   in force on the node ∧ every defeater of the node defeated.
 - defeated, for a defeater-side node: a satisfied approval of its own local
   view (`resolved`) ∧ at least one of its defeaters established ∧ no hold in
-  force on it. A defeater that is not defeated keeps the node it hangs from
-  unestablished, whether or not the defeater has any approval. A defeater whose
-  supporter is defeated is not thereby defeated. A defeater past its `until:`
-  can no longer be defeated and goes on blocking.
+  force on it ∧ every one of its supporters defeated. The last condition
+  mirrors the claim side: a counterclaim is not answered while a ground it
+  rests on still stands, so each supporter of a defeater needs an established
+  defeater and a `resolved` of its own, and a hold on such a supporter keeps
+  the defeater standing. A defeater that is not defeated keeps the node it
+  hangs from unestablished, whether or not the defeater has any approval.
+  Defeating a supporter is necessary, not sufficient: a defeater whose
+  supporters are all defeated still needs its own defeater. A defeater past
+  its `until:` can no longer be defeated and goes on blocking.
 - A defeater removed from the source, taken out of a `defeaters:` list, or
   reworded leaves its holds in force by the rule above, so each node it hung
   from stays unestablished until they are released — including a node that
@@ -367,8 +378,8 @@ UI alike.
   (missing / stale / on hold / defeater standing / expired / evidence
   mismatch), not nodes failing solely through the nodes they list. A hold
   whose addressed node is gone is listed with the node it is now in force on.
-  One with no surviving ancestor is listed on its own until it is released,
-  also after a reviewer has abstained on it.
+  One that fails the overall result is listed on its own until it is released
+  or reattached, also after a reviewer has abstained on it.
 - What eval reads: the working tree and the git history reachable from HEAD,
   and nothing else — no clock, no network. A commit's ancestors are part of
   what the commit is, so the same working tree on the same commit evaluates

@@ -85,10 +85,11 @@ The local view is the unit both surfaces present a node in. It is what an approv
   standing, `until:` expired, evidence missing, evidence failed) — or unestablished only because something
   below it is.
 - A hold whose own node is gone is named Hold without a target, wherever it is listed.
-- A hold that has lost its node and every recorded ancestor is in force on no node and fails the overall
-  result: every node still carries its status, but the argument is not shown as established, and the page says
-  which holds are the cause. Such a hold stays listed until it is released, also after a reviewer has abstained
-  on it.
+- A hold fails the overall result when it is in force on no node, or when one of its branches was lost: the
+  node that listed the held node is gone and nothing recorded above it survives (`spec.md`, Evaluation
+  semantics). Every node still carries its status, but the argument is not shown as established, and the page
+  says which holds are the cause and, for a lost branch, which node it ended at. Such a hold stays listed until
+  it is released or reattached, also after a reviewer has abstained on it.
 - This status is what is shown wherever a node is named with a state: a card, a local view's header, a listed
   node in the local view of the node that lists it, a sidebar entry, a hover preview. It is always spelled out;
   colour repeats it and never carries it alone.
@@ -129,13 +130,15 @@ The local view is the unit both surfaces present a node in. It is what an approv
 
 ### Holds without a target come first
 
-A hold that has lost its node and every recorded ancestor turns up in no target's local view, so a session
-starts with them. Each is shown with who placed it, its comment and the text as it was, and offers three
-operations.
+A hold that fails the overall result — in force on no node, or with a lost branch — is not dealt with in any
+one target's local view, so a session starts with them. Each is shown with who placed it, its comment and the
+text as it was, and offers three operations.
 
 - Release hold ends it.
 - Reattach hold places it on a node the reviewer chooses, among the nodes of the hold's side: a new hold that
-  quotes the old one, and a release of the old one that names the new (`spec.md`, Recording).
+  quotes the old one, and a release of the old one that names the new (`spec.md`, Recording). For a hold with a
+  lost branch, the node it is still in force on is among the choices; choosing it keeps the hold where it is
+  and records its place afresh.
 - Abstain leaves it in force. The session goes on to the queue, since the evaluation still runs, and the
   reviewer is not asked about that hold again; it stays in the list.
 

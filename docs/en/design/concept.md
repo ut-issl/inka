@@ -63,7 +63,8 @@ inka makes the argument, its approvals, its objections, and their invalidation
    approval, its mode's condition (every supporter established, or the evidence
    passing), no hold in force on it, and every one of its defeaters defeated.
    A defeater is *defeated* when its own local view is approved, at least one
-   of its defeaters is established, and no hold is in force on it. eval reads the
+   of its defeaters is established, no hold is in force on it, and every one
+   of its supporters is defeated as well. eval reads the
    working tree and the git history reachable from HEAD — no clock, no
    network — so the same working tree on the same commit always evaluates
    identically.
