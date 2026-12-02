@@ -133,6 +133,21 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   support in one place and defeat in another.
 - A cycle over the `supporters:` and `defeaters:` edges taken together is a
   `check` error.
+- How to write "and" and "or". The two lists have one reading on every node:
+  the supporters are needed together, and any one defeater is enough against
+  it (see [Evaluation semantics](#evaluation-semantics)). What the lists do
+  not say directly is written with the same two lists:
+  - Grounds either of which is enough against a claim: separate defeaters of
+    the claim, not supporters of one defeater. Supporters of one defeater are
+    grounds it needs together, so it falls when one of them falls.
+  - Answers that only together answer a counterclaim: one structure hung from
+    it as a defeater, with the answers as its supporters. Separate defeaters
+    of a counterclaim are answers any one of which is enough.
+  - Supporters any one of which would be enough for a claim: not written. See
+    [core idea 5](concept.md#core-ideas).
+  - A node shared by id must be on one side wherever it is listed: an answer
+    can be shared with claim-side nodes anywhere in the tree, a ground of a
+    counterclaim only with other counterclaims.
 - The side is nowhere in the source, so the language server shows it: an inlay
   hint before each block's keyword reads `(claim)` or `(defeater)`, as in
   `(defeater) fiat <id> {`. A block whose side is not determined — it is
