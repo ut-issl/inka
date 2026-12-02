@@ -164,10 +164,12 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
 | 場面 | 出す操作 |
 | --- | --- |
 | claim の側のノード | Accept、Place hold、Abstain |
-| defeater の側で、defeater がまだ吊るされていないノード | Place hold、Abstain、Answer defeater |
-| defeater の側で、defeater が吊るされているノード | Mark resolved、Not resolved、Abstain |
+| defeater の側で、まだ何も並べていないノード | Place hold、Abstain、Answer defeater |
+| defeater の側で、supporter か defeater を並べているノード | Mark resolved、Not resolved、Abstain |
 
-- まだ何も答えていない defeater には Mark resolved を出さない: 記録しても退けられないからである。
+- 何も並べていない defeater の側のノードには Mark resolved を出さない: 何も吊るされていなければ、退けられない
+  からである。ノードを並べたあとは、Mark resolved が判断を記録し、並べているノードの 1 つが正の状態に
+  なったとき(根拠が退けられたか、答えが成立したとき)に、そのノードは退けられる。
 - Not resolved は hold を、Mark resolved は `resolved` を、Accept は `accept` を記録する。
 - そのほかの操作の名前は、Change decision、Release hold、Raise defeater(このノードに defeater を書く)、
   Answer defeater(defeater に defeater を吊るす)、Turn into defeater(hold から defeater を書き、

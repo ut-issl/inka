@@ -168,10 +168,12 @@ The words say what an operation means in the place it is offered.
 | Situation | Offered |
 | --- | --- |
 | A claim-side node | Accept, Place hold, Abstain |
-| A defeater-side node with no defeater hung from it yet | Place hold, Abstain, Answer defeater |
-| A defeater-side node with a defeater hung from it | Mark resolved, Not resolved, Abstain |
+| A defeater-side node that lists nothing yet | Place hold, Abstain, Answer defeater |
+| A defeater-side node that lists a supporter or a defeater | Mark resolved, Not resolved, Abstain |
 
-- Mark resolved is not offered on a defeater that nothing answers yet: it could not defeat it.
+- Mark resolved is not offered on a defeater-side node that lists nothing: with nothing hung from it, it cannot
+  be defeated. Once it lists a node, Mark resolved records the judgement, and the node is defeated when one of
+  the nodes it lists is in a good state — a ground of it defeated, or an answer to it established.
 - Not resolved records a hold; Mark resolved records a `resolved`; Accept records an `accept`.
 - The other operations are named Change decision, Release hold, Raise defeater (write a defeater on this node),
   Answer defeater (hang a defeater from a defeater), Turn into defeater (write a defeater from a hold and

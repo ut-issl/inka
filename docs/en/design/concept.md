@@ -59,14 +59,16 @@ inka makes the argument, its approvals, its objections, and their invalidation
    to one version of the text: it stays in force until a `release` record ends
    it with a reason, across edits, renames and the removal of the node it was
    raised on. No quorum overrides a hold, and nothing but a release ends one.
-   `established` is a fixpoint over the DAG: a claim-side node needs its own
-   approval, its mode's condition (every supporter established, or the evidence
-   passing), no hold in force on it, and every one of its defeaters defeated.
-   A defeater is *defeated* when its own local view is approved, at least one
-   of its defeaters is established, no hold is in force on it or on any of
-   its defeaters, and every one of its supporters is defeated as well. eval
-   reads the
-   working tree and the git history reachable from HEAD — no clock, no
+   The good state of a node — `established` on the claim side, *defeated* on
+   the defeater side — is a fixpoint over the DAG, decided by one rule: the
+   judgement on the node itself (an approval, and no hold in force on it) ∧
+   the condition on the nodes it lists. That condition is an **and** on the
+   claim side — every supporter and every defeater it lists is in a good
+   state, and a bind's evidence passes — and an **or** on the defeater side:
+   one ground of the counterclaim defeated, or one answer to it established,
+   is enough. A defeater that lists nothing can therefore never be defeated,
+   which is why it stops its claim from the moment it is written. eval reads
+   the working tree and the git history reachable from HEAD — no clock, no
    network — so the same working tree on the same commit always evaluates
    identically.
 

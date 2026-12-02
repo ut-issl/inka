@@ -343,45 +343,54 @@ UI alike.
   keeps its hold by rule 1. Reattaching the hold (see
   [Recording](#recording)) records its place afresh and ends the failure.
 
-  A node a hold is in force on stops every node that lists it, in all four
-  positions: a held supporter of a claim keeps the claim unestablished, a
-  held defeater of a claim cannot be defeated, a held supporter of a defeater
-  cannot be defeated and so keeps the defeater standing, and a held defeater
-  of a defeater keeps that defeater standing even when another of its
-  defeaters is established.
-
   A hold therefore cannot be shaken off by unlisting, removing or renaming
-  nodes: each node that listed the held node stays unestablished until the
-  hold is released, even when the held node lives on under another parent;
-  when a lister is removed too, the nodes that listed that lister take its
-  place; and when there is none to take its place, the overall result fails.
-  Tags play no part in this; they exist to find holds.
-- established, for a claim-side node: fiat = satisfied fiat approval;
-  structure = satisfied structure approval ∧ all supporters established;
-  bind = satisfied bind approval ∧ evidence match; objective = satisfied
-  objective approval ∧ all supporters established (each root's wording is
-  agreed inside inka like any other contract) — and, for every mode, ∧ no hold
-  in force on the node ∧ every defeater of the node defeated.
-- defeated, for a defeater-side node: a satisfied approval of its own local
-  view (`resolved`) ∧ at least one of its defeaters established ∧ no hold in
-  force on it or on any of its defeaters ∧ every one of its supporters
-  defeated. One established defeater is enough to answer a counterclaim, and
-  a further defeater that is merely unestablished does not matter; but one
-  that is held does, since a held node stops every node that lists it, and
-  the counterclaim stands until that hold is released. The last condition
-  mirrors the claim side: a counterclaim is not answered while a ground it
-  rests on still stands, so each supporter of a defeater needs an established
-  defeater and a `resolved` of its own, and a hold on such a supporter keeps
-  the defeater standing. A defeater that is not defeated keeps the node it
-  hangs from unestablished, whether or not the defeater has any approval.
-  Defeating a supporter is necessary, not sufficient: a defeater whose
-  supporters are all defeated still needs its own defeater. A defeater past
-  its `until:` can no longer be defeated and goes on blocking.
+  nodes: the hold moves onto each node that listed the held node and no longer
+  does, and stays there until it is released, even when the held node lives on
+  under another parent; when a lister is removed too, the nodes that listed
+  that lister take its place; and when there is none to take its place, the
+  overall result fails. Tags play no part in this; they exist to find holds.
+- The good state. Every node is in a *good state* or not: for a claim-side
+  node the good state is called *established*, for a defeater-side node
+  *defeated*. One rule decides it for both sides:
+
+  good state = the judgement on the node itself ∧ the condition on what it lists
+
+  - The judgement on the node itself: a satisfied approval of its local view
+    (`accept` on the claim side, `resolved` on the defeater side) and no hold
+    in force on the node.
+  - The condition on what it lists, supporters and defeaters alike: a
+    claim-side node needs **every** node it lists to be in a good state (and);
+    a defeater-side node needs **at least one** node it lists to be in a good
+    state (or). A bind also needs its evidence to match.
+
+  A claim stands only when all that supports it stands and nothing against it
+  does; a counterclaim falls as soon as one ground it rests on falls or one
+  answer to it stands. What follows from the rule, without further rules:
+  - A fiat that lists nothing is established by its approval alone: an and
+    over nothing holds. Each root's wording is agreed inside inka like any
+    other contract.
+  - A defeater that lists nothing cannot be defeated, whatever is recorded on
+    it: an or over nothing fails. So a defeater stops the node it hangs from
+    from the moment it is written, with or without an approval of its own,
+    until something is hung from it and that something is in a good state.
+  - One established answer defeats a counterclaim; so does one defeated
+    ground. The other nodes it lists need not be in a good state.
+  - A hold makes the judgement on its own node fail, and nothing else. Whether
+    the node above is stopped follows from the rule: in an and position it
+    is, in an or position it is not when another listed node is in a good
+    state. A hold that stops nothing above it is still in force on its node,
+    still listed, and still needs a release to end.
+  - A node past its `until:` has no approval that counts, so it is not in a
+    good state: an expired defeater can no longer be defeated and goes on
+    blocking.
 - A defeater removed from the source, taken out of a `defeaters:` list, or
-  reworded leaves its holds in force by the rule above, so each node it hung
-  from stays unestablished until they are released — including a node that
-  dropped it from its list while another node still lists it. Releasing every
-  hold on a defeater is how removing it is allowed.
+  reworded leaves its holds in force by the rule for holds, so each node it
+  hung from carries them and is not in a good state until they are released —
+  including a node that dropped it from its list while another node still
+  lists it. Releasing every hold on a defeater is how removing it is allowed.
+  Unlisting a held node can therefore stop a node that was not stopped while
+  it listed it — a held answer beside an established one, say. That errs on
+  the safe side, and the release that clears it says why the node was dropped.
 - Adding a defeater to a node expires that node's own approvals and no other
   record; every hold stays in force.
 - An argument with unapproved nodes, holds in force and undefeated defeaters
