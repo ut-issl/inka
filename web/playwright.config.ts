@@ -26,10 +26,16 @@ import { defineConfig, devices } from '@playwright/test'
 const READ_ONLY = { serve: 'http://127.0.0.1:8787', frontend: 'http://localhost:5187' }
 const RECORDING = { serve: 'http://127.0.0.1:8788', frontend: 'http://localhost:5188' }
 
-/** The dev server in front of one `inka serve`. */
+/**
+ * The dev server in front of one `inka serve`.
+ *
+ * Vite refuses a second dev server for the same project unless it is told to
+ * skip that check, and the two pairs are two dev servers on this project by
+ * design.
+ */
 function frontend(pair: typeof READ_ONLY) {
   return {
-    command: `npm run dev -- --port ${new URL(pair.frontend).port} --strictPort`,
+    command: `npm run dev -- --port ${new URL(pair.frontend).port} --strictPort --bypass-lock`,
     url: pair.frontend,
     env: { INKA_SERVE: pair.serve },
     reuseExistingServer: false,
