@@ -376,7 +376,10 @@ UI alike.
   - The condition on what it lists, supporters and defeaters alike: a
     claim-side node needs **every** node it lists to be in a good state (and);
     a defeater-side node needs **at least one** node it lists to be in a good
-    state (or). A bind also needs its evidence to match.
+    state (or). The evidence of a bind counts as one more thing the bind
+    lists, on the side of a supporter: a claim-side bind needs its evidence to
+    match as well, and for a defeater-side bind evidence that does not match
+    is one of the things of which one is enough.
 
   A claim stands only when all that supports it stands and nothing against it
   does; a counterclaim falls as soon as one ground it rests on falls or one
@@ -388,8 +391,12 @@ UI alike.
     it: an or over nothing fails. So a defeater stops the node it hangs from
     from the moment it is written, with or without an approval of its own,
     until something is hung from it and that something is in a good state.
+    A bind is the one exception to "lists nothing": its evidence is a ground
+    it rests on, so a defeater-side bind whose evidence does not match can be
+    defeated by a `resolved` alone.
   - One established answer defeats a counterclaim; so does one defeated
-    ground. The other nodes it lists need not be in a good state.
+    ground, and so does the failing evidence of a counterclaim that is a
+    bind. The other nodes it lists need not be in a good state.
   - A hold makes the judgement on its own node fail, and nothing else. Whether
     the node above is stopped follows from the rule: in an and position it
     is, in an or position it is not when another listed node is in a good
@@ -399,10 +406,14 @@ UI alike.
     good state: an expired defeater can no longer be defeated and goes on
     blocking.
 - A defeater removed from the source, taken out of a `defeaters:` list, or
-  reworded leaves its holds in force by the rule for holds, so each node it
-  hung from carries them and is not in a good state until they are released —
-  including a node that dropped it from its list while another node still
-  lists it. Releasing every hold on a defeater is how removing it is allowed.
+  reworded leaves its holds in force by the rule for holds. Where they are in
+  force follows from that rule: a defeater reworded under its id is still the
+  node the holds are addressed to, so they stay on it; a defeater removed, or
+  given a new id and a new text at once, leaves no successor, so each node it
+  hung from carries them; and a node that dropped it from its list carries
+  them too, while they also stay on the defeater another node still lists. A
+  node that carries them is not in a good state until they are released.
+  Releasing every hold on a defeater is how removing it is allowed.
   Unlisting a held node can therefore stop a node that was not stopped while
   it listed it — a held answer beside an established one, say. That errs on
   the safe side, and the release that clears it says why the node was dropped.

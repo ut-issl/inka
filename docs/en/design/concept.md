@@ -74,8 +74,11 @@ inka makes the argument, its approvals, its objections, and their invalidation
    claim side — every supporter and every defeater it lists is in a good
    state, and a bind's evidence passes — and an **or** on the defeater side:
    one ground of the counterclaim defeated, or one answer to it established,
-   is enough. A defeater that lists nothing can therefore never be defeated,
-   which is why it stops its claim from the moment it is written. eval reads
+   is enough. The evidence of a bind counts like a supporter on both sides,
+   so for a counterclaim that is a bind, evidence that does not pass is
+   enough as well. A defeater that lists nothing and has no evidence to fail
+   can therefore never be defeated, which is why it stops its claim from the
+   moment it is written. eval reads
    the working tree and the git history reachable from HEAD — no clock, no
    network — so the same working tree on the same commit always evaluates
    identically.

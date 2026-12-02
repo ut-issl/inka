@@ -144,8 +144,8 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
 1 つの対象は決まった順序で進める。ノードへの判断と、それぞれの異議の扱いを、別々に記録される手順にする
 ためである。
 
-1. 局所ビューを見せ、判断を選ばせる: Accept(defeater の側のノードでは Mark resolved)、Place hold、
-   Abstain のいずれか。あわせて、そのノードに defeater をいくつでも足せる。defeater を足すと局所ビューが
+1. 局所ビューを見せ、判断を選ばせる: 後述「言葉」節の表が、そのノードの場面に対して挙げる操作である。
+   あわせて、そのノードに defeater をいくつでも足せる。defeater を足すと局所ビューが
    変わるので、新しい defeater を含めた局所ビューを見せ直し、判断をもう一度選ばせる: 有効な判断は、
    最後に見せた局所ビューに対して下されたものであり、判断が名指すのはそのビューのハッシュである。
 2. 足した defeater を記録する。判断が hold か abstain であれば、それも記録する。
@@ -164,12 +164,13 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
 | 場面 | 出す操作 |
 | --- | --- |
 | claim の側のノード | Accept、Place hold、Abstain |
-| defeater の側で、まだ何も並べていないノード | Place hold、Abstain、Answer defeater |
-| defeater の側で、supporter か defeater を並べているノード | Mark resolved、Not resolved、Abstain |
+| defeater の側で、まだ何も並べておらず、bind でもないノード | Place hold、Abstain、Answer defeater |
+| defeater の側で、supporter か defeater を並べているノード、または bind | Mark resolved、Not resolved、Abstain |
 
-- 何も並べていない defeater の側のノードには Mark resolved を出さない: 何も吊るされていなければ、退けられない
-  からである。ノードを並べたあとは、Mark resolved が判断を記録し、並べているノードの 1 つが正の状態に
-  なったとき(根拠が退けられたか、答えが成立したとき)に、そのノードは退けられる。
+- 何も並べておらず、bind でもない defeater の側のノードには Mark resolved を出さない: 何も吊るされておらず、
+  崩れる証拠もなければ、退けられないからである。それ以外では、Mark resolved が判断を記録する。ノードが
+  退けられるのは、その判断が有効で、ノードに hold が効いておらず、かつ次のどれか 1 つが成り立つときである:
+  根拠の 1 つが退けられている、答えの 1 つが established である、bind の証拠が pass していない。
 - Not resolved は hold を、Mark resolved は `resolved` を、Accept は `accept` を記録する。
 - そのほかの操作の名前は、Change decision、Release hold、Raise defeater(このノードに defeater を書く)、
   Answer defeater(defeater に defeater を吊るす)、Turn into defeater(hold から defeater を書き、

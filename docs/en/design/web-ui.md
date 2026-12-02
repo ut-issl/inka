@@ -147,8 +147,8 @@ text as it was, and offers three operations.
 One target is taken in a fixed order, so that the judgement on the node and the handling of each objection are
 separate, recorded steps.
 
-1. The local view is shown and the judgement is offered: Accept (Mark resolved on a defeater-side node), Place
-   hold, or Abstain. Any number of defeaters can be added to the node here. Adding one changes the local view,
+1. The local view is shown and the judgement is offered: the operations the table under [Words](#words) gives
+   for the node's situation. Any number of defeaters can be added to the node here. Adding one changes the local view,
    so the view is shown again with the new defeater in it and the judgement is offered again: the judgement
    that stands is the one made on the view as it was last shown, and that view's hash is the one it names.
 2. The defeaters that were added are recorded. The judgement is recorded if it was a hold or an abstain.
@@ -168,12 +168,14 @@ The words say what an operation means in the place it is offered.
 | Situation | Offered |
 | --- | --- |
 | A claim-side node | Accept, Place hold, Abstain |
-| A defeater-side node that lists nothing yet | Place hold, Abstain, Answer defeater |
-| A defeater-side node that lists a supporter or a defeater | Mark resolved, Not resolved, Abstain |
+| A defeater-side node that lists nothing yet and is not a bind | Place hold, Abstain, Answer defeater |
+| A defeater-side node that lists a supporter or a defeater, or is a bind | Mark resolved, Not resolved, Abstain |
 
-- Mark resolved is not offered on a defeater-side node that lists nothing: with nothing hung from it, it cannot
-  be defeated. Once it lists a node, Mark resolved records the judgement, and the node is defeated when one of
-  the nodes it lists is in a good state — a ground of it defeated, or an answer to it established.
+- Mark resolved is not offered on a defeater-side node that lists nothing and is not a bind: with nothing hung
+  from it and no evidence to fail, it cannot be defeated. Otherwise Mark resolved records the judgement. The
+  node is defeated when that judgement stands with no hold in force on the node, and one thing it rests on or
+  is answered by is settled against it: a ground of it defeated, an answer to it established, or, for a bind,
+  its evidence not passing.
 - Not resolved records a hold; Mark resolved records a `resolved`; Accept records an `accept`.
 - The other operations are named Change decision, Release hold, Raise defeater (write a defeater on this node),
   Answer defeater (hang a defeater from a defeater), Turn into defeater (write a defeater from a hold and
