@@ -274,6 +274,12 @@ fiat <id> {
   しまう。rename されただけのノードは、規則 1 で hold を保つ。hold を付け直す(前述「記録」節)と、
   その置き場所があらためて記録され、不合格は解ける。
 
+  hold が効いているノードは、それを並べているすべてのノードを止める。4つの位置のどれでも
+  同じである: claim の supporter に hold があれば、その claim は未確立のままである。claim の
+  defeater に hold があれば、その defeater は退けられない。defeater の supporter に hold が
+  あれば、その supporter は退けられず、defeater は立ち続ける。defeater の defeater に hold が
+  あれば、ほかの defeater が established であっても、その defeater は立ち続ける。
+
   したがって、hold は、ノードをリストから外しても、消しても、rename しても振り払えない:
   hold されたノードを並べていた各ノードは、hold されたノードが別の親の下で残っていても、
   hold が解除されるまで未確立のままである。並べていたノードも消されたときは、そのノードを
@@ -285,8 +291,11 @@ fiat <id> {
   inka の中で合意される)。どのモードでも、これに加えて ∧ そのノードに hold が効いていない
   ∧ そのノードの defeater がすべて退けられている。
 - 退けられる(defeater の側のノード): 自身の局所ビューへの有効な承認(`resolved`)∧ 自身の
-  defeater の1つ以上が established ∧ 自身に hold が効いていない ∧ 自身の supporter がすべて
-  退けられている。最後の条件は claim の側の裏返しである: 反論は、それが拠って立つ根拠が
+  defeater の1つ以上が established ∧ 自身にも、自身の defeater のどれにも hold が効いて
+  いない ∧ 自身の supporter がすべて退けられている。反論に答えるには、established な
+  defeater が1つあれば足り、ほかの defeater が未確立であるだけなら問題にならない。しかし、
+  hold のある defeater は問題になる: hold のあるノードは、それを並べているすべてのノードを
+  止めるので、その hold が解除されるまで反論は立ち続ける。最後の条件は claim の側の裏返しである: 反論は、それが拠って立つ根拠が
   立っているあいだは答えられていない。したがって、defeater の supporter のそれぞれに、
   established な defeater と、それ自身への `resolved` が要り、そのような supporter への hold は
   defeater を立たせ続ける。退けられていない defeater は、defeater 自身に承認があるかどうかに

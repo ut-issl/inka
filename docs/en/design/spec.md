@@ -343,6 +343,13 @@ UI alike.
   keeps its hold by rule 1. Reattaching the hold (see
   [Recording](#recording)) records its place afresh and ends the failure.
 
+  A node a hold is in force on stops every node that lists it, in all four
+  positions: a held supporter of a claim keeps the claim unestablished, a
+  held defeater of a claim cannot be defeated, a held supporter of a defeater
+  cannot be defeated and so keeps the defeater standing, and a held defeater
+  of a defeater keeps that defeater standing even when another of its
+  defeaters is established.
+
   A hold therefore cannot be shaken off by unlisting, removing or renaming
   nodes: each node that listed the held node stays unestablished until the
   hold is released, even when the held node lives on under another parent;
@@ -357,7 +364,11 @@ UI alike.
   in force on the node ∧ every defeater of the node defeated.
 - defeated, for a defeater-side node: a satisfied approval of its own local
   view (`resolved`) ∧ at least one of its defeaters established ∧ no hold in
-  force on it ∧ every one of its supporters defeated. The last condition
+  force on it or on any of its defeaters ∧ every one of its supporters
+  defeated. One established defeater is enough to answer a counterclaim, and
+  a further defeater that is merely unestablished does not matter; but one
+  that is held does, since a held node stops every node that lists it, and
+  the counterclaim stands until that hold is released. The last condition
   mirrors the claim side: a counterclaim is not answered while a ground it
   rests on still stands, so each supporter of a defeater needs an established
   defeater and a `resolved` of its own, and a hold on such a supporter keeps
