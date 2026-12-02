@@ -112,8 +112,9 @@ inka makes the argument, its approvals, its objections, and their invalidation
    value precisely invalidates every contract that references it.
 
 8. **Records are auditable.** Records are append-only jsonl, one
-   self-contained record per line, signed with the approver's key and carrying
-   the phase at the time of the judgement. A line, once written, is never
+   self-contained record per line, carrying the phase at the time of the
+   judgement, the place it was made, and — when signed — the signature and the
+   certificate of the key that made it. A line, once written, is never
    changed or removed: a correction is a further record with a reason, and the
    earlier one stays readable. The local view a record refers to is stored
    beside it, so what was judged can be read without the history. The history
@@ -121,6 +122,27 @@ inka makes the argument, its approvals, its objections, and their invalidation
    missing now stops the evaluation. A shared record is a line in a commit on a
    shared branch, and its finality rests on git and on the branch protection of
    the hosting service.
+
+9. **Whose judgement it is can be checked, and nothing is kept to check it.**
+   A person logs in with GitHub or Google and receives a short-lived
+   certificate for a key that stays on their device; a signed record carries
+   that certificate, so it can be verified offline against the issuer's public
+   key that ships with inka. The repository holds no table of keys, and inka
+   does not decide who may be an approver: that is left to whoever controls
+   what gets into the repository. A record can also be written unsigned, under
+   a name that is merely given; it is shown as not verified, and a project's
+   policy can say that such records do not count — as an approval, as a hold,
+   or as a release alike. What needs "now" — an expired certificate, a stopped
+   key — is checked online, before a shared branch, not by eval.
+
+10. **A review is one thing, wherever it is held.** In a terminal, in a
+    browser beside a working tree, and in a browser on a phone that has neither
+    git nor a key file, the same core accepts the same operations in the same
+    order under the same rules. The browser on its own reads and writes a
+    branch on GitHub as the others read and write the working tree, and what a
+    reviewer decides there reaches the author as records on the branch the
+    author works on. The author, a person or an LLM, answers by changing the
+    argument, and the reviewer then looks again only at what changed.
 
 ## Lifecycle
 

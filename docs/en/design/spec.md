@@ -155,7 +155,8 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 - A defeater in the source that is not *registered* is a `check` error (see
   [Recording](#recording)): a defeater lives in the source, where it can be
   removed without a trace, so each one is mirrored by a record. A defeater is
-  registered when some hold record, released or not, either is addressed to its
+  registered when some hold record that counts (see [Identity](#identity)),
+  released or not, either is addressed to its
   id or holds a text whose kind and hash equal the defeater's. A rename that
   leaves the text alone therefore keeps the registration, and a released hold
   stays released. A defeater whose id and text have both changed is a new
@@ -164,11 +165,13 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 ## Project layout
 
 - `inka.toml`: `[project] name`; `[phases] order` (total order) + `current`
-  (validated against order); `[values] files`. Unknown keys are rejected.
+  (validated against order); `[values] files`; and the version of inka the
+  project uses (see [Entrances](#entrances)). Unknown keys are rejected.
 - The argument is read by convention: every `*.inka` under `argument/`.
-- Records live under `records/`: one `<name>.jsonl` per approver, the
-  registered public keys in `allowed_signers`, and the stored local views in
-  `views/` (see [Records](#records-v2)).
+- Records live under `records/`: one `<name>.jsonl` per approver, and the
+  stored local views in `views/` (see [Records](#records-v2)). The repository
+  holds no table of keys: whose key a record was signed with is carried by the
+  record itself (see [Identity](#identity)).
 - Values files are TOML maps; top-level keys match the identifier grammar, so
   every key is referenceable as `{$key}`. A string value is taken verbatim; any
   other TOML value — numbers, booleans, arrays, tables (e.g. a vector
@@ -225,12 +228,16 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 
 ## Records (v2)
 
-- Labels. Four state a judgement: `accept` ("here the project is in a good
-  state", on a claim-side node), `resolved` (the same, on a defeater-side node:
-  the defeaters hung from this counterclaim have answered it), `hold` (not in a
-  good state, on either side) and `abstain` (no judgement). A fifth, `release`,
-  states no judgement: it ends the hold it refers to. An *approval* is an
-  accept or a resolved.
+- Labels. Four state a judgement. `accept` and `resolved` agree to the shape
+  of the argument in the local view — it fails to stand if one of its
+  defeaters stands, and if one of its supporters is missing — and say nothing
+  of the state of the nodes it lists: `accept`, on a claim-side node, that the
+  claim follows from its supporters taken together; `resolved`, on a
+  defeater-side node, that every ground listed is one the counterclaim cannot
+  do without and every answer listed, once established, answers it. `hold`
+  refuses that agreement, on either side, and `abstain` states no judgement. A
+  fifth, `release`, states no judgement: it ends the hold it refers to. An
+  *approval* is an accept or a resolved.
 - Fields: `v` (=2), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
   bind | fiat; where the record was addressed when it was written),
   `view_hash` (`"sha256:<hex>"`), `side` (claim | defeater, as it was when the
@@ -240,19 +247,26 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   abstain is on a hold), `ancestors` (the edges above the target when the
   record was written: a list of `[lister, listed]` id pairs, from the nodes
   that listed the target up to the roots), `tags` (the tags
-  the target carried then), `approver`, `key_id`, `timestamp` (RFC3339 UTC;
-  audit only — eval never reads it), `phase` (current phase at the time of the
-  record), `until` (approver-side reservation), `policy_hash`, `sig`. A release
-  and an abstain with `re` carry the `target`, `view_hash` and `side` of the
-  hold they refer to.
-- Canonical signing bytes: sorted-key compact JSON of the record minus `sig`;
-  absent optional fields serialize as `null`. The identifier of a record is the
-  SHA-256 of these bytes.
+  the target carried then), `approver`, `timestamp` (RFC3339 UTC; eval reads
+  it only to compare it with the validity of the record's certificate, never
+  with a clock), `phase` (current phase at the time of the
+  record), `until` (approver-side reservation), `policy_hash`, `entrance`
+  (where the record was made; see [Identity](#identity)), `key_id` (the
+  fingerprint of the signing key), `sig` and `cert` (the certificate of the
+  signing key). `key_id`, `sig` and `cert` are `null` on an unsigned record. A
+  release and an abstain with `re` carry the `target`, `view_hash` and `side`
+  of the hold they refer to.
+- Canonical bytes: sorted-key compact JSON of the record minus `sig` and
+  `cert`; absent optional fields serialize as `null`. The identifier of a
+  record is the SHA-256 of these bytes, signed or not, and the signature is
+  over the same bytes. `re` names a hold by its identifier, so the identifier
+  is fixed when the record is written: the certificate, which is renewed, is
+  not part of it, and `key_id` ties the record to its certificate. The
+  entrance and the approver name are signed, so neither can be rewritten on a
+  signed record.
 - Signature: `sig` is an SSH signature (sshsig, ed25519) over the canonical
-  bytes. Public keys are registered in `records/allowed_signers`, in
-  OpenSSH's allowed-signers format, with the approver name as the principal.
-  A record whose signature does not verify under the key registered for its
-  `approver` fails loudly, like a malformed line.
+  bytes, by the key that `cert` certifies. How it is verified, and what an
+  unsigned record is worth, is in [Identity](#identity).
 - jsonl, append-only, one file per approver (`records/<name>.jsonl`);
   a malformed line fails loudly with file and line; unknown fields are
   rejected. v1 records are not read: there is no compatibility with them.
@@ -273,8 +287,10 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 What may be recorded is decided in one place, for the command line and the Web
 UI alike.
 
-- A record is written only under the approver name that the signing key is
-  registered for.
+- A signed record is written under the approver name of the certificate on
+  the device. With no valid certificate, `inka review` and `inka serve` write
+  an unsigned record under the name given with `--as` (see
+  [Identity](#identity)).
 - A comment is required on a hold, on a release, and on any record whose
   target already has a record from the same approver. A first accept and a
   first abstain need none.
@@ -311,14 +327,141 @@ UI alike.
   further record with a reason.
 - Each defeater carries a hold from the moment it exists. A defeater written
   through the review receives the reviewer's hold with the comment
-  `raised in review`. `inka review`, when it starts, writes a hold on every
-  defeater in the source that is not registered (see [Sides](#sides)), under
-  the approver who started it, with the comment `registered from source`.
+  `raised in review`. A review session, in every entrance, writes when it
+  starts a hold on every defeater in the source that is not registered (see
+  [Sides](#sides)), under the approver of the session, with the comment
+  `registered from source`. On a branch whose author never started a review —
+  an LLM, say — the defeaters are registered under whoever reviews first.
 - A node can be judged from its own local view while its supporters and
   defeaters are still unestablished.
 
+## Identity
+
+A signed record is the judgement of a person whose GitHub or Google account
+was verified, and that can be checked from the record alone, offline. The steps
+are the same for everyone: log in to the provider, receive a certificate for
+the key on the device, sign records with that key.
+
+- Approver names. The approver of a signed record is the login name for a
+  person logged in with GitHub and the email address for one logged in with
+  Google. A GitHub login cannot contain `@`, so the two never collide. One
+  person recording under two accounts is two approvers.
+- inka does not decide who may be an approver. Anyone who logs in can record,
+  wherever the repository lives; whether a record gets into the repository is
+  decided by the permissions of the place that hosts it.
+- The device key. When a device has no signing key, inka makes one there; an
+  existing SSH key can be named instead. The private key never leaves the
+  device.
+- `inka auth` logs in to the provider — by a code shown in the terminal and
+  entered on the provider's page, so that the binary carries no application
+  secret — receives a certificate from the issuer, and stores it. From then on
+  `inka review` and `inka serve` write signed records as that approver.
+- The certificate. The issuer gives one to a device's public key only when it
+  has confirmed with the provider that the user logged in. It holds the public
+  key, a value that identifies the issuer's key, the provider, the account's
+  unchanging number (a name can be changed, and a freed name taken by someone
+  else), the approver name, a display name, and a period of validity, 30 days
+  by default. A certificate whose approver name differs from the record's
+  `approver` is not accepted. While the login lasts, inka renews the
+  certificate before it expires without asking the user, and while a valid
+  certificate is on the device, signing needs no network.
+- The display name is a label: the profile name of the account by default, or
+  one the user chooses, remembered on the device and not by the issuer. People
+  are shown by display name with the approver name beside it. It identifies no
+  one and plays no part in whether a record counts.
+- Verification. A signature is verified when all three hold: it verifies under
+  the key in `cert`; `cert` verifies under an issuer key; and the record's
+  `timestamp` lies within the certificate's validity. inka ships the issuer's
+  public keys, past ones included, and eval uses only those and the records in
+  the repository. A record whose signature does not verify fails loudly, like
+  a malformed line. Nothing asks the provider, so a record outlives the
+  account: a deleted or renamed account leaves its records verifiable, and a
+  name taken over later is told apart by the account number.
+- Unsigned records. They are shown as not verified wherever a judgement is
+  shown. With no policy, they count.
+- Records that do not count. A policy can say that unsigned records do not
+  count, and it can limit the entrances whose records count. A record such a
+  policy leaves out counts for nothing, whatever its label: not as an
+  approval, not as a hold, not as a release, and not as the registration of a
+  defeater. A hold is no exception, since otherwise anyone could stop a
+  project that requires signatures by giving a name. Records left out are
+  listed by eval and by the review, each with the reason; none is dropped
+  silently.
+- Signing again. A command lets a person take over unsigned holds as signed
+  ones. It offers each unsigned hold that no signed release refers to — an
+  unsigned release does not settle a hold, since it may have been recorded
+  freely — with the name it was recorded under, its comment, and the local
+  view it was placed on. For each hold chosen it appends a signed hold with
+  the same `target`, `view_hash`, `side`, `comment`, `ancestors` and `tags`,
+  under the approver of the certificate; the original line is left as it is.
+  The signer takes the hold on as their own judgement, because the name on an
+  unsigned record cannot be verified. Approvals, releases and abstains are not
+  signed again: an approval is given afresh on the local view.
+- The entrance. A record names where it was made: the Web UI opened directly
+  in a browser, `inka serve`, the interactive `inka review`, or command-line
+  arguments — the last being the one a person can use without looking at a
+  page. Every judgement is shown with its entrance. The value is written by
+  the inka that wrote the record, so a program that controls the user's device
+  can forge it; evidence that cannot be forged is left for later.
+- The check before a shared branch. eval is offline and a timestamp is
+  self-declared, so "now" is checked online, by a command meant for the checks
+  that guard a shared branch. For each signed record added, it confirms that
+  the certificate is valid now, that it is in the issuer's public log, and
+  that the key has not been stopped, and fails otherwise. A project that does
+  not run it, and eval on its own, do not stop such records.
+- Stopping a key. The owner of a lost or stolen device logs in to the
+  provider, sees the keys certified for the account, and stops one. The issuer
+  records the stop in its public log and certifies that key no more, and the
+  check above then stops its records. Records that key signed before are not
+  invalidated automatically: a command lists the records signed by a given
+  key, with target, label, time and commit, and people decide.
+- The issuer is run by the inka project. If its key were broken, a certificate
+  could be forged for anyone in every project, so: every certificate issued is
+  logged in public by its hash, the fingerprint of the key and the date, with
+  nothing that points at an account, which is what lets the check above reject
+  a forged one; the issuer stores only that log and, per key fingerprint, the
+  account number transformed with a secret of its own — no number, name,
+  address, token or origin of a connection; and only the issuer's function can
+  use the private key, changed only by those who can release inka, all with
+  two-factor authentication.
+
+## Entrances
+
+A review is held in one of three places, and they accept the same operations,
+in the same order, under the same rules. They differ in the screen, in what
+they read and write, and in whether an unsigned record can be written.
+
+| Entrance | Screen | Reads and writes | Signature |
+| --- | --- | --- | --- |
+| `inka review` | terminal | the working tree | signed with a certificate, unsigned without |
+| `inka serve` | Web UI | the working tree | the same |
+| the Web UI opened directly in a browser | Web UI | a branch on GitHub | always signed |
+
+- One core. Hashes, review states, evaluation results, the order of the queue
+  and what may be recorded are computed by the Rust core alone, built natively
+  and as Wasm from the same source. For the same input the two return the same
+  page and write the same record bytes but for the timestamp. The core has one
+  pair of entry points — make a page, apply an operation — and every screen
+  goes through it.
+- The store. The core reads and writes the project's files and the git history
+  through a port with two implementations: the working tree, and the GitHub
+  API. The check of record lines against the history goes through it too.
+- Every operation of the review — those on a hold that fails the overall
+  result, those in the order of one target, and those the words name (see the
+  [Web UI](web-ui.md)) — is available in all three, as is the registration of
+  defeaters when a session starts.
+- Locally, `inka review` and `inka serve` write to the working tree at once;
+  committing and pushing are left to the user. An `inka serve` that can sign
+  binds to a loopback address only.
+- The version. A project names the version of inka it uses in `inka.toml`.
+  The Web UI opened directly in a browser loads the core of that version; a
+  local inka of another version computes nothing and fails.
+
 ## Evaluation semantics
 
+- Only records that count are evaluated: a record the policy leaves out for
+  being unsigned or for its entrance (see [Identity](#identity)) is listed and
+  otherwise ignored, whatever its label.
 - An approval counts for a node iff: its kind and view_hash equal the node's
   (the id in the record is not compared, so a rename loses nothing and two
   nodes with the same local view share their approvals); its label fits the
@@ -427,7 +570,8 @@ UI alike.
   One that fails the overall result is listed on its own until it is released
   or reattached, also after a reviewer has abstained on it.
 - What eval reads: the working tree and the git history reachable from HEAD,
-  and nothing else — no clock, no network. A commit's ancestors are part of
+  and nothing else — no clock, no network. Signatures are verified with the
+  issuer keys that ship with inka. A commit's ancestors are part of
   what the commit is, so the same working tree on the same commit evaluates
   identically.
 - Record lines against the history: every record line present in a parent

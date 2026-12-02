@@ -26,6 +26,10 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 - **Who may release a hold.** The predicates are decided (`spec.md`,
   Recording), but they wait for the policy language. Until it exists the
   built-in rule applies: anyone may release.
+- **Which records count.** That a policy can leave out unsigned records and
+  limit the entrances is decided (`spec.md`, Identity); how it is written
+  waits for the policy language, as one mechanism with the release rules.
+  Until it exists every record counts.
 
 ## Evidence
 
@@ -59,10 +63,23 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 - **How git history is read.** eval reads the parent commits of HEAD. Whether
   it does so through a library or by calling `git` is undecided; settled by
   the work that implements the check.
-- **`--as` and the signing key.** The approver name must be the one the signing
-  key is registered under. Tentative: `--as` stays and is checked against the
-  key. Deriving the name from the key and dropping the flag is the
-  alternative; settled by the signature work.
+- **The form of a certificate.** An OpenSSH certificate is the leading
+  option. Also undecided: the spelling of the `entrance` values, where the
+  issuer's public log lives and how it is read, and the names of the commands
+  that sign a hold again and that check records before a shared branch.
+- **Login with Google.** Login with GitHub was tried from a terminal and from
+  a phone's browser. Login with Google has been tried from neither, and the
+  issuer itself — issuing, the log, stopping a key — has not been built.
+- **Replacing the issuer.** The issuer is the one the inka project runs. A
+  project naming an issuer of its own, or GitHub's identity tokens for
+  workflows standing in for certificates, are left for later; the certificate
+  identifies the issuer's key from the start so that neither changes its form.
+- **A key that needs a person for each signature.** The entrance can be
+  forged by a program that controls the device. A passkey in the browser or a
+  FIDO SSH key locally would make each signature need a touch; whether a
+  policy can require one, and what that costs a review on a phone, is open.
+- **The URL of a branch.** How the Web UI opened directly in a browser is told
+  which repository and branch to open is undecided.
 - **LLM-lint override UX.** A human override with a logged reason exists as a
   concept; its concrete interface is undecided.
 - **Large assumption sets at approval time.** How to present a large aggregated
