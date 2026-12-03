@@ -113,7 +113,7 @@ inka makes the argument, its approvals, its objections, and their invalidation
 
 8. **Records are auditable.** Records are append-only jsonl, one
    self-contained record per line, carrying the phase at the time of the
-   judgement, the place it was made, and — when signed — the signature and the
+   judgement, the front end it was made in, and — when signed — the signature and the
    certificate of the key that made it. A line, once written, is never
    changed or removed: a correction is a further record with a reason, and the
    earlier one stays readable. The local view a record refers to is stored
