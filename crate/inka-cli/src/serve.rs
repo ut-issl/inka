@@ -50,7 +50,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::extract::{Request, State};
-use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
@@ -77,6 +77,33 @@ const DEFAULT_HTTP_PORT: u16 = 80;
 
 /// Header a decision carries the session token in.
 const TOKEN_HEADER: &str = "x-inka-session";
+
+/// The content security policy every response carries.
+///
+/// The page may hold a token that can write to the repository and a key that
+/// signs, and it shows text its reviewer did not write. The viewer never
+/// interprets that text as markup; this policy is the browser holding the
+/// same line, should the viewer ever fail to. Nothing is allowed that the
+/// bundle does not need, and what it needs comes from this server alone:
+///
+/// - `default-src 'none'`: whatever is not named below is refused — images,
+///   media, frames, objects, workers and manifests among them. The bundle
+///   has none of its own, so text that names one loads nothing.
+/// - `script-src 'self'`: the bundle's own script file. No inline script, no
+///   event-handler attribute, no `javascript:` destination and no `eval`.
+/// - `style-src 'self'`: the bundle's own style sheet. No `<style>` element
+///   and no `style` attribute in markup; the positions the graph and the
+///   previews set go through the style object of an element, which a policy
+///   does not govern.
+/// - `font-src 'self'`: the typeface vendored into the bundle.
+/// - `connect-src 'self'`: the page, the session and a decision, on this
+///   server.
+/// - `base-uri 'none'`, `form-action 'none'`, `frame-ancestors 'none'`: what
+///   `default-src` does not cover. No `<base>` moves the bundle's relative
+///   addresses, no form posts anywhere, and no other page frames this one.
+const CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; \
+     font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; \
+     frame-ancestors 'none'";
 
 /// The viewer bundle `build.rs` found at compile time, as `(path, bytes)`.
 mod embedded {
@@ -285,7 +312,24 @@ pub fn run(
 /// is refused with 405 by the router itself rather than by a check someone
 /// has to remember to write. With one, the single `post` is added and the
 /// whole API sits behind [`guard`].
+///
+/// Every response leaves under [`CONTENT_SECURITY_POLICY`], wherever the
+/// bundle comes from and whatever was asked for: the policy is set on the
+/// router, not by each handler.
 fn router(app: App, assets: Assets) -> Router {
+    routes(app, assets).layer(middleware::map_response(with_content_security_policy))
+}
+
+/// Sets the policy on a response, replacing any it already names.
+async fn with_content_security_policy(mut response: Response) -> Response {
+    response.headers_mut().insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+    );
+    response
+}
+
+fn routes(app: App, assets: Assets) -> Router {
     let api = Router::new()
         .route(PAGE_PATH, get(page))
         .route(SESSION_PATH, get(session));
@@ -1247,6 +1291,137 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(body_of(response).await, "<title>inka</title>");
+    }
+
+    /// The policy a response carries, split into its directives.
+    fn policy_of(response: &axum::response::Response) -> Vec<(String, Vec<String>)> {
+        response
+            .headers()
+            .get(header::CONTENT_SECURITY_POLICY)
+            .expect("the response should carry a content security policy")
+            .to_str()
+            .expect("the policy should be text")
+            .split(';')
+            .map(|directive| {
+                let mut words = directive.split_whitespace().map(str::to_owned);
+                let name = words.next().expect("a directive has a name");
+                (name, words.collect())
+            })
+            .collect()
+    }
+
+    fn sources<'a>(policy: &'a [(String, Vec<String>)], directive: &str) -> &'a [String] {
+        policy
+            .iter()
+            .find(|(name, _)| name == directive)
+            .map_or(&[], |(_, sources)| sources.as_slice())
+    }
+
+    #[tokio::test]
+    async fn the_viewer_is_served_under_a_policy_that_allows_no_inline_script_and_no_other_origin()
+    {
+        // Arrange
+        let app = bundle_router(Assets::Embedded(BUNDLE));
+
+        // Act
+        let response = call(app, Method::GET, "/").await;
+
+        // Assert: what is not named is refused, and scripts come from this
+        // server only.
+        let policy = policy_of(&response);
+        assert_eq!(sources(&policy, "default-src"), ["'none'"]);
+        assert_eq!(sources(&policy, "script-src"), ["'self'"]);
+        // Nothing anywhere in the policy lets text act or names another
+        // origin: every source is this server or nothing.
+        for (directive, sources) in &policy {
+            for source in sources {
+                assert!(
+                    source == "'self'" || source == "'none'",
+                    "`{directive}` allows `{source}`"
+                );
+            }
+        }
+        // What `default-src` does not cover is closed by name.
+        for directive in ["base-uri", "form-action", "frame-ancestors"] {
+            assert_eq!(sources(&policy, directive), ["'none'"], "{directive}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_response_carries_the_policy_wherever_it_comes_from() {
+        // Arrange: a directory standing in for a built bundle, and a project.
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        std::fs::write(directory.path().join("index.html"), "<title>inka</title>")
+            .expect("the test bundle should be writable");
+        let on_disk = Assets::Directory(directory.path().to_path_buf());
+        let dir = project();
+
+        // Act
+        let responses = [
+            (
+                "the embedded entry point",
+                call(bundle_router(Assets::Embedded(BUNDLE)), Method::GET, "/").await,
+            ),
+            (
+                "an embedded asset",
+                call(
+                    bundle_router(Assets::Embedded(BUNDLE)),
+                    Method::GET,
+                    "/assets/app.js",
+                )
+                .await,
+            ),
+            (
+                "a bundle on disk",
+                call(bundle_router(on_disk), Method::GET, "/").await,
+            ),
+            (
+                "the page that says the bundle is missing",
+                call(bundle_router(Assets::None), Method::GET, "/").await,
+            ),
+            (
+                "the argument",
+                call(read_only(dir.path(), Assets::None), Method::GET, PAGE_PATH).await,
+            ),
+            (
+                "a refused method",
+                call(read_only(dir.path(), Assets::None), Method::POST, PAGE_PATH).await,
+            ),
+            (
+                "a recording server",
+                send(
+                    recording(dir.path()),
+                    Method::GET,
+                    SESSION_PATH,
+                    &[("host", HOST)],
+                    None,
+                )
+                .await,
+            ),
+            (
+                "a refused request to a recording server",
+                send(
+                    recording(dir.path()),
+                    Method::GET,
+                    SESSION_PATH,
+                    &[("host", "elsewhere.example")],
+                    None,
+                )
+                .await,
+            ),
+        ];
+
+        // Assert
+        for (what, response) in &responses {
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_SECURITY_POLICY)
+                    .map(|value| value.to_str().expect("the policy should be text")),
+                Some(CONTENT_SECURITY_POLICY),
+                "{what}"
+            );
+        }
     }
 
     #[test]
