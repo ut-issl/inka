@@ -42,6 +42,7 @@ use crate::evidence::EvidenceSet;
 use crate::hash::{InterfaceHash, LocalView, LocalViewError, ViewHash};
 use crate::manifest::PhasesSection;
 use crate::record::{InvalidTarget, Label, Record, RecordError, RecordFields, Target, Timestamp};
+use crate::storage::{Storage, WorkingTree};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
 /// Why a target needs a decision.
@@ -356,8 +357,12 @@ impl Decision {
 
 /// Who is deciding, and where their decisions are kept: everything a record
 /// needs besides the target, its hash, the decision and the instant.
-#[derive(Debug, Clone, Copy)]
-pub struct Reviewer<'a> {
+#[derive(Debug)]
+pub struct Reviewer<'a, S = WorkingTree> {
+    /// What the records are written through. A decision is recorded only if
+    /// everything read through it so far is unchanged, so the project the
+    /// decision is made on has to be loaded through it too.
+    pub storage: &'a S,
     /// The directory records append to, one file per approver.
     pub approvals_dir: &'a Path,
     /// Who is reviewing.
@@ -367,6 +372,14 @@ pub struct Reviewer<'a> {
     /// The project's current phase, which every record carries.
     pub phase: &'a str,
 }
+
+impl<S> Clone for Reviewer<'_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for Reviewer<'_, S> {}
 
 /// Why a decision was not recorded.
 #[derive(Debug, thiserror::Error)]
@@ -444,7 +457,8 @@ fn local_view_error(error: EvalError) -> DecideError {
 
 /// Builds the record of `decision` on `node` at `view_hash` and appends it to
 /// the reviewer's file: the one write path a decision has. Nothing existing
-/// is rewritten or removed.
+/// is rewritten or removed, and nothing is written if what was read through
+/// the reviewer's storage has changed since (see [`approvals::append`]).
 ///
 /// The instant is passed in rather than read here, so the core stays free of
 /// a clock.
@@ -453,8 +467,8 @@ fn local_view_error(error: EvalError) -> DecideError {
 ///
 /// Returns [`DecideError::Record`] when the fields do not make a valid record
 /// and [`DecideError::Store`] when the append fails.
-pub fn record_decision(
-    reviewer: &Reviewer<'_>,
+pub fn record_decision<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
     node: &ViewNode,
     view_hash: ViewHash,
     decision: Decision,
@@ -474,7 +488,7 @@ pub fn record_decision(
         Decision::Approve { comment } => Record::approve(fields, comment),
         Decision::Decline { comment } => Record::decline(fields, comment),
     }?;
-    approvals::append(reviewer.approvals_dir, &record)?;
+    approvals::append(reviewer.storage, reviewer.approvals_dir, &record)?;
     Ok(record)
 }
 
@@ -490,8 +504,8 @@ pub fn record_decision(
 /// Returns [`DecideError::UnknownTarget`] when the view has no such node,
 /// [`DecideError::Changed`] when `expected` is not the current hash, and
 /// otherwise whatever [`current_hash`] or [`record_decision`] return.
-pub fn decide(
-    reviewer: &Reviewer<'_>,
+pub fn decide<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
     view: &ArgumentView,
     evidence: &EvidenceSet,
     target: &str,
@@ -521,6 +535,7 @@ pub fn decide(
 mod tests {
     use super::*;
 
+    use crate::storage::InMemory;
     use crate::view::{Deadline, Evidence, NodeComments, ViewEdge};
 
     fn phases(current: &str) -> PhasesSection {
@@ -626,9 +641,13 @@ mod tests {
         queue.items.iter().map(|item| item.id.as_str()).collect()
     }
 
-    fn reviewer(dir: &Path) -> Reviewer<'_> {
+    /// Where the tests' reviewer keeps records, in an [`InMemory`] storage.
+    const STORE: &str = "project/approvals";
+
+    fn reviewer(storage: &InMemory) -> Reviewer<'_, InMemory> {
         Reviewer {
-            approvals_dir: dir,
+            storage,
+            approvals_dir: Path::new(STORE),
             approver: "iwata",
             key_id: None,
             phase: "M1",
@@ -647,11 +666,11 @@ mod tests {
     fn a_decision_is_appended_at_the_current_hash_under_the_reviewer() {
         // Arrange
         let view = chain();
-        let dir = tempfile::tempdir().expect("a temporary directory");
+        let storage = InMemory::new();
 
         // Act
         let record = decide(
-            &reviewer(dir.path()),
+            &reviewer(&storage),
             &view,
             &EvidenceSet::default(),
             "leaf",
@@ -665,7 +684,8 @@ mod tests {
         assert_eq!(record.view_hash(), hash_of(&view, "leaf"));
         assert_eq!(record.key_id(), "iwata");
         assert_eq!(record.phase(), "M1");
-        let stored = approvals::load_dir(dir.path()).expect("the store reads back");
+        let stored =
+            approvals::load_dir_with(Path::new(STORE), &storage).expect("the store reads back");
         assert_eq!(stored, [record]);
     }
 
@@ -673,12 +693,12 @@ mod tests {
     fn a_decision_on_content_that_changed_since_it_was_shown_is_refused_and_writes_nothing() {
         // Arrange: the hash on screen was the branch's, the target is the leaf.
         let view = chain();
-        let dir = tempfile::tempdir().expect("a temporary directory");
+        let storage = InMemory::new();
         let shown = hash_of(&view, "branch");
 
         // Act
         let error = decide(
-            &reviewer(dir.path()),
+            &reviewer(&storage),
             &view,
             &EvidenceSet::default(),
             "leaf",
@@ -694,7 +714,8 @@ mod tests {
             DecideError::Changed { expected, current, .. }
                 if expected == shown && current == hash_of(&view, "leaf")
         ));
-        let stored = approvals::load_dir(dir.path()).expect("the store reads back");
+        let stored =
+            approvals::load_dir_with(Path::new(STORE), &storage).expect("the store reads back");
         assert_eq!(stored, []);
     }
 
@@ -702,11 +723,11 @@ mod tests {
     fn a_decision_naming_the_current_hash_is_recorded() {
         // Arrange
         let view = chain();
-        let dir = tempfile::tempdir().expect("a temporary directory");
+        let storage = InMemory::new();
 
         // Act
         let result = decide(
-            &reviewer(dir.path()),
+            &reviewer(&storage),
             &view,
             &EvidenceSet::default(),
             "leaf",
@@ -730,10 +751,10 @@ mod tests {
             node("bound", Mode::Bind, "evidence says so", &[]),
             node("root", Mode::Objective, "the root claim", &["bound"]),
         ]);
-        let dir = tempfile::tempdir().expect("a temporary directory");
+        let storage = InMemory::new();
         let decide_on = |target: &str| {
             decide(
-                &reviewer(dir.path()),
+                &reviewer(&storage),
                 &view,
                 &EvidenceSet::default(),
                 target,

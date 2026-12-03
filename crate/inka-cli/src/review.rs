@@ -48,12 +48,13 @@ use inka_core::review::{
     self as core_review, BlockedReason, QueueItem, QueueState, ReviewQueue, Reviewer, derive_queue,
 };
 use inka_core::source::{Diagnostics, Error, SourceMap};
+use inka_core::storage::WorkingTree;
 use inka_core::view::{ArgumentView, Mode, Property, ViewNode};
 use inka_core::wire::{self, NodeData, Snapshot, Status};
 use termtree::{GlyphPalette, Tree};
 
 use crate::check::Outcome;
-use crate::load::load_project_view;
+use crate::load::load_project_view_with;
 use crate::render::render;
 
 /// What one `inka review` invocation was asked to do.
@@ -245,7 +246,10 @@ pub fn run(
     color: bool,
 ) -> io::Result<Outcome> {
     let screen = session.screen;
-    let Some(argument) = load_project_view(project_dir, err, color)? else {
+    // Everything is read through the storage the records are written
+    // through, so a decision is recorded only on the project as it was read.
+    let storage = WorkingTree::new(project_dir);
+    let Some(argument) = load_project_view_with(project_dir, &storage, err, color)? else {
         return Ok(Outcome::Failed);
     };
     let Argument {
@@ -254,12 +258,13 @@ pub fn run(
         view,
         ..
     } = &argument;
-    let records = match approvals::load_dir(&project_dir.join(APPROVALS_DIR)) {
+    let records = match approvals::load_dir_with(&project_dir.join(APPROVALS_DIR), &storage) {
         Ok(records) => records,
         Err(error) => return fail(&error.to_string(), err, color),
     };
     let approvals_dir = project_dir.join(APPROVALS_DIR);
     let context = Reviewer {
+        storage: &storage,
         approvals_dir: &approvals_dir,
         approver: &request.approver,
         key_id: request.key_id.as_deref(),
@@ -351,7 +356,8 @@ fn statuses_of(nodes: &[NodeData]) -> Statuses<'_> {
 /// snapshot the web UI is served, so the two surfaces say the same of a
 /// child.
 fn standing(argument: &Argument, context: &Reviewer<'_>) -> Result<Snapshot, String> {
-    let records = approvals::load_dir(context.approvals_dir).map_err(|error| error.to_string())?;
+    let records = approvals::load_dir_with(context.approvals_dir, context.storage)
+        .map_err(|error| error.to_string())?;
     wire::snapshot(argument, &records, Some(context.approver)).map_err(|error| error.to_string())
 }
 

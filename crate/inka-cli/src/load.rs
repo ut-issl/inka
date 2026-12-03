@@ -1,7 +1,7 @@
 //! Loading a project into the shared view, with every failure reported the way
 //! `inka check` reports it.
 //!
-//! The loading itself is the core's [`load_argument`]: one operation every
+//! The loading itself is the core's [`load_argument_with`]: one operation every
 //! presenter of an argument shares, so they cannot disagree about what counts
 //! as a presentable one. This module is its terminal face — it renders the
 //! findings to a stream and hands the argument on.
@@ -9,8 +9,9 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use inka_core::argument::{Argument, load_argument};
+use inka_core::argument::{Argument, load_argument_with};
 use inka_core::source::Diagnostics;
+use inka_core::storage::{DiskText, ReadText};
 use inka_core::view::ArgumentView;
 
 use crate::render::render;
@@ -46,7 +47,22 @@ pub fn load_project_view(
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Option<Argument>> {
-    match load_argument(project_dir) {
+    load_project_view_with(project_dir, &DiskText, err, color)
+}
+
+/// [`load_project_view`], reading the project through `reader`: a command
+/// that goes on to write passes the storage it writes through.
+///
+/// # Errors
+///
+/// Propagates any I/O error from writing to `err`.
+pub fn load_project_view_with(
+    project_dir: &Path,
+    reader: &dyn ReadText,
+    err: &mut impl Write,
+    color: bool,
+) -> io::Result<Option<Argument>> {
+    match load_argument_with(project_dir, reader) {
         Ok(argument) => {
             let diagnostics = Diagnostics {
                 errors: Vec::new(),
