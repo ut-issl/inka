@@ -32,6 +32,84 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct ProjectSection {
     pub name: String,
+    /// The version of inka the project uses, when it names one. An inka of
+    /// another version computes nothing for the project: see
+    /// [`Manifest::require_running_version`]. A project that names none is
+    /// computed by whichever inka reads it.
+    #[serde(default, rename = "inka-version")]
+    pub inka_version: Option<String>,
+}
+
+/// The version of the inka that is running, as a project names it in
+/// `project.inka-version`.
+///
+/// Every crate of the workspace carries the same version, so the core's own
+/// is the version of the binary that links it.
+pub const RUNNING_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A project names a version of inka other than the one that is running.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the project uses inka {project}, and this is inka {running}: \
+     run inka {project}, or change project.inka-version"
+)]
+pub struct VersionMismatch {
+    /// The version `inka.toml` names.
+    pub project: String,
+    /// The version of the running inka.
+    pub running: String,
+}
+
+impl Manifest {
+    /// Checks that the running inka is the version the project names.
+    ///
+    /// Called before anything is computed from the project: two versions of
+    /// inka may hash, evaluate or lay out the same files differently, so one
+    /// that is not the project's must not produce a result at all. A project
+    /// that names no version accepts any.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`VersionMismatch`] naming both versions when the project
+    /// names a version and it is not [`RUNNING_VERSION`].
+    pub fn require_running_version(&self) -> Result<(), VersionMismatch> {
+        self.require_version(RUNNING_VERSION)
+    }
+
+    fn require_version(&self, running: &str) -> Result<(), VersionMismatch> {
+        match &self.project.inka_version {
+            Some(project) if project != running => Err(VersionMismatch {
+                project: project.clone(),
+                running: running.to_string(),
+            }),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Whether `text` has the shape of a version of inka: `MAJOR.MINOR.PATCH`,
+/// optionally followed by `-` and a pre-release tag of letters, digits, dots
+/// and hyphens. Leading zeros are not allowed in the three numbers, so a
+/// version has one spelling and comparing two is comparing their text.
+fn is_version(text: &str) -> bool {
+    let (core, pre_release) = match text.split_once('-') {
+        Some((core, pre_release)) => (core, Some(pre_release)),
+        None => (text, None),
+    };
+    let numbers: Vec<&str> = core.split('.').collect();
+    let numbers_ok = numbers.len() == 3
+        && numbers.iter().all(|number| {
+            !number.is_empty()
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+                && (*number == "0" || !number.starts_with('0'))
+        });
+    let pre_release_ok = pre_release.is_none_or(|tag| {
+        !tag.is_empty()
+            && tag
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+    });
+    numbers_ok && pre_release_ok
 }
 
 /// The `[phases]` section: the total order of phases and the current one.
@@ -84,6 +162,8 @@ pub enum ManifestError {
     Toml(#[from] toml::de::Error),
     #[error("project.name must not be empty")]
     EmptyProjectName,
+    #[error("project.inka-version `{value}` is not a version: write it as in `0.1.2`")]
+    MalformedInkaVersion { value: String },
     #[error("phases.order must not be empty")]
     EmptyPhaseOrder,
     #[error("phases.order contains a blank phase name")]
@@ -99,7 +179,8 @@ pub enum ManifestError {
 /// # Errors
 ///
 /// Returns a [`ManifestError`] when the TOML is malformed, contains unknown
-/// keys, has an empty or blank `project.name`, has an empty `phases.order` or
+/// keys, has an empty or blank `project.name`, names a `project.inka-version`
+/// that is not written as a version, has an empty `phases.order` or
 /// a blank phase name in it, repeats a phase in `phases.order`, or names a
 /// `phases.current` that `phases.order` does not contain.
 pub fn parse_manifest(text: &str) -> Result<Manifest, ManifestError> {
@@ -111,6 +192,13 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, ManifestError> {
 fn validate(manifest: &Manifest) -> Result<(), ManifestError> {
     if manifest.project.name.trim().is_empty() {
         return Err(ManifestError::EmptyProjectName);
+    }
+    if let Some(version) = &manifest.project.inka_version
+        && !is_version(version)
+    {
+        return Err(ManifestError::MalformedInkaVersion {
+            value: version.clone(),
+        });
     }
 
     let phases = &manifest.phases;
@@ -171,6 +259,80 @@ mod tests {
             manifest.values.files,
             [PathBuf::from("values.toml"), PathBuf::from("extra.toml")]
         );
+    }
+
+    #[test]
+    fn inka_version_is_absent_when_the_manifest_does_not_say() {
+        // Arrange
+        let text = manifest_text(Some(PROJECT), Some(PHASES), Some(VALUES));
+
+        // Act
+        let manifest = parse_manifest(&text).expect("manifest should parse");
+
+        // Assert: and a project naming no version accepts any.
+        assert_eq!(manifest.project.inka_version, None);
+        assert_eq!(manifest.require_version("9.9.9"), Ok(()));
+    }
+
+    #[test]
+    fn reads_the_inka_version() {
+        for version in ["0.0.9", "1.20.300", "1.0.0-rc.1", "0.1.0-alpha-2"] {
+            // Arrange
+            let project = format!("{PROJECT}\ninka-version = \"{version}\"");
+            let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+
+            // Act
+            let manifest = parse_manifest(&text).expect("a version should parse");
+
+            // Assert
+            assert_eq!(manifest.project.inka_version.as_deref(), Some(version));
+        }
+    }
+
+    #[test]
+    fn rejects_an_inka_version_that_is_not_written_as_a_version() {
+        for value in [
+            "", "1", "1.2", "1.2.3.4", "v1.2.3", "1.02.3", "1.2.x", "1.2.3-", "^1.2.3", "1.2.3 ",
+        ] {
+            // Arrange
+            let project = format!("{PROJECT}\ninka-version = \"{value}\"");
+            let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+
+            // Act
+            let error = parse_manifest(&text).expect_err("a malformed version should be rejected");
+
+            // Assert
+            assert_eq!(
+                error,
+                ManifestError::MalformedInkaVersion {
+                    value: value.to_string()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn the_running_version_must_be_the_one_the_project_names() {
+        // Arrange
+        let project = format!("{PROJECT}\ninka-version = \"1.2.3\"");
+        let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+        let manifest = parse_manifest(&text).expect("manifest should parse");
+
+        // Act & Assert: the same version passes; any other is named with it.
+        assert_eq!(manifest.require_version("1.2.3"), Ok(()));
+        let mismatch = manifest
+            .require_version("1.2.4")
+            .expect_err("another version should be refused");
+        assert_eq!(mismatch.project, "1.2.3");
+        assert_eq!(mismatch.running, "1.2.4");
+        let message = mismatch.to_string();
+        assert!(message.contains("inka 1.2.3"));
+        assert!(message.contains("inka 1.2.4"));
+    }
+
+    #[test]
+    fn the_running_version_is_written_as_a_version() {
+        assert!(is_version(RUNNING_VERSION));
     }
 
     #[test]

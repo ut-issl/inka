@@ -1,0 +1,10 @@
+[project]
+name = "malformed-version"
+inka-version = "latest"
+
+[phases]
+order = ["P0"]
+current = "P0"
+
+[values]
+files = []
