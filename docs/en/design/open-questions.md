@@ -5,9 +5,9 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 
 ## DSL and semantics
 
-- **Multiset vs. set children.** No example has wanted the same child twice.
-  Tentative: a set, with duplicates as an error. Revisit only if a real
-  argument needs multiplicity.
+- **Multiset vs. set entries.** No example has wanted the same node twice in a
+  `supporters:` or `defeaters:` list. Tentative: a set, with duplicates as an
+  error. Revisit only if a real argument needs multiplicity.
 - **Values typing and units.** Values accept any TOML value, rendered with its
   TOML spelling (`"0.05 deg (3σ)"`, `42`, `[1.5, 2.0, 3.25]`), so numeric
   parameters and vectors need no quoting. Whether units deserve structure is
@@ -23,6 +23,14 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 - **Tag vocabulary.** Tags are free vocabulary today. Whether teams may declare
   a closed vocabulary (making unknown tags an error rather than relying on
   selector-side warnings) is open.
+- **Who may release a hold.** The predicates are decided (`spec.md`,
+  Recording), but they wait for the policy language. Until it exists the
+  built-in rule applies: anyone may release.
+- **Which records count.** That a policy can leave out unsigned records and
+  limit the front ends whose records count is decided (`spec.md`, Identity);
+  how it is written
+  waits for the policy language, as one mechanism with the release rules.
+  Until it exists every record counts.
 
 ## Evidence
 
@@ -49,9 +57,33 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 
 ## Audit and operations
 
-- **Anchoring strength.** The lightweight hash chain makes deletion
-  tamper-evident locally; upgrading to a transparency log is a reserved
-  extension point, adopted if certification demands it.
+- **Anchoring strength.** A record line removed after it was committed is
+  detected against the git history, and finality rests on git and branch
+  protection. Whether anything stronger is needed — a transparency log — is a
+  reserved extension point, adopted if certification demands it.
+- **How git history is read.** eval reads the parent commits of HEAD. Whether
+  it does so through a library or by calling `git` is undecided; settled by
+  the work that implements the check.
+- **The form of a certificate.** An OpenSSH certificate is the leading
+  option. Also undecided: the spelling of the four `frontend` values, where the
+  issuer's public log lives and how it is read, and the names of the commands
+  that sign a hold again and that check records before a shared branch.
+- **Login with Google.** Login with GitHub was tried from a terminal and from
+  a phone's browser. Login with Google has been tried from neither, and the
+  issuer itself — issuing, the log, stopping a key — has not been built.
+- **Replacing the issuer.** The issuer is the one the inka project runs. A
+  project naming an issuer of its own, or GitHub's identity tokens for
+  workflows standing in for certificates, are left for later; the certificate
+  identifies the issuer's key from the start so that neither changes its form.
+  A project running its own set of the application, the login function and
+  the GitHub App waits for the same decision, since the login function is the
+  issuer.
+- **A key that needs a person for each signature.** The `frontend` value of a
+  record can be forged by a program that controls the device. A passkey in the browser or a
+  FIDO SSH key locally would make each signature need a touch; whether a
+  policy can require one, and what that costs a review on a phone, is open.
+- **The URL of a branch.** How the Web UI opened directly in a browser is told
+  which repository and branch to open is undecided.
 - **LLM-lint override UX.** A human override with a logged reason exists as a
   concept; its concrete interface is undecided.
 - **Large assumption sets at approval time.** How to present a large aggregated

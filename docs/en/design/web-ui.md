@@ -17,24 +17,40 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 
 - The Web UI shows the shared argument view — the same projection every other output is built on — together
   with the review queue and the evaluation the core derives from it.
-- Meaning is decided in Rust, once. The front end never parses the argument and derives nothing that carries
-  meaning: no hash, no review state, no verdict, no queue order, no ordering or grouping of nodes. Those come
-  from the core, through the server, exactly as `inka review` and `inka eval` read them. The front end decides
-  only where things are drawn and what the viewer has open — layout, expansion, selection, search text.
-- The data the server sends has one definition, in Rust. The front end's types are generated from it; the bundle
-  holds no hand-written copy that could drift.
-- The server keeps no state of its own. Every answer is derived from the repository's files at the time of the
-  request, so the page and the command line never disagree about what the project says. A project that fails
-  `check` is shown as its diagnostics, never as a partial argument.
-- The only thing the Web UI can change is the approval log, and only by appending one record
-  (see [Recording a decision](#recording-a-decision)). Nothing in it edits the argument, the values, the
-  evidence, or an existing record.
+- Meaning is decided in Rust, once. The TypeScript code of the Web UI never parses the argument and derives
+  nothing that carries meaning: no hash, no review state, no verdict, no queue order, no ordering or grouping
+  of nodes, no rule about what may be recorded. Those come from the core, exactly as `inka review` and
+  `inka eval` read them. The TypeScript code decides only where things are drawn and what the viewer has open —
+  layout, expansion, selection, search text.
+- The core runs in the browser. The bundle carries the core built as Wasm from the source the command line is
+  built from, and the page computes with it; for the same input it returns what the native core returns
+  (`spec.md`, Front ends). There is no second path in which a server computes the page.
+- One application, two places it is opened from. The bundle that `inka serve` serves and the one opened
+  directly in a browser are the same. They differ in what the core reads and writes: the working tree, through
+  the server, or a branch on GitHub, through its API (see [Opened directly in a browser](#opened-directly-in-a-browser)).
+- The `inka serve` server reads and writes the working tree and signs with the key on the device, and nothing
+  else: it computes no page and decides nothing about what may be recorded. A write request from the page
+  carries the state of the files the page computed from, and the server checks that this state is unchanged
+  and writes, atomically; it compares bytes and computes no hash of a view (`spec.md`, Front ends).
+- The data the core hands the TypeScript code has one definition, in Rust. The TypeScript types are generated
+  from it; the bundle holds no hand-written copy that could drift.
+- Nothing keeps state of its own. Every page is derived from the project's files as they are when it is made,
+  so the page and the command line never disagree about what the project says. A project that fails `check` is
+  shown as its diagnostics, never as a partial argument.
+- Text that comes from the argument, a comment or a record is never run as script and never loads an outside
+  resource. The page may hold a token that can write to the repository and a key that signs, and that text was
+  not written by the reviewer.
+- The Web UI changes two things and no others. It appends records
+  (see [Recording a decision](#recording-a-decision)), and it adds a defeater to the argument: one new block and
+  one entry in a `defeaters:` list (see [Raising a defeater](#raising-a-defeater)). Nothing in it edits text that
+  is already in the argument, the values, the evidence, or an existing record.
 - The argument is a DAG. Every node appears exactly once in the graph; a node with multiple parents is shown
   through edges, never by duplication.
 - Rendering is deterministic: identity and ordering derive from the view's sorted block-ID order and from the
   queue's order, so the same repository content always renders the same pages.
-- Implementation: the renderer is a single TypeScript front-end bundle (`web/`, the one source of these
-  invariants), served by `inka serve` (Rust). The graph library is vendored into the bundle, not part of inka.
+- Implementation: the renderer is a single TypeScript bundle (`web/`, the one source of these
+  invariants) with the Wasm core, served by `inka serve` (Rust) or by the inka project for opening directly.
+  The graph library is vendored into the bundle, not part of inka.
 
 ## The local view
 
@@ -42,38 +58,58 @@ The local view is the unit both surfaces present a node in. It is what an approv
 (`concept.md` core idea 2), so it is what a reviewer reads.
 
 - A node's local view shows, in this order: the comment on the block, the description, the evidence reference,
-  the direct children's descriptions — each with the comment on its entry — and the deadline annotations, each
-  property with the comment attached to it. This is the content and the order `inka review` prints.
-- The description under judgement is visually set apart from the children's descriptions around it.
-- Nothing deeper is shown, and nothing is expanded in place: a child appears as its description only. Reading
-  below a child means navigating to that child's own local view.
-- Each child also says where it stands: its [status](#node-status), and what the status needs said beyond its
-  name — every reason a blamed child fails on, or how many blamed nodes lie below a child that is not
-  established only because of them. The queue offers a parent whatever state its children are in, and a blocked
-  child is never offered at all, so without this a reviewer could not tell why a parent turned up before the
-  claims under it. `inka review` writes the same in the child's frame. The status is not contract content — no
-  approval binds to it — and it is set apart from the child's description.
-- A declined child that is a structure says who declined it and not why. The comment on such a decline argues
-  about how the structure is built from its own children, which the parent's local view does not show; quoted
-  there it would read as a remark on the parent's content. It is read in the structure's own local view.
+  the descriptions of the direct supporters and then of the direct defeaters — each with the comment on its
+  entry — and the deadline annotations, each property with the comment attached to it. This is the content and
+  the order `inka review` prints.
+- The description under judgement is visually set apart from the descriptions of the listed nodes around it,
+  and the defeaters are set apart from the supporters: which way a listed node points is never left to its
+  wording.
+- Nothing deeper is shown, and nothing is expanded in place: a listed node appears as its description only.
+  Reading below it means navigating to that node's own local view.
+- Each listed node also says where it stands: its [status](#node-status), and what the status needs said beyond
+  its name — every reason a blamed node fails on, or how many blamed nodes lie below a node that is not
+  established only because of them. The queue offers a node whatever state the nodes it lists are in, and a
+  blocked node is never offered at all, so without this a reviewer could not tell why a node turned up before
+  the claims under it. `inka review` writes the same in the listed node's frame. The status is not contract
+  content — no approval binds to it — and it is set apart from the description.
+- A listed structure that is on hold says who holds it and not why. The comment on such a hold argues about how
+  the structure is built from the nodes it lists, which the parent's local view does not show; quoted there it
+  would read as a remark on the parent's content. It is read in the structure's own local view.
+- The holds in force on the node itself are shown with the local view and apart from it: who placed each one,
+  its comment, and the text as it was when the hold was placed. A hold whose own node is gone, and that is now
+  in force here, says which node it was placed on. Holds are not contract content.
+- A node the reviewer approved in an earlier version shows what has changed since the text they approved.
 - Everything that enters the view hash is on screen without a hover, a click or a scroll inside a nested box:
   no contract content is reachable only through an interaction. The one exception is the exact spacing of a
   description — the whitespace and line breaks that rendering it as Markdown folds — which is read in the
   description's source (see [Contract text](#contract-text)).
-- The header names the target (`<mode>:<id>`) and its [status](#node-status), and, for a queued target, its
-  review state.
+- The header names the target (`<mode>:<id>`), its side — claim or defeater — and its
+  [status](#node-status), and, for a queued target, its review state.
+- The side of the node under judgement cannot be missed: besides the word in the header, the local view of a
+  defeater-side node has a different background from that of a claim-side node. What Accept, Mark resolved and a
+  hold mean depends on the side, so a reviewer must not have to work it out. The word carries it; the colour
+  repeats it and never carries it alone. `inka review` does the same on the command line: the side is printed in
+  the header, and coloured when the output is coloured.
 
 ## Node status
 
-- Every node carries the verdict `inka eval` gives it: established or not.
+- Every node carries the verdict `inka eval` gives it. A claim-side node is Established or Not established. A
+  defeater-side node is Defeater standing or Defeater resolved: whether it still stops the node it hangs from.
 - A node that is not established is one of two things, and the two are told apart: *blamed* — it fails through a
-  cause of its own, named as `inka eval` names it (no approval, stale approval, declined, `until:` expired,
-  evidence missing, evidence failed) — or unestablished only because something below it is.
-- This status is what is shown wherever a node is named with a state: a card, a local view's header, a child in
-  its parent's local view, a sidebar entry, a hover preview. It is always spelled out; colour repeats it and
-  never carries it alone.
+  cause of its own, named as `inka eval` names it (no approval, Changed since accepted, On hold, Defeater
+  standing, `until:` expired, evidence missing, evidence failed) — or unestablished only because something
+  below it is.
+- A hold whose own node is gone is named Hold without a target, wherever it is listed.
+- A hold fails the overall result when it is in force on no node, or when one of its branches was lost: the
+  node that listed the held node is gone and nothing recorded above it survives (`spec.md`, Evaluation
+  semantics). Every node still carries its status, but the argument is not shown as established, and the page
+  says which holds are the cause and, for a lost branch, which node it ended at. Such a hold stays listed until
+  it is released or reattached, also after a reviewer has abstained on it.
+- This status is what is shown wherever a node is named with a state: a card, a local view's header, a listed
+  node in the local view of the node that lists it, a sidebar entry, a hover preview. It is always spelled out;
+  colour repeats it and never carries it alone.
 - The count `inka eval` prints — established nodes out of all nodes — is always visible.
-- The review queue's states (unapproved, stale, approved by others, declined, blocked) are the same validity
+- The review queue's states (unapproved, stale, approved by others, on hold, blocked) are the same validity
   function read from the approver's side, so a node's status and its place in the queue never disagree.
 
 ## Contract text
@@ -92,43 +128,177 @@ The local view is the unit both surfaces present a node in. It is what an approv
 ## Review surface
 
 - The queue is the one `inka review --list` prints: the same targets, grouped by state — unapproved, stale,
-  approved by others, declined, blocked — and ordered from the leaves up within each group.
+  approved by others, on hold, blocked — and ordered from the leaves up within each group.
 - The queue is the reviewer's own. Every reviewer is entitled to judge every target, so a target that the
   approvals of others already establish stays in the queue of a reviewer who has not approved its current
   content, as approved by others, and leaves it when they do. A read-only server has no reviewer and lists no
   such target.
-- A declined target is listed for everyone with what resolves it: an approval does not lift a veto. It still
-  takes the decision of a reviewer who has recorded none on its current content — an approval that counts once
-  the veto is gone, or a veto of their own. Once they have, or on a read-only server, it offers no decision.
-- A session walks the targets that can take a decision — unapproved, stale, approved by others, and declined
-  ones the reviewer has yet to judge — one local view at a time, in queue order. Blocked targets are listed
-  with what resolves them and offer no decision.
+- A target on hold is listed for everyone with what resolves it: an approval does not end a hold, a release
+  does. It stays in the queue of a reviewer who has neither released nor abstained on each hold in force on it.
+- A session walks the targets that can take a decision — unapproved, stale, approved by others, and those on
+  hold that the reviewer has yet to deal with — one local view at a time, in queue order. Blocked targets are
+  listed with what resolves them and offer no decision.
 - A stale target names who approved the earlier content; a target approved by others names who approved the
-  current content; a declined one names who declined.
-- The reviewer may approve, decline, or skip. Any queued target can also be opened directly; the queue's order
-  is a recommendation, not a gate.
+  current content; one on hold names who holds it.
+- Any queued target can also be opened directly; the queue's order is a recommendation, not a gate.
 - Progress — the position in the queue and what remains — is always visible.
+
+### Holds without a target come first
+
+A hold that fails the overall result — in force on no node, or with a lost branch — is not dealt with in any
+one target's local view, so a session starts with them. Each is shown with who placed it, its comment and the
+text as it was, and offers three operations.
+
+- Release hold ends it.
+- Reattach hold places it on a node the reviewer chooses, among the nodes of the hold's side: a new hold that
+  quotes the old one, and a release of the old one that names the new (`spec.md`, Recording). For a hold with a
+  lost branch, the node it is still in force on is among the choices; choosing it keeps the hold where it is
+  and records its place afresh.
+- Abstain leaves it in force. The session goes on to the queue, since the evaluation still runs, and the
+  reviewer is not asked about that hold again; it stays in the list.
+
+### The order of one target
+
+One target is taken in a fixed order, so that the judgement on the node and the handling of each objection are
+separate, recorded steps.
+
+1. The local view is shown and the judgement is offered: the operations the table under [Words](#words) gives
+   for the node's situation. Any number of defeaters can be added to the node here. Adding one changes the local view,
+   so the view is shown again with the new defeater in it and the judgement is offered again: the judgement
+   that stands is the one made on the view as it was last shown, and that view's hash is the one it names.
+2. The defeaters that were added are recorded. The judgement is recorded if it was a hold or an abstain.
+3. Each hold already in force on the node is shown, one at a time, with Release hold, Abstain, and Turn into
+   defeater.
+4. The choice for each hold is recorded.
+5. If the judgement in step 1 was Accept or Mark resolved, it is recorded when every hold has been released;
+   otherwise nothing is recorded for it, and the page says so. When step 3 turned a hold into a defeater, the
+   local view has changed since the judgement was made, so the view is shown again with the new defeater in it
+   and the judgement is offered again first, as in step 1: an accept or a resolved always names the view that
+   was on screen when it was given. What is recorded is the judgement chosen then. Accept or Mark resolved is
+   recorded under the same condition, that every hold has been released. Place hold records a hold, with its
+   comment, and Abstain records an abstain, on the view shown then.
+
+### Words
+
+The words say what an operation means in the place it is offered.
+
+| Situation | Offered |
+| --- | --- |
+| A claim-side node | Accept, Place hold, Abstain |
+| A defeater-side node that lists nothing yet and is not a bind | Place hold, Abstain, Answer defeater |
+| A defeater-side node that lists a supporter or a defeater, or is a bind | Mark resolved, Not resolved, Abstain |
+
+- Mark resolved is not offered on a defeater-side node that lists nothing and is not a bind: with nothing hung
+  from it and no evidence to fail, it cannot be defeated. Otherwise Mark resolved records the judgement. The
+  node is defeated when that judgement stands with no hold in force on the node, and one thing it rests on or
+  is answered by is settled against it: a ground of it defeated, an answer to it established, or, for a bind,
+  its evidence not passing.
+- Not resolved records a hold; Mark resolved records a `resolved`; Accept records an `accept`.
+- The other operations are named Change decision, Release hold, Raise defeater (write a defeater on this node),
+  Answer defeater (hang a defeater from a defeater), Turn into defeater (write a defeater from a hold and
+  release the hold) and Reattach hold (place a hold without a target on a chosen node).
+- A target the reviewer has already judged offers Change decision, which asks for the reason and appends a
+  further record.
+- Release hold on a defeater that is not defeated says what the release leads to: the defeater can be removed
+  from the argument without leaving a block behind only once every hold on it has been released, and the page
+  says how many others remain and whose they are.
 
 ## Recording a decision
 
-A decision recorded in the browser is the record `inka review` writes: the same fields, the same file, appended
-by the same code path. Nothing in the record tells the two apart.
+A decision recorded in the browser is the record `inka review` writes: the same fields, the same file, made by
+the same code. Only the `frontend` field tells them apart, and it is there to do so (`spec.md`, Identity).
 
-- **Opt-in.** Recording exists only when the server was started with an approver (`inka serve --as <approver>`).
-  Without one the server offers no route that writes, and the Web UI is read-only throughout.
-- **Identity is the server's.** The approver, and the key id, are fixed when the server starts. The page shows
-  who it records as at all times and cannot choose or change it.
-- **Loopback only.** A server that records listens on a loopback address; asking for recording on any other
-  address is refused at startup.
-- **Own pages only.** A decision is accepted only from a page this server served for this run — another site
-  open in the same browser cannot cause a record to be written.
-- **The hash on screen.** A decision names the view hash of the local view that was displayed. The server
-  records it only if that is still the target's current hash; otherwise nothing is written and the page shows
-  the current content. An edit made while the page is open can never be approved unseen.
-- **The whole local view.** Approve and decline are offered only on a local view shown in full, for a target
-  that can take a decision. No control anywhere else — a graph card, a list entry, a hover — records anything.
-- **Decline needs a reason.** A decline requires a comment; an approval may carry one.
-- **Append-only.** One decision appends one record. No retraction, edit or deletion of a record is offered.
+- **Who records.** Under `inka serve`, the approver is fixed when the server starts: the approver of the
+  certificate on the device, or, with no valid certificate, the name given with `--as`, whose records are
+  unsigned. Opened directly in a browser, the approver is the account that logged in, and every record is
+  signed; a visitor who has not logged in gets a read-only page. The page shows who it records as at all times,
+  by display name with the approver name beside it, and cannot choose or change it.
+- **Not verified is said.** A judgement from an unsigned record is marked as not verified wherever it is shown,
+  and every judgement is shown with the front end it was made in. A record the policy does not count is listed
+  as such, with the reason.
+- **Loopback only.** An `inka serve` that records listens on a loopback address; asking for recording on any
+  other address is refused at startup. Review over a network is what opening directly in a browser is for.
+- **Own pages only.** Under `inka serve`, a decision is accepted only from a page this server served for this
+  run — another site open in the same browser cannot cause a record to be written.
+- **The hash on screen.** A decision names the view hash of the local view that was displayed. It is recorded
+  only if that is still the target's current hash; otherwise nothing is written and the page shows the current
+  content. An edit made while the page is open can never be approved unseen. The check and the write are one
+  atomic operation: the write request carries the state that the view was computed from, and the storage
+  implementation — the `inka serve` server for the working tree, the one that calls the GitHub API for a
+  branch — writes only if that state is unchanged. An edit that lands between the page's check and the write
+  is therefore detected as well.
+- **The whole local view.** A judgement is offered only on a local view shown in full, for a target that can
+  take a decision. No control anywhere else — a graph card, a list entry, a hover — records anything.
+- **The same rules.** What may be recorded is decided by the rules of `spec.md` (Recording), through the
+  function the command line uses. A decision they refuse writes nothing, and the page says what is missing.
+- **A reason where one is required.** A hold, a release, and a change of a decision already recorded each
+  require a comment; a first accept or abstain may carry one.
+- **Append-only.** One decision appends one record. No retraction, edit or deletion of a record is offered:
+  changing a decision appends a further record, and a hold ends by a release, not by removing it.
+
+## Raising a defeater
+
+Raise defeater, Answer defeater and Turn into defeater write to the argument, under the same conditions as a
+decision: the same approver, and a current view of the block being written next to.
+
+- The new defeater is written directly after the block it argues against, and its id is added to that block's
+  `defeaters:`. Nothing else in the source changes, and the result is in the canonical layout.
+- The reviewer's hold on the new defeater is recorded in the same step, with the comment `raised in review`.
+- Turn into defeater writes the defeater from a hold and releases that hold in the same step; the release's
+  comment names the defeater.
+- The write is what `inka review` makes: the same block, the same records, by the same code path.
+
+## Opened directly in a browser
+
+The Web UI opened directly in a browser does what `inka serve` does with a branch on GitHub in place of the
+working tree. It needs neither git nor inka on the device, and it assumes a repository on GitHub and a login
+with GitHub.
+
+- **Login.** The user approves on GitHub's page and returns to the page they came from; the token is delivered
+  only to the origin registered for the GitHub App. A function on the page's own origin carries the exchange,
+  since GitHub's login endpoints accept no call from a page, and the same function is the issuer of
+  certificates. It stores and logs no token, name, address or content of an argument — only what the issuer
+  keeps (`spec.md`, Identity).
+- **One token across tabs.** Tabs of the origin share the token, and one tab at a time renews it. A request the
+  token is refused for is retried once with the latest token.
+- **Read live.** The page reads the repository and branch named in the URL as they are when it is opened, from
+  the API, with the user's own token. The content of the argument is sent neither to where the application is
+  served from nor to the login function.
+- **Held until sent.** Judgements made and defeaters written are held in the browser until they are sent, as
+  signed records, the local views stored with them, and changes to the argument — what the lines not yet
+  committed are locally. The page shows the state with them included, and what is not yet sent can be undone.
+  The holds that register defeaters when a session starts are held with them.
+- **Sending is a commit.** Sending makes one commit of what is held, with the user's own token: onto the
+  branch, when a pull request's branch was open; onto a new branch with a pull request, when `main` was open.
+  The checks of the repository run as they would for a push.
+- **Not onto a branch that moved.** If the branch has advanced past the commit that was read, nothing is
+  committed: the page reads the latest content and shows which held judgements are on targets whose content
+  changed.
+- **One open pull request per approver.** Of the pull requests made by sending from `main`, at most one per
+  approver is open; a later sending adds a commit to it. Records are appended to one file per approver, so two
+  such pull requests would always conflict.
+- **Provided by the inka project.** The inka project provides one set of the application, the login function
+  and the GitHub App, and a project uses that set. Running a set of one's own is not offered: the login
+  function is the issuer of certificates, and eval trusts only the issuer keys that ship with inka, so the
+  records of another issuer would not verify. It comes with a project naming an issuer of its own
+  (`open-questions.md`).
+
+## Narrow screens
+
+The layout follows the width of the screen and nothing else, so it is the same under `inka serve` and opened
+directly. At the width of a phone every operation of the review can be done, through to sending, and the local
+view being judged is read whole.
+
+- The review surface becomes one column. The sidebar becomes a drawer that lies over the local view only while
+  it is open.
+- The operations offered for the situation stay at the bottom edge of the screen, wherever the page is
+  scrolled to.
+- The whole local view is read by scrolling down. Nothing that is in plain sight on a wide screen moves behind
+  a tap or a sideways scroll: an approval binds to the local view, so none of it may be folded away.
+- The holds on a node are shown one to a screen, each with who placed it, its comment and the text as it was,
+  and that screen takes the choice for that hold.
+- A defeater can be written, and the local view with it is shown at once for the judgement to be made again.
+- The graph surface is not redesigned for a narrow screen: every card can be reached by pinching and dragging.
 
 ## Graph surface
 
@@ -137,13 +307,17 @@ by the same code path. Nothing in the record tells the two apart.
 - The four discharge modes (objective / structure / bind / fiat) are visually distinct and also named on the
   card.
 - The layout is a top-down layered DAG — roots at the top, edges flowing downward. An edge points from a
-  parent to each of its children (arrowhead at the child), and every edge is drawn with the same weight.
-- An edge whose `children:` entry carries a comment shows that it does; the comment itself is read in the
-  parent's local view.
+  node to each node it lists (arrowhead at the listed node), and every edge is drawn with the same weight.
+- A node hung as a defeater is told apart from a supporting node, and so is the edge to it: a defeater's card
+  and edge never look like a supporter's. A defeater's card says whether it is standing or resolved. The
+  difference is spelled out; colour repeats it and never carries it alone.
+- An edge whose list entry carries a comment shows that it does; the comment itself is read in the listing
+  node's local view.
 
 ### Exploring
 
-- The graph hangs from its roots: the nodes no other node names as a child. They are the objectives the
+- In this section a node's *children* are the nodes it lists, supporters and defeaters alike.
+- The graph hangs from its roots: the nodes no other node lists. They are the objectives the
   argument rests on and, when `inka check` warns of nodes no objective reaches, the topmost of those. Every node
   lies below at least one root, so none is left out of the graph.
 - A root that no objective reaches is set apart from the objectives and marked as unreachable, as the warning
@@ -174,9 +348,10 @@ the local view's contract content.
 
 - **Sidebar.** On both surfaces a sidebar lists the review queue and every node of the argument, and finds
   nodes by id and by description text. An entry shows the node's mode and status; choosing one opens the node.
-- **Hover.** Hovering a reference to a node — a child in a local view, a parent, a sidebar entry, a clipped
-  card — previews that node's mode, id, status and description. A preview never offers a decision, and nothing
-  is reachable only through one.
+- **Hover.** Hovering a reference to a node — a listed node in a local view, a parent, a sidebar entry, a
+  clipped card — previews that node's mode, id, status and description. A preview never offers a decision, and
+  nothing is reachable only through one.
+- **Holds by tag.** The holds in force can be listed by the tags their nodes carried when they were placed.
 - **Namespace.** A node's namespace is shown with its id wherever the node is named. Until namespace resolution
   lands, a node's namespace is its argument-file stem.
 - **Links between surfaces.** A local view on the review surface can be located in the graph, and a queued
@@ -189,8 +364,10 @@ the local view's contract content.
 
 ## References
 
-- `concept.md` core idea 1 (the four discharge modes the cards make visible) and core idea 2 (the local view an
-  approval binds to)
-- `spec.md` Comments (presentation at review), Approval records (the record a decision appends), Evaluation
-  semantics (established and blame)
+- `concept.md` core idea 1 (the four discharge modes the cards make visible), core idea 2 (the local view an
+  approval binds to), core idea 4 (defeaters and sides), core idea 5 (the labels, and a hold that stays),
+  core idea 9 (whose judgement a record is) and core idea 10 (one review, wherever it is held)
+- `spec.md` Comments (presentation at review), Sides, Records (the record a decision appends), Recording (what
+  may be recorded and when), Identity (certificates, unsigned records, the front end of a record), Front ends
+  (one core, three front ends), Evaluation semantics (established, defeated and blame)
 - `full-plan.md` capability 2 (approval-session upgrades) and capability 10 (visualization)

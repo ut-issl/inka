@@ -4,8 +4,9 @@ Test evidence uses `test:`. The [test evidence contracts](test-evidence.md) defi
 boundary and the evidence JSON semantics.
 
 Everything on this page is settled. Hash and record layouts become frozen the
-moment their golden vectors land (append-only from then on; incompatible
-changes ship as a parallel v2). Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/spec/).
+moment their golden vectors land (append-only from then on; an incompatible
+change ships as a new version beside the old one).
+Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/spec/).
 
 ## DSL syntax
 
@@ -15,15 +16,19 @@ structure <id> #tag1 #tag2 {
     ```
     description (markdown allowed; {$var} interpolation; fence ``` or longer)
     ```
-    children:
+    supporters:
         <id>,
-        // Comment on this child.
+        // Comment on this supporter.
+        <id>
+    defeaters:
+        // Comment on this defeater.
         <id>
 }
 
 bind <id> {
     ```...```
     test: "<test-id>"
+    defeaters: <id>
 }
 
 fiat <id> {
@@ -45,8 +50,10 @@ itself accepts any layout.
 - Exactly one fenced description per block. Fence info strings are accepted and
   reserved. Inside fences: natural language only; outside: keywords only.
 - Mode-required properties, enforced at parse time: `structure`/`objective` →
-  `children:` required; `bind` → exactly one of `test:` / `veriq:` required;
+  `supporters:` required; `bind` → exactly one of `test:` / `veriq:` required;
   `fiat` → neither allowed.
+- `defeaters:` is optional on a block of every mode. It lists the nodes that
+  argue against the block; see [Sides](#sides).
 - Annotations form a group anchored on `until:` — `promote:` may only appear
   together with `until:`. `until: <phase>` may appear on any block; `check`
   rejects an `until:` phase that `phases.order` does not list. `promote:` names
@@ -83,8 +90,9 @@ comments — are contract content that enters the view hash. A comment is never
 a syntax error: every `//` outside a fence attaches to exactly one place.
 
 - **Anchors.** A comment attaches to a block, to one property of a block
-  (`children`, `test`, `veriq`, `until`, `promote`), to one entry of a
-  `children:` list, or to the file. The description fence is not an anchor.
+  (`supporters`, `defeaters`, `test`, `veriq`, `until`, `promote`), to one
+  entry of a `supporters:` or `defeaters:` list, or to the file. The
+  description fence is not an anchor.
 - **Text.** A comment runs from `//` to the end of the line. Its text drops the
   `//`, then one following space if present, then trailing whitespace, and is
   NFC-normalized. `//` inside a fence is description text, not a comment.
@@ -93,7 +101,7 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
      attaches to the file when a blank line follows it.
   2. *Trailing.* A comment that follows a token on the same line attaches to
      the innermost anchor that token belongs to: a block header or its `{` →
-     the block; `children:` → the property; a child entry and its `,` → that
+     the block; `supporters:` → the property; a list entry and its `,` → that
      entry; `until: M3` → the property.
   3. *Leading.* A comment on its own line attaches to the anchor that the
      next token after it begins, blank lines notwithstanding. When that token
@@ -111,11 +119,61 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 - **Presentation.** `inka review` and the exported view show each comment with
   its anchor. File comments are not shown: they belong to no node.
 
+## Sides
+
+- A defeater is an ordinary node: a structure, a bind or a fiat. Which way it
+  points is decided by the list that names it, `supporters:` or `defeaters:`,
+  not by the node.
+- Every node belongs to one side. The side follows from the number of
+  `defeaters:` edges on a path from a root to the node: an even number puts it
+  on the *claim* side, an odd number on the *defeater* side. A supporter of a
+  defeater is therefore on the defeater side, and a defeater of a defeater on
+  the claim side.
+- A node reachable on both sides is a `check` error: the same node cannot be on
+  the claim side in one place and on the defeater side in another. A node may
+  be a supporter in one list and a defeater in another as long as every path
+  leaves it on the same side.
+- A cycle over the `supporters:` and `defeaters:` edges taken together is a
+  `check` error.
+- How to write "and" and "or". The two lists have one reading on every node:
+  the supporters are needed together, and any one defeater is enough against
+  it (see [Evaluation semantics](#evaluation-semantics)). What the lists do
+  not say directly is written with the same two lists:
+  - Grounds either of which is enough against a claim: separate defeaters of
+    the claim, not supporters of one defeater. Supporters of one defeater are
+    grounds it needs together, so it falls when one of them falls.
+  - Answers that only together answer a counterclaim: one structure hung from
+    it as a defeater, with the answers as its supporters. Separate defeaters
+    of a counterclaim are answers any one of which is enough.
+  - Supporters any one of which would be enough for a claim: not written. See
+    [core idea 5](concept.md#core-ideas).
+  - A node shared by id must be on one side wherever it is listed: an answer
+    can be shared with claim-side nodes anywhere in the tree, a ground of a
+    counterclaim only with other counterclaims.
+- The side is nowhere in the source, so the language server shows it: an inlay
+  hint before each block's keyword reads `(claim)` or `(defeater)`, as in
+  `(defeater) fiat <id> {`. A block whose side is not determined — it is
+  reachable on both sides — gets no hint; the `check` error on it says why.
+- A defeater in the source that is not *registered* is a `check` error (see
+  [Recording](#recording)): a defeater lives in the source, where it can be
+  removed without a trace, so each one is mirrored by a record. A defeater is
+  registered when some hold record that counts (see [Identity](#identity)),
+  released or not, either is addressed to its
+  id or holds a text whose kind and hash equal the defeater's. A rename that
+  leaves the text alone therefore keeps the registration, and a released hold
+  stays released. A defeater whose id and text have both changed is a new
+  defeater as far as the records can tell, and is registered again.
+
 ## Project layout
 
 - `inka.toml`: `[project] name`; `[phases] order` (total order) + `current`
-  (validated against order); `[values] files`. Unknown keys are rejected.
+  (validated against order); `[values] files`; and the version of inka the
+  project uses (see [Front ends](#front-ends)). Unknown keys are rejected.
 - The argument is read by convention: every `*.inka` under `argument/`.
+- Records live under `records/`: one `<name>.jsonl` per approver, and the
+  stored local views in `views/` (see [Records](#records-v2)). The repository
+  holds no table of keys: whose key a record was signed with is carried by the
+  record itself (see [Identity](#identity)).
 - Values files are TOML maps; top-level keys match the identifier grammar, so
   every key is referenceable as `{$key}`. A string value is taken verbatim; any
   other TOML value — numbers, booleans, arrays, tables (e.g. a vector
@@ -130,7 +188,7 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   whole subtree. Paths are addressing, not computation, and interpolation runs
   before normalization, so the hash never sees a path.
 
-## Hashing (v1)
+## Hashing (v2)
 
 - Normalization of a rendered description, in order: NFC; CRLF/CR→LF; strip
   per-line trailing whitespace; drop leading/trailing blank lines; strip common
@@ -140,59 +198,443 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   (e.g. `["promote:bind", "until:M3"]`).
 - Comment canonical form: one `anchor:text` string per anchor of the node that
   carries a comment, sorted bytewise, where the anchor is `block` or the
-  property name (`children` / `test` / `veriq` / `until` / `promote`) and the
-  text is the merged comment text (e.g. `["block:shared with momentum_ok",
-  "until:awaiting the mass-properties test"]`). Child-entry comments are not
-  in this list; they travel with the child entry.
-- Child entry: the child's normalized description followed by the comment on
-  that entry (empty when there is none), each as a field.
+  property name (`supporters` / `defeaters` / `test` / `veriq` / `until` /
+  `promote`) and the text is the merged comment text (e.g. `["block:shared with
+  momentum_ok", "until:awaiting the mass-properties test"]`). Comments on list
+  entries are not in this list; they travel with the entry.
+- List entry: the listed node's normalized description followed by the comment
+  on that entry (empty when there is none), each as a field. An entry of
+  `supporters:` and an entry of `defeaters:` have the same form.
 - Framing: every field is u64-LE length-prefixed; lists carry a u64-LE element
-  count. Domain tags: `inka:objective:v1` / `inka:structure:v1` /
-  `inka:fiat:v1` / `inka:bind:v1`.
-  - objective = tag ‖ desc ‖ annotations ‖ comments ‖ child entries (sorted
-    by description, then by comment, bytewise)
-  - structure = tag ‖ desc ‖ annotations ‖ comments ‖ child entries (sorted
-    by description, then by comment, bytewise)
-  - fiat = tag ‖ desc ‖ annotations ‖ comments
+  count. Domain tags: `inka:objective:v2` / `inka:structure:v2` /
+  `inka:fiat:v2` / `inka:bind:v2`. A list of entries is sorted by description,
+  then by comment, bytewise.
+  - objective = tag ‖ desc ‖ annotations ‖ comments ‖ supporter entries ‖
+    defeater entries
+  - structure = tag ‖ desc ‖ annotations ‖ comments ‖ supporter entries ‖
+    defeater entries
+  - fiat = tag ‖ desc ‖ annotations ‖ comments ‖ defeater entries
   - bind = tag ‖ desc ‖ annotations ‖ comments ‖ interface_hash (raw 32 bytes)
     ‖ assumption list (empty until assumption aggregation lands; the slot
-    exists so filling it later is not a layout change)
+    exists so filling it later is not a layout change) ‖ defeater entries
 - Excluded from hashes: IDs, tags, file comments, `test:` / `veriq:` reference
-  strings. Included: deadline annotations and every other comment.
-  Interpolation happens before normalization and hashing — hashes never see
-  placeholders.
+  strings, and the side of the node. Included: deadline annotations and every
+  other comment. Interpolation happens before normalization and hashing —
+  hashes never see placeholders.
+- Consequences of the layout: adding a defeater to a node changes that node's
+  hash only; editing a defeater's description changes the defeater's hash and
+  the hash of each node that lists it. In both cases the parents of the listing
+  node keep their hashes.
+- The v1 vectors stay in their directory, frozen. No record refers to a v1
+  hash.
 
-## Approval records (v1)
+## Records (v2)
 
-- Fields: `v` (=1), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
-  bind | fiat), `view_hash` (`"sha256:<hex>"`),
-  `label` (approve | decline), `comment` (required for decline), `approver`,
-  `key_id`, `timestamp` (RFC3339 UTC; audit only — eval never reads it),
-  `phase` (current phase at approval time), `until` (approver-side reservation),
-  `policy_hash`, `sig` (reserved; empty until signatures land).
-- Canonical signing bytes: sorted-key compact JSON of the record minus `sig`;
-  absent optional fields serialize as `null`.
-- jsonl, append-only, one file per approver (`approvals/<name>.jsonl`);
-  a malformed line fails loudly with file and line; unknown fields are rejected.
+- Labels. Four state a judgement. `accept` and `resolved` agree to the shape
+  of the argument in the local view — it fails to stand if one of its
+  defeaters stands, and if one of its supporters is missing — and say nothing
+  of the state of the nodes it lists: `accept`, on a claim-side node, that the
+  claim follows from its supporters taken together; `resolved`, on a
+  defeater-side node, that every ground listed is one the counterclaim cannot
+  do without and every answer listed, once established, answers it. `hold`
+  refuses that agreement, on either side, and `abstain` states no judgement. A
+  fifth, `release`, states no judgement: it ends the hold it refers to. An
+  *approval* is an accept or a resolved.
+- Fields: `v` (=2), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
+  bind | fiat; where the record was addressed when it was written),
+  `view_hash` (`"sha256:<hex>"`), `side` (claim | defeater, as it was when the
+  record was written), `label` (accept | resolved | hold | abstain | release),
+  `comment`, `re` (the identifier of the hold a release ends, or of the hold an
+  abstain declines to judge; required on a release, otherwise `null` unless the
+  abstain is on a hold), `ancestors` (the edges above the target when the
+  record was written: a list of `[lister, listed]` id pairs, from the nodes
+  that listed the target up to the roots), `tags` (the tags
+  the target carried then), `approver`, `timestamp` (RFC3339 UTC; eval reads
+  it only to compare it with the validity of the record's certificate, never
+  with a clock), `phase` (current phase at the time of the
+  record), `until` (approver-side reservation), `policy_hash`, `frontend`
+  (the front end the record was made in; see [Identity](#identity)), `key_id` (the
+  fingerprint of the signing key), `sig` and `cert` (the certificate of the
+  signing key). `key_id`, `sig` and `cert` are `null` on an unsigned record. A
+  release and an abstain with `re` carry the `target`, `view_hash` and `side`
+  of the hold they refer to.
+- Canonical bytes: sorted-key compact JSON of the record minus `sig` and
+  `cert`; absent optional fields serialize as `null`. The identifier of a
+  record is the SHA-256 of these bytes, signed or not, and the signature is
+  over the same bytes. `re` names a hold by its identifier, so the identifier
+  is fixed when the record is written: the certificate, which is renewed, is
+  not part of it, and `key_id` ties the record to its certificate. Lines with
+  the same identifier are one record: they count once, and a release that
+  names the identifier ends that one hold.
+  `frontend` and `approver` are among the signed bytes, so neither can be
+  rewritten on a signed record.
+- Signature: `sig` is an SSH signature (sshsig, ed25519) over the canonical
+  bytes, by the key that `cert` certifies. How it is verified, and what an
+  unsigned record is worth, is in [Identity](#identity).
+- jsonl, append-only, one file per approver (`records/<name>.jsonl`);
+  a malformed line fails loudly with file and line; unknown fields are
+  rejected. v1 records are not read: there is no compatibility with them.
+- A line, once written, is never changed or removed. Renaming a block changes
+  the argument source only: no record line is rewritten and none is added.
+- Stored local views. Writing a record also writes the local view it refers to,
+  to `records/views/<hash in hex>.json`. The file holds the components the
+  hash is computed from — the kind, which selects the domain tag; the node's
+  own description, deadline annotations and comments; the description and
+  comment of each supporter and defeater entry; a bind's interface hash — so
+  the hash recomputed from a file equals its name.
+  The directory is add-only, and eval does not read it. The stored text
+  contains values after interpolation; removing them from the argument does
+  not remove them from the store.
+
+## Recording
+
+What may be recorded is decided in one place, for the command line and the Web
+UI alike.
+
+- A signed record is written under the approver name of the certificate on
+  the device. With no valid certificate, `inka review` and `inka serve` write
+  an unsigned record under the name given with `--as` (see
+  [Identity](#identity)).
+- A comment is required on a hold, on a release, and on any record whose
+  target already has a record from the same approver. A first accept and a
+  first abstain need none.
+- Two records are from the *same approver* in one of two ways. Two signed
+  records are, when the approver name, the provider and the account number in
+  their certificates are all equal. Two unsigned records are, when their
+  approver names are equal. A signed record and an unsigned one never are,
+  whatever the names. A login name that was freed and taken by another person
+  is therefore another approver, and so is a name that is merely given: neither
+  can replace a judgement of the account that held the name. A person who
+  changes their login name becomes a new approver as well; what they recorded
+  before stands, and can no longer be replaced. Wherever these rules speak of
+  an approver — the last judgement, the comment required on a second record,
+  `holder`, the count of approvals — this is what is compared. One record file
+  can hold the records of more than one approver.
+- Two records have the *same target* when they are from the same approver and
+  their kind and view hash are equal. A judgement on the same node after its
+  text has changed is not on the same target.
+- A *judgement on a node* is an accept, a resolved, a hold, or an abstain
+  without `re`. A release and an abstain with `re` are about a hold, not about
+  the node: they neither replace the approver's judgement on the node nor count
+  as one.
+- While a node has a hold in force, an accept or a resolved on it is not
+  recorded. A hold and an abstain can always be recorded.
+- An abstain replaces the approver's earlier accept or resolved on the same
+  target. An abstain with `re` says "I do not judge whether this hold should be
+  released": the hold stays in force, and the review does not ask the same
+  approver about that hold again until it is released, even when the text of
+  its node changes.
+- A hold ends only by a release that refers to it. An accept, a resolved, an
+  abstain or a new hold does not end a hold, even from the approver who placed
+  it. Who may release is decided by policy; with no policy, anyone may. A
+  policy rule for a release uses the predicates of approval rules and `holder`,
+  the approver who placed the hold.
+- A hold that fails the overall result — it is in force on no node, or one of
+  its branches was lost (see [Evaluation semantics](#evaluation-semantics)) —
+  can be released, reattached, or abstained on; the review offers the three
+  before anything else. *Reattaching* places a new hold on a chosen node, quoting the comment
+  and the approver of the old hold, and releases the old hold with a comment
+  naming the new one. It is a hold plus a release, not a record of its own
+  kind. The chosen node must be on the side of the old hold. The new hold
+  belongs to the approver who reattached it, and because reattaching includes
+  a release, only someone who may release the old hold can do it. Which node
+  is chosen is the reattacher's call; the tool does not judge the choice.
+- No operation makes a judgement not to have happened. A correction is a
+  further record with a reason.
+- Each defeater carries a hold from the moment it exists. A defeater written
+  through the review receives the reviewer's hold with the comment
+  `raised in review`. A review session, in every front end, writes when it
+  starts a hold on every defeater in the source that is not registered (see
+  [Sides](#sides)), under the approver of the session, with the comment
+  `registered from source`. On a branch whose author never started a review —
+  an LLM, say — the defeaters are registered under whoever reviews first.
+- A node can be judged from its own local view while its supporters and
+  defeaters are still unestablished.
+
+## Identity
+
+A signed record is the judgement of a person whose GitHub or Google account
+was verified, and that can be checked from the record alone, offline. The steps
+are the same for everyone: log in to the provider, receive a certificate for
+the key on the device, sign records with that key.
+
+- Approver names. The approver of a signed record is the login name for a
+  person logged in with GitHub and the email address for one logged in with
+  Google. A GitHub login cannot contain `@`, so the two never collide. One
+  person recording under two accounts is two approvers.
+- inka does not decide who may be an approver. Anyone who logs in can record,
+  wherever the repository lives; whether a record gets into the repository is
+  decided by the permissions of the place that hosts it.
+- The device key. When a device has no signing key, inka makes one there; an
+  existing SSH key can be named instead. The private key never leaves the
+  device.
+- `inka auth` logs in to the provider — by a code shown in the terminal and
+  entered on the provider's page, so that the binary carries no application
+  secret — receives a certificate from the issuer, and stores it. From then on
+  `inka review` and `inka serve` write signed records as that approver.
+- The certificate. The issuer gives one to a device's public key only when it
+  has confirmed with the provider that the user logged in. It holds the public
+  key, a value that identifies the issuer's key, the provider, the account's
+  unchanging number (a name can be changed, and a freed name taken by someone
+  else), the approver name, a display name, and a period of validity, 30 days
+  by default. A certificate whose approver name differs from the record's
+  `approver` is not accepted. While the login lasts, inka renews the
+  certificate before it expires without asking the user, and while a valid
+  certificate is on the device, signing needs no network.
+- The display name is a label: the profile name of the account by default, or
+  one the user chooses, remembered on the device and not by the issuer. People
+  are shown by display name with the approver name beside it. It identifies no
+  one and plays no part in whether a record counts.
+- Verification. A signature is verified when all three hold: it verifies under
+  the key in `cert`; `cert` verifies under an issuer key; and the record's
+  `timestamp` lies within the certificate's validity. inka ships the issuer's
+  public keys, past ones included, and eval uses only those and the records in
+  the repository. A record whose signature does not verify fails loudly, like
+  a malformed line. Nothing asks the provider, so a record outlives the
+  account: a deleted or renamed account leaves its records verifiable, and a
+  name taken over later is told apart by the account number.
+- Unsigned records. They are shown as not verified wherever a judgement is
+  shown. With no policy, they count.
+- Records that do not count. A policy can say that unsigned records do not
+  count, and it can limit the front ends whose records count. A record such a
+  policy leaves out counts for nothing, whatever its label: not as an
+  approval, not as a hold, not as a release, and not as the registration of a
+  defeater. A hold is no exception, since otherwise anyone could stop a
+  project that requires signatures by giving a name. Records left out are
+  listed by eval and by the review, each with the reason; none is dropped
+  silently.
+- Signing again. A command lets a person take over unsigned holds as signed
+  ones. It offers each unsigned hold that no effective release refers to,
+  where a release is effective when it is signed, counts under the policy, and
+  comes from someone who may release that hold. An unsigned release does not
+  settle a hold here even where unsigned records count, since it may have been
+  recorded freely; nor does a signed one that the policy leaves out or does not
+  allow, since it ends nothing. Each hold is offered with the name it was
+  recorded under, its comment, and the local
+  view it was placed on. For each hold chosen it appends a signed hold with
+  the same `target`, `view_hash`, `side`, `comment`, `ancestors` and `tags`,
+  under the approver of the certificate; the original line is left as it is.
+  The signer takes the hold on as their own judgement, because the name on an
+  unsigned record cannot be verified. Approvals, releases and abstains are not
+  signed again: an approval is given afresh on the local view.
+- The front end of a record. A record names the front end it was made in (see
+  [Front ends](#front-ends)), in its `frontend` field. There are four values:
+  the Web UI opened directly in a browser, the Web UI served by `inka serve`,
+  `inka review` in its interactive mode, and `inka review` in its
+  non-interactive mode, run with command-line arguments. The non-interactive
+  mode is the one in which a record can be made without a person looking at a
+  page. Every judgement is shown with the front end it was made in. The value
+  is written by the inka that wrote the record, so a program that controls the
+  user's device can forge it; evidence that cannot be forged is left for later.
+- The check before a shared branch. eval is offline and a timestamp is
+  self-declared, so "now" is checked online, by a command meant for the checks
+  that guard a shared branch. For each signed record added, it confirms that
+  the certificate is valid now, that it is in the issuer's public log, and
+  that the key has not been stopped, and fails otherwise. A project that does
+  not run it, and eval on its own, do not stop such records.
+- Stopping a key. The owner of a lost or stolen device logs in to the
+  provider, sees the keys certified for the account, and stops one. The issuer
+  records the stop in its public log and certifies that key no more, and the
+  check above then stops its records. Records that key signed before are not
+  invalidated automatically: a command lists the records signed by a given
+  key, with target, label, time and commit, and people decide.
+- The issuer is run by the inka project. If its key were broken, a certificate
+  could be forged for anyone in every project, so: every certificate issued is
+  logged in public by its hash, the fingerprint of the key and the date, with
+  nothing that points at an account, which is what lets the check above reject
+  a forged one; the issuer stores only that log and, per key fingerprint, the
+  account number transformed with a secret of its own — no number, name,
+  address, token or origin of a connection; and only the issuer's function can
+  use the private key, changed only by those who can release inka, all with
+  two-factor authentication.
+
+## Front ends
+
+A front end is the part a reviewer operates. There are three: `inka review`,
+a command-line program that runs in a terminal; `inka serve`, a Web UI served
+by a server on the reviewer's machine; and the Web UI opened directly in a
+browser, served by the inka project. They use the same core and accept the
+same operations, in the same order, under the same rules. They differ in the
+screen they show, in what they read and write, and in whether an unsigned
+record can be written.
+
+| Front end | Screen | Reads and writes | Signature |
+| --- | --- | --- | --- |
+| `inka review` | terminal | the working tree | signed with a certificate, unsigned without |
+| `inka serve` | Web UI | the working tree | the same |
+| the Web UI opened directly in a browser | Web UI | a branch on GitHub | always signed |
+
+- One core. Hashes, review states, evaluation results, the order of the queue
+  and what may be recorded are computed by the Rust core alone, built natively
+  and as Wasm from the same source. For the same input the two return the same
+  page and write the same record bytes but for the timestamp. The API the core
+  exposes for a review is one pair of functions — one that generates the data
+  of a page, one that applies an operation — and every screen reads and
+  records by calling those two and nothing else.
+- The storage interface. The core reads and writes the project's files, and
+  reads the git history, through a storage interface: a definition of those
+  operations whose implementation can be replaced. There are two
+  implementations, one that reads and writes the working tree and one that
+  calls the GitHub API. The check of record lines against the history goes
+  through the interface too.
+- A write is conditional on what was read. The write operation of the storage
+  interface takes, as an argument, the state the core computed from. The
+  implementation checks that this state is unchanged and writes, atomically:
+  no other write can come between the check and the write. If the state has
+  changed, it writes nothing and returns an error. In the working-tree
+  implementation the state is the list of the files in every directory the
+  core read, together with the digest of the content of each file it read, so
+  a file that was added or removed changes the state as an edit does; in the
+  GitHub API implementation it is the commit at the tip of the branch. An
+  implementation compares bytes and computes no hash of a view, so a judgement
+  is never recorded on a view other than the one it was made on, and no second
+  place computes what the core computes.
+- Every operation of the review — those on a hold that fails the overall
+  result, those in the order of one target, and those the words name (see the
+  [Web UI](web-ui.md)) — is available in all three, as is the registration of
+  defeaters when a session starts.
+- Locally, `inka review` and `inka serve` write to the working tree at once;
+  committing and pushing are left to the user. An `inka serve` that can sign
+  binds to a loopback address only.
+- The version. A project names the version of inka it uses in `inka.toml`.
+  The Web UI opened directly in a browser loads the core of that version; a
+  local inka of another version computes nothing and fails.
 
 ## Evaluation semantics
 
-- A record counts iff: its target and view_hash match the current values; no
-  decline exists on the same hash (a decline is a veto regardless of quorum);
-  and the node's `until:` has not expired (compared via the declared phase
-  order). **Expiry is hard**: once the current phase is past `until:`, no
-  approval of that node counts — including approvals granted after the
-  deadline. An `until:` is a jointly-approved decline placed toward the future;
-  lifting it requires editing the annotation, which changes the contract and
-  demands fresh approval.
-- established: fiat = satisfied fiat approval; structure = satisfied structure
-  approval ∧ all children established; bind = satisfied bind approval ∧
-  evidence match; objective = satisfied objective approval ∧ all children
-  established (each root's wording is agreed inside inka like any other
-  contract).
-- blame lists only nodes whose failure cause is their own (missing / stale /
-  declined / expired / evidence mismatch), not nodes failing solely through
-  their children.
+- Only records that count are evaluated: a record the policy leaves out for
+  being unsigned or for its front end (see [Identity](#identity)) is listed and
+  otherwise ignored, whatever its label.
+- An approval counts for a node iff: its kind and view_hash equal the node's
+  (the id in the record is not compared, so a rename loses nothing and two
+  nodes with the same local view share their approvals); its label fits the
+  node's side (`accept` on the claim side, `resolved` on the defeater side); it
+  is its approver's last judgement on that target (see
+  [Recording](#recording): a release or an abstain on a hold written later does
+  not displace it); and the node's `until:` has not expired (compared via the
+  declared phase order). **Expiry is hard**:
+  once the current phase is past `until:`, no approval of that node counts —
+  including approvals granted after the deadline. An `until:` is a
+  jointly-approved hold placed toward the future; lifting it requires editing
+  the annotation, which changes the contract and demands fresh approval.
+- A hold is in force from the record that places it until a release that
+  refers to it, regardless of quorum. The nodes it is in force on are the
+  following, taken together:
+  1. the *successors* of the held node: the node with the id the hold was
+     addressed to, whatever its text has become, and every node whose kind and
+     hash equal the held text;
+  2. the nodes found by climbing the recorded `ancestors`, branch by branch.
+     Starting at the held node, for each node that listed it when the hold was
+     recorded: if that lister still exists and lists none of the held node's
+     successors, the hold is in force on the lister, and the branch ends; if
+     the lister still exists and lists one, the branch ends with nothing
+     added; if the lister is gone, the climb continues from it in the same
+     way, with the listers recorded for it, a surviving one being taken as
+     soon as it is reached.
+
+  A hold fails the overall result in two cases: when rules 1 and 2 give no
+  node at all, and when a branch of the climb is *lost* — it runs out of
+  recorded listers at a node that is gone, without reaching a surviving node.
+  eval still runs to the end and reports every node, but does not report the
+  argument as established while such a hold is unreleased. This is not the
+  stop a missing record line causes. A lost branch counts even when the hold
+  is in force elsewhere: a renamed node whose text has also changed cannot be
+  told from a removed one, so a root that was renamed, reworded and made to
+  unlist the held node would otherwise walk free. A node that was only renamed
+  keeps its hold by rule 1. Reattaching the hold (see
+  [Recording](#recording)) records its place afresh and ends the failure.
+
+  A hold therefore cannot be shaken off by unlisting, removing or renaming
+  nodes: the hold moves onto each node that listed the held node and no longer
+  does, and stays there until it is released, even when the held node lives on
+  under another parent; when a lister is removed too, the nodes that listed
+  that lister take its place; and when there is none to take its place, the
+  overall result fails. Tags play no part in this; they exist to find holds.
+- The good state. Every node is in a *good state* or not: for a claim-side
+  node the good state is called *established*, for a defeater-side node
+  *defeated*. One rule decides it for both sides:
+
+  good state = the judgement on the node itself ∧ the condition on what it lists
+
+  - The judgement on the node itself: a satisfied approval of its local view
+    (`accept` on the claim side, `resolved` on the defeater side) and no hold
+    in force on the node.
+  - The condition on what it lists, supporters and defeaters alike: a
+    claim-side node needs **every** node it lists to be in a good state (and);
+    a defeater-side node needs **at least one** node it lists to be in a good
+    state (or). The evidence of a bind counts as one more thing the bind
+    lists, on the side of a supporter: a claim-side bind needs its evidence to
+    match as well, and for a defeater-side bind evidence that does not match
+    is one of the things of which one is enough.
+
+  A claim stands only when all that supports it stands and nothing against it
+  does; a counterclaim falls as soon as one ground it rests on falls or one
+  answer to it stands. What follows from the rule, without further rules:
+  - A fiat that lists nothing is established by its approval alone: an and
+    over nothing holds. Each root's wording is agreed inside inka like any
+    other contract.
+  - A defeater that lists nothing cannot be defeated, whatever is recorded on
+    it: an or over nothing fails. So a defeater stops the node it hangs from
+    from the moment it is written, with or without an approval of its own,
+    until something is hung from it and that something is in a good state.
+    A bind is the one exception to "lists nothing": its evidence is a ground
+    it rests on, so a defeater-side bind whose evidence does not match can be
+    defeated by a `resolved` alone.
+  - One established answer defeats a counterclaim; so does one defeated
+    ground, and so does the failing evidence of a counterclaim that is a
+    bind. The other nodes it lists need not be in a good state.
+  - A hold makes the judgement on its own node fail, and nothing else. Whether
+    the node above is stopped follows from the rule: in an and position it
+    is, in an or position it is not when another listed node is in a good
+    state. A hold that stops nothing above it is still in force on its node,
+    still listed, and still needs a release to end.
+  - A node past its `until:` has no approval that counts, so it is not in a
+    good state: an expired defeater can no longer be defeated and goes on
+    blocking.
+- A defeater removed from the source, taken out of a `defeaters:` list, or
+  reworded leaves its holds in force by the rule for holds. Where they are in
+  force follows from that rule: a defeater reworded under its id is still the
+  node the holds are addressed to, so they stay on it; a defeater removed, or
+  given a new id and a new text at once, leaves no node with its id, so each
+  node it hung from carries them — unless that node still lists another
+  successor, a node whose kind and hash equal the held text, in which case the
+  holds are in force on that successor and the lister carries nothing; and a
+  node that dropped it from its list carries
+  them too, while they also stay on the defeater another node still lists. A
+  node that carries them is not in a good state until they are released.
+  Releasing every hold on a defeater is how removing it is allowed.
+  Unlisting a held node can therefore stop a node that was not stopped while
+  it listed it — a held answer beside an established one, say. That errs on
+  the safe side, and the release that clears it says why the node was dropped.
+- Adding a defeater to a node expires that node's own approvals and no other
+  record; every hold stays in force.
+- An argument with unapproved nodes, holds in force and undefeated defeaters
+  still evaluates. blame lists only nodes whose failure cause is their own
+  (missing / stale / on hold / defeater standing / expired / evidence
+  mismatch), not nodes failing solely through the nodes they list. A hold
+  whose addressed node is gone is listed with the node it is now in force on.
+  One that fails the overall result is listed on its own until it is released
+  or reattached, also after a reviewer has abstained on it.
+- What eval reads: the working tree and the git history reachable from HEAD,
+  and nothing else — no clock, no network. Signatures are verified with the
+  issuer keys that ship with inka. A commit's ancestors are part of
+  what the commit is, so the same working tree on the same commit evaluates
+  identically.
+- Record lines against the history: every record line present in a parent
+  commit of HEAD must be present, in the same order, in HEAD and in the working
+  tree. A missing line stops the evaluation, naming the file and the line;
+  putting the line back where it was lets it run again. A line that is in no
+  commit is not checked. When the parent commits cannot be read — outside a git
+  repository, in a shallow clone — eval reports that the check was not made and
+  goes on.
+- The check in eval covers one step, from the parents of HEAD to HEAD and the
+  working tree. A line removed in an earlier commit is not seen by it.
+  `inka eval --since <commit>` makes the same check for every commit from the
+  given one to HEAD, and a shared branch is protected by running it in CI over
+  the commits of every pull request: each step onto the branch is then checked
+  once, when it is made.
+- A shared record is a line in a commit on a shared branch. Its finality rests
+  on git and on the branch protection of the hosting service.
 
 ## Test evidence provider
 
