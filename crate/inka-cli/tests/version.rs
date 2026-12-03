@@ -1,23 +1,55 @@
 //! Subprocess tests for `project.inka-version`: an inka of another version
 //! computes nothing for the project, whichever command is asked.
 //!
-//! The `other-version` fixture names version 0.0.0, which no inka is, and a
+//! The projects are written to a temporary directory, not checked in: a
+//! project no inka may compute cannot sit among the fixtures, which CI formats
+//! one by one. The one of another version names 0.0.0, which no inka is, and a
 //! values file that does not exist. A command that read anything past the
 //! manifest would report the missing file; reporting the version alone shows
 //! it stopped first.
 
+use std::fs;
+
 use assert_cmd::Command;
 use predicates::prelude::*;
+use tempfile::TempDir;
 
 mod common;
-use common::{local_fixture, workspace_fixture};
+use common::workspace_fixture;
 
 /// A fresh `inka` command bound to the crate's built binary.
 fn inka() -> Command {
     Command::cargo_bin("inka").expect("the inka binary should build")
 }
 
-/// The message every command gives for the `other-version` fixture.
+/// A project whose manifest names `version` and the values file `values`.
+fn project(version: &str, values: &str) -> TempDir {
+    let dir = TempDir::new().expect("create a temp dir");
+    fs::write(
+        dir.path().join("inka.toml"),
+        format!(
+            "[project]\nname = \"demo\"\ninka-version = \"{version}\"\n\n\
+             [phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n\
+             [values]\nfiles = [{values}]\n"
+        ),
+    )
+    .expect("write inka.toml");
+    fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    fs::write(
+        dir.path().join("argument/main.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    children: a\n}\n\n\
+         fiat a {\n    ```\n    a supported leaf\n    ```\n}\n",
+    )
+    .expect("write the argument");
+    dir
+}
+
+/// A project of version 0.0.0 whose values file is missing.
+fn other_version() -> TempDir {
+    project("0.0.0", "\"missing.toml\"")
+}
+
+/// The message every command gives for [`other_version`].
 fn names_both_versions() -> impl Predicate<str> {
     predicate::str::contains("the project uses inka 0.0.0")
         .and(predicate::str::contains(format!(
@@ -38,10 +70,22 @@ fn a_project_that_names_no_version_is_computed() {
 }
 
 #[test]
-fn check_stops_on_another_version() {
+fn a_project_that_names_the_running_version_is_computed() {
+    let dir = project(env!("CARGO_PKG_VERSION"), "");
     inka()
-        .current_dir(local_fixture("other-version"))
-        .args(["check", "."])
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stderr("");
+}
+
+#[test]
+fn check_stops_on_another_version() {
+    let dir = other_version();
+    inka()
+        .arg("check")
+        .arg(dir.path())
         .assert()
         .failure()
         .code(1)
@@ -51,9 +95,10 @@ fn check_stops_on_another_version() {
 
 #[test]
 fn eval_stops_on_another_version() {
+    let dir = other_version();
     inka()
-        .current_dir(local_fixture("other-version"))
-        .args(["eval", "."])
+        .arg("eval")
+        .arg(dir.path())
         .assert()
         .failure()
         .stdout("")
@@ -62,8 +107,9 @@ fn eval_stops_on_another_version() {
 
 #[test]
 fn review_stops_on_another_version() {
+    let dir = other_version();
     inka()
-        .current_dir(local_fixture("other-version"))
+        .current_dir(dir.path())
         .args(["review", "--as", "alice", "--list"])
         .assert()
         .failure()
@@ -74,9 +120,11 @@ fn review_stops_on_another_version() {
 #[test]
 fn serve_stops_on_another_version_before_listening() {
     // Assert: the command exits instead of serving, so `assert` returns.
+    let dir = other_version();
     inka()
-        .current_dir(local_fixture("other-version"))
-        .args(["serve", ".", "--port", "0"])
+        .arg("serve")
+        .arg(dir.path())
+        .args(["--port", "0"])
         .assert()
         .failure()
         .stdout("")
@@ -86,9 +134,10 @@ fn serve_stops_on_another_version_before_listening() {
 
 #[test]
 fn fmt_stops_on_another_version() {
+    let dir = other_version();
     inka()
-        .current_dir(local_fixture("other-version"))
-        .args(["fmt", "--check", "."])
+        .args(["fmt", "--check"])
+        .arg(dir.path())
         .assert()
         .failure()
         .stderr(names_both_versions());
@@ -96,9 +145,10 @@ fn fmt_stops_on_another_version() {
 
 #[test]
 fn export_stops_on_another_version() {
+    let dir = other_version();
     inka()
-        .current_dir(local_fixture("other-version"))
-        .args(["export", "."])
+        .arg("export")
+        .arg(dir.path())
         .assert()
         .failure()
         .stdout("")
@@ -107,9 +157,10 @@ fn export_stops_on_another_version() {
 
 #[test]
 fn check_reports_a_malformed_version() {
+    let dir = project("latest", "");
     inka()
-        .current_dir(local_fixture("malformed-version"))
-        .args(["check", "."])
+        .arg("check")
+        .arg(dir.path())
         .assert()
         .failure()
         .code(1)
