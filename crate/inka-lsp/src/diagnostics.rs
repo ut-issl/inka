@@ -107,7 +107,9 @@ fn diagnostic(range: Range, severity: DiagnosticSeverity, message: &str) -> Diag
 /// The file a span-less load failure is about, when the error names one.
 fn anchor_of(error: &LoadError) -> Option<PathBuf> {
     match error {
-        LoadError::Read { path, .. } | LoadError::Manifest { path, .. } => Some(path.clone()),
+        LoadError::Read { path, .. }
+        | LoadError::Manifest { path, .. }
+        | LoadError::Version { path, .. } => Some(path.clone()),
         LoadError::Values(values) => Some(match values {
             ValuesError::Read { path, .. }
             | ValuesError::Toml { path, .. }

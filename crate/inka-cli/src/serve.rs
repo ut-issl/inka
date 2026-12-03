@@ -55,6 +55,8 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use inka_core::project::version_mismatch;
+use inka_core::read::DiskText;
 use inka_core::wire::{self, DecisionRequest, DecisionResponse, Page, ReviewerSession, Session};
 use tokio::net::TcpListener;
 use tower_http::services::{ServeDir, ServeFile};
@@ -206,6 +208,13 @@ pub fn run(
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Outcome> {
+    // A project of another version is not one to serve findings for: no edit
+    // of the argument makes this inka the right one, so stop before listening.
+    if let Some(mismatch) = version_mismatch(project_dir, &DiskText) {
+        writeln!(err, "error: {mismatch}")?;
+        return Ok(Outcome::Failed);
+    }
+
     if load_project_view(project_dir, err, color)?.is_none() {
         writeln!(
             err,
