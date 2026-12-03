@@ -10,6 +10,12 @@
  *   written, even one that is not safe to follow, which is then not a link;
  * - the title of a link or an image is shown as text, not left to a tooltip.
  *
+ * This is the one function through which text from the argument becomes
+ * markup. Everything else — a comment, an id, an evidence target, the comment
+ * of a record — is written as a text node (`text/markup.test.ts` holds the
+ * sources to that), so text that tries to run script or load a resource has
+ * this one place to be tested against (`test/hostile.ts`).
+ *
  * The parsing and the safe rendering are the library's; this file only says
  * how those cases are drawn. Text is neutralized twice: the source before it
  * is parsed, and every piece of text and every shown attribute after — where

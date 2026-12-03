@@ -39,7 +39,9 @@ npm run build                    # static bundle in ../crate/inka-cli/web-dist/,
 Edit the project `inka serve` points at and reload the page: the server reads it again on every request.
 `npm run e2e` starts its own servers, each on a port of its own, and never reuses one that is already running:
 a read-only `inka serve` on the aocs fixture, a recording one on a throwaway copy of it, and a dev server in
-front of each.
+front of each. A third `inka serve` has no dev server in front of it: it serves a bundle built for the run,
+under the content security policy `inka serve` sets, on a throwaway copy of `e2e/fixtures/hostile` — a project
+whose descriptions and comments try to run script and load outside resources.
 
 ## The interface with inka
 
@@ -151,6 +153,10 @@ overlap, a child is below its parent), never pixels.
 | --- | --- | --- |
 | Local view: what `inka review` prints, nothing deeper | `components/LocalView.tsx` | `LocalView.test.tsx` |
 | Markdown hides nothing: raw HTML as text, no remote resource | `components/Markdown.tsx` | `Markdown.test.tsx` |
+| Text becomes markup in one function; all other text is a text node | `components/Markdown.tsx` | `markup.test.ts` |
+| Text from the argument or a record runs nothing, loads nothing | `components/Markdown.tsx` | `test/hostile.ts` |
+| The same in a browser, on both surfaces, under the served policy | `e2e/fixtures/hostile` | `hostile.spec.ts` |
+| Served under a policy with no inline script and no other origin | `serve.rs` | `serve.rs`, `hostile.spec.ts` |
 | A description's source is one control away | `components/Description.tsx` | `LocalView.test.tsx` |
 | Control and bidirectional characters neutralized | `text/neutralize.ts` | `neutralize.test.ts` |
 | Queue as `inka review --list`; walk in queue order | `review/ReviewSurface.tsx` | `ReviewSurface.test.tsx` |
