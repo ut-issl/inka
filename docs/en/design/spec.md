@@ -294,9 +294,21 @@ UI alike.
 - A comment is required on a hold, on a release, and on any record whose
   target already has a record from the same approver. A first accept and a
   first abstain need none.
-- Two records have the *same target* when their approver, kind and view hash
-  are equal. A judgement on the same node after its text has changed is not on
-  the same target.
+- Two records are from the *same approver* in one of two ways. Two signed
+  records are, when the approver name, the provider and the account number in
+  their certificates are all equal. Two unsigned records are, when their
+  approver names are equal. A signed record and an unsigned one never are,
+  whatever the names. A login name that was freed and taken by another person
+  is therefore another approver, and so is a name that is merely given: neither
+  can replace a judgement of the account that held the name. A person who
+  changes their login name becomes a new approver as well; what they recorded
+  before stands, and can no longer be replaced. Wherever these rules speak of
+  an approver — the last judgement, the comment required on a second record,
+  `holder`, the count of approvals — this is what is compared. One record file
+  can hold the records of more than one approver.
+- Two records have the *same target* when they are from the same approver and
+  their kind and view hash are equal. A judgement on the same node after its
+  text has changed is not on the same target.
 - A *judgement on a node* is an accept, a resolved, a hold, or an abstain
   without `re`. A release and an abstain with `re` are about a hold, not about
   the node: they neither replace the approver's judgement on the node nor count
@@ -388,9 +400,13 @@ the key on the device, sign records with that key.
   listed by eval and by the review, each with the reason; none is dropped
   silently.
 - Signing again. A command lets a person take over unsigned holds as signed
-  ones. It offers each unsigned hold that no signed release refers to — an
-  unsigned release does not settle a hold, since it may have been recorded
-  freely — with the name it was recorded under, its comment, and the local
+  ones. It offers each unsigned hold that no effective release refers to,
+  where a release is effective when it is signed, counts under the policy, and
+  comes from someone who may release that hold. An unsigned release does not
+  settle a hold here even where unsigned records count, since it may have been
+  recorded freely; nor does a signed one that the policy leaves out or does not
+  allow, since it ends nothing. Each hold is offered with the name it was
+  recorded under, its comment, and the local
   view it was placed on. For each hold chosen it appends a signed hold with
   the same `target`, `view_hash`, `side`, `comment`, `ancestors` and `tags`,
   under the approver of the certificate; the original line is left as it is.
@@ -446,6 +462,14 @@ they read and write, and in whether an unsigned record can be written.
 - The store. The core reads and writes the project's files and the git history
   through a port with two implementations: the working tree, and the GitHub
   API. The check of record lines against the history goes through it too.
+- A write is conditional on what was read. Every write through the port names
+  the state the core computed from — the content of the files it read, or the
+  commit — and the store checks that state and writes in one indivisible step:
+  if anything read has changed, nothing is written. For the working tree the
+  state is the digest of each file read; for a branch on GitHub it is the
+  commit at its tip. The store compares bytes and computes no hash of a view,
+  so a judgement is never recorded on a view other than the one it was made
+  on, and no second place computes what the core computes.
 - Every operation of the review — those on a hold that fails the overall
   result, those in the order of one target, and those the words name (see the
   [Web UI](web-ui.md)) — is available in all three, as is the registration of
@@ -552,8 +576,11 @@ they read and write, and in whether an unsigned record can be written.
   reworded leaves its holds in force by the rule for holds. Where they are in
   force follows from that rule: a defeater reworded under its id is still the
   node the holds are addressed to, so they stay on it; a defeater removed, or
-  given a new id and a new text at once, leaves no successor, so each node it
-  hung from carries them; and a node that dropped it from its list carries
+  given a new id and a new text at once, leaves no node with its id, so each
+  node it hung from carries them — unless that node still lists another
+  successor, a node whose kind and hash equal the held text, in which case the
+  holds are in force on that successor and the lister carries nothing; and a
+  node that dropped it from its list carries
   them too, while they also stay on the defeater another node still lists. A
   node that carries them is not in a good state until they are released.
   Releasing every hold on a defeater is how removing it is allowed.

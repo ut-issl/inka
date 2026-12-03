@@ -74,6 +74,9 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   project naming an issuer of its own, or GitHub's identity tokens for
   workflows standing in for certificates, are left for later; the certificate
   identifies the issuer's key from the start so that neither changes its form.
+  A project running its own set of the application, the login function and
+  the GitHub App waits for the same decision, since the login function is the
+  issuer.
 - **A key that needs a person for each signature.** The entrance can be
   forged by a program that controls the device. A passkey in the browser or a
   FIDO SSH key locally would make each signature need a touch; whether a

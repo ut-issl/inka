@@ -29,7 +29,9 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   directly in a browser are the same. They differ in what the core reads and writes: the working tree, through
   the server, or a branch on GitHub, through its API (see [Opened directly in a browser](#opened-directly-in-a-browser)).
 - The `inka serve` server reads and writes the working tree and signs with the key on the device, and nothing
-  else: it computes no page and decides nothing about what may be recorded.
+  else: it computes no page and decides nothing about what may be recorded. A write it is asked for names the
+  state of the files the page computed from, and the server checks that state and writes in one indivisible
+  step; it compares bytes and computes no hash of a view (`spec.md`, Entrances).
 - The data the core hands the front end has one definition, in Rust. The front end's types are generated from
   it; the bundle holds no hand-written copy that could drift.
 - Nothing keeps state of its own. Every page is derived from the project's files as they are when it is made,
@@ -218,7 +220,10 @@ the same code. Only the `entrance` field tells them apart, and it is there to do
   run — another site open in the same browser cannot cause a record to be written.
 - **The hash on screen.** A decision names the view hash of the local view that was displayed. It is recorded
   only if that is still the target's current hash; otherwise nothing is written and the page shows the current
-  content. An edit made while the page is open can never be approved unseen.
+  content. An edit made while the page is open can never be approved unseen. The check and the write are one
+  step: the write names the state that the view was computed from, and the store — the `inka serve` server for
+  the working tree, GitHub for a branch — writes only if nothing in that state has changed. An edit that lands
+  between the page's check and the write is therefore caught as well.
 - **The whole local view.** A judgement is offered only on a local view shown in full, for a target that can
   take a decision. No control anywhere else — a graph card, a list entry, a hover — records anything.
 - **The same rules.** What may be recorded is decided by the rules of `spec.md` (Recording), through the
@@ -269,8 +274,11 @@ with GitHub.
 - **One open pull request per approver.** Of the pull requests made by sending from `main`, at most one per
   approver is open; a later sending adds a commit to it. Records are appended to one file per approver, so two
   such pull requests would always conflict.
-- **Provided, and replaceable.** The inka project provides one set of the application, the login function and
-  the GitHub App. A project can register a GitHub App of its own and run the same set itself.
+- **Provided by the inka project.** The inka project provides one set of the application, the login function
+  and the GitHub App, and a project uses that set. Running a set of one's own is not offered: the login
+  function is the issuer of certificates, and eval trusts only the issuer keys that ship with inka, so the
+  records of another issuer would not verify. It comes with a project naming an issuer of its own
+  (`open-questions.md`).
 
 ## Narrow screens
 
