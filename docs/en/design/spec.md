@@ -129,8 +129,10 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   on the *claim* side, an odd number on the *defeater* side. A supporter of a
   defeater is therefore on the defeater side, and a defeater of a defeater on
   the claim side.
-- A node reachable on both sides is a `check` error: the same node cannot
-  support in one place and defeat in another.
+- A node reachable on both sides is a `check` error: the same node cannot be on
+  the claim side in one place and on the defeater side in another. A node may
+  be a supporter in one list and a defeater in another as long as every path
+  leaves it on the same side.
 - A cycle over the `supporters:` and `defeaters:` edges taken together is a
   `check` error.
 - How to write "and" and "or". The two lists have one reading on every node:
@@ -261,7 +263,9 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   record is the SHA-256 of these bytes, signed or not, and the signature is
   over the same bytes. `re` names a hold by its identifier, so the identifier
   is fixed when the record is written: the certificate, which is renewed, is
-  not part of it, and `key_id` ties the record to its certificate.
+  not part of it, and `key_id` ties the record to its certificate. Lines with
+  the same identifier are one record: they count once, and a release that
+  names the identifier ends that one hold.
   `frontend` and `approver` are among the signed bytes, so neither can be
   rewritten on a signed record.
 - Signature: `sig` is an SSH signature (sshsig, ed25519) over the canonical
@@ -478,11 +482,13 @@ record can be written.
   implementation checks that this state is unchanged and writes, atomically:
   no other write can come between the check and the write. If the state has
   changed, it writes nothing and returns an error. In the working-tree
-  implementation the state is the digest of the content of each file the core
-  read; in the GitHub API implementation it is the commit at the tip of the
-  branch. An implementation compares bytes and computes no hash of a view, so
-  a judgement is never recorded on a view other than the one it was made on,
-  and no second place computes what the core computes.
+  implementation the state is the list of the files in every directory the
+  core read, together with the digest of the content of each file it read, so
+  a file that was added or removed changes the state as an edit does; in the
+  GitHub API implementation it is the commit at the tip of the branch. An
+  implementation compares bytes and computes no hash of a view, so a judgement
+  is never recorded on a view other than the one it was made on, and no second
+  place computes what the core computes.
 - Every operation of the review — those on a hold that fails the overall
   result, those in the order of one target, and those the words name (see the
   [Web UI](web-ui.md)) — is available in all three, as is the registration of

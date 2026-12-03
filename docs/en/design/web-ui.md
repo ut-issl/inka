@@ -174,7 +174,9 @@ separate, recorded steps.
    otherwise nothing is recorded for it, and the page says so. When step 3 turned a hold into a defeater, the
    local view has changed since the judgement was made, so the view is shown again with the new defeater in it
    and the judgement is offered again first, as in step 1: an accept or a resolved always names the view that
-   was on screen when it was given.
+   was on screen when it was given. What is recorded is the judgement chosen then. Accept or Mark resolved is
+   recorded under the same condition, that every hold has been released. Place hold records a hold, with its
+   comment, and Abstain records an abstain, on the view shown then.
 
 ### Words
 
