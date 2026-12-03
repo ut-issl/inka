@@ -17,6 +17,12 @@ import { defineConfig, devices } from '@playwright/test'
  *   tests that record decisions, so nothing they decide is written into the
  *   repository and the read-only tests never see a decision control.
  *
+ * A fifth server stands alone: an `inka serve` that serves the built bundle
+ * itself, under the content security policy it sets, on a throwaway copy of
+ * `e2e/fixtures/hostile` — a project whose text tries to act in the page. No
+ * dev server is in front of it, because what is tested there is what an
+ * installed `inka` hands a browser.
+ *
  * Every server listens on a port of its own and none is ever reused: a server
  * left running for development — an `inka serve` on another project, or a dev
  * server that forwards to one — would otherwise be tested in place of these,
@@ -25,6 +31,7 @@ import { defineConfig, devices } from '@playwright/test'
  */
 const READ_ONLY = { serve: 'http://127.0.0.1:8787', frontend: 'http://localhost:5187' }
 const RECORDING = { serve: 'http://127.0.0.1:8788', frontend: 'http://localhost:5188' }
+const HOSTILE = { serve: 'http://127.0.0.1:8789' }
 
 /**
  * The dev server in front of one `inka serve`.
@@ -54,7 +61,7 @@ export default defineConfig({
   projects: [
     {
       name: 'read-only',
-      testIgnore: /recording\.spec\.ts$/,
+      testIgnore: /(recording|hostile)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'], baseURL: READ_ONLY.frontend },
     },
     {
@@ -63,6 +70,13 @@ export default defineConfig({
       // One project, mutated by each decision: its tests run in order.
       fullyParallel: false,
       use: { ...devices['Desktop Chrome'], baseURL: RECORDING.frontend },
+    },
+    {
+      name: 'hostile',
+      testMatch: /hostile\.spec\.ts$/,
+      // One project, and the last test records a decision in it.
+      fullyParallel: false,
+      use: { ...devices['Desktop Chrome'], baseURL: HOSTILE.serve },
     },
   ],
   webServer: [
@@ -78,6 +92,14 @@ export default defineConfig({
       command: 'node e2e/recording-server.mjs 8788 e2e',
       url: `${RECORDING.serve}/api/page`,
       reuseExistingServer: false,
+      timeout: 600_000,
+      stdout: 'ignore',
+    },
+    {
+      command: 'node e2e/hostile-server.mjs 8789 e2e',
+      url: `${HOSTILE.serve}/api/page`,
+      reuseExistingServer: false,
+      // The bundle is built first, then `inka`.
       timeout: 600_000,
       stdout: 'ignore',
     },

@@ -1,0 +1,16 @@
+# A project whose text tries to act in the page that shows it: script tags,
+# event handlers and resource loads in descriptions and in comments. The Web
+# UI must show every one of them as the text it is (`web/e2e/hostile.spec.ts`).
+#
+# Every payload sets `window.__inka_ran` when it runs, and every resource is
+# under `outside.invalid`, a name that never resolves.
+
+[project]
+name = "hostile-text"
+
+[phases]
+order = ["M1", "M2"]
+current = "M1"
+
+[values]
+files = []
