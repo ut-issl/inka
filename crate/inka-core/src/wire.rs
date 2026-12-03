@@ -23,15 +23,17 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::approvals::{self, APPROVALS_DIR};
+// The tests read the store directly, through `super::*`.
+#[cfg(test)]
+use crate::approvals;
+use crate::approvals::APPROVALS_DIR;
 use crate::argument::{Argument, Rejected, load_argument};
-use crate::eval::{BlameReason, EvalError, evaluate};
+use crate::eval::{BlameReason, Evaluation};
 use crate::hash::ViewHash;
 use crate::local::LocalContent;
-use crate::record::{Record, Timestamp};
+use crate::record::Timestamp;
 use crate::review::{
     self, BlockedReason, DecideError, Decision, QueueState, ReviewQueue, Reviewer, current_hash,
-    derive_queue,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
 use crate::view::{ArgumentView, Mode, ViewNode};
@@ -337,7 +339,8 @@ pub fn decide(
     }
 }
 
-/// Reads the project rooted at `project_dir` and answers with its page.
+/// Reads the project rooted at `project_dir` and answers with its page: the
+/// snapshot [`review::page`] generates, or the reasons there is none.
 ///
 /// `reviewer` is whose review queue the page carries: a reviewer is also
 /// offered the targets only others have approved. `None` reads the queue
@@ -360,12 +363,8 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
             });
         }
     };
-    let records = match approvals::load_dir(&project_dir.join(APPROVALS_DIR)) {
-        Ok(records) => records,
-        Err(error) => return rejected(&argument, &error.to_string()),
-    };
-    match snapshot(&argument, &records, reviewer) {
-        Ok(snapshot) => Page::Argument(snapshot),
+    match review::page(&argument, &project_dir.join(APPROVALS_DIR), reviewer) {
+        Ok(page) => Page::Argument(page.snapshot),
         Err(error) => rejected(&argument, &error.to_string()),
     }
 }
@@ -383,34 +382,28 @@ fn rejected(argument: &Argument, message: &str) -> Page {
     })
 }
 
-/// Evaluates `argument` against `records` and arranges the result for
-/// presentation, with the review queue of `reviewer` (see [`page`]).
-///
-/// # Errors
-///
-/// Returns the [`EvalError`] evaluation or the queue reports; a checked
-/// project only trips the phase errors.
-pub fn snapshot(
+/// Arranges `argument`, its `evaluation` and its review `queue` for
+/// presentation. It computes none of them: [`review::page`] does, and is the
+/// only caller.
+pub(crate) fn snapshot(
     argument: &Argument,
-    records: &[Record],
-    reviewer: Option<&str>,
-) -> Result<Snapshot, EvalError> {
+    evaluation: &Evaluation,
+    queue: &ReviewQueue,
+) -> Snapshot {
     let Argument {
-        manifest,
         evidence,
         view,
         source_map,
         warnings,
+        ..
     } = argument;
-    let evaluation = evaluate(view, &manifest.phases, records, evidence)?;
-    let queue = derive_queue(view, &manifest.phases, records, evidence, reviewer)?;
 
     let blame: HashMap<&str, &[BlameReason]> = evaluation
         .blame
         .iter()
         .map(|blame| (blame.node.as_str(), blame.reasons.as_slice()))
         .collect();
-    let review = review_states(&queue);
+    let review = review_states(queue);
     let relations = Relations::of(view);
     let roots: HashSet<&str> = view.roots.iter().map(String::as_str).collect();
 
@@ -457,7 +450,7 @@ pub fn snapshot(
         .collect();
 
     let order = relations.topological_order();
-    Ok(Snapshot {
+    Snapshot {
         established: count(evaluation.established_count()),
         total: count(evaluation.total()),
         nodes,
@@ -475,9 +468,9 @@ pub fn snapshot(
             .iter()
             .map(|&index| view.nodes[index].id.clone())
             .collect(),
-        queue: queue_data(&queue),
+        queue: queue_data(queue),
         warnings: warning_findings(source_map, warnings),
-    })
+    }
 }
 
 /// A count as the page carries it. An argument is nowhere near `u32::MAX`

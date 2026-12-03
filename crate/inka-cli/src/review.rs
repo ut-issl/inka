@@ -1,13 +1,15 @@
 //! The `inka review` command: the queue of targets needing a decision, an
 //! interactive loop over it, and a non-interactive single-target form.
 //!
-//! The queue is derived in the core by the same validity function `inka eval`
-//! reads, so the two never disagree, and so are the content of a target and
-//! the recording of a decision; this module only loads the inputs, prompts,
-//! and renders. Writing is append-only by construction: every decision goes
-//! through the core's [`record_decision`](core_review::record_decision), and
-//! no code path here rewrites or deletes an existing line. Timestamps are
-//! taken in this layer and passed in.
+//! The command reads and records through the pair of functions `inka serve`
+//! goes through too: the core's [`page`](core_review::page) generates what is
+//! shown — the queue, derived by the same validity function `inka eval`
+//! reads, and where every node stands — and the core's
+//! [`decide`](core_review::decide) records a decision. This module only loads
+//! the project, prompts, and renders: it computes no page and writes no
+//! record of its own. Writing is append-only by construction: no code path
+//! here rewrites or deletes an existing line. Timestamps are taken in this
+//! layer and passed in.
 //!
 //! An interactive session judges the project as it was loaded: every decision
 //! binds to the hash that was on screen, so an edit made elsewhere while the
@@ -38,18 +40,17 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use console::{Alignment, Style, measure_text_width, pad_str};
-use inka_core::approvals::{self, APPROVALS_DIR};
+use inka_core::approvals::APPROVALS_DIR;
 use inka_core::argument::Argument;
 use inka_core::eval::BlameReason;
-use inka_core::evidence::EvidenceSet;
 use inka_core::local::{ChildrenContent, LocalContent};
 use inka_core::record::Timestamp;
 use inka_core::review::{
-    self as core_review, BlockedReason, QueueItem, QueueState, ReviewQueue, Reviewer, derive_queue,
+    self as core_review, BlockedReason, PageData, QueueItem, QueueState, ReviewQueue, Reviewer,
 };
 use inka_core::source::{Diagnostics, Error, SourceMap};
 use inka_core::view::{ArgumentView, Mode, Property, ViewNode};
-use inka_core::wire::{self, NodeData, Snapshot, Status};
+use inka_core::wire::{NodeData, Snapshot, Status};
 use termtree::{GlyphPalette, Tree};
 
 use crate::check::Outcome;
@@ -248,31 +249,25 @@ pub fn run(
     let Some(argument) = load_project_view(project_dir, err, color)? else {
         return Ok(Outcome::Failed);
     };
-    let Argument {
-        manifest,
-        evidence,
-        view,
-        ..
-    } = &argument;
-    let records = match approvals::load_dir(&project_dir.join(APPROVALS_DIR)) {
-        Ok(records) => records,
-        Err(error) => return fail(&error.to_string(), err, color),
-    };
     let approvals_dir = project_dir.join(APPROVALS_DIR);
     let context = Reviewer {
         approvals_dir: &approvals_dir,
         approver: &request.approver,
         key_id: request.key_id.as_deref(),
-        phase: &manifest.phases.current,
+        phase: &argument.manifest.phases.current,
     };
 
-    // The queue is this reviewer's: what only others approved is theirs to
-    // judge too.
-    let reviewer = Some(request.approver.as_str());
+    // The page is this reviewer's: what only others approved is theirs to
+    // judge too. Every form reads it first, so none records into a store
+    // that does not read.
+    let page = match core_review::page(&argument, &approvals_dir, Some(context.approver)) {
+        Ok(page) => page,
+        Err(error) => return fail(&error.to_string(), err, color),
+    };
 
     match &request.action {
         Action::Single { target, decision } => {
-            let answer = single(&context, view, evidence, target, decision, &mut session);
+            let answer = single(&context, &argument, target, decision, &mut session);
             match answer {
                 Ok(line) => {
                     writeln!(out, "{line}")?;
@@ -282,19 +277,11 @@ pub fn run(
             }
         }
         Action::List => {
-            let queue = match derive_queue(view, &manifest.phases, &records, evidence, reviewer) {
-                Ok(queue) => queue,
-                Err(error) => return fail(&error.to_string(), err, color),
-            };
-            write_queue(&queue, screen, out)?;
+            write_queue(&page.queue, screen, out)?;
             Ok(Outcome::Ok)
         }
         Action::Interactive => {
-            let queue = match derive_queue(view, &manifest.phases, &records, evidence, reviewer) {
-                Ok(queue) => queue,
-                Err(error) => return fail(&error.to_string(), err, color),
-            };
-            interactive(&context, &argument, &queue, &mut session, out, err, color)
+            interactive(&context, &argument, page, &mut session, out, err, color)
         }
     }
 }
@@ -304,8 +291,7 @@ pub fn run(
 /// Returns the confirmation line, or the failure to report.
 fn single(
     context: &Reviewer<'_>,
-    view: &ArgumentView,
-    evidence: &EvidenceSet,
+    argument: &Argument,
     target: &str,
     decision: &Decision,
     session: &mut Session<'_>,
@@ -325,8 +311,16 @@ fn single(
         ),
     };
     let timestamp = (session.now)();
-    let record = core_review::decide(context, view, evidence, target, None, decision, timestamp)
-        .map_err(|error| error.to_string())?;
+    let record = core_review::decide(
+        context,
+        &argument.view,
+        &argument.evidence,
+        target,
+        None,
+        decision,
+        timestamp,
+    )
+    .map_err(|error| error.to_string())?;
     Ok(format!(
         "{} in {APPROVALS_DIR}/{}.jsonl",
         recorded_line(
@@ -351,20 +345,21 @@ fn statuses_of(nodes: &[NodeData]) -> Statuses<'_> {
 /// snapshot the web UI is served, so the two surfaces say the same of a
 /// child.
 fn standing(argument: &Argument, context: &Reviewer<'_>) -> Result<Snapshot, String> {
-    let records = approvals::load_dir(context.approvals_dir).map_err(|error| error.to_string())?;
-    wire::snapshot(argument, &records, Some(context.approver)).map_err(|error| error.to_string())
+    core_review::page(argument, context.approvals_dir, Some(context.approver))
+        .map(|page| page.snapshot)
+        .map_err(|error| error.to_string())
 }
 
 /// Walks the actionable queue one target at a time, reading `a`/`d`/`s`/`q`.
 ///
-/// The queue and the hash each decision binds to are the ones the session
-/// was loaded with. The statuses shown on a target's children are not: they
-/// are read again after every recorded decision, so a child approved a
-/// moment ago is not still shown as lacking an approval.
+/// The queue and the hash each decision binds to are the ones of `page`, the
+/// page the session was loaded with. The statuses shown on a target's
+/// children are not: they are read again after every recorded decision, so a
+/// child approved a moment ago is not still shown as lacking an approval.
 fn interactive(
     context: &Reviewer<'_>,
     argument: &Argument,
-    queue: &ReviewQueue,
+    page: PageData,
     session: &mut Session<'_>,
     out: &mut impl Write,
     err: &mut impl Write,
@@ -381,7 +376,17 @@ fn interactive(
 
     let view = &argument.view;
     let screen = session.screen;
-    write_sections(queue, &[Group::Declined, Group::Blocked], true, screen, out)?;
+    let PageData {
+        queue,
+        mut snapshot,
+    } = page;
+    write_sections(
+        &queue,
+        &[Group::Declined, Group::Blocked],
+        true,
+        screen,
+        out,
+    )?;
     let actionable: Vec<&QueueItem> = queue
         .items
         .iter()
@@ -392,10 +397,6 @@ fn interactive(
         return Ok(Outcome::Ok);
     }
 
-    let mut snapshot = match standing(argument, context) {
-        Ok(snapshot) => snapshot,
-        Err(message) => return fail(&message, err, color),
-    };
     let total = actionable.len();
     let mut recorded = 0usize;
     let mut failed = 0usize;
@@ -418,7 +419,7 @@ fn interactive(
             Answer::Quit => break,
         };
         if let Some((label, comment)) = decision {
-            match write_record(context, node, item, label, comment, session) {
+            match write_record(context, argument, item, label, comment, session) {
                 Ok(()) => {
                     writeln!(out, "{}", recorded_line(label, node.mode, &node.id, screen))?;
                     recorded += 1;
@@ -553,7 +554,7 @@ fn prompt_comment(session: &mut Session<'_>, out: &mut impl Write) -> io::Result
 /// queue showed it with; the only write path the interactive loop has.
 fn write_record(
     context: &Reviewer<'_>,
-    node: &ViewNode,
+    argument: &Argument,
     item: &QueueItem,
     label: ReviewLabel,
     comment: Option<String>,
@@ -566,9 +567,17 @@ fn write_record(
         },
     };
     let timestamp = (session.now)();
-    core_review::record_decision(context, node, item.current_hash, decision, timestamp)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    core_review::decide(
+        context,
+        &argument.view,
+        &argument.evidence,
+        &item.id,
+        Some(item.current_hash),
+        decision,
+        timestamp,
+    )
+    .map(|_| ())
+    .map_err(|error| error.to_string())
 }
 
 /// The `--list` rendering: a summary line, then one section per state.
