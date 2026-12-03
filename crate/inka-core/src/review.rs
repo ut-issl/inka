@@ -30,6 +30,12 @@
 //! The queue runs from the leaves up, one subtree at a time: a node comes
 //! after everything below it, so a reviewer who follows the queue finishes a
 //! subtree before judging the claim it supports. See [`leaves_first`].
+//!
+//! The API a front end reviews through is one pair of functions: [`page`]
+//! generates the data of a page — the queue and the evaluated argument, read
+//! against the records in the store — and [`decide`] applies an operation to
+//! it by recording one decision. `inka review` and `inka serve` read and
+//! record through those two; everything else here is what they are made of.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -37,12 +43,14 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::approvals::{self, StoreError};
-use crate::eval::{ApprovalStatus, EvalError, PhaseOrder, approval_status};
+use crate::argument::Argument;
+use crate::eval::{ApprovalStatus, EvalError, PhaseOrder, approval_status, evaluate};
 use crate::evidence::EvidenceSet;
 use crate::hash::{InterfaceHash, LocalView, LocalViewError, ViewHash};
 use crate::manifest::PhasesSection;
 use crate::record::{InvalidTarget, Label, Record, RecordError, RecordFields, Target, Timestamp};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
+use crate::wire::{self, Snapshot};
 
 /// Why a target needs a decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -328,6 +336,62 @@ fn interface_hash(node: &ViewNode, evidence: &EvidenceSet) -> Result<Resolution,
     })
 }
 
+/// The data of a page: one reading of an argument against the records in the
+/// store, from which every screen of a review is drawn.
+///
+/// Both halves come from the same records, so the state the queue gives a
+/// target is the state the snapshot gives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageData {
+    /// The review queue of the reviewer the page was generated for, with the
+    /// hash a decision on each target would name.
+    pub queue: ReviewQueue,
+    /// The argument, evaluated and arranged for presentation.
+    pub snapshot: Snapshot,
+}
+
+/// Why no page could be generated for a loaded argument.
+#[derive(Debug, thiserror::Error)]
+pub enum PageError {
+    /// The records in the store could not be read.
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    /// The argument could not be evaluated against them.
+    #[error(transparent)]
+    Eval(#[from] EvalError),
+}
+
+/// Generates the data of a page: reads the records in `approvals_dir`, and
+/// evaluates `argument` and derives its review queue against them. The one
+/// place a page is computed; [`decide`] is its counterpart for recording.
+///
+/// `reviewer` is whose review queue the page carries (see [`derive_queue`]):
+/// a reviewer is also offered the targets only others have approved. `None`
+/// reads the queue that is the same for everyone.
+///
+/// # Errors
+///
+/// Returns [`PageError::Store`] when the records cannot be read, and
+/// [`PageError::Eval`] with what evaluation or the queue reports; a checked
+/// project only trips the phase errors.
+pub fn page(
+    argument: &Argument,
+    approvals_dir: &Path,
+    reviewer: Option<&str>,
+) -> Result<PageData, PageError> {
+    let Argument {
+        manifest,
+        evidence,
+        view,
+        ..
+    } = argument;
+    let records = approvals::load_dir(approvals_dir)?;
+    let evaluation = evaluate(view, &manifest.phases, &records, evidence)?;
+    let queue = derive_queue(view, &manifest.phases, &records, evidence, reviewer)?;
+    let snapshot = wire::snapshot(argument, &evaluation, &queue);
+    Ok(PageData { queue, snapshot })
+}
+
 /// A judgement on one target.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Decision {
@@ -417,7 +481,7 @@ fn unhashable(id: &str, reason: &BlockedReason) -> String {
 /// Returns [`DecideError::Unhashable`] for a bind whose evidence has not been
 /// delivered or is not evaluated, and [`DecideError::LocalView`] when a
 /// hand-built view cannot be hashed.
-pub fn current_hash(
+pub(crate) fn current_hash(
     view: &ArgumentView,
     node: &ViewNode,
     evidence: &EvidenceSet,
@@ -443,8 +507,8 @@ fn local_view_error(error: EvalError) -> DecideError {
 }
 
 /// Builds the record of `decision` on `node` at `view_hash` and appends it to
-/// the reviewer's file: the one write path a decision has. Nothing existing
-/// is rewritten or removed.
+/// the reviewer's file: the one write path a decision has, reached only
+/// through [`decide`]. Nothing existing is rewritten or removed.
 ///
 /// The instant is passed in rather than read here, so the core stays free of
 /// a clock.
@@ -453,7 +517,7 @@ fn local_view_error(error: EvalError) -> DecideError {
 ///
 /// Returns [`DecideError::Record`] when the fields do not make a valid record
 /// and [`DecideError::Store`] when the append fails.
-pub fn record_decision(
+fn record_decision(
     reviewer: &Reviewer<'_>,
     node: &ViewNode,
     view_hash: ViewHash,
@@ -478,8 +542,10 @@ pub fn record_decision(
     Ok(record)
 }
 
-/// Records `decision` on the target named `target`, whatever its queue state:
-/// an extra approval or a veto is a judgement too, and counting is eval's job.
+/// Applies an operation: records `decision` on the target named `target`,
+/// whatever its queue state — an extra approval or a veto is a judgement too,
+/// and counting is eval's job. The one place a record is written; [`page`] is
+/// its counterpart for reading.
 ///
 /// With `expected`, the decision is recorded only if that is still the
 /// target's current hash — the guard a caller needs when the content was
