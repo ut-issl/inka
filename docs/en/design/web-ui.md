@@ -17,23 +17,23 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 
 - The Web UI shows the shared argument view — the same projection every other output is built on — together
   with the review queue and the evaluation the core derives from it.
-- Meaning is decided in Rust, once. The front end's TypeScript never parses the argument and derives nothing
-  that carries meaning: no hash, no review state, no verdict, no queue order, no ordering or grouping of nodes,
-  no rule about what may be recorded. Those come from the core, exactly as `inka review` and `inka eval` read
-  them. The front end decides only where things are drawn and what the viewer has open — layout, expansion,
-  selection, search text.
+- Meaning is decided in Rust, once. The TypeScript code of the Web UI never parses the argument and derives
+  nothing that carries meaning: no hash, no review state, no verdict, no queue order, no ordering or grouping
+  of nodes, no rule about what may be recorded. Those come from the core, exactly as `inka review` and
+  `inka eval` read them. The TypeScript code decides only where things are drawn and what the viewer has open —
+  layout, expansion, selection, search text.
 - The core runs in the browser. The bundle carries the core built as Wasm from the source the command line is
   built from, and the page computes with it; for the same input it returns what the native core returns
-  (`spec.md`, Entrances). There is no second path in which a server computes the page.
+  (`spec.md`, Front ends). There is no second path in which a server computes the page.
 - One application, two places it is opened from. The bundle that `inka serve` serves and the one opened
   directly in a browser are the same. They differ in what the core reads and writes: the working tree, through
   the server, or a branch on GitHub, through its API (see [Opened directly in a browser](#opened-directly-in-a-browser)).
 - The `inka serve` server reads and writes the working tree and signs with the key on the device, and nothing
-  else: it computes no page and decides nothing about what may be recorded. A write it is asked for names the
-  state of the files the page computed from, and the server checks that state and writes in one indivisible
-  step; it compares bytes and computes no hash of a view (`spec.md`, Entrances).
-- The data the core hands the front end has one definition, in Rust. The front end's types are generated from
-  it; the bundle holds no hand-written copy that could drift.
+  else: it computes no page and decides nothing about what may be recorded. A write request from the page
+  carries the state of the files the page computed from, and the server checks that this state is unchanged
+  and writes, atomically; it compares bytes and computes no hash of a view (`spec.md`, Front ends).
+- The data the core hands the TypeScript code has one definition, in Rust. The TypeScript types are generated
+  from it; the bundle holds no hand-written copy that could drift.
 - Nothing keeps state of its own. Every page is derived from the project's files as they are when it is made,
   so the page and the command line never disagree about what the project says. A project that fails `check` is
   shown as its diagnostics, never as a partial argument.
@@ -48,7 +48,7 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   through edges, never by duplication.
 - Rendering is deterministic: identity and ordering derive from the view's sorted block-ID order and from the
   queue's order, so the same repository content always renders the same pages.
-- Implementation: the renderer is a single TypeScript front-end bundle (`web/`, the one source of these
+- Implementation: the renderer is a single TypeScript bundle (`web/`, the one source of these
   invariants) with the Wasm core, served by `inka serve` (Rust) or by the inka project for opening directly.
   The graph library is vendored into the bundle, not part of inka.
 
@@ -204,7 +204,7 @@ The words say what an operation means in the place it is offered.
 ## Recording a decision
 
 A decision recorded in the browser is the record `inka review` writes: the same fields, the same file, made by
-the same code. Only the `entrance` field tells them apart, and it is there to do so (`spec.md`, Identity).
+the same code. Only the `frontend` field tells them apart, and it is there to do so (`spec.md`, Identity).
 
 - **Who records.** Under `inka serve`, the approver is fixed when the server starts: the approver of the
   certificate on the device, or, with no valid certificate, the name given with `--as`, whose records are
@@ -212,8 +212,8 @@ the same code. Only the `entrance` field tells them apart, and it is there to do
   signed; a visitor who has not logged in gets a read-only page. The page shows who it records as at all times,
   by display name with the approver name beside it, and cannot choose or change it.
 - **Not verified is said.** A judgement from an unsigned record is marked as not verified wherever it is shown,
-  and every judgement is shown with its entrance. A record the policy does not count is listed as such, with
-  the reason.
+  and every judgement is shown with the front end it was made in. A record the policy does not count is listed
+  as such, with the reason.
 - **Loopback only.** An `inka serve` that records listens on a loopback address; asking for recording on any
   other address is refused at startup. Review over a network is what opening directly in a browser is for.
 - **Own pages only.** Under `inka serve`, a decision is accepted only from a page this server served for this
@@ -221,9 +221,10 @@ the same code. Only the `entrance` field tells them apart, and it is there to do
 - **The hash on screen.** A decision names the view hash of the local view that was displayed. It is recorded
   only if that is still the target's current hash; otherwise nothing is written and the page shows the current
   content. An edit made while the page is open can never be approved unseen. The check and the write are one
-  step: the write names the state that the view was computed from, and the store — the `inka serve` server for
-  the working tree, GitHub for a branch — writes only if nothing in that state has changed. An edit that lands
-  between the page's check and the write is therefore caught as well.
+  atomic operation: the write request carries the state that the view was computed from, and the storage
+  implementation — the `inka serve` server for the working tree, the one that calls the GitHub API for a
+  branch — writes only if that state is unchanged. An edit that lands between the page's check and the write
+  is therefore detected as well.
 - **The whole local view.** A judgement is offered only on a local view shown in full, for a target that can
   take a decision. No control anywhere else — a graph card, a list entry, a hover — records anything.
 - **The same rules.** What may be recorded is decided by the rules of `spec.md` (Recording), through the
@@ -365,6 +366,6 @@ the local view's contract content.
   approval binds to), core idea 4 (defeaters and sides), core idea 5 (the labels, and a hold that stays),
   core idea 9 (whose judgement a record is) and core idea 10 (one review, wherever it is held)
 - `spec.md` Comments (presentation at review), Sides, Records (the record a decision appends), Recording (what
-  may be recorded and when), Identity (certificates, unsigned records, entrances), Entrances (one core, three
-  places), Evaluation semantics (established, defeated and blame)
+  may be recorded and when), Identity (certificates, unsigned records, the front end of a record), Front ends
+  (one core, three front ends), Evaluation semantics (established, defeated and blame)
 - `full-plan.md` capability 2 (approval-session upgrades) and capability 10 (visualization)

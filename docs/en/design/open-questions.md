@@ -27,7 +27,8 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   Recording), but they wait for the policy language. Until it exists the
   built-in rule applies: anyone may release.
 - **Which records count.** That a policy can leave out unsigned records and
-  limit the entrances is decided (`spec.md`, Identity); how it is written
+  limit the front ends whose records count is decided (`spec.md`, Identity);
+  how it is written
   waits for the policy language, as one mechanism with the release rules.
   Until it exists every record counts.
 
@@ -64,7 +65,7 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   it does so through a library or by calling `git` is undecided; settled by
   the work that implements the check.
 - **The form of a certificate.** An OpenSSH certificate is the leading
-  option. Also undecided: the spelling of the `entrance` values, where the
+  option. Also undecided: the spelling of the four `frontend` values, where the
   issuer's public log lives and how it is read, and the names of the commands
   that sign a hold again and that check records before a shared branch.
 - **Login with Google.** Login with GitHub was tried from a terminal and from
@@ -77,8 +78,8 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   A project running its own set of the application, the login function and
   the GitHub App waits for the same decision, since the login function is the
   issuer.
-- **A key that needs a person for each signature.** The entrance can be
-  forged by a program that controls the device. A passkey in the browser or a
+- **A key that needs a person for each signature.** The `frontend` value of a
+  record can be forged by a program that controls the device. A passkey in the browser or a
   FIDO SSH key locally would make each signature need a touch; whether a
   policy can require one, and what that costs a review on a phone, is open.
 - **The URL of a branch.** How the Web UI opened directly in a browser is told

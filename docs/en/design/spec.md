@@ -166,7 +166,7 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 
 - `inka.toml`: `[project] name`; `[phases] order` (total order) + `current`
   (validated against order); `[values] files`; and the version of inka the
-  project uses (see [Entrances](#entrances)). Unknown keys are rejected.
+  project uses (see [Front ends](#front-ends)). Unknown keys are rejected.
 - The argument is read by convention: every `*.inka` under `argument/`.
 - Records live under `records/`: one `<name>.jsonl` per approver, and the
   stored local views in `views/` (see [Records](#records-v2)). The repository
@@ -250,8 +250,8 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   the target carried then), `approver`, `timestamp` (RFC3339 UTC; eval reads
   it only to compare it with the validity of the record's certificate, never
   with a clock), `phase` (current phase at the time of the
-  record), `until` (approver-side reservation), `policy_hash`, `entrance`
-  (where the record was made; see [Identity](#identity)), `key_id` (the
+  record), `until` (approver-side reservation), `policy_hash`, `frontend`
+  (the front end the record was made in; see [Identity](#identity)), `key_id` (the
   fingerprint of the signing key), `sig` and `cert` (the certificate of the
   signing key). `key_id`, `sig` and `cert` are `null` on an unsigned record. A
   release and an abstain with `re` carry the `target`, `view_hash` and `side`
@@ -261,9 +261,9 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   record is the SHA-256 of these bytes, signed or not, and the signature is
   over the same bytes. `re` names a hold by its identifier, so the identifier
   is fixed when the record is written: the certificate, which is renewed, is
-  not part of it, and `key_id` ties the record to its certificate. The
-  entrance and the approver name are signed, so neither can be rewritten on a
-  signed record.
+  not part of it, and `key_id` ties the record to its certificate.
+  `frontend` and `approver` are among the signed bytes, so neither can be
+  rewritten on a signed record.
 - Signature: `sig` is an SSH signature (sshsig, ed25519) over the canonical
   bytes, by the key that `cert` certifies. How it is verified, and what an
   unsigned record is worth, is in [Identity](#identity).
@@ -339,7 +339,7 @@ UI alike.
   further record with a reason.
 - Each defeater carries a hold from the moment it exists. A defeater written
   through the review receives the reviewer's hold with the comment
-  `raised in review`. A review session, in every entrance, writes when it
+  `raised in review`. A review session, in every front end, writes when it
   starts a hold on every defeater in the source that is not registered (see
   [Sides](#sides)), under the approver of the session, with the comment
   `registered from source`. On a branch whose author never started a review —
@@ -392,7 +392,7 @@ the key on the device, sign records with that key.
 - Unsigned records. They are shown as not verified wherever a judgement is
   shown. With no policy, they count.
 - Records that do not count. A policy can say that unsigned records do not
-  count, and it can limit the entrances whose records count. A record such a
+  count, and it can limit the front ends whose records count. A record such a
   policy leaves out counts for nothing, whatever its label: not as an
   approval, not as a hold, not as a release, and not as the registration of a
   defeater. A hold is no exception, since otherwise anyone could stop a
@@ -413,12 +413,15 @@ the key on the device, sign records with that key.
   The signer takes the hold on as their own judgement, because the name on an
   unsigned record cannot be verified. Approvals, releases and abstains are not
   signed again: an approval is given afresh on the local view.
-- The entrance. A record names where it was made: the Web UI opened directly
-  in a browser, `inka serve`, the interactive `inka review`, or command-line
-  arguments — the last being the one a person can use without looking at a
-  page. Every judgement is shown with its entrance. The value is written by
-  the inka that wrote the record, so a program that controls the user's device
-  can forge it; evidence that cannot be forged is left for later.
+- The front end of a record. A record names the front end it was made in (see
+  [Front ends](#front-ends)), in its `frontend` field. There are four values:
+  the Web UI opened directly in a browser, the Web UI served by `inka serve`,
+  `inka review` in its interactive mode, and `inka review` in its
+  non-interactive mode, run with command-line arguments. The non-interactive
+  mode is the one in which a record can be made without a person looking at a
+  page. Every judgement is shown with the front end it was made in. The value
+  is written by the inka that wrote the record, so a program that controls the
+  user's device can forge it; evidence that cannot be forged is left for later.
 - The check before a shared branch. eval is offline and a timestamp is
   self-declared, so "now" is checked online, by a command meant for the checks
   that guard a shared branch. For each signed record added, it confirms that
@@ -441,13 +444,17 @@ the key on the device, sign records with that key.
   use the private key, changed only by those who can release inka, all with
   two-factor authentication.
 
-## Entrances
+## Front ends
 
-A review is held in one of three places, and they accept the same operations,
-in the same order, under the same rules. They differ in the screen, in what
-they read and write, and in whether an unsigned record can be written.
+A front end is the part a reviewer operates. There are three: `inka review`,
+a command-line program that runs in a terminal; `inka serve`, a Web UI served
+by a server on the reviewer's machine; and the Web UI opened directly in a
+browser, served by the inka project. They use the same core and accept the
+same operations, in the same order, under the same rules. They differ in the
+screen they show, in what they read and write, and in whether an unsigned
+record can be written.
 
-| Entrance | Screen | Reads and writes | Signature |
+| Front end | Screen | Reads and writes | Signature |
 | --- | --- | --- | --- |
 | `inka review` | terminal | the working tree | signed with a certificate, unsigned without |
 | `inka serve` | Web UI | the working tree | the same |
@@ -456,20 +463,26 @@ they read and write, and in whether an unsigned record can be written.
 - One core. Hashes, review states, evaluation results, the order of the queue
   and what may be recorded are computed by the Rust core alone, built natively
   and as Wasm from the same source. For the same input the two return the same
-  page and write the same record bytes but for the timestamp. The core has one
-  pair of entry points — make a page, apply an operation — and every screen
-  goes through it.
-- The store. The core reads and writes the project's files and the git history
-  through a port with two implementations: the working tree, and the GitHub
-  API. The check of record lines against the history goes through it too.
-- A write is conditional on what was read. Every write through the port names
-  the state the core computed from — the content of the files it read, or the
-  commit — and the store checks that state and writes in one indivisible step:
-  if anything read has changed, nothing is written. For the working tree the
-  state is the digest of each file read; for a branch on GitHub it is the
-  commit at its tip. The store compares bytes and computes no hash of a view,
-  so a judgement is never recorded on a view other than the one it was made
-  on, and no second place computes what the core computes.
+  page and write the same record bytes but for the timestamp. The API the core
+  exposes for a review is one pair of functions — one that generates the data
+  of a page, one that applies an operation — and every screen reads and
+  records by calling those two and nothing else.
+- The storage interface. The core reads and writes the project's files, and
+  reads the git history, through a storage interface: a definition of those
+  operations whose implementation can be replaced. There are two
+  implementations, one that reads and writes the working tree and one that
+  calls the GitHub API. The check of record lines against the history goes
+  through the interface too.
+- A write is conditional on what was read. The write operation of the storage
+  interface takes, as an argument, the state the core computed from. The
+  implementation checks that this state is unchanged and writes, atomically:
+  no other write can come between the check and the write. If the state has
+  changed, it writes nothing and returns an error. In the working-tree
+  implementation the state is the digest of the content of each file the core
+  read; in the GitHub API implementation it is the commit at the tip of the
+  branch. An implementation compares bytes and computes no hash of a view, so
+  a judgement is never recorded on a view other than the one it was made on,
+  and no second place computes what the core computes.
 - Every operation of the review — those on a hold that fails the overall
   result, those in the order of one target, and those the words name (see the
   [Web UI](web-ui.md)) — is available in all three, as is the registration of
@@ -484,7 +497,7 @@ they read and write, and in whether an unsigned record can be written.
 ## Evaluation semantics
 
 - Only records that count are evaluated: a record the policy leaves out for
-  being unsigned or for its entrance (see [Identity](#identity)) is listed and
+  being unsigned or for its front end (see [Identity](#identity)) is listed and
   otherwise ignored, whatever its label.
 - An approval counts for a node iff: its kind and view_hash equal the node's
   (the id in the record is not compared, so a rename loses nothing and two

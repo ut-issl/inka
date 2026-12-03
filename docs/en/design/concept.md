@@ -135,12 +135,15 @@ inka makes the argument, its approvals, its objections, and their invalidation
    or as a release alike. What needs "now" — an expired certificate, a stopped
    key — is checked online, before a shared branch, not by eval.
 
-10. **A review is one thing, wherever it is held.** In a terminal, in a
-    browser beside a working tree, and in a browser on a phone that has neither
-    git nor a key file, the same core accepts the same operations in the same
-    order under the same rules. The browser on its own reads and writes a
-    branch on GitHub as the others read and write the working tree, and what a
-    reviewer decides there reaches the author as records on the branch the
+10. **A review is one thing, whichever front end it is held in.** A reviewer
+    operates one of three front ends: a command-line program in a terminal, a
+    Web UI served by a server on their own machine, and a Web UI opened
+    directly in a browser, which works on a phone that has neither git nor a
+    key file. The three use the same core and accept the same operations in
+    the same order under the same rules. The Web UI opened directly in a
+    browser reads and writes a branch on GitHub as the other two read and
+    write the working tree, and what a reviewer decides there reaches the
+    author as records on the branch the
     author works on. The author, a person or an LLM, answers by changing the
     argument, and the reviewer then looks again only at what changed.
 
