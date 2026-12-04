@@ -1,0 +1,10 @@
+[project]
+name = "format-2"
+format = 2
+
+[phases]
+order = ["P0"]
+current = "P0"
+
+[values]
+files = []

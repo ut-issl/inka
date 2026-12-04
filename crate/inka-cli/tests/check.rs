@@ -115,6 +115,52 @@ fn errors_and_warnings_interleave_in_source_order() {
 }
 
 #[test]
+fn a_project_naming_format_1_checks_clean_with_no_output() {
+    // Assert: naming the default changes nothing, so no diagnostic is printed.
+    inka()
+        .current_dir(local_fixture("format-1"))
+        .args(["check", "."])
+        .assert()
+        .success()
+        .stdout(predicate::str::is_empty())
+        .stderr(predicate::str::is_empty());
+}
+
+#[test]
+fn a_project_of_format_2_is_read_and_told_the_format_is_experimental() {
+    // Assert: the project loads and passes, with the warning on the way.
+    inka()
+        .current_dir(local_fixture("format-2"))
+        .args(["check", "."])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("project format 2 is experimental"));
+}
+
+#[test]
+fn an_unknown_format_fails_the_check_naming_the_value() {
+    // Arrange: written to a temporary directory, not checked in. CI formats
+    // every tracked project, and one whose manifest is rejected must fail it.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n\
+         [phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n[values]\nfiles = []\n",
+    )
+    .expect("write inka.toml");
+
+    // Act & Assert
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("unknown project format 3"))
+        .stderr(predicate::str::contains("formats 1 and 2"));
+}
+
+#[test]
 fn missing_objective_reports_an_unanchored_error() {
     inka()
         .current_dir(local_fixture("no-objective"))
