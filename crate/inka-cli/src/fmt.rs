@@ -11,8 +11,8 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use inka_core::project::{FormattedFile, ProjectFormat, format_project};
-use inka_core::read::DiskText;
 use inka_core::source::{Diagnostics, Error, SourceMap};
+use inka_core::storage::DiskText;
 
 use crate::check::Outcome;
 use crate::render::render;

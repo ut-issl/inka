@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::interpolate::is_variable_name;
-use crate::read::ReadText;
+use crate::storage::ReadText;
 
 /// A reason values files could not be loaded or merged.
 #[derive(Debug, thiserror::Error)]

@@ -19,8 +19,8 @@ use crate::evidence::EvidenceSet;
 use crate::graph::Graph;
 use crate::manifest::Manifest;
 use crate::project::{LoadError, LoadOutcome, load_project_with};
-use crate::read::{DiskText, ReadText};
 use crate::source::{Diagnostics, Error, SourceMap, Warning};
+use crate::storage::{DiskText, ReadText};
 use crate::view::ArgumentView;
 
 /// A loaded project reduced to what its consumers read: the manifest's

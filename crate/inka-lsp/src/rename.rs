@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use inka_core::approvals::APPROVALS_DIR;
-use inka_core::read::ReadText;
+use inka_core::storage::ReadText;
 
 /// One approvals file to rewrite: its current text and the byte ranges of
 /// the old id inside each matching record's target value (the id alone, not
@@ -140,7 +140,7 @@ fn follows_target_key(prefix: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use inka_core::read::DiskText;
+    use inka_core::storage::DiskText;
 
     #[test]
     fn target_ranges_find_matching_records_only() {

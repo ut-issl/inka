@@ -24,7 +24,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::approvals::{self, APPROVALS_DIR};
-use crate::argument::{Argument, Rejected, load_argument};
+use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, EvalError, evaluate};
 use crate::hash::ViewHash;
 use crate::local::LocalContent;
@@ -34,6 +34,7 @@ use crate::review::{
     derive_queue,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
+use crate::storage::{Storage, WorkingTree};
 use crate::view::{ArgumentView, Mode, ViewNode};
 
 /// What one request for a project answers with.
@@ -301,15 +302,35 @@ pub fn decide(
     request: DecisionRequest,
     timestamp: Timestamp,
 ) -> DecisionResponse {
+    let storage = WorkingTree::new(project_dir);
+    decide_with(&storage, project_dir, approver, key_id, request, timestamp)
+}
+
+/// [`decide`] on a project kept in `storage` instead of the working tree.
+///
+/// The project is read through `storage` and the record is written through
+/// it, so the write happens only if that reading still holds: an edit that
+/// lands after the hash was compared is not approved unseen either. Such a
+/// write answers [`DecisionResponse::Failed`].
+#[must_use]
+pub fn decide_with<S: Storage>(
+    storage: &S,
+    project_dir: &Path,
+    approver: &str,
+    key_id: Option<&str>,
+    request: DecisionRequest,
+    timestamp: Timestamp,
+) -> DecisionResponse {
     let refused = |message: String| DecisionResponse::Refused { message };
     let Ok(expected) = request.view_hash.parse::<ViewHash>() else {
         return refused(format!("`{}` is not a view hash", request.view_hash));
     };
-    let Ok(argument) = load_argument(project_dir) else {
+    let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
     let approvals_dir = project_dir.join(APPROVALS_DIR);
     let reviewer = Reviewer {
+        storage,
         approvals_dir: &approvals_dir,
         approver,
         key_id,
@@ -720,6 +741,7 @@ mod tests {
         let argument = load_argument(dir).expect("the project loads");
         let approvals_dir = dir.join(APPROVALS_DIR);
         let reviewer = Reviewer {
+            storage: &WorkingTree::new(dir),
             approvals_dir: &approvals_dir,
             approver: "iwata",
             key_id: None,
@@ -832,6 +854,7 @@ mod tests {
         let approvals_dir = dir.path().join(APPROVALS_DIR);
         record(
             &Reviewer {
+                storage: &WorkingTree::new(dir.path()),
                 approvals_dir: &approvals_dir,
                 approver: "iwata",
                 key_id: None,
@@ -959,6 +982,7 @@ mod tests {
         let approvals_dir = dir.path().join(APPROVALS_DIR);
         record(
             &Reviewer {
+                storage: &WorkingTree::new(dir.path()),
                 approvals_dir: &approvals_dir,
                 approver: "iwata",
                 key_id: None,

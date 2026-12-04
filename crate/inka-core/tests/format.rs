@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use inka_core::graph::Graph;
 use inka_core::project::{LoadError, format_project, load_project_with};
-use inka_core::read::{DiskText, ReadText};
+use inka_core::storage::{DiskText, Entry, ReadText};
 use inka_core::view::ArgumentView;
 
 mod common;
@@ -18,11 +18,15 @@ struct Overlay {
 }
 
 impl ReadText for Overlay {
-    fn read_text(&self, path: &Path) -> io::Result<String> {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
         match self.files.iter().find(|(overlaid, _)| overlaid == path) {
-            Some((_, text)) => Ok(text.clone()),
-            None => DiskText.read_text(path),
+            Some((_, text)) => Ok(text.clone().into_bytes()),
+            None => DiskText.read(path),
         }
+    }
+
+    fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        DiskText.list(dir)
     }
 }
 
