@@ -140,7 +140,7 @@ jobs:
 
       - name: Validate Renovate config
         run: |
-          npx --yes --package renovate@45.13.0 \
+          npx --yes --package renovate@45.13.1 \
             renovate-config-validator .github/renovate.json5
 
   lint-markdown:
