@@ -1,0 +1,450 @@
+//! What may be recorded, and when: the rules for a project of format 2, in
+//! the one place every front end records through.
+//!
+//! [`apply`] takes an [`Operation`] and either writes the records it stands
+//! for or refuses it with a [`Refusal`] that says what is missing. Nothing
+//! is written for a refused operation. The rules:
+//!
+//! - A comment is required on a hold, on a release, and on any record whose
+//!   target already has a record from the same approver. A first accept and
+//!   a first abstain need none.
+//! - While a hold that has not been released is in force on a node, an
+//!   accept or a resolved on it is not recorded. A hold and an abstain can
+//!   always be recorded.
+//! - An approval is an accept on a node of the pro side and a resolved on
+//!   one of the con side; the label is not the reviewer's to choose.
+//! - A release ends the hold it names, and nothing else ends one. With no
+//!   policy, anyone may release. An abstain may name a hold instead of
+//!   judging a node: the hold stays in force.
+//! - A release and an abstain on a hold carry the target, the view hash and
+//!   the side of the hold they refer to.
+//! - Reattaching a hold that fails the overall result is a new hold on a
+//!   chosen node of the same side, quoting the old one, and a release of the
+//!   old one naming the new: two records, each under these rules.
+//! - A node is judged from its own local view, whatever the state of the
+//!   nodes it lists.
+//! - No operation takes a record back. A correction is a further record.
+//!
+//! Which records count once they are written is [`crate::counting`]'s.
+
+use std::collections::HashSet;
+
+use crate::counting::{Current, place, same_approver};
+use crate::eval::EvalError;
+use crate::evidence::EvidenceSet;
+use crate::graph::Side;
+use crate::hash::ViewHash;
+use crate::manifest::Format;
+use crate::record::v2::{Label, Record, RecordFields, RecordId};
+use crate::record::{Target, Timestamp};
+use crate::records;
+use crate::review::{DecideError, Reviewer, ancestors, current_local};
+use crate::storage::Storage;
+use crate::view::{ArgumentView, ViewNode};
+
+/// One thing a reviewer does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Operation {
+    /// Agrees to the local view of the node named `target`: an accept on the
+    /// pro side, a resolved on the con side.
+    Approve {
+        target: String,
+        comment: Option<String>,
+    },
+    /// Refuses that agreement, and says why.
+    Hold {
+        target: String,
+        comment: Option<String>,
+    },
+    /// States no judgement on the node named `target`.
+    Abstain {
+        target: String,
+        comment: Option<String>,
+    },
+    /// States no judgement on whether `hold` should be released.
+    AbstainOnHold {
+        hold: RecordId,
+        comment: Option<String>,
+    },
+    /// Ends `hold`, and says why.
+    Release {
+        hold: RecordId,
+        comment: Option<String>,
+    },
+    /// Moves a hold that fails the overall result onto the node named `to`:
+    /// a new hold there, and a release of `hold`. `comment` is what the
+    /// reviewer adds to the quoted comment of the old hold.
+    Reattach {
+        hold: RecordId,
+        to: String,
+        comment: Option<String>,
+    },
+}
+
+/// A hold in force on a node an approval was asked for, as a refusal names
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HoldInForce {
+    /// Who placed it.
+    pub approver: String,
+    /// Why.
+    pub comment: String,
+    /// Where it was placed, `<kind>:<id>`.
+    pub target: String,
+}
+
+/// Why an operation was not recorded. Nothing was written.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Refusal {
+    #[error("a {} must say why: a comment is required", .label.name())]
+    CommentRequired { label: Label },
+    #[error(
+        "`{approver}` already has a record on `{id}` as it reads now: a further record must \
+         say why, a comment is required"
+    )]
+    CommentRequiredAgain { id: String, approver: String },
+    #[error(
+        "`{id}` is on hold, and {} is not recorded on it until every hold on it is released: {}",
+        article(*.label), list(.holds)
+    )]
+    OnHold {
+        id: String,
+        label: Label,
+        holds: Vec<HoldInForce>,
+    },
+    #[error("no hold has the identifier {id}")]
+    NoSuchHold { id: RecordId },
+    #[error("the hold {id} is already released")]
+    AlreadyReleased { id: RecordId },
+    #[error(
+        "the hold {id} is in force on {}: only a hold that fails the overall result is \
+         reattached; release it to end it", .in_force_on.join(", ")
+    )]
+    NotFailing {
+        id: RecordId,
+        in_force_on: Vec<String>,
+    },
+    #[error(
+        "`{to}` is on the {} side and the hold was placed on the {} side: a hold is \
+         reattached to a node of its own side", .to_side.name(), .hold_side.name()
+    )]
+    OtherSide {
+        to: String,
+        to_side: Side,
+        hold_side: Side,
+    },
+    #[error("a project of format 1 records an approval or a decline, and nothing else")]
+    Format1,
+}
+
+fn article(label: Label) -> String {
+    format!("an {}", label.name()).replace("an resolved", "a resolved")
+}
+
+fn list(holds: &[HoldInForce]) -> String {
+    holds
+        .iter()
+        .map(|hold| format!("by {} on {} ({})", hold.approver, hold.target, hold.comment))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// What one record says, apart from who says it, when and where.
+struct Said {
+    target: Target,
+    view_hash: ViewHash,
+    side: Side,
+    label: Label,
+    comment: Option<String>,
+    re: Option<RecordId>,
+    ancestors: Vec<[String; 2]>,
+    tags: Vec<String>,
+}
+
+/// The records of the store and the current argument, as the rules read
+/// them for one operation.
+struct State<'a, S> {
+    reviewer: &'a Reviewer<'a, S>,
+    view: &'a ArgumentView,
+    evidence: &'a EvidenceSet,
+    existing: Vec<Record>,
+    current: Current,
+    timestamp: Timestamp,
+}
+
+impl<S> State<'_, S> {
+    /// The holds no release refers to.
+    fn unreleased(&self) -> impl Iterator<Item = &Record> {
+        let released: HashSet<RecordId> = self
+            .existing
+            .iter()
+            .filter(|record| record.label() == Label::Release)
+            .filter_map(Record::re)
+            .collect();
+        self.existing
+            .iter()
+            .filter(move |record| record.label() == Label::Hold && !released.contains(&record.id()))
+    }
+
+    /// The hold `id` names, which must be there and not released.
+    fn hold(&self, id: RecordId) -> Result<&Record, Refusal> {
+        let hold = self
+            .existing
+            .iter()
+            .find(|record| record.label() == Label::Hold && record.id() == id)
+            .ok_or(Refusal::NoSuchHold { id })?;
+        if self.unreleased().any(|unreleased| unreleased.id() == id) {
+            Ok(hold)
+        } else {
+            Err(Refusal::AlreadyReleased { id })
+        }
+    }
+
+    fn node(&self, target: &str) -> Result<&ViewNode, DecideError> {
+        self.view
+            .node(target)
+            .ok_or_else(|| DecideError::UnknownTarget {
+                target: target.to_owned(),
+            })
+    }
+
+    /// A record of the reviewer that says `said`, held to the rule every
+    /// record is held to: a second record on a target must say why.
+    fn record(&self, said: Said) -> Result<Record, DecideError> {
+        let record = Record::new(RecordFields {
+            target: said.target,
+            view_hash: said.view_hash,
+            side: said.side,
+            label: said.label,
+            comment: said.comment,
+            re: said.re,
+            ancestors: said.ancestors,
+            tags: said.tags,
+            approver: self.reviewer.approver.to_owned(),
+            timestamp: self.timestamp.clone(),
+            phase: self.reviewer.phase.to_owned(),
+            until: None,
+            policy_hash: None,
+            frontend: self.reviewer.frontend,
+            // Signing is not done yet: every record written is unsigned,
+            // whatever key id the reviewer names.
+            signature: None,
+        })?;
+        let again = self.existing.iter().any(|earlier| {
+            same_approver(earlier, &record)
+                && earlier.target().kind() == record.target().kind()
+                && earlier.view_hash() == record.view_hash()
+        });
+        if again && record.comment().is_none() {
+            return Err(Refusal::CommentRequiredAgain {
+                id: record.target().id().to_owned(),
+                approver: record.approver().to_owned(),
+            }
+            .into());
+        }
+        Ok(record)
+    }
+
+    /// A judgement of `label` on the node named `target`, with the local
+    /// view it is made on: the record, the view's hash, and the view to
+    /// store. `label` of `None` is an approval, whose label is the side's.
+    fn judgement(
+        &self,
+        target: &str,
+        label: Option<Label>,
+        comment: Option<String>,
+        expected: Option<ViewHash>,
+    ) -> Result<(Record, crate::hash::StoredView), DecideError> {
+        let node = self.node(target)?;
+        let local = current_local(self.view, node, self.evidence)?;
+        let view_hash = local.view_hash();
+        if let Some(expected) = expected
+            && expected != view_hash
+        {
+            return Err(DecideError::Changed {
+                id: node.id.clone(),
+                expected,
+                current: view_hash,
+            });
+        }
+        let side = node.side.ok_or_else(|| DecideError::NoSide {
+            id: node.id.clone(),
+        })?;
+        let label = label.unwrap_or_else(|| Label::approval_on(side));
+        if matches!(label, Label::Hold) && comment.is_none() {
+            return Err(Refusal::CommentRequired { label }.into());
+        }
+        if matches!(label, Label::Accept | Label::Resolved) {
+            let holds: Vec<HoldInForce> = self
+                .unreleased()
+                .filter(|hold| place(hold, &self.current).in_force_on.contains(&node.id))
+                .map(|hold| HoldInForce {
+                    approver: hold.approver().to_owned(),
+                    comment: hold.comment().unwrap_or_default().to_owned(),
+                    target: hold.target().to_string(),
+                })
+                .collect();
+            if !holds.is_empty() {
+                return Err(Refusal::OnHold {
+                    id: node.id.clone(),
+                    label,
+                    holds,
+                }
+                .into());
+            }
+        }
+        let record = self.record(Said {
+            target: Target::new(node.mode, &node.id)?,
+            view_hash,
+            side,
+            label,
+            comment,
+            re: None,
+            ancestors: ancestors(self.view, &node.id),
+            tags: node.tags.clone(),
+        })?;
+        Ok((record, local.stored()))
+    }
+
+    /// A record about `hold`, of `label`: it carries the target, the view
+    /// hash and the side of the hold, and where the hold stood.
+    fn about(
+        &self,
+        hold: &Record,
+        label: Label,
+        comment: Option<String>,
+    ) -> Result<Record, DecideError> {
+        if label == Label::Release && comment.is_none() {
+            return Err(Refusal::CommentRequired { label }.into());
+        }
+        self.record(Said {
+            target: hold.target().clone(),
+            view_hash: hold.view_hash(),
+            side: hold.side(),
+            label,
+            comment,
+            re: Some(hold.id()),
+            ancestors: hold.ancestors().to_vec(),
+            tags: hold.tags().to_vec(),
+        })
+    }
+}
+
+/// Applies `operation` for `reviewer` to the argument of `view`: writes the
+/// records it stands for, in order, and returns them — or refuses, and
+/// writes nothing.
+///
+/// With `expected`, an operation on a node is recorded only if that is still
+/// the node's current hash.
+///
+/// # Errors
+///
+/// Returns [`DecideError::Refused`] with the rule that refuses the
+/// operation, [`DecideError::UnknownTarget`], [`DecideError::Changed`],
+/// [`DecideError::NoSide`] or [`DecideError::Unhashable`] for a node that
+/// cannot be judged as asked, and [`DecideError::Store`] when the records
+/// cannot be read or written.
+pub fn apply<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
+    view: &ArgumentView,
+    evidence: &EvidenceSet,
+    expected: Option<ViewHash>,
+    operation: Operation,
+    timestamp: Timestamp,
+) -> Result<Vec<Record>, DecideError> {
+    if view.format != Format::V2 {
+        return Err(Refusal::Format1.into());
+    }
+    let state = State {
+        reviewer,
+        view,
+        evidence,
+        // Read through the storage the records are written through: what the
+        // rules are applied to is what the write is conditional on.
+        existing: records::load_dir_with(reviewer.approvals_dir, reviewer.storage)?,
+        current: Current::of(view, evidence).map_err(|error| match error {
+            EvalError::LocalView(error) => DecideError::LocalView(error),
+            other => unreachable!("reading the argument for holds only hashes it: {other}"),
+        })?,
+        timestamp,
+    };
+    let store = reviewer.approvals_dir;
+
+    // Everything is decided before anything is written.
+    let (views, written): (Vec<_>, Vec<Record>) = match operation {
+        Operation::Approve { target, comment } => {
+            let (record, stored) = state.judgement(&target, None, comment, expected)?;
+            (vec![(record.view_hash(), stored)], vec![record])
+        }
+        Operation::Hold { target, comment } => {
+            let (record, stored) =
+                state.judgement(&target, Some(Label::Hold), comment, expected)?;
+            (vec![(record.view_hash(), stored)], vec![record])
+        }
+        Operation::Abstain { target, comment } => {
+            let (record, stored) =
+                state.judgement(&target, Some(Label::Abstain), comment, expected)?;
+            (vec![(record.view_hash(), stored)], vec![record])
+        }
+        Operation::AbstainOnHold { hold, comment } => {
+            let hold = state.hold(hold)?;
+            (
+                Vec::new(),
+                vec![state.about(hold, Label::Abstain, comment)?],
+            )
+        }
+        Operation::Release { hold, comment } => {
+            let hold = state.hold(hold)?;
+            (
+                Vec::new(),
+                vec![state.about(hold, Label::Release, comment)?],
+            )
+        }
+        Operation::Reattach { hold, to, comment } => {
+            let old = state.hold(hold)?;
+            let placement = place(old, &state.current);
+            if !placement.fails() {
+                return Err(Refusal::NotFailing {
+                    id: old.id(),
+                    in_force_on: placement.in_force_on.into_iter().collect(),
+                }
+                .into());
+            }
+            let destination = state.node(&to)?;
+            if let Some(to_side) = destination.side
+                && to_side != old.side()
+            {
+                return Err(Refusal::OtherSide {
+                    to,
+                    to_side,
+                    hold_side: old.side(),
+                }
+                .into());
+            }
+            // The new hold quotes the old one: whose it was, and why.
+            let quoted = format!(
+                "reattached from the hold of {} on {}: {}",
+                old.approver(),
+                old.target(),
+                old.comment().unwrap_or_default()
+            );
+            let quoted = match comment {
+                Some(added) => format!("{quoted}\n{added}"),
+                None => quoted,
+            };
+            let (new, stored) = state.judgement(&to, Some(Label::Hold), Some(quoted), expected)?;
+            let release = state.about(
+                old,
+                Label::Release,
+                Some(format!("reattached to {} as {}", new.target(), new.id())),
+            )?;
+            (vec![(new.view_hash(), stored)], vec![new, release])
+        }
+    };
+
+    // The views and the records in one conditional write, the views first:
+    // a record never names a view that is not stored.
+    let views: Vec<_> = views.iter().map(|(hash, view)| (*hash, view)).collect();
+    records::record(reviewer.storage, store, &views, &written)?;
+    Ok(written)
+}

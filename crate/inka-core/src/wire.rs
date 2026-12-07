@@ -470,16 +470,21 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
     }
 }
 
-/// A blame reason as the page knows it. The page has no cause for a hold
-/// yet, so one is sent as the decline it reads like: who, and why.
-fn as_the_page_reads(reason: &BlameReason) -> BlameReason {
-    match reason {
-        BlameReason::OnHold { by, comment, .. } => BlameReason::Declined {
-            by: by.clone(),
-            comment: comment.clone(),
-        },
-        other => other.clone(),
-    }
+/// Blame reasons as the page knows them. The page has no cause for a hold
+/// yet, so one is sent as the decline it reads like: who, and why. It has
+/// none for a counterclaim that stands either, and that one is left out.
+fn as_the_page_reads(reasons: &[BlameReason]) -> Vec<BlameReason> {
+    reasons
+        .iter()
+        .filter_map(|reason| match reason {
+            BlameReason::OnHold { by, comment, .. } => Some(BlameReason::Declined {
+                by: by.clone(),
+                comment: comment.clone(),
+            }),
+            BlameReason::DefeaterStanding => None,
+            other => Some(other.clone()),
+        })
+        .collect()
 }
 
 /// The rejection of a project that loaded but cannot be evaluated: the one
@@ -529,11 +534,15 @@ pub(crate) fn snapshot(
             let status = if verdict.established {
                 Status::Established
             } else {
-                match blame.get(node.id.as_str()) {
-                    Some(reasons) => Status::Blamed {
-                        reasons: reasons.iter().map(as_the_page_reads).collect(),
-                    },
-                    None => Status::Unestablished,
+                // A node all of whose causes the page has no name for is
+                // sent as it reads without them: not established, and not
+                // through a cause of its own that the page could show.
+                match blame
+                    .get(node.id.as_str())
+                    .map(|reasons| as_the_page_reads(reasons))
+                {
+                    Some(reasons) if !reasons.is_empty() => Status::Blamed { reasons },
+                    _ => Status::Unestablished,
                 }
             };
             let below = relations.below(index);

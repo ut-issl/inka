@@ -35,6 +35,21 @@
 //!
 //! Policy is the built-in default only: every target needs `any(1)`, with the
 //! decline veto on top.
+//!
+//! # Format 2
+//!
+//! The paragraphs above are the evaluation of a project of format 1, and
+//! still describe it exactly. A project of format 2 is evaluated by the same
+//! pass under two wider rules. Which records count is asked of a `Rule`:
+//! [`crate::counting`] matches approvals by kind and hash and keeps a hold in
+//! force until it is released. And the state of a node is decided by
+//! `good_state` for both sides of the argument: a node of the pro side is
+//! *established* when it is approved, nothing holds it, and every node it
+//! lists — supporters and defeaters alike — is in a good state; a node of the
+//! con side is *defeated* when it is approved as resolved, nothing holds
+//! it, and at least one node it lists is in a good state. The evidence of a
+//! bind is one more thing it lists. A project of format 1 has no con
+//! side, and for it the rule is the one described above.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -43,6 +58,7 @@ use serde::Serialize;
 
 use crate::counting::Counting;
 use crate::evidence::{EvidenceSet, Outcome, TestEvidence};
+use crate::graph::Side;
 use crate::hash::{LocalView, LocalViewError, ViewHash};
 use crate::manifest::PhasesSection;
 use crate::record::{Label, Record};
@@ -392,6 +408,14 @@ pub enum BlameReason {
     },
     /// The node's `until:` has expired; no approval counts any more.
     UntilExpired { until: String },
+    /// The node is a counterclaim that nothing can defeat as the argument
+    /// is written: it lists nothing, and no evidence it rests on fails. It
+    /// stands, and stops the node it hangs from, whatever is recorded on it.
+    ///
+    /// Only a project of format 2 has counterclaims. The page of the Web UI
+    /// does not know the cause yet, and is not sent it.
+    #[cfg_attr(test, ts(skip))]
+    DefeaterStanding,
     /// No loaded test evidence provides the bind's `test:` reference.
     MissingEvidence { target: String },
     /// Required executions reported `fail`.
@@ -420,6 +444,10 @@ impl fmt::Display for BlameReason {
             BlameReason::UntilExpired { until } => write!(
                 f,
                 "approvals no longer count: the current phase is past until:{until}"
+            ),
+            BlameReason::DefeaterStanding => f.write_str(
+                "the counterclaim stands: it lists nothing that could defeat it, so it stops the \
+                 node it hangs from",
             ),
             BlameReason::MissingEvidence { target } => {
                 write!(f, "no imported test evidence provides `{target}`")
@@ -455,7 +483,9 @@ pub struct NodeStatus {
     pub id: String,
     /// The node's mode.
     pub mode: Mode,
-    /// Whether the node is established under the current records and phase.
+    /// Whether the node is in a good state under the current records and
+    /// phase: established, for a node of the pro side; defeated, for a
+    /// node of the con side.
     pub established: bool,
 }
 
@@ -564,7 +594,7 @@ pub fn evaluate(
 
 /// Evaluates a whole argument against the records of its project, by the
 /// rule of the project's format: [`evaluate`] for v1 records; for v2 records
-/// the rule of [`Counting`], under which an approval is matched by kind and
+/// the rule of [`crate::counting`], under which an approval is matched by kind and
 /// hash and a hold is in force until it is released.
 ///
 /// # Errors
@@ -607,19 +637,16 @@ fn evaluate_by(
     let mut reasons: Vec<Vec<BlameReason>> = vec![Vec::new(); view.nodes.len()];
     while let Some(index) = queue.pop_front() {
         let node = &view.nodes[index];
-        let (satisfied, own_reasons) = judge(view, node, rule, order, evidence)?;
-        let children_established = node.children.iter().all(|child| {
-            index_of
-                .get(child.as_str())
-                .is_some_and(|&child_index| established[child_index] == Some(true))
-        });
-        established[index] = Some(match node.mode {
-            // A fiat needs its approval alone; for a bind, judge already
-            // folded the evidence verdict into `satisfied`, and neither has
-            // children to wait for.
-            Mode::Fiat | Mode::Bind => satisfied,
-            Mode::Structure | Mode::Objective => satisfied && children_established,
-        });
+        let own = judge(view, node, rule, order, evidence)?;
+        let listed: Vec<bool> = listed(node)
+            .map(|id| {
+                index_of
+                    .get(id)
+                    .is_some_and(|&listed| established[listed] == Some(true))
+            })
+            .collect();
+        let (good, own_reasons) = good_state(node.side, own, &listed);
+        established[index] = Some(good);
         reasons[index] = own_reasons;
         for &parent in &parents_of[index] {
             pending_children[parent] -= 1;
@@ -634,11 +661,83 @@ fn evaluate_by(
     Ok(assemble(view, &established, reasons, rule.holds()))
 }
 
-/// The reverse adjacency and per-node dependency counts Kahn's algorithm
-/// consumes, so a node is judged only after every child it depends on.
+/// What a node says of itself, before what it lists is asked.
+struct Own {
+    /// The judgement on the node itself: an approval that counts, and
+    /// nothing in force against it.
+    judgement: bool,
+    /// Why the judgement fails, when it does.
+    reasons: Vec<BlameReason>,
+    /// The evidence the node rests on; `None` for a node that is not a bind.
+    evidence: Option<EvidenceVerdict>,
+}
+
+/// The evidence of a bind, as the one more thing the bind lists.
+struct EvidenceVerdict {
+    /// Every required execution passed.
+    matches: bool,
+    /// A required execution reported a failure: the evidence was run and
+    /// says no, which is more than not saying yes.
+    fails: bool,
+    /// What blame says of evidence that does not match.
+    reasons: Vec<BlameReason>,
+}
+
+/// The ids a node lists, supporters and defeaters alike.
+fn listed(node: &ViewNode) -> impl Iterator<Item = &str> {
+    node.children
+        .iter()
+        .map(String::as_str)
+        .chain(node.defeaters.iter().map(|entry| entry.id.as_str()))
+}
+
+/// The one rule that decides whether a node is in a good state — established
+/// on the pro side, defeated on the con side — with the causes the
+/// node carries itself:
 ///
-/// Both are read from each node's own child list — the same list the
-/// judgement walks — so evaluation never assumes `view.edges` agrees with it.
+/// ```text
+/// good state = the judgement on the node itself ∧ the condition on what it lists
+/// ```
+///
+/// `listed` is the state of each node it lists, supporters and defeaters
+/// alike. The condition is an *and* on the pro side: every one in a good
+/// state, and a bind's evidence matching. It is an *or* on the con
+/// side: one of them in a good state, or a bind's evidence failing. The
+/// evidence of a bind is one more thing the bind lists, on either side; what
+/// else a bind comes to rest on enters the same way.
+///
+/// A node on neither side — no objective reaches it — is judged as a claim.
+/// So is every node of a project of format 1, which has no con side.
+fn good_state(side: Option<Side>, own: Own, listed: &[bool]) -> (bool, Vec<BlameReason>) {
+    let mut reasons = own.reasons;
+    let condition = if side == Some(Side::Con) {
+        let evidence_fails = own.evidence.as_ref().is_some_and(|evidence| evidence.fails);
+        let one_is_enough = listed.contains(&true) || evidence_fails;
+        // An or over nothing fails. That is the counterclaim's own cause,
+        // not one of a node it lists: there is none.
+        if !one_is_enough && listed.is_empty() {
+            reasons.push(BlameReason::DefeaterStanding);
+        }
+        // Evidence that does not match is no fault of a counterclaim.
+        one_is_enough
+    } else {
+        let evidence_matches = match own.evidence {
+            Some(evidence) => {
+                reasons.extend(evidence.reasons);
+                evidence.matches
+            }
+            None => true,
+        };
+        listed.iter().all(|&good| good) && evidence_matches
+    };
+    (own.judgement && condition, reasons)
+}
+
+/// The reverse adjacency and per-node dependency counts Kahn's algorithm
+/// consumes, so a node is judged only after every node it lists.
+///
+/// Both are read from each node's own lists — the same lists the judgement
+/// walks — so evaluation never assumes `view.edges` agrees with it.
 /// A child id the view does not define can only appear in a hand-built view;
 /// the judging pass reports it through [`LocalView::of_node`] rather than
 /// panicking here.
@@ -649,8 +748,8 @@ fn dependencies(
     let mut parents_of: Vec<Vec<usize>> = vec![Vec::new(); view.nodes.len()];
     let mut pending_children: Vec<usize> = vec![0; view.nodes.len()];
     for (parent, node) in view.nodes.iter().enumerate() {
-        for child in &node.children {
-            if let Some(&child_index) = index_of.get(child.as_str()) {
+        for child in listed(node) {
+            if let Some(&child_index) = index_of.get(child) {
                 parents_of[child_index].push(parent);
                 pending_children[parent] += 1;
             }
@@ -706,17 +805,22 @@ fn judge(
     rule: &dyn Rule,
     phases: &PhaseOrder,
     evidence: &EvidenceSet,
-) -> Result<(bool, Vec<BlameReason>), EvalError> {
+) -> Result<Own, EvalError> {
     if node.mode == Mode::Bind {
         return judge_bind(view, node, rule, phases, evidence);
     }
 
     let current_hash = LocalView::of_node(view, node, None)?.view_hash();
-    Ok(approval_verdict(rule.standing(node, current_hash)?))
+    let (judgement, reasons) = approval_verdict(rule.standing(node, current_hash)?);
+    Ok(Own {
+        judgement,
+        reasons,
+        evidence: None,
+    })
 }
 
-/// Judges a bind: approval and evidence are independent causes, and both
-/// must hold for the bind to be established.
+/// Judges a bind: its approval, and apart from it the evidence it rests on,
+/// which [`good_state`] reads as one more thing the bind lists.
 ///
 /// Without imported evidence for the `test:` reference there is no interface
 /// hash, so no current view hash and no record-based judgement. The `until:`
@@ -730,7 +834,18 @@ fn judge_bind(
     rule: &dyn Rule,
     phases: &PhaseOrder,
     evidence: &EvidenceSet,
-) -> Result<(bool, Vec<BlameReason>), EvalError> {
+) -> Result<Own, EvalError> {
+    // Evidence that was not read neither matches nor fails; why is already
+    // among the reasons of the judgement, which has no hash to be made on.
+    let unread = |reasons| Own {
+        judgement: false,
+        reasons,
+        evidence: Some(EvidenceVerdict {
+            matches: false,
+            fails: false,
+            reasons: Vec::new(),
+        }),
+    };
     let Some(reference) = node.evidence.as_ref() else {
         // Projection always carries a bind's evidence reference; a hand-built
         // view without one cannot be hashed, which is already an error.
@@ -743,7 +858,7 @@ fn judge_bind(
         EvidenceKind::Veriq => {
             let mut reasons = rule.without_hash(node);
             reasons.push(BlameReason::VeriqNotEvaluated);
-            Ok((false, reasons))
+            Ok(unread(reasons))
         }
         EvidenceKind::Test => {
             let Some(test) = evidence.get(&reference.target) else {
@@ -754,15 +869,23 @@ fn judge_bind(
                 reasons.push(BlameReason::MissingEvidence {
                     target: reference.target.clone(),
                 });
-                return Ok((false, reasons));
+                return Ok(unread(reasons));
             };
             let current_hash =
                 LocalView::of_node(view, node, Some(test.interface_hash))?.view_hash();
-            let (approved, mut reasons) = approval_verdict(rule.standing(node, current_hash)?);
+            let (judgement, reasons) = approval_verdict(rule.standing(node, current_hash)?);
             let evidence_blame = evidence_reasons(test);
-            let passing = evidence_blame.is_empty();
-            reasons.extend(evidence_blame);
-            Ok((approved && passing, reasons))
+            Ok(Own {
+                judgement,
+                reasons,
+                evidence: Some(EvidenceVerdict {
+                    matches: evidence_blame.is_empty(),
+                    fails: evidence_blame
+                        .iter()
+                        .any(|reason| matches!(reason, BlameReason::EvidenceFailed { .. })),
+                    reasons: evidence_blame,
+                }),
+            })
         }
     }
 }
