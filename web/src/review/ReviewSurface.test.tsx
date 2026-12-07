@@ -35,8 +35,8 @@ function queued(): Snapshot {
   const set = (id: string, review: Snapshot['nodes'][number]['review']) => {
     page.nodes.find((candidate) => candidate.id === id)!.review = review
   }
-  set('vetoed', { state: 'declined', by: ['iwata'], undecided: false })
-  set('waiting', { state: 'blocked', reason: { cause: 'missing_evidence', target: 'tests/x.rs' } })
+  set('vetoed', { state: 'declined', by: ['iwata'], ended_by: 'edit_or_retraction', undecided: false })
+  set('waiting', { state: 'blocked', reason: { cause: 'missing_evidence', target: 'tests/x.rs' }, held_by: [] })
   page.queue = {
     walk: ['leaf', 'other', 'root'],
     groups: [
@@ -74,6 +74,31 @@ describe('ReviewSurface', () => {
     const queue = screen.getByRole('navigation', { name: 'Review queue' })
     expect(within(queue).getByText('by iwata (edit or retract to resolve)')).toBeInTheDocument()
     expect(within(queue).getByText('no imported test evidence provides `tests/x.rs`')).toBeInTheDocument()
+  })
+
+  test('says of a hold that a release ends it, and names the hold on a blocked target', () => {
+    const page = queued()
+    const set = (id: string, review: Snapshot['nodes'][number]['review']) => {
+      page.nodes.find((candidate) => candidate.id === id)!.review = review
+    }
+    set('vetoed', { state: 'declined', by: ['iwata'], ended_by: 'release', undecided: false })
+    set('waiting', {
+      state: 'blocked',
+      reason: { cause: 'missing_evidence', target: 'tests/x.rs' },
+      held_by: ['iwata', 'sato'],
+    })
+    renderAt('/review', page)
+
+    const queue = screen.getByRole('navigation', { name: 'Review queue' })
+    expect(
+      within(queue).getByText('by iwata (on hold until a release of the hold; an edit does not end it)'),
+    ).toBeInTheDocument()
+    expect(within(queue).queryByText(/edit or retract/)).not.toBeInTheDocument()
+    expect(
+      within(queue).getByText(
+        'no imported test evidence provides `tests/x.rs`; on hold by iwata, sato until a release of the hold',
+      ),
+    ).toBeInTheDocument()
   })
 
   test('opens on the first target of the walk, with its place and what remains', () => {

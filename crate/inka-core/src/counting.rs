@@ -30,6 +30,7 @@ use crate::eval::{
 use crate::evidence::EvidenceSet;
 use crate::hash::{LocalView, ViewHash};
 use crate::record::v2::{Label, Record, RecordId};
+use crate::review::EndedBy;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
 /// The current argument as a hold is placed in it: which ids exist, what
@@ -128,76 +129,130 @@ impl Placement {
 /// 1. The *successors* of the held node: the node with the id the hold was
 ///    addressed to, whatever its text has become, and every node whose kind
 ///    and hash are those of the held text.
-/// 2. The nodes found by climbing the recorded `ancestors`, branch by
-///    branch. Starting at the held node, for each node recorded as listing
-///    it: a lister that still exists and lists none of the successors takes
-///    the hold, and the branch ends; one that still exists and lists a
-///    successor ends the branch with nothing added; one that is gone is
-///    climbed from in the same way, with the listers recorded for it.
+/// 2. The nodes found by climbing the recorded `ancestors`. Starting at the
+///    held node, for each node recorded as listing it: a lister that still
+///    exists and lists none of the successors takes the hold, and the climb
+///    ends there; one that still exists and lists a successor ends it with
+///    nothing added; one that is gone is climbed from in the same way, with
+///    the listers recorded for it.
 ///
-/// A branch is *lost* when it comes to a node that is gone and has no
+/// A path is *lost* when it comes to a node that is gone and has no
 /// recorded lister: the climb ran out without reaching a surviving node.
+///
+/// What is found at a node that is gone does not depend on the way the
+/// climb came to it, so each is climbed from once, however many recorded
+/// paths reach it: the work is in the number of recorded edges, not in the
+/// number of paths, which doubles with every layer that has two listers.
+///
+/// The `ancestors` inka writes are those of an argument, which has no cycle.
+/// A record that has one all the same is read as follows, so that the climb
+/// ends: a recorded lister the climb is already climbing from — one on the
+/// way from the held node to where it stands — is not a lister to climb to,
+/// and a node all of whose recorded listers are such is where a path is
+/// lost. Listers are taken in byte order, so the reading is the same every
+/// time.
 #[must_use]
 pub fn place(hold: &Record, current: &Current) -> Placement {
-    let addressed = hold.target().id();
-    let mut successors: BTreeSet<&str> = current
-        .by_text
-        .get(&(hold.target().kind(), hold.view_hash()))
-        .into_iter()
-        .flatten()
-        .map(String::as_str)
-        .collect();
-    if current.exists(addressed) {
-        successors.insert(addressed);
+    Climb::new(hold, current).run().0
+}
+
+/// How many nodes [`place`] climbs from for `hold`: the held node, and each
+/// recorded node that is gone and reached, once. For tests of the cost.
+#[doc(hidden)]
+#[must_use]
+pub fn climbed(hold: &Record, current: &Current) -> usize {
+    Climb::new(hold, current).run().1
+}
+
+/// The climb of one hold through its recorded `ancestors`.
+struct Climb<'a> {
+    current: &'a Current,
+    addressed: &'a str,
+    successors: BTreeSet<&'a str>,
+    /// The recorded listers of each recorded node, sorted, each once.
+    listers: HashMap<&'a str, Vec<&'a str>>,
+}
+
+impl<'a> Climb<'a> {
+    fn new(hold: &'a Record, current: &'a Current) -> Self {
+        let addressed = hold.target().id();
+        let mut successors: BTreeSet<&str> = current
+            .by_text
+            .get(&(hold.target().kind(), hold.view_hash()))
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if current.exists(addressed) {
+            successors.insert(addressed);
+        }
+        let mut listers: HashMap<&str, Vec<&str>> = HashMap::new();
+        for [lister, listed] in hold.ancestors() {
+            listers
+                .entry(listed.as_str())
+                .or_default()
+                .push(lister.as_str());
+        }
+        for of_one in listers.values_mut() {
+            of_one.sort_unstable();
+            of_one.dedup();
+        }
+        Self {
+            current,
+            addressed,
+            successors,
+            listers,
+        }
     }
 
-    let mut placement = Placement {
-        in_force_on: successors.iter().map(|&id| id.to_owned()).collect(),
-        lost_at: Vec::new(),
-    };
-
-    // Each entry is a recorded node to climb from, with the recorded nodes
-    // already passed on the way to it, so a record whose `ancestors` loop
-    // cannot keep the climb going for ever.
-    let mut pending: Vec<(&str, Vec<&str>)> = vec![(addressed, vec![addressed])];
-    while let Some((from, passed)) = pending.pop() {
-        let mut listers: Vec<&str> = hold
-            .ancestors()
-            .iter()
-            .filter(|[_, listed]| listed == from)
-            .map(|[lister, _]| lister.as_str())
-            .filter(|lister| !passed.contains(lister))
-            .collect();
-        listers.sort_unstable();
-        listers.dedup();
-
-        if listers.is_empty() {
-            // Nothing is recorded above this node. For the held node itself
-            // that is no branch at all. For a lister that is gone, it is
-            // where a branch runs out.
-            if from != addressed {
+    /// The placement, and how many nodes were climbed from.
+    fn run(&self) -> (Placement, usize) {
+        let mut placement = Placement {
+            in_force_on: self.successors.iter().map(|&id| id.to_owned()).collect(),
+            lost_at: Vec::new(),
+        };
+        // Depth first, without recursion. Each frame is a node being
+        // climbed from and how many of its listers have been taken; the
+        // frames are the way from the held node to the top one.
+        let mut on_the_way: HashSet<&str> = HashSet::from([self.addressed]);
+        let mut climbed: HashSet<&str> = HashSet::from([self.addressed]);
+        let mut frames: Vec<(&str, usize)> = vec![(self.addressed, 0)];
+        while let Some(frame) = frames.last_mut() {
+            let (from, taken) = *frame;
+            let listers = self.listers.get(from).map_or(&[][..], Vec::as_slice);
+            if taken == 0
+                && from != self.addressed
+                && listers.iter().all(|lister| on_the_way.contains(lister))
+            {
+                // Nothing is recorded above this node that the climb is not
+                // already climbing from: a path runs out here. For the held
+                // node itself that is no path at all.
                 placement.lost_at.push(from.to_owned());
             }
-            continue;
-        }
-        for lister in listers {
-            if current.exists(lister) {
-                let lists_a_successor = current.lists[lister]
+            let Some(&lister) = listers.get(taken) else {
+                on_the_way.remove(from);
+                frames.pop();
+                continue;
+            };
+            frame.1 += 1;
+            if on_the_way.contains(lister) {
+                // A cycle in the record: not a lister to climb to.
+            } else if self.current.exists(lister) {
+                let lists_a_successor = self.current.lists[lister]
                     .iter()
-                    .any(|listed| successors.contains(listed.as_str()));
+                    .any(|listed| self.successors.contains(listed.as_str()));
                 if !lists_a_successor {
                     placement.in_force_on.insert(lister.to_owned());
                 }
-            } else {
-                let mut passed = passed.clone();
-                passed.push(lister);
-                pending.push((lister, passed));
+            } else if climbed.insert(lister) {
+                on_the_way.insert(lister);
+                frames.push((lister, 0));
             }
         }
+        placement.lost_at.sort_unstable();
+        placement.lost_at.dedup();
+        (placement, climbed.len())
     }
-    placement.lost_at.sort_unstable();
-    placement.lost_at.dedup();
-    placement
 }
 
 /// Whether two records are from the same approver.
@@ -220,6 +275,14 @@ pub fn same_approver(one: &Record, other: &Record) -> bool {
         (Some(_), None) | (None, Some(_)) => false,
         (Some(a), Some(b)) => one.approver() == other.approver() && a.key_id == b.key_id,
     }
+}
+
+/// Whether a record can be that of a review session, which names its
+/// approver and signs nothing: an unsigned record. A signed record and an
+/// unsigned one are never of the same approver (see [`same_approver`]), so a
+/// signed record is not a session's own, whatever name it carries.
+fn of_a_session(record: &Record) -> bool {
+    record.signature().is_none()
 }
 
 /// Whether a record is a judgement on a node: an accept, a resolved, a hold,
@@ -354,6 +417,7 @@ impl Rule for Counting<'_> {
             return Ok(Standing::Stopped {
                 by: names(holds.iter().copied()),
                 reasons: holds.into_iter().map(on_hold).collect(),
+                ended_by: EndedBy::Release,
             });
         }
         if let Some(until) = expired_deadline(node, self.phases)? {
@@ -363,13 +427,21 @@ impl Rule for Counting<'_> {
         // The label that is an approval on this node's side. A node no
         // objective reaches is on neither, and nothing approves it.
         let fitting = node.side.map(Label::approval_on);
-        let approvals = self
+        let approvals: Vec<&Record> = self
             .last_judgements(node, hash)
             .into_iter()
-            .filter(|record| Some(record.label()) == fitting);
-        let approvers = names(approvals);
-        if !approvers.is_empty() {
-            return Ok(Standing::Satisfied { approvers });
+            .filter(|record| Some(record.label()) == fitting)
+            .collect();
+        if !approvals.is_empty() {
+            return Ok(Standing::Satisfied {
+                approvers: names(approvals.iter().copied()),
+                sessions: names(
+                    approvals
+                        .iter()
+                        .copied()
+                        .filter(|record| of_a_session(record)),
+                ),
+            });
         }
 
         // What was approved under this node's name before its text changed:
@@ -392,11 +464,14 @@ impl Rule for Counting<'_> {
         self.holds_on(node).map(on_hold).collect()
     }
 
+    fn held_by(&self, node: &ViewNode) -> Vec<String> {
+        names(self.holds_on(node))
+    }
+
     fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool {
-        // The reviewer of a session is a name, as an unsigned record's
-        // approver is.
         self.records.iter().any(|record| {
             is_judgement(record)
+                && of_a_session(record)
                 && record.approver() == reviewer
                 && record.target().kind() == node.mode
                 && record.view_hash() == hash
@@ -422,5 +497,170 @@ impl Rule for Counting<'_> {
                 fails: hold.placement.fails(),
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::graph::Side;
+    use crate::record::Target;
+    use crate::record::v2::{Frontend, RecordFields};
+
+    const HELD_HASH: &str =
+        "sha256:59481b66866b8ca5f21be852caa2f692a757841d5f58221fa189b2e12a6b42a5";
+
+    /// A hold on the fiat `n0` with `ancestors` recorded above it.
+    fn hold(ancestors: Vec<[String; 2]>) -> Record {
+        Record::new(RecordFields {
+            target: Target::new(Mode::Fiat, "n0").expect("a valid target"),
+            view_hash: HELD_HASH.parse().expect("a valid digest"),
+            side: Side::Pro,
+            label: Label::Hold,
+            comment: Some("not shown".to_owned()),
+            re: None,
+            ancestors,
+            tags: Vec::new(),
+            approver: "bob".to_owned(),
+            timestamp: "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
+            phase: "M1".to_owned(),
+            until: None,
+            policy_hash: None,
+            frontend: Frontend::Review,
+            signature: None,
+        })
+        .expect("a valid record")
+    }
+
+    /// The climb as it was first written: path by path, each path carrying
+    /// the nodes it has passed. Its cost grows with the number of paths; it
+    /// is kept here as what [`place`] must agree with.
+    fn place_path_by_path(hold: &Record, current: &Current) -> Placement {
+        let addressed = hold.target().id();
+        let mut successors: BTreeSet<&str> = current
+            .by_text
+            .get(&(hold.target().kind(), hold.view_hash()))
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        if current.exists(addressed) {
+            successors.insert(addressed);
+        }
+        let mut placement = Placement {
+            in_force_on: successors.iter().map(|&id| id.to_owned()).collect(),
+            lost_at: Vec::new(),
+        };
+        let mut pending: Vec<(&str, Vec<&str>)> = vec![(addressed, vec![addressed])];
+        while let Some((from, passed)) = pending.pop() {
+            let mut listers: Vec<&str> = hold
+                .ancestors()
+                .iter()
+                .filter(|[_, listed]| listed == from)
+                .map(|[lister, _]| lister.as_str())
+                .filter(|lister| !passed.contains(lister))
+                .collect();
+            listers.sort_unstable();
+            listers.dedup();
+            if listers.is_empty() {
+                if from != addressed {
+                    placement.lost_at.push(from.to_owned());
+                }
+                continue;
+            }
+            for lister in listers {
+                if current.exists(lister) {
+                    let lists_a_successor = current.lists[lister]
+                        .iter()
+                        .any(|listed| successors.contains(listed.as_str()));
+                    if !lists_a_successor {
+                        placement.in_force_on.insert(lister.to_owned());
+                    }
+                } else {
+                    let mut passed = passed.clone();
+                    passed.push(lister);
+                    pending.push((lister, passed));
+                }
+            }
+        }
+        placement.lost_at.sort_unstable();
+        placement.lost_at.dedup();
+        placement
+    }
+
+    /// A sequence of numbers that is the same on every run.
+    struct Sequence(u64);
+
+    impl Sequence {
+        fn next(&mut self) -> u64 {
+            // The constants of Knuth's MMIX generator.
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            self.0 >> 33
+        }
+
+        fn one_in(&mut self, n: u64) -> bool {
+            self.next().is_multiple_of(n)
+        }
+    }
+
+    #[test]
+    fn the_climb_agrees_with_climbing_path_by_path_on_every_history_without_a_cycle() {
+        let mut sequence = Sequence(412);
+        let mut with_a_lost_path = 0;
+        let mut with_a_climbed_lister = 0;
+        for case in 0..4000 {
+            // Arrange: up to nine recorded nodes, `n0` held. A node is only
+            // recorded as listing nodes of a lower number, so there is no
+            // cycle; shared listers and several paths are common.
+            let nodes = 2 + usize::try_from(sequence.next() % 8).expect("small");
+            let id = |index: usize| format!("n{index}");
+            let mut ancestors = Vec::new();
+            for lister in 1..nodes {
+                for listed in 0..lister {
+                    if sequence.one_in(3) {
+                        ancestors.push([id(lister), id(listed)]);
+                    }
+                }
+            }
+            let hold = hold(ancestors);
+            // The argument now: each recorded node is there or gone; those
+            // there list some of the others, and some have the held text.
+            let mut current = Current::default();
+            for index in 0..nodes {
+                if sequence.one_in(2) {
+                    continue;
+                }
+                let listed = (0..nodes)
+                    .filter(|&other| other != index && sequence.one_in(4))
+                    .map(id)
+                    .collect();
+                current.ids.push(id(index));
+                current.lists.insert(id(index), listed);
+                if sequence.one_in(5) {
+                    current
+                        .by_text
+                        .entry((Mode::Fiat, hold.view_hash()))
+                        .or_default()
+                        .push(id(index));
+                }
+            }
+
+            // Act
+            let expected = place_path_by_path(&hold, &current);
+            let (found, climbed) = Climb::new(&hold, &current).run();
+
+            // Assert
+            assert_eq!(found, expected, "case {case}: {:?}", hold.ancestors());
+            assert!(climbed <= nodes, "case {case}: each node at most once");
+            with_a_lost_path += usize::from(!found.lost_at.is_empty());
+            with_a_climbed_lister += usize::from(climbed > 1);
+        }
+        // The cases are not all of one kind.
+        assert!(with_a_lost_path > 400, "{with_a_lost_path}");
+        assert!(with_a_climbed_lister > 400, "{with_a_climbed_lister}");
     }
 }

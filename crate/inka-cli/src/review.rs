@@ -54,8 +54,8 @@ use inka_core::record::Timestamp;
 use inka_core::record::v2::Frontend;
 use inka_core::records;
 use inka_core::review::{
-    self as core_review, BlockedReason, DecideError, PageData, QueueItem, QueueState, ReviewQueue,
-    Reviewer,
+    self as core_review, BlockedReason, DecideError, EndedBy, PageData, QueueItem, QueueState,
+    ReviewQueue, Reviewer,
 };
 use inka_core::source::{Diagnostics, Error, SourceMap};
 use inka_core::storage::WorkingTree;
@@ -861,7 +861,10 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
             .iter()
             .map(|item| Row {
                 target: screen.target(item.mode, &item.id),
-                detail: Some(blocked_line(&item.reason)),
+                detail: Some(match held_line(&item.held_by) {
+                    Some(held) => format!("{}; {held}", blocked_line(&item.reason)),
+                    None => blocked_line(&item.reason),
+                }),
             })
             .collect();
     }
@@ -873,12 +876,11 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         .filter(|item| !(prelude && item.state.takes_decision()))
         .map(|item| Row {
             target: screen.target(item.mode, &item.id),
-            detail: state_detail(&item.state).map(|detail| {
-                if prelude && group == Group::Declined {
-                    format!("{detail} (edit or retract to resolve)")
-                } else {
-                    detail
+            detail: state_detail(&item.state).map(|detail| match &item.state {
+                QueueState::Declined { ended_by, .. } if prelude => {
+                    format!("{detail} ({})", ending(*ended_by))
                 }
+                _ => detail,
             }),
         })
         .collect()
@@ -1297,6 +1299,26 @@ fn state_detail(state: &QueueState) -> Option<String> {
     }
 }
 
+/// What ends a judgement against a target, as the row of one the walk will
+/// not prompt on says it.
+fn ending(ended_by: EndedBy) -> &'static str {
+    match ended_by {
+        EndedBy::EditOrRetraction => "edit or retract to resolve",
+        // Nothing writes a release yet, so no command is named.
+        EndedBy::Release => "on hold until a release of the hold; an edit does not end it",
+    }
+}
+
+/// The hold on a blocked target, when one is in force on it.
+fn held_line(held_by: &[String]) -> Option<String> {
+    (!held_by.is_empty()).then(|| {
+        format!(
+            "on hold by {} until a release of the hold",
+            sanitize(&held_by.join(", "))
+        )
+    })
+}
+
 fn blocked_line(reason: &BlockedReason) -> String {
     match reason {
         BlockedReason::MissingEvidence { target } => {
@@ -1491,6 +1513,54 @@ mod tests {
             ]
         );
         assert!(!dir.path().join("approvals").exists());
+    }
+
+    #[test]
+    fn in_a_project_of_format_2_a_hold_is_said_to_end_with_a_release_and_not_with_an_edit() {
+        // Arrange: a project of format 2 in which alice holds the leaf.
+        let argument = |leaf: &str| {
+            format!(
+                "objective root {{\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}}\n\n\
+                 fiat leaf {{\n    ```\n    {leaf}\n    ```\n}}\n"
+            )
+        };
+        let dir = project_with(&argument("taken as given"));
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            text.replace(
+                "name = \"review-scenario\"",
+                "name = \"review-scenario\"\nformat = 2",
+            ),
+        )
+        .expect("the manifest writes");
+        run_interactive(dir.path(), "d\nnot given\nq\n");
+        let row = "Declined (1)\n  fiat:leaf  by alice (on hold until a release of the hold; an \
+                   edit does not end it)\n";
+
+        // Act: alice looks again; then the leaf is reworded and bob, who has
+        // judged nothing, walks the queue.
+        let (_, alice) = run_interactive_as("alice", dir.path(), b"q\n");
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            argument("taken as given, and said otherwise"),
+        )
+        .expect("the argument writes");
+        let (_, after_the_edit) = run_interactive_as("alice", dir.path(), b"q\n");
+        let (_, bob) = run_interactive_as("bob", dir.path(), b"q\n");
+
+        // Assert: what the row says is true of a hold, before the edit and
+        // after it, and it does not send the reader to an edit.
+        assert!(alice.starts_with(row), "{alice}");
+        assert!(!alice.contains("edit or retract"), "{alice}");
+        // The hold is on the reworded leaf still. Alice has not judged the
+        // new text, and neither has bob: they are asked, not told.
+        for transcript in [&after_the_edit, &bob] {
+            assert!(!transcript.contains("edit or retract"), "{transcript}");
+            assert!(transcript.contains("fiat:leaf ── declined"), "{transcript}");
+            assert!(transcript.contains("   by alice\n"), "{transcript}");
+        }
     }
 
     #[test]

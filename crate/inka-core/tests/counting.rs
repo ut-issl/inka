@@ -10,11 +10,14 @@ use std::fs;
 use std::path::PathBuf;
 
 use inka_core::argument::{Argument, load_argument};
-use inka_core::counting::same_approver;
+use inka_core::counting::{Current, Placement, climbed, place, same_approver};
 use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate_records};
 use inka_core::record::v2::{Frontend, Label, Record, RecordFields, Signature};
 use inka_core::records::{self, RECORDS_DIR, Records};
-use inka_core::review::{Decision, Reviewer, decide};
+use inka_core::review::{
+    BlockedItem, BlockedReason, Decision, EndedBy, QueueState, ReviewQueue, Reviewer, decide,
+    derive_queue_records,
+};
 
 /// One block in source form.
 fn block(kind: &str, id: &str, text: &str, supporters: &[&str], defeaters: &[&str]) -> String {
@@ -168,6 +171,50 @@ impl Project {
 
     fn records(&self) -> Vec<Record> {
         records::load_dir(&self.store()).expect("the store loads")
+    }
+
+    /// The review queue of `reviewer`.
+    fn queue(&self, reviewer: Option<&str>) -> ReviewQueue {
+        let argument = self.argument();
+        let records = records::load(&self.store(), argument.view.format).expect("the store loads");
+        derive_queue_records(
+            &argument.view,
+            &argument.manifest.phases,
+            &records,
+            &argument.evidence,
+            reviewer,
+        )
+        .expect("the queue derives")
+    }
+
+    /// Where `hold` is in force in the argument as it is now, and how many
+    /// nodes were climbed from to find out.
+    fn place(&self, hold: &Record) -> (Placement, usize) {
+        let argument = self.argument();
+        let current = Current::of(&argument.view, &argument.evidence).expect("the view hashes");
+        (place(hold, &current), climbed(hold, &current))
+    }
+
+    /// Delivers the test evidence `tests` names, or takes all evidence away.
+    fn deliver(&self, tests: Option<&str>) {
+        let evidence = match tests {
+            Some(tests) => {
+                fs::write(
+                    self.dir.path().join("evidence.json"),
+                    format!(r#"{{"v": 1, "tests": [{tests}]}}"#),
+                )
+                .expect("the evidence writes");
+                "\n[evidence]\nfiles = [\"evidence.json\"]\n"
+            }
+            None => "",
+        };
+        fs::write(
+            self.dir.path().join("inka.toml"),
+            format!(
+                "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\", \"M2\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n{evidence}"
+            ),
+        )
+        .expect("the manifest writes");
     }
 
     fn evaluate(&self) -> Evaluation {
@@ -998,11 +1045,505 @@ fn a_hold_is_listed_with_the_tags_its_target_carried_and_tags_decide_nothing() {
     assert_eq!(the_hold(&without_tags).in_force_on, ["leaf"]);
 }
 
+// --- The climb: each node that is gone, once -------------------------------
+
+/// A hold on `leaf` under `root`, and the project it was written in.
+fn a_held_leaf() -> (Project, Record) {
+    let mut project = Project::new(&[
+        block("objective", "root", "the claim", &["leaf", "other"], &[]),
+        fiat("leaf", "the held text"),
+        fiat("other", "beside it"),
+    ]);
+    let hold = project.hold("bob", "leaf", "not shown");
+    (project, hold)
+}
+
+/// `hold` as it would have been written had `edges` been above its node.
+fn with_ancestors(hold: &Record, edges: &[(&str, &str)]) -> Record {
+    Record::new(RecordFields {
+        ancestors: edges
+            .iter()
+            .map(|(lister, listed)| [(*lister).to_owned(), (*listed).to_owned()])
+            .collect(),
+        ..fields_of(hold)
+    })
+    .expect("a valid record")
+}
+
+/// `layers` layers of two nodes above `leaf`: both nodes of the first list
+/// `leaf`, and both nodes of each further layer list both of the one below.
+/// The number of recorded paths from `leaf` to the top doubles with every
+/// layer.
+fn layered(layers: usize) -> Vec<(String, String)> {
+    let mut edges = Vec::new();
+    for layer in 1..=layers {
+        for lister in [format!("a{layer}"), format!("b{layer}")] {
+            if layer == 1 {
+                edges.push((lister, "leaf".to_owned()));
+            } else {
+                edges.push((lister.clone(), format!("a{}", layer - 1)));
+                edges.push((lister, format!("b{}", layer - 1)));
+            }
+        }
+    }
+    edges
+}
+
+#[test]
+fn many_removed_layers_of_two_listers_are_each_climbed_from_once() {
+    // Arrange: forty layers recorded above the held node, 2^40 paths to the
+    // top, and all of it gone with the held node. Climbed path by path this
+    // does not come back.
+    let (project, hold) = a_held_leaf();
+    let layers = 40;
+    let mut edges = layered(layers);
+    let lost = with_ancestors(
+        &hold,
+        &edges
+            .iter()
+            .map(|(lister, listed)| (lister.as_str(), listed.as_str()))
+            .collect::<Vec<_>>(),
+    );
+    // The same, with the surviving root recorded as listing the top layer.
+    edges.push(("root".to_owned(), format!("a{layers}")));
+    edges.push(("root".to_owned(), format!("b{layers}")));
+    let kept = with_ancestors(
+        &hold,
+        &edges
+            .iter()
+            .map(|(lister, listed)| (lister.as_str(), listed.as_str()))
+            .collect::<Vec<_>>(),
+    );
+    project.write(&[
+        block("objective", "root", "the claim", &["other"], &[]),
+        fiat("other", "beside it"),
+    ]);
+
+    // Act
+    let (lost_placement, lost_climbed) = project.place(&lost);
+    let (kept_placement, kept_climbed) = project.place(&kept);
+
+    // Assert: the held node and the eighty that are gone, once each. With
+    // nothing recorded above the top layer, both of its nodes are where a
+    // path is lost; with the root above it, the root takes the hold.
+    assert_eq!(lost_climbed, 1 + 2 * layers);
+    assert_eq!(kept_climbed, 1 + 2 * layers);
+    assert_eq!(
+        lost_placement,
+        Placement {
+            in_force_on: [].into(),
+            lost_at: vec!["a40".to_owned(), "b40".to_owned()],
+        }
+    );
+    assert_eq!(
+        kept_placement,
+        Placement {
+            in_force_on: ["root".to_owned()].into(),
+            lost_at: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn two_removed_listers_that_share_a_removed_lister_reach_what_is_above_it() {
+    // Arrange: a diamond. `top` lists `left` and `right`, which both list
+    // the held node.
+    let mut project = Project::new(&[
+        block("objective", "root", "the claim", &["top", "other"], &[]),
+        block("structure", "top", "the top", &["left", "right"], &[]),
+        block("structure", "left", "the left", &["leaf"], &[]),
+        block("structure", "right", "the right", &["leaf"], &[]),
+        fiat("leaf", "the held text"),
+        fiat("other", "beside it"),
+    ]);
+    let hold = project.hold("bob", "leaf", "not shown");
+    assert_eq!(hold.ancestors().len(), 5);
+
+    // Act: the whole diamond goes.
+    project.write(&[
+        block("objective", "root", "the claim", &["other"], &[]),
+        fiat("other", "beside it"),
+    ]);
+
+    // Assert: the root takes the hold, through either side, and nothing is
+    // lost. `top` is climbed from once: the held node, the two sides, it.
+    let (placement, climbed) = project.place(&hold);
+    assert_eq!(
+        placement,
+        Placement {
+            in_force_on: ["root".to_owned()].into(),
+            lost_at: Vec::new(),
+        }
+    );
+    assert_eq!(climbed, 4);
+    let evaluation = project.evaluate();
+    assert_eq!(the_hold(&evaluation).in_force_on, ["root"]);
+    assert!(!the_hold(&evaluation).fails);
+
+    // The same diamond with nothing recorded above `top`: lost there, and
+    // said once though two paths come to it.
+    let cut = with_ancestors(
+        &hold,
+        &[
+            ("left", "leaf"),
+            ("right", "leaf"),
+            ("top", "left"),
+            ("top", "right"),
+        ],
+    );
+    let (placement, climbed) = project.place(&cut);
+    assert_eq!(
+        placement,
+        Placement {
+            in_force_on: [].into(),
+            lost_at: vec!["top".to_owned()],
+        }
+    );
+    assert_eq!(climbed, 4);
+
+    // One side still there and listing nothing of the held text: it takes
+    // the hold and ends its path, and the other side is climbed through.
+    project.write(&[
+        block("objective", "root", "the claim", &["left", "other"], &[]),
+        block("structure", "left", "the left", &["other"], &[]),
+        fiat("other", "beside it"),
+    ]);
+    let (placement, _) = project.place(&hold);
+    assert_eq!(
+        placement,
+        Placement {
+            in_force_on: ["left".to_owned(), "root".to_owned()].into(),
+            lost_at: Vec::new(),
+        }
+    );
+}
+
+#[test]
+fn recorded_ancestors_that_form_a_cycle_end_the_climb_where_it_closes() {
+    // Arrange: what inka never writes — `m1` lists the held node, `m2`
+    // lists `m1`, and `m1` lists `m2`. None of them exists.
+    let (project, hold) = a_held_leaf();
+    project.write(&[
+        block("objective", "root", "the claim", &["other"], &[]),
+        fiat("other", "beside it"),
+    ]);
+    let looped = with_ancestors(&hold, &[("m1", "leaf"), ("m2", "m1"), ("m1", "m2")]);
+    // A node that lists itself, and one the held node is recorded as
+    // listing.
+    let itself = with_ancestors(&hold, &[("m1", "leaf"), ("m1", "m1")]);
+    let through_the_held = with_ancestors(&hold, &[("m1", "leaf"), ("leaf", "m1")]);
+    // A cycle with a way out: `m1` is also listed by the surviving root.
+    let with_a_way_out = with_ancestors(
+        &hold,
+        &[("m1", "leaf"), ("m2", "m1"), ("m1", "m2"), ("root", "m1")],
+    );
+
+    // Act & Assert: each ends. A node whose only recorded listers are on
+    // the way to it is where the path is lost.
+    let lost_at = |record: &Record| project.place(record).0.lost_at;
+    assert_eq!(lost_at(&looped), ["m2"]);
+    assert_eq!(lost_at(&itself), ["m1"]);
+    assert_eq!(lost_at(&through_the_held), ["m1"]);
+    let (placement, climbed) = project.place(&with_a_way_out);
+    assert_eq!(
+        placement,
+        Placement {
+            in_force_on: ["root".to_owned()].into(),
+            lost_at: vec!["m2".to_owned()],
+        }
+    );
+    assert_eq!(climbed, 3);
+}
+
+// --- Order in the file, and one hold among several --------------------------
+
+#[test]
+fn the_last_judgement_is_the_last_in_the_file_whatever_the_timestamps_say() {
+    // Arrange: an accept, written first.
+    let mut project = Project::new(&twins());
+    let accept = project.approve("alice", "leaf");
+    assert_eq!(established(&project.evaluate()), ["leaf", "twin"]);
+
+    // Act: an abstain written after it, whose timestamp is a year earlier.
+    let earlier: inka_core::record::Timestamp =
+        "2025-12-07T08:00:00Z".parse().expect("a valid timestamp");
+    assert!(earlier.to_string() < accept.timestamp().to_string());
+    let abstain = Record::new(RecordFields {
+        label: Label::Abstain,
+        timestamp: earlier,
+        ..fields_of(&accept)
+    })
+    .expect("a valid record");
+    records::append(&project.store(), &abstain).expect("the record appends");
+
+    // Assert: the abstain is the later line, and so her last judgement.
+    // Counting by the newest timestamp would keep the accept.
+    let written = project.records();
+    assert_eq!(written.last(), Some(&abstain));
+    assert_eq!(established(&project.evaluate()), [] as [&str; 0]);
+}
+
+#[test]
+fn of_two_holds_by_one_approver_on_one_target_a_release_ends_the_one_it_names() {
+    // Arrange: bob holds `leaf` twice.
+    let mut project = Project::new(&[
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    project.approve_all("alice");
+    let older = project.hold("bob", "leaf", "the margin is not shown");
+    let newer = project.hold("bob", "leaf", "nor is the method");
+    assert_ne!(older.id(), newer.id());
+    assert!(same_approver(&older, &newer));
+    assert_eq!(older.target(), newer.target());
+    assert_eq!(older.view_hash(), newer.view_hash());
+
+    // Act: the newer one is released.
+    project.release("bob", &newer);
+
+    // Assert: the older one is not his "earlier judgement, replaced". It is
+    // in force, and stops `leaf`.
+    let evaluation = project.evaluate();
+    assert_eq!(the_hold(&evaluation).id, older.id().to_string());
+    assert_eq!(on_hold(&evaluation), ["leaf"]);
+    assert!(!evaluation.is_clean());
+
+    // Act & Assert: and ends with its own release.
+    project.release("bob", &older);
+    let evaluation = project.evaluate();
+    assert_eq!(evaluation.holds, []);
+    assert!(evaluation.is_clean(), "{evaluation:?}");
+}
+
+// --- A hold on a node that has no hash --------------------------------------
+
+const TEST_ID: &str = "tests/margin.rs::holds";
+
+/// `root` rests on the bind `tested`, which names [`TEST_ID`].
+fn bound(evidence: &str) -> Vec<String> {
+    vec![
+        block("objective", "root", "the claim", &["tested"], &[]),
+        format!("bind tested {{\n    ```\n    the margin holds\n    ```\n    {evidence}\n}}\n\n"),
+    ]
+}
+
+/// The reasons blame gives for `id`.
+fn blamed_for<'e>(evaluation: &'e Evaluation, id: &str) -> &'e [BlameReason] {
+    &evaluation
+        .blame
+        .iter()
+        .find(|blame| blame.node == id)
+        .unwrap_or_else(|| panic!("`{id}` is blamed"))
+        .reasons
+}
+
+#[test]
+fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
+    // Arrange: a bind with its evidence delivered, approved, then held.
+    let test = format!("test: \"{TEST_ID}\"");
+    let mut project = Project::new(&bound(&test));
+    project.deliver(Some(&format!(
+        r#"{{"id": "{TEST_ID}", "body": "fn holds() {{}}", "executions": [{{"case": "default", "outcome": "pass"}}]}}"#
+    )));
+    project.approve_all("alice");
+    assert!(project.evaluate().is_clean());
+    project.hold("bob", "tested", "the test checks nothing");
+    let on_hold_by_bob = BlameReason::OnHold {
+        by: "bob".to_owned(),
+        comment: "the test checks nothing".to_owned(),
+        target: "bind:tested".to_owned(),
+    };
+    assert_eq!(
+        blamed_for(&project.evaluate(), "tested"),
+        std::slice::from_ref(&on_hold_by_bob)
+    );
+    let held = project.queue(Some("alice"));
+    assert!(
+        matches!(
+            held.items
+                .iter()
+                .find(|item| item.id == "tested")
+                .map(|item| &item.state),
+            Some(QueueState::Declined {
+                ended_by: EndedBy::Release,
+                ..
+            })
+        ),
+        "{held:?}"
+    );
+
+    // Act: the evidence is taken away. The bind has no interface hash, and
+    // so no view hash.
+    project.deliver(None);
+
+    // Assert: on hold, and missing its evidence — both. The queue cannot
+    // offer it, and says who holds it all the same.
+    assert_eq!(
+        blamed_for(&project.evaluate(), "tested"),
+        [
+            on_hold_by_bob.clone(),
+            BlameReason::MissingEvidence {
+                target: TEST_ID.to_owned()
+            }
+        ]
+    );
+    let queue = project.queue(Some("alice"));
+    assert!(
+        queue.items.iter().all(|item| item.id != "tested"),
+        "{queue:?}"
+    );
+    assert_eq!(
+        queue.blocked,
+        [BlockedItem {
+            id: "tested".to_owned(),
+            mode: inka_core::view::Mode::Bind,
+            reason: BlockedReason::MissingEvidence {
+                target: TEST_ID.to_owned()
+            },
+            held_by: vec!["bob".to_owned()],
+        }]
+    );
+
+    // Act: the bind under the same id now names veriq evidence, which is
+    // not evaluated.
+    project.write(&bound("veriq: \"margin.verify\""));
+
+    // Assert: the same, for the other way a bind has no hash.
+    assert_eq!(
+        blamed_for(&project.evaluate(), "tested"),
+        [on_hold_by_bob, BlameReason::VeriqNotEvaluated]
+    );
+    let queue = project.queue(Some("alice"));
+    assert_eq!(
+        queue.blocked,
+        [BlockedItem {
+            id: "tested".to_owned(),
+            mode: inka_core::view::Mode::Bind,
+            reason: BlockedReason::VeriqNotEvaluated,
+            held_by: vec!["bob".to_owned()],
+        }]
+    );
+
+    // A bind nobody holds is blocked with no one named.
+    let mut free = Project::new(&bound(&test));
+    free.approve("alice", "root");
+    assert_eq!(
+        free.queue(Some("alice")).blocked[0].held_by,
+        [] as [String; 0]
+    );
+}
+
+// --- Whose judgement is the reviewer's own ----------------------------------
+
+/// The state the queue of `reviewer` gives `id`, or `None` when it is not
+/// queued.
+fn queued(project: &Project, reviewer: &str, id: &str) -> Option<QueueState> {
+    project
+        .queue(Some(reviewer))
+        .items
+        .into_iter()
+        .find(|item| item.id == id)
+        .map(|item| item.state)
+}
+
+#[test]
+fn a_signed_judgement_under_the_reviewers_name_is_not_the_reviewers_own() {
+    // Arrange: bob holds `leaf`. A signed abstain on it carries the name
+    // `alice`.
+    let mut project = Project::new(&[
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    let hold = project.hold("bob", "leaf", "not given");
+    let abstain = RecordFields {
+        label: Label::Abstain,
+        comment: None,
+        approver: "alice".to_owned(),
+        ..fields_of(&hold)
+    };
+    project.append(RecordFields {
+        signature: Some(signature("SHA256:a-key")),
+        ..abstain.clone()
+    });
+    let declined = |undecided: bool| {
+        Some(QueueState::Declined {
+            by: vec!["bob".to_owned()],
+            ended_by: EndedBy::Release,
+            undecided,
+        })
+    };
+
+    // Assert: a session that names itself `alice` and signs nothing has not
+    // judged `leaf`, and is asked.
+    assert_eq!(queued(&project, "alice", "leaf"), declined(true));
+
+    // Act & Assert: once it has, it is told and not asked.
+    project.append(abstain);
+    assert_eq!(queued(&project, "alice", "leaf"), declined(false));
+}
+
+#[test]
+fn a_signed_approval_under_the_reviewers_name_does_not_take_the_node_off_their_queue() {
+    // Arrange: `leaf` is approved by a signed record that carries the name
+    // `alice`, written here from an accept of the same content.
+    let mut project = Project::new(&[
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    let accept = project.approve("zed", "leaf");
+    fs::remove_file(project.store().join("zed.jsonl")).expect("the file is removed");
+    project.append(RecordFields {
+        approver: "alice".to_owned(),
+        signature: Some(signature("SHA256:a-key")),
+        ..fields_of(&accept)
+    });
+    assert_eq!(established(&project.evaluate()), ["leaf"]);
+
+    // Assert: the approval counts, under the name it carries, and is not
+    // the session's: `leaf` is on its queue as approved by another.
+    assert_eq!(
+        queued(&project, "alice", "leaf"),
+        Some(QueueState::ApprovedByOthers {
+            approvers: vec!["alice".to_owned()]
+        })
+    );
+
+    // Act: the node is renamed, its text kept. The approval follows it.
+    project.write(&[
+        block("objective", "root", "the claim", &["sheet"], &[]),
+        fiat("sheet", "taken as given"),
+    ]);
+    assert_eq!(
+        queued(&project, "alice", "sheet"),
+        Some(QueueState::ApprovedByOthers {
+            approvers: vec!["alice".to_owned()]
+        })
+    );
+
+    // Act & Assert: an approval the session records itself takes it off.
+    project.approve("alice", "sheet");
+    assert_eq!(queued(&project, "alice", "sheet"), None);
+    // For a reviewer of another name it was approved by others either way,
+    // and a queue read for no one lists nothing that is satisfied.
+    assert_eq!(
+        queued(&project, "carol", "sheet"),
+        Some(QueueState::ApprovedByOthers {
+            approvers: vec!["alice".to_owned()]
+        })
+    );
+    assert!(
+        project
+            .queue(None)
+            .items
+            .iter()
+            .all(|item| item.id != "sheet")
+    );
+}
+
 // --- What the review surfaces are handed -----------------------------------
 
 #[test]
 fn the_served_page_and_the_queue_show_a_hold_as_a_decline_for_now() {
-    use inka_core::review::{QueueState, derive_queue_records};
     use inka_core::wire;
 
     // Arrange: a hold that reached A through the removed D.
@@ -1015,26 +1556,35 @@ fn the_served_page_and_the_queue_show_a_hold_as_a_decline_for_now() {
     ]);
 
     // Act
-    let page = serde_json::to_string(&wire::page(project.dir.path(), Some("alice")))
-        .expect("a page serializes");
-    let argument = project.argument();
-    let records = records::load(&project.store(), argument.view.format).expect("loads");
-    let queue = derive_queue_records(
-        &argument.view,
-        &argument.manifest.phases,
-        &records,
-        &argument.evidence,
-        Some("alice"),
-    )
-    .expect("the queue derives");
+    let page = wire::page(project.dir.path(), Some("alice"));
+    let queue = project.queue(Some("alice"));
 
     // Assert: the page has no cause for a hold yet, and is sent who and why
-    // under the cause it has; the queue lists the node as declined, by the
-    // holder, for a reviewer who has not judged its current text.
-    assert!(
-        page.contains(r#"{"cause":"declined","by":"bob","comment":"D is not shown"}"#),
-        "{page}"
-    );
+    // under the cause it has, on each node the hold is in force on and on
+    // no other; the queue lists the node as declined, by the holder, for a
+    // reviewer who has not judged its current text.
+    let sent: serde_json::Value = serde_json::to_value(&page).expect("a page serializes");
+    let nodes = sent["nodes"].as_array().expect("the page lists its nodes");
+    let status_of = |id: &str| {
+        &nodes
+            .iter()
+            .find(|node| node["id"] == id)
+            .unwrap_or_else(|| panic!("`{id}` is on the page"))["status"]
+    };
+    for id in ["A", "P"] {
+        assert_eq!(
+            status_of(id),
+            &serde_json::json!({
+                "state": "blamed",
+                "reasons": [{"cause": "declined", "by": "bob", "comment": "D is not shown"}],
+            }),
+            "{id}"
+        );
+    }
+    for id in ["x", "y"] {
+        assert_eq!(status_of(id)["state"], "established", "{id}");
+    }
+    let page = sent.to_string();
     assert!(!page.contains("on_hold"), "{page}");
     let a = queue
         .items
@@ -1045,6 +1595,7 @@ fn the_served_page_and_the_queue_show_a_hold_as_a_decline_for_now() {
         a.state,
         QueueState::Declined {
             by: vec!["bob".to_owned()],
+            ended_by: EndedBy::Release,
             undecided: true,
         }
     );

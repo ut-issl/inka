@@ -76,11 +76,15 @@ pub enum QueueState {
         /// Who approved the current content, sorted and deduplicated.
         approvers: Vec<String>,
     },
-    /// A decline vetoes the current content. Approving over a veto does not
-    /// lift it: the way out is an edit or a retraction.
+    /// A judgement against the target is in force: a decline of its current
+    /// content under format 1, a hold under format 2. Approving over it does
+    /// not lift it; `ended_by` says what does.
     Declined {
-        /// Who declined the current content, sorted and deduplicated.
+        /// Who declined the current content, or holds the target, sorted and
+        /// deduplicated.
         by: Vec<String>,
+        /// What ends the judgement.
+        ended_by: EndedBy,
         /// Whether the reviewer has yet to judge the current content: no
         /// record of theirs, approval or decline, names it. `false` when the
         /// queue is derived for no reviewer.
@@ -117,6 +121,19 @@ pub struct QueueItem {
     pub state: QueueState,
 }
 
+/// What ends a judgement against a target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum EndedBy {
+    /// A decline of format 1 is on the content it was made on: an edit of
+    /// the target leaves it behind, and so does retracting it.
+    EditOrRetraction,
+    /// A hold of format 2 is in force until a release names it. An edit of
+    /// the target does not end it.
+    Release,
+}
+
 /// Why review cannot act on an unestablished target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -150,6 +167,10 @@ pub struct BlockedItem {
     pub mode: Mode,
     /// Why no decision can be recorded.
     pub reason: BlockedReason,
+    /// Who holds the target, sorted and deduplicated: a hold is in force on
+    /// a target whether or not a decision can be recorded on it. Empty when
+    /// none is, as it always is under format 1.
+    pub held_by: Vec<String>,
 }
 
 /// Everything review derives: actionable items and blocked information, both
@@ -199,7 +220,8 @@ pub fn derive_queue(
 /// Derives the review queue against the records of a project, by the rule
 /// of the project's format: see [`derive_queue`], which this is for v1
 /// records. Under format 2 a target a hold is in force on is queued as a
-/// declined one is.
+/// declined one is, with [`EndedBy::Release`]; one that is blocked is listed
+/// as blocked, with who holds it.
 ///
 /// # Errors
 ///
@@ -230,21 +252,31 @@ fn derive_queue_by(
                 id: node.id.clone(),
                 mode: node.mode,
                 reason: BlockedReason::OnNeitherSide,
+                held_by: rule.held_by(node),
             });
             continue;
         }
         match interface_hash(node, evidence)? {
+            // A target without a hash takes no record, and a hold on it is
+            // in force all the same: it is shown, not offered.
             Resolution::Blocked(reason) => queue.blocked.push(BlockedItem {
                 id: node.id.clone(),
                 mode: node.mode,
                 reason,
+                held_by: rule.held_by(node),
             }),
             Resolution::Hashable(interface) => {
                 let current_hash = LocalView::of_node(view, node, interface)?.view_hash();
                 match rule.standing(node, current_hash)? {
-                    Standing::Satisfied { approvers } => {
+                    Standing::Satisfied {
+                        approvers,
+                        sessions,
+                    } => {
+                        // Whether one of the approvals is the reviewer's own
+                        // is asked of the identity of the session; the names
+                        // of all who approved are for showing.
                         if let Some(reviewer) = reviewer
-                            && approvers.iter().all(|approver| approver != reviewer)
+                            && sessions.iter().all(|approver| approver != reviewer)
                         {
                             queue.push_item(
                                 node,
@@ -259,15 +291,24 @@ fn derive_queue_by(
                     Standing::Stale { approvers } => {
                         queue.push_item(node, current_hash, QueueState::Stale { approvers });
                     }
-                    Standing::Stopped { by, .. } => {
+                    Standing::Stopped { by, ended_by, .. } => {
                         let undecided = reviewer
                             .is_some_and(|reviewer| !rule.judged(node, current_hash, reviewer));
-                        queue.push_item(node, current_hash, QueueState::Declined { by, undecided });
+                        queue.push_item(
+                            node,
+                            current_hash,
+                            QueueState::Declined {
+                                by,
+                                ended_by,
+                                undecided,
+                            },
+                        );
                     }
                     Standing::Expired { until } => queue.blocked.push(BlockedItem {
                         id: node.id.clone(),
                         mode: node.mode,
                         reason: BlockedReason::UntilExpired { until },
+                        held_by: Vec::new(),
                     }),
                 }
             }
@@ -1367,6 +1408,7 @@ mod tests {
             queue.items[0].state,
             QueueState::Declined {
                 by: vec!["sato".to_owned()],
+                ended_by: EndedBy::EditOrRetraction,
                 undecided: false,
             }
         );
@@ -1401,6 +1443,7 @@ mod tests {
         };
         let declined = |undecided: bool| QueueState::Declined {
             by: vec!["sato".to_owned()],
+            ended_by: EndedBy::EditOrRetraction,
             undecided,
         };
 
@@ -1439,6 +1482,7 @@ mod tests {
                 reason: BlockedReason::UntilExpired {
                     until: "M2".to_owned(),
                 },
+                held_by: Vec::new(),
             }]
         );
     }
@@ -1460,6 +1504,7 @@ mod tests {
                 reason: BlockedReason::MissingEvidence {
                     target: "tests/x.rs".to_owned(),
                 },
+                held_by: Vec::new(),
             }]
         );
     }
@@ -1485,6 +1530,7 @@ mod tests {
                 id: "calc".to_owned(),
                 mode: Mode::Bind,
                 reason: BlockedReason::VeriqNotEvaluated,
+                held_by: Vec::new(),
             }]
         );
     }

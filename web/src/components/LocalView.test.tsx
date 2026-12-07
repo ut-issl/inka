@@ -48,9 +48,18 @@ describe('LocalView', () => {
     ])
     const find = (id: string) => hostile.nodes.find((candidate) => candidate.id === id)!
     find('bound').status = { state: 'blamed', reasons: [{ cause: 'missing_evidence', target: payload }] }
-    find('bound').review = { state: 'blocked', reason: { cause: 'missing_evidence', target: payload } }
+    find('bound').review = {
+      state: 'blocked',
+      reason: { cause: 'missing_evidence', target: payload },
+      held_by: [payload],
+    }
     find('declined').status = { state: 'blamed', reasons: [{ cause: 'declined', by: 'iwata', comment: payload }] }
-    find('declined').review = { state: 'declined', by: ['iwata'], undecided: false }
+    find('declined').review = {
+      state: 'declined',
+      by: ['iwata'],
+      ended_by: 'edit_or_retraction',
+      undecided: false,
+    }
     const nodes = new Map(hostile.nodes.map((each) => [each.id, each]))
 
     for (const id of ['target', 'bound', 'declined']) {

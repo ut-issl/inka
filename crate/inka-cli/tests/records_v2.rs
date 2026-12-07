@@ -631,6 +631,162 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     assert_eq!(report["holds"][0]["in_force_on"], serde_json::json!([]));
 }
 
+/// A project of format 2 whose argument is `argument`.
+fn project_with(argument: &str) -> tempfile::TempDir {
+    let dir = project();
+    fs::write(dir.path().join("argument/arg.inka"), argument).expect("writes");
+    dir
+}
+
+#[test]
+fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() {
+    // Arrange: `held` is listed by two roots, and held.
+    let dir = project_with(
+        "objective first {\n    ```\n    the first claim\n    ```\n    supporters: held\n}\n\n\
+         objective second {\n    ```\n    the second claim\n    ```\n    supporters: held\n}\n\n\
+         fiat held {\n    ```\n    the held text\n    ```\n}\n",
+    );
+    review(dir.path(), "bob")
+        .args(["held", "--decline", "--comment", "not shown"])
+        .assert()
+        .success();
+    assert_eq!(
+        lines(dir.path(), "bob")[0]["ancestors"],
+        serde_json::json!([["first", "held"], ["second", "held"]])
+    );
+
+    // Act: both roots go. A new root lists the held text under a new name.
+    fs::write(
+        dir.path().join("argument/arg.inka"),
+        "objective other {\n    ```\n    another claim\n    ```\n    supporters: kept\n}\n\n\
+         fiat kept {\n    ```\n    the held text\n    ```\n}\n",
+    )
+    .expect("writes");
+
+    // Assert: the hold is in force on the node with the held text, and
+    // fails the overall result all the same, naming both places the climb
+    // ran out.
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "by bob on fiat:held: not shown (in force on kept)",
+        ))
+        .stdout(predicate::str::contains(
+            "holds that fail the overall result:\n",
+        ))
+        .stdout(predicate::str::contains(
+            "on fiat:held: what listed its node is gone, and nothing is recorded above first, second\n",
+        ))
+        .stdout(predicate::str::contains("no node is left").not());
+    let report: Value = serde_json::from_slice(
+        &inka()
+            .args(["eval", "--json"])
+            .arg(dir.path())
+            .output()
+            .expect("the command runs")
+            .stdout,
+    )
+    .expect("JSON");
+    assert_eq!(
+        report["holds"][0]["in_force_on"],
+        serde_json::json!(["kept"])
+    );
+    assert_eq!(
+        report["holds"][0]["lost_at"],
+        serde_json::json!(["first", "second"])
+    );
+    assert_eq!(report["holds"][0]["fails"], true);
+
+    // Act: the held text goes too, so the hold is in force on no node.
+    fs::write(
+        dir.path().join("argument/arg.inka"),
+        "objective other {\n    ```\n    another claim\n    ```\n    supporters: kept\n}\n\n\
+         fiat kept {\n    ```\n    something else\n    ```\n}\n",
+    )
+    .expect("writes");
+
+    // Assert: said to be in force nowhere, and the reason given is still
+    // where the climb ran out.
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "by bob on fiat:held: not shown (in force on no node)",
+        ))
+        .stdout(predicate::str::contains(
+            "on fiat:held: what listed its node is gone, and nothing is recorded above first, second\n",
+        ));
+}
+
+#[test]
+fn review_lists_a_held_bind_without_its_evidence_as_blocked_and_on_hold() {
+    // Arrange: a bind whose evidence is delivered, held by bob.
+    let test = "tests/margin.rs::holds";
+    let dir = project_with(&format!(
+        "objective root {{\n    ```\n    the root claim\n    ```\n    supporters: tested\n}}\n\n\
+         bind tested {{\n    ```\n    the margin holds\n    ```\n    test: \"{test}\"\n}}\n"
+    ));
+    let manifest = dir.path().join("inka.toml");
+    let without_evidence = fs::read_to_string(&manifest).expect("reads");
+    fs::write(
+        &manifest,
+        format!("{without_evidence}\n[evidence]\nfiles = [\"evidence.json\"]\n"),
+    )
+    .expect("writes");
+    fs::write(
+        dir.path().join("evidence.json"),
+        format!(
+            r#"{{"v": 1, "tests": [{{"id": "{test}", "body": "fn holds() {{}}", "executions": [{{"case": "default", "outcome": "pass"}}]}}]}}"#
+        ),
+    )
+    .expect("writes");
+    review(dir.path(), "bob")
+        .args([
+            "tested",
+            "--decline",
+            "--comment",
+            "the test checks nothing",
+        ])
+        .assert()
+        .success();
+    review(dir.path(), "alice")
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Declined (1)\n  bind:tested  by bob\n",
+        ));
+
+    // Act: the evidence is taken away, and with it the bind's hash.
+    fs::write(&manifest, without_evidence).expect("writes");
+
+    // Assert: blocked for its evidence, and still said to be on hold.
+    review(dir.path(), "alice")
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!(
+            "Blocked (1)\n  bind:tested  no imported test evidence provides `{test}`; on hold by \
+             bob until a release of the hold\n"
+        )))
+        .stdout(predicate::str::contains("Declined").not());
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains(
+            "bind:tested: on hold by bob, placed on bind:tested: the test checks nothing",
+        ));
+}
+
 #[test]
 fn a_node_no_objective_reaches_takes_no_record() {
     // Arrange: a block nothing lists is on neither side.

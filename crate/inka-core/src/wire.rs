@@ -37,7 +37,8 @@ use crate::record::Timestamp;
 use crate::record::v2::Frontend;
 use crate::records;
 use crate::review::{
-    self, BlockedReason, DecideError, Decision, QueueState, ReviewQueue, Reviewer, current_hash,
+    self, BlockedReason, DecideError, Decision, EndedBy, QueueState, ReviewQueue, Reviewer,
+    current_hash,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
 use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
@@ -141,12 +142,21 @@ pub enum ReviewState {
     /// Approvals cover the current content, but none is the reviewer's own.
     /// Only a page read for a reviewer carries it.
     ApprovedByOthers { approvers: Vec<String> },
-    /// A decline vetoes the current content. `undecided` says whether the
+    /// A decline vetoes the current content, or a hold is in force on the
+    /// node. `ended_by` says what ends it. `undecided` says whether the
     /// page's reviewer has yet to judge that content and may still do so;
     /// otherwise the state is shown for information.
-    Declined { by: Vec<String>, undecided: bool },
-    /// No decision can be recorded until something else changes.
-    Blocked { reason: BlockedReason },
+    Declined {
+        by: Vec<String>,
+        ended_by: EndedBy,
+        undecided: bool,
+    },
+    /// No decision can be recorded until something else changes. `held_by`
+    /// names who holds the node all the same, and is empty when no one does.
+    Blocked {
+        reason: BlockedReason,
+        held_by: Vec<String>,
+    },
 }
 
 /// The states the queue is grouped by, in the order it lists them.
@@ -567,8 +577,13 @@ fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
             QueueState::ApprovedByOthers { approvers } => ReviewState::ApprovedByOthers {
                 approvers: approvers.clone(),
             },
-            QueueState::Declined { by, undecided } => ReviewState::Declined {
+            QueueState::Declined {
+                by,
+                ended_by,
+                undecided,
+            } => ReviewState::Declined {
                 by: by.clone(),
+                ended_by: *ended_by,
                 undecided: *undecided,
             },
         };
@@ -579,6 +594,7 @@ fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
             item.id.as_str(),
             ReviewState::Blocked {
                 reason: item.reason.clone(),
+                held_by: item.held_by.clone(),
             },
         )
     });
@@ -960,6 +976,7 @@ mod tests {
             node(&snapshot, "shared").review,
             Some(ReviewState::Declined {
                 by: vec!["iwata".to_owned()],
+                ended_by: EndedBy::EditOrRetraction,
                 undecided: false,
             })
         );
@@ -1068,6 +1085,7 @@ mod tests {
         let declined = |undecided: bool| {
             Some(ReviewState::Declined {
                 by: vec!["iwata".to_owned()],
+                ended_by: EndedBy::EditOrRetraction,
                 undecided,
             })
         };
@@ -1359,6 +1377,7 @@ mod tests {
                 reason: BlockedReason::UntilExpired {
                     until: "M1".to_owned(),
                 },
+                held_by: Vec::new(),
             })
         );
         assert!(debt.view_hash.is_some());

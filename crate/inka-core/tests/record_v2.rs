@@ -1781,7 +1781,8 @@ fn a_node_on_neither_side_is_blocked_in_the_queue_of_format_2_and_offered_in_for
     assert_eq!(
         orphan,
         Some(ReviewState::Blocked {
-            reason: BlockedReason::OnNeitherSide
+            reason: BlockedReason::OnNeitherSide,
+            held_by: Vec::new(),
         })
     );
     assert_eq!(leaf, Some(ReviewState::Unapproved));

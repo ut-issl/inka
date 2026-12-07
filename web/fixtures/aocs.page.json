@@ -28,7 +28,8 @@
         "state": "blocked",
         "reason": {
           "cause": "veriq_not_evaluated"
-        }
+        },
+        "held_by": []
       },
       "view_hash": null,
       "local": {
@@ -130,7 +131,8 @@
         "state": "blocked",
         "reason": {
           "cause": "veriq_not_evaluated"
-        }
+        },
+        "held_by": []
       },
       "view_hash": null,
       "local": {
@@ -171,7 +173,8 @@
         "state": "blocked",
         "reason": {
           "cause": "veriq_not_evaluated"
-        }
+        },
+        "held_by": []
       },
       "view_hash": null,
       "local": {
@@ -212,7 +215,8 @@
         "state": "blocked",
         "reason": {
           "cause": "veriq_not_evaluated"
-        }
+        },
+        "held_by": []
       },
       "view_hash": null,
       "local": {
@@ -725,7 +729,8 @@
         "state": "blocked",
         "reason": {
           "cause": "veriq_not_evaluated"
-        }
+        },
+        "held_by": []
       },
       "view_hash": null,
       "local": {

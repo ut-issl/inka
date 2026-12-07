@@ -47,6 +47,7 @@ use crate::hash::{LocalView, LocalViewError, ViewHash};
 use crate::manifest::PhasesSection;
 use crate::record::{Label, Record};
 use crate::records::Records;
+use crate::review::EndedBy;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
 /// The declared phase order, resolved to ordinals for expiry comparison.
@@ -208,8 +209,15 @@ pub(crate) trait Rule {
         Vec::new()
     }
 
-    /// Whether `reviewer` has judged `node` at `hash`.
+    /// Whether `reviewer` has judged `node` at `hash`. The reviewer is the
+    /// approver a review session names itself as, which is an unsigned name.
     fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool;
+
+    /// Who holds `node`, sorted and deduplicated, whether or not it has a
+    /// hash. Empty under a rule that has no holds.
+    fn held_by(&self, _node: &ViewNode) -> Vec<String> {
+        Vec::new()
+    }
 
     /// Every hold that has not been released, with where it is in force.
     fn holds(&self) -> Vec<HoldStanding> {
@@ -224,6 +232,11 @@ pub(crate) enum Standing {
     Satisfied {
         /// Whose approvals count, sorted and deduplicated.
         approvers: Vec<String>,
+        /// Those of them a review session can be: the approvers of the
+        /// counted approvals that are not signed. A session names its
+        /// approver without a signature, and a signed record under the same
+        /// name is another approver's.
+        sessions: Vec<String>,
     },
     /// A judgement against the node is in force: a decline on its current
     /// content under format 1, a hold under format 2.
@@ -232,6 +245,8 @@ pub(crate) enum Standing {
         by: Vec<String>,
         /// What blame says of it, one reason per judgement.
         reasons: Vec<BlameReason>,
+        /// What ends the judgement.
+        ended_by: EndedBy,
     },
     /// The node's `until:` has expired; no approval counts any more.
     Expired { until: String },
@@ -260,8 +275,10 @@ impl Rule for V1Rule<'_> {
         };
         Ok(
             match approval_status(self.records, node, hash, self.phases)? {
+                // A v1 record is of the approver it names.
                 ApprovalStatus::Satisfied { approvals } => Standing::Satisfied {
                     approvers: approvers(&approvals),
+                    sessions: approvers(&approvals),
                 },
                 ApprovalStatus::Declined { declines } => Standing::Stopped {
                     by: approvers(&declines),
@@ -275,6 +292,7 @@ impl Rule for V1Rule<'_> {
                                 .to_owned(),
                         })
                         .collect(),
+                    ended_by: EndedBy::EditOrRetraction,
                 },
                 ApprovalStatus::Expired { until } => Standing::Expired { until },
                 ApprovalStatus::Stale { approvers } => Standing::Stale { approvers },
