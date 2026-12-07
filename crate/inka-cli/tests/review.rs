@@ -408,6 +408,83 @@ fn an_unknown_target_is_an_error() {
         .stderr(predicate::str::contains("no block named `nonesuch`"));
 }
 
+/// Rewrites the scenario's argument so the leaf carries `until: <phase>`.
+/// The scenario's manifest declares `M0` and `M1`.
+fn write_argument_with_deadline(dir: &Path, phase: &str) {
+    let text = format!(
+        "objective root {{\n  ```\n  the root claim\n  ```\n  children: branch\n}}\n\n\
+         structure branch {{\n  ```\n  the branch claim\n  ```\n  children: leaf\n}}\n\n\
+         fiat leaf {{\n  ```\n  taken as given\n  ```\n  until: {phase}\n}}\n"
+    );
+    fs::write(dir.join("argument/arg.inka"), text).expect("the argument writes");
+}
+
+/// Approves `root` as alice through the non-interactive form.
+fn approve_root(dir: &Path) -> assert_cmd::assert::Assert {
+    inka()
+        .arg("review")
+        .arg("--path")
+        .arg(dir)
+        .arg("--as")
+        .arg("alice")
+        .arg("root")
+        .arg("--approve")
+        .assert()
+}
+
+#[test]
+fn a_single_decision_is_recorded_though_another_node_names_an_undeclared_phase() {
+    // Arrange: the project loads — only `inka check` rejects the phase — but
+    // the argument as a whole cannot be evaluated.
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    scenario_project(dir.path());
+    write_argument_with_deadline(dir.path(), "FM");
+
+    // Act & Assert: a decision on one target does not wait on the others.
+    approve_root(dir.path())
+        .success()
+        .stdout(predicate::str::contains(
+            "recorded approve of objective:root",
+        ));
+    let stored = fs::read_to_string(dir.path().join("approvals/alice.jsonl"))
+        .expect("the record file reads");
+    assert_eq!(stored.lines().count(), 1);
+}
+
+#[test]
+fn a_single_decision_is_recorded_when_another_node_names_a_declared_phase() {
+    // Arrange
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    scenario_project(dir.path());
+    write_argument_with_deadline(dir.path(), "M1");
+
+    // Act & Assert
+    approve_root(dir.path())
+        .success()
+        .stdout(predicate::str::contains(
+            "recorded approve of objective:root",
+        ));
+    let stored = fs::read_to_string(dir.path().join("approvals/alice.jsonl"))
+        .expect("the record file reads");
+    assert_eq!(stored.lines().count(), 1);
+}
+
+#[test]
+fn a_single_decision_is_refused_while_the_store_does_not_read() {
+    // Arrange: another approver's file holds a line that is no record.
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    scenario_project(dir.path());
+    fs::create_dir(dir.path().join("approvals")).expect("the approvals directory creates");
+    fs::write(dir.path().join("approvals/bob.jsonl"), "not a record\n")
+        .expect("the malformed file writes");
+
+    // Act & Assert: nothing is recorded beside it.
+    approve_root(dir.path())
+        .failure()
+        .stderr(predicate::str::contains("bob.jsonl"));
+    assert!(!dir.path().join("approvals/alice.jsonl").exists());
+}
+
 #[test]
 fn interactive_mode_without_a_terminal_is_refused_with_a_hint() {
     // Arrange & Act & Assert: a piped stdin must not silently consume the

@@ -5,9 +5,11 @@
 //! goes through too: the core's [`page`](core_review::page) generates what is
 //! shown — the queue, derived by the same validity function `inka eval`
 //! reads, and where every node stands — and the core's
-//! [`decide`](core_review::decide) records a decision. This module only loads
-//! the project, prompts, and renders: it computes no page and writes no
-//! record of its own. Writing is append-only by construction: no code path
+//! [`decide`](core_review::decide) records a decision. The single-target
+//! form reads no page, so it first asks the core's
+//! [`check_store`](core_review::check_store) whether the records read. This
+//! module only loads the project, prompts, and renders: it computes no page
+//! and writes no record of its own. Writing is append-only by construction: no code path
 //! here rewrites or deletes an existing line. Timestamps are taken in this
 //! layer and passed in.
 //!
@@ -257,33 +259,33 @@ pub fn run(
         phase: &argument.manifest.phases.current,
     };
 
+    // A single decision reads no page: it is recorded whether or not the rest
+    // of the argument evaluates. It is still not recorded into a store that
+    // does not read.
+    if let Action::Single { target, decision } = &request.action {
+        if let Err(error) = core_review::check_store(&approvals_dir) {
+            return fail(&error.to_string(), err, color);
+        }
+        return match single(&context, &argument, target, decision, &mut session) {
+            Ok(line) => {
+                writeln!(out, "{line}")?;
+                Ok(Outcome::Ok)
+            }
+            Err(message) => fail(&message, err, color),
+        };
+    }
+
     // The page is this reviewer's: what only others approved is theirs to
-    // judge too. Every form reads it first, so none records into a store
-    // that does not read.
+    // judge too.
     let page = match core_review::page(&argument, &approvals_dir, Some(context.approver)) {
         Ok(page) => page,
         Err(error) => return fail(&error.to_string(), err, color),
     };
-
-    match &request.action {
-        Action::Single { target, decision } => {
-            let answer = single(&context, &argument, target, decision, &mut session);
-            match answer {
-                Ok(line) => {
-                    writeln!(out, "{line}")?;
-                    Ok(Outcome::Ok)
-                }
-                Err(message) => fail(&message, err, color),
-            }
-        }
-        Action::List => {
-            write_queue(&page.queue, screen, out)?;
-            Ok(Outcome::Ok)
-        }
-        Action::Interactive => {
-            interactive(&context, &argument, page, &mut session, out, err, color)
-        }
+    if matches!(request.action, Action::List) {
+        write_queue(&page.queue, screen, out)?;
+        return Ok(Outcome::Ok);
     }
+    interactive(&context, &argument, page, &mut session, out, err, color)
 }
 
 /// Records one decision on one named target, whatever its queue state: an

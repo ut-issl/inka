@@ -36,6 +36,10 @@
 //! against the records in the store — and [`decide`] applies an operation to
 //! it by recording one decision. `inka review` and `inka serve` read and
 //! record through those two; everything else here is what they are made of.
+//!
+//! One function stands beside the pair: [`check_store`], which only says
+//! whether the records can be read. `inka review` calls it before it records
+//! a single decision, which reads no page; `inka serve` does not.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -372,8 +376,9 @@ pub enum PageError {
 /// # Errors
 ///
 /// Returns [`PageError::Store`] when the records cannot be read, and
-/// [`PageError::Eval`] with what evaluation or the queue reports; a checked
-/// project only trips the phase errors.
+/// [`PageError::Eval`] with what evaluation or the queue reports. A project
+/// that loads can still trip it: loading does not check that every `until:`
+/// names a declared phase, `inka check` does.
 pub fn page(
     argument: &Argument,
     approvals_dir: &Path,
@@ -390,6 +395,21 @@ pub fn page(
     let queue = derive_queue(view, &manifest.phases, &records, evidence, reviewer)?;
     let snapshot = wire::snapshot(argument, &evaluation, &queue);
     Ok(PageData { queue, snapshot })
+}
+
+/// Checks that the records in `approvals_dir` can be read, and nothing else:
+/// no argument is evaluated and no page is generated.
+///
+/// [`decide`] appends to the reviewer's own file and reads no other, so it
+/// records whatever state the rest of the store is in. A front end that must
+/// not record into a store that does not read, and has generated no [`page`]
+/// to tell it so, asks here first.
+///
+/// # Errors
+///
+/// Returns the [`StoreError`] reading the records reports.
+pub fn check_store(approvals_dir: &Path) -> Result<(), StoreError> {
+    approvals::load_dir(approvals_dir).map(|_| ())
 }
 
 /// A judgement on one target.
