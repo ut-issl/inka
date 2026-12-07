@@ -20,7 +20,7 @@ use inka_core::storage::WorkingTree;
 use inka_core::view::ArgumentView;
 
 mod common;
-use common::{Client, MANIFEST, uri_of};
+use common::{Client, MANIFEST, path_of, uri_of};
 
 const ROOT_FILE: &str = "objective root {\n  ```\n  ok\n  ```\n  children: leaf\n}\n";
 const LEAF_FILE: &str = "fiat leaf {\n  ```\n  accepted\n  ```\n}\n";
@@ -314,11 +314,8 @@ fn apply(edit: &WorkspaceEdit) {
     #[allow(clippy::mutable_key_type)]
     let changes = edit.changes.as_ref().expect("edits use the changes form");
     for (uri, edits) in changes {
-        let path = uri
-            .as_str()
-            .strip_prefix("file://")
-            .expect("test uris are file uris");
-        let mut text = std::fs::read_to_string(path).expect("edited file exists");
+        let path = path_of(uri);
+        let mut text = std::fs::read_to_string(&path).expect("edited file exists");
         let mut ordered: Vec<&TextEdit> = edits.iter().collect();
         ordered.sort_by_key(|edit| (edit.range.start.line, edit.range.start.character));
         for edit in ordered.into_iter().rev() {

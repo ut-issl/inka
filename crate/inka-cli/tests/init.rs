@@ -7,6 +7,8 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 use tempfile::TempDir;
 
+mod common;
+
 fn inka() -> Command {
     Command::cargo_bin("inka").expect("the inka binary should build")
 }
@@ -22,9 +24,9 @@ fn init_creates_a_project_that_checks_and_is_formatted() {
         .args(["init", "demo"])
         .assert()
         .success()
-        .stdout(
+        .stdout(common::with_native_separators(
             "demo\ndemo/argument\ndemo/inka.toml\ndemo/values.toml\ndemo/argument/objective.inka\n",
-        )
+        ))
         .stderr("");
 
     let project = dir.path().join("demo");
@@ -64,7 +66,9 @@ fn the_name_defaults_to_the_directory_and_phases_are_taken_in_order() {
         .args(["init", "--phases", "BBM,EM,FM"])
         .assert()
         .success()
-        .stdout("./argument\n./inka.toml\n./values.toml\n./argument/objective.inka\n");
+        .stdout(common::with_native_separators(
+            "./argument\n./inka.toml\n./values.toml\n./argument/objective.inka\n",
+        ));
 
     // Assert
     let manifest = fs::read_to_string(project.join("inka.toml")).expect("read the manifest");

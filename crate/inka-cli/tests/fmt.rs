@@ -70,7 +70,7 @@ fn check_lists_an_unformatted_file_fails_and_writes_nothing() {
         .args(["fmt", "--check"])
         .assert()
         .failure()
-        .stdout("./argument/leaf.inka\n")
+        .stdout(common::with_native_separators("./argument/leaf.inka\n"))
         .stderr("");
     assert_eq!(read(&dir, "leaf.inka"), UNFORMATTED);
 }

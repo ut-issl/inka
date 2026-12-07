@@ -114,7 +114,14 @@ jobs:
     name: Test Rust code
     needs: determine-changes
     if: ${{ needs.determine-changes.outputs.rust == 'true' }}
-    runs-on: ubuntu-latest
+    # inka is released for Linux, Windows and macOS, and what it does with
+    # files (locks, renames, permissions, path separators) differs between
+    # them, so the tests run on each.
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
 
     steps:
@@ -133,7 +140,9 @@ jobs:
           tool: cargo-nextest
 
       - name: Run cargo test
-        run: cargo test --workspace --locked
+        # Every test binary runs even after one fails, so one run lists every
+        # failure of an operating system.
+        run: cargo test --workspace --locked --no-fail-fast
 
   inka-format:
     name: Check inka format
