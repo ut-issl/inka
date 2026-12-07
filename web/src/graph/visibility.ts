@@ -34,6 +34,38 @@ export function visibleNodes(nodes: Nodes, roots: readonly string[], expanded: R
   return [...visible]
 }
 
+/** One edge of the drawing: from a visible, expanded node to a visible node it lists. */
+export interface VisibleEdge {
+  readonly source: string
+  readonly target: string
+  /** Whether the entry that lists the target carries a comment. */
+  readonly commented: boolean
+}
+
+/**
+ * The edges between the visible nodes: one from each expanded node to each
+ * visible node it lists, in the order it lists them.
+ *
+ * What a node lists is its `children`, the same list {@link visibleNodes}
+ * walks, so a card that is shown because a node lists it always has the edge
+ * that says so. A node's local view holds only the entries it has something to
+ * say about — today its supporters — and is read here for one thing: whether
+ * the entry for a child carries a comment.
+ */
+export function visibleEdges(nodes: Nodes, visible: readonly string[], expanded: ReadonlySet<string>): VisibleEdge[] {
+  const shown = new Set(visible)
+  return visible.flatMap((id) => {
+    const node = nodes.get(id)
+    if (!node || !expanded.has(id)) return []
+    const commented = new Set(
+      (node.local.children?.entries ?? []).filter((entry) => entry.comment !== null).map((entry) => entry.id),
+    )
+    return node.children
+      .filter((child) => shown.has(child))
+      .map((child) => ({ source: id, target: child, commented: commented.has(child) }))
+  })
+}
+
 /** Every node that has children: the set that shows the whole graph. */
 export function allExpanded(nodes: Nodes): Set<string> {
   return new Set([...nodes.values()].filter((node) => node.children.length > 0).map((node) => node.id))

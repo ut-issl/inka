@@ -26,6 +26,7 @@ import '@xyflow/react/dist/style.css'
 import type { NodeData } from '../generated/NodeData'
 import { Card, type CardNode } from './Card'
 import { layoutCards } from './layout'
+import { visibleEdges } from './visibility'
 
 const nodeTypes = { card: Card }
 
@@ -93,29 +94,24 @@ function Canvas({ nodes, visible, expanded, unreachable, selectedId, onToggle, o
     })
   }, [nodes, visible, expanded, unreachable, selectedId, onToggle, onSelect, setCards])
 
-  const edges = useMemo<Edge[]>(() => {
-    const shown = new Set(visible)
-    return visible.flatMap((id) => {
-      const node = nodes.get(id)
-      if (!node || !expanded.has(id)) return []
-      return (node.local.children?.entries ?? [])
-        .filter((entry) => shown.has(entry.id))
-        .map((entry) => ({
-          id: `${id}->${entry.id}`,
-          source: id,
-          target: entry.id,
-          type: 'smoothstep',
-          selectable: false,
-          focusable: false,
-          markerEnd: { type: MarkerType.ArrowClosed },
-          // An entry that carries a comment says so on its edge; the comment
-          // itself is read in the parent's local view.
-          ...(entry.comment === null
-            ? {}
-            : { label: '//', ariaLabel: `${id} to ${entry.id}: the entry carries a comment`, className: 'edge--commented' }),
-        }))
-    })
-  }, [nodes, visible, expanded])
+  const edges = useMemo<Edge[]>(
+    () =>
+      visibleEdges(nodes, visible, expanded).map(({ source, target, commented }) => ({
+        id: `${source}->${target}`,
+        source,
+        target,
+        type: 'smoothstep',
+        selectable: false,
+        focusable: false,
+        markerEnd: { type: MarkerType.ArrowClosed },
+        // An entry that carries a comment says so on its edge; the comment
+        // itself is read in the parent's local view.
+        ...(commented
+          ? { label: '//', ariaLabel: `${source} to ${target}: the entry carries a comment`, className: 'edge--commented' }
+          : {}),
+      })),
+    [nodes, visible, expanded],
+  )
 
   /**
    * Frames the view: the whole graph, or, with a node selected, that node

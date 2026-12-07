@@ -1233,6 +1233,40 @@ mod tests {
     }
 
     #[test]
+    fn a_node_named_in_both_lists_of_one_block_is_its_child_once() {
+        // Arrange: no objective reaches `orphan`, so it may name `x` in both
+        // of its lists and the project still checks, with the warning.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        fs::write(
+            dir.path().join("inka.toml"),
+            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+        )
+        .expect("the manifest is written");
+        fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
+        fs::write(
+            dir.path().join("argument/a.inka"),
+            "objective root {\n    ```\n    root holds\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    leaf holds\n    ```\n}\n\n\
+             structure orphan {\n    ```\n    orphan holds\n    ```\n    supporters: x\n    \
+             defeaters: x\n}\n\n\
+             fiat x {\n    ```\n    x holds\n    ```\n}\n",
+        )
+        .expect("the argument is written");
+
+        // Act
+        let snapshot = snapshot_of(dir.path());
+
+        // Assert: two edges of the view, one relation of the page — the
+        // parent lists the child once, the child has the parent once, one
+        // node lies below, and each node is in the order once.
+        assert_eq!(node(&snapshot, "orphan").children, ["x"]);
+        assert_eq!(node(&snapshot, "x").parents, ["orphan"]);
+        assert_eq!(node(&snapshot, "orphan").below, 1);
+        assert_eq!(snapshot.unreachable_roots, ["orphan"]);
+        assert_eq!(snapshot.order, ["orphan", "root", "leaf", "x"]);
+    }
+
+    #[test]
     fn an_argument_every_objective_reaches_has_no_unreachable_root() {
         // Arrange & Act
         let snapshot = snapshot_of(diamond().path());
