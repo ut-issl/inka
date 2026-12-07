@@ -133,6 +133,31 @@ fn serve_stops_on_another_version_before_listening() {
 }
 
 #[test]
+fn serve_stops_on_another_version_whatever_else_the_manifest_gets_wrong() {
+    // Arrange: the phase order is empty, which this inka rejects, and the
+    // manifest names another version. The version is what stops the server:
+    // an invalid manifest alone would only be shown as a finding.
+    let dir = other_version();
+    fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\ninka-version = \"0.0.0\"\n\n\
+         [phases]\norder = []\ncurrent = \"P0\"\n\n[values]\nfiles = []\n",
+    )
+    .expect("write inka.toml");
+
+    // Act & Assert
+    inka()
+        .arg("serve")
+        .arg(dir.path())
+        .args(["--port", "0"])
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("the project uses inka 0.0.0"))
+        .stderr(predicate::str::contains("inka serve: http://").not());
+}
+
+#[test]
 fn fmt_stops_on_another_version() {
     let dir = other_version();
     inka()

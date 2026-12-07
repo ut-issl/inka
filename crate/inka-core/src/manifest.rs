@@ -34,7 +34,7 @@ pub struct ProjectSection {
     pub name: String,
     /// The version of inka the project uses, when it names one. An inka of
     /// another version computes nothing for the project: see
-    /// [`Manifest::require_running_version`]. A project that names none is
+    /// [`require_running_version`]. A project that names none is
     /// computed by whichever inka reads it.
     #[serde(default, rename = "inka-version")]
     pub inka_version: Option<String>,
@@ -60,30 +60,42 @@ pub struct VersionMismatch {
     pub running: String,
 }
 
-impl Manifest {
-    /// Checks that the running inka is the version the project names.
-    ///
-    /// Called before anything is computed from the project: two versions of
-    /// inka may hash, evaluate or lay out the same files differently, so one
-    /// that is not the project's must not produce a result at all. A project
-    /// that names no version accepts any.
-    ///
-    /// # Errors
-    ///
-    /// Returns a [`VersionMismatch`] naming both versions when the project
-    /// names a version and it is not [`RUNNING_VERSION`].
-    pub fn require_running_version(&self) -> Result<(), VersionMismatch> {
-        self.require_version(RUNNING_VERSION)
-    }
+/// Checks the version the text of an `inka.toml` names, apart from everything
+/// else the manifest says.
+///
+/// The version decides whether this inka may read the rest at all, so it is
+/// looked up before the manifest is validated: a manifest that another
+/// version would accept and this one rejects — an unknown key, an empty
+/// phase order — is still refused for its version, not for that. Text that is
+/// not TOML, or that names no version or a malformed one, passes here and is
+/// judged by [`parse_manifest`].
+///
+/// # Errors
+///
+/// Returns a [`VersionMismatch`] naming both versions when the text names a
+/// well-formed version that is not [`RUNNING_VERSION`].
+pub fn require_running_version(text: &str) -> Result<(), VersionMismatch> {
+    require_version(text, RUNNING_VERSION)
+}
 
-    fn require_version(&self, running: &str) -> Result<(), VersionMismatch> {
-        match &self.project.inka_version {
-            Some(project) if project != running => Err(VersionMismatch {
-                project: project.clone(),
-                running: running.to_string(),
-            }),
-            _ => Ok(()),
-        }
+fn require_version(text: &str, running: &str) -> Result<(), VersionMismatch> {
+    let declared = text
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|table| {
+            table
+                .get("project")?
+                .get("inka-version")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .filter(|version| is_version(version));
+    match declared {
+        Some(project) if project != running => Err(VersionMismatch {
+            project,
+            running: running.to_string(),
+        }),
+        _ => Ok(()),
     }
 }
 
@@ -271,7 +283,7 @@ mod tests {
 
         // Assert: and a project naming no version accepts any.
         assert_eq!(manifest.project.inka_version, None);
-        assert_eq!(manifest.require_version("9.9.9"), Ok(()));
+        assert_eq!(require_version(&text, "9.9.9"), Ok(()));
     }
 
     #[test]
@@ -316,18 +328,59 @@ mod tests {
         // Arrange
         let project = format!("{PROJECT}\ninka-version = \"1.2.3\"");
         let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
-        let manifest = parse_manifest(&text).expect("manifest should parse");
+        parse_manifest(&text).expect("manifest should parse");
 
         // Act & Assert: the same version passes; any other is named with it.
-        assert_eq!(manifest.require_version("1.2.3"), Ok(()));
-        let mismatch = manifest
-            .require_version("1.2.4")
-            .expect_err("another version should be refused");
+        assert_eq!(require_version(&text, "1.2.3"), Ok(()));
+        let mismatch =
+            require_version(&text, "1.2.4").expect_err("another version should be refused");
         assert_eq!(mismatch.project, "1.2.3");
         assert_eq!(mismatch.running, "1.2.4");
         let message = mismatch.to_string();
         assert!(message.contains("inka 1.2.3"));
         assert!(message.contains("inka 1.2.4"));
+    }
+
+    #[test]
+    fn another_version_is_refused_whatever_else_the_manifest_gets_wrong() {
+        // Arrange: an empty phase order, a key this inka does not know, and a
+        // missing section, each beside a version that is not the running one.
+        let version = "inka-version = \"1.2.3\"";
+        let texts = [
+            manifest_text(
+                Some(&format!("{PROJECT}\n{version}")),
+                Some("order = []\ncurrent = \"M0\""),
+                Some(VALUES),
+            ),
+            manifest_text(
+                Some(&format!("{PROJECT}\n{version}\nnew-key = true")),
+                Some(PHASES),
+                Some(VALUES),
+            ),
+            manifest_text(Some(&format!("{PROJECT}\n{version}")), None, None),
+        ];
+
+        for text in texts {
+            // Act & Assert: the manifest itself is invalid, and the version
+            // is still what is reported.
+            parse_manifest(&text).expect_err("the manifest should be invalid");
+            let mismatch =
+                require_version(&text, "1.2.4").expect_err("the version should be refused");
+            assert_eq!(mismatch.project, "1.2.3");
+            assert_eq!(require_version(&text, "1.2.3"), Ok(()));
+        }
+    }
+
+    #[test]
+    fn text_that_names_no_usable_version_is_left_to_the_parser() {
+        for text in [
+            "not toml at all [",
+            "[project]\nname = \"demo\"\n",
+            "[project]\ninka-version = \"latest\"\n",
+            "[project]\ninka-version = 3\n",
+        ] {
+            assert_eq!(require_version(text, "1.2.4"), Ok(()));
+        }
     }
 
     #[test]

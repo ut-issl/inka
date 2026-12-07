@@ -168,6 +168,36 @@ mod tests {
     }
 
     #[test]
+    fn a_project_of_another_version_is_an_error_on_the_manifest() {
+        // Arrange: the manifest names a version no inka is.
+        let temp = project_with(&[(
+            "argument/a.inka",
+            "objective root {\n  ```\n  ok\n  ```\n  children: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n",
+        )]);
+        let manifest = temp.path().join("inka.toml");
+        std::fs::write(
+            &manifest,
+            MANIFEST.replace("name = \"t\"", "name = \"t\"\ninka-version = \"0.0.0\""),
+        )
+        .expect("manifest");
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert: one finding, on `inka.toml`, and none on the argument this
+        // inka did not compute.
+        assert_eq!(found.len(), 1, "{found:?}");
+        let diagnostics = found.get(&manifest).expect("a finding on inka.toml");
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("the project uses inka 0.0.0")
+        );
+    }
+
+    #[test]
     fn an_undefined_reference_is_an_error_on_its_own_range() {
         // Arrange: `children: ghost` points at nothing.
         let text = "objective root {\n  ```\n  ok\n  ```\n  children: ghost\n}\n";
