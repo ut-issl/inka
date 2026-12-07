@@ -2,6 +2,7 @@
 //! implementation made for tests, and — for the write that must not survive
 //! a change — on the working tree as well.
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -818,4 +819,100 @@ fn a_decision_from_a_page_answers_failed_when_the_storage_stays_locked() {
         files.get(&project_dir().join("approvals/iwata.jsonl")),
         None
     );
+}
+
+/// A storage shared with another writer: once the decision has checked the
+/// store and goes on to read its own file, a line is written to another
+/// approver's file through the same storage, which takes it into its state.
+struct WrittenThroughAfterTheCheck<'a> {
+    inner: &'a InMemory,
+    own: PathBuf,
+    theirs: PathBuf,
+    written: Cell<bool>,
+}
+
+impl ReadText for WrittenThroughAfterTheCheck<'_> {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if path == self.own && !self.written.replace(true) {
+            let doubled = self.inner.get(&self.theirs).expect("their file").repeat(2);
+            let write = FileWrite {
+                path: &self.theirs,
+                content: &doubled,
+            };
+            self.inner
+                .write(&self.inner.state(), &[write])
+                .expect("the other writer's write is sound");
+        }
+        self.inner.read(path)
+    }
+
+    fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        self.inner.list(dir)
+    }
+}
+
+impl Storage for WrittenThroughAfterTheCheck<'_> {
+    type State = ReadState;
+
+    fn state(&self) -> ReadState {
+        self.inner.state()
+    }
+
+    fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
+        self.inner.write(state, files)
+    }
+}
+
+#[test]
+fn a_decision_from_a_page_answers_changed_when_a_record_is_written_through_its_own_storage() {
+    // Arrange: suzuki has a record; the storage the decision is given is
+    // shared, and a second record of suzuki's is written through it after
+    // the decision has checked the store.
+    let files = in_memory_project();
+    let fresh = in_memory_project();
+    let request = request(&fresh);
+    let argument = load_argument_with(project_dir(), &fresh).expect("the project loads");
+    let own = project_dir().join("approvals/iwata.jsonl");
+    let theirs = project_dir().join("approvals/suzuki.jsonl");
+    let before = decline_by("suzuki", &argument);
+    files.put(&theirs, before.clone());
+    let storage = WrittenThroughAfterTheCheck {
+        inner: &files,
+        own: own.clone(),
+        theirs: theirs.clone(),
+        written: Cell::new(false),
+    };
+
+    // Act
+    let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+
+    // Assert: the record the check did not see stops the decision.
+    assert_eq!(response, DecisionResponse::Changed);
+    assert_eq!(files.get(&own), None);
+    assert_eq!(files.get(&theirs), Some(before.repeat(2).into_bytes()));
+}
+
+#[test]
+fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded() {
+    // Arrange
+    let storage = in_memory_project();
+    let request = request(&in_memory_project());
+
+    // Act
+    let first = wire::decide_with(
+        &storage,
+        project_dir(),
+        "iwata",
+        None,
+        request.clone(),
+        now(),
+    );
+    let second = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+
+    // Assert
+    assert_eq!(first, DecisionResponse::Recorded);
+    assert_eq!(second, DecisionResponse::Recorded);
+    let stored = approvals::load_dir_with(&project_dir().join(APPROVALS_DIR), &storage)
+        .expect("the records load");
+    assert_eq!(stored.len(), 2);
 }

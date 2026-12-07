@@ -36,7 +36,7 @@ use crate::review::{
     self, BlockedReason, DecideError, Decision, QueueState, ReviewQueue, Reviewer, current_hash,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
-use crate::storage::{DiskText, Storage, WorkingTree};
+use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
 use crate::view::{ArgumentView, Mode, ViewNode};
 
 /// What one request for a project answers with.
@@ -355,6 +355,11 @@ pub fn decide_with<S: Storage>(
     if let Err(error) = review::check_store(&approvals_dir, storage) {
         return refused(error.to_string());
     }
+    // The write is conditional on the state as these reads left it. A
+    // storage shared with another operation takes in what that operation
+    // writes; held here, the state does not, so a record written through it
+    // from now on stops this write as one written by anyone else does.
+    let storage = &Pinned::new(storage);
     let reviewer = Reviewer {
         storage,
         approvals_dir: &approvals_dir,

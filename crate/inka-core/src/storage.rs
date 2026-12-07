@@ -102,7 +102,7 @@ pub enum EntryKind {
 pub trait Storage: ReadText {
     /// What the implementation compares to decide that nothing the core
     /// computed from has changed.
-    type State;
+    type State: Clone;
 
     /// The state of everything read through this value so far. After a
     /// successful [`Storage::write`], it includes what that write wrote, so
@@ -129,6 +129,56 @@ pub trait Storage: ReadText {
 pub struct FileWrite<'a> {
     pub path: &'a Path,
     pub content: &'a [u8],
+}
+
+/// A storage whose state is held at what had been read when the value was
+/// made: every write through it is conditional on that state, whatever is
+/// read or written through the underlying storage afterwards.
+///
+/// An operation that checks and then writes makes one after its checks and
+/// writes through it. A storage keeps one state for everything read through
+/// it, and takes in what any writer writes through it; without this, a
+/// record another operation writes through the same storage between the
+/// check and the write would become part of the state the write is
+/// conditional on, and go unnoticed.
+#[derive(Debug)]
+pub struct Pinned<'a, S: Storage> {
+    storage: &'a S,
+    state: S::State,
+}
+
+impl<'a, S: Storage> Pinned<'a, S> {
+    /// `storage`, with its state held at what has been read through it so
+    /// far.
+    #[must_use]
+    pub fn new(storage: &'a S) -> Self {
+        Self {
+            storage,
+            state: storage.state(),
+        }
+    }
+}
+
+impl<S: Storage> ReadText for Pinned<'_, S> {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.storage.read(path)
+    }
+
+    fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        self.storage.list(dir)
+    }
+}
+
+impl<S: Storage> Storage for Pinned<'_, S> {
+    type State = S::State;
+
+    fn state(&self) -> S::State {
+        self.state.clone()
+    }
+
+    fn write(&self, state: &S::State, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
+        self.storage.write(state, files)
+    }
 }
 
 /// A reason a conditional write did not happen, or did not finish.
@@ -341,21 +391,23 @@ impl ReadText for DiskText {
         let mut entries = Vec::new();
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
-            // A working tree's own lock is not one of the project's files,
-            // and neither is a file a write is being staged in: one that
-            // comes and goes while another writer works is no change.
-            if path
-                .file_name()
-                .is_some_and(|name| name == LOCK_FILE || is_staging_name(name))
-            {
-                continue;
-            }
             // `fs::metadata` follows links, as `Path::is_dir` does.
             let kind = match fs::metadata(&path) {
                 Ok(metadata) if metadata.is_dir() => EntryKind::Directory,
                 Ok(metadata) if metadata.is_file() => EntryKind::File,
                 _ => EntryKind::Other,
             };
+            // A working tree's own lock is not one of the project's files,
+            // and neither is a file a write is being staged in: one that
+            // comes and goes while another writer works is no change. A
+            // directory is never either of them, whatever it is called, so
+            // it stays in sight of whoever rejects directories.
+            let internal = path
+                .file_name()
+                .is_some_and(|name| name == LOCK_FILE || is_staging_name(name));
+            if internal && kind != EntryKind::Directory {
+                continue;
+            }
             entries.push(Entry { path, kind });
         }
         Ok(entries)
@@ -402,8 +454,8 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 ///   same time.
 /// - Each file is written to a temporary file beside it and renamed over
 ///   it, so a reader, or a crash, sees the old content or the new and never
-///   a part of either. The temporary file is created under a name nothing
-///   has, with the permissions of the file it replaces before any content
+///   a part of either. The temporary file is created under a short name
+///   nothing has, with the permissions of the file it replaces before any content
 ///   is in it, and a listing leaves it out as it does the lock file. A file
 ///   that exists and cannot be written is not replaced.
 ///
@@ -591,29 +643,33 @@ fn stage(target: &Path) -> io::Result<(PathBuf, fs::File)> {
     Ok((path, file))
 }
 
+/// What the name of every staging file starts with.
+const STAGING_PREFIX: &str = ".inka-";
+
 /// What the name of every staging file ends with. Neither `.inka` nor
 /// `.jsonl`, so nothing takes a staging file for a project file.
 const STAGING_SUFFIX: &str = ".inka-tmp";
 
-/// Whether `name` is one a staging file is given: `.<file>.<unique>.inka-tmp`.
+/// Whether `name` is one a staging file is given: `.inka-<unique>.inka-tmp`.
 fn is_staging_name(name: &std::ffi::OsStr) -> bool {
     let name = name.as_encoded_bytes();
-    name.starts_with(b".") && name.ends_with(STAGING_SUFFIX.as_bytes())
+    name.starts_with(STAGING_PREFIX.as_bytes()) && name.ends_with(STAGING_SUFFIX.as_bytes())
 }
 
 /// The names to try for a staging file beside `target`, each one new to
 /// this process.
+///
+/// A name does not carry the name of `target`: it is short whatever the
+/// target is called, so a target whose name is as long as the file system
+/// allows can still be staged.
 fn staging_candidates(target: &Path) -> impl Iterator<Item = PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     std::iter::repeat_with(move || {
-        let mut name = std::ffi::OsString::from(".");
-        name.push(target.file_name().unwrap_or_default());
-        name.push(format!(
-            ".{}-{}{STAGING_SUFFIX}",
+        target.with_file_name(format!(
+            "{STAGING_PREFIX}{}-{}{STAGING_SUFFIX}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        target.with_file_name(name)
+        ))
     })
 }
 
@@ -1205,20 +1261,82 @@ mod tests {
 
     #[test]
     fn the_staging_names_of_one_file_are_all_different_and_beside_it() {
-        // Arrange
+        // Arrange: an ordinary name, and one as long as a name may be.
         let record = Path::new("p/approvals/iwata.jsonl");
+        let longest = Path::new("p/approvals").join("a".repeat(249) + ".jsonl");
 
         // Act
         let names: Vec<PathBuf> = staging_candidates(record).take(3).collect();
+        let beside_longest = staging_candidates(&longest).next().expect("a name");
 
         // Assert
         assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2]);
-        for name in &names {
+        for name in names.iter().chain([&beside_longest]) {
             assert_eq!(name.parent(), record.parent());
-            assert!(is_staging_name(name.file_name().expect("a file name")));
+            let name = name.file_name().expect("a file name");
+            assert!(is_staging_name(name));
+            // The process id and the counter are at most twenty digits each.
+            assert!(name.len() <= 64, "{name:?}");
         }
         assert!(!is_staging_name(std::ffi::OsStr::new("iwata.jsonl")));
         assert!(!is_staging_name(std::ffi::OsStr::new(LOCK_FILE)));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_whose_name_is_as_long_as_a_name_may_be_is_written() {
+        // Arrange: 255 bytes, the limit of a name on the file systems the
+        // tests run on. Unix only: on Windows the whole path has a limit
+        // that a temporary directory and such a name exceed together.
+        let dir = tree();
+        let record = dir
+            .path()
+            .join("approvals")
+            .join("a".repeat(249) + ".jsonl");
+        let storage = WorkingTree::new(dir.path());
+
+        // Act
+        let created = storage.write(&storage.state(), &write(&record, "{}\n"));
+        let replaced = storage.write(&storage.state(), &write(&record, "{}\n{}\n"));
+
+        // Assert
+        created.expect("the file is created");
+        replaced.expect("the file is replaced");
+        assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n{}\n");
+    }
+
+    #[test]
+    fn a_directory_is_listed_whatever_it_is_called_and_a_staging_file_is_not() {
+        // Arrange: a directory and a file with the name of a staging file,
+        // and a directory with the name of the lock file.
+        let dir = tree();
+        let argument = dir.path().join("argument");
+        let directory = argument.join(".inka-draft.inka-tmp");
+        let file = argument.join(".inka-1-0.inka-tmp");
+        let lock = argument.join(LOCK_FILE);
+        fs::create_dir(&directory).expect("the directory is created");
+        fs::write(&file, "staged").expect("the file is written");
+        fs::create_dir(&lock).expect("the directory is created");
+
+        // Act
+        let mut entries = DiskText.list(&argument).expect("the directory lists");
+        entries.sort();
+
+        // Assert
+        let directory_entry = |path: PathBuf| Entry {
+            path,
+            kind: EntryKind::Directory,
+        };
+        let mut expected = vec![
+            directory_entry(lock),
+            directory_entry(directory),
+            Entry {
+                path: argument.join("a.inka"),
+                kind: EntryKind::File,
+            },
+        ];
+        expected.sort();
+        assert_eq!(entries, expected);
     }
 
     #[test]

@@ -1332,6 +1332,8 @@ mod tests {
         );
         assert_eq!(out, b"");
         assert_eq!(record_lines(dir.path()), [] as [String; 0]);
+        let own = dir.path().join("approvals").join("alice.jsonl");
+        assert!(!own.exists(), "no record file is created");
     }
 
     #[test]
@@ -1379,6 +1381,8 @@ mod tests {
                 .contains("recorded approve")
         );
         assert_eq!(record_lines(dir.path()), [] as [String; 0]);
+        let own = dir.path().join("approvals").join("alice.jsonl");
+        assert!(!own.exists(), "no record file is created");
     }
 
     #[test]
