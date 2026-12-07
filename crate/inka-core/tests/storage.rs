@@ -5,6 +5,9 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
 use inka_core::approvals::{self, APPROVALS_DIR, StoreError};
 use inka_core::argument::{Argument, load_argument_with};
@@ -405,8 +408,9 @@ fn an_approver_file_removed_after_the_load_stops_the_record_in_the_working_tree(
         after_removing = on_disk(dir.path());
     });
 
-    // Assert
-    assert_changed(&result, &theirs);
+    // Assert: the record's own listing of the directory is the first read
+    // to disagree with what the load saw.
+    assert_changed(&result, &approvals_dir);
     assert_eq!(on_disk(dir.path()), after_removing);
 }
 
@@ -427,6 +431,222 @@ impl ReadText for EditedBeforeWrite<'_> {
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
         self.inner.list(dir)
     }
+}
+
+/// A storage that fails in one chosen way and is otherwise `inner`.
+struct Failing<'a> {
+    inner: &'a InMemory,
+    failure: Failure,
+}
+
+enum Failure {
+    /// Listing this directory is refused.
+    Unlistable(PathBuf),
+    /// Every write finds this lock held.
+    Locked(PathBuf),
+}
+
+impl ReadText for Failing<'_> {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        self.inner.read(path)
+    }
+
+    fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        match &self.failure {
+            Failure::Unlistable(refused) if refused == dir => {
+                Err(io::Error::from(io::ErrorKind::PermissionDenied))
+            }
+            _ => self.inner.list(dir),
+        }
+    }
+}
+
+impl Storage for Failing<'_> {
+    type State = ReadState;
+
+    fn state(&self) -> ReadState {
+        self.inner.state()
+    }
+
+    fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
+        match &self.failure {
+            Failure::Locked(path) => Err(WriteError::Locked { path: path.clone() }),
+            Failure::Unlistable(_) => self.inner.write(state, files),
+        }
+    }
+}
+
+/// An approval of the leaf by `approver`, at a hash that need not be real.
+fn record_by(approver: &str) -> Record {
+    let fields = RecordFields {
+        target: Target::new(Mode::Fiat, "leaf").expect("a valid target"),
+        view_hash: "sha256:59481b66866b8ca5f21be852caa2f692a757841d5f58221fa189b2e12a6b42a5"
+            .parse()
+            .expect("a valid digest"),
+        approver: approver.to_owned(),
+        key_id: approver.to_owned(),
+        timestamp: now(),
+        phase: "M1".to_owned(),
+        until: None,
+        policy_hash: None,
+    };
+    Record::approve(fields, None).expect("a valid record")
+}
+
+fn line_of(record: &Record) -> String {
+    serde_json::to_string(record).expect("a record serializes") + "\n"
+}
+
+#[test]
+fn a_record_is_not_appended_to_a_directory_that_cannot_be_listed() {
+    // Arrange
+    let files = InMemory::new();
+    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let file = approvals_dir.join("iwata.jsonl");
+    let before = line_of(&record_by("iwata"));
+    files.put(&file, before.clone());
+    let storage = Failing {
+        inner: &files,
+        failure: Failure::Unlistable(approvals_dir.clone()),
+    };
+
+    // Act
+    let result = approvals::append(&storage, &approvals_dir, &record_by("iwata"));
+
+    // Assert
+    assert!(
+        matches!(
+            &result,
+            Err(StoreError::Read { path, source })
+                if path == &approvals_dir && source.kind() == io::ErrorKind::PermissionDenied
+        ),
+        "{result:?}"
+    );
+    assert_eq!(files.get(&file), Some(before.into_bytes()));
+}
+
+#[test]
+fn a_record_is_appended_to_a_directory_that_does_not_exist_yet() {
+    // Arrange
+    let storage = InMemory::new();
+    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let record = record_by("iwata");
+
+    // Act
+    let result = approvals::append(&storage, &approvals_dir, &record);
+
+    // Assert
+    result.expect("a missing directory is a project with no record yet");
+    assert_eq!(
+        storage.get(&approvals_dir.join("iwata.jsonl")),
+        Some(line_of(&record).into_bytes())
+    );
+}
+
+#[test]
+fn a_record_that_meets_a_lock_another_writer_keeps_fails_as_locked_and_changes_nothing() {
+    // Arrange
+    let files = InMemory::new();
+    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let file = approvals_dir.join("iwata.jsonl");
+    let before = line_of(&record_by("iwata"));
+    files.put(&file, before.clone());
+    let lock = project_dir().join(LOCK_FILE);
+    let storage = Failing {
+        inner: &files,
+        failure: Failure::Locked(lock.clone()),
+    };
+
+    // Act
+    let result = approvals::append(&storage, &approvals_dir, &record_by("iwata"));
+
+    // Assert
+    assert!(
+        matches!(&result, Err(StoreError::Locked { path }) if path == &lock),
+        "{result:?}"
+    );
+    assert_eq!(files.get(&file), Some(before.into_bytes()));
+}
+
+/// A storage through which a second append to the same file is started
+/// while the first has read the file and not yet written it.
+struct SecondAppendAfterRead {
+    inner: Arc<InMemory>,
+    approvals_dir: PathBuf,
+    second: Record,
+    /// The second append, once started.
+    started: Mutex<Option<JoinHandle<Result<(), StoreError>>>>,
+}
+
+impl ReadText for SecondAppendAfterRead {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let outcome = self.inner.read(path);
+        let mut started = self.started.lock().expect("the lock is not poisoned");
+        if started.is_none() {
+            let inner = Arc::clone(&self.inner);
+            let (approvals_dir, second) = (self.approvals_dir.clone(), self.second.clone());
+            let (done, finished) = mpsc::channel();
+            *started = Some(std::thread::spawn(move || {
+                let result = approvals::append(&*inner, &approvals_dir, &second);
+                let _ = done.send(());
+                result
+            }));
+            // Long enough for the second append to finish if nothing holds
+            // it back, which is the interleaving that would lose its record.
+            let _ = finished.recv_timeout(Duration::from_millis(300));
+        }
+        outcome
+    }
+
+    fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        self.inner.list(dir)
+    }
+}
+
+impl Storage for SecondAppendAfterRead {
+    type State = ReadState;
+
+    fn state(&self) -> ReadState {
+        self.inner.state()
+    }
+
+    fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
+        self.inner.write(state, files)
+    }
+}
+
+#[test]
+fn two_appends_at_once_through_one_storage_both_keep_their_record() {
+    // Arrange
+    let files = Arc::new(InMemory::new());
+    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let file = approvals_dir.join("iwata.jsonl");
+    let (first, second) = (record_by("iwata"), record_by("iwata"));
+    let storage = SecondAppendAfterRead {
+        inner: Arc::clone(&files),
+        approvals_dir: approvals_dir.clone(),
+        second: second.clone(),
+        started: Mutex::new(None),
+    };
+
+    // Act: the first append reads the file; the second is started there.
+    let first_result = approvals::append(&storage, &approvals_dir, &first);
+    let second_result = storage
+        .started
+        .lock()
+        .expect("the lock is not poisoned")
+        .take()
+        .expect("the second append was started")
+        .join()
+        .expect("the append does not panic");
+
+    // Assert: neither replaced the file without the other's line.
+    first_result.expect("the first record appends");
+    second_result.expect("the second record appends");
+    assert_eq!(
+        files.get(&file),
+        Some((line_of(&first) + &line_of(&second)).into_bytes())
+    );
 }
 
 impl Storage for EditedBeforeWrite<'_> {
@@ -471,7 +691,7 @@ fn a_decision_from_a_page_is_recorded_through_the_storage_it_is_given() {
 }
 
 #[test]
-fn a_decision_from_a_page_fails_when_the_project_is_edited_after_its_hash_was_compared() {
+fn a_decision_from_a_page_answers_changed_when_the_project_is_edited_after_its_hash_was_compared() {
     // Arrange
     let files = in_memory_project();
     let request = request(&files);
@@ -484,11 +704,8 @@ fn a_decision_from_a_page_fails_when_the_project_is_edited_after_its_hash_was_co
     // Act
     let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
 
-    // Assert
-    assert!(
-        matches!(&response, DecisionResponse::Failed { message } if message.contains("leaf.inka")),
-        "{response:?}"
-    );
+    // Assert: the page is told to read the project again.
+    assert_eq!(response, DecisionResponse::Changed);
     assert_eq!(
         files.get(&project_dir().join("approvals/iwata.jsonl")),
         None
@@ -496,7 +713,7 @@ fn a_decision_from_a_page_fails_when_the_project_is_edited_after_its_hash_was_co
 }
 
 #[test]
-fn a_decision_from_a_page_fails_when_another_approver_s_file_gains_a_line_meanwhile() {
+fn a_decision_from_a_page_answers_changed_when_another_approver_s_file_gains_a_line_meanwhile() {
     // Arrange: suzuki has a record already; a second one lands in the same
     // file after the page's decision was computed and before it is written.
     let files = in_memory_project();
@@ -514,15 +731,8 @@ fn a_decision_from_a_page_fails_when_another_approver_s_file_gains_a_line_meanwh
     // Act
     let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
 
-    // Assert
-    assert_eq!(
-        response,
-        DecisionResponse::Failed {
-            message: "project/approvals/suzuki.jsonl changed after it was read; nothing was \
-                      recorded"
-                .to_owned()
-        }
-    );
+    // Assert: the page is told to read the project again.
+    assert_eq!(response, DecisionResponse::Changed);
     assert_eq!(
         files.get(&project_dir().join("approvals/iwata.jsonl")),
         None
@@ -578,4 +788,28 @@ fn every_later_decision_through_a_reading_the_project_changed_under_fails_the_sa
         );
     }
     afresh.expect("a new reading sees the project as it is");
+}
+
+#[test]
+fn a_decision_from_a_page_answers_failed_when_the_storage_stays_locked() {
+    // Arrange
+    let files = in_memory_project();
+    let request = request(&files);
+    let storage = Failing {
+        inner: &files,
+        failure: Failure::Locked(project_dir().join(LOCK_FILE)),
+    };
+
+    // Act
+    let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+
+    // Assert: nothing on the page is out of date, so it is not `changed`.
+    assert!(
+        matches!(&response, DecisionResponse::Failed { message } if message.contains(LOCK_FILE)),
+        "{response:?}"
+    );
+    assert_eq!(
+        files.get(&project_dir().join("approvals/iwata.jsonl")),
+        None
+    );
 }

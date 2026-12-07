@@ -1268,6 +1268,53 @@ mod tests {
     }
 
     #[test]
+    fn a_project_edited_under_the_session_stops_every_decision_from_then_on() {
+        // Arrange: the argument is edited after the session read it, at the
+        // moment the first decision is about to be recorded.
+        let dir = scenario_project();
+        let file = dir.path().join("argument/arg.inka");
+        let edited = fs::read_to_string(&file).expect("the argument reads") + "\n";
+        let request = Request {
+            approver: "alice".to_owned(),
+            key_id: None,
+            action: Action::Interactive,
+        };
+        let mut input = Cursor::new(b"a\na\nq\n".to_vec());
+        let mut now = || -> Timestamp {
+            fs::write(&file, &edited).expect("the argument is edited");
+            "2026-11-01T00:00:00Z"
+                .parse()
+                .expect("the fixed instant parses")
+        };
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        // Act
+        let outcome = run(dir.path(), &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+
+        // Assert: both decisions fail, the second as the first, and neither
+        // is recorded.
+        assert!(matches!(outcome, Outcome::Failed));
+        let message = format!(
+            "error: {} changed after it was read; nothing was recorded\n",
+            file.display()
+        );
+        assert_eq!(String::from_utf8(err).expect("UTF-8"), message.repeat(2));
+        assert!(
+            !String::from_utf8(out)
+                .expect("UTF-8")
+                .contains("recorded approve")
+        );
+        assert_eq!(record_lines(dir.path()), [] as [String; 0]);
+    }
+
+    #[test]
     fn approving_every_target_interactively_records_three_decisions() {
         // Arrange
         let dir = scenario_project();

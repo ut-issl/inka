@@ -33,6 +33,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -133,8 +134,9 @@ pub struct FileWrite<'a> {
 /// A reason a conditional write did not happen, or did not finish.
 #[derive(Debug, thiserror::Error)]
 pub enum WriteError {
-    /// The storage is not in the state the core computed from. Nothing was
-    /// written.
+    /// The storage is not in the state the core computed from, or that
+    /// state is not one state: something was read twice and differed.
+    /// Nothing was written.
     #[error(
         "{} changed after it was read; nothing was written", path.display()
     )]
@@ -171,11 +173,16 @@ type ContentDigest = [u8; 32];
 ///
 /// What counts is the first reading of each path. The core may have computed
 /// from it, so a later reading that finds something else does not replace
-/// it: the state then no longer holds, and a write on it fails.
+/// it. It makes the state inconsistent instead — the core has then read two
+/// versions of the project — and no write on an inconsistent state
+/// succeeds, even if the storage has gone back to what was read first.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReadState {
     files: BTreeMap<PathBuf, Seen<ContentDigest>>,
     directories: BTreeMap<PathBuf, Seen<BTreeSet<Entry>>>,
+    /// The first path that was read twice with different results, or that a
+    /// write of this storage found changed by someone else.
+    inconsistent: Option<PathBuf>,
 }
 
 /// What one read found at a path.
@@ -213,27 +220,43 @@ impl ReadState {
         self.files.is_empty() && self.directories.is_empty()
     }
 
-    /// Notes the outcome of the first reading of the file at `path`. A
-    /// failure other than "not found" says nothing about the content and is
-    /// not noted.
+    /// Notes the outcome of reading the file at `path`: the first reading
+    /// is kept, and a later one that differs makes the state inconsistent.
+    /// A failure other than "not found" says nothing about the content and
+    /// is not noted.
     fn saw_file(&mut self, path: &Path, outcome: &io::Result<Vec<u8>>) {
-        if let Some(seen) = file_seen(outcome) {
-            self.files.entry(path.to_owned()).or_insert(seen);
+        let Some(seen) = file_seen(outcome) else {
+            return;
+        };
+        if *self.files.entry(path.to_owned()).or_insert(seen.clone()) != seen {
+            self.inconsistent.get_or_insert_with(|| path.to_owned());
         }
     }
 
-    /// Notes the outcome of the first listing of the directory at `dir`, as
+    /// Notes the outcome of listing the directory at `dir`, as
     /// [`ReadState::saw_file`] does for a file.
     fn saw_directory(&mut self, dir: &Path, outcome: &io::Result<Vec<Entry>>) {
-        if let Some(seen) = directory_seen(outcome) {
-            self.directories.entry(dir.to_owned()).or_insert(seen);
+        let Some(seen) = directory_seen(outcome) else {
+            return;
+        };
+        if *self
+            .directories
+            .entry(dir.to_owned())
+            .or_insert(seen.clone())
+            != seen
+        {
+            self.inconsistent.get_or_insert_with(|| dir.to_owned());
         }
     }
 
     /// The first file or directory that `current` no longer reads as this
     /// state saw it, or `None` when everything still matches. One that can
-    /// no longer be read at all has changed too.
+    /// no longer be read at all has changed too, and an inconsistent state
+    /// matches nothing.
     fn first_change(&self, current: &dyn ReadText) -> Option<PathBuf> {
+        if let Some(path) = &self.inconsistent {
+            return Some(path.clone());
+        }
         let files = self
             .files
             .iter()
@@ -250,8 +273,13 @@ impl ReadState {
     }
 
     /// Brings the state up to date with a write of `files` that just
-    /// succeeded on `current`: the written content, and the listing of every
-    /// directory already seen that a written file sits under.
+    /// succeeded on `current`, so that the same storage can write again.
+    ///
+    /// Only what the write itself did is taken in: the content of the files
+    /// it wrote, and their entries in the listings of the directories
+    /// already seen above them. A listing that now shows anything else was
+    /// changed by another writer; that is not something the core has read,
+    /// so it makes the state inconsistent rather than part of it.
     fn wrote(&mut self, files: &[FileWrite<'_>], current: &dyn ReadText) {
         for file in files {
             let digest = Sha256::digest(file.content).into();
@@ -259,13 +287,43 @@ impl ReadState {
                 .insert(file.path.to_owned(), Seen::Present(digest));
         }
         for (dir, seen) in &mut self.directories {
-            if files.iter().any(|file| file.path.starts_with(dir))
-                && let Some(now) = directory_seen(&current.list(dir))
-            {
-                *seen = now;
+            let created: Vec<Entry> = files
+                .iter()
+                .filter_map(|file| entry_towards(dir, file.path))
+                .collect();
+            if created.is_empty() {
+                continue;
+            }
+            let mut entries = match std::mem::replace(seen, Seen::Absent) {
+                Seen::Present(entries) => entries,
+                Seen::Absent => BTreeSet::new(),
+            };
+            for entry in created {
+                entries.retain(|existing| existing.path != entry.path);
+                entries.insert(entry);
+            }
+            *seen = Seen::Present(entries);
+            if directory_seen(&current.list(dir)).as_ref() != Some(&*seen) {
+                self.inconsistent.get_or_insert_with(|| dir.clone());
             }
         }
     }
+}
+
+/// The entry that writing the file at `path` puts, or keeps, directly inside
+/// `dir`: the file itself, or the directory on the way down to it. `None`
+/// when the file is not under `dir`.
+fn entry_towards(dir: &Path, path: &Path) -> Option<Entry> {
+    let mut below = path.strip_prefix(dir).ok()?.components();
+    let first = below.next()?;
+    let kind = match below.next() {
+        Some(_) => EntryKind::Directory,
+        None => EntryKind::File,
+    };
+    Some(Entry {
+        path: dir.join(first),
+        kind,
+    })
 }
 
 /// The working tree, read as it is and never written: what
@@ -320,7 +378,8 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 /// first time it read each file and listed each directory, and
 /// [`Storage::state`] hands that out, so make a new one for each operation
 /// that reads and then writes. A project that changes under a value that is
-/// kept makes every later write through it fail.
+/// kept makes every later write through it fail, and so does a project that
+/// the value has read in two different versions.
 ///
 /// # How a write is made atomic, and where that stops
 ///
@@ -352,6 +411,10 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 /// - A write of several files renames them one after another. Other inka
 ///   writers are excluded throughout, but a crash in between leaves some
 ///   written and some not.
+/// - The lock is one project's. Two project roots that reach the same file
+///   — through a symbolic link, say — take different locks and do not
+///   exclude each other, so a record one of them appends to that file can
+///   be lost to the other's write.
 #[derive(Debug)]
 pub struct WorkingTree {
     root: PathBuf,
@@ -466,16 +529,8 @@ fn replace(file: &FileWrite<'_>) -> Result<(), WriteError> {
     let dir = target.parent().unwrap_or(Path::new(""));
     fs::create_dir_all(dir).map_err(failed(dir))?;
 
-    // One name is enough: the lock admits one writer at a time. It carries
-    // neither `.inka` nor `.jsonl` as its extension, so a reader that lists
-    // the directory meanwhile does not take it for a project file.
-    let mut name = std::ffi::OsString::from(".");
-    name.push(target.file_name().unwrap_or_default());
-    name.push(".inka-tmp");
-    let temporary = dir.join(name);
-
+    let (temporary, mut out) = create_beside(&target).map_err(failed(file.path))?;
     let written = (|| {
-        let mut out = fs::File::create(&temporary)?;
         out.write_all(file.content)?;
         if let Ok(metadata) = fs::metadata(&target) {
             fs::set_permissions(&temporary, metadata.permissions())?;
@@ -485,9 +540,42 @@ fn replace(file: &FileWrite<'_>) -> Result<(), WriteError> {
         fs::rename(&temporary, &target)
     })();
     if written.is_err() {
+        // Created by this call, so nobody else's file is removed here.
         let _ = fs::remove_file(&temporary);
     }
     written.map_err(failed(file.path))
+}
+
+/// Creates a new, empty file in the directory of `target` to write its next
+/// content into, and returns it with its path.
+///
+/// The file is created only if nothing has its name, so a file that was
+/// already there — whatever it is called — is never opened, truncated or
+/// renamed away. The name carries neither `.inka` nor `.jsonl` as its
+/// extension, so a reader that lists the directory meanwhile does not take
+/// it for a project file.
+fn create_beside(target: &Path) -> io::Result<(PathBuf, fs::File)> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    loop {
+        let mut name = std::ffi::OsString::from(".");
+        name.push(target.file_name().unwrap_or_default());
+        name.push(format!(
+            ".{}-{}.inka-tmp",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let path = target.with_file_name(name);
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(file) => return Ok((path, file)),
+            // Left by an earlier process with the same id: try the next.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 /// A project held in memory: the implementation of the storage interface
@@ -881,6 +969,167 @@ mod tests {
     }
 
     #[test]
+    fn a_file_read_twice_with_different_content_stops_the_write_even_when_restored() {
+        // Arrange: read as `a`, read again as `b`, and back to `a` on disk.
+        let dir = tree();
+        let storage = WorkingTree::new(dir.path());
+        let argument = dir.path().join("argument/a.inka");
+        let record = dir.path().join("approvals/iwata.jsonl");
+        storage.read(&argument).expect("the file reads");
+        fs::write(&argument, "b").expect("the file is edited");
+        storage.read(&argument).expect("the file reads");
+        fs::write(&argument, "a").expect("the file is restored");
+        let before = contents(dir.path());
+
+        // Act
+        let result = storage.write(&storage.state(), &write(&record, ""));
+
+        // Assert
+        assert!(
+            matches!(&result, Err(WriteError::Changed { path }) if path == &argument),
+            "{result:?}"
+        );
+        assert_eq!(contents(dir.path()), before);
+    }
+
+    #[test]
+    fn a_directory_listed_twice_with_different_entries_stops_the_write_even_when_restored() {
+        // Arrange
+        let dir = tree();
+        let storage = WorkingTree::new(dir.path());
+        let approvals = dir.path().join("approvals");
+        let record = approvals.join("iwata.jsonl");
+        let theirs = approvals.join("suzuki.jsonl");
+        storage.list(&approvals).expect("the directory lists");
+        fs::write(&theirs, "{}\n").expect("the file is added");
+        storage.list(&approvals).expect("the directory lists");
+        fs::remove_file(&theirs).expect("the file is removed");
+        let before = contents(dir.path());
+
+        // Act
+        let result = storage.write(&storage.state(), &write(&record, ""));
+
+        // Assert
+        assert!(
+            matches!(&result, Err(WriteError::Changed { path }) if path == &approvals),
+            "{result:?}"
+        );
+        assert_eq!(contents(dir.path()), before);
+    }
+
+    #[test]
+    fn a_file_and_a_directory_read_twice_with_the_same_result_do_not_stop_the_write() {
+        // Arrange
+        let dir = tree();
+        let storage = WorkingTree::new(dir.path());
+        let approvals = dir.path().join("approvals");
+        let record = approvals.join("iwata.jsonl");
+        for _ in 0..2 {
+            storage.read(&record).expect("the file reads");
+            storage.list(&approvals).expect("the directory lists");
+            storage
+                .read(&approvals.join("suzuki.jsonl"))
+                .expect_err("no such file");
+        }
+
+        // Act
+        let result = storage.write(&storage.state(), &write(&record, ""));
+
+        // Assert
+        result.expect("the two readings agree");
+        assert_eq!(fs::read(&record).expect("the file reads"), b"");
+    }
+
+    #[test]
+    fn a_file_another_writer_adds_during_a_write_is_not_taken_into_the_state() {
+        // Arrange: the directory is listed; this storage then adds one file
+        // to it, and another writer adds a second before the write is over.
+        let storage = InMemory::new();
+        let approvals = Path::new("p/approvals");
+        storage.put("p/approvals/iwata.jsonl", "{}\n");
+        storage.list(approvals).expect("the directory lists");
+        let mut state = storage.state();
+        let files = Files(BTreeMap::from([
+            (PathBuf::from("p/approvals/iwata.jsonl"), b"{}\n".to_vec()),
+            (PathBuf::from("p/approvals/sato.jsonl"), b"{}\n".to_vec()),
+            (PathBuf::from("p/approvals/suzuki.jsonl"), b"{}\n".to_vec()),
+        ]));
+
+        // Act
+        state.wrote(&write(Path::new("p/approvals/sato.jsonl"), "{}\n"), &files);
+
+        // Assert: the state is of no further use.
+        assert_eq!(state.first_change(&files), Some(approvals.to_owned()));
+    }
+
+    #[test]
+    fn a_file_and_the_directories_a_write_creates_are_taken_into_the_state() {
+        // Arrange: the root and a missing directory under it are listed.
+        let dir = tree();
+        let storage = WorkingTree::new(dir.path());
+        let views = dir.path().join("views");
+        storage.list(dir.path()).expect("the directory lists");
+        storage.list(&views).expect_err("no such directory");
+        let first = views.join("deep/leaf.json");
+        storage
+            .write(&storage.state(), &write(&first, "{}"))
+            .expect("nothing changed");
+
+        // Act
+        let again = storage.write(&storage.state(), &write(&first, "[]"));
+
+        // Assert
+        again.expect("what the first write created is expected by the second");
+        assert_eq!(fs::read(&first).expect("the file reads"), b"[]");
+    }
+
+    #[test]
+    fn a_sibling_that_has_the_name_an_earlier_version_staged_under_is_left_alone() {
+        // Arrange
+        let dir = tree();
+        let storage = WorkingTree::new(dir.path());
+        let record = dir.path().join("approvals/iwata.jsonl");
+        let sibling = dir.path().join("approvals/.iwata.jsonl.inka-tmp");
+        fs::write(&sibling, "someone else's").expect("the sibling is written");
+
+        // Act
+        let result = storage.write(&storage.state(), &write(&record, "{}\n{}\n"));
+
+        // Assert: the sibling is as it was, and nothing else was left.
+        result.expect("nothing changed");
+        assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n{}\n");
+        assert_eq!(
+            fs::read(&sibling).expect("the file reads"),
+            b"someone else's"
+        );
+        assert_eq!(
+            DiskText
+                .list(&dir.path().join("approvals"))
+                .expect("the directory lists")
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn a_staging_file_is_created_under_a_name_nothing_has() {
+        // Arrange: the names the next two calls would take are both taken.
+        let dir = tree();
+        let record = dir.path().join("approvals/iwata.jsonl");
+        let (first, _) = create_beside(&record).expect("a staging file creates");
+        let (second, _) = create_beside(&record).expect("a staging file creates");
+        fs::write(&first, "kept").expect("the file is written");
+
+        // Act
+        let (third, _) = create_beside(&record).expect("a staging file creates");
+
+        // Assert
+        assert!(first != second && second != third && first != third);
+        assert_eq!(fs::read(&first).expect("the file reads"), b"kept");
+        assert_eq!(third.parent(), record.parent());
+    }
+
+    #[test]
     fn a_write_gives_up_on_a_lock_another_writer_keeps_and_writes_nothing() {
         // Arrange: another writer holds the lock and does not let go.
         let dir = tree();
@@ -892,6 +1141,7 @@ mod tests {
 
         // Act
         let refused = storage.write(&storage.state(), &write(&record, ""));
+        let after_refusal = fs::read(&record).expect("the file reads");
         drop(held);
         let written = storage.write(&storage.state(), &write(&record, ""));
 
@@ -900,6 +1150,7 @@ mod tests {
             matches!(&refused, Err(WriteError::Locked { path }) if path == &lock),
             "{refused:?}"
         );
+        assert_eq!(after_refusal, b"{}\n", "the refused write wrote nothing");
         written.expect("the other writer let go");
         assert_eq!(fs::read(&record).expect("the file reads"), b"");
     }

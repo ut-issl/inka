@@ -77,3 +77,38 @@ pub fn load_project_view_with(
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use inka_core::storage::InMemory;
+
+    #[test]
+    fn the_project_is_read_through_the_reader_it_is_given_not_from_the_disk() {
+        // Arrange: a project that exists in memory only.
+        let reader = InMemory::new();
+        let dir = Path::new("nowhere-on-disk");
+        reader.put(
+            dir.join("inka.toml"),
+            "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        );
+        reader.put(
+            dir.join("argument/a.inka"),
+            "objective only_in_memory {\n    ```\n    held in memory\n    ```\n    children:\n        leaf\n}\n\nfiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+        );
+        let mut err = Vec::new();
+
+        // Act
+        let through = load_project_view_with(dir, &reader, &mut err, false)
+            .expect("writing to a vec succeeds");
+        let from_disk =
+            load_project_view(dir, &mut Vec::new(), false).expect("writing to a vec succeeds");
+
+        // Assert
+        let argument = through.unwrap_or_else(|| panic!("{}", String::from_utf8_lossy(&err)));
+        assert_eq!(argument.view.roots, ["only_in_memory"]);
+        assert_eq!(err, b"");
+        assert!(from_disk.is_none(), "nothing of the project is on disk");
+    }
+}

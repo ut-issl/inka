@@ -16,6 +16,7 @@
 
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use crate::record::Record;
 use crate::storage::{DiskText, EntryKind, FileWrite, ReadText, Storage, WriteError};
@@ -43,9 +44,15 @@ fn record_file(approvals_dir: &Path, approver: &str) -> PathBuf {
 /// another record appended to the file, an approver's file added — nothing
 /// is written.
 ///
+/// Appends run one at a time within a process. A storage keeps one state
+/// for everything read through it, so two appends through the same storage
+/// at once could each take the other's write for part of what it had read,
+/// and the later one would replace the file without the earlier record.
+///
 /// # Errors
 ///
-/// Returns [`StoreError::Read`] when the approver's file cannot be read,
+/// Returns [`StoreError::Read`] when the approvals directory cannot be
+/// listed or the approver's file cannot be read,
 /// [`StoreError::Changed`] when what was read has changed since,
 /// [`StoreError::Locked`] when another writer keeps the storage locked, and
 /// [`StoreError::Write`] when the directory or file cannot be created or
@@ -60,11 +67,26 @@ pub fn append<S: Storage>(
     approvals_dir: &Path,
     record: &Record,
 ) -> Result<(), StoreError> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    // Held from the read to the write. Nothing under it can leave the lock
+    // in a state that matters, so a poisoned one is taken all the same.
+    let _one_at_a_time = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+
     let path = record_file(approvals_dir, record.approver());
     // Listed for the state alone: the write must not survive a file added to
-    // or removed from the directory. A directory that cannot be listed is
-    // left for the write to report.
-    let _ = storage.list(approvals_dir);
+    // or removed from the directory. A directory that is not there yet is
+    // part of the state as well; one that cannot be listed is not, so the
+    // write could not be conditional on it and does not happen.
+    match storage.list(approvals_dir) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(StoreError::Read {
+                path: approvals_dir.to_owned(),
+                source,
+            });
+        }
+    }
     let mut content = match storage.read(&path) {
         Ok(content) => content,
         Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),

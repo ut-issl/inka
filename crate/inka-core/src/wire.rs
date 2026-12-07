@@ -23,7 +23,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::approvals::{self, APPROVALS_DIR};
+use crate::approvals::{self, APPROVALS_DIR, StoreError};
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, EvalError, evaluate};
 use crate::hash::ViewHash;
@@ -277,8 +277,11 @@ pub enum DecisionData {
 pub enum DecisionResponse {
     /// One record was appended.
     Recorded,
-    /// The target's content is no longer what was on screen. Nothing was
-    /// written; the page should show the current content.
+    /// The project is no longer what was on screen: the target's content
+    /// has another hash than the request names, or a file the decision was
+    /// computed from — another approver's records among them — changed
+    /// before the record could be written. Nothing was written; the page
+    /// should show the project as it is now.
     Changed,
     /// The decision cannot be recorded as asked — an unknown target, a target
     /// with no hash to name, a decline without a reason. Nothing was written.
@@ -314,7 +317,9 @@ pub fn decide(
 /// names, the argument files and the list of them, and the record files and
 /// the list of them. An edit that lands after the hash was compared is not
 /// approved unseen, and neither is a record another approver wrote
-/// meanwhile. Such a write answers [`DecisionResponse::Failed`].
+/// meanwhile. Such a write answers [`DecisionResponse::Changed`], as a
+/// request that names an outdated hash does, so the page reads the project
+/// again.
 ///
 /// A store that does not read — a malformed line in anyone's file — refuses
 /// the decision, as `inka review` does: what the decision would be computed
@@ -362,7 +367,9 @@ pub fn decide_with<S: Storage>(
         timestamp,
     ) {
         Ok(_) => DecisionResponse::Recorded,
-        Err(DecideError::Changed { .. }) => DecisionResponse::Changed,
+        Err(DecideError::Changed { .. } | DecideError::Store(StoreError::Changed { .. })) => {
+            DecisionResponse::Changed
+        }
         Err(DecideError::Store(error)) => DecisionResponse::Failed {
             message: error.to_string(),
         },

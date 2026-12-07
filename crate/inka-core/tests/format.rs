@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use inka_core::graph::Graph;
 use inka_core::project::{LoadError, format_project, load_project_with};
-use inka_core::storage::{DiskText, Entry, ReadText};
+use inka_core::storage::{DiskText, Entry, EntryKind, ReadText};
 use inka_core::view::ArgumentView;
 
 mod common;
@@ -118,6 +118,71 @@ fn a_file_that_does_not_parse_is_reported_and_the_others_are_still_formatted() {
             assert!(file.result.is_ok(), "{} should format", file.path.display());
         }
     }
+}
+
+/// The disk, with one more argument file that only this reader lists and
+/// holds.
+struct OneMoreFile {
+    path: PathBuf,
+    text: String,
+}
+
+impl ReadText for OneMoreFile {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        if path == self.path {
+            Ok(self.text.clone().into_bytes())
+        } else {
+            DiskText.read(path)
+        }
+    }
+
+    fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        let mut entries = DiskText.list(dir)?;
+        if self.path.parent() == Some(dir) {
+            entries.push(Entry {
+                path: self.path.clone(),
+                kind: EntryKind::File,
+            });
+        }
+        Ok(entries)
+    }
+}
+
+#[test]
+fn the_argument_files_to_format_are_the_ones_the_reader_lists() {
+    // Arrange: a file the disk does not have, in a layout that is not the
+    // canonical one.
+    let project_dir = fixture_dir("aocs");
+    let extra = project_dir.join("argument/only_in_the_reader.inka");
+    let text = "fiat   only_in_the_reader   {\n```\nheld by the reader\n```\n}\n\n\n\n";
+    let reader = OneMoreFile {
+        path: extra.clone(),
+        text: text.to_owned(),
+    };
+    assert!(!extra.exists());
+
+    // Act
+    let with = format_project(&project_dir, &reader).expect("the project loads");
+    let without = format_project(&project_dir, &DiskText).expect("the project loads");
+
+    // Assert
+    assert_eq!(with.files.len(), without.files.len() + 1);
+    let file = with
+        .files
+        .iter()
+        .find(|file| file.path == extra)
+        .expect("the listed file is formatted");
+    let formatted = file
+        .result
+        .as_ref()
+        .expect("the file parses")
+        .as_ref()
+        .expect("the file is not in the canonical layout");
+    assert_ne!(formatted, text);
+    assert!(
+        formatted.contains("fiat only_in_the_reader {"),
+        "{formatted}"
+    );
 }
 
 #[test]
