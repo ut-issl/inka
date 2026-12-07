@@ -91,13 +91,13 @@ pub struct Edge {
 
 /// The side of the argument a node belongs to.
 ///
-/// The claim side is what the project wants to hold, the defeater side what
+/// The pro side is what the project wants to hold, the con side what
 /// it wants not to hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
-    Claim,
-    Defeater,
+    Pro,
+    Con,
 }
 
 impl Side {
@@ -105,8 +105,8 @@ impl Side {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Side::Claim => "claim",
-            Side::Defeater => "defeater",
+            Side::Pro => "pro",
+            Side::Con => "con",
         }
     }
 
@@ -116,8 +116,8 @@ impl Side {
     pub const fn across(self, kind: EdgeKind) -> Side {
         match (self, kind) {
             (side, EdgeKind::Supporter) => side,
-            (Side::Claim, EdgeKind::Defeater) => Side::Defeater,
-            (Side::Defeater, EdgeKind::Defeater) => Side::Claim,
+            (Side::Pro, EdgeKind::Defeater) => Side::Con,
+            (Side::Con, EdgeKind::Defeater) => Side::Pro,
         }
     }
 }
@@ -125,29 +125,29 @@ impl Side {
 /// The sides some path from an objective leaves a node on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Reached {
-    claim: bool,
-    defeater: bool,
+    pro: bool,
+    con: bool,
 }
 
 impl Reached {
     fn on(self, side: Side) -> bool {
         match side {
-            Side::Claim => self.claim,
-            Side::Defeater => self.defeater,
+            Side::Pro => self.pro,
+            Side::Con => self.con,
         }
     }
 
     /// Marks `side`, answering whether it was new.
     fn mark(&mut self, side: Side) -> bool {
         let slot = match side {
-            Side::Claim => &mut self.claim,
-            Side::Defeater => &mut self.defeater,
+            Side::Pro => &mut self.pro,
+            Side::Con => &mut self.con,
         };
         !std::mem::replace(slot, true)
     }
 
     fn both(self) -> bool {
-        self.claim && self.defeater
+        self.pro && self.con
     }
 }
 
@@ -354,8 +354,8 @@ impl<'p> Graph<'p> {
     /// The side a node belongs to.
     ///
     /// The side follows from the number of `defeaters:` edges on a path from
-    /// an objective to the node: an even number puts it on the claim side, an
-    /// odd number on the defeater side. Every objective is on the claim side.
+    /// an objective to the node: an even number puts it on the pro side, an
+    /// odd number on the con side. Every objective is on the pro side.
     ///
     /// `None` when the edges do not decide one: no objective reaches the
     /// node, or paths leave it on both sides. [`Graph::validate`] warns of
@@ -364,9 +364,9 @@ impl<'p> Graph<'p> {
     #[must_use]
     pub fn side(&self, node: NodeId) -> Option<Side> {
         let reached = self.reached[node.index().index()];
-        match (reached.claim, reached.defeater) {
-            (true, false) => Some(Side::Claim),
-            (false, true) => Some(Side::Defeater),
+        match (reached.pro, reached.con) {
+            (true, false) => Some(Side::Pro),
+            (false, true) => Some(Side::Con),
             (true, true) | (false, false) => None,
         }
     }
@@ -460,11 +460,11 @@ impl<'p> Graph<'p> {
             diagnostics.errors.push(Error::new(
                 self.block(node).common().id.span,
                 format!(
-                    "`{}` is reachable on both sides: on the claim side {}, and on the \
-                     defeater side {}",
+                    "`{}` is reachable on both sides: on the pro side {}, and on the \
+                     con side {}",
                     self.id(node),
-                    self.way_onto(node, Side::Claim),
-                    self.way_onto(node, Side::Defeater),
+                    self.way_onto(node, Side::Pro),
+                    self.way_onto(node, Side::Con),
                 ),
             ));
         }
@@ -514,7 +514,7 @@ impl<'p> Graph<'p> {
     /// read again: a list may name a block that does not exist, which is an
     /// error of its own and no edge.
     fn way_onto(&self, node: NodeId, side: Side) -> String {
-        if side == Side::Claim && matches!(self.block(node), Block::Objective(_)) {
+        if side == Side::Pro && matches!(self.block(node), Block::Objective(_)) {
             return "as an objective".to_owned();
         }
         let mut incoming: Vec<(NodeId, EdgeKind)> = self
@@ -526,7 +526,7 @@ impl<'p> Graph<'p> {
         incoming.dedup();
         for (parent, kind) in incoming {
             let reached = self.reached[parent.index().index()];
-            for from in [Side::Claim, Side::Defeater] {
+            for from in [Side::Pro, Side::Con] {
                 if reached.on(from) && from.across(kind) == side {
                     return format!(
                         "as a {} of the {}-side `{}`",
@@ -598,7 +598,7 @@ impl<'p> Graph<'p> {
 }
 
 /// The sides every node is reached on, walking from every objective on the
-/// claim side.
+/// pro side.
 ///
 /// A node is visited once per side at most, so the walk ends on a graph with
 /// cycles too.
@@ -607,7 +607,7 @@ fn reach(graph: &DiGraph<&Block<RenderedDescription>, EdgeKind>) -> Vec<Reached>
     let mut pending: Vec<(NodeIndex, Side)> = graph
         .node_indices()
         .filter(|&node| matches!(graph[node], Block::Objective(_)))
-        .map(|node| (node, Side::Claim))
+        .map(|node| (node, Side::Pro))
         .collect();
     while let Some((node, side)) = pending.pop() {
         if !reached[node.index()].mark(side) {
@@ -1348,24 +1348,24 @@ fiat shared {
         assert_eq!(
             sides,
             [
-                // A defeater of a defeater is back on the claim side.
-                ("answer", Some(Side::Claim)),
-                ("checked", Some(Side::Claim)),
-                ("claim", Some(Side::Claim)),
+                // A defeater of a defeater is back on the pro side.
+                ("answer", Some(Side::Pro)),
+                ("checked", Some(Side::Pro)),
+                ("claim", Some(Side::Pro)),
                 // A supporter stays on the side of the node that lists it.
-                ("detail", Some(Side::Claim)),
-                ("doubt", Some(Side::Defeater)),
-                ("flaky", Some(Side::Defeater)),
-                // A supporter of a defeater is on the defeater side.
-                ("ground", Some(Side::Defeater)),
-                ("rerun", Some(Side::Claim)),
-                ("root", Some(Side::Claim)),
+                ("detail", Some(Side::Pro)),
+                ("doubt", Some(Side::Con)),
+                ("flaky", Some(Side::Con)),
+                // A supporter of a defeater is on the con side.
+                ("ground", Some(Side::Con)),
+                ("rerun", Some(Side::Pro)),
+                ("root", Some(Side::Pro)),
             ]
         );
     }
 
     #[test]
-    fn without_defeaters_every_reachable_node_is_on_the_claim_side() {
+    fn without_defeaters_every_reachable_node_is_on_the_pro_side() {
         // Arrange & Act
         let blocks = blocks(CLEAN_TREE);
         let graph = Graph::build(&blocks).expect("graph should build");
@@ -1374,14 +1374,14 @@ fiat shared {
         assert!(
             graph
                 .nodes()
-                .all(|node| graph.side(node) == Some(Side::Claim))
+                .all(|node| graph.side(node) == Some(Side::Pro))
         );
     }
 
     #[test]
     fn a_node_reachable_on_both_sides_is_an_error_naming_it() {
         // Arrange: `shared` supports `root` and argues against `a`, which
-        // are both on the claim side. `below` hangs from it.
+        // are both on the pro side. `below` hangs from it.
         let blocks = blocks(
             &[
                 block("objective", "root", &["a", "shared"], &[]),
@@ -1406,9 +1406,9 @@ fiat shared {
         assert_eq!(
             messages,
             [
-                "`shared` is reachable on both sides: on the claim side as a supporter of \
-                 the claim-side `root`, and on the defeater side as a defeater of the \
-                 claim-side `a`"
+                "`shared` is reachable on both sides: on the pro side as a supporter of \
+                 the pro-side `root`, and on the con side as a defeater of the \
+                 pro-side `a`"
             ]
         );
         assert_eq!(
@@ -1423,7 +1423,7 @@ fiat shared {
         );
         assert_eq!(side_of(&graph, "shared"), None);
         assert_eq!(side_of(&graph, "below"), None);
-        assert_eq!(side_of(&graph, "a"), Some(Side::Claim));
+        assert_eq!(side_of(&graph, "a"), Some(Side::Pro));
     }
 
     #[test]
@@ -1452,8 +1452,8 @@ fiat shared {
             messages,
             [
                 "undefined reference `ghost`",
-                "`x` is reachable on both sides: on the claim side as a supporter of the \
-                 claim-side `root`, and on the defeater side as a defeater of the claim-side \
+                "`x` is reachable on both sides: on the pro side as a supporter of the \
+                 pro-side `root`, and on the con side as a defeater of the pro-side \
                  `root`",
             ]
         );
@@ -1505,13 +1505,13 @@ fiat shared {
 
         // Assert
         assert!(diagnostics.is_empty(), "{diagnostics:?}");
-        assert_eq!(side_of(&graph, "answer"), Some(Side::Claim));
-        assert_eq!(side_of(&graph, "doubt"), Some(Side::Defeater));
+        assert_eq!(side_of(&graph, "answer"), Some(Side::Pro));
+        assert_eq!(side_of(&graph, "doubt"), Some(Side::Con));
     }
 
     #[test]
     fn an_objective_listed_as_a_defeater_is_on_both_sides() {
-        // Arrange: every objective is on the claim side to begin with.
+        // Arrange: every objective is on the pro side to begin with.
         let blocks = blocks(
             &[
                 block("objective", "root", &["a"], &["other"]),
@@ -1534,8 +1534,8 @@ fiat shared {
         assert_eq!(
             messages,
             [
-                "`other` is reachable on both sides: on the claim side as an objective, \
-                 and on the defeater side as a defeater of the claim-side `root`"
+                "`other` is reachable on both sides: on the pro side as an objective, \
+                 and on the con side as a defeater of the pro-side `root`"
             ]
         );
     }
@@ -1558,7 +1558,7 @@ fiat shared {
 
         // Assert: the orphan's lists put nothing on a side.
         assert_eq!(side_of(&graph, "orphan"), None);
-        assert_eq!(side_of(&graph, "a"), Some(Side::Claim));
+        assert_eq!(side_of(&graph, "a"), Some(Side::Pro));
         assert!(!diagnostics.has_errors(), "{diagnostics:?}");
         assert_eq!(diagnostics.warnings.len(), 1);
     }

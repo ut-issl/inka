@@ -265,7 +265,7 @@ fn defeaters_in_a_project_of_format_1_fails_the_check_naming_the_format() {
 fn defeaters_on_a_block_of_every_mode_pass_the_check() {
     // Assert: the fixture hangs a counterclaim from an objective, a
     // structure, a bind and a fiat, and lists one block as a supporter in
-    // one place and as a defeater in another, on the claim side both times.
+    // one place and as a defeater in another, on the pro side both times.
     // Only the note on the format is printed.
     inka()
         .current_dir(local_fixture("defeaters"))
@@ -317,8 +317,8 @@ fn a_side_conflict_beside_an_undefined_reference_reports_both_and_does_not_panic
         .code(1)
         .stderr(predicate::str::contains("undefined reference `ghost`"))
         .stderr(predicate::str::contains(
-            "`x` is reachable on both sides: on the claim side as a supporter of the \
-             claim-side `root`, and on the defeater side as a defeater of the claim-side `root`",
+            "`x` is reachable on both sides: on the pro side as a supporter of the \
+             pro-side `root`, and on the con side as a defeater of the pro-side `root`",
         ))
         .stderr(predicate::str::contains("panicked").not());
 }

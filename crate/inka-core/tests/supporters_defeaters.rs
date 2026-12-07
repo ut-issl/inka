@@ -235,14 +235,14 @@ fn defeaters_on_every_mode_check_clean_under_format_2() {
     assert_eq!(
         sides,
         [
-            ("checked", Some(Side::Claim)),
-            ("debris", Some(Side::Defeater)),
-            ("eclipse", Some(Side::Defeater)),
-            ("flaky", Some(Side::Defeater)),
-            ("power", Some(Side::Claim)),
-            ("root", Some(Side::Claim)),
-            ("shielded", Some(Side::Claim)),
-            ("thermal", Some(Side::Claim)),
+            ("checked", Some(Side::Pro)),
+            ("debris", Some(Side::Con)),
+            ("eclipse", Some(Side::Con)),
+            ("flaky", Some(Side::Con)),
+            ("power", Some(Side::Pro)),
+            ("root", Some(Side::Pro)),
+            ("shielded", Some(Side::Pro)),
+            ("thermal", Some(Side::Pro)),
         ]
     );
 }
