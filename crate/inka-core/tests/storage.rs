@@ -12,7 +12,7 @@ use inka_core::local::LocalContent;
 use inka_core::record::{Label, Record, RecordFields, Target, Timestamp};
 use inka_core::review::{self, DecideError, Decision, Reviewer};
 use inka_core::storage::{
-    Entry, FileWrite, InMemory, ReadState, ReadText, Storage, WorkingTree, WriteError,
+    Entry, FileWrite, InMemory, LOCK_FILE, ReadState, ReadText, Storage, WorkingTree, WriteError,
 };
 use inka_core::view::Mode;
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
@@ -291,11 +291,14 @@ fn an_argument_file_added_or_removed_after_the_load_stops_the_record_in_memory()
     }
 }
 
-/// Everything under `dir` on disk, by sorted path, with each file's content.
+/// Every file of the project under `dir` on disk, by sorted path, with its
+/// content. The working tree's lock file is not one of them: any write,
+/// refused or not, may leave it.
 fn on_disk(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
     let mut paths: Vec<PathBuf> = fs::read_dir(dir)
         .expect("the directory lists")
         .map(|entry| entry.expect("an entry").path())
+        .filter(|path| path.file_name().is_some_and(|name| name != LOCK_FILE))
         .collect();
     paths.sort();
     let mut found = Vec::new();
@@ -312,7 +315,7 @@ fn on_disk(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
 }
 
 #[test]
-fn the_working_tree_records_a_decision_and_leaves_nothing_else_behind() {
+fn the_working_tree_records_a_decision_and_leaves_only_its_lock_file_behind() {
     // Arrange
     let dir = working_tree_project();
     let before = on_disk(dir.path());
@@ -323,7 +326,8 @@ fn the_working_tree_records_a_decision_and_leaves_nothing_else_behind() {
     let again = approve_leaf_after(&storage, dir.path(), |_| {}).expect("the record writes");
 
     // Assert: the approvals directory and the reviewer's file are all that
-    // was added — no lock, no temporary file.
+    // was added to the project — no temporary file — beside the empty lock
+    // file in its root.
     let approvals_dir = dir.path().join(APPROVALS_DIR);
     let file = approvals_dir.join("iwata.jsonl");
     let line = |record: &Record| serde_json::to_string(record).expect("a record serializes");
@@ -335,6 +339,8 @@ fn the_working_tree_records_a_decision_and_leaves_nothing_else_behind() {
     ));
     expected.sort();
     assert_eq!(on_disk(dir.path()), expected);
+    let lock = fs::read(dir.path().join(LOCK_FILE)).expect("the lock file stays");
+    assert_eq!(lock, b"");
 }
 
 #[test]
@@ -408,7 +414,9 @@ fn an_approver_file_removed_after_the_load_stops_the_record_in_the_working_tree(
 /// after the core has read it and decided to write, before the write.
 struct EditedBeforeWrite<'a> {
     inner: &'a InMemory,
+    /// The file the other writer replaces, and what with.
     path: PathBuf,
+    content: String,
 }
 
 impl ReadText for EditedBeforeWrite<'_> {
@@ -429,7 +437,7 @@ impl Storage for EditedBeforeWrite<'_> {
     }
 
     fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
-        self.inner.put(&self.path, LEAF.replace("given", "read"));
+        self.inner.put(&self.path, self.content.clone());
         self.inner.write(state, files)
     }
 }
@@ -470,6 +478,7 @@ fn a_decision_from_a_page_fails_when_the_project_is_edited_after_its_hash_was_co
     let storage = EditedBeforeWrite {
         inner: &files,
         path: project_dir().join("argument/leaf.inka"),
+        content: LEAF.replace("given", "read"),
     };
 
     // Act
@@ -484,4 +493,89 @@ fn a_decision_from_a_page_fails_when_the_project_is_edited_after_its_hash_was_co
         files.get(&project_dir().join("approvals/iwata.jsonl")),
         None
     );
+}
+
+#[test]
+fn a_decision_from_a_page_fails_when_another_approver_s_file_gains_a_line_meanwhile() {
+    // Arrange: suzuki has a record already; a second one lands in the same
+    // file after the page's decision was computed and before it is written.
+    let files = in_memory_project();
+    let request = request(&files);
+    let argument = load_argument_with(project_dir(), &in_memory_project()).expect("it loads");
+    let theirs = project_dir().join("approvals/suzuki.jsonl");
+    let before = decline_by("suzuki", &argument);
+    files.put(&theirs, before.clone());
+    let storage = EditedBeforeWrite {
+        inner: &files,
+        path: theirs.clone(),
+        content: before.repeat(2),
+    };
+
+    // Act
+    let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+
+    // Assert
+    assert_eq!(
+        response,
+        DecisionResponse::Failed {
+            message: "project/approvals/suzuki.jsonl changed after it was read; nothing was \
+                      recorded"
+                .to_owned()
+        }
+    );
+    assert_eq!(
+        files.get(&project_dir().join("approvals/iwata.jsonl")),
+        None
+    );
+    assert_eq!(files.get(&theirs), Some(before.repeat(2).into_bytes()));
+}
+
+#[test]
+fn a_decision_from_a_page_is_refused_while_another_approver_s_file_does_not_read() {
+    // Arrange
+    let storage = in_memory_project();
+    let request = request(&storage);
+    storage.put(project_dir().join("approvals/suzuki.jsonl"), "not json\n");
+
+    // Act
+    let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+
+    // Assert
+    assert!(
+        matches!(&response, DecisionResponse::Refused { message } if message.contains("suzuki.jsonl:1")),
+        "{response:?}"
+    );
+    assert_eq!(
+        storage.get(&project_dir().join("approvals/iwata.jsonl")),
+        None
+    );
+}
+
+#[test]
+fn every_later_decision_through_a_reading_the_project_changed_under_fails_the_same_way() {
+    // Arrange: one reading kept across decisions, as `inka review` keeps
+    // one for its interactive session.
+    let dir = working_tree_project();
+    let storage = WorkingTree::new(dir.path());
+    let edited = dir.path().join("values.toml");
+    let message = format!(
+        "{} changed after it was read; nothing was recorded",
+        edited.display()
+    );
+
+    // Act
+    let first = approve_leaf_after(&storage, dir.path(), |_| {
+        fs::write(&edited, "limit = 6\n").expect("the file is edited");
+    });
+    let second = approve_leaf_after(&storage, dir.path(), |_| {});
+    let afresh = approve_leaf_after(&WorkingTree::new(dir.path()), dir.path(), |_| {});
+
+    // Assert
+    for result in [first, second] {
+        assert_eq!(
+            result.expect_err("the reading is stale").to_string(),
+            message
+        );
+    }
+    afresh.expect("a new reading sees the project as it is");
 }

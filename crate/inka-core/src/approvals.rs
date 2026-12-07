@@ -234,7 +234,7 @@ pub enum StoreError {
     Changed { path: PathBuf },
     /// Another writer kept the storage locked. Nothing was written.
     #[error(
-        "the project is locked by another inka process; if none is running, remove {}",
+        "another inka process has kept {} locked; nothing was recorded",
         path.display()
     )]
     Locked { path: PathBuf },

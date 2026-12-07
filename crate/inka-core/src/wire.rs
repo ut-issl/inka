@@ -308,10 +308,17 @@ pub fn decide(
 
 /// [`decide`] on a project kept in `storage` instead of the working tree.
 ///
-/// The project is read through `storage` and the record is written through
-/// it, so the write happens only if that reading still holds: an edit that
-/// lands after the hash was compared is not approved unseen either. Such a
-/// write answers [`DecisionResponse::Failed`].
+/// The project and every record in its store are read through `storage`
+/// and the record is written through it, so the write happens only if that
+/// reading still holds: the manifest, the values and evidence files it
+/// names, the argument files and the list of them, and the record files and
+/// the list of them. An edit that lands after the hash was compared is not
+/// approved unseen, and neither is a record another approver wrote
+/// meanwhile. Such a write answers [`DecisionResponse::Failed`].
+///
+/// A store that does not read — a malformed line in anyone's file — refuses
+/// the decision, as `inka review` does: what the decision would be computed
+/// from is not known.
 #[must_use]
 pub fn decide_with<S: Storage>(
     storage: &S,
@@ -329,6 +336,11 @@ pub fn decide_with<S: Storage>(
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
     let approvals_dir = project_dir.join(APPROVALS_DIR);
+    // Read for the state: a decision is conditional on the records it was
+    // made beside, whoever wrote them.
+    if let Err(error) = approvals::load_dir_with(&approvals_dir, storage) {
+        return refused(error.to_string());
+    }
     let reviewer = Reviewer {
         storage,
         approvals_dir: &approvals_dir,

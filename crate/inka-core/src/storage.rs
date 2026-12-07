@@ -145,7 +145,7 @@ pub enum WriteError {
     /// Another writer held the lock for as long as this one was willing to
     /// wait. Nothing was written.
     #[error(
-        "the project is locked by another inka process; if none is running, remove {}",
+        "another inka process has kept {} locked; nothing was written",
         path.display()
     )]
     Locked {
@@ -299,14 +299,18 @@ impl ReadText for DiskText {
     }
 }
 
-/// The name of the lock file a [`WorkingTree`] creates in its root while it
-/// writes.
+/// The name of the lock file a [`WorkingTree`] keeps in its root.
+///
+/// The file is empty, is created by the first write and is never removed:
+/// what excludes another writer is the lock the operating system holds on
+/// it, not its presence. It is not a project file — a listing leaves it
+/// out — and it carries nothing worth sharing, so a project under version
+/// control may ignore it.
 pub const LOCK_FILE: &str = ".inka.lock";
 
 /// How long a write waits for another writer's lock before giving up. A
 /// writer holds the lock for the time it takes to read the files again and
-/// rename a few, so a lock that outlasts this was left by a process that
-/// died.
+/// rename a few, so one that outlasts this is stuck.
 const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 
 /// The working tree of one project: the first implementation of the storage
@@ -323,13 +327,15 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 /// A write takes a lock, reads again everything the state covers, and
 /// writes only if all of it is unchanged.
 ///
-/// - The lock is the file [`LOCK_FILE`] in the project root, created with
-///   "create only if absent", which is atomic on Linux, macOS and Windows.
-///   A writer that finds it waits up to five seconds and then gives up with
-///   [`WriteError::Locked`]. The file is removed when the write ends, in
-///   success or in failure. Every write of inka to a working tree goes
-///   through here, so two inka processes, or two threads of one, never
-///   check and write at the same time.
+/// - The lock is an exclusive advisory lock of the operating system
+///   ([`std::fs::File::try_lock`]) on the file [`LOCK_FILE`] in the project
+///   root, which is created if absent and stays there. A writer that finds
+///   the lock held tries again for up to five seconds and then gives up
+///   with [`WriteError::Locked`]. The lock goes when the file handle
+///   closes, so a writer that is killed leaves nothing that stops the next
+///   one. Every write of inka to a working tree goes through here, so two
+///   inka processes, or two threads of one, never check and write at the
+///   same time.
 /// - Each file is written to a temporary file beside it and renamed over
 ///   it, so a reader, or a crash, sees the old content or the new and never
 ///   a part of either.
@@ -340,9 +346,9 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 ///   the lock. A change it makes after the check and before the rename is
 ///   not noticed, and a change to a file being written is overwritten. The
 ///   window is the few system calls between the two.
-/// - A process killed while it holds the lock leaves the lock file behind.
-///   Nothing detects that: later writes fail with [`WriteError::Locked`]
-///   until someone removes the file.
+/// - The lock is as good as the file system's: on one that does not
+///   support advisory locks the write fails, and on a network file system
+///   it excludes only as far as that file system honours such locks.
 /// - A write of several files renames them one after another. Other inka
 ///   writers are excluded throughout, but a crash in between leaves some
 ///   written and some not.
@@ -406,49 +412,42 @@ impl Storage for WorkingTree {
     }
 }
 
-/// The lock file of a working tree, held from creation to drop.
+/// The exclusive lock of a working tree, held until the value is dropped.
 struct Lock {
-    path: PathBuf,
+    /// The open lock file. The operating system releases the lock when the
+    /// handle closes, which it also does when the process dies.
+    _file: fs::File,
 }
 
 impl Lock {
     fn acquire(path: PathBuf, patience: Duration) -> Result<Self, WriteError> {
+        let opened = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path);
+        let file = match opened {
+            Ok(file) => file,
+            Err(source) => return Err(WriteError::Io { path, source }),
+        };
+        // Tried in a loop rather than waited for, so that a writer that
+        // hangs with the lock costs the others a bounded time.
         let started = Instant::now();
         loop {
-            let attempt = fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&path);
-            match attempt {
-                Ok(mut file) => {
-                    // Only a hint for whoever finds a lock left behind.
-                    let _ = writeln!(file, "{}", std::process::id());
-                    return Ok(Self { path });
-                }
-                Err(error) if held_by_another(&error) => {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self { _file: file }),
+                Err(fs::TryLockError::WouldBlock) => {
                     if started.elapsed() >= patience {
                         return Err(WriteError::Locked { path });
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
-                Err(source) => return Err(WriteError::Io { path, source }),
+                Err(fs::TryLockError::Error(source)) => {
+                    return Err(WriteError::Io { path, source });
+                }
             }
         }
     }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
-    }
-}
-
-/// Whether creating the lock file failed because another writer holds it.
-fn held_by_another(error: &io::Error) -> bool {
-    // Windows refuses, with "permission denied", to create a file whose
-    // previous holder is still in the middle of deleting it.
-    error.kind() == io::ErrorKind::AlreadyExists
-        || (cfg!(windows) && error.kind() == io::ErrorKind::PermissionDenied)
 }
 
 /// Replaces the content of one file through a temporary file and a rename.
@@ -737,7 +736,6 @@ mod tests {
             1,
             "no temporary file is left"
         );
-        assert!(!dir.path().join(LOCK_FILE).exists(), "the lock is released");
     }
 
     #[test]
@@ -883,25 +881,65 @@ mod tests {
     }
 
     #[test]
-    fn a_write_waits_for_the_lock_and_gives_up_on_one_left_behind() {
-        // Arrange: a lock nobody will release.
+    fn a_write_gives_up_on_a_lock_another_writer_keeps_and_writes_nothing() {
+        // Arrange: another writer holds the lock and does not let go.
         let dir = tree();
         let mut storage = WorkingTree::new(dir.path());
         storage.patience = Duration::from_millis(50);
         let lock = dir.path().join(LOCK_FILE);
-        fs::write(&lock, "0\n").expect("the lock is left behind");
+        let held = Lock::acquire(lock.clone(), Duration::ZERO).expect("the lock is free");
+        let record = dir.path().join("approvals/iwata.jsonl");
+
+        // Act
+        let refused = storage.write(&storage.state(), &write(&record, ""));
+        drop(held);
+        let written = storage.write(&storage.state(), &write(&record, ""));
+
+        // Assert
+        assert!(
+            matches!(&refused, Err(WriteError::Locked { path }) if path == &lock),
+            "{refused:?}"
+        );
+        written.expect("the other writer let go");
+        assert_eq!(fs::read(&record).expect("the file reads"), b"");
+    }
+
+    #[test]
+    fn a_lock_file_left_by_a_writer_that_is_gone_stops_nobody() {
+        // Arrange: the file is there, as after any write or a killed
+        // writer, and nothing holds a lock on it.
+        let dir = tree();
+        let storage = WorkingTree::new(dir.path());
+        let lock = dir.path().join(LOCK_FILE);
+        fs::write(&lock, "").expect("the lock file is left");
         let record = dir.path().join("approvals/iwata.jsonl");
 
         // Act
         let result = storage.write(&storage.state(), &write(&record, ""));
 
         // Assert
-        assert!(
-            matches!(&result, Err(WriteError::Locked { path }) if path == &lock),
-            "{result:?}"
-        );
-        assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n");
-        assert!(lock.exists(), "another writer's lock is not removed");
+        result.expect("nobody holds the lock");
+        assert_eq!(fs::read(&record).expect("the file reads"), b"");
+        assert!(lock.exists(), "the lock file stays");
+    }
+
+    #[test]
+    fn the_lock_file_is_not_listed_as_one_of_the_projects_files() {
+        // Arrange: the root is listed, then a write leaves the lock in it.
+        let dir = tree();
+        let storage = WorkingTree::new(dir.path());
+        storage.list(dir.path()).expect("the directory lists");
+        let record = dir.path().join("approvals/iwata.jsonl");
+        storage
+            .write(&storage.state(), &write(&record, ""))
+            .expect("nothing changed");
+
+        // Act
+        let again = storage.write(&storage.state(), &write(&record, "{}\n"));
+
+        // Assert
+        again.expect("the lock file is no change to the project");
+        assert!(dir.path().join(LOCK_FILE).exists());
     }
 
     #[test]
