@@ -295,10 +295,18 @@ pub enum DecisionResponse {
 /// Records the decision a page asked for, as `inka review` would: through the
 /// same [`review::decide`], into the same file.
 ///
-/// The project is read afresh, and the decision is recorded only if the hash
-/// the request names is the target's hash in that reading — so an edit made
-/// while the page was open is never approved unseen. `approver`, `key_id`
-/// and `timestamp` are the caller's: a request cannot name them.
+/// Two things are checked. The project is read afresh, and the decision is
+/// recorded only if the view hash the request names — the one the page
+/// showed — is the target's hash in that reading. And the write is
+/// conditional on everything read for this decision (see [`decide_with`]).
+///
+/// What the page showed beyond that hash is not compared: a record another
+/// approver added after the page was loaded and before the request arrived
+/// does not stop the decision. Carrying the state a page was computed from
+/// to the request is ut-issl/inka#446.
+///
+/// `approver`, `key_id` and `timestamp` are the caller's: a request cannot
+/// name them.
 #[must_use]
 pub fn decide(
     project_dir: &Path,
@@ -317,11 +325,10 @@ pub fn decide(
 /// and the record is written through it, so the write happens only if that
 /// reading still holds: the manifest, the values and evidence files it
 /// names, the argument files and the list of them, and the record files and
-/// the list of them. An edit that lands after the hash was compared is not
-/// approved unseen, and neither is a record another approver wrote
-/// meanwhile. Such a write answers [`DecisionResponse::Changed`], as a
-/// request that names an outdated hash does, so the page reads the project
-/// again.
+/// the list of them. An edit, or a record of another approver, that lands
+/// after this reading and before the write stops it. Such a write answers
+/// [`DecisionResponse::Changed`], as a request that names an outdated hash
+/// does, so the page reads the project again.
 ///
 /// A store that does not read — a malformed line in anyone's file — refuses
 /// the decision, as `inka review` does: what the decision would be computed
