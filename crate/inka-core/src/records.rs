@@ -331,45 +331,79 @@ fn existing_view(path: &Path, hash: ViewHash) -> Result<(), StoreError> {
 /// Counts the files staged by this process, so no two share a name.
 static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// How many names are tried for a staging file before giving up.
+const STAGING_ATTEMPTS: usize = 16;
+
 /// Creates the file `path` with `bytes` as its whole content, or fails with
 /// [`io::ErrorKind::AlreadyExists`] and changes nothing when a file is there.
 ///
 /// The bytes are written to a staging file in the same directory, whose name
 /// starts with `.` and does not end in the extension of `path`, so nothing
-/// that lists the directory takes it for one of its files. The staging file
-/// is given the name `path` by a hard link, which unlike a rename never
-/// takes the place of an existing file, and is then removed, as it is when
-/// anything fails. A file is therefore under `path` only when it is whole.
+/// that lists the directory takes it for one of its files. See
+/// [`publish_staged`] for the rest.
 fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let name = path
         .file_name()
         .ok_or_else(|| io::Error::other("a file to publish has a name"))?
         .to_string_lossy();
-    let staged = path.with_file_name(format!(
-        ".{name}.staged-{}-{}",
-        std::process::id(),
-        STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let written = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&staged)
-        .and_then(|mut file| {
-            file.write_all(bytes)?;
-            file.sync_all()
-        })
+    let process = std::process::id();
+    let candidates = std::iter::repeat_with(|| {
+        path.with_file_name(format!(
+            ".{name}.staged-{process}-{}",
+            STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ))
+    })
+    .take(STAGING_ATTEMPTS);
+    publish_staged(path, bytes, candidates)
+}
+
+/// Publishes `bytes` under `path` through a staging file of the first of
+/// `candidates` that is free.
+///
+/// The staging file is given the name `path` by a hard link, which unlike a
+/// rename never takes the place of an existing file, and is then removed, as
+/// it is when anything fails. A file is therefore under `path` only when it
+/// is whole. Only the staging file this call created is removed: a candidate
+/// that is taken is another writer's, or was left by one, and is not touched.
+///
+/// An error of the kind [`io::ErrorKind::AlreadyExists`] is about `path`
+/// alone. Finding every candidate taken is an error of another kind.
+fn publish_staged(
+    path: &Path,
+    bytes: &[u8],
+    candidates: impl IntoIterator<Item = PathBuf>,
+) -> io::Result<()> {
+    let (staged, mut file) = create_staging(candidates)?;
+    let written = file
+        .write_all(bytes)
+        .and_then(|()| file.sync_all())
         .and_then(|()| fs::hard_link(&staged, path));
-    // Whatever happened, the staging file has served: the view is under its
-    // name by the link, or it is not stored.
+    drop(file);
+    // Whatever happened, the staging file has served: the bytes are under
+    // `path` by the link, or they are not published.
     let removed = fs::remove_file(&staged);
-    written.and(removed.or_else(|error| {
-        // A staging file that could not even be created is not there.
-        if error.kind() == io::ErrorKind::NotFound {
-            Ok(())
-        } else {
-            Err(error)
+    written.and(removed)
+}
+
+/// Creates the staging file under the first of `candidates` no file has, and
+/// returns it with its path. A name that is taken is passed over, unread and
+/// unchanged.
+fn create_staging(candidates: impl IntoIterator<Item = PathBuf>) -> io::Result<(PathBuf, File)> {
+    for candidate in candidates {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(file) => return Ok((candidate, file)),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error),
         }
-    }))
+    }
+    // Not `AlreadyExists`: that kind says the published file is there.
+    Err(io::Error::other(
+        "every name tried for a staging file is taken",
+    ))
 }
 
 /// Reads the stored view `hash` names, or `None` when none is stored.
@@ -461,5 +495,83 @@ fn check_view(path: &Path) -> Result<(), String> {
             "the stored local view does not match its name: its content hashes to {hash}; a \
              stored view is never edited"
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The files of `dir` by name, with their content.
+    fn files(dir: &Path) -> Vec<(String, String)> {
+        let mut found: Vec<(String, String)> = fs::read_dir(dir)
+            .expect("lists")
+            .map(|entry| {
+                let entry = entry.expect("an entry");
+                (
+                    entry.file_name().to_string_lossy().into_owned(),
+                    fs::read_to_string(entry.path()).expect("reads"),
+                )
+            })
+            .collect();
+        found.sort();
+        found
+    }
+
+    fn pair(name: &str, content: &str) -> (String, String) {
+        (name.to_owned(), content.to_owned())
+    }
+
+    #[test]
+    fn a_staging_name_that_is_taken_is_passed_over_and_its_file_is_left_as_it_is() {
+        // Arrange: the first candidate is another writer's staging file.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("view.json");
+        let taken = dir.path().join(".view.json.staged-1-0");
+        let free = dir.path().join(".view.json.staged-1-1");
+        fs::write(&taken, "half of another view").expect("the file writes");
+
+        // Act
+        publish_staged(&path, b"whole", [taken, free]).expect("the second name is free");
+
+        // Assert: published through the second, which is gone; the first
+        // was neither written nor removed.
+        assert_eq!(
+            files(dir.path()),
+            [
+                pair(".view.json.staged-1-0", "half of another view"),
+                pair("view.json", "whole"),
+            ]
+        );
+    }
+
+    #[test]
+    fn finding_every_staging_name_taken_is_an_error_that_is_not_about_the_published_file() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("view.json");
+        let taken = dir.path().join(".view.json.staged-1-0");
+        fs::write(&taken, "another writer's").expect("the file writes");
+
+        let error =
+            publish_staged(&path, b"whole", [taken]).expect_err("no name is left to stage under");
+
+        // `AlreadyExists` would be read as "the view is stored already".
+        assert_ne!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+        assert_eq!(
+            files(dir.path()),
+            [pair(".view.json.staged-1-0", "another writer's")]
+        );
+    }
+
+    #[test]
+    fn a_published_file_that_is_there_is_not_replaced_and_the_staging_file_is_removed() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let path = dir.path().join("view.json");
+        fs::write(&path, "there first").expect("the file writes");
+
+        let error = publish_new(&path, b"whole").expect_err("the name is taken");
+
+        assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{error}");
+        assert_eq!(files(dir.path()), [pair("view.json", "there first")]);
     }
 }

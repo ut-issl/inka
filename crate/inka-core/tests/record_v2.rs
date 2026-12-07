@@ -490,6 +490,42 @@ fn a_record_of_another_version_says_so_however_it_is_read() {
     assert!(error.to_string().contains("unknown field"), "{error}");
 }
 
+#[test]
+fn a_key_given_twice_is_refused_however_the_record_is_read() {
+    // Arrange: two `frontend` keys, each with a value the layout takes.
+    let good = line_of(fields("iwata"));
+    let twice = good.replace(
+        "\"frontend\":\"review\",",
+        "\"frontend\":\"review\",\"frontend\":\"serve\",",
+    );
+    assert_ne!(twice, good);
+
+    // Act: as a stored line, from a file of the store, as text, and from a
+    // reader.
+    let from_line = Record::from_line(&twice).expect_err("a key is there twice");
+    let (_, at, in_the_store, _dir) = malformed(&format!("{twice}\n"));
+    let from_text = serde_json::from_str::<Record>(&twice).expect_err("a key is there twice");
+    let from_reader =
+        serde_json::from_reader::<_, Record>(twice.as_bytes()).expect_err("a key is there twice");
+
+    // Assert: refused each time, naming the key. Neither value is taken.
+    assert_eq!(at, 1);
+    for message in [
+        from_line.to_string(),
+        in_the_store,
+        from_text.to_string(),
+        from_reader.to_string(),
+    ] {
+        assert!(message.contains("duplicate field `frontend`"), "{message}");
+    }
+    // The version is a key like any other.
+    let two_versions = good.replace("\"v\":2,", "\"v\":2,\"v\":2,");
+    assert_ne!(two_versions, good);
+    assert!(Record::from_line(&two_versions).is_err());
+    let error = serde_json::from_str::<Record>(&two_versions).expect_err("two versions");
+    assert!(error.to_string().contains("duplicate field `v`"), "{error}");
+}
+
 /// The message of the one malformed line `text` puts in `iwata.jsonl`, with
 /// the path and the line the error names.
 fn malformed(text: &str) -> (PathBuf, usize, String, tempfile::TempDir) {
