@@ -42,6 +42,7 @@
 //! approval binds to it.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
@@ -60,7 +61,7 @@ use inka_core::review::{
 use inka_core::source::{Diagnostics, Error, SourceMap};
 use inka_core::storage::WorkingTree;
 use inka_core::view::{ArgumentView, Mode, Property, ViewNode};
-use inka_core::wire::{NodeData, Status};
+use inka_core::wire::{FailingHold, NodeData, Status};
 use termtree::{GlyphPalette, Tree};
 
 use crate::check::Outcome;
@@ -303,7 +304,8 @@ pub fn run(
         Err(error) => return fail(&error.to_string(), err, color),
     };
     if matches!(request.action, Action::List) {
-        write_queue(&page.queue, screen, out)?;
+        let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+        write_queue(&page.queue, failing, screen, out)?;
         return Ok(Outcome::Ok);
     }
     let first = Reading {
@@ -469,7 +471,15 @@ fn interactive(
     }
 
     let screen = session.screen;
-    let walk = open_walk(&first.page.queue, screen, out)?;
+    // What no target shows comes first: a hold that fails the overall
+    // result is said before anything is asked.
+    let failing = first
+        .page
+        .snapshot
+        .failing_holds
+        .clone()
+        .unwrap_or_default();
+    let walk = open_walk(&first.page.queue, &failing, screen, out)?;
     if walk.is_empty() {
         return Ok(Outcome::Ok);
     }
@@ -562,14 +572,21 @@ fn interactive(
     })
 }
 
-/// Opens an interactive session: says what the walk will not ask about, and
-/// returns the targets it will, in the order of `queue`. When there are
-/// none it says so, and the session has nothing more to do.
+/// Opens an interactive session: says what the walk will not ask about —
+/// the holds in `failing`, which fail the overall result with no target to
+/// show them on, first — and returns the targets it will, in the order of
+/// `queue`. When there are none it says so, and the session has nothing
+/// more to do.
 fn open_walk(
     queue: &ReviewQueue,
+    failing: &[FailingHold],
     screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<Vec<(Mode, String)>> {
+    if !failing.is_empty() {
+        write_failing_holds(failing, screen, out)?;
+        writeln!(out)?;
+    }
     write_sections(queue, &[Group::Declined, Group::Blocked], true, screen, out)?;
     let walk: Vec<(Mode, String)> = queue
         .items
@@ -578,7 +595,14 @@ fn open_walk(
         .map(|item| (item.mode, item.id.clone()))
         .collect();
     if walk.is_empty() {
-        writeln!(out, "nothing needs a decision")?;
+        if failing.is_empty() {
+            writeln!(out, "nothing needs a decision")?;
+        } else {
+            writeln!(
+                out,
+                "no target needs a decision; the argument does not pass while the holds above stand"
+            )?;
+        }
     }
     Ok(walk)
 }
@@ -770,18 +794,39 @@ fn write_record(
 /// is listed under `Stale` even when its unapproved parent is listed above it
 /// under `Unapproved`. The interactive walk, which does not group, follows the
 /// queue's order throughout.
-fn write_queue(queue: &ReviewQueue, screen: Screen, out: &mut impl Write) -> io::Result<()> {
-    let summary = match queue.items.len() {
-        0 => "nothing needs review".to_owned(),
-        1 => "1 target needs review".to_owned(),
-        count => format!("{count} targets need review"),
+///
+/// `failing` is the holds that fail the overall result with no target to
+/// show them on. They are counted in the summary and listed last, and while
+/// there is one the list does not say that nothing needs review: no target
+/// does, and the argument does not pass.
+fn write_queue(
+    queue: &ReviewQueue,
+    failing: &[FailingHold],
+    screen: Screen,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let mut summary = match (queue.items.len(), failing.is_empty()) {
+        (0, true) => "nothing needs review".to_owned(),
+        (0, false) => "no target needs review".to_owned(),
+        (1, _) => "1 target needs review".to_owned(),
+        (count, _) => format!("{count} targets need review"),
     };
-    if queue.blocked.is_empty() {
-        writeln!(out, "{summary}")?;
-    } else {
-        writeln!(out, "{summary}, {} blocked", queue.blocked.len())?;
+    if !queue.blocked.is_empty() {
+        let _ = write!(summary, ", {} blocked", queue.blocked.len());
     }
+    match failing.len() {
+        0 => {}
+        1 => summary.push_str(", 1 hold fails the overall result"),
+        count => {
+            let _ = write!(summary, ", {count} holds fail the overall result");
+        }
+    }
+    writeln!(out, "{summary}")?;
     if queue.items.is_empty() && queue.blocked.is_empty() {
+        if !failing.is_empty() {
+            writeln!(out)?;
+            write_failing_holds(failing, screen, out)?;
+        }
         return Ok(());
     }
     writeln!(out)?;
@@ -797,7 +842,51 @@ fn write_queue(queue: &ReviewQueue, screen: Screen, out: &mut impl Write) -> io:
         false,
         screen,
         out,
-    )
+    )?;
+    if !failing.is_empty() {
+        writeln!(out)?;
+        write_failing_holds(failing, screen, out)?;
+    }
+    Ok(())
+}
+
+/// The holds that fail the overall result, one to a line: the identifier a
+/// release names the hold by, who placed it, on what, why, and why it fails.
+/// Shown, not acted on: nothing here releases a hold or places it elsewhere.
+fn write_failing_holds(
+    failing: &[FailingHold],
+    screen: Screen,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let heading = format!("Holds that fail the overall result ({})", failing.len());
+    writeln!(
+        out,
+        "{}",
+        screen.group(Group::Declined).bold().apply_to(heading)
+    )?;
+    for hold in failing {
+        let place = if hold.in_force_on.is_empty() {
+            "in force on no node".to_owned()
+        } else {
+            format!("in force on {}", sanitize(&hold.in_force_on.join(", ")))
+        };
+        writeln!(
+            out,
+            "  {} by {} on {}: {} ({place})",
+            sanitize(&hold.id),
+            sanitize(&hold.approver),
+            sanitize(&hold.target),
+            sanitize(&hold.comment),
+        )?;
+        writeln!(
+            out,
+            "    {}",
+            screen
+                .dim()
+                .apply_to(sanitize(&crate::eval::why_a_hold_fails(&hold.lost_at)))
+        )?;
+    }
+    Ok(())
 }
 
 /// One line of a section: the target, and what its state adds to the heading.
@@ -1585,6 +1674,61 @@ mod tests {
                 "{transcript}"
             );
         }
+    }
+
+    #[test]
+    fn a_hold_that_fails_the_overall_result_is_said_at_the_start_of_a_session() {
+        // Arrange: a project of format 2 whose root bob holds.
+        let dir = project_with(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+        );
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            text.replace(
+                "name = \"review-scenario\"",
+                "name = \"review-scenario\"\nformat = 2",
+            ),
+        )
+        .expect("the manifest writes");
+        // The leaf is skipped, the root declined.
+        let (_, bob) = run_interactive_as("bob", dir.path(), b"s\nd\ntoo strong\n");
+        assert!(bob.contains("recorded hold of objective:root"), "{bob}");
+
+        // Act: the root is replaced by another, of another name and text,
+        // and alice approves everything there is.
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            "objective other {\n    ```\n    another claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+        )
+        .expect("the argument writes");
+        let (_, approving) = run_interactive_as("alice", dir.path(), b"a\na\n");
+        let (_, alice) = run_interactive_as("alice", dir.path(), b"");
+        let (_, carol) = run_interactive_as("carol", dir.path(), b"q\n");
+
+        // Assert: the hold is said first, before anything is asked, in a
+        // session with targets and in one without. A session with nothing
+        // to decide does not say that nothing needs a decision and stop
+        // there: the argument does not pass.
+        let heading = "Holds that fail the overall result (1)\n  sha256:";
+        let hold = " by bob on objective:root: too strong (in force on no node)\n    \
+                    no node is left for it to be in force on\n";
+        for transcript in [&approving, &alice, &carol] {
+            assert!(transcript.starts_with(heading), "{transcript}");
+            assert!(transcript.contains(hold), "{transcript}");
+        }
+        assert!(
+            alice.ends_with(
+                "\nno target needs a decision; the argument does not pass while the holds above \
+                 stand\n"
+            ),
+            "{alice}"
+        );
+        assert!(!alice.contains("nothing needs a decision"), "{alice}");
+        assert!(carol.contains("[1/2] fiat:leaf"), "{carol}");
     }
 
     #[test]

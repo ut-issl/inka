@@ -145,12 +145,22 @@ impl Placement {
 /// number of paths, which doubles with every layer that has two listers.
 ///
 /// The `ancestors` inka writes are those of an argument, which has no cycle.
-/// A record that has one all the same is read as follows, so that the climb
-/// ends: a recorded lister the climb is already climbing from — one on the
-/// way from the held node to where it stands — is not a lister to climb to,
-/// and a node all of whose recorded listers are such is where a path is
-/// lost. Listers are taken in byte order, so the reading is the same every
-/// time.
+/// A record that was edited by hand or merged may have one all the same,
+/// and a hold must not lapse quietly because of it. Such a record is read in
+/// favour of failure, by a rule that does not depend on the way the climb
+/// takes: every node that is gone, is reached by the climb, and lies on a
+/// cycle of the recorded edges among the nodes the climb climbs from — the
+/// held node and those that are gone — is where a path is lost, whether or
+/// not something else is recorded above it. A node that is recorded as
+/// listing itself is on a cycle. What the climb reaches is not changed by a
+/// cycle: a lister that still exists takes the hold or ends the climb as it
+/// does anywhere.
+///
+/// Climbing path by path, never to a node the path has passed, loses a path
+/// at a node only when every lister recorded for it is on the path to it,
+/// and such a node lies on a cycle; so this rule fails a hold whenever that
+/// one does, and where there is no cycle the two are the same. The cycles
+/// are found in the same single pass, in time linear in the recorded edges.
 #[must_use]
 pub fn place(hold: &Record, current: &Current) -> Placement {
     Climb::new(hold, current).run().0
@@ -206,52 +216,91 @@ impl<'a> Climb<'a> {
     }
 
     /// The placement, and how many nodes were climbed from.
+    ///
+    /// One depth-first pass without recursion over the nodes that are
+    /// climbed from, which also finds the cycles among them: it is Tarjan's
+    /// search for strongly connected components, and a node is on a cycle
+    /// when its component has more than one node or it lists itself.
     fn run(&self) -> (Placement, usize) {
         let mut placement = Placement {
             in_force_on: self.successors.iter().map(|&id| id.to_owned()).collect(),
             lost_at: Vec::new(),
         };
-        // Depth first, without recursion. Each frame is a node being
-        // climbed from and how many of its listers have been taken; the
-        // frames are the way from the held node to the top one.
-        let mut on_the_way: HashSet<&str> = HashSet::from([self.addressed]);
-        let mut climbed: HashSet<&str> = HashSet::from([self.addressed]);
+        // The order each node was first climbed from, and for each the
+        // earliest such node its climb comes back to.
+        let mut entered: HashMap<&str, usize> = HashMap::from([(self.addressed, 0)]);
+        let mut earliest: HashMap<&str, usize> = HashMap::from([(self.addressed, 0)]);
+        // The nodes whose component is not complete yet, in the order they
+        // were entered.
+        let mut open: Vec<&str> = vec![self.addressed];
+        let mut is_open: HashSet<&str> = HashSet::from([self.addressed]);
+        let mut lists_itself: HashSet<&str> = HashSet::new();
+        // Each frame is a node being climbed from and how many of its
+        // listers have been taken.
         let mut frames: Vec<(&str, usize)> = vec![(self.addressed, 0)];
         while let Some(frame) = frames.last_mut() {
             let (from, taken) = *frame;
             let listers = self.listers.get(from).map_or(&[][..], Vec::as_slice);
-            if taken == 0
-                && from != self.addressed
-                && listers.iter().all(|lister| on_the_way.contains(lister))
-            {
-                // Nothing is recorded above this node that the climb is not
-                // already climbing from: a path runs out here. For the held
-                // node itself that is no path at all.
+            if taken == 0 && from != self.addressed && listers.is_empty() {
+                // Nothing is recorded above this node: a path runs out
+                // here. For the held node itself that is no path at all.
                 placement.lost_at.push(from.to_owned());
             }
-            let Some(&lister) = listers.get(taken) else {
-                on_the_way.remove(from);
-                frames.pop();
-                continue;
-            };
-            frame.1 += 1;
-            if on_the_way.contains(lister) {
-                // A cycle in the record: not a lister to climb to.
-            } else if self.current.exists(lister) {
-                let lists_a_successor = self.current.lists[lister]
-                    .iter()
-                    .any(|listed| self.successors.contains(listed.as_str()));
-                if !lists_a_successor {
-                    placement.in_force_on.insert(lister.to_owned());
+            if let Some(&lister) = listers.get(taken) {
+                frame.1 += 1;
+                if lister == from {
+                    lists_itself.insert(from);
+                } else if let Some(&seen) = entered.get(lister) {
+                    // Climbed from already. When its component is still
+                    // open the climb has come back to it: a cycle.
+                    if is_open.contains(lister) {
+                        let low = earliest.get_mut(from).expect("entered");
+                        *low = (*low).min(seen);
+                    }
+                } else if self.current.exists(lister) {
+                    let lists_a_successor = self.current.lists[lister]
+                        .iter()
+                        .any(|listed| self.successors.contains(listed.as_str()));
+                    if !lists_a_successor {
+                        placement.in_force_on.insert(lister.to_owned());
+                    }
+                } else {
+                    let order = entered.len();
+                    entered.insert(lister, order);
+                    earliest.insert(lister, order);
+                    open.push(lister);
+                    is_open.insert(lister);
+                    frames.push((lister, 0));
                 }
-            } else if climbed.insert(lister) {
-                on_the_way.insert(lister);
-                frames.push((lister, 0));
+                continue;
+            }
+            // Every lister of `from` is taken.
+            frames.pop();
+            let low = earliest[from];
+            if let Some(&(below, _)) = frames.last() {
+                let of_below = earliest.get_mut(below).expect("entered");
+                *of_below = (*of_below).min(low);
+            }
+            if low == entered[from] {
+                // `from` closes a component: itself and whatever was
+                // entered after it and is still open.
+                let start = open
+                    .iter()
+                    .rposition(|&node| node == from)
+                    .expect("an open node");
+                let component = open.split_off(start);
+                let on_a_cycle = component.len() > 1 || lists_itself.contains(from);
+                for node in component {
+                    is_open.remove(node);
+                    if on_a_cycle && node != self.addressed {
+                        placement.lost_at.push(node.to_owned());
+                    }
+                }
             }
         }
         placement.lost_at.sort_unstable();
         placement.lost_at.dedup();
-        (placement, climbed.len())
+        (placement, entered.len())
     }
 }
 
@@ -625,6 +674,33 @@ mod tests {
         }
     }
 
+    /// The argument now, drawn from `sequence`: each of `nodes` recorded
+    /// nodes is there or gone; those there list some of the others, and
+    /// some have the held text.
+    fn drawn(sequence: &mut Sequence, nodes: usize, hold: &Record) -> Current {
+        let id = |index: usize| format!("n{index}");
+        let mut current = Current::default();
+        for index in 0..nodes {
+            if sequence.one_in(2) {
+                continue;
+            }
+            let listed = (0..nodes)
+                .filter(|&other| other != index && sequence.one_in(4))
+                .map(id)
+                .collect();
+            current.ids.push(id(index));
+            current.lists.insert(id(index), listed);
+            if sequence.one_in(5) {
+                current
+                    .by_text
+                    .entry((Mode::Fiat, hold.view_hash()))
+                    .or_default()
+                    .push(id(index));
+            }
+        }
+        current
+    }
+
     #[test]
     fn the_climb_agrees_with_climbing_path_by_path_on_every_history_without_a_cycle() {
         let mut sequence = Sequence(412);
@@ -645,27 +721,7 @@ mod tests {
                 }
             }
             let hold = hold(ancestors);
-            // The argument now: each recorded node is there or gone; those
-            // there list some of the others, and some have the held text.
-            let mut current = Current::default();
-            for index in 0..nodes {
-                if sequence.one_in(2) {
-                    continue;
-                }
-                let listed = (0..nodes)
-                    .filter(|&other| other != index && sequence.one_in(4))
-                    .map(id)
-                    .collect();
-                current.ids.push(id(index));
-                current.lists.insert(id(index), listed);
-                if sequence.one_in(5) {
-                    current
-                        .by_text
-                        .entry((Mode::Fiat, hold.view_hash()))
-                        .or_default()
-                        .push(id(index));
-                }
-            }
+            let current = drawn(&mut sequence, nodes, &hold);
 
             // Act
             let expected = place_path_by_path(&hold, &current);
@@ -680,5 +736,55 @@ mod tests {
         // The cases are not all of one kind.
         assert!(with_a_lost_path > 400, "{with_a_lost_path}");
         assert!(with_a_climbed_lister > 400, "{with_a_climbed_lister}");
+    }
+
+    #[test]
+    fn on_a_history_with_a_cycle_the_climb_fails_a_hold_whenever_path_by_path_does() {
+        let mut sequence = Sequence(509);
+        let mut stricter = 0;
+        let mut failing = 0;
+        let mut the_same = 0;
+        for case in 0..6000 {
+            // Arrange: up to seven recorded nodes, any of which may be
+            // recorded as listing any other, or itself: cycles are common,
+            // entered by one way or by several.
+            let nodes = 2 + usize::try_from(sequence.next() % 6).expect("small");
+            let id = |index: usize| format!("n{index}");
+            let mut ancestors = Vec::new();
+            for lister in 0..nodes {
+                for listed in 0..nodes {
+                    if sequence.one_in(if lister == listed { 12 } else { 4 }) {
+                        ancestors.push([id(lister), id(listed)]);
+                    }
+                }
+            }
+            let hold = hold(ancestors);
+            let current = drawn(&mut sequence, nodes, &hold);
+
+            // Act
+            let expected = place_path_by_path(&hold, &current);
+            let (found, climbed) = Climb::new(&hold, &current).run();
+
+            // Assert: the hold is in force on the same nodes; every place
+            // the path-by-path rule loses a path is one this rule does; and
+            // so the hold fails whenever it failed.
+            let shown = format!("case {case}: {:?}", hold.ancestors());
+            assert_eq!(found.in_force_on, expected.in_force_on, "{shown}");
+            for lost in &expected.lost_at {
+                assert!(found.lost_at.contains(lost), "{shown}: `{lost}`");
+            }
+            assert!(!expected.fails() || found.fails(), "{shown}");
+            assert!(climbed <= nodes, "{shown}: each node at most once");
+            // The same every time, and in order.
+            assert_eq!(Climb::new(&hold, &current).run().0, found, "{shown}");
+            assert!(found.lost_at.is_sorted(), "{shown}");
+            stricter += usize::from(found.lost_at.len() > expected.lost_at.len());
+            failing += usize::from(expected.fails());
+            the_same += usize::from(found == expected);
+        }
+        // The cases are not all of one kind.
+        assert!(stricter > 300, "{stricter}");
+        assert!(failing > 1000, "{failing}");
+        assert!(the_same > 1000, "{the_same}");
     }
 }

@@ -77,8 +77,37 @@ pub struct Snapshot {
     /// ready together, sorted block-ID order decides.
     pub order: Vec<String>,
     pub queue: QueueData,
+    /// The holds that fail the overall result though no node is theirs to
+    /// fail: each is in force on no node, or a path of its climb was lost.
+    /// `inka eval` fails for them, and no target in the queue shows them, so
+    /// a review is told of them here. `None`, and left out of the JSON, when
+    /// there is none, as for every project of format 1, whose page is
+    /// spelled as it was before the field existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub failing_holds: Option<Vec<FailingHold>>,
     /// Suspicions raised while loading; the argument stands despite them.
     pub warnings: Vec<Finding>,
+}
+
+/// A hold that has not been released and fails the overall result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FailingHold {
+    /// The identifier of the hold record, which a release names it by.
+    pub id: String,
+    /// Who placed it, as the name was entered on the hold.
+    pub approver: String,
+    /// What it was placed on when it was recorded, `<kind>:<id>`.
+    pub target: String,
+    /// Why it was placed.
+    pub comment: String,
+    /// The ids of the nodes it is in force on. Empty when it is in force on
+    /// no node, which is one of the two ways a hold fails.
+    pub in_force_on: Vec<String>,
+    /// The ids of the recorded nodes at which a path of its climb was lost,
+    /// which is the other. Each is gone from the argument.
+    pub lost_at: Vec<String>,
 }
 
 /// One node with everything any surface shows of it.
@@ -556,6 +585,22 @@ pub(crate) fn snapshot(
             .map(|&index| view.nodes[index].id.clone())
             .collect(),
         queue: queue_data(queue),
+        failing_holds: Some(
+            evaluation
+                .holds
+                .iter()
+                .filter(|hold| hold.fails)
+                .map(|hold| FailingHold {
+                    id: hold.id.clone(),
+                    approver: hold.approver.clone(),
+                    target: hold.target.clone(),
+                    comment: hold.comment.clone(),
+                    in_force_on: hold.in_force_on.clone(),
+                    lost_at: hold.lost_at.clone(),
+                })
+                .collect::<Vec<_>>(),
+        )
+        .filter(|holds| !holds.is_empty()),
         warnings: warning_findings(source_map, warnings),
     }
 }

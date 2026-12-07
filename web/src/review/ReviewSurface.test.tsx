@@ -7,6 +7,7 @@ import aocsPage from '../../fixtures/aocs.page.json'
 import type { Snapshot } from '../generated/Snapshot'
 import { viewOf } from '../model/view'
 import { edge, node, snapshot } from '../test/factory'
+import { expectInert, PAYLOADS } from '../test/hostile'
 import { ReviewSurface } from './ReviewSurface'
 
 function renderAt(path: string, page: Snapshot) {
@@ -101,6 +102,100 @@ describe('ReviewSurface', () => {
         'no imported test evidence provides `tests/x.rs`; on hold by iwata, sato until a release of the hold',
       ),
     ).toBeInTheDocument()
+  })
+
+  test('says of a hold that fails the overall result what it is and why, with nothing left to decide', () => {
+    // Arrange: every node approved, and a hold in force on no node.
+    const page = snapshot([node('root', { mode: 'objective', root: true }), node('leaf'), edge('root', 'leaf')])
+    page.queue = { walk: [], groups: [] }
+    page.failing_holds = [
+      {
+        id: 'sha256:aa11',
+        approver: 'sato',
+        target: 'objective:gone',
+        comment: 'too strong',
+        in_force_on: [],
+        lost_at: [],
+      },
+      {
+        id: 'sha256:bb22',
+        approver: 'Abe@Example.com',
+        target: 'fiat:held',
+        comment: 'not shown',
+        in_force_on: ['leaf'],
+        lost_at: ['first', 'second'],
+      },
+    ]
+
+    // Act
+    renderAt('/review', page)
+
+    // Assert: both holds, by their identifiers, and why each fails; and the
+    // page does not say that nothing needs a decision and leave it there.
+    const holds = screen.getByRole('alert', { name: 'Holds that fail the overall result' })
+    expect(within(holds).getByText('2 holds fail the overall result')).toBeInTheDocument()
+    expect(
+      within(holds).getByText('sha256:aa11 by sato on objective:gone: too strong (in force on no node)'),
+    ).toBeInTheDocument()
+    expect(within(holds).getByText('no node is left for it to be in force on')).toBeInTheDocument()
+    expect(
+      within(holds).getByText('sha256:bb22 by Abe@Example.com on fiat:held: not shown (in force on leaf)'),
+    ).toBeInTheDocument()
+    expect(
+      within(holds).getByText('what listed its node is gone, and the climb from it is lost at first, second'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('Nothing needs a decision.')).not.toBeInTheDocument()
+    expect(
+      screen.getByText('No target needs a decision; the argument does not pass while the holds above stand.'),
+    ).toBeInTheDocument()
+  })
+
+  test('shows no holds and says nothing needs a decision on a page that has none', () => {
+    const page = snapshot([node('root', { mode: 'objective', root: true })])
+    page.queue = { walk: [], groups: [] }
+
+    renderAt('/review', page)
+
+    expect(screen.queryByRole('alert', { name: 'Holds that fail the overall result' })).not.toBeInTheDocument()
+    expect(screen.getByText('Nothing needs a decision.')).toBeInTheDocument()
+  })
+
+  test.each(PAYLOADS)('shows %s as text wherever a failing hold can put it', (_name, payload) => {
+    // Arrange: the payload in everything a hold record says, shown above a
+    // target and above an empty walk.
+    const page = queued()
+    page.failing_holds = [
+      {
+        id: payload,
+        approver: payload,
+        target: payload,
+        comment: payload,
+        in_force_on: [payload],
+        lost_at: [payload],
+      },
+    ]
+    const empty = snapshot([node('root', { mode: 'objective', root: true })])
+    empty.queue = { walk: [], groups: [] }
+    empty.failing_holds = page.failing_holds
+
+    for (const each of [page, empty]) {
+      // Act
+      const { unmount } = render(
+        <MemoryRouter initialEntries={['/review']}>
+          <Routes>
+            <Route path="/review/:id?" element={<ReviewSurface snapshot={each} nodes={viewOf(each).nodes} />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+
+      // Assert: on screen, and nothing in it can run or load. The surface
+      // has a field of its own beside it, so it is the holds that are held
+      // to it, and the payload that is looked for as text.
+      const holds = screen.getByRole('alert', { name: 'Holds that fail the overall result' })
+      expectInert(holds)
+      expect(holds.textContent).toContain(payload)
+      unmount()
+    }
   })
 
   test('opens on the first target of the walk, with its place and what remains', () => {

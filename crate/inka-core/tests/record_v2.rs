@@ -1807,6 +1807,10 @@ fn a_node_on_neither_side_is_blocked_in_the_queue_of_format_2_and_offered_in_for
     let (orphan, _, queue) = state_of(one.path());
     assert_eq!(orphan, Some(ReviewState::Unapproved));
     assert!(queue.walk.iter().any(|id| id == "orphan"), "{queue:?}");
+    // A page of format 1 has no holds, and is spelled without their list.
+    let sent =
+        serde_json::to_string(&wire::page(one.path(), Some("iwata"))).expect("a page serializes");
+    assert!(!sent.contains("failing_holds"), "{sent}");
     assert_eq!(
         approve_from_the_page(one.path(), "orphan"),
         DecisionResponse::Recorded

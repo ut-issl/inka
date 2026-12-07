@@ -1249,7 +1249,7 @@ fn two_removed_listers_that_share_a_removed_lister_reach_what_is_above_it() {
 }
 
 #[test]
-fn recorded_ancestors_that_form_a_cycle_end_the_climb_where_it_closes() {
+fn recorded_ancestors_that_form_a_cycle_end_the_climb_and_lose_a_path_at_each_node_on_it() {
     // Arrange: what inka never writes — `m1` lists the held node, `m2`
     // lists `m1`, and `m1` lists `m2`. None of them exists.
     let (project, hold) = a_held_leaf();
@@ -1268,21 +1268,82 @@ fn recorded_ancestors_that_form_a_cycle_end_the_climb_where_it_closes() {
         &[("m1", "leaf"), ("m2", "m1"), ("m1", "m2"), ("root", "m1")],
     );
 
-    // Act & Assert: each ends. A node whose only recorded listers are on
-    // the way to it is where the path is lost.
+    // Act & Assert: each ends, and every node that is gone and on a cycle
+    // is where a path is lost. The held node is not such a place.
     let lost_at = |record: &Record| project.place(record).0.lost_at;
-    assert_eq!(lost_at(&looped), ["m2"]);
+    assert_eq!(lost_at(&looped), ["m1", "m2"]);
     assert_eq!(lost_at(&itself), ["m1"]);
     assert_eq!(lost_at(&through_the_held), ["m1"]);
+    // The way out is taken — the root has the hold — and the hold fails
+    // all the same: the record is not one an argument gives.
     let (placement, climbed) = project.place(&with_a_way_out);
     assert_eq!(
         placement,
         Placement {
             in_force_on: ["root".to_owned()].into(),
-            lost_at: vec!["m2".to_owned()],
+            lost_at: vec!["m1".to_owned(), "m2".to_owned()],
         }
     );
+    assert!(placement.fails());
     assert_eq!(climbed, 3);
+}
+
+#[test]
+fn a_cycle_entered_by_two_recorded_ways_fails_the_hold_whichever_is_climbed_first() {
+    // Arrange: `a` and `b` both list the held node and each other, and the
+    // surviving root lists `b`. By way of `a` the climb comes to the root
+    // through `b`; by way of `b` it comes to `a`, whose only lister is `b`,
+    // already passed.
+    let (project, hold) = a_held_leaf();
+    project.write(&[
+        block("objective", "root", "the claim", &["other"], &[]),
+        fiat("other", "beside it"),
+    ]);
+    let edges = [
+        ("a", "leaf"),
+        ("b", "leaf"),
+        ("b", "a"),
+        ("a", "b"),
+        ("root", "b"),
+    ];
+
+    // Act
+    let (placement, climbed) = project.place(&with_ancestors(&hold, &edges));
+
+    // Assert: the hold reaches the root, and does not pass for sound: a
+    // path is lost at `a`, as climbing path by path finds, and at `b`,
+    // which is on the cycle with it.
+    assert_eq!(
+        placement,
+        Placement {
+            in_force_on: ["root".to_owned()].into(),
+            lost_at: vec!["a".to_owned(), "b".to_owned()],
+        }
+    );
+    assert!(placement.fails());
+    assert_eq!(climbed, 3);
+
+    // The same with the names the other way round, so that the other way
+    // is climbed first: nothing depends on the order.
+    let mirrored = [
+        ("b", "leaf"),
+        ("a", "leaf"),
+        ("a", "b"),
+        ("b", "a"),
+        ("root", "a"),
+    ];
+    let (placement, _) = project.place(&with_ancestors(&hold, &mirrored));
+    assert_eq!(placement.lost_at, ["a", "b"]);
+    assert_eq!(placement.in_force_on, ["root".to_owned()].into());
+
+    // Through the evaluation: the hold is listed as failing.
+    records::append(&project.store(), &with_ancestors(&hold, &edges)).expect("the record appends");
+    let evaluation = project.evaluate();
+    let failing: Vec<&HoldStanding> = evaluation.holds.iter().filter(|hold| hold.fails).collect();
+    assert_eq!(failing.len(), 1, "{:?}", evaluation.holds);
+    assert_eq!(failing[0].lost_at, ["a", "b"]);
+    assert_eq!(failing[0].in_force_on, ["root"]);
+    assert!(!evaluation.is_clean());
 }
 
 // --- Order in the file, and one hold among several --------------------------
@@ -1973,6 +2034,97 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
 }
 
 // --- What the review surfaces are handed -----------------------------------
+
+/// The page of the project for `reviewer`, as it is sent.
+fn sent_page(project: &Project, reviewer: &str) -> serde_json::Value {
+    serde_json::to_value(inka_core::wire::page(project.dir.path(), Some(reviewer)))
+        .expect("a page serializes")
+}
+
+#[test]
+fn the_page_carries_a_hold_that_fails_the_overall_result_when_no_target_shows_it() {
+    // Arrange: the root held, then replaced by another root under another
+    // name and with another text, and every node approved.
+    let mut project = Project::new(&[
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    let hold = project.hold("bob", "root", "too strong");
+    project.write(&[
+        block("objective", "other", "another claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    project.approve_all("alice");
+
+    // Act
+    let evaluation = project.evaluate();
+    let page = sent_page(&project, "alice");
+
+    // Assert: every node is established and nothing is left for alice to
+    // judge, and the argument does not pass. The page says why: the hold,
+    // by its identifier, with who placed it, on what, and that it is in
+    // force on no node. The count of established nodes is what it was.
+    assert_eq!(established(&evaluation), ["leaf", "other"]);
+    assert!(!evaluation.is_clean());
+    assert_eq!(page["established"], 2);
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["queue"]["walk"], serde_json::json!([]));
+    assert_eq!(
+        page["failing_holds"],
+        serde_json::json!([{
+            "id": hold.id().to_string(),
+            "approver": "bob",
+            "target": "objective:root",
+            "comment": "too strong",
+            "in_force_on": [],
+            "lost_at": [],
+        }])
+    );
+    assert_eq!(project.queue(Some("alice")).items, []);
+
+    // Act: the hold is released.
+    project.release("carol", &hold);
+
+    // Assert: nothing fails, and the page is spelled without the list.
+    assert!(project.evaluate().is_clean());
+    let page = sent_page(&project, "alice");
+    assert!(page.get("failing_holds").is_none(), "{page}");
+    assert_eq!(page["established"], 2);
+}
+
+#[test]
+fn the_page_says_where_the_climb_of_a_failing_hold_was_lost_and_leaves_out_a_sound_hold() {
+    // Arrange: D held under A and B, B under P.
+    let (project, hold) = dabp_held();
+
+    // Assert: in force on D and nothing lost — the hold is on the page as
+    // the state of D, and is not listed as failing.
+    let page = sent_page(&project, "carol");
+    assert!(page.get("failing_holds").is_none(), "{page}");
+
+    // Act: D is renamed with its text kept, and every node recorded above
+    // it is gone.
+    project.write(&[
+        block("objective", "N", "a new claim", &["E", "x", "y"], &[]),
+        fiat("E", "the held text"),
+        fiat("x", "beside D under A"),
+        fiat("y", "beside B under P"),
+    ]);
+
+    // Assert: in force on E, and failing for the paths lost at A and P.
+    let page = sent_page(&project, "carol");
+    assert_eq!(
+        page["failing_holds"],
+        serde_json::json!([{
+            "id": hold.id().to_string(),
+            "approver": "bob",
+            "target": "fiat:D",
+            "comment": "D is not shown",
+            "in_force_on": ["E"],
+            "lost_at": ["A", "P"],
+        }])
+    );
+}
 
 #[test]
 fn the_served_page_and_the_queue_show_a_hold_as_a_decline_for_now() {

@@ -629,6 +629,41 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     assert_eq!(report["holds"][0]["target"], "objective:root");
     assert_eq!(report["holds"][0]["fails"], true);
     assert_eq!(report["holds"][0]["in_force_on"], serde_json::json!([]));
+
+    // The review says so too. Alice has approved every node, so no target
+    // is hers to judge; the list does not say that nothing needs review,
+    // and names the hold with its identifier and why it fails.
+    let id = report["holds"][0]["id"].as_str().expect("an identifier");
+    review(dir.path(), "alice")
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(format!(
+            "no target needs review, 1 hold fails the overall result\n\n\
+             Holds that fail the overall result (1)\n  \
+             {id} by bob on objective:root: too strong (in force on no node)\n    \
+             no node is left for it to be in force on\n"
+        ));
+    // For a reviewer with targets left, the hold follows the sections.
+    let listed = review(dir.path(), "carol")
+        .arg("--list")
+        .output()
+        .expect("the command runs");
+    let listed = String::from_utf8(listed.stdout).expect("the list is text");
+    assert!(
+        listed.starts_with(
+            "2 targets need review, 1 hold fails the overall result\n\nApproved by others (2)\n"
+        ),
+        "{listed}"
+    );
+    assert!(
+        listed.ends_with(&format!(
+            "\nHolds that fail the overall result (1)\n  \
+             {id} by bob on objective:root: too strong (in force on no node)\n    \
+             no node is left for it to be in force on\n"
+        )),
+        "{listed}"
+    );
 }
 
 #[test]
@@ -724,9 +759,22 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
             "holds that fail the overall result:\n",
         ))
         .stdout(predicate::str::contains(
-            "on fiat:held: what listed its node is gone, and nothing is recorded above first, second\n",
+            "on fiat:held: what listed its node is gone, and the climb from it is lost at first, second\n",
         ))
         .stdout(predicate::str::contains("no node is left").not());
+    // The review names the same hold, where it is in force, and where its
+    // climb was lost.
+    review(dir.path(), "carol")
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "1 hold fails the overall result\n",
+        ))
+        .stdout(predicate::str::contains(
+            "by bob on fiat:held: not shown (in force on kept)\n    \
+             what listed its node is gone, and the climb from it is lost at first, second\n",
+        ));
     let report: Value = serde_json::from_slice(
         &inka()
             .args(["eval", "--json"])
@@ -766,7 +814,7 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
             "by bob on fiat:held: not shown (in force on no node)",
         ))
         .stdout(predicate::str::contains(
-            "on fiat:held: what listed its node is gone, and nothing is recorded above first, second\n",
+            "on fiat:held: what listed its node is gone, and the climb from it is lost at first, second\n",
         ));
 }
 

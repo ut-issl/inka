@@ -135,17 +135,25 @@ fn write_holds(holds: &[HoldStanding], out: &mut impl Write) -> io::Result<()> {
     }
     writeln!(out, "holds that fail the overall result:")?;
     for hold in failing {
-        let why = if hold.lost_at.is_empty() {
-            "no node is left for it to be in force on".to_owned()
-        } else {
-            format!(
-                "what listed its node is gone, and nothing is recorded above {}",
-                hold.lost_at.join(", ")
-            )
-        };
+        let why = why_a_hold_fails(&hold.lost_at);
         writeln!(out, "  {} on {}: {why}", hold.id, hold.target)?;
     }
     Ok(())
+}
+
+/// Why a hold that fails the overall result does, `lost_at` being where its
+/// climb was lost: the words `inka eval` and `inka review` both give.
+pub(crate) fn why_a_hold_fails(lost_at: &[String]) -> String {
+    if lost_at.is_empty() {
+        "no node is left for it to be in force on".to_owned()
+    } else {
+        // Not "nothing is recorded above": a node on a cycle of the recorded
+        // edges is such a place too, with something recorded above it.
+        format!(
+            "what listed its node is gone, and the climb from it is lost at {}",
+            lost_at.join(", ")
+        )
+    }
 }
 
 /// The machine-readable evaluation: the counts plus the core's own
