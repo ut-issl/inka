@@ -140,7 +140,9 @@ jobs:
           tool: cargo-nextest
 
       - name: Run cargo test
-        run: cargo test --workspace --locked
+        # Every test binary runs even after one fails, so one run lists every
+        # failure of an operating system.
+        run: cargo test --workspace --locked --no-fail-fast
 
   inka-format:
     name: Check inka format

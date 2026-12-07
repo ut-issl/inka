@@ -22,3 +22,12 @@ pub fn local_fixture(name: &str) -> PathBuf {
         .join("tests/fixtures")
         .join(name)
 }
+
+/// Rendered output with the path separators of the machine written as `/`,
+/// so that one snapshot holds on every operating system: on Windows a
+/// diagnostic names `.\argument\main.inka`. For output whose only backslashes
+/// are path separators.
+#[allow(dead_code)]
+pub fn with_forward_slashes(output: &str) -> String {
+    output.replace('\\', "/")
+}
