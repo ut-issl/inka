@@ -20,7 +20,10 @@
 //! percent-encoded (`file:///c%3A/dir/a.inka`, as VS Code writes it) and the
 //! UNC host in the path (`file:////host/share/a.inka`); writing one accepts
 //! the verbatim forms `\\?\C:\…` and `\\?\UNC\host\share\…` that
-//! `std::fs::canonicalize` returns, and names them as the plain path.
+//! `std::fs::canonicalize` returns, and names them as the plain path. A UNC
+//! host named `localhost` is written in the path
+//! (`file:////localhost/share/a.inka`), because as an authority that name
+//! means this machine: `file://localhost/C:/dir/a.inka` is `C:\dir\a.inka`.
 //!
 //! Paths are compared textually throughout the server, so the two directions
 //! must round-trip: a path published here and the same path arriving in a
@@ -147,6 +150,12 @@ fn windows_uri(path: &str) -> Option<String> {
         // The share is a separator and at least one character of a name.
         if !is_unc_host(host) || share.len() < 2 {
             return None;
+        }
+        if is_this_machine(host) {
+            // As an authority, `localhost` means this machine and no UNC
+            // host, so a server of that name is written in the path, the
+            // form `windows_path` reads back as the UNC path.
+            uri.push_str("//");
         }
         encode_into(&mut uri, host, false);
         encode_into(&mut uri, share, true);
@@ -333,6 +342,41 @@ mod tests {
     }
 
     #[test]
+    fn windows_keeps_a_unc_host_named_localhost_apart_from_this_machine() {
+        // A server of that name goes into the path, verbatim form included.
+        assert_eq!(
+            windows_uri(r"\\localhost\share\a.inka").as_deref(),
+            Some("file:////localhost/share/a.inka")
+        );
+        assert_eq!(
+            windows_uri(r"\\?\UNC\localhost\share\a.inka").as_deref(),
+            Some("file:////localhost/share/a.inka")
+        );
+        assert_eq!(
+            windows_path("", "//localhost/share/a.inka").as_deref(),
+            Some(r"\\localhost\share\a.inka")
+        );
+        // As an authority it still means this machine and its drives.
+        assert_eq!(
+            windows_path("localhost", "/C:/dir/a.inka").as_deref(),
+            Some(r"C:\dir\a.inka")
+        );
+        assert_eq!(windows_path("localhost", "/share/a.inka"), None);
+    }
+
+    #[test]
+    fn windows_decodes_a_percent_encoded_host() {
+        assert_eq!(
+            windows_path("%73erver", "/share/a.inka").as_deref(),
+            Some(r"\\server\share\a.inka")
+        );
+        // Decoded, these select the device namespaces, not a server.
+        assert_eq!(windows_path("%2E", "/share/a.inka"), None);
+        assert_eq!(windows_path("%3F", "/share/a.inka"), None);
+        assert_eq!(windows_path("%zz", "/share/a.inka"), None, "no escape");
+    }
+
+    #[test]
     fn windows_refuses_uris_that_name_no_windows_path() {
         assert_eq!(windows_path("", "/home/user/a.inka"), None, "no drive");
         assert_eq!(windows_path("", "/C:a.inka"), None);
@@ -353,6 +397,8 @@ mod tests {
             r"c:\tmp\議論 project\a.inka",
             r"C:\",
             r"\\server\share\dir\a.inka",
+            r"\\localhost\share\a.inka",
+            r"\\LocalHost\share\a.inka",
         ] {
             // Act
             let uri = Uri::from_str(&windows_uri(path).expect("absolute path converts"))
