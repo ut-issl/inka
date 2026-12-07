@@ -152,10 +152,20 @@ pub fn as_counted(record: &v2::Record) -> Option<RecordV1> {
 /// Appends one v2 record to its approver's file under `records_dir`,
 /// creating directory and file as needed. Nothing existing is rewritten.
 ///
+/// An approver has one file, whatever the case their name is entered in
+/// (see [`v2::same_name`]): the record goes to the file that already has
+/// their name as its stem, the case of letters apart, and only when there is
+/// none is `<name as entered>.jsonl` created. The record itself keeps the
+/// name as entered. Should two such files be there — which only a file
+/// system that tells case apart allows, and only when something other than
+/// this put them there — the record goes to the first in the order
+/// [`load_dir`] reads them.
+///
 /// # Errors
 ///
-/// Returns [`StoreError::Write`] when the directory or file cannot be
-/// created, locked, inspected, or written.
+/// Returns [`StoreError::Read`] when the directory cannot be listed, and
+/// [`StoreError::Write`] when the directory or file cannot be created,
+/// locked, inspected, or written.
 ///
 /// # Panics
 ///
@@ -163,11 +173,48 @@ pub fn as_counted(record: &v2::Record) -> Option<RecordV1> {
 /// cannot do.
 pub fn append(records_dir: &Path, record: &v2::Record) -> Result<(), StoreError> {
     let line = serde_json::to_string(record).expect("a record serializes to JSON");
-    approvals::append_line(records_dir, record.approver(), line)
+    let owner = file_owner(records_dir, record.approver())?;
+    approvals::append_line(records_dir, &owner, line)
+}
+
+/// The stem of the file under `store`, the record directory of a project of
+/// `format`, that a record of `approver` written now goes in: what follows
+/// `<store>/` and precedes `.jsonl`. Under format 1 that is the approver's
+/// name. Under format 2 it is the name as the approver's file has it, which
+/// may differ from `approver` in the case of its letters (see [`append`]).
+/// A store that cannot be listed gives the name as entered: this is for
+/// saying where a record went or will go, and the write itself reports what
+/// is wrong with the store.
+#[must_use]
+pub fn file_stem(store: &Path, format: Format, approver: &str) -> String {
+    match format {
+        Format::V1 => approver.to_owned(),
+        Format::V2 => file_owner(store, approver).unwrap_or_else(|_| approver.to_owned()),
+    }
+}
+
+/// The stem of the file the records of `approver` go in: that of the first
+/// record file, in the order they are read, whose stem is the approver's
+/// name; the name as it is given when there is none.
+fn file_owner(records_dir: &Path, approver: &str) -> Result<String, StoreError> {
+    let existing = files_with_extension(records_dir, "jsonl")?
+        .into_iter()
+        .filter_map(|file| Some(file.file_stem()?.to_str()?.to_owned()))
+        .find(|stem| v2::same_name(stem, approver));
+    Ok(existing.unwrap_or_else(|| approver.to_owned()))
 }
 
 /// Loads every v2 record under a records directory, file by file in sorted
 /// path order, each record once.
+///
+/// The order of the records is the order everything that asks for "the last
+/// record" goes by: files in the byte order of their paths, and the lines of
+/// a file in the order they stand. An approver has one file, so their
+/// records are in the order they were written. Where two files have the same
+/// name but for the case of its letters, they are one approver's (see
+/// [`v2::same_name`]), and that is no error: all the records of the file
+/// that sorts first — capitals before small letters — come before all those
+/// of the other.
 ///
 /// A missing directory is an empty record set. Only the `*.jsonl` entries of
 /// the directory itself are read, so the stored views beside them are not.
@@ -179,7 +226,7 @@ pub fn append(records_dir: &Path, record: &v2::Record) -> Result<(), StoreError>
 /// read, [`StoreError::MalformedLine`] when a line is not a well-formed v2
 /// record — a blank line, an unknown or missing field, a v1 record, a release
 /// without `re` — and [`StoreError::ApproverMismatch`] when a record names an
-/// approver other than the file it sits in.
+/// approver other than the one whose file it sits in.
 pub fn load_dir(records_dir: &Path) -> Result<Vec<v2::Record>, StoreError> {
     let mut seen: HashSet<RecordId> = HashSet::new();
     let mut records = Vec::new();
@@ -225,7 +272,8 @@ fn load_file(path: &Path) -> Result<Vec<v2::Record>, StoreError> {
             }
             let record =
                 v2::Record::from_line(line).map_err(|error| malformed(error.to_string()))?;
-            if record.approver() != owner {
+            // The file is the approver's whatever the case either is in.
+            if !v2::same_name(record.approver(), &owner) {
                 return Err(StoreError::ApproverMismatch {
                     path: path.to_owned(),
                     line: line_number,

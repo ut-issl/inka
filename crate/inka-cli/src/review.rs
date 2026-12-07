@@ -349,7 +349,13 @@ fn single(
             session.screen
         ),
         records::store_name(argument.view.format),
-        context.approver
+        // The file the record is in, which under format 2 may spell the
+        // approver's name in another case than it was given in.
+        records::file_stem(
+            context.approvals_dir,
+            argument.view.format,
+            context.approver
+        )
     ))
 }
 

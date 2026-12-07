@@ -882,8 +882,8 @@ fn a_name_a_record_file_cannot_carry_is_refused_with_the_reason() {
 }
 
 #[test]
-fn every_name_the_rule_takes_is_a_name_and_case_is_not_folded() {
-    use inka_core::record::v2::approver_name;
+fn every_name_the_rule_takes_is_a_name_and_case_is_kept_as_written() {
+    use inka_core::record::v2::{approver_name, same_name};
 
     for name in [
         "iwata",
@@ -901,12 +901,178 @@ fn every_name_the_rule_takes_is_a_name_and_case_is_not_folded() {
         assert_eq!(approver_name(name), Ok(()), "{name}");
     }
 
-    // Two names that differ only in case are two approvers, with a file
-    // each where the file system tells them apart.
+    // Two names that differ only in case are one approver, and each record
+    // keeps the name as it was entered: nothing is folded, and the
+    // identifier covers the name as written.
     let lower = record(fields("iwata@example.com"));
     let upper = record(fields("Iwata@Example.com"));
-    assert_ne!(lower.approver(), upper.approver());
+    assert!(same_name(lower.approver(), upper.approver()));
+    assert_eq!(lower.approver(), "iwata@example.com");
+    assert_eq!(upper.approver(), "Iwata@Example.com");
     assert_ne!(lower.id(), upper.id());
+    // Only the case of ASCII letters is set aside.
+    assert!(same_name("IWATA", "iwata"));
+    assert!(!same_name("iwata", "iwata2"));
+    assert!(!same_name("iwata@example.com", "iwata@example.org"));
+    assert!(!same_name("a_b", "a-b"));
+}
+
+#[test]
+fn a_second_spelling_of_a_name_is_appended_to_the_file_the_approver_has() {
+    // Arrange: the approver's first record, under one spelling.
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let first = record(fields("alice@example.com"));
+    records::append(dir.path(), &first).expect("the record appends");
+
+    // Act: another under a second spelling, and a third under the first.
+    let second = record(RecordFields {
+        approver: "Alice@Example.com".to_owned(),
+        ..fields_of(Label::Hold)
+    });
+    let third = record(RecordFields {
+        approver: "alice@example.com".to_owned(),
+        ..fields_of(Label::Abstain)
+    });
+    records::append(dir.path(), &second).expect("the record appends");
+    records::append(dir.path(), &third).expect("the record appends");
+
+    // Assert: one file, named as the name was first entered, holding the
+    // three in the order they were written, each with its own spelling.
+    let names: Vec<String> = fs::read_dir(dir.path())
+        .expect("lists")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(names, ["alice@example.com.jsonl"]);
+    let loaded = records::load_dir(dir.path()).expect("the store loads");
+    assert_eq!(loaded, vec![first, second, third]);
+    let spelled: Vec<&str> = loaded.iter().map(Record::approver).collect();
+    assert_eq!(
+        spelled,
+        [
+            "alice@example.com",
+            "Alice@Example.com",
+            "alice@example.com"
+        ]
+    );
+
+    // And the other way round: a file named with capitals takes the small
+    // letters.
+    let other = tempfile::tempdir().expect("a temporary directory");
+    records::append(other.path(), &record(fields("Bob"))).expect("the record appends");
+    records::append(other.path(), &record(fields("bob"))).expect("the record appends");
+    assert!(other.path().join("Bob.jsonl").is_file());
+    assert_eq!(fs::read_dir(other.path()).expect("lists").count(), 1);
+    assert_eq!(records::load_dir(other.path()).expect("loads").len(), 2);
+}
+
+#[test]
+fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_first() {
+    // Arrange: two files for one approver, written by hand. A file system
+    // that does not tell case apart cannot hold them, and there is then
+    // nothing to test.
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let small = record(fields("alice@example.com"));
+    let capital = record(RecordFields {
+        approver: "Alice@Example.com".to_owned(),
+        ..fields_of(Label::Hold)
+    });
+    let line = |record: &Record| format!("{}\n", serde_json::to_string(record).expect("JSON"));
+    // The small letters are written first, and the later timestamp is in
+    // the file that is read first: neither decides the order.
+    fs::write(dir.path().join("alice@example.com.jsonl"), line(&small)).expect("writes");
+    fs::write(dir.path().join("Alice@Example.com.jsonl"), line(&capital)).expect("writes");
+    if fs::read_dir(dir.path()).expect("lists").count() != 2 {
+        return;
+    }
+
+    // Act
+    let loaded = records::load_dir(dir.path()).expect("two files of one approver are no error");
+
+    // Assert: files in the byte order of their names, capitals before small
+    // letters, so the record in the small-letter file is the last one.
+    assert_eq!(loaded, vec![capital.clone(), small.clone()]);
+
+    // Act: the approver writes again, under either spelling.
+    let third = record(RecordFields {
+        approver: "ALICE@example.com".to_owned(),
+        ..fields_of(Label::Abstain)
+    });
+    records::append(dir.path(), &third).expect("the record appends");
+
+    // Assert: appended to the first of the two in that order, and no third
+    // file is made.
+    assert_eq!(fs::read_dir(dir.path()).expect("lists").count(), 2);
+    let first_file = fs::read_to_string(dir.path().join("Alice@Example.com.jsonl")).expect("reads");
+    assert_eq!(first_file, format!("{}{}", line(&capital), line(&third)));
+    assert_eq!(
+        records::load_dir(dir.path()).expect("loads"),
+        vec![capital, third, small]
+    );
+}
+
+#[test]
+fn a_record_in_a_file_of_another_name_is_still_refused_and_format_1_tells_case_apart() {
+    use inka_core::record::{Record as V1, RecordFields as V1Fields};
+
+    // A name that differs by more than case is another approver's.
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    fs::write(
+        dir.path().join("alice@example.org.jsonl"),
+        format!("{}\n", line_of(fields("Alice@Example.com"))),
+    )
+    .expect("the file writes");
+    assert!(matches!(
+        records::load_dir(dir.path()).expect_err("the wrong file"),
+        StoreError::ApproverMismatch { line: 1, .. }
+    ));
+
+    // The store of format 1 keeps its rule: `Alice` is not `alice`, in the
+    // file check and in the file a record is written to.
+    let v1 = |approver: &str| {
+        V1::approve(
+            V1Fields {
+                target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
+                view_hash: VIEW_HASH.parse().expect("a valid digest"),
+                approver: approver.to_owned(),
+                key_id: approver.to_owned(),
+                timestamp: "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
+                phase: "M3".to_owned(),
+                until: None,
+                policy_hash: None,
+            },
+            None,
+        )
+        .expect("a valid v1 record")
+    };
+    let one = tempfile::tempdir().expect("a temporary directory");
+    fs::write(
+        one.path().join("alice.jsonl"),
+        format!("{}\n", serde_json::to_string(&v1("Alice")).expect("JSON")),
+    )
+    .expect("the file writes");
+    assert!(matches!(
+        approvals::load_dir(one.path()).expect_err("`Alice` is not `alice` under format 1"),
+        StoreError::ApproverMismatch { line: 1, .. }
+    ));
+    let written = tempfile::tempdir().expect("a temporary directory");
+    approvals::append(written.path(), &v1("alice")).expect("the record appends");
+    approvals::append(written.path(), &v1("Alice")).expect("the record appends");
+    let alice = fs::read_to_string(written.path().join("alice.jsonl")).expect("reads");
+    // Where the file system holds both names there are two files; where it
+    // does not, the one file is then refused when it is read. Either way
+    // nothing was redirected by name.
+    if fs::read_dir(written.path()).expect("lists").count() == 2 {
+        assert_eq!(alice.lines().count(), 1);
+        assert_eq!(approvals::load_dir(written.path()).expect("loads").len(), 2);
+    } else {
+        assert!(approvals::load_dir(written.path()).is_err());
+    }
 }
 
 #[test]

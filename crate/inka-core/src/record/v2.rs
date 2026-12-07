@@ -519,10 +519,9 @@ pub enum ApproverNameError {
 /// too, nor end with one, nor be a Windows device name such as `CON` or
 /// `NUL`, with or without an extension.
 ///
-/// Names are compared as they are written: nothing folds case. Two names
-/// that differ only in case are two approvers, and on a file system that
-/// does not tell case apart their records would share one file, which the
-/// check that a record sits in its approver's file then refuses.
+/// A name is kept as it was entered, in the record and wherever it is shown,
+/// and two names that differ only in the case of their letters are the same
+/// approver: see [`same_name`].
 ///
 /// # Errors
 ///
@@ -547,6 +546,20 @@ pub fn approver_name(name: &str) -> Result<(), ApproverNameError> {
         return Err(ApproverNameError::Device);
     }
     Ok(())
+}
+
+/// Whether two approver names of v2 records are the name of one approver:
+/// they are equal, the case of ASCII letters apart. `Alice@Example.com` and
+/// `alice@example.com` are one approver, as they are one mailbox and, on a
+/// file system that does not tell case apart, one file.
+///
+/// The one place two such names are compared. Nothing is folded when a name
+/// is stored: a record keeps its approver as entered, and its identifier
+/// covers the name as written. A v1 record's approver is compared exactly,
+/// and not here.
+#[must_use]
+pub fn same_name(one: &str, other: &str) -> bool {
+    one.eq_ignore_ascii_case(other)
 }
 
 /// The raw shape a stored line deserializes to before validation. No key

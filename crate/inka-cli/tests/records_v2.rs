@@ -163,6 +163,48 @@ fn an_email_address_given_with_as_is_an_approver_under_format_2_only() {
 }
 
 #[test]
+fn a_name_entered_in_another_case_is_the_same_approver_with_one_file_and_both_spellings() {
+    // Arrange: an approval under one spelling of an address.
+    let dir = project();
+    approve(dir.path(), "alice@example.com", "leaf")
+        .success()
+        .stdout("recorded accept of fiat:leaf in records/alice@example.com.jsonl\n");
+
+    // Act: another under a second spelling.
+    approve(dir.path(), "Alice@Example.com", "answer")
+        .success()
+        // Said to be where it is: in the file the approver already has.
+        .stdout("recorded accept of fiat:answer in records/alice@example.com.jsonl\n");
+
+    // Assert: one file, each record with the name as it was entered.
+    let files: Vec<String> = fs::read_dir(dir.path().join("records"))
+        .expect("lists")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name != "views")
+        .collect();
+    assert_eq!(files, ["alice@example.com.jsonl"]);
+    let records = lines(dir.path(), "alice@example.com");
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["approver"], "alice@example.com");
+    assert_eq!(records[1]["approver"], "Alice@Example.com");
+    // And the store reads: a record under the other spelling sits in the
+    // approver's file.
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .stdout(predicate::str::contains("fiat:leaf").not())
+        .stdout(predicate::str::contains("fiat:answer").not())
+        .stderr(predicate::str::contains("names approver").not());
+}
+
+#[test]
 fn a_decline_is_written_as_a_hold_with_its_comment_and_the_edges_up_to_the_root() {
     // Arrange
     let dir = project();
