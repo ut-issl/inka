@@ -126,11 +126,11 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   not by the node.
 - Every node belongs to one side. The side follows from the number of
   `defeaters:` edges on a path from a root to the node: an even number puts it
-  on the *claim* side, an odd number on the *defeater* side. A supporter of a
-  defeater is therefore on the defeater side, and a defeater of a defeater on
-  the claim side.
+  on the *pro* side, an odd number on the *con* side. A supporter of a
+  defeater is therefore on the con side, and a defeater of a defeater on
+  the pro side.
 - A node reachable on both sides is a `check` error: the same node cannot be on
-  the claim side in one place and on the defeater side in another. A node may
+  the pro side in one place and on the con side in another. A node may
   be a supporter in one list and a defeater in another as long as every path
   leaves it on the same side.
 - A cycle over the `supporters:` and `defeaters:` edges taken together is a
@@ -148,11 +148,11 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   - Supporters any one of which would be enough for a claim: not written. See
     [core idea 5](concept.md#core-ideas).
   - A node shared by id must be on one side wherever it is listed: an answer
-    can be shared with claim-side nodes anywhere in the tree, a ground of a
+    can be shared with pro-side nodes anywhere in the tree, a ground of a
     counterclaim only with other counterclaims.
 - The side is nowhere in the source, so the language server shows it: an inlay
-  hint before each block's keyword reads `(claim)` or `(defeater)`, as in
-  `(defeater) fiat <id> {`. A block whose side is not determined — it is
+  hint before each block's keyword reads `(pro)` or `(con)`, as in
+  `(con) fiat <id> {`. A block whose side is not determined — it is
   reachable on both sides — gets no hint; the `check` error on it says why.
 - A defeater in the source that is not *registered* is a `check` error (see
   [Recording](#recording)): a defeater lives in the source, where it can be
@@ -239,16 +239,16 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 - Labels. Four state a judgement. `accept` and `resolved` agree to the shape
   of the argument in the local view — it fails to stand if one of its
   defeaters stands, and if one of its supporters is missing — and say nothing
-  of the state of the nodes it lists: `accept`, on a claim-side node, that the
+  of the state of the nodes it lists: `accept`, on a pro-side node, that the
   claim follows from its supporters taken together; `resolved`, on a
-  defeater-side node, that every ground listed is one the counterclaim cannot
+  con-side node, that every ground listed is one the counterclaim cannot
   do without and every answer listed, once established, answers it. `hold`
   refuses that agreement, on either side, and `abstain` states no judgement. A
   fifth, `release`, states no judgement: it ends the hold it refers to. An
   *approval* is an accept or a resolved.
 - Fields: `v` (=2), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
   bind | fiat; where the record was addressed when it was written),
-  `view_hash` (`"sha256:<hex>"`), `side` (claim | defeater, as it was when the
+  `view_hash` (`"sha256:<hex>"`), `side` (pro | con, as it was when the
   record was written), `label` (accept | resolved | hold | abstain | release),
   `comment`, `re` (the identifier of the hold a release ends, or of the hold an
   abstain declines to judge; required on a release, otherwise `null` unless the
@@ -515,7 +515,7 @@ record can be written.
 - An approval counts for a node iff: its kind and view_hash equal the node's
   (the id in the record is not compared, so a rename loses nothing and two
   nodes with the same local view share their approvals); its label fits the
-  node's side (`accept` on the claim side, `resolved` on the defeater side); it
+  node's side (`accept` on the pro side, `resolved` on the con side); it
   is its approver's last judgement on that target (see
   [Recording](#recording): a release or an abstain on a hold written later does
   not displace it); and the node's `until:` has not expired (compared via the
@@ -557,21 +557,21 @@ record can be written.
   under another parent; when a lister is removed too, the nodes that listed
   that lister take its place; and when there is none to take its place, the
   overall result fails. Tags play no part in this; they exist to find holds.
-- The good state. Every node is in a *good state* or not: for a claim-side
-  node the good state is called *established*, for a defeater-side node
+- The good state. Every node is in a *good state* or not: for a pro-side
+  node the good state is called *established*, for a con-side node
   *defeated*. One rule decides it for both sides:
 
   good state = the judgement on the node itself ∧ the condition on what it lists
 
   - The judgement on the node itself: a satisfied approval of its local view
-    (`accept` on the claim side, `resolved` on the defeater side) and no hold
+    (`accept` on the pro side, `resolved` on the con side) and no hold
     in force on the node.
   - The condition on what it lists, supporters and defeaters alike: a
-    claim-side node needs **every** node it lists to be in a good state (and);
-    a defeater-side node needs **at least one** node it lists to be in a good
+    pro-side node needs **every** node it lists to be in a good state (and);
+    a con-side node needs **at least one** node it lists to be in a good
     state (or). The evidence of a bind counts as one more thing the bind
-    lists, on the side of a supporter: a claim-side bind needs its evidence to
-    match as well, and for a defeater-side bind evidence that does not match
+    lists, on the side of a supporter: a pro-side bind needs its evidence to
+    match as well, and for a con-side bind evidence that does not match
     is one of the things of which one is enough.
 
   A claim stands only when all that supports it stands and nothing against it
@@ -585,7 +585,7 @@ record can be written.
     from the moment it is written, with or without an approval of its own,
     until something is hung from it and that something is in a good state.
     A bind is the one exception to "lists nothing": its evidence is a ground
-    it rests on, so a defeater-side bind whose evidence does not match can be
+    it rests on, so a con-side bind whose evidence does not match can be
     defeated by a `resolved` alone.
   - One established answer defeats a counterclaim; so does one defeated
     ground, and so does the failing evidence of a counterclaim that is a

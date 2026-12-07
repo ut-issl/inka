@@ -80,18 +80,18 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
 - ビューハッシュに入るものはすべて、ホバーもクリックも入れ子の枠内のスクロールもなしに画面に出ている:
   操作を介してしか読めない契約内容を作らない。唯一の例外は description の正確な字面(Markdown として
   描画すると畳まれる空白と改行)であり、これは description のソースで読む(後述「契約テキスト」節)。
-- ヘッダは対象(`<mode>:<id>`)、その側(claim か defeater)、そのステータス(後述「ノードのステータス」節)を
+- ヘッダは対象(`<mode>:<id>`)、その立場(pro か con)、そのステータス(後述「ノードのステータス」節)を
   示し、キュー内の対象にはレビュー状態も示す。
-- 判断の対象のノードの側は、見落とせないようにする: ヘッダの文字に加えて、defeater の側のノードの局所ビューは、
-  claim の側のノードの局所ビューと背景が違う。Accept、Mark resolved、hold が何を意味するかは側によって
-  変わるので、レビューする人に推測させない。側は文字で伝える。色は文字と同じ情報を重ねて表すだけで、
-  色だけで側を伝えることはしない。
-  `inka review` もコマンドラインで同じことをする。側をヘッダに表示し、出力に色が付くときは色も付ける。
+- 判断の対象のノードの立場は、見落とせないようにする: ヘッダの文字に加えて、反対の立場のノードの局所ビューは、
+  賛成の立場のノードの局所ビューと背景が違う。Accept、Mark resolved、hold が何を意味するかは立場によって
+  変わるので、レビューする人に推測させない。立場は文字で伝える。色は文字と同じ情報を重ねて表すだけで、
+  色だけで立場を伝えることはしない。
+  `inka review` もコマンドラインで同じことをする。立場をヘッダに表示し、出力に色が付くときは色も付ける。
 
 ## ノードのステータス
 
-- すべてのノードは `inka eval` が与える評価結果を持つ。claim の側のノードは Established か
-  Not established である。defeater の側のノードは Defeater standing か Defeater resolved である。
+- すべてのノードは `inka eval` が与える評価結果を持つ。賛成の立場のノードは Established か
+  Not established である。反対の立場のノードは Defeater standing か Defeater resolved である。
   それを並べているノードをまだ未確立にしているかどうかを表す。
 - established でないノードは次のどちらかであり、両者は区別して示す: *blame されている*(自身の原因で失敗
   しており、原因は `inka eval` と同じ呼び方で示す: 承認なし、Changed since accepted、On hold、
@@ -148,7 +148,7 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
 コメント、hold が記録されたときの文面とともに示し、3 つの操作を表示する。
 
 - Release hold はそれを解除する。
-- Reattach hold は、レビューする人が選んだノードにそれを付け直す。選べるのは、その hold と同じ側のノードである。
+- Reattach hold は、レビューする人が選んだノードにそれを付け直す。選べるのは、その hold と同じ立場のノードである。
   元の hold を引用した新しい hold を記録し、元の hold を、新しい hold を示して release する(`spec.md` の
   「記録」)。経路の 1 つを失った hold では、現在も適用されているノードも選べる。それを選ぶと、hold は
   そのノードに適用されたままで、hold を記録した位置があらためてレコードに残る。
@@ -182,11 +182,11 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
 
 | 場面 | 表示する操作 |
 | --- | --- |
-| claim の側のノード | Accept、Place hold、Abstain |
-| defeater の側で、まだ何も並べておらず、bind でもないノード | Place hold、Abstain、Answer defeater |
-| defeater の側で、supporter か defeater を並べているノード、または bind | Mark resolved、Not resolved、Abstain |
+| 賛成の立場のノード | Accept、Place hold、Abstain |
+| 反対の立場で、まだ何も並べておらず、bind でもないノード | Place hold、Abstain、Answer defeater |
+| 反対の立場で、supporter か defeater を並べているノード、または bind | Mark resolved、Not resolved、Abstain |
 
-- 何も並べておらず、bind でもない defeater の側のノードには Mark resolved を表示しない。並べているノードがなく、
+- 何も並べておらず、bind でもない反対の立場のノードには Mark resolved を表示しない。並べているノードがなく、
   bind でもなければ、退けられないからである。それ以外では、Mark resolved が判断を記録する。ノードが
   退けられるのは、その判断が有効で、ノードに適用される解除されていない hold がなく、かつ次のどれか
   1 つが成り立つときである。supporter の 1 つが退けられている、defeater の 1 つが established である、
@@ -359,9 +359,9 @@ Raise defeater・Answer defeater・Turn into defeater は、論証に書き込�
 ## 参照
 
 - `concept.md` コア観念 1(カードが可視化する 4 つの discharge モード)、コア観念 2(承認が束縛される
-  局所ビュー)、コア観念 4(defeater と側)、コア観念 5(ラベルと、解除されるまで適用され続ける hold)、コア観念 9
+  局所ビュー)、コア観念 4(defeater と立場)、コア観念 5(ラベルと、解除されるまで適用され続ける hold)、コア観念 9
   (レコードが誰の判断か)、コア観念 10(どこで行っても 1 つのレビュー)
-- `spec.md` コメント(レビュー時の提示)、側、レコード(判断が追記するレコード)、記録(何をいつ記録
+- `spec.md` コメント(レビュー時の提示)、立場、レコード(判断が追記するレコード)、記録(何をいつ記録
   できるか)、本人確認(証明書、署名のないレコード、フロントエンドの記録)、フロントエンド(1 つの core と 3 つのフロントエンド)、
   評価の意味論(established、退けられること、blame)
 - `full-plan.md` 能力領域 2(承認セッションの強化)、能力領域 10(可視化)
