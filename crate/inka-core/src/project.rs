@@ -23,7 +23,7 @@ use crate::lexer::Lexer;
 use crate::manifest::{
     Format, Manifest, ManifestError, VersionMismatch, parse_manifest, require_running_version,
 };
-use crate::parser::parse;
+use crate::parser::{Parse, parse};
 use crate::source::{Error, SourceMap, Warning};
 use crate::storage::{DiskText, Entry, EntryKind, ReadText};
 use crate::values::{ValuesError, load_values};
@@ -44,6 +44,12 @@ pub struct Project {
     /// manifest imports none. Loaded here so that a missing or malformed
     /// evidence file is an input error for every command, not only `eval`.
     pub evidence: EvidenceSet,
+    /// What the argument files were warned about as they were read: a
+    /// spelling that still loads but is on its way out. They are about the
+    /// text, not about what the project evaluates to, so they are not among
+    /// the warnings of [`LoadOutcome`], which every command prints:
+    /// [`crate::graph::check`] reports them.
+    pub source_warnings: Vec<Warning>,
 }
 
 impl Project {
@@ -208,11 +214,16 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
     let mut source_map = SourceMap::new();
     let mut blocks = Vec::new();
     let mut errors = Vec::new();
+    let mut source_warnings = Vec::new();
     for path in argument_files(&project_dir.join("argument"), reader)? {
         let text = read_file(&path, reader)?;
-        let (file_blocks, file_errors) = lex_and_parse(&mut source_map, path, text);
-        blocks.extend(file_blocks);
-        errors.extend(file_errors);
+        let parsed = lex_and_parse(&mut source_map, path, text);
+        if !manifest.project.format.has_defeaters() {
+            errors.extend(parsed.blocks.iter().filter_map(defeaters_out_of_format));
+        }
+        blocks.extend(parsed.blocks);
+        errors.extend(parsed.errors);
+        source_warnings.extend(parsed.warnings);
     }
     if !errors.is_empty() {
         return Err(LoadError::Invalid { source_map, errors });
@@ -231,7 +242,23 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
         source_map,
         blocks,
         evidence,
+        source_warnings,
     })
+}
+
+/// The error for a block that carries `defeaters:` in a project whose format
+/// has none.
+///
+/// The parser reads the property whatever the format, so that a file is
+/// formatted the same way everywhere; whether a project may use it is decided
+/// here, where the format is known.
+fn defeaters_out_of_format(block: &Block) -> Option<Error> {
+    let defeaters = block.common().defeaters.as_ref()?;
+    Some(Error::new(
+        defeaters.keyword,
+        "`defeaters:` belongs to project format 2, and this project is of format 1 \
+         (`[project] format` in `inka.toml`)",
+    ))
 }
 
 /// The canonical layout of every argument file of a project.
@@ -329,22 +356,20 @@ fn argument_files(argument_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Path
 
 /// Registers one argument file and lexes/parses the map-owned copy of its
 /// text, so the file contents are never cloned.
-fn lex_and_parse(
-    source_map: &mut SourceMap,
-    path: PathBuf,
-    text: String,
-) -> (Vec<Block>, Vec<Error>) {
+fn lex_and_parse(source_map: &mut SourceMap, path: PathBuf, text: String) -> Parse {
     let file_id = source_map.add_file(path, text);
     let text = &source_map
         .file(file_id)
         .expect("file was just added to the map")
         .text;
     match Lexer::new(file_id, text).lex() {
-        Ok(tokens) => {
-            let parsed = parse(file_id, &tokens);
-            (parsed.blocks, parsed.errors)
-        }
-        Err(lex_error) => (Vec::new(), vec![lex_error]),
+        Ok(tokens) => parse(file_id, &tokens),
+        Err(lex_error) => Parse {
+            blocks: Vec::new(),
+            comment: None,
+            errors: vec![lex_error],
+            warnings: Vec::new(),
+        },
     }
 }
 

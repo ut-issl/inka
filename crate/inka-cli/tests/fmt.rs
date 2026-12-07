@@ -98,6 +98,82 @@ fn fmt_rewrites_unformatted_files_and_then_check_passes() {
         .success();
 }
 
+#[test]
+fn the_fixtures_with_defeaters_are_formatted() {
+    for name in [
+        "defeaters",
+        "both-sides",
+        "defeater-cycle",
+        "undefined-defeater",
+    ] {
+        inka()
+            .args(["fmt", "--check"])
+            .arg(local_fixture(name))
+            .assert()
+            .success()
+            .stdout("")
+            .stderr("");
+    }
+}
+
+#[test]
+fn fmt_rewrites_children_to_supporters_and_leaves_the_rest_alone() {
+    // Arrange: a file in the canonical layout but for the name of the list.
+    let with = |keyword: &str| {
+        format!(
+            "objective root {{\n    ```\n    the root claim\n    ```\n    // one per hazard\n    \
+             {keyword}:\n        // the first\n        a,\n        b\n}}\n\n\
+             structure a {{\n    ```\n    a\n    ```\n    {keyword}: b\n}}\n\n\
+             fiat b {{\n    ```\n    b\n    ```\n}}\n"
+        )
+    };
+    let dir = project(&[("main.inka", &with("children"))]);
+
+    // Act & Assert: `--check` lists the file, and `fmt` rewrites the name.
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .failure()
+        .stdout("./argument/main.inka\n");
+    inka().arg("fmt").arg(dir.path()).assert().success();
+    assert_eq!(read(&dir, "main.inka"), with("supporters"));
+    inka()
+        .args(["fmt", "--check"])
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stdout("");
+}
+
+#[test]
+fn fmt_lays_defeaters_out_whatever_the_format_of_the_project() {
+    // Arrange: the scratch project is of format 1, where `check` rejects
+    // `defeaters:`; how the file is laid out does not depend on that.
+    let source = "fiat a {\ndefeaters: b, // why b\n c\nuntil: P1\n```\na\n```\n}\n";
+    let dir = project(&[("main.inka", source)]);
+
+    // Act
+    inka().arg("fmt").arg(dir.path()).assert().success();
+
+    // Assert
+    assert_eq!(
+        read(&dir, "main.inka"),
+        concat!(
+            "fiat a {\n",
+            "    ```\n",
+            "    a\n",
+            "    ```\n",
+            "    defeaters:\n",
+            "        // why b\n",
+            "        b,\n",
+            "        c\n",
+            "    until: P1\n",
+            "}\n",
+        )
+    );
+}
+
 #[cfg(unix)]
 #[test]
 fn a_rewritten_file_keeps_its_permissions_and_leaves_no_temporary_file() {

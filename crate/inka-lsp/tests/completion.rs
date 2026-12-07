@@ -14,7 +14,7 @@ const MANIFEST: &str = concat!(
     "[values]\nfiles = [\"values.toml\"]\n",
 );
 
-/// A sibling file declaring a block that is still missing its `children:`,
+/// A sibling file declaring a block that is still missing its `supporters:`,
 /// so it does not parse — it is a child to offer all the same.
 const SIBLING: &str = "structure half {\n    ```\n    Half written\n    ```\n}\n";
 
@@ -55,7 +55,7 @@ fn children_offer_the_other_blocks_while_the_list_is_unfinished() {
     let (_temp, uri) = project();
     let client = Client::start();
     let text = concat!(
-        "objective root {\n    ```\n    ok\n    ```\n    children:\n        leaf,\n        \n}\n",
+        "objective root {\n    ```\n    ok\n    ```\n    supporters:\n        leaf,\n        \n}\n",
         "\n",
         "fiat leaf {\n    ```\n    ok\n    ```\n}\n",
     );
@@ -77,14 +77,14 @@ fn a_typed_prefix_is_what_the_completion_replaces() {
     let (_temp, uri) = project();
     let client = Client::start();
     let text = concat!(
-        "objective root {\n    ```\n    ok\n    ```\n    children: ha\n}\n",
+        "objective root {\n    ```\n    ok\n    ```\n    supporters: ha\n}\n",
         "\n",
         "fiat leaf {\n    ```\n    ok\n    ```\n}\n",
     );
     client.open(&uri, text);
 
     // Act
-    let items = complete(&client, 2, &uri, Position::new(4, 16));
+    let items = complete(&client, 2, &uri, Position::new(4, 18));
 
     // Assert: the editor filters by the prefix; the edit spans it.
     let half = items
@@ -94,7 +94,7 @@ fn a_typed_prefix_is_what_the_completion_replaces() {
     assert_eq!(
         half.text_edit,
         Some(CompletionTextEdit::Edit(lsp_types::TextEdit {
-            range: Range::new(Position::new(4, 14), Position::new(4, 16)),
+            range: Range::new(Position::new(4, 16), Position::new(4, 18)),
             new_text: "half".to_owned(),
         }))
     );
@@ -145,6 +145,96 @@ fn a_block_body_offers_the_properties_its_mode_still_lacks() {
         panic!("expected a text edit, got {:?}", items[0].text_edit);
     };
     assert_eq!(edit.new_text, "test: ");
+    client.shutdown();
+}
+
+#[test]
+fn a_structure_is_offered_supporters_and_not_its_earlier_name() {
+    // Arrange: a project of format 1, which the manifest above is.
+    let (_temp, uri) = project();
+    let client = Client::start();
+    client.open(&uri, "structure s {\n    ```\n    ok\n    ```\n    \n}\n");
+
+    // Act
+    let items = complete(&client, 2, &uri, Position::new(4, 4));
+
+    // Assert: no `children`, and no `defeaters` under format 1.
+    assert_eq!(labels(&items), ["supporters", "until"]);
+    client.shutdown();
+}
+
+#[test]
+fn a_block_written_with_children_is_not_offered_supporters() {
+    // Arrange
+    let (_temp, uri) = project();
+    let client = Client::start();
+    client.open(
+        &uri,
+        "structure s {\n    ```\n    ok\n    ```\n    children: half\n    \n}\n",
+    );
+
+    // Act
+    let items = complete(&client, 2, &uri, Position::new(5, 4));
+
+    // Assert: the block has its supporters, under their earlier name.
+    assert_eq!(labels(&items), ["until"]);
+    client.shutdown();
+}
+
+#[test]
+fn a_project_of_format_2_is_offered_defeaters_on_every_mode() {
+    // Arrange
+    let (temp, uri) = project();
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+    )
+    .expect("manifest");
+    let client = Client::start();
+    let bodies = [
+        (
+            "objective o",
+            vec!["defeaters", "promote", "supporters", "until"],
+        ),
+        ("structure s", vec!["defeaters", "supporters", "until"]),
+        ("bind b", vec!["defeaters", "test", "until", "veriq"]),
+        ("fiat f", vec!["defeaters", "promote", "until"]),
+    ];
+
+    for (id, (header, expected)) in (2..).zip(bodies) {
+        client.open(
+            &uri,
+            &format!("{header} {{\n    ```\n    ok\n    ```\n    \n}}\n"),
+        );
+
+        // Act
+        let items = complete(&client, id, &uri, Position::new(4, 4));
+
+        // Assert
+        assert_eq!(labels(&items), expected, "{header}");
+    }
+    client.shutdown();
+}
+
+#[test]
+fn defeaters_offer_the_blocks_the_block_does_not_list_yet() {
+    // Arrange: `leaf` is a supporter already, so it is no defeater to offer.
+    let (_temp, uri) = project();
+    let client = Client::start();
+    let text = concat!(
+        "objective root {\n    ```\n    ok\n    ```\n    supporters: leaf\n    defeaters: \n}\n",
+        "\n",
+        "fiat leaf {\n    ```\n    ok\n    ```\n}\n",
+        "\n",
+        "fiat doubt {\n    ```\n    ok\n    ```\n}\n",
+    );
+    client.open(&uri, text);
+
+    // Act
+    let items = complete(&client, 2, &uri, Position::new(5, 15));
+
+    // Assert
+    assert_eq!(labels(&items), ["doubt", "half"]);
     client.shutdown();
 }
 

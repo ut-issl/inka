@@ -354,74 +354,92 @@ ArgumentView {
         ViewEdge {
             parent: "aocs_ok",
             child: "pointing_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "aocs_ok",
             child: "detumble_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "aocs_ok",
             child: "safe_mode_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "aocs_ok",
             child: "momentum_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "detumble_ok",
             child: "detumble_convergence_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "detumble_ok",
             child: "mtq_authority_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "detumble_ok",
             child: "rate_sensor_available",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "momentum_ok",
             child: "actuator_authority_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "momentum_ok",
             child: "unloading_plan_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "momentum_ok",
             child: "disturbance_model_valid",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "pointing_ok",
             child: "attitude_knowledge_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "pointing_ok",
             child: "control_law_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "pointing_ok",
             child: "actuator_authority_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "pointing_ok",
             child: "disturbance_model_valid",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "pointing_ok",
             child: "mass_properties_valid",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "safe_mode_ok",
             child: "sun_pointing_stable",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "safe_mode_ok",
             child: "fdir_transition_ok",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "safe_mode_ok",
             child: "safemode_power_positive",
+            kind: Supporter,
         },
     ],
     roots: [

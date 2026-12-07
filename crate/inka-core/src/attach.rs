@@ -1,7 +1,7 @@
 //! Comment attachment: which element a `//` comment belongs to.
 //!
 //! The parser records, for each block it reads, the token range every anchor
-//! covers — the block itself, each property, each child entry — and asks
+//! covers — the block itself, each property, each list entry — and asks
 //! [`anchor_of`] where each comment of that block goes. Ranges are token
 //! indices into the comment-free token stream, so blank lines and the exact
 //! columns of a comment never matter, only which tokens surround it.
@@ -28,9 +28,12 @@ use crate::source::Spanned;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Anchor {
     Block,
-    Children,
-    /// The child entry at this position of the `children:` list.
-    Child(usize),
+    Supporters,
+    /// The entry at this position of the `supporters:` list.
+    Supporter(usize),
+    Defeaters,
+    /// The entry at this position of the `defeaters:` list.
+    Defeater(usize),
     Source,
     Until,
     Promote,
@@ -148,9 +151,12 @@ impl CommentQueue {
 #[derive(Default)]
 pub(crate) struct CommentSlots {
     pub block: Vec<Spanned<String>>,
-    pub children: Vec<Spanned<String>>,
-    /// Indexed by child entry.
-    child: Vec<Vec<Spanned<String>>>,
+    pub supporters: Vec<Spanned<String>>,
+    /// Indexed by entry of the `supporters:` list.
+    supporter: Vec<Vec<Spanned<String>>>,
+    pub defeaters: Vec<Spanned<String>>,
+    /// Indexed by entry of the `defeaters:` list.
+    defeater: Vec<Vec<Spanned<String>>>,
     pub source: Vec<Spanned<String>>,
     pub until: Vec<Spanned<String>>,
     pub promote: Vec<Spanned<String>>,
@@ -160,25 +166,40 @@ impl CommentSlots {
     fn slot(&mut self, anchor: Anchor) -> &mut Vec<Spanned<String>> {
         match anchor {
             Anchor::Block => &mut self.block,
-            Anchor::Children => &mut self.children,
-            Anchor::Child(index) => {
-                if self.child.len() <= index {
-                    self.child.resize_with(index + 1, Vec::new);
-                }
-                &mut self.child[index]
-            }
+            Anchor::Supporters => &mut self.supporters,
+            Anchor::Supporter(index) => entry_slot(&mut self.supporter, index),
+            Anchor::Defeaters => &mut self.defeaters,
+            Anchor::Defeater(index) => entry_slot(&mut self.defeater, index),
             Anchor::Source => &mut self.source,
             Anchor::Until => &mut self.until,
             Anchor::Promote => &mut self.promote,
         }
     }
 
-    /// The comment on the child entry at `index`, taken out of the slots.
-    pub fn take_child(&mut self, index: usize) -> Option<Comment> {
-        self.child
-            .get_mut(index)
-            .and_then(|lines| Comment::from_lines(std::mem::take(lines)))
+    /// The comment on the `supporters:` entry at `index`, taken out of the
+    /// slots.
+    pub fn take_supporter(&mut self, index: usize) -> Option<Comment> {
+        take_entry(&mut self.supporter, index)
     }
+
+    /// The comment on the `defeaters:` entry at `index`, taken out of the
+    /// slots.
+    pub fn take_defeater(&mut self, index: usize) -> Option<Comment> {
+        take_entry(&mut self.defeater, index)
+    }
+}
+
+fn entry_slot(entries: &mut Vec<Vec<Spanned<String>>>, index: usize) -> &mut Vec<Spanned<String>> {
+    if entries.len() <= index {
+        entries.resize_with(index + 1, Vec::new);
+    }
+    &mut entries[index]
+}
+
+fn take_entry(entries: &mut [Vec<Spanned<String>>], index: usize) -> Option<Comment> {
+    entries
+        .get_mut(index)
+        .and_then(|lines| Comment::from_lines(std::mem::take(lines)))
 }
 
 /// Sorts one block's comments into the slots of its anchors.
@@ -198,7 +219,7 @@ pub(crate) fn distribute(comments: Vec<PendingComment>, anchors: &[AnchorRange])
 mod tests {
     use super::*;
 
-    /// `fiat` `x` `{` `children` `:` `a` `,` `b` `until` `:` `M3` `}` at
+    /// `fiat` `x` `{` `supporters` `:` `a` `,` `b` `until` `:` `M3` `}` at
     /// token indices 0 through 11.
     fn anchors() -> Vec<AnchorRange> {
         let range = |anchor, first, last| AnchorRange {
@@ -208,9 +229,9 @@ mod tests {
         };
         vec![
             range(Anchor::Block, 0, 11),
-            range(Anchor::Children, 3, 7),
-            range(Anchor::Child(0), 5, 6),
-            range(Anchor::Child(1), 7, 7),
+            range(Anchor::Supporters, 3, 7),
+            range(Anchor::Supporter(0), 5, 6),
+            range(Anchor::Supporter(1), 7, 7),
             range(Anchor::Until, 8, 10),
         ]
     }
@@ -234,8 +255,8 @@ mod tests {
         let anchors = anchors();
 
         assert_eq!(anchor_of(own_line(0), &anchors), Some(Anchor::Block));
-        assert_eq!(anchor_of(own_line(3), &anchors), Some(Anchor::Children));
-        assert_eq!(anchor_of(own_line(7), &anchors), Some(Anchor::Child(1)));
+        assert_eq!(anchor_of(own_line(3), &anchors), Some(Anchor::Supporters));
+        assert_eq!(anchor_of(own_line(7), &anchors), Some(Anchor::Supporter(1)));
         assert_eq!(anchor_of(own_line(8), &anchors), Some(Anchor::Until));
     }
 
@@ -245,8 +266,8 @@ mod tests {
 
         // Between `until:` and `M3`: inside the property.
         assert_eq!(anchor_of(own_line(10), &anchors), Some(Anchor::Until));
-        // Between `children:` and `a`: `a` begins the first entry.
-        assert_eq!(anchor_of(own_line(5), &anchors), Some(Anchor::Child(0)));
+        // Between `supporters:` and `a`: `a` begins the first entry.
+        assert_eq!(anchor_of(own_line(5), &anchors), Some(Anchor::Supporter(0)));
         // Before the closing brace: dangling, so the block.
         assert_eq!(anchor_of(own_line(11), &anchors), Some(Anchor::Block));
         // Inside the header, between `x` and `{`.
@@ -259,10 +280,10 @@ mod tests {
 
         // After `{`.
         assert_eq!(anchor_of(trailing(3), &anchors), Some(Anchor::Block));
-        // After `children:`.
-        assert_eq!(anchor_of(trailing(5), &anchors), Some(Anchor::Children));
+        // After `supporters:`.
+        assert_eq!(anchor_of(trailing(5), &anchors), Some(Anchor::Supporters));
         // After `a,`: the comma belongs to the entry.
-        assert_eq!(anchor_of(trailing(7), &anchors), Some(Anchor::Child(0)));
+        assert_eq!(anchor_of(trailing(7), &anchors), Some(Anchor::Supporter(0)));
         // After `M3`.
         assert_eq!(anchor_of(trailing(11), &anchors), Some(Anchor::Until));
         // After `}`.

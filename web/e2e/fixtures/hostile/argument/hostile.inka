@@ -19,7 +19,7 @@ objective hostile_root {
     <a href="javascript:window.__inka_ran = 'description anchor'" onclick="window.__inka_ran = 'description onclick'">raw anchor</a>
     ```
     // <svg onload="window.__inka_ran = 'children comment svg'"></svg>
-    children:
+    supporters:
         // <iframe src="https://outside.invalid/entry-comment.html"></iframe>
         hostile_markdown,
         hostile_handlers,
@@ -44,7 +44,7 @@ structure hostile_markdown {
 
     [ref]: https://outside.invalid/reference.png "reference title"
     ```
-    children: hostile_leaf
+    supporters: hostile_leaf
 }
 
 // <body onload="window.__inka_ran = 'leaf comment'">

@@ -4,7 +4,7 @@ structure approvals_meaningful {
     ```
     A recorded approve expresses a judgement the approver took on based solely on the local view, and does not degenerate into formal ritual
     ```
-    children:
+    supporters:
         description_is_contract,
         labels_cover_reality,
         policy_is_reviewable,
@@ -16,7 +16,7 @@ structure description_is_contract {
     ```
     In a living argument, descriptions are maintained as contract sentences whose truth can be judged without reading the substructure
     ```
-    children:
+    supporters:
         lint_flags_leaky_contracts,
         approvers_follow_norm
 }
@@ -66,7 +66,7 @@ structure browser_review_sound {
     ```
     A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the approver the server was started as
     ```
-    children:
+    supporters:
         web_shows_whole_local_view,
         web_binds_hash_on_screen,
         web_identity_is_servers,

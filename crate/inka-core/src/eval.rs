@@ -579,6 +579,7 @@ fn approval_verdict(status: ApprovalStatus<'_>) -> (bool, Vec<BlameReason>) {
 mod tests {
     use super::*;
 
+    use crate::graph::EdgeKind;
     use crate::record::{RecordFields, Target};
     use crate::view::{Deadline, Evidence, EvidenceKind, NodeComments, ViewEdge};
 
@@ -617,6 +618,7 @@ mod tests {
                 parent.children.iter().map(|child| ViewEdge {
                     parent: parent.id.clone(),
                     child: child.clone(),
+                    kind: EdgeKind::Supporter,
                 })
             })
             .collect();

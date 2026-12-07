@@ -22,7 +22,7 @@ use inka_core::view::ArgumentView;
 mod common;
 use common::{Client, MANIFEST, path_of, uri_of};
 
-const ROOT_FILE: &str = "objective root {\n  ```\n  ok\n  ```\n  children: leaf\n}\n";
+const ROOT_FILE: &str = "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n}\n";
 const LEAF_FILE: &str = "fiat leaf {\n  ```\n  accepted\n  ```\n}\n";
 
 /// A two-file project: `root` in a.inka referencing `leaf` defined in b.inka.
@@ -58,8 +58,8 @@ fn hover_on_a_reference_shows_the_referenced_contract() {
     let uri = uri_of(&a);
     let client = Client::start();
 
-    // Act: hover inside `leaf` on the children line.
-    client.request::<HoverRequest>(2, position_params(&uri, 4, 13));
+    // Act: hover inside `leaf` on the supporters line.
+    client.request::<HoverRequest>(2, position_params(&uri, 4, 15));
     let hover: Hover = serde_json::from_value(result_of(&client, 2)).expect("a hover comes back");
 
     // Assert
@@ -79,7 +79,7 @@ fn goto_definition_jumps_from_a_reference_into_the_defining_file() {
     let client = Client::start();
 
     // Act
-    client.request::<GotoDefinition>(2, position_params(&uri_of(&a), 4, 13));
+    client.request::<GotoDefinition>(2, position_params(&uri_of(&a), 4, 15));
     let response: GotoDefinitionResponse =
         serde_json::from_value(result_of(&client, 2)).expect("a definition comes back");
 
@@ -114,10 +114,10 @@ fn references_list_every_site_and_the_declaration_on_request() {
     let locations: Vec<Location> =
         serde_json::from_value(result_of(&client, 2)).expect("locations come back");
 
-    // Assert: the children entry in a.inka and the declaration in b.inka.
+    // Assert: the supporters entry in a.inka and the declaration in b.inka.
     assert_eq!(locations.len(), 2);
     assert!(locations.iter().any(|location| location.uri == uri_of(&a)
-        && location.range == Range::new(Position::new(4, 12), Position::new(4, 16))));
+        && location.range == Range::new(Position::new(4, 14), Position::new(4, 18))));
     assert!(locations.iter().any(|location| location.uri == uri_of(&b)
         && location.range == Range::new(Position::new(0, 5), Position::new(0, 9))));
 
@@ -192,7 +192,7 @@ fn rename_rewrites_sources_and_approvals_and_invalidates_nothing() {
         2,
         serde_json::json!({
             "textDocument": { "uri": uri_of(&a) },
-            "position": { "line": 4, "character": 13 },
+            "position": { "line": 4, "character": 15 },
             "newName": "sheet",
         }),
     );
@@ -211,7 +211,7 @@ fn rename_rewrites_sources_and_approvals_and_invalidates_nothing() {
     assert!(
         std::fs::read_to_string(&a)
             .expect("a.inka")
-            .contains("children: sheet")
+            .contains("supporters: sheet")
     );
     for approver in ["alice", "bob"] {
         let records =
@@ -239,7 +239,7 @@ fn a_duplicated_id_refuses_rename_and_lists_every_definition() {
     let client = Client::start();
 
     // Act & Assert: goto definition from the reference lists both twins.
-    client.request::<GotoDefinition>(2, position_params(&uri_of(&a), 4, 13));
+    client.request::<GotoDefinition>(2, position_params(&uri_of(&a), 4, 15));
     let response: GotoDefinitionResponse =
         serde_json::from_value(result_of(&client, 2)).expect("definitions come back");
     let GotoDefinitionResponse::Array(locations) = response else {

@@ -1,8 +1,10 @@
 //! Graph representation of a project's argumentation structure.
 //!
-//! Nodes are blocks and an edge points from a parent block to each child it
-//! names, so the graph is the whole argument: objectives discharged through
-//! structures down to bind and fiat leaves. petgraph's [`DiGraph`] is the
+//! Nodes are blocks and an edge points from a block to each block it lists,
+//! so the graph is the whole argument: objectives discharged through
+//! structures down to bind and fiat leaves, and the counterclaims hung from
+//! any of them. An edge carries the list it comes from as its [`EdgeKind`]:
+//! `supporters:` or `defeaters:`. petgraph's [`DiGraph`] is the
 //! underlying storage, and the structural features — topological order,
 //! cycle enumeration, reachability — lean on its algorithms.
 //!
@@ -13,16 +15,21 @@
 //! Construction is two passes over the loaded blocks: registration, which
 //! reports duplicate ids, and resolution, which reports duplicate and
 //! undefined references. A built graph therefore has exactly one node per
-//! id and at most one edge per parent–child pair. Whole-graph judgements —
-//! a missing objective, cycles, reachability — live in [`Graph::validate`],
-//! which reports them as diagnostics without consuming the graph.
+//! id and at most one edge of each kind per pair of nodes. Whole-graph
+//! judgements — a missing objective, cycles, reachability, a node on both
+//! sides — live in [`Graph::validate`], which reports them as diagnostics
+//! without consuming the graph.
+//!
+//! Every node belongs to one [`Side`], which follows from the edges alone:
+//! see [`Graph::side`].
 
 use std::collections::{HashMap, HashSet};
 
 use petgraph::Direction;
 use petgraph::algo::{tarjan_scc, toposort};
 use petgraph::graph::{DiGraph, NodeIndex};
-use petgraph::visit::Dfs;
+use petgraph::visit::{Dfs, EdgeRef};
+use serde::Serialize;
 
 use crate::ast::Block;
 use crate::deadline;
@@ -50,22 +57,119 @@ impl NodeId {
     }
 }
 
+/// The list of a block an edge comes from, which is the way the edge points:
+/// the target supports the source, or argues against it.
+///
+/// The kind belongs to the edge, not to the target: the same block may be a
+/// supporter in one list and a defeater in another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EdgeKind {
+    /// An entry of `supporters:`.
+    Supporter,
+    /// An entry of `defeaters:`.
+    Defeater,
+}
+
+impl EdgeKind {
+    /// The kind's one spelling where it is written down.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            EdgeKind::Supporter => "supporter",
+            EdgeKind::Defeater => "defeater",
+        }
+    }
+}
+
+/// One edge out of a node: the kind of the list and the node listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Edge {
+    pub kind: EdgeKind,
+    pub target: NodeId,
+}
+
+/// The side of the argument a node belongs to.
+///
+/// The claim side is what the project wants to hold, the defeater side what
+/// it wants not to hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    Claim,
+    Defeater,
+}
+
+impl Side {
+    /// The side's one spelling where it is written down.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Side::Claim => "claim",
+            Side::Defeater => "defeater",
+        }
+    }
+
+    /// The side of a node listed, by an edge of `kind`, from a node on this
+    /// side: a supporter stays on the side, a defeater is on the other one.
+    #[must_use]
+    pub const fn across(self, kind: EdgeKind) -> Side {
+        match (self, kind) {
+            (side, EdgeKind::Supporter) => side,
+            (Side::Claim, EdgeKind::Defeater) => Side::Defeater,
+            (Side::Defeater, EdgeKind::Defeater) => Side::Claim,
+        }
+    }
+}
+
+/// The sides some path from an objective leaves a node on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Reached {
+    claim: bool,
+    defeater: bool,
+}
+
+impl Reached {
+    fn on(self, side: Side) -> bool {
+        match side {
+            Side::Claim => self.claim,
+            Side::Defeater => self.defeater,
+        }
+    }
+
+    /// Marks `side`, answering whether it was new.
+    fn mark(&mut self, side: Side) -> bool {
+        let slot = match side {
+            Side::Claim => &mut self.claim,
+            Side::Defeater => &mut self.defeater,
+        };
+        !std::mem::replace(slot, true)
+    }
+
+    fn both(self) -> bool {
+        self.claim && self.defeater
+    }
+}
+
 /// The argumentation graph of one loaded project.
 ///
 /// Borrows the project's blocks rather than cloning them: the graph is a
 /// structural view, and the [`Project`] stays the owner of the argument.
 #[derive(Debug, Clone)]
 pub struct Graph<'p> {
-    /// Parent → child edges; node weights are the blocks themselves, added
-    /// in sorted block-ID order so [`NodeId`]s are deterministic.
-    graph: DiGraph<&'p Block<RenderedDescription>, ()>,
+    /// Edges from a block to each block it lists; node weights are the
+    /// blocks themselves, added in sorted block-ID order so [`NodeId`]s are
+    /// deterministic.
+    storage: DiGraph<&'p Block<RenderedDescription>, EdgeKind>,
     /// Block ID → node, for reference resolution and lookups.
     index: HashMap<&'p str, NodeId>,
+    /// The sides each node is reached on, indexed like the nodes.
+    reached: Vec<Reached>,
 }
 
 impl<'p> Graph<'p> {
     /// Builds the graph in two passes: register every block, then resolve
-    /// every child reference to an edge.
+    /// every reference of a `supporters:` or `defeaters:` list to an edge.
     ///
     /// # Errors
     ///
@@ -110,48 +214,66 @@ impl<'p> Graph<'p> {
             index.insert(id, NodeId::from_index(node));
         }
 
-        // Resolution: each child reference becomes an edge or a diagnostic.
-        // The node set is fixed by now, so the index range enumerates every
-        // parent without holding a borrow on the graph.
+        // Resolution: each reference becomes an edge or a diagnostic, the
+        // same way under either list. The node set is fixed by now, so the
+        // index range enumerates every parent without holding a borrow on
+        // the graph.
         for parent in (0..graph.node_count()).map(NodeIndex::new) {
-            let mut seen: HashSet<&str> = HashSet::new();
-            for child in graph[parent].children().iter().map(|entry| &entry.id) {
-                if !seen.insert(child.value.as_str()) {
-                    errors.push(Error::new(
-                        child.span,
-                        format!("duplicate reference `{}`", child.value),
-                    ));
-                    continue;
-                }
-                match index.get(child.value.as_str()) {
-                    Some(child_node) => {
-                        graph.add_edge(parent, child_node.index(), ());
+            let block: &Block<RenderedDescription> = graph[parent];
+            let lists = [
+                (EdgeKind::Supporter, block.supporters()),
+                (EdgeKind::Defeater, block.defeaters()),
+            ];
+            for (kind, entries) in lists {
+                // A reference is a duplicate within its own list. One named
+                // in both lists is on both sides, which `validate` reports.
+                let mut seen: HashSet<&str> = HashSet::new();
+                for reference in entries.iter().map(|entry| &entry.id) {
+                    if !seen.insert(reference.value.as_str()) {
+                        errors.push(Error::new(
+                            reference.span,
+                            format!("duplicate reference `{}`", reference.value),
+                        ));
+                        continue;
                     }
-                    None => errors.push(Error::new(
-                        child.span,
-                        format!("undefined reference `{}`", child.value),
-                    )),
+                    match index.get(reference.value.as_str()) {
+                        Some(target) => {
+                            graph.add_edge(parent, target.index(), kind);
+                        }
+                        None => errors.push(Error::new(
+                            reference.span,
+                            format!("undefined reference `{}`", reference.value),
+                        )),
+                    }
                 }
             }
         }
 
-        (Self { graph, index }, errors)
+        let reached = reach(&graph);
+        (
+            Self {
+                storage: graph,
+                index,
+                reached,
+            },
+            errors,
+        )
     }
 
     /// Number of nodes in the graph.
     #[must_use]
     pub fn len(&self) -> usize {
-        self.graph.node_count()
+        self.storage.node_count()
     }
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.graph.node_count() == 0
+        self.storage.node_count() == 0
     }
 
     /// Every node, in sorted block-ID order.
     pub fn nodes(&self) -> impl Iterator<Item = NodeId> + '_ {
-        self.graph.node_indices().map(NodeId::from_index)
+        self.storage.node_indices().map(NodeId::from_index)
     }
 
     /// Resolves a block ID to its node.
@@ -167,7 +289,7 @@ impl<'p> Graph<'p> {
     /// Panics when `node` was minted by a different, larger graph.
     #[must_use]
     pub fn block(&self, node: NodeId) -> &'p Block<RenderedDescription> {
-        self.graph[node.index()]
+        self.storage[node.index()]
     }
 
     /// The block ID behind a node.
@@ -176,33 +298,77 @@ impl<'p> Graph<'p> {
         &self.block(node).common().id.value
     }
 
-    /// Children of a node, in the order the block declares them.
+    /// The supporters of a node, in the order the block declares them.
     ///
-    /// Reads the block's own child list rather than petgraph's edge storage:
+    /// Reads the block's own list rather than petgraph's edge storage:
     /// declaration order is then self-evident, and `build` guarantees every
     /// reference resolves.
     #[must_use]
     pub fn children(&self, node: NodeId) -> Vec<NodeId> {
-        self.block(node)
-            .children()
-            .iter()
-            .map(|child| self.index[child.id.value.as_str()])
+        self.resolve(self.block(node).supporters())
+    }
+
+    /// The defeaters of a node, in the order the block declares them.
+    #[must_use]
+    pub fn defeaters(&self, node: NodeId) -> Vec<NodeId> {
+        self.resolve(self.block(node).defeaters())
+    }
+
+    /// Every edge out of a node: its supporters, then its defeaters, each in
+    /// the order the block declares them.
+    #[must_use]
+    pub fn edges(&self, node: NodeId) -> Vec<Edge> {
+        let of = |kind| move |target| Edge { kind, target };
+        let supporters = self.children(node).into_iter();
+        let defeaters = self.defeaters(node).into_iter();
+        supporters
+            .map(of(EdgeKind::Supporter))
+            .chain(defeaters.map(of(EdgeKind::Defeater)))
             .collect()
     }
 
-    /// Parents of a node, in sorted block-ID order.
+    fn resolve(&self, entries: &[crate::ast::ListEntry]) -> Vec<NodeId> {
+        entries
+            .iter()
+            .map(|entry| self.index[entry.id.value.as_str()])
+            .collect()
+    }
+
+    /// Parents of a node — the nodes that list it, under either list — in
+    /// sorted block-ID order, each once.
     ///
     /// The reverse direction is what later passes (blame, stale propagation)
     /// walk when a change must be traced back toward the objective.
     #[must_use]
     pub fn parents(&self, node: NodeId) -> Vec<NodeId> {
         let mut parents: Vec<NodeId> = self
-            .graph
+            .storage
             .neighbors_directed(node.index(), Direction::Incoming)
             .map(NodeId::from_index)
             .collect();
         parents.sort_unstable();
+        parents.dedup();
         parents
+    }
+
+    /// The side a node belongs to.
+    ///
+    /// The side follows from the number of `defeaters:` edges on a path from
+    /// an objective to the node: an even number puts it on the claim side, an
+    /// odd number on the defeater side. Every objective is on the claim side.
+    ///
+    /// `None` when the edges do not decide one: no objective reaches the
+    /// node, or paths leave it on both sides. [`Graph::validate`] warns of
+    /// the first and rejects the second, so in an argument that passed it
+    /// every reachable node has a side.
+    #[must_use]
+    pub fn side(&self, node: NodeId) -> Option<Side> {
+        let reached = self.reached[node.index().index()];
+        match (reached.claim, reached.defeater) {
+            (true, false) => Some(Side::Claim),
+            (false, true) => Some(Side::Defeater),
+            (true, true) | (false, false) => None,
+        }
     }
 
     /// Every objective node, in sorted block-ID order.
@@ -218,7 +384,7 @@ impl<'p> Graph<'p> {
     /// Returns `None` when the graph has a cycle; [`Graph::cycles`] names it.
     #[must_use]
     pub fn topological_order(&self) -> Option<Vec<NodeId>> {
-        toposort(&self.graph, None)
+        toposort(&self.storage, None)
             .ok()
             .map(|order| order.into_iter().map(NodeId::from_index).collect())
     }
@@ -230,7 +396,7 @@ impl<'p> Graph<'p> {
     /// smallest node; the closing edge back to the start is implied.
     #[must_use]
     pub fn cycles(&self) -> Vec<Vec<NodeId>> {
-        let mut cycles: Vec<Vec<NodeId>> = tarjan_scc(&self.graph)
+        let mut cycles: Vec<Vec<NodeId>> = tarjan_scc(&self.storage)
             .into_iter()
             .filter_map(|component| self.cycle_within(&component))
             .collect();
@@ -238,13 +404,13 @@ impl<'p> Graph<'p> {
         cycles
     }
 
-    /// Every node reachable from `start` along child edges, including
-    /// `start` itself.
+    /// Every node reachable from `start` along edges of either kind,
+    /// including `start` itself.
     #[must_use]
     pub fn reachable_from(&self, start: NodeId) -> HashSet<NodeId> {
-        let mut dfs = Dfs::new(&self.graph, start.index());
+        let mut dfs = Dfs::new(&self.storage, start.index());
         let mut reachable = HashSet::new();
-        while let Some(node) = dfs.next(&self.graph) {
+        while let Some(node) = dfs.next(&self.storage) {
             reachable.insert(NodeId::from_index(node));
         }
         reachable
@@ -257,7 +423,9 @@ impl<'p> Graph<'p> {
     ///
     /// - no objective block, including an empty graph → error, unanchored
     ///   because it concerns the project as a whole
-    /// - a dependency cycle → error naming the full path
+    /// - a dependency cycle, over the edges of both kinds together → error
+    ///   naming the full path
+    /// - a node reachable on both sides → error naming the node
     /// - a node no objective reaches → warning, in the warnings lane so it
     ///   never fails the check
     ///
@@ -288,6 +456,19 @@ impl<'p> Graph<'p> {
             ));
         }
 
+        for node in self.two_sided() {
+            diagnostics.errors.push(Error::new(
+                self.block(node).common().id.span,
+                format!(
+                    "`{}` is reachable on both sides: on the claim side {}, and on the \
+                     defeater side {}",
+                    self.id(node),
+                    self.way_onto(node, Side::Claim),
+                    self.way_onto(node, Side::Defeater),
+                ),
+            ));
+        }
+
         if !objectives.is_empty() {
             let reachable: HashSet<NodeId> = objectives
                 .iter()
@@ -306,13 +487,59 @@ impl<'p> Graph<'p> {
         diagnostics
     }
 
+    /// The nodes to report as reachable on both sides, in sorted block-ID
+    /// order.
+    ///
+    /// Everything below such a node is on both sides too, for no reason of
+    /// its own, so only the nodes where the two sides first meet are named:
+    /// those none of whose parents is itself on both sides. Inside a cycle
+    /// there may be no such node, and then every one is named.
+    fn two_sided(&self) -> Vec<NodeId> {
+        let both = |node: &NodeId| self.reached[node.index().index()].both();
+        let all: Vec<NodeId> = self.nodes().filter(both).collect();
+        let first: Vec<NodeId> = all
+            .iter()
+            .copied()
+            .filter(|&node| !self.parents(node).iter().any(both))
+            .collect();
+        if first.is_empty() { all } else { first }
+    }
+
+    /// One way `node` comes to be on `side`, as words that follow "on the
+    /// … side": the first parent, in block-ID order, whose own side and list
+    /// put it there, or that it is an objective.
+    fn way_onto(&self, node: NodeId, side: Side) -> String {
+        if side == Side::Claim && matches!(self.block(node), Block::Objective(_)) {
+            return "as an objective".to_owned();
+        }
+        for parent in self.parents(node) {
+            let reached = self.reached[parent.index().index()];
+            for edge in self.edges(parent) {
+                if edge.target != node {
+                    continue;
+                }
+                for from in [Side::Claim, Side::Defeater] {
+                    if reached.on(from) && from.across(edge.kind) == side {
+                        return format!(
+                            "as a {} of the {}-side `{}`",
+                            edge.kind.name(),
+                            from.name(),
+                            self.id(parent)
+                        );
+                    }
+                }
+            }
+        }
+        unreachable!("a node reached on a side is an objective or listed from a reached node")
+    }
+
     /// Finds a cycle inside one strongly connected component, or `None` when
     /// the component is a single node without a self-loop.
     fn cycle_within(&self, component: &[NodeIndex]) -> Option<Vec<NodeId>> {
         let start = *component.iter().min()?;
         if component.len() == 1 {
             return self
-                .graph
+                .storage
                 .find_edge(start, start)
                 .map(|_| vec![NodeId::from_index(start)]);
         }
@@ -354,7 +581,7 @@ impl<'p> Graph<'p> {
     /// that popping from the back visits the smallest node first.
     fn component_neighbors(&self, node: NodeIndex, members: &HashSet<NodeIndex>) -> Vec<NodeIndex> {
         let mut neighbors: Vec<NodeIndex> = self
-            .graph
+            .storage
             .neighbors_directed(node, Direction::Outgoing)
             .filter(|neighbor| members.contains(neighbor))
             .collect();
@@ -363,13 +590,37 @@ impl<'p> Graph<'p> {
     }
 }
 
+/// The sides every node is reached on, walking from every objective on the
+/// claim side.
+///
+/// A node is visited once per side at most, so the walk ends on a graph with
+/// cycles too.
+fn reach(graph: &DiGraph<&Block<RenderedDescription>, EdgeKind>) -> Vec<Reached> {
+    let mut reached = vec![Reached::default(); graph.node_count()];
+    let mut pending: Vec<(NodeIndex, Side)> = graph
+        .node_indices()
+        .filter(|&node| matches!(graph[node], Block::Objective(_)))
+        .map(|node| (node, Side::Claim))
+        .collect();
+    while let Some((node, side)) = pending.pop() {
+        if !reached[node.index()].mark(side) {
+            continue;
+        }
+        for edge in graph.edges(node) {
+            pending.push((edge.target(), side.across(*edge.weight())));
+        }
+    }
+    reached
+}
+
 /// Builds the graph for a loaded project and runs every structural check.
 ///
 /// This is the graph half of `inka check`: construction problems (duplicate
 /// ids, duplicate or undefined references) and shape problems (a missing
-/// objective, cycles, unreachable nodes) come back as one [`Diagnostics`]
-/// either way, together with every `until:` naming a phase the manifest does
-/// not declare. A project with no blocks has no objective, so an empty
+/// objective, cycles, a node on both sides, unreachable nodes) come back as
+/// one [`Diagnostics`] either way, together with every `until:` naming a
+/// phase the manifest does not declare and every warning the sources raised
+/// when they were read. A project with no blocks has no objective, so an empty
 /// argument is rejected here too.
 #[must_use]
 pub fn check(project: &Project) -> Diagnostics {
@@ -378,6 +629,7 @@ pub fn check(project: &Project) -> Diagnostics {
         warnings,
     } = check_blocks(&project.blocks);
     errors.extend(deadline::check(&project.blocks, &project.manifest.phases));
+    let warnings = [project.source_warnings.clone(), warnings].concat();
     Diagnostics { errors, warnings }
 }
 
@@ -978,5 +1230,359 @@ fiat shared {
         // Assert
         assert_eq!(ids(&graph, &graph.parents(shared)), ["a", "b"]);
         assert!(graph.validate().is_empty());
+    }
+
+    /// One block in source form: its keyword and id, then the ids it lists.
+    fn block(keyword: &str, id: &str, supporters: &[&str], defeaters: &[&str]) -> String {
+        let list = |name: &str, ids: &[&str]| {
+            if ids.is_empty() {
+                String::new()
+            } else {
+                format!("  {name}: {}\n", ids.join(", "))
+            }
+        };
+        let source = if keyword == "bind" {
+            "  test: \"t\"\n"
+        } else {
+            ""
+        };
+        format!(
+            "{keyword} {id} {{\n  ```\n  {id}\n  ```\n{}{source}{}}}\n",
+            list("supporters", supporters),
+            list("defeaters", defeaters),
+        )
+    }
+
+    fn side_of(graph: &Graph<'_>, id: &str) -> Option<Side> {
+        graph.side(graph.node(id).expect("the block exists"))
+    }
+
+    /// A claim with a counterclaim, the counterclaim's ground, and an answer
+    /// to the counterclaim: every mode carries a `defeaters:` list somewhere.
+    fn argument_with_defeaters() -> String {
+        [
+            block("objective", "root", &["claim", "checked"], &["doubt"]),
+            block("fiat", "claim", &[], &[]),
+            block("bind", "checked", &[], &["flaky"]),
+            block("fiat", "flaky", &[], &["rerun"]),
+            block("fiat", "rerun", &[], &[]),
+            block("structure", "doubt", &["ground"], &["answer"]),
+            block("fiat", "ground", &[], &[]),
+            block("structure", "answer", &["detail"], &[]),
+            block("fiat", "detail", &[], &[]),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn an_edge_carries_the_list_it_comes_from() {
+        // Arrange & Act
+        let blocks = blocks(&argument_with_defeaters());
+        let graph = Graph::build(&blocks).expect("graph should build");
+        let root = graph.node("root").expect("root should exist");
+
+        // Assert: supporters first, then defeaters, each in declared order.
+        let edges: Vec<(EdgeKind, &str)> = graph
+            .edges(root)
+            .into_iter()
+            .map(|edge| (edge.kind, graph.id(edge.target)))
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                (EdgeKind::Supporter, "claim"),
+                (EdgeKind::Supporter, "checked"),
+                (EdgeKind::Defeater, "doubt"),
+            ]
+        );
+        assert_eq!(ids(&graph, &graph.children(root)), ["claim", "checked"]);
+        assert_eq!(ids(&graph, &graph.defeaters(root)), ["doubt"]);
+        // A defeater has the block that lists it as a parent.
+        let doubt = graph.node("doubt").expect("doubt should exist");
+        assert_eq!(ids(&graph, &graph.parents(doubt)), ["root"]);
+        assert!(graph.validate().is_empty(), "{:?}", graph.validate());
+    }
+
+    #[test]
+    fn an_undefined_or_repeated_defeater_is_reported_like_a_supporter() {
+        // Arrange & Act
+        let diagnostics = build_errors(
+            &[
+                block("objective", "root", &["a"], &["ghost", "a2", "a2"]),
+                block("fiat", "a", &[], &["phantom"]),
+                block("fiat", "a2", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Assert
+        let messages: Vec<&str> = diagnostics.iter().map(|d| d.message.as_str()).collect();
+        assert_eq!(
+            messages,
+            [
+                "undefined reference `phantom`",
+                "undefined reference `ghost`",
+                "duplicate reference `a2`",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_side_follows_the_parity_of_defeater_edges_from_an_objective() {
+        // Arrange & Act
+        let blocks = blocks(&argument_with_defeaters());
+        let graph = Graph::build(&blocks).expect("graph should build");
+
+        // Assert
+        let sides: Vec<(&str, Option<Side>)> = graph
+            .nodes()
+            .map(|node| (graph.id(node), graph.side(node)))
+            .collect();
+        assert_eq!(
+            sides,
+            [
+                // A defeater of a defeater is back on the claim side.
+                ("answer", Some(Side::Claim)),
+                ("checked", Some(Side::Claim)),
+                ("claim", Some(Side::Claim)),
+                // A supporter stays on the side of the node that lists it.
+                ("detail", Some(Side::Claim)),
+                ("doubt", Some(Side::Defeater)),
+                ("flaky", Some(Side::Defeater)),
+                // A supporter of a defeater is on the defeater side.
+                ("ground", Some(Side::Defeater)),
+                ("rerun", Some(Side::Claim)),
+                ("root", Some(Side::Claim)),
+            ]
+        );
+    }
+
+    #[test]
+    fn without_defeaters_every_reachable_node_is_on_the_claim_side() {
+        // Arrange & Act
+        let blocks = blocks(CLEAN_TREE);
+        let graph = Graph::build(&blocks).expect("graph should build");
+
+        // Assert
+        assert!(
+            graph
+                .nodes()
+                .all(|node| graph.side(node) == Some(Side::Claim))
+        );
+    }
+
+    #[test]
+    fn a_node_reachable_on_both_sides_is_an_error_naming_it() {
+        // Arrange: `shared` supports `root` and argues against `a`, which
+        // are both on the claim side. `below` hangs from it.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["a", "shared"], &[]),
+                block("fiat", "a", &[], &["shared"]),
+                block("structure", "shared", &["below"], &[]),
+                block("fiat", "below", &[], &[]),
+            ]
+            .concat(),
+        );
+        let graph = Graph::build(&blocks).expect("graph should build");
+
+        // Act
+        let diagnostics = graph.validate();
+
+        // Assert: one error, on `shared`; `below` is on both sides only
+        // because `shared` is, so it is not reported again.
+        let messages: Vec<&str> = diagnostics
+            .errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "`shared` is reachable on both sides: on the claim side as a supporter of \
+                 the claim-side `root`, and on the defeater side as a defeater of the \
+                 claim-side `a`"
+            ]
+        );
+        assert_eq!(
+            diagnostics.errors[0].span,
+            Some(
+                graph
+                    .block(graph.node("shared").expect("exists"))
+                    .common()
+                    .id
+                    .span
+            )
+        );
+        assert_eq!(side_of(&graph, "shared"), None);
+        assert_eq!(side_of(&graph, "below"), None);
+        assert_eq!(side_of(&graph, "a"), Some(Side::Claim));
+    }
+
+    #[test]
+    fn a_block_named_in_both_lists_of_one_block_is_on_both_sides() {
+        // Arrange
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["x"], &["x"]),
+                block("fiat", "x", &[], &[]),
+            ]
+            .concat(),
+        );
+        let graph = Graph::build(&blocks).expect("the two lists are separate");
+
+        // Act
+        let diagnostics = graph.validate();
+
+        // Assert
+        assert_eq!(diagnostics.errors.len(), 1, "{diagnostics:?}");
+        assert!(
+            diagnostics.errors[0]
+                .message
+                .starts_with("`x` is reachable on both sides")
+        );
+        // The two edges make `root` one parent, not two.
+        let x = graph.node("x").expect("x should exist");
+        assert_eq!(ids(&graph, &graph.parents(x)), ["root"]);
+    }
+
+    #[test]
+    fn a_supporter_in_one_list_and_a_defeater_in_another_may_be_on_one_side() {
+        // Arrange: `answer` supports `root` directly, and defeats `doubt`,
+        // a defeater of `root`: zero and two defeater edges, both even.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["answer"], &["doubt"]),
+                block("fiat", "doubt", &[], &["answer"]),
+                block("fiat", "answer", &[], &[]),
+            ]
+            .concat(),
+        );
+        let graph = Graph::build(&blocks).expect("graph should build");
+
+        // Act
+        let diagnostics = graph.validate();
+
+        // Assert
+        assert!(diagnostics.is_empty(), "{diagnostics:?}");
+        assert_eq!(side_of(&graph, "answer"), Some(Side::Claim));
+        assert_eq!(side_of(&graph, "doubt"), Some(Side::Defeater));
+    }
+
+    #[test]
+    fn an_objective_listed_as_a_defeater_is_on_both_sides() {
+        // Arrange: every objective is on the claim side to begin with.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["a"], &["other"]),
+                block("objective", "other", &["a"], &[]),
+                block("fiat", "a", &[], &[]),
+            ]
+            .concat(),
+        );
+        let graph = Graph::build(&blocks).expect("graph should build");
+
+        // Act
+        let diagnostics = graph.validate();
+
+        // Assert: `a` follows from `other`, so only `other` is named.
+        let messages: Vec<&str> = diagnostics
+            .errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "`other` is reachable on both sides: on the claim side as an objective, \
+                 and on the defeater side as a defeater of the claim-side `root`"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_node_no_objective_reaches_has_no_side() {
+        // Arrange
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["a"], &[]),
+                block("fiat", "a", &[], &[]),
+                block("fiat", "orphan", &[], &["a"]),
+            ]
+            .concat(),
+        );
+        let graph = Graph::build(&blocks).expect("graph should build");
+
+        // Act
+        let diagnostics = graph.validate();
+
+        // Assert: the orphan's lists put nothing on a side.
+        assert_eq!(side_of(&graph, "orphan"), None);
+        assert_eq!(side_of(&graph, "a"), Some(Side::Claim));
+        assert!(!diagnostics.has_errors(), "{diagnostics:?}");
+        assert_eq!(diagnostics.warnings.len(), 1);
+    }
+
+    #[test]
+    fn a_cycle_through_a_defeaters_edge_is_reported_with_its_path() {
+        // Arrange: `a` and `b` argue against each other. Each has one side
+        // by every path, so the cycle is the only thing wrong.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["a"], &[]),
+                block("fiat", "a", &[], &["b"]),
+                block("fiat", "b", &[], &["a"]),
+            ]
+            .concat(),
+        );
+        let graph = Graph::build(&blocks).expect("graph should build");
+
+        // Act
+        let diagnostics = graph.validate();
+
+        // Assert
+        let messages: Vec<&str> = diagnostics
+            .errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(messages, ["dependency cycle: a → b → a"]);
+        assert_eq!(graph.topological_order(), None);
+    }
+
+    #[test]
+    fn a_cycle_over_both_kinds_of_edge_is_reported_and_validation_ends() {
+        // Arrange: `a` lists `b` as a defeater and `b` lists `a` as a
+        // supporter, so the cycle also leaves both on both sides.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["a"], &[]),
+                block("structure", "a", &["leaf"], &["b"]),
+                block("structure", "b", &["a"], &[]),
+                block("fiat", "leaf", &[], &[]),
+            ]
+            .concat(),
+        );
+        let graph = Graph::build(&blocks).expect("graph should build");
+
+        // Act
+        let diagnostics = graph.validate();
+
+        // Assert
+        let messages: Vec<&str> = diagnostics
+            .errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect();
+        assert!(
+            messages.contains(&"dependency cycle: a → b → a"),
+            "{messages:?}"
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.starts_with("`a` is reachable on both sides")),
+            "{messages:?}"
+        );
     }
 }

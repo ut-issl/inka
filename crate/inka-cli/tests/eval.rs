@@ -77,6 +77,22 @@ fn each_failure_kind_is_blamed_on_the_failing_node_alone() {
 }
 
 #[test]
+fn a_project_with_defeaters_is_evaluated_over_its_supporters_for_now() {
+    // Act & Assert: the edges of `defeaters:` are in the graph, and nothing
+    // that evaluates reads them yet, so the command still answers for every
+    // block, the ones only a `defeaters:` list names included. Nothing is
+    // approved, so nothing is established.
+    inka()
+        .current_dir(local_fixture("defeaters"))
+        .args(["eval", "."])
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(predicate::str::starts_with("established 0/11\n"))
+        .stderr(predicate::str::contains("project format 2 is experimental"));
+}
+
+#[test]
 fn a_fully_approved_project_is_clean_and_exits_zero() {
     // Arrange
     let project = approved_project("clean");

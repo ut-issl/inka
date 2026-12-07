@@ -215,7 +215,7 @@ objective goal {
     ```
     The system meets the objective this project sets out to argue
     ```
-    children: premise
+    supporters: premise
 }
 
 fiat premise {

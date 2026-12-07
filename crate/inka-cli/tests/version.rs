@@ -37,7 +37,7 @@ fn project(version: &str, values: &str) -> TempDir {
     fs::create_dir(dir.path().join("argument")).expect("create argument/");
     fs::write(
         dir.path().join("argument/main.inka"),
-        "objective root {\n    ```\n    the root claim\n    ```\n    children: a\n}\n\n\
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: a\n}\n\n\
          fiat a {\n    ```\n    a supported leaf\n    ```\n}\n",
     )
     .expect("write the argument");

@@ -15,12 +15,15 @@ structure pointing_ok #mission #aocs {
     ```
     In steady-state observation mode, the pointing control error is at most {$pointing_accuracy}
     ```
-    // Comment on the children property.
-    children:
-        // Comment on this child.
+    // Comment on the supporters property.
+    supporters:
+        // Comment on this supporter.
         attitude_knowledge_ok,
         control_law_ok,
         mass_properties_valid
+    defeaters:
+        // Comment on this defeater.
+        wheel_jitter_exceeds_budget
 }
 
 fiat mass_properties_valid {
@@ -36,7 +39,15 @@ structure single {
     ```
     ...
     ```
-    children: only_child
+    supporters: only_supporter
+}
+
+bind control_law_ok {
+    ```
+    ...
+    ```
+    test: "tests/control.rs::pointing_error"
+    defeaters: gyro_bias_drifts
 }
 ````
 
@@ -56,12 +67,14 @@ structure single {
   keep their source order and are separated by exactly one blank line.
 - **Indentation.** Four spaces per level; never tabs. Block headers and their
   comments sit at level 0, everything inside a block at level 1, and the
-  entries of a multi-line `children:` list at level 2.
+  entries of a multi-line `supporters:` or `defeaters:` list at level 2.
 - **Block header.** `<mode> <id> #tag ... {` with single spaces; tags keep their
   source order.
-- **Block body.** The description, then `children:` / `test:` / `veriq:`, then
-  `until:`, then `promote:`. One property per line, written `key: value`. No
-  blank lines inside a block.
+- **Block body.** The description, then `supporters:` / `test:` / `veriq:`,
+  then `defeaters:`, then `until:`, then `promote:`. One property per line,
+  written `key: value`. No blank lines inside a block.
+- **The earlier name.** `children:`, the earlier name of `supporters:`, is
+  written `supporters:`.
 - **Description.** The fences sit at level 1. The opening fence keeps its
   length and info string, and the closing fence takes the opening fence's
   length. The content loses its common leading-space indent and every
@@ -69,13 +82,15 @@ structure single {
   would change the view hash — a multi-line value interpolated into the fence
   can make it do so — or the content names an undefined value, so the view
   hash cannot be computed, the content is left byte-for-byte as written.
-- **Children.** A single child without a comment stays on the property line:
-  `children: only_child`. Otherwise `children:` stands alone and each entry
-  follows on its own line at level 2, separated by a `,` at the end of the line,
-  with no comma after the last entry. Entries keep their source order.
+- **Lists.** `supporters:` and `defeaters:` are laid out the same way. A single
+  entry without a comment stays on the property line:
+  `supporters: only_supporter`. Otherwise the property name stands alone and
+  each entry follows on its own line at level 2, separated by a `,` at the end
+  of the line, with no comma after the last entry. Entries keep their source
+  order.
 - **Comments.** Every comment is written on its own lines directly above its
   anchor, at the anchor's level: block comments above the block header, property
-  comments above the property, child-entry comments above the entry, and the
+  comments above the property, list-entry comments above the entry, and the
   file comment at the top of the file. Each text line becomes `// <line>`, or
   `//` when the line is empty. Trailing and dangling comments therefore move
   above their anchor; their text and attachment do not change.

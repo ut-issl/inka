@@ -65,7 +65,7 @@ fn the_edit_is_what_inka_fmt_writes() {
         "```\n",
         "ok\n",
         "```\n",
-        "children: a, // first\n",
+        "supporters: a, // first\n",
         "  b }\n",
         "fiat a {\n```\na\n```\n}\n",
         "fiat b {\n```\nb\n```\n}\n",

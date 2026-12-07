@@ -2,7 +2,7 @@ objective root {
     ```
     the root claim
     ```
-    children: leaf
+    supporters: leaf
 }
 
 fiat leaf {

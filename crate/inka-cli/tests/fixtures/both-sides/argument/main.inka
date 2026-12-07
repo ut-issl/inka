@@ -1,0 +1,28 @@
+objective root {
+    ```
+    the root claim
+    ```
+    supporters:
+        a,
+        shared
+}
+
+fiat a {
+    ```
+    a supported leaf
+    ```
+    defeaters: shared
+}
+
+structure shared {
+    ```
+    a block listed on both sides
+    ```
+    supporters: below
+}
+
+fiat below {
+    ```
+    a block below the one listed on both sides
+    ```
+}

@@ -151,6 +151,7 @@ mod tests {
 
     use std::collections::BTreeMap;
 
+    use crate::graph::EdgeKind;
     use crate::view::{Deadline, Evidence, NodeComments, ViewEdge};
 
     fn node(id: &str, mode: Mode, children: &[&str]) -> ViewNode {
@@ -174,6 +175,7 @@ mod tests {
                 parent.children.iter().map(|child| ViewEdge {
                     parent: parent.id.clone(),
                     child: child.clone(),
+                    kind: EdgeKind::Supporter,
                 })
             })
             .collect();

@@ -1,0 +1,12 @@
+---
+source: crate/inka-cli/tests/check.rs
+expression: stderr
+---
+Error: undefined reference `missing`
+   ╭─[ ./argument/main.inka:6:16 ]
+   │
+ 6 │     defeaters: missing
+   │                ───┬───  
+   │                   ╰───── undefined reference `missing`
+───╯
+warning: project format 2 is experimental: what inka does under it changes between releases until the format is complete

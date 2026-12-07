@@ -6,7 +6,7 @@ structure edit_cost_proportional {
     ```
     For any text edit, the set of approvals that must be renewed coincides exactly with the range whose interface (local view) the edit changed
     ```
-    children:
+    supporters:
         invalidation_exact,
         surface_edits_free
 }
@@ -15,7 +15,7 @@ structure invalidation_exact {
     ```
     Editing a description invalidates only the node's own approvals and the structure approvals of all its direct parents
     ```
-    children:
+    supporters:
         local_view_binding,
         local_view_hash_sound,
         hash_vectors_replay
@@ -53,7 +53,7 @@ structure surface_edits_free {
     ```
     Renaming IDs and reordering child references never invalidate any approval
     ```
-    children:
+    supporters:
         local_view_hash_sound,
         id_not_in_contract
 }

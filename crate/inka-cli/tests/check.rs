@@ -137,6 +137,198 @@ fn a_project_of_format_2_is_read_and_told_the_format_is_experimental() {
         .stderr(predicate::str::contains("project format 2 is experimental"));
 }
 
+/// A project written to a temporary directory, not checked in: its argument
+/// is one `inka fmt --check` would list or `inka check` would warn about, and
+/// CI formats every tracked project. `format` of `None` leaves the key out.
+fn scratch(format: Option<u8>, argument: &str) -> tempfile::TempDir {
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    let format = format.map_or_else(String::new, |format| format!("format = {format}\n"));
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        format!(
+            "[project]\nname = \"demo\"\n{format}\n\
+             [phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n[values]\nfiles = []\n"
+        ),
+    )
+    .expect("write inka.toml");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(dir.path().join("argument/main.inka"), argument).expect("write the argument");
+    dir
+}
+
+/// An objective resting on one fiat, with the list under `keyword`.
+fn two_blocks(keyword: &str) -> String {
+    format!(
+        "objective root {{\n    ```\n    the root claim\n    ```\n    {keyword}: a\n}}\n\n\
+         fiat a {{\n    ```\n    a supported leaf\n    ```\n}}\n"
+    )
+}
+
+#[test]
+fn an_argument_written_with_children_still_checks_with_a_warning_naming_supporters() {
+    // Arrange
+    let dir = scratch(None, &two_blocks("children"));
+
+    // Act & Assert: accepted, and told what the property is called now.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr(predicate::str::contains("Warning"))
+        .stderr(predicate::str::contains(
+            "`children:` is now written `supporters:`",
+        ))
+        .stderr(predicate::str::contains("./argument/main.inka:5:5"));
+}
+
+#[test]
+fn an_argument_written_with_supporters_checks_clean_under_either_format() {
+    // Arrange
+    let format_1 = scratch(None, &two_blocks("supporters"));
+    let format_2 = scratch(Some(2), &two_blocks("supporters"));
+
+    // Act & Assert: nothing but the note every project of format 2 gets.
+    inka()
+        .arg("check")
+        .arg(format_1.path())
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    inka()
+        .arg("check")
+        .arg(format_2.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("children").not())
+        .stderr(predicate::str::contains("project format 2 is experimental"));
+}
+
+#[test]
+fn children_is_warned_about_under_format_2_as_well() {
+    // Arrange
+    let dir = scratch(Some(2), &two_blocks("children"));
+
+    // Act & Assert
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(
+            "`children:` is now written `supporters:`",
+        ));
+}
+
+#[test]
+fn a_block_with_both_supporters_and_children_fails_the_check() {
+    // Arrange
+    let argument =
+        two_blocks("supporters").replace("supporters: a", "supporters: a\n    children: a");
+    let dir = scratch(None, &argument);
+
+    // Act & Assert
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "a block cannot have both `supporters:` and `children:`",
+        ));
+}
+
+#[test]
+fn defeaters_in_a_project_of_format_1_fails_the_check_naming_the_format() {
+    // Arrange: the argument of the `defeaters` fixture, in a project that
+    // names no format.
+    let argument = std::fs::read_to_string(local_fixture("defeaters").join("argument/main.inka"))
+        .expect("read the fixture");
+    let dir = scratch(None, &argument);
+
+    // Act & Assert
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "`defeaters:` belongs to project format 2",
+        ));
+}
+
+#[test]
+fn defeaters_on_a_block_of_every_mode_pass_the_check() {
+    // Assert: the fixture hangs a counterclaim from an objective, a
+    // structure, a bind and a fiat, and lists one block as a supporter in
+    // one place and as a defeater in another, on the claim side both times.
+    // Only the note on the format is printed.
+    inka()
+        .current_dir(local_fixture("defeaters"))
+        .args(["check", "."])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr(
+            "warning: project format 2 is experimental: what inka does under it changes \
+             between releases until the format is complete\n",
+        );
+}
+
+#[test]
+fn a_node_reachable_on_both_sides_fails_and_renders_a_snippet() {
+    // Act: `shared` supports the objective and argues against one of the
+    // objective's supporters.
+    let assert = inka()
+        .current_dir(local_fixture("both-sides"))
+        .args(["check", "."])
+        .assert()
+        .failure()
+        .code(1);
+
+    // Assert: freeze the snippet naming the block, and only that block.
+    let stderr = String::from_utf8(assert.get_output().stderr.clone())
+        .expect("diagnostic output should be valid UTF-8");
+    insta::assert_snapshot!(stderr);
+}
+
+#[test]
+fn a_cycle_through_a_defeaters_edge_fails_and_renders_a_snippet() {
+    // Act: two blocks that list each other as defeaters.
+    let assert = inka()
+        .current_dir(local_fixture("defeater-cycle"))
+        .args(["check", "."])
+        .assert()
+        .failure()
+        .code(1);
+
+    // Assert
+    let stderr = String::from_utf8(assert.get_output().stderr.clone())
+        .expect("diagnostic output should be valid UTF-8");
+    insta::assert_snapshot!(stderr);
+}
+
+#[test]
+fn an_undefined_defeater_fails_the_way_an_undefined_supporter_does() {
+    // Act
+    let assert = inka()
+        .current_dir(local_fixture("undefined-defeater"))
+        .args(["check", "."])
+        .assert()
+        .failure()
+        .code(1);
+
+    // Assert: the message of `undefined_reference_fails_and_renders_a_snippet`,
+    // pointing into the other list.
+    let stderr = String::from_utf8(assert.get_output().stderr.clone())
+        .expect("diagnostic output should be valid UTF-8");
+    insta::assert_snapshot!(stderr);
+}
+
 #[test]
 fn an_unknown_format_fails_the_check_naming_the_value() {
     // Arrange: written to a temporary directory, not checked in. CI formats

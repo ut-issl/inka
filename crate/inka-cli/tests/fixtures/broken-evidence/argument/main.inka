@@ -2,7 +2,7 @@ objective root {
     ```
     the mission succeeds
     ```
-    children: leaf
+    supporters: leaf
 }
 
 fiat leaf {
