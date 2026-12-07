@@ -141,9 +141,20 @@ impl Project {
         approver: &str,
         operation: Operation,
     ) -> Result<Vec<Record>, DecideError> {
+        let timestamp = self.now();
+        self.apply_at(approver, operation, timestamp)
+    }
+
+    /// As [`Project::apply`], at an instant the test names: the same one
+    /// twice, to say the same thing at the same time.
+    pub fn apply_at(
+        &mut self,
+        approver: &str,
+        operation: Operation,
+        timestamp: Timestamp,
+    ) -> Result<Vec<Record>, DecideError> {
         let argument = self.argument();
         let store = self.store();
-        let timestamp = self.now();
         let storage = inka_core::storage::WorkingTree::new(self.dir.path());
         let reviewer = Reviewer {
             storage: &storage,

@@ -412,9 +412,7 @@ pub enum BlameReason {
     /// is written: it lists nothing, and no evidence it rests on fails. It
     /// stands, and stops the node it hangs from, whatever is recorded on it.
     ///
-    /// Only a project of format 2 has counterclaims. The page of the Web UI
-    /// does not know the cause yet, and is not sent it.
-    #[cfg_attr(test, ts(skip))]
+    /// Only a project of format 2 has counterclaims.
     DefeaterStanding,
     /// No loaded test evidence provides the bind's `test:` reference.
     MissingEvidence { target: String },

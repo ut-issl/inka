@@ -107,6 +107,28 @@ impl QueueState {
             }
         )
     }
+
+    /// Whether an approval of the target is offered where the target is
+    /// offered for a decision. It is not while a hold is in force on the
+    /// target: the rules refuse an accept or a resolved there until every
+    /// hold on it is released ([`recording::Refusal::OnHold`]), and a front
+    /// end does not offer what the rules refuse. What they take on such a
+    /// target is still offered: a hold of the reviewer's own.
+    ///
+    /// This is read off the state the queue already gives: a target declined
+    /// with [`EndedBy::Release`] is one a hold is in force on, placed by the
+    /// same [`crate::counting::place`] the rule asks. A decline of format 1
+    /// refuses nothing, and an approval beside it is offered as it was.
+    #[must_use]
+    pub const fn offers_approval(&self) -> bool {
+        !matches!(
+            self,
+            QueueState::Declined {
+                ended_by: EndedBy::Release,
+                ..
+            }
+        )
+    }
 }
 
 /// One target needing a decision, with the hash a decision would bind to.

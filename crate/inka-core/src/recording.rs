@@ -24,6 +24,9 @@
 //! - A node is judged from its own local view, whatever the state of the
 //!   nodes it lists.
 //! - No operation takes a record back. A correction is a further record.
+//! - A record is new. One whose identifier the store already has is the same
+//!   record, which the store keeps once where it first stood, and writing it
+//!   again would be reported as done and change nothing: it is refused.
 //!
 //! Which records count once they are written is [`crate::counting`]'s.
 
@@ -133,6 +136,12 @@ pub enum Refusal {
         to_side: Side,
         hold_side: Side,
     },
+    #[error(
+        "the {} {id} is already recorded: this is the same record, written again, and it \
+         would change nothing; try again, and a record made at another time is a new one",
+        .label.name()
+    )]
+    AlreadyRecorded { id: RecordId, label: Label },
     #[error("a project of format 1 records an approval or a decline, and nothing else")]
     Format1,
 }
@@ -208,8 +217,18 @@ impl<S> State<'_, S> {
             })
     }
 
-    /// A record of the reviewer that says `said`, held to the rule every
-    /// record is held to: a second record on a target must say why.
+    /// A record of the reviewer that says `said`, held to the rules every
+    /// record is held to: a second record on a target must say why, and a
+    /// record is new to the store.
+    ///
+    /// The identifier of a record covers everything it says, its timestamp
+    /// included, so the same thing said again at the same instant is the
+    /// same record. The store keeps a record once, where it first stood, and
+    /// whatever was recorded since then is still after it: a hold placed
+    /// again would still be ended by the release of the first, an accept
+    /// given again would still be behind the abstain that followed the
+    /// first. Appending it would succeed and mean nothing, so it is refused,
+    /// whatever its label.
     fn record(&self, said: Said) -> Result<Record, DecideError> {
         let record = Record::new(RecordFields {
             target: said.target,
@@ -239,6 +258,14 @@ impl<S> State<'_, S> {
             return Err(Refusal::CommentRequiredAgain {
                 id: record.target().id().to_owned(),
                 approver: record.approver().to_owned(),
+            }
+            .into());
+        }
+        let id = record.id();
+        if self.existing.iter().any(|earlier| earlier.id() == id) {
+            return Err(Refusal::AlreadyRecorded {
+                id,
+                label: record.label(),
             }
             .into());
         }

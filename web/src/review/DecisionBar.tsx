@@ -14,11 +14,16 @@ import type { ReviewerSession } from '../generated/ReviewerSession'
 
 interface Props {
   readonly reviewer: ReviewerSession
+  /**
+   * Whether an approval is offered. Not on a target a hold is in force on:
+   * the server would refuse it.
+   */
+  readonly approval?: boolean
   /** Records the decision; resolves when the server has answered. */
   readonly onDecide: (decision: DecisionData) => Promise<void>
 }
 
-export function DecisionBar({ reviewer, onDecide }: Props) {
+export function DecisionBar({ reviewer, approval = true, onDecide }: Props) {
   const [comment, setComment] = useState('')
   const [busy, setBusy] = useState(false)
   const commentId = useId()
@@ -52,17 +57,21 @@ export function DecisionBar({ reviewer, onDecide }: Props) {
         onChange={(event) => setComment(event.target.value)}
       />
       <p id={hintId} className="decision__hint">
-        Optional for an approval. A decline must say why.
+        {approval
+          ? 'Optional for an approval. A decline must say why.'
+          : 'A decline must say why. An approval is not recorded while a hold is in force on this target.'}
       </p>
       <div className="decision__actions">
-        <button
-          type="button"
-          className="button button--approve"
-          disabled={busy}
-          onClick={() => void decide({ label: 'approve', comment: reason === '' ? null : reason })}
-        >
-          Approve
-        </button>
+        {approval ? (
+          <button
+            type="button"
+            className="button button--approve"
+            disabled={busy}
+            onClick={() => void decide({ label: 'approve', comment: reason === '' ? null : reason })}
+          >
+            Approve
+          </button>
+        ) : null}
         <button
           type="button"
           className="button button--decline"

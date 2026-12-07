@@ -89,6 +89,37 @@ fn refused(project: &mut Project, approver: &str, operation: Operation) -> Refus
     }
 }
 
+// --- What the page is sent ---------------------------------------------------
+
+#[test]
+fn the_page_names_the_cause_of_a_counterclaim_that_stands() {
+    // Arrange: a counterclaim that lists nothing, approved with the rest.
+    let mut project = Project::new(&[
+        block("objective", "root", "the claim", &["leaf"], &["doubt"]),
+        fiat("leaf", "taken as given"),
+        fiat("doubt", "the claim is too strong"),
+    ]);
+    project.approve_all("alice");
+
+    // Act
+    let page = serde_json::to_value(wire::page(project.dir.path(), Some("bob")))
+        .expect("a page serializes");
+
+    // Assert: the counterclaim is blamed, with its cause — not sent as
+    // failing through nodes below it, of which it has none.
+    let doubt = page["nodes"]
+        .as_array()
+        .expect("the page lists its nodes")
+        .iter()
+        .find(|node| node["id"] == "doubt")
+        .expect("doubt is on the page");
+    assert_eq!(
+        doubt["status"],
+        serde_json::json!({"state": "blamed", "reasons": [{"cause": "defeater_standing"}]})
+    );
+    assert_eq!(doubt["blamed_below"], 0);
+}
+
 // --- A comment where one is required ---------------------------------------
 
 #[test]
@@ -432,27 +463,56 @@ fn an_abstain_replaces_the_approvers_earlier_approval_and_keeps_the_record() {
 }
 
 #[test]
-fn an_abstain_on_a_hold_leaves_the_hold_in_force_and_carries_its_target() {
+fn an_abstain_on_a_hold_leaves_the_hold_in_force_and_the_approval_of_its_writer_as_it_was() {
+    // Arrange: alice approves `leaf`, and then bob holds it.
     let mut project = Project::new(&argument());
+    project.approve("alice", "leaf");
+    assert!(good(&project.evaluate()).contains(&"leaf"));
     let placed = project.hold("bob", "leaf", "not given at all");
+    assert!(!good(&project.evaluate()).contains(&"leaf"));
 
-    // Taken.
-    let abstained = project.record(
+    // Act: alice states no judgement on whether the hold should be
+    // released. She has a record on that target already, so she says why.
+    let refusal = refused(
+        &mut project,
         "alice",
         Operation::AbstainOnHold {
             hold: placed.id(),
             comment: None,
         },
     );
+    assert!(
+        matches!(refusal, Refusal::CommentRequiredAgain { .. }),
+        "{refusal:?}"
+    );
+    let abstained = project.record(
+        "alice",
+        Operation::AbstainOnHold {
+            hold: placed.id(),
+            comment: Some("I cannot tell whether it is given".to_owned()),
+        },
+    );
 
-    // It is about the hold: the hold's target, view hash and side, and the
-    // hold by its identifier. The hold stays.
+    // Assert: it is about the hold: the hold's target, view hash and side,
+    // and the hold by its identifier. The hold stays.
     assert_eq!(abstained.label(), Label::Abstain);
     assert_eq!(abstained.re(), Some(placed.id()));
     assert_eq!(abstained.target(), placed.target());
     assert_eq!(abstained.view_hash(), placed.view_hash());
     assert_eq!(abstained.side(), placed.side());
     assert_eq!(the_hold(&project.evaluate()).id, placed.id().to_string());
+    assert!(!good(&project.evaluate()).contains(&"leaf"));
+
+    // Act: the hold is released.
+    project.release("carol", &placed);
+
+    // Assert: alice's approval counts again. The abstain was about the
+    // hold, and is not her last judgement on the node: read as one, it
+    // would have replaced the accept and left `leaf` unapproved.
+    let evaluation = project.evaluate();
+    assert_eq!(evaluation.holds, []);
+    assert!(good(&evaluation).contains(&"leaf"), "{evaluation:?}");
+    assert!(good(&evaluation).contains(&"twin"), "{evaluation:?}");
 
     // Refused: an identifier no hold has.
     let refusal = refused(
@@ -467,6 +527,251 @@ fn an_abstain_on_a_hold_leaves_the_hold_in_force_and_carries_its_target() {
         refusal.to_string(),
         format!("no hold has the identifier {}", abstained.id())
     );
+}
+
+// --- A record is new --------------------------------------------------------
+
+fn at(text: &str) -> inka_core::record::Timestamp {
+    text.parse().expect("a valid timestamp")
+}
+
+/// The rule that refuses `operation` by `approver` at `timestamp`, having
+/// checked that nothing was written.
+fn refused_at(
+    project: &mut Project,
+    approver: &str,
+    operation: Operation,
+    timestamp: &str,
+) -> Refusal {
+    let before = store(project);
+    let shown = format!("{operation:?}");
+    let error = project
+        .apply_at(approver, operation, at(timestamp))
+        .expect_err(&format!("{shown} is refused"));
+    assert_eq!(store(project), before, "{shown}: a refusal writes nothing");
+    match error {
+        DecideError::Refused(refusal) => refusal,
+        other => panic!("{shown}: expected a rule to refuse, got {other}"),
+    }
+}
+
+#[test]
+fn a_hold_placed_again_at_the_instant_of_a_released_one_is_refused_and_not_reported_as_placed() {
+    // Arrange: everything approved; bob holds `leaf` at one instant, and
+    // carol releases the hold.
+    let mut project = Project::new(&argument());
+    project.approve("alice", "leaf");
+    let instant = "2026-12-07T12:00:00Z";
+    let placed = project
+        .apply_at("bob", hold("leaf", Some("not given at all")), at(instant))
+        .expect("the hold is placed")
+        .remove(0);
+    project.release("carol", &placed);
+    assert_eq!(project.evaluate().holds, []);
+    assert!(good(&project.evaluate()).contains(&"leaf"));
+
+    // Act: bob places the same hold again, at the same instant. Every field
+    // is what it was, so the record would have the identifier of the one
+    // that was released.
+    let refusal = refused_at(
+        &mut project,
+        "bob",
+        hold("leaf", Some("not given at all")),
+        instant,
+    );
+
+    // Assert: refused, saying that the record is there already and that
+    // trying again makes a new one. Had it been appended, the store would
+    // have kept it where the first stood, the release would still have
+    // ended it, and `leaf` would have gone on being approved under a hold
+    // reported as placed.
+    assert_eq!(
+        refusal,
+        Refusal::AlreadyRecorded {
+            id: placed.id(),
+            label: Label::Hold
+        }
+    );
+    assert_eq!(
+        refusal.to_string(),
+        format!(
+            "the hold {} is already recorded: this is the same record, written again, and it \
+             would change nothing; try again, and a record made at another time is a new one",
+            placed.id()
+        )
+    );
+    assert_eq!(project.evaluate().holds, []);
+
+    // Act: again, a second later.
+    let again = project
+        .apply_at(
+            "bob",
+            hold("leaf", Some("not given at all")),
+            at("2026-12-07T12:00:01Z"),
+        )
+        .expect("a hold at another instant is a new record")
+        .remove(0);
+
+    // Assert: a new hold, in force.
+    assert_ne!(again.id(), placed.id());
+    assert_eq!(the_hold(&project.evaluate()).id, again.id().to_string());
+    assert!(!good(&project.evaluate()).contains(&"leaf"));
+}
+
+#[test]
+fn any_record_said_again_at_the_same_instant_is_refused_whatever_its_label() {
+    let mut project = Project::new(&argument());
+    let instant = "2026-12-07T12:00:00Z";
+
+    // An accept, an abstain after it, and the accept again: appended, the
+    // accept would have stayed before the abstain, and counted for nothing.
+    let accept = project
+        .apply_at("alice", approve("leaf", Some("as given")), at(instant))
+        .expect("the accept is recorded")
+        .remove(0);
+    project.record("alice", abstain("leaf", Some("I looked too quickly")));
+    assert!(!good(&project.evaluate()).contains(&"leaf"));
+    let refusal = refused_at(
+        &mut project,
+        "alice",
+        approve("leaf", Some("as given")),
+        instant,
+    );
+    assert_eq!(
+        refusal,
+        Refusal::AlreadyRecorded {
+            id: accept.id(),
+            label: Label::Accept
+        }
+    );
+    assert!(!good(&project.evaluate()).contains(&"leaf"));
+
+    // An abstain, an accept after it, and the abstain again.
+    let abstained = project
+        .apply_at(
+            "bob",
+            abstain("answer", Some("not mine to say")),
+            at(instant),
+        )
+        .expect("the abstain is recorded")
+        .remove(0);
+    project.record("bob", approve("answer", Some("on reflection")));
+    let refusal = refused_at(
+        &mut project,
+        "bob",
+        abstain("answer", Some("not mine to say")),
+        instant,
+    );
+    assert_eq!(
+        refusal,
+        Refusal::AlreadyRecorded {
+            id: abstained.id(),
+            label: Label::Abstain
+        }
+    );
+
+    // An abstain on a hold, said twice.
+    let placed = project.hold("carol", "doubt", "not grounded");
+    let on_hold = || Operation::AbstainOnHold {
+        hold: placed.id(),
+        comment: Some("I cannot tell".to_owned()),
+    };
+    let first = project
+        .apply_at("dave", on_hold(), at(instant))
+        .expect("the abstain on the hold is recorded")
+        .remove(0);
+    let refusal = refused_at(&mut project, "dave", on_hold(), instant);
+    assert_eq!(
+        refusal,
+        Refusal::AlreadyRecorded {
+            id: first.id(),
+            label: Label::Abstain
+        }
+    );
+
+    // A release said twice never comes to it: the hold is released, and
+    // that is what the second is told.
+    let release = || Operation::Release {
+        hold: placed.id(),
+        comment: Some("it is grounded".to_owned()),
+    };
+    project
+        .apply_at("erin", release(), at(instant))
+        .expect("the release is recorded");
+    let refusal = refused_at(&mut project, "erin", release(), instant);
+    assert_eq!(refusal, Refusal::AlreadyReleased { id: placed.id() });
+
+    // The same words by another approver, or at another instant, are
+    // another record.
+    project
+        .apply_at("frank", approve("leaf", Some("as given")), at(instant))
+        .expect("another approver's record is new");
+    project
+        .apply_at(
+            "alice",
+            approve("leaf", Some("as given")),
+            at("2026-12-07T12:00:01Z"),
+        )
+        .expect("a record at another instant is new");
+    assert!(good(&project.evaluate()).contains(&"leaf"));
+}
+
+#[test]
+fn a_reattachment_whose_new_hold_is_already_recorded_is_refused_with_nothing_written() {
+    // Arrange: bob holds the root twice, in the same words. The root is
+    // replaced, so both holds are in force on no node.
+    let mut project = Project::new(&[
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    let first = project.hold("bob", "root", "too strong");
+    let second = project.hold("bob", "root", "too strong");
+    assert_ne!(first.id(), second.id());
+    project.write(&[
+        block("objective", "other", "another claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    let instant = "2026-12-07T12:00:00Z";
+    let reattach = |hold: &Record| Operation::Reattach {
+        hold: hold.id(),
+        to: "other".to_owned(),
+        comment: None,
+    };
+    let written = project
+        .apply_at("carol", reattach(&first), at(instant))
+        .expect("the first hold is reattached");
+    assert_eq!(written.len(), 2);
+    let moved = written[0].clone();
+
+    // Act: the second is reattached to the same node at the same instant.
+    // The new hold would quote the same holder, target and words, and so be
+    // the record the first reattachment wrote.
+    let refusal = refused_at(&mut project, "carol", reattach(&second), instant);
+
+    // Assert: refused whole — neither the hold nor the release of the
+    // second is written — and the second still fails the overall result.
+    assert_eq!(
+        refusal,
+        Refusal::AlreadyRecorded {
+            id: moved.id(),
+            label: Label::Hold
+        }
+    );
+    let evaluation = project.evaluate();
+    let unreleased: Vec<&str> = evaluation
+        .holds
+        .iter()
+        .map(|hold| hold.id.as_str())
+        .collect();
+    assert_eq!(
+        unreleased,
+        [second.id().to_string(), moved.id().to_string()]
+    );
+
+    // A hold that is released is not reattached again at any instant: the
+    // rule for a release refuses first.
+    let refusal = refused_at(&mut project, "carol", reattach(&first), instant);
+    assert_eq!(refusal, Refusal::AlreadyReleased { id: first.id() });
 }
 
 // --- A release -------------------------------------------------------------

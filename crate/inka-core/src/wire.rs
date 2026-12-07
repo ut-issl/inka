@@ -471,18 +471,18 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
 }
 
 /// Blame reasons as the page knows them. The page has no cause for a hold
-/// yet, so one is sent as the decline it reads like: who, and why. It has
-/// none for a counterclaim that stands either, and that one is left out.
+/// yet, so one is sent as the decline it reads like: who, and why. Every
+/// other cause is sent as it is — the terminal review reads this page too,
+/// and a cause left out of it is a node shown failing for no reason.
 fn as_the_page_reads(reasons: &[BlameReason]) -> Vec<BlameReason> {
     reasons
         .iter()
-        .filter_map(|reason| match reason {
-            BlameReason::OnHold { by, comment, .. } => Some(BlameReason::Declined {
+        .map(|reason| match reason {
+            BlameReason::OnHold { by, comment, .. } => BlameReason::Declined {
                 by: by.clone(),
                 comment: comment.clone(),
-            }),
-            BlameReason::DefeaterStanding => None,
-            other => Some(other.clone()),
+            },
+            other => other.clone(),
         })
         .collect()
 }
@@ -534,9 +534,7 @@ pub(crate) fn snapshot(
             let status = if verdict.established {
                 Status::Established
             } else {
-                // A node all of whose causes the page has no name for is
-                // sent as it reads without them: not established, and not
-                // through a cause of its own that the page could show.
+                // Blamed with its causes, or failing through what it lists.
                 match blame
                     .get(node.id.as_str())
                     .map(|reasons| as_the_page_reads(reasons))
