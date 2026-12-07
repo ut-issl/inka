@@ -156,10 +156,13 @@ pub fn as_counted(record: &v2::Record) -> Option<RecordV1> {
 /// (see [`v2::same_name`]): the record goes to the file that already has
 /// their name as its stem, the case of letters apart, and only when there is
 /// none is `<name as entered>.jsonl` created. The record itself keeps the
-/// name as entered. Should two such files be there — which only a file
-/// system that tells case apart allows, and only when something other than
-/// this put them there — the record goes to the first in the order
-/// [`load_dir`] reads them.
+/// name as entered.
+///
+/// inka itself never makes a second file for an approver. Should two be
+/// there all the same — which only a file system that tells case apart
+/// allows, and only when something else put them there — the record goes
+/// to the last of them in the order [`load_dir`] reads them, so that it is
+/// the last record read for its approver, as a record just written must be.
 ///
 /// # Errors
 ///
@@ -193,14 +196,15 @@ pub fn file_stem(store: &Path, format: Format, approver: &str) -> String {
     }
 }
 
-/// The stem of the file the records of `approver` go in: that of the first
+/// The stem of the file the records of `approver` go in: that of the last
 /// record file, in the order they are read, whose stem is the approver's
-/// name; the name as it is given when there is none.
+/// name; the name as it is given when there is none. The last, so that what
+/// is appended is read after every record the approver already has.
 fn file_owner(records_dir: &Path, approver: &str) -> Result<String, StoreError> {
     let existing = files_with_extension(records_dir, "jsonl")?
         .into_iter()
         .filter_map(|file| Some(file.file_stem()?.to_str()?.to_owned()))
-        .find(|stem| v2::same_name(stem, approver));
+        .rfind(|stem| v2::same_name(stem, approver));
     Ok(existing.unwrap_or_else(|| approver.to_owned()))
 }
 
@@ -212,9 +216,12 @@ fn file_owner(records_dir: &Path, approver: &str) -> Result<String, StoreError> 
 /// a file in the order they stand. An approver has one file, so their
 /// records are in the order they were written. Where two files have the same
 /// name but for the case of its letters, they are one approver's (see
-/// [`v2::same_name`]), and that is no error: all the records of the file
-/// that sorts first — capitals before small letters — come before all those
-/// of the other.
+/// [`v2::same_name`]), and that is no error. inka itself never makes the
+/// second, and [`append`] writes to the one read last, so a record written
+/// through the store is the approver's last. Otherwise the order across two
+/// such files is the byte order of their names and nothing else: all the
+/// records of the file that sorts first — capitals before small letters —
+/// come before all those of the other, whenever each was written.
 ///
 /// A missing directory is an empty record set. Only the `*.jsonl` entries of
 /// the directory itself are read, so the stored views beside them are not.

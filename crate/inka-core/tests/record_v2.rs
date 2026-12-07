@@ -998,22 +998,26 @@ fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_f
     // letters, so the record in the small-letter file is the last one.
     assert_eq!(loaded, vec![capital.clone(), small.clone()]);
 
-    // Act: the approver writes again, under either spelling.
+    // Act: the approver, whose accept is in the file read last, abstains
+    // through the store, under either spelling.
+    assert_eq!(small.label(), Label::Accept);
     let third = record(RecordFields {
         approver: "ALICE@example.com".to_owned(),
         ..fields_of(Label::Abstain)
     });
     records::append(dir.path(), &third).expect("the record appends");
 
-    // Assert: appended to the first of the two in that order, and no third
-    // file is made.
+    // Assert: the abstain is the last record read for the approver, after
+    // the accept. It went to the last of the two files in that order, the
+    // other is as it was, and no third file is made.
+    let loaded = records::load_dir(dir.path()).expect("loads");
+    assert_eq!(loaded.last(), Some(&third));
+    assert_eq!(loaded, vec![capital.clone(), small.clone(), third.clone()]);
     assert_eq!(fs::read_dir(dir.path()).expect("lists").count(), 2);
+    let last_file = fs::read_to_string(dir.path().join("alice@example.com.jsonl")).expect("reads");
+    assert_eq!(last_file, format!("{}{}", line(&small), line(&third)));
     let first_file = fs::read_to_string(dir.path().join("Alice@Example.com.jsonl")).expect("reads");
-    assert_eq!(first_file, format!("{}{}", line(&capital), line(&third)));
-    assert_eq!(
-        records::load_dir(dir.path()).expect("loads"),
-        vec![capital, third, small]
-    );
+    assert_eq!(first_file, line(&capital));
 }
 
 #[test]
