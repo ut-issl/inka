@@ -178,13 +178,24 @@ impl Client {
     }
 }
 
+/// The `file` URI an editor sends for `path`. On Windows that is
+/// `file:///C:/dir/a.inka` for `C:\dir\a.inka`, also when the path carries
+/// the `\\?\` prefix of a canonicalized one.
 pub fn uri_of(path: &Path) -> Uri {
-    let text: String = path
-        .to_str()
-        .expect("test paths are UTF-8")
+    let text = path.to_str().expect("test paths are UTF-8");
+    let text = if cfg!(windows) {
+        let drive = text.strip_prefix(r"\\?\").unwrap_or(text);
+        format!("/{}", drive.replace('\\', "/"))
+    } else {
+        text.to_owned()
+    };
+    let text: String = text
         .bytes()
         .map(|byte| {
-            if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            let kept = byte.is_ascii_alphanumeric()
+                || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/')
+                || (cfg!(windows) && byte == b':');
+            if kept {
                 String::from(char::from(byte))
             } else {
                 format!("%{byte:02X}")
@@ -192,6 +203,23 @@ pub fn uri_of(path: &Path) -> Uri {
         })
         .collect();
     Uri::from_str(&format!("file://{text}")).expect("valid file uri")
+}
+
+/// The file a `file` URI built by the server names, for a test to read or
+/// write it. Test paths need no percent-decoding.
+pub fn path_of(uri: &Uri) -> PathBuf {
+    let path = uri
+        .as_str()
+        .strip_prefix("file://")
+        .expect("test uris are file uris");
+    assert!(!path.contains('%'), "a test path is plain: {path}");
+    // `/C:/dir/a.inka` on Windows: the drive follows the leading slash.
+    let path = if cfg!(windows) {
+        path.strip_prefix('/').expect("a drive path")
+    } else {
+        path
+    };
+    PathBuf::from(path)
 }
 
 /// A project directory the tests edit, with one argument file.
