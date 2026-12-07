@@ -4,6 +4,7 @@ import { describe, expect, test } from 'vitest'
 
 import type { NodeData } from '../generated/NodeData'
 import { edge, node, snapshot } from '../test/factory'
+import { expectInert, PAYLOADS } from '../test/hostile'
 import { LocalView } from './LocalView'
 
 const page = snapshot([
@@ -23,6 +24,65 @@ const page = snapshot([
 const parent = page.nodes.find((candidate) => candidate.id === 'parent')!
 
 describe('LocalView', () => {
+  test.each(PAYLOADS)('shows %s as text wherever the argument or a record can put it', (_name, payload) => {
+    // Arrange: the payload in every description, comment, evidence target
+    // and record comment a local view shows.
+    const hostile = snapshot([
+      node('target', {
+        mode: 'structure',
+        description: payload,
+        comments: { block: payload, children: payload, until: payload, promote: payload },
+        deadline: { until: 'FM', promote: 'bind' },
+      }),
+      node('bound', {
+        mode: 'bind',
+        description: payload,
+        evidence: { kind: 'test', target: payload },
+        comments: { test: payload },
+      }),
+      node('declined', { mode: 'fiat', description: payload }),
+      edge('target', 'bound', payload),
+      edge('target', 'declined', payload),
+    ])
+    const find = (id: string) => hostile.nodes.find((candidate) => candidate.id === id)!
+    find('bound').status = { state: 'blamed', reasons: [{ cause: 'missing_evidence', target: payload }] }
+    find('bound').review = { state: 'blocked', reason: { cause: 'missing_evidence', target: payload } }
+    find('declined').status = { state: 'blamed', reasons: [{ cause: 'declined', by: 'iwata', comment: payload }] }
+    find('declined').review = { state: 'declined', by: ['iwata'], undecided: false }
+    const nodes = new Map(hostile.nodes.map((each) => [each.id, each]))
+
+    for (const id of ['target', 'bound', 'declined']) {
+      // Act
+      const { container, unmount } = render(<LocalView node={find(id)} nodes={nodes} />)
+
+      // Assert
+      expectInert(container)
+      unmount()
+    }
+  })
+
+  test('shows the comment of a record as the text it is', () => {
+    const comment = '<img src="https://outside.invalid/x.png" onerror="steal()"> [x](javascript:steal())'
+    const hostile = snapshot([node('declined', { mode: 'fiat' })])
+    const declined = hostile.nodes[0]!
+    declined.status = { state: 'blamed', reasons: [{ cause: 'declined', by: 'iwata', comment }] }
+
+    const { container } = render(<LocalView node={declined} />)
+
+    expect(screen.getByText(`declined by iwata: ${comment}`)).toBeInTheDocument()
+    expectInert(container)
+  })
+
+  test('shows a comment of the argument as the text it is', () => {
+    const comment = '<script>steal()</script> ![x](https://outside.invalid/x.png)'
+    const hostile = snapshot([node('target', { comments: { block: comment } })])
+
+    const { container } = render(<LocalView node={hostile.nodes[0]!} />)
+
+    expect(container.querySelector('.local__comment')).toHaveTextContent(`// ${comment}`)
+    expectInert(container)
+  })
+
   test('names the target with its status and review state, in words', () => {
     render(<LocalView node={parent} />)
 

@@ -1,6 +1,7 @@
 import { render, screen } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 
+import { expectInert, PAYLOADS } from '../test/hostile'
 import { Markdown } from './Markdown'
 
 describe('Markdown', () => {
@@ -85,6 +86,36 @@ describe('Markdown', () => {
     expect(container.textContent).toContain('abcdef')
     expect(screen.getByRole('link')).toHaveTextContent('xy')
     expect(screen.getByText('“tu”')).toBeInTheDocument()
+  })
+
+  test.each(PAYLOADS)('never lets %s act: it runs nothing and loads nothing', (_name, payload) => {
+    const { container } = render(<Markdown text={`before\n\n${payload}\n\nafter`} />)
+
+    expectInert(container)
+    expect(container).toHaveTextContent('before')
+    expect(container).toHaveTextContent('after')
+  })
+
+  test('shows raw HTML whole, so nothing a payload says is hidden', () => {
+    const payload = '<img src="https://outside.invalid/x.png" onerror="steal()">'
+    const { container } = render(<Markdown text={payload} />)
+
+    expect(container.textContent).toBe(payload)
+  })
+
+  test('follows only a destination that leads somewhere, and hands it neither the page nor where it came from', () => {
+    const { container } = render(
+      <Markdown text={PAYLOADS.map(([, payload]) => payload).join('\n\n') + '\n\n[out](https://outside.invalid/)'} />,
+    )
+
+    const links = [...container.querySelectorAll('a')]
+    expect(links.length).toBeGreaterThan(0)
+    for (const link of links) {
+      expect(link.getAttribute('href')).toMatch(/^https:\/\/outside\.invalid\//)
+      expect(link).toHaveAttribute('target', '_blank')
+      expect(link.relList.contains('noopener')).toBe(true)
+      expect(link.relList.contains('noreferrer')).toBe(true)
+    }
   })
 
   test('neutralizes control and bidirectional characters before rendering', () => {
