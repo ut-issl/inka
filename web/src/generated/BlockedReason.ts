@@ -11,4 +11,4 @@ target: string, } | { "cause": "veriq_not_evaluated" } | { "cause": "until_expir
 /**
  * The phase the node was approved toward.
  */
-until: string, };
+until: string, } | { "cause": "on_neither_side" };

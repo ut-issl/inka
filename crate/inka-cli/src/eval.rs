@@ -99,7 +99,8 @@ fn uncounted_warning(uncounted: &[inka_core::record::v2::Record]) -> Option<Warn
     };
     Some(Warning::unanchored(format!(
         "{} of the records are read and not counted: evaluation does not yet judge by an \
-         abstain ({}) or a release ({}), so a hold a release refers to is still in force",
+         abstain ({}) or a release ({}). A release ends no hold yet: a hold stops its node \
+         while the node reads as it did when the hold was placed, released or not",
         uncounted.len(),
         count(Label::Abstain),
         count(Label::Release),

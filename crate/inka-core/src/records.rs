@@ -268,13 +268,22 @@ fn view_file(records_dir: &Path, hash: ViewHash) -> PathBuf {
 }
 
 /// Stores the local view `hash` names under `records_dir`, unless it is
-/// stored already: a file that exists is left as it is, whatever it holds,
-/// so the directory only ever gains files.
+/// stored already, so the directory only ever gains files.
+///
+/// The view is written to a file of another name beside its place and given
+/// its name only once it is whole, without taking the place of a file that
+/// is there: a write that fails leaves nothing under the view's name, and
+/// trying again stores it. A file that is already under that name is read
+/// and held against the name. When it recomputes to it, it is this view, and
+/// nothing is written. When it does not, it is left as it is and that is an
+/// error: a stored view is never rewritten, and a caller that is about to
+/// record a judgement on the view must not go on.
 ///
 /// # Errors
 ///
 /// Returns [`StoreError::Write`] when the directory or the file cannot be
-/// created or written.
+/// created or written, and [`StoreError::BrokenView`] when the file under
+/// the view's name does not hold that view.
 ///
 /// # Panics
 ///
@@ -290,13 +299,77 @@ pub fn store_view(records_dir: &Path, hash: ViewHash, view: &StoredView) -> Resu
 
     let mut text = serde_json::to_string_pretty(view).expect("a stored view serializes to JSON");
     text.push('\n');
-    // `create_new` makes "is it there" and "create it" one step, so two
-    // writers of the same view cannot both write it.
-    match OpenOptions::new().write(true).create_new(true).open(&path) {
-        Ok(mut file) => file.write_all(text.as_bytes()).map_err(write_error(&path)),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+    match publish_new(&path, text.as_bytes()) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => existing_view(&path, hash),
         Err(source) => Err(write_error(&path)(source)),
     }
+}
+
+/// Checks that the file already at `path` holds the view `hash` names.
+fn existing_view(path: &Path, hash: ViewHash) -> Result<(), StoreError> {
+    let broken = |message: String| StoreError::BrokenView {
+        path: path.to_owned(),
+        message,
+    };
+    let text = fs::read_to_string(path).map_err(|source| StoreError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    let stored: StoredView = serde_json::from_str(&text)
+        .map_err(|error| broken(format!("it is not a stored local view: {error}")))?;
+    let found = stored
+        .view_hash()
+        .map_err(|error| broken(format!("it is not a stored local view: {error}")))?;
+    if found == hash {
+        Ok(())
+    } else {
+        Err(broken(format!("its content hashes to {found}")))
+    }
+}
+
+/// Counts the files staged by this process, so no two share a name.
+static STAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Creates the file `path` with `bytes` as its whole content, or fails with
+/// [`io::ErrorKind::AlreadyExists`] and changes nothing when a file is there.
+///
+/// The bytes are written to a staging file in the same directory, whose name
+/// starts with `.` and does not end in the extension of `path`, so nothing
+/// that lists the directory takes it for one of its files. The staging file
+/// is given the name `path` by a hard link, which unlike a rename never
+/// takes the place of an existing file, and is then removed, as it is when
+/// anything fails. A file is therefore under `path` only when it is whole.
+fn publish_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("a file to publish has a name"))?
+        .to_string_lossy();
+    let staged = path.with_file_name(format!(
+        ".{name}.staged-{}-{}",
+        std::process::id(),
+        STAGED.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    let written = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&staged)
+        .and_then(|mut file| {
+            file.write_all(bytes)?;
+            file.sync_all()
+        })
+        .and_then(|()| fs::hard_link(&staged, path));
+    // Whatever happened, the staging file has served: the view is under its
+    // name by the link, or it is not stored.
+    let removed = fs::remove_file(&staged);
+    written.and(removed.or_else(|error| {
+        // A staging file that could not even be created is not there.
+        if error.kind() == io::ErrorKind::NotFound {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    }))
 }
 
 /// Reads the stored view `hash` names, or `None` when none is stored.

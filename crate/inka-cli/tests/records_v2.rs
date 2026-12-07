@@ -437,7 +437,13 @@ fn eval_names_the_abstains_and_releases_it_reads_and_does_not_count() {
         .stderr(predicate::str::contains(
             "2 of the records are read and not counted",
         ))
-        .stderr(predicate::str::contains("an abstain (1) or a release (1)"));
+        .stderr(predicate::str::contains("an abstain (1) or a release (1)"))
+        // What is said of the hold is true whether or not the node still
+        // reads as it did: a release ends none, and a hold on another text
+        // stops nothing.
+        .stderr(predicate::str::contains("A release ends no hold yet"))
+        .stderr(predicate::str::contains("while the node reads as it did"))
+        .stderr(predicate::str::contains("still in force").not());
 }
 
 #[test]
@@ -457,4 +463,13 @@ fn a_node_no_objective_reaches_takes_no_record() {
         .failure()
         .stderr(predicate::str::contains("`orphan` is on neither side"));
     assert!(!dir.path().join("records").exists());
+    // And the list does not offer it: it is among the blocked, with why.
+    review(dir.path(), "alice")
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("blocked"))
+        .stdout(predicate::str::contains(
+            "no objective reaches it, so it is on neither side and takes no record",
+        ));
 }

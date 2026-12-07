@@ -308,6 +308,14 @@ pub enum StoreError {
     },
     #[error("{}: not a stored local view: {message}", path.display())]
     MalformedView { path: PathBuf, message: String },
+    /// The file under the name of a view to store does not hold that view.
+    /// It is left as it is: a stored view is never rewritten.
+    #[error(
+        "{}: the stored local view does not match its name: {message}; nothing was recorded, \
+         and a stored view is never rewritten",
+        path.display()
+    )]
+    BrokenView { path: PathBuf, message: String },
     #[error(
         "{}:{line}: record names approver `{found}` but the file belongs to `{expected}`",
         path.display()

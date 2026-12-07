@@ -354,16 +354,18 @@ fn rename_to(overlays: &Overlays, params: RenameParams) -> Result<Option<Workspa
         });
     }
 
-    // In a project of format 1 the approvals move with the node: ids are
-    // filing, not contract, so the records keep expressing the same judgement
-    // under the new name. In a project of format 2 a rename touches no
-    // record: a record line is never rewritten, and an approval is matched by
-    // what it was made on, not by the name it was addressed to.
-    let rewrites = if located.project.format() == inka_core::manifest::Format::V1 {
-        rename::approval_rewrites(&located.root, mode_keyword, &old, overlays)?
-    } else {
-        Vec::new()
-    };
+    // The approvals move with the node: ids are filing, not contract, so the
+    // records keep expressing the same judgement under the new name.
+    //
+    // That is the v1 records under `approvals/`. A project of format 2 keeps
+    // v2 records under `records/`, and those are not rewritten: the
+    // identifier of a v2 record is taken over its target among the rest, so a
+    // rewritten line would be another record, and what refers to it would
+    // refer to nothing. While approvals are matched by the name they were
+    // addressed to, a node of such a project that is renamed is therefore
+    // left without the approvals recorded under its old name; matching them
+    // by what they were made on replaces this.
+    let rewrites = rename::approval_rewrites(&located.root, mode_keyword, &old, overlays)?;
     for rewrite in rewrites {
         let uri =
             uri::from_path(&rewrite.path).ok_or("an approvals path cannot be named as a URI")?;

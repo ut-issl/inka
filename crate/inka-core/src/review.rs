@@ -135,6 +135,10 @@ pub enum BlockedReason {
         /// The phase the node was approved toward.
         until: String,
     },
+    /// No objective reaches the node, so it is on neither side, and a record
+    /// of a project of format 2 says which side its target is on: nothing
+    /// can be recorded on it. A project of format 1 has no such state.
+    OnNeitherSide,
 }
 
 /// One unestablished target the queue cannot offer a decision on.
@@ -184,6 +188,15 @@ pub fn derive_queue(
     let order = PhaseOrder::new(phases)?;
     let mut queue = ReviewQueue::default();
     for node in leaves_first(view) {
+        // What `decide` would refuse is not offered for a decision.
+        if view.format == Format::V2 && node.side.is_none() {
+            queue.blocked.push(BlockedItem {
+                id: node.id.clone(),
+                mode: node.mode,
+                reason: BlockedReason::OnNeitherSide,
+            });
+            continue;
+        }
         match interface_hash(node, evidence)? {
             Resolution::Blocked(reason) => queue.blocked.push(BlockedItem {
                 id: node.id.clone(),
@@ -529,6 +542,9 @@ fn unhashable(id: &str, reason: &BlockedReason) -> String {
         BlockedReason::UntilExpired { until } => {
             format!("`{id}` is past until:{until}; no approval of it counts")
         }
+        BlockedReason::OnNeitherSide => format!(
+            "`{id}` is on neither side: no objective reaches it, so nothing can be recorded on it"
+        ),
     }
 }
 

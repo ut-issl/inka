@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 
 use inka_core::approvals::{self, StoreError};
 use inka_core::graph::Side;
-use inka_core::hash::{InterfaceHash, LocalView, StoredView, ViewHash};
+use inka_core::hash::{
+    InterfaceHash, LocalView, StoredEntry, StoredView, StoredViewError, ViewHash,
+};
 use inka_core::manifest::Format;
 use inka_core::record::Target;
 use inka_core::record::v2::{
@@ -353,6 +355,139 @@ fn a_change_of_any_other_field_changes_the_identifier() {
         edit(&mut fields);
         assert_ne!(record(fields).id(), id, "{field}");
     }
+}
+
+#[test]
+fn a_tag_is_what_the_argument_can_write_and_an_ancestor_is_a_block_id() {
+    // A tag need not start as an identifier does; an ancestor must.
+    let tagged = record(RecordFields {
+        tags: vec!["2fa".to_owned(), "-legacy".to_owned(), "mass".to_owned()],
+        ..fields("iwata")
+    });
+    assert_eq!(tagged.tags(), ["2fa", "-legacy", "mass"]);
+    let read_back = Record::from_line(&serde_json::to_string(&tagged).expect("serializes"))
+        .expect("the stored line reads");
+    assert_eq!(read_back, tagged);
+
+    for tag in ["", "two words", "#mass", "mass.margin"] {
+        assert_eq!(
+            error(RecordFields {
+                tags: vec![tag.to_owned()],
+                ..fields("iwata")
+            }),
+            RecordError::InvalidTag(tag.to_owned()),
+            "{tag:?}"
+        );
+    }
+    for id in ["2fa", "-legacy", "sub/root", ""] {
+        assert_eq!(
+            error(RecordFields {
+                ancestors: vec![[id.to_owned(), "mass_margin".to_owned()]],
+                ..fields("iwata")
+            }),
+            RecordError::InvalidAncestor(id.to_owned()),
+            "{id:?}"
+        );
+    }
+}
+
+#[test]
+fn a_blank_phase_a_control_character_and_a_path_in_an_ancestor_are_refused_when_written() {
+    assert_eq!(
+        error(RecordFields {
+            phase: " ".to_owned(),
+            ..fields("iwata")
+        }),
+        RecordError::Blank { field: "phase" }
+    );
+    assert_eq!(
+        error(RecordFields {
+            until: Some("M3\u{1}".to_owned()),
+            ..fields("iwata")
+        }),
+        RecordError::ControlCharacters { field: "until" }
+    );
+    assert_eq!(
+        error(RecordFields {
+            ancestors: vec![["sub/root".to_owned(), "mass_margin".to_owned()]],
+            ..fields("iwata")
+        }),
+        RecordError::InvalidAncestor("sub/root".to_owned())
+    );
+}
+
+#[test]
+fn a_blank_phase_a_control_character_and_a_path_in_an_ancestor_are_refused_when_read() {
+    let good = line_of(fields("iwata"));
+    let cases = [
+        (
+            "a blank phase",
+            good.replace("\"phase\":\"M3\"", "\"phase\":\" \""),
+            "phase must not be blank",
+        ),
+        (
+            "a control character in `until`",
+            good.replace("\"until\":null", "\"until\":\"M3\\u0001\""),
+            "until must not contain control characters",
+        ),
+        (
+            "an ancestor that is a path",
+            good.replace(
+                "[\"root\",\"mass_margin\"]",
+                "[\"sub/root\",\"mass_margin\"]",
+            ),
+            "`sub/root` in `ancestors` is not a block id",
+        ),
+    ];
+
+    for (name, line, expected) in cases {
+        assert_ne!(line, good, "{name}: the line was changed");
+        // Read as a stored line, and read from a file of the store.
+        let read = Record::from_line(&line).expect_err("the line breaks an invariant");
+        assert!(read.to_string().contains(expected), "{name}: {read}");
+        let (_, at, message, _dir) = malformed(&format!("{line}\n"));
+        assert_eq!(at, 1, "{name}");
+        assert!(message.contains(expected), "{name}: {message}");
+    }
+}
+
+#[test]
+fn a_record_of_another_version_says_so_however_it_is_read() {
+    // Arrange: a v1 record, which has none of the keys v2 added.
+    let v1 = format!(
+        "{{\"v\":1,\"target\":\"fiat:mass_margin\",\"view_hash\":\"{VIEW_HASH}\",\
+         \"label\":\"approve\",\"comment\":null,\"approver\":\"iwata\",\"key_id\":\"iwata\",\
+         \"timestamp\":\"2026-09-10T08:30:00Z\",\"phase\":\"M3\",\"until\":null,\
+         \"policy_hash\":null,\"sig\":\"\"}}"
+    );
+
+    // Act: as a stored line, as text, and as a value.
+    let from_line = Record::from_line(&v1).expect_err("v1 is not this layout");
+    let from_text = serde_json::from_str::<Record>(&v1).expect_err("v1 is not this layout");
+    let value: serde_json::Value = serde_json::from_str(&v1).expect("it is JSON");
+    let from_value = serde_json::from_value::<Record>(value).expect_err("v1 is not this layout");
+
+    // Assert: the version each time, not the first key the layouts disagree on.
+    for message in [
+        from_line.to_string(),
+        from_text.to_string(),
+        from_value.to_string(),
+    ] {
+        assert!(
+            message.contains("record version 1 is not supported"),
+            "{message}"
+        );
+    }
+    // A v2 record still reads either way, and what is wrong with one is
+    // still said.
+    let good = line_of(fields("iwata"));
+    assert_eq!(
+        serde_json::from_str::<Record>(&good).expect("a v2 record deserializes"),
+        Record::from_line(&good).expect("and reads as a line")
+    );
+    let unknown = good.replace("\"v\":2,", "\"v\":2,\"note\":1,");
+    let error = serde_json::from_str::<Record>(&unknown).expect_err("unknown keys are fatal");
+    assert!(error.to_string().contains("unknown field"), "{error}");
 }
 
 /// The message of the one malformed line `text` puts in `iwata.jsonl`, with
@@ -902,8 +1037,24 @@ fn a_stored_view_has_the_shape_the_documents_give() {
     );
 }
 
+/// The names of the files under the stored views of `records_dir`.
+fn view_files(records_dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(records_dir.join(VIEWS_DIR))
+        .expect("lists")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    names.sort();
+    names
+}
+
 #[test]
-fn the_same_view_is_stored_once_and_a_stored_file_is_never_rewritten() {
+fn the_same_view_is_stored_once_and_nothing_is_left_beside_it() {
     // Arrange
     let dir = tempfile::tempdir().expect("a temporary directory");
     let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
@@ -915,22 +1066,175 @@ fn the_same_view_is_stored_once_and_a_stored_file_is_never_rewritten() {
     let first = fs::read_to_string(&path).expect("the file is there");
     records::store_view(dir.path(), hash, &local.stored()).expect("storing again is no error");
 
-    // Assert: one file, as it was.
+    // Assert: one file, as it was, and no file it was written through.
     assert_eq!(fs::read_to_string(&path).expect("still there"), first);
+    let name = path
+        .file_name()
+        .expect("a name")
+        .to_string_lossy()
+        .into_owned();
+    assert_eq!(view_files(dir.path()), [name]);
+}
+
+#[test]
+fn a_file_under_the_name_of_a_view_that_is_not_that_view_is_an_error_and_is_left_alone() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let hash = local.view_hash();
+    let path = view_path(dir.path(), hash);
+    let other = LocalView::fiat("something else", None).in_format(Format::V2);
+    let other_text = serde_json::to_string_pretty(&other.stored()).expect("serializes");
+    fs::create_dir_all(dir.path().join(VIEWS_DIR)).expect("the directory creates");
+
+    // Cut short, not a view at all, and a whole view of another content.
+    for (left_behind, expected) in [
+        ("", "it is not a stored local view"),
+        ("{\n  \"kind\": \"fi", "it is not a stored local view"),
+        ("edited by hand", "it is not a stored local view"),
+        (other_text.as_str(), "its content hashes to sha256:"),
+    ] {
+        fs::write(&path, left_behind).expect("the file writes");
+
+        let error = records::store_view(dir.path(), hash, &local.stored())
+            .expect_err("the file is not the view");
+
+        assert!(
+            matches!(&error, StoreError::BrokenView { path: named, .. } if *named == path),
+            "{error}"
+        );
+        let message = error.to_string();
+        assert!(message.contains(expected), "{message}");
+        assert!(message.contains("nothing was recorded"), "{message}");
+        // Not repaired: putting it right is a person's.
+        assert_eq!(fs::read_to_string(&path).expect("still there"), left_behind);
+        assert_eq!(view_files(dir.path()).len(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_view_that_could_not_be_written_leaves_no_file_and_is_stored_on_the_next_try() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Arrange: a directory of views nothing can be created in.
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let views = dir.path().join(VIEWS_DIR);
+    fs::create_dir_all(&views).expect("the directory creates");
+    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let hash = local.view_hash();
+    let path = view_path(dir.path(), hash);
+    fs::set_permissions(&views, fs::Permissions::from_mode(0o555)).expect("permissions set");
+    if fs::write(views.join("probe"), "").is_ok() {
+        // Whoever runs this may write anywhere, so the write cannot be made
+        // to fail this way.
+        fs::remove_file(views.join("probe")).expect("the probe is removed");
+        return;
+    }
+
+    // Act
+    let error =
+        records::store_view(dir.path(), hash, &local.stored()).expect_err("nothing can be created");
+
+    // Assert: a write error, and nothing under the name of the view.
+    assert!(matches!(error, StoreError::Write { .. }), "{error}");
+    assert!(!path.exists());
+    assert_eq!(view_files(dir.path()), [] as [String; 0]);
+
+    // Act: the same call once the directory takes files.
+    fs::set_permissions(&views, fs::Permissions::from_mode(0o755)).expect("permissions set");
+    records::store_view(dir.path(), hash, &local.stored()).expect("the view is stored");
+
+    // Assert: the whole view, under its name.
+    let stored: StoredView =
+        serde_json::from_str(&fs::read_to_string(&path).expect("the file is there"))
+            .expect("a stored view");
+    assert_eq!(stored.view_hash().expect("it recomputes"), hash);
+    assert_eq!(view_files(dir.path()).len(), 1);
+}
+
+/// The stored form of a fiat, to break one way at a time.
+fn stored_fiat() -> StoredView {
+    LocalView::fiat("taken as given", None)
+        .in_format(Format::V2)
+        .stored()
+}
+
+#[test]
+fn a_stored_view_that_no_local_view_gives_does_not_recompute() {
+    let interface = Some(format!("sha256:{}", "ab".repeat(32)));
+    let entry = || {
+        vec![StoredEntry {
+            description: "a supporter".to_owned(),
+            comment: None,
+        }]
+    };
+
+    // A bind without the interface hash it is hashed with.
+    let bind = StoredView {
+        kind: Mode::Bind,
+        ..stored_fiat()
+    };
+    assert_eq!(bind.view_hash(), Err(StoredViewError::InterfaceHash));
+    // An interface hash on each kind that has none.
+    for kind in [Mode::Fiat, Mode::Objective, Mode::Structure] {
+        let view = StoredView {
+            kind,
+            interface_hash: interface.clone(),
+            ..stored_fiat()
+        };
+        assert_eq!(
+            view.view_hash(),
+            Err(StoredViewError::InterfaceHash),
+            "{kind:?}"
+        );
+    }
+    // Supporters on the two kinds that list none.
+    let fiat = StoredView {
+        supporters: entry(),
+        ..stored_fiat()
+    };
     assert_eq!(
-        fs::read_dir(dir.path().join(VIEWS_DIR))
-            .expect("lists")
-            .count(),
-        1
+        fiat.view_hash(),
+        Err(StoredViewError::UnexpectedSupporters(Mode::Fiat))
     );
-    // Not even a file someone edited is written over: reporting it is the
-    // check's business, and putting it right is a person's.
-    fs::write(&path, "edited by hand").expect("the edit writes");
-    records::store_view(dir.path(), hash, &local.stored()).expect("the file is left alone");
+    let bind = StoredView {
+        kind: Mode::Bind,
+        supporters: entry(),
+        interface_hash: interface.clone(),
+        ..stored_fiat()
+    };
     assert_eq!(
-        fs::read_to_string(&path).expect("still there"),
-        "edited by hand"
+        bind.view_hash(),
+        Err(StoredViewError::UnexpectedSupporters(Mode::Bind))
     );
+    // And the same bind without them is a view.
+    let bind = StoredView {
+        kind: Mode::Bind,
+        interface_hash: interface,
+        ..stored_fiat()
+    };
+    assert!(bind.view_hash().is_ok());
+}
+
+#[test]
+fn a_stored_view_that_does_not_recompute_is_reported_with_the_reason() {
+    // Arrange: a fiat's file, given supporters by hand.
+    let (dir, path) = project_with_a_stored_view();
+    let text = fs::read_to_string(&path).expect("the file is there");
+    let edited = text.replace(
+        "\"supporters\": []",
+        "\"supporters\": [{\"description\": \"a\", \"comment\": null}]",
+    );
+    assert_ne!(edited, text);
+    fs::write(&path, edited).expect("the edit writes");
+
+    // Act
+    let findings = records::check(dir.path(), Format::V2);
+
+    // Assert
+    assert_eq!(findings.errors.len(), 1, "{findings:?}");
+    let message = &findings.errors[0].message;
+    assert!(message.contains("a fiat takes no supporters"), "{message}");
 }
 
 /// A project directory of format 2 with one stored view, returned with the
@@ -1087,6 +1391,184 @@ fn a_decision_from_the_served_page_is_a_v2_record_that_names_that_front_end() {
         !snapshot.queue.walk.iter().any(|id| id == "leaf"),
         "the approval is read back: {:?}",
         snapshot.queue
+    );
+}
+
+/// A project of format `format` whose argument is `source`.
+fn project_of(format: u8, source: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let line = if format == 1 {
+        String::new()
+    } else {
+        format!("format = {format}\n")
+    };
+    fs::write(
+        dir.path().join("inka.toml"),
+        format!(
+            "[project]\nname = \"t\"\n{line}\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n"
+        ),
+    )
+    .expect("the manifest writes");
+    fs::create_dir(dir.path().join("argument")).expect("the directory creates");
+    fs::write(dir.path().join("argument/a.inka"), source).expect("the argument writes");
+    dir
+}
+
+/// An approval of `target` asked for from the page of the project at `root`.
+fn approve_from_the_page(root: &Path, target: &str) -> inka_core::wire::DecisionResponse {
+    use inka_core::argument::load_argument;
+    use inka_core::wire::{self, DecisionData, DecisionRequest};
+
+    let argument = load_argument(root).expect("the project loads");
+    let node = argument.view.node(target).expect("the target is projected");
+    let hash = LocalView::of_node(&argument.view, node, None)
+        .expect("a local view")
+        .view_hash();
+    wire::decide(
+        root,
+        "iwata",
+        None,
+        DecisionRequest {
+            target: target.to_owned(),
+            view_hash: hash.to_string(),
+            decision: DecisionData::Approve { comment: None },
+        },
+        "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
+    )
+}
+
+const TAGGED: &str = "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
+     fiat leaf #2fa #-legacy {\n    ```\n    given\n    ```\n}\n";
+
+#[test]
+fn a_node_with_a_tag_that_is_no_identifier_takes_a_record() {
+    use inka_core::wire::DecisionResponse;
+
+    // Arrange: tags the argument may write, one starting with a digit and
+    // one with a hyphen.
+    let dir = project_of(2, TAGGED);
+
+    // Act
+    let response = approve_from_the_page(dir.path(), "leaf");
+
+    // Assert: recorded with both tags, and read back from the store.
+    assert_eq!(response, DecisionResponse::Recorded);
+    let stored = records::load_dir(&dir.path().join(RECORDS_DIR)).expect("the store loads");
+    assert_eq!(stored.len(), 1);
+    let mut tags = stored[0].tags().to_vec();
+    tags.sort();
+    assert_eq!(tags, ["-legacy", "2fa"]);
+}
+
+#[test]
+fn a_decision_whose_view_cannot_be_stored_appends_no_record() {
+    use inka_core::wire::DecisionResponse;
+
+    // Arrange: a file under the name of the view `leaf` would store, cut
+    // short as a write that failed would have left it.
+    let dir = project_of(2, TAGGED);
+    let argument = inka_core::argument::load_argument(dir.path()).expect("the project loads");
+    let leaf = argument.view.node("leaf").expect("leaf is projected");
+    let hash = LocalView::of_node(&argument.view, leaf, None)
+        .expect("a local view")
+        .view_hash();
+    let records_dir = dir.path().join(RECORDS_DIR);
+    let path = view_path(&records_dir, hash);
+    fs::create_dir_all(records_dir.join(VIEWS_DIR)).expect("the directory creates");
+    fs::write(&path, "{\n  \"kind\": \"fi").expect("the file writes");
+
+    // Act
+    let response = approve_from_the_page(dir.path(), "leaf");
+
+    // Assert: the failure names the file, and no record names the view.
+    let DecisionResponse::Failed { message } = response else {
+        panic!("expected a failure to store, got {response:?}");
+    };
+    assert!(message.contains("does not match its name"), "{message}");
+    assert_eq!(
+        records::load_dir(&records_dir).expect("the store loads"),
+        []
+    );
+    assert_eq!(
+        fs::read_to_string(&path).expect("still there"),
+        "{\n  \"kind\": \"fi"
+    );
+
+    // Act: the same decision once the file is out of the way.
+    fs::remove_file(&path).expect("the file is removed");
+    let response = approve_from_the_page(dir.path(), "leaf");
+
+    // Assert
+    assert_eq!(response, DecisionResponse::Recorded);
+    assert_eq!(
+        records::load_dir(&records_dir)
+            .expect("the store loads")
+            .len(),
+        1
+    );
+    assert!(path.is_file());
+}
+
+const WITH_AN_ORPHAN: &str = "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
+     fiat leaf {\n    ```\n    given\n    ```\n}\n\n\
+     fiat orphan {\n    ```\n    reached by nothing\n    ```\n}\n";
+
+#[test]
+fn a_node_on_neither_side_is_blocked_in_the_queue_of_format_2_and_offered_in_format_1() {
+    use inka_core::review::BlockedReason;
+    use inka_core::wire::{self, DecisionResponse, ReviewGroup, ReviewState};
+
+    let state_of = |root: &Path| {
+        let wire::Page::Argument(snapshot) = wire::page(root, Some("iwata")) else {
+            panic!("the project presents");
+        };
+        let review = |id: &str| {
+            snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == id)
+                .expect("the node is on the page")
+                .review
+                .clone()
+        };
+        (review("orphan"), review("leaf"), snapshot.queue.clone())
+    };
+
+    // Format 2: the orphan is blocked, with the reason; what is on a side
+    // is offered as before.
+    let two = project_of(2, WITH_AN_ORPHAN);
+    let (orphan, leaf, queue) = state_of(two.path());
+    assert_eq!(
+        orphan,
+        Some(ReviewState::Blocked {
+            reason: BlockedReason::OnNeitherSide
+        })
+    );
+    assert_eq!(leaf, Some(ReviewState::Unapproved));
+    assert_eq!(queue.walk, ["leaf", "root"]);
+    assert!(
+        queue
+            .groups
+            .iter()
+            .any(|group| group.state == ReviewGroup::Blocked && group.targets == ["orphan"]),
+        "{queue:?}"
+    );
+    // And a decision on it asked for all the same is refused, as it was.
+    let response = approve_from_the_page(two.path(), "orphan");
+    let DecisionResponse::Refused { message } = response else {
+        panic!("expected a refusal, got {response:?}");
+    };
+    assert!(message.contains("is on neither side"), "{message}");
+    assert!(!two.path().join(RECORDS_DIR).exists());
+
+    // Format 1 has no sides: the orphan is offered, and takes a record.
+    let one = project_of(1, WITH_AN_ORPHAN);
+    let (orphan, _, queue) = state_of(one.path());
+    assert_eq!(orphan, Some(ReviewState::Unapproved));
+    assert!(queue.walk.iter().any(|id| id == "orphan"), "{queue:?}");
+    assert_eq!(
+        approve_from_the_page(one.path(), "orphan"),
+        DecisionResponse::Recorded
     );
 }
 

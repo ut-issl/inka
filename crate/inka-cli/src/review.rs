@@ -1165,6 +1165,9 @@ fn blocked_line(reason: &BlockedReason) -> String {
             format!("no imported test evidence provides `{}`", sanitize(target))
         }
         BlockedReason::VeriqNotEvaluated => "veriq evidence is not evaluated yet".to_owned(),
+        BlockedReason::OnNeitherSide => {
+            "no objective reaches it, so it is on neither side and takes no record".to_owned()
+        }
         BlockedReason::UntilExpired { until } => {
             format!(
                 "approvals no longer count: the current phase is past until:{}",

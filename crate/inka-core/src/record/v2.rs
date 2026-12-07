@@ -31,11 +31,12 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use super::{
-    InvalidTarget, InvalidTimestamp, Target, Timestamp, has_forbidden_control, is_identifier,
-    is_reference, is_windows_reserved,
+    InvalidTarget, InvalidTimestamp, Target, Timestamp, has_forbidden_control, is_reference,
+    is_windows_reserved,
 };
 use crate::graph::Side;
 use crate::hash::{InvalidDigest, ViewHash};
+use crate::lexer::is_tag_name;
 
 /// The record layout version this module writes and reads.
 pub const RECORD_VERSION: u64 = 2;
@@ -314,7 +315,9 @@ impl Record {
         if let Some(policy_hash) = &self.policy_hash {
             policy_hash.parse::<ViewHash>()?;
         }
-        if let Some(tag) = self.tags.iter().find(|tag| !is_identifier(tag)) {
+        // A tag as the argument may write one, which is not an identifier:
+        // it may start with a digit or a `-`.
+        if let Some(tag) = self.tags.iter().find(|tag| !is_tag_name(tag)) {
             return Err(RecordError::InvalidTag(tag.clone()));
         }
         if let Some(id) = self.ancestors.iter().flatten().find(|id| !is_reference(id)) {
@@ -579,11 +582,28 @@ struct Versioned {
     v: u64,
 }
 
+/// A record held as a JSON value, read in two steps: its version on its own,
+/// and its fields only when the version is this layout's. A record of
+/// another version then says so, instead of failing on the first field this
+/// layout does not know. A value without a version it can read is left to
+/// the fields to refuse.
+fn from_value(stored: serde_json::Value) -> Result<Record, ReadError> {
+    let version = stored.get("v").and_then(serde_json::Value::as_u64);
+    if let Some(found) = version
+        && found != RECORD_VERSION
+    {
+        return Err(RecordError::UnsupportedVersion { found }.into());
+    }
+    let raw: RawRecord = serde_json::from_value(stored).map_err(ReadError::Json)?;
+    Ok(Record::try_from(raw)?)
+}
+
 impl Record {
     /// Reads one stored line.
     ///
     /// The version is read first, on its own: a line of another version says
     /// so instead of failing on the first field this layout does not know.
+    /// Deserializing a record does the same.
     ///
     /// # Errors
     ///
@@ -592,6 +612,8 @@ impl Record {
     /// [`ReadError::Record`] when it is one that breaks an invariant, a
     /// version other than 2 among them.
     pub fn from_line(line: &str) -> Result<Self, ReadError> {
+        // Twice from the text, not once through a value: a value keeps the
+        // last of two keys of one name, and a line that has two is refused.
         let Versioned { v } = serde_json::from_str(line).map_err(ReadError::Json)?;
         if v != RECORD_VERSION {
             return Err(RecordError::UnsupportedVersion { found: v }.into());
@@ -632,8 +654,11 @@ impl TryFrom<RawRecord> for Record {
 
 impl<'de> Deserialize<'de> for Record {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let raw = RawRecord::deserialize(deserializer)?;
-        Self::try_from(raw).map_err(serde::de::Error::custom)
+        // Through a value, so the version can be read before the fields: a
+        // deserializer gives its input once. `from_line` is the way to read
+        // a stored line, and is the stricter of the two.
+        let stored = serde_json::Value::deserialize(deserializer)?;
+        from_value(stored).map_err(serde::de::Error::custom)
     }
 }
 
