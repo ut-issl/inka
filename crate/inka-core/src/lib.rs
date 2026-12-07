@@ -3,6 +3,7 @@ pub mod approvals;
 pub mod argument;
 pub mod ast;
 mod attach;
+pub mod counting;
 pub mod deadline;
 pub mod eval;
 pub mod evidence;

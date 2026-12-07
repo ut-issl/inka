@@ -431,6 +431,18 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
     }
 }
 
+/// A blame reason as the page knows it. The page has no cause for a hold
+/// yet, so one is sent as the decline it reads like: who, and why.
+fn as_the_page_reads(reason: &BlameReason) -> BlameReason {
+    match reason {
+        BlameReason::OnHold { by, comment, .. } => BlameReason::Declined {
+            by: by.clone(),
+            comment: comment.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
 /// The rejection of a project that loaded but cannot be evaluated: the one
 /// error that stopped it, after every warning the load had already raised —
 /// a rejection lists every finding of the run, not only the last.
@@ -480,7 +492,7 @@ pub(crate) fn snapshot(
             } else {
                 match blame.get(node.id.as_str()) {
                     Some(reasons) => Status::Blamed {
-                        reasons: reasons.to_vec(),
+                        reasons: reasons.iter().map(as_the_page_reads).collect(),
                     },
                     None => Status::Unestablished,
                 }

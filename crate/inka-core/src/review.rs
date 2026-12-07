@@ -48,13 +48,13 @@ use serde::Serialize;
 
 use crate::approvals::{self, StoreError};
 use crate::argument::Argument;
-use crate::eval::{ApprovalStatus, EvalError, PhaseOrder, approval_status, evaluate};
+use crate::eval::{EvalError, PhaseOrder, Rule, Standing, evaluate_records, rule_of};
 use crate::evidence::EvidenceSet;
 use crate::hash::{InterfaceHash, LocalView, LocalViewError, ViewHash};
 use crate::manifest::{Format, PhasesSection};
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Label, Record, RecordError, RecordFields, Target, Timestamp};
-use crate::records;
+use crate::records::{self, Records};
 use crate::storage::{ReadText, Storage, WorkingTree};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 use crate::wire::{self, Snapshot};
@@ -185,7 +185,43 @@ pub fn derive_queue(
     evidence: &EvidenceSet,
     reviewer: Option<&str>,
 ) -> Result<ReviewQueue, EvalError> {
+    // Counted by the rule of v1 records, as `derive_queue_records` does for
+    // a project of format 1; the clone is the price of one rule for both.
+    derive_queue_records(
+        view,
+        phases,
+        &Records::V1(records.to_vec()),
+        evidence,
+        reviewer,
+    )
+}
+
+/// Derives the review queue against the records of a project, by the rule
+/// of the project's format: see [`derive_queue`], which this is for v1
+/// records. Under format 2 a target a hold is in force on is queued as a
+/// declined one is.
+///
+/// # Errors
+///
+/// As [`derive_queue`].
+pub fn derive_queue_records(
+    view: &ArgumentView,
+    phases: &PhasesSection,
+    records: &Records,
+    evidence: &EvidenceSet,
+    reviewer: Option<&str>,
+) -> Result<ReviewQueue, EvalError> {
     let order = PhaseOrder::new(phases)?;
+    let rule = rule_of(view, &order, records, evidence)?;
+    derive_queue_by(view, evidence, reviewer, rule.as_ref())
+}
+
+fn derive_queue_by(
+    view: &ArgumentView,
+    evidence: &EvidenceSet,
+    reviewer: Option<&str>,
+    rule: &dyn Rule,
+) -> Result<ReviewQueue, EvalError> {
     let mut queue = ReviewQueue::default();
     for node in leaves_first(view) {
         // What `decide` would refuse is not offered for a decision.
@@ -205,14 +241,11 @@ pub fn derive_queue(
             }),
             Resolution::Hashable(interface) => {
                 let current_hash = LocalView::of_node(view, node, interface)?.view_hash();
-                match approval_status(records, node, current_hash, &order)? {
-                    ApprovalStatus::Satisfied { approvals } => {
+                match rule.standing(node, current_hash)? {
+                    Standing::Satisfied { approvers } => {
                         if let Some(reviewer) = reviewer
-                            && approvals
-                                .iter()
-                                .all(|record| !is_reviewer(view.format, record, reviewer))
+                            && approvers.iter().all(|approver| approver != reviewer)
                         {
-                            let approvers = names(&approvals);
                             queue.push_item(
                                 node,
                                 current_hash,
@@ -220,20 +253,18 @@ pub fn derive_queue(
                             );
                         }
                     }
-                    ApprovalStatus::Missing => {
+                    Standing::Missing => {
                         queue.push_item(node, current_hash, QueueState::Missing);
                     }
-                    ApprovalStatus::Stale { approvers } => {
+                    Standing::Stale { approvers } => {
                         queue.push_item(node, current_hash, QueueState::Stale { approvers });
                     }
-                    ApprovalStatus::Declined { declines } => {
-                        let by = names(&declines);
-                        let undecided = reviewer.is_some_and(|reviewer| {
-                            !has_judged(view.format, records, node, current_hash, reviewer)
-                        });
+                    Standing::Stopped { by, .. } => {
+                        let undecided = reviewer
+                            .is_some_and(|reviewer| !rule.judged(node, current_hash, reviewer));
                         queue.push_item(node, current_hash, QueueState::Declined { by, undecided });
                     }
-                    ApprovalStatus::Expired { until } => queue.blocked.push(BlockedItem {
+                    Standing::Expired { until } => queue.blocked.push(BlockedItem {
                         id: node.id.clone(),
                         mode: node.mode,
                         reason: BlockedReason::UntilExpired { until },
@@ -243,46 +274,6 @@ pub fn derive_queue(
         }
     }
     Ok(queue)
-}
-
-/// Whether a record of `reviewer`, approval or decline, names the current
-/// content of `node`.
-fn has_judged(
-    format: Format,
-    records: &[Record],
-    node: &ViewNode,
-    current_hash: ViewHash,
-    reviewer: &str,
-) -> bool {
-    records.iter().any(|record| {
-        is_reviewer(format, record, reviewer)
-            && record.target().kind() == node.mode
-            && record.target().id() == node.id
-            && record.view_hash() == current_hash
-    })
-}
-
-/// Whether `record` is the reviewer's own, in a project of `format`. Under
-/// format 1 a name is the approver's exactly as it is written. Under format
-/// 2 the name a session gives and the name a record keeps may differ in the
-/// case of their letters and still be one approver's (see
-/// [`v2::same_name`]); the record keeps its spelling, and is shown with it.
-fn is_reviewer(format: Format, record: &Record, reviewer: &str) -> bool {
-    match format {
-        Format::V1 => record.approver() == reviewer,
-        Format::V2 => v2::same_name(record.approver(), reviewer),
-    }
-}
-
-/// Who wrote `records`, sorted and deduplicated.
-fn names(records: &[&Record]) -> Vec<String> {
-    let mut names: Vec<String> = records
-        .iter()
-        .map(|record| record.approver().to_owned())
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    names
 }
 
 impl ReviewQueue {
@@ -432,10 +423,9 @@ pub fn page(
         view,
         ..
     } = argument;
-    // What the counting rule of this stage reads; see `records`.
-    let records = records::load_with(approvals_dir, view.format, reader)?.counted;
-    let evaluation = evaluate(view, &manifest.phases, &records, evidence)?;
-    let queue = derive_queue(view, &manifest.phases, &records, evidence, reviewer)?;
+    let records = records::load_with(approvals_dir, view.format, reader)?;
+    let evaluation = evaluate_records(view, &manifest.phases, &records, evidence)?;
+    let queue = derive_queue_records(view, &manifest.phases, &records, evidence, reviewer)?;
     let snapshot = wire::snapshot(argument, &evaluation, &queue);
     Ok(PageData { queue, snapshot })
 }

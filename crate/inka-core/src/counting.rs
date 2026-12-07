@@ -1,0 +1,426 @@
+//! Which v2 records count, and for which nodes: the counting rule of a
+//! project of format 2.
+//!
+//! Two things are decided here, and nowhere else.
+//!
+//! **Which approvals count for a node.** An approval is matched by content,
+//! not by name: it counts for a node when its kind and view hash are the
+//! node's, so a rename loses nothing and two nodes with the same local view
+//! share their approvals. Its label must fit the node's side — `accept` on
+//! the pro side, `resolved` on the con side — and it must be its
+//! approver's last judgement on that target. A judgement is an accept, a
+//! resolved, a hold, or an abstain that refers to no hold; a release and an
+//! abstain on a hold are about the hold, and neither replace a judgement nor
+//! are one.
+//!
+//! **Where a hold is in force.** A hold is in force from its record until a
+//! release that refers to it, and nothing else ends it. The nodes it is in
+//! force on are worked out by [`place`] from the current argument and what
+//! the record says of the argument it was written in, so that unlisting,
+//! removing or renaming nodes does not shake it off.
+//!
+//! What a node needs of the nodes it lists is not decided here: that is
+//! evaluation's, and the same for both formats at this stage.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use crate::eval::{
+    BlameReason, EvalError, HoldStanding, PhaseOrder, Rule, Standing, expired_deadline,
+};
+use crate::evidence::EvidenceSet;
+use crate::hash::{LocalView, ViewHash};
+use crate::record::v2::{Label, Record, RecordId};
+use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
+
+/// The current argument as a hold is placed in it: which ids exist, what
+/// each node lists, and which nodes have which text.
+#[derive(Debug, Clone, Default)]
+pub struct Current {
+    /// Every node id, in the view's order.
+    ids: Vec<String>,
+    /// What each node lists, under either list.
+    lists: HashMap<String, Vec<String>>,
+    /// The nodes of each kind and view hash. A node without a hash — a bind
+    /// whose evidence has not been delivered — is in none.
+    by_text: HashMap<(Mode, ViewHash), Vec<String>>,
+}
+
+impl Current {
+    /// Reads the argument `view` projects, hashing every node that can be.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EvalError::LocalView`] when a hand-built view cannot be
+    /// hashed.
+    pub fn of(view: &ArgumentView, evidence: &EvidenceSet) -> Result<Self, EvalError> {
+        let mut current = Self::default();
+        for node in &view.nodes {
+            current.ids.push(node.id.clone());
+            let listed = node
+                .children
+                .iter()
+                .cloned()
+                .chain(node.defeaters.iter().map(|entry| entry.id.clone()))
+                .collect();
+            current.lists.insert(node.id.clone(), listed);
+            if let Some(hash) = hash_of(view, node, evidence)? {
+                current
+                    .by_text
+                    .entry((node.mode, hash))
+                    .or_default()
+                    .push(node.id.clone());
+            }
+        }
+        Ok(current)
+    }
+
+    fn exists(&self, id: &str) -> bool {
+        self.lists.contains_key(id)
+    }
+}
+
+/// The current view hash of `node`, or `None` when it has none: a bind whose
+/// evidence is not delivered, or is not evaluated.
+fn hash_of(
+    view: &ArgumentView,
+    node: &ViewNode,
+    evidence: &EvidenceSet,
+) -> Result<Option<ViewHash>, EvalError> {
+    let interface = if node.mode == Mode::Bind {
+        let delivered = node
+            .evidence
+            .as_ref()
+            .filter(|reference| reference.kind == EvidenceKind::Test)
+            .and_then(|reference| evidence.get(&reference.target));
+        match delivered {
+            Some(test) => Some(test.interface_hash),
+            None => return Ok(None),
+        }
+    } else {
+        None
+    };
+    Ok(Some(LocalView::of_node(view, node, interface)?.view_hash()))
+}
+
+/// Where one hold is in force in the current argument.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Placement {
+    /// The ids of the nodes the hold is in force on.
+    pub in_force_on: BTreeSet<String>,
+    /// The ids of the recorded nodes at which a branch of the climb was
+    /// lost: each is gone, and the record names no lister of it.
+    pub lost_at: Vec<String>,
+}
+
+impl Placement {
+    /// Whether the hold fails the overall result: it is in force on no node
+    /// at all, or a branch of the climb was lost — also when the hold is in
+    /// force elsewhere.
+    #[must_use]
+    pub fn fails(&self) -> bool {
+        self.in_force_on.is_empty() || !self.lost_at.is_empty()
+    }
+}
+
+/// Works out where `hold` is in force in `current`. The nodes are the
+/// following, taken together.
+///
+/// 1. The *successors* of the held node: the node with the id the hold was
+///    addressed to, whatever its text has become, and every node whose kind
+///    and hash are those of the held text.
+/// 2. The nodes found by climbing the recorded `ancestors`, branch by
+///    branch. Starting at the held node, for each node recorded as listing
+///    it: a lister that still exists and lists none of the successors takes
+///    the hold, and the branch ends; one that still exists and lists a
+///    successor ends the branch with nothing added; one that is gone is
+///    climbed from in the same way, with the listers recorded for it.
+///
+/// A branch is *lost* when it comes to a node that is gone and has no
+/// recorded lister: the climb ran out without reaching a surviving node.
+#[must_use]
+pub fn place(hold: &Record, current: &Current) -> Placement {
+    let addressed = hold.target().id();
+    let mut successors: BTreeSet<&str> = current
+        .by_text
+        .get(&(hold.target().kind(), hold.view_hash()))
+        .into_iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    if current.exists(addressed) {
+        successors.insert(addressed);
+    }
+
+    let mut placement = Placement {
+        in_force_on: successors.iter().map(|&id| id.to_owned()).collect(),
+        lost_at: Vec::new(),
+    };
+
+    // Each entry is a recorded node to climb from, with the recorded nodes
+    // already passed on the way to it, so a record whose `ancestors` loop
+    // cannot keep the climb going for ever.
+    let mut pending: Vec<(&str, Vec<&str>)> = vec![(addressed, vec![addressed])];
+    while let Some((from, passed)) = pending.pop() {
+        let mut listers: Vec<&str> = hold
+            .ancestors()
+            .iter()
+            .filter(|[_, listed]| listed == from)
+            .map(|[lister, _]| lister.as_str())
+            .filter(|lister| !passed.contains(lister))
+            .collect();
+        listers.sort_unstable();
+        listers.dedup();
+
+        if listers.is_empty() {
+            // Nothing is recorded above this node. For the held node itself
+            // that is no branch at all. For a lister that is gone, it is
+            // where a branch runs out.
+            if from != addressed {
+                placement.lost_at.push(from.to_owned());
+            }
+            continue;
+        }
+        for lister in listers {
+            if current.exists(lister) {
+                let lists_a_successor = current.lists[lister]
+                    .iter()
+                    .any(|listed| successors.contains(listed.as_str()));
+                if !lists_a_successor {
+                    placement.in_force_on.insert(lister.to_owned());
+                }
+            } else {
+                let mut passed = passed.clone();
+                passed.push(lister);
+                pending.push((lister, passed));
+            }
+        }
+    }
+    placement.lost_at.sort_unstable();
+    placement.lost_at.dedup();
+    placement
+}
+
+/// Whether two records are from the same approver.
+///
+/// The one place approvers are compared: the last judgement on a target, and
+/// whose approval is counted, both ask here. Two unsigned records are, when
+/// their approver names are equal. A signed record and an unsigned one never
+/// are, whatever the names, so a name that is merely given cannot replace a
+/// judgement of the account that holds it.
+///
+/// Two signed records are compared by approver name and key id for now.
+/// What makes them one approver is the provider and the account number in
+/// their certificates, which nothing reads yet; a key id is the nearest
+/// thing a record says by itself, and it errs toward two approvers, so no
+/// judgement is replaced that should have stood.
+#[must_use]
+pub fn same_approver(one: &Record, other: &Record) -> bool {
+    match (one.signature(), other.signature()) {
+        (None, None) => one.approver() == other.approver(),
+        (Some(_), None) | (None, Some(_)) => false,
+        (Some(a), Some(b)) => one.approver() == other.approver() && a.key_id == b.key_id,
+    }
+}
+
+/// Whether a record is a judgement on a node: an accept, a resolved, a hold,
+/// or an abstain that refers to no hold.
+fn is_judgement(record: &Record) -> bool {
+    match record.label() {
+        Label::Accept | Label::Resolved | Label::Hold => true,
+        Label::Abstain => record.re().is_none(),
+        Label::Release => false,
+    }
+}
+
+/// A hold that has not been released, placed in the current argument.
+struct InForce<'a> {
+    record: &'a Record,
+    placement: Placement,
+}
+
+/// The counting rule of format 2 over one argument and one set of records.
+pub(crate) struct Counting<'a> {
+    records: &'a [Record],
+    phases: &'a PhaseOrder,
+    /// The ids of the view, in its order, for a stable report.
+    order: Vec<String>,
+    /// Every hold no release refers to, in record order.
+    holds: Vec<InForce<'a>>,
+    /// The holds in force on each node, as indices into `holds`.
+    on: HashMap<String, Vec<usize>>,
+}
+
+impl<'a> Counting<'a> {
+    /// Places every unreleased hold of `records` in the argument of `view`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EvalError::LocalView`] when a hand-built view cannot be
+    /// hashed.
+    pub(crate) fn new(
+        view: &ArgumentView,
+        records: &'a [Record],
+        evidence: &EvidenceSet,
+        phases: &'a PhaseOrder,
+    ) -> Result<Self, EvalError> {
+        let current = Current::of(view, evidence)?;
+        // A release ends the hold it names, and only that one. Who may
+        // release is for a policy that does not exist yet: anyone may.
+        let released: HashSet<RecordId> = records
+            .iter()
+            .filter(|record| record.label() == Label::Release)
+            .filter_map(Record::re)
+            .collect();
+        let holds: Vec<InForce<'a>> = records
+            .iter()
+            .filter(|record| record.label() == Label::Hold && !released.contains(&record.id()))
+            .map(|record| InForce {
+                record,
+                placement: place(record, &current),
+            })
+            .collect();
+        let mut on: HashMap<String, Vec<usize>> = HashMap::new();
+        for (index, hold) in holds.iter().enumerate() {
+            for id in &hold.placement.in_force_on {
+                on.entry(id.clone()).or_default().push(index);
+            }
+        }
+        Ok(Self {
+            records,
+            phases,
+            order: current.ids,
+            holds,
+            on,
+        })
+    }
+
+    /// The holds in force on `node`, in record order.
+    fn holds_on(&self, node: &ViewNode) -> impl Iterator<Item = &Record> {
+        self.on
+            .get(&node.id)
+            .into_iter()
+            .flatten()
+            .map(|&index| self.holds[index].record)
+    }
+
+    /// Each approver's last judgement on the target `node` is at `hash`: of
+    /// the judgements whose kind and hash are the node's, the last in the
+    /// file for each approver.
+    fn last_judgements(&self, node: &ViewNode, hash: ViewHash) -> Vec<&'a Record> {
+        let mut last: Vec<&Record> = Vec::new();
+        let on_target = self.records.iter().filter(|record| {
+            is_judgement(record)
+                && record.target().kind() == node.mode
+                && record.view_hash() == hash
+        });
+        for record in on_target {
+            match last
+                .iter_mut()
+                .find(|earlier| same_approver(earlier, record))
+            {
+                Some(earlier) => *earlier = record,
+                None => last.push(record),
+            }
+        }
+        last
+    }
+}
+
+/// The approvers of `records`, sorted and deduplicated.
+fn names<'r>(records: impl Iterator<Item = &'r Record>) -> Vec<String> {
+    let mut names: Vec<String> = records.map(|record| record.approver().to_owned()).collect();
+    names.sort_unstable();
+    names.dedup();
+    names
+}
+
+fn on_hold(hold: &Record) -> BlameReason {
+    BlameReason::OnHold {
+        by: hold.approver().to_owned(),
+        comment: hold
+            .comment()
+            .expect("a hold record carries a comment")
+            .to_owned(),
+        target: hold.target().to_string(),
+    }
+}
+
+impl Rule for Counting<'_> {
+    fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError> {
+        // A hold makes the judgement on its node fail, whatever else is
+        // recorded on it: no approval lifts it.
+        let holds: Vec<&Record> = self.holds_on(node).collect();
+        if !holds.is_empty() {
+            return Ok(Standing::Stopped {
+                by: names(holds.iter().copied()),
+                reasons: holds.into_iter().map(on_hold).collect(),
+            });
+        }
+        if let Some(until) = expired_deadline(node, self.phases)? {
+            return Ok(Standing::Expired { until });
+        }
+
+        // The label that is an approval on this node's side. A node no
+        // objective reaches is on neither, and nothing approves it.
+        let fitting = node.side.map(Label::approval_on);
+        let approvals = self
+            .last_judgements(node, hash)
+            .into_iter()
+            .filter(|record| Some(record.label()) == fitting);
+        let approvers = names(approvals);
+        if !approvers.is_empty() {
+            return Ok(Standing::Satisfied { approvers });
+        }
+
+        // What was approved under this node's name before its text changed:
+        // nothing that counts, and worth saying when asking for an approval.
+        let earlier = self.records.iter().filter(|record| {
+            matches!(record.label(), Label::Accept | Label::Resolved)
+                && record.target().kind() == node.mode
+                && record.target().id() == node.id
+                && record.view_hash() != hash
+        });
+        let approvers = names(earlier);
+        Ok(if approvers.is_empty() {
+            Standing::Missing
+        } else {
+            Standing::Stale { approvers }
+        })
+    }
+
+    fn without_hash(&self, node: &ViewNode) -> Vec<BlameReason> {
+        self.holds_on(node).map(on_hold).collect()
+    }
+
+    fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool {
+        // The reviewer of a session is a name, as an unsigned record's
+        // approver is.
+        self.records.iter().any(|record| {
+            is_judgement(record)
+                && record.approver() == reviewer
+                && record.target().kind() == node.mode
+                && record.view_hash() == hash
+        })
+    }
+
+    fn holds(&self) -> Vec<HoldStanding> {
+        self.holds
+            .iter()
+            .map(|hold| HoldStanding {
+                id: hold.record.id().to_string(),
+                target: hold.record.target().to_string(),
+                approver: hold.record.approver().to_owned(),
+                comment: hold.record.comment().unwrap_or_default().to_owned(),
+                tags: hold.record.tags().to_vec(),
+                in_force_on: self
+                    .order
+                    .iter()
+                    .filter(|id| hold.placement.in_force_on.contains(*id))
+                    .cloned()
+                    .collect(),
+                lost_at: hold.placement.lost_at.clone(),
+                fails: hold.placement.fails(),
+            })
+            .collect()
+    }
+}

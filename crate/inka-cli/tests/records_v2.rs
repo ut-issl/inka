@@ -346,7 +346,7 @@ fn writing_a_record_stores_its_local_view_and_two_records_of_one_view_share_the_
 }
 
 #[test]
-fn approving_everything_is_read_back_and_a_hold_on_the_current_text_vetoes() {
+fn approving_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_text() {
     // Arrange
     let dir = project();
     for id in ["root", "leaf", "twin", "doubt", "answer"] {
@@ -364,22 +364,32 @@ fn approving_everything_is_read_back_and_a_hold_on_the_current_text_vetoes() {
         .arg(dir.path())
         .assert()
         .success()
-        .stdout(predicate::str::starts_with("established 5/5"));
+        .stdout("established 5/5\n");
 
-    // A hold on the current text is read as a decline is: a veto on the
-    // node, which takes what lists it as a supporter with it.
+    // A hold on `leaf` is in force on `twin` too, which has the same text,
+    // and stops the root that rests on them. The report says where each
+    // node's hold was placed, and lists the hold with where it is in force.
     review(dir.path(), "bob")
         .args(["leaf", "--decline", "--comment", "not given at all"])
         .assert()
         .success();
+    let hold = inka_core::record::v2::Record::from_line(&lines(dir.path(), "bob")[0].to_string())
+        .expect("the hold reads")
+        .id();
     inka()
         .arg("eval")
         .arg(dir.path())
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::starts_with("established 3/5"))
-        .stdout(predicate::str::contains("not given at all"));
+        .stdout(format!(
+            "established 2/5\n\
+             blame:\n  \
+             fiat:leaf: on hold by bob, placed on fiat:leaf: not given at all\n  \
+             fiat:twin: on hold by bob, placed on fiat:leaf: not given at all\n\
+             holds:\n  \
+             {hold} by bob on fiat:leaf: not given at all (in force on leaf, twin)\n"
+        ));
 }
 
 #[test]
@@ -492,61 +502,133 @@ fn a_v1_record_under_records_is_rejected_naming_the_version() {
 }
 
 #[test]
-fn eval_names_the_abstains_and_releases_it_reads_and_does_not_count() {
-    // Arrange: a hold, then by hand an abstain on the node and a release of
-    // the hold — `inka review` writes neither yet.
+fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
+    // Arrange: everything approved, and `answer` held.
     let dir = project();
-    review(dir.path(), "alice")
-        .args(["leaf", "--decline", "--comment", "not given at all"])
+    for id in ["root", "leaf", "twin", "doubt", "answer"] {
+        approve(dir.path(), "alice", id).success();
+    }
+    review(dir.path(), "bob")
+        .args(["answer", "--decline", "--comment", "it answers nothing"])
         .assert()
         .success();
-    let hold = lines(dir.path(), "alice").remove(0);
-    let with = |label: &str, comment: Value, re: Value, timestamp: &str| {
-        let mut record = hold.clone();
-        record["label"] = label.into();
-        record["comment"] = comment;
-        record["re"] = re;
-        record["timestamp"] = timestamp.into();
-        record.to_string()
-    };
-    // The identifier of the hold, which a release names it by.
+    let hold = lines(dir.path(), "bob").remove(0);
     let id = inka_core::record::v2::Record::from_line(&hold.to_string())
         .expect("the hold reads")
         .id()
         .to_string();
-    let extra = format!(
-        "{}\n{}\n",
-        with("abstain", Value::Null, Value::Null, "2026-12-08T00:00:00Z"),
-        with(
-            "release",
-            "it was given after all".into(),
-            id.into(),
-            "2026-12-09T00:00:00Z"
-        ),
-    );
-    let path = dir.path().join("records/alice.jsonl");
-    let text = fs::read_to_string(&path).expect("reads");
-    fs::write(&path, format!("{text}{extra}")).expect("the records write");
+    let path = dir.path().join("argument/arg.inka");
+    let argument = fs::read_to_string(&path).expect("reads");
 
-    // Act & Assert: both are read — a malformed one would stop the run — and
-    // named as not counted; the hold they are about still vetoes.
+    // Act: reword the held node.
+    fs::write(
+        &path,
+        argument.replace("as strong as the evidence", "well grounded"),
+    )
+    .expect("writes");
+
+    // Assert: the hold is still on it.
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains(
+            "fiat:answer: on hold by bob, placed on fiat:answer: it answers nothing",
+        ));
+
+    // Act: remove the held node, and take it out of the list that named it.
+    let removed = argument.replace("    defeaters: answer\n", "").replace(
+        "fiat answer {\n    ```\n    the claim is as strong as the evidence\n    ```\n}\n",
+        "",
+    );
+    assert!(!removed.contains("answer"));
+    fs::write(&path, removed).expect("writes");
+    approve(dir.path(), "alice", "doubt").success();
+
+    // Assert: the node that listed it carries the hold.
     inka()
         .arg("eval")
         .arg(dir.path())
         .assert()
         .failure()
         .code(1)
-        .stdout(predicate::str::contains("not given at all"))
-        .stderr(predicate::str::contains(
-            "2 of the records are read and not counted",
+        .stdout(predicate::str::contains(
+            "fiat:doubt: on hold by bob, placed on fiat:answer: it answers nothing",
         ))
-        .stderr(predicate::str::contains("an abstain (1) or a release (1)"))
-        // What is said of the hold is true whether or not the node still
-        // reads as it did: a release ends none, and a hold on another text
-        // stops nothing.
-        .stderr(predicate::str::contains("A release ends no hold yet"))
-        .stderr(predicate::str::contains("while the node reads as it did"))
-        .stderr(predicate::str::contains("still in force").not());
+        .stdout(predicate::str::contains(format!(
+            "{id} by bob on fiat:answer: it answers nothing (in force on doubt)"
+        )));
+
+    // Act: a release, which `inka review` does not write yet, by hand.
+    let mut release = hold.clone();
+    release["label"] = "release".into();
+    release["comment"] = "the answer was withdrawn".into();
+    release["re"] = id.into();
+    release["approver"] = "carol".into();
+    release["timestamp"] = "2026-12-09T00:00:00Z".into();
+    fs::write(
+        dir.path().join("records/carol.jsonl"),
+        format!("{release}\n"),
+    )
+    .expect("writes");
+
+    // Assert: nothing is on hold any more.
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stdout("established 4/4\n");
+}
+
+#[test]
+fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
+    // Arrange: the root held, then replaced by another root under another
+    // name and with another text, which is approved.
+    let dir = project();
+    review(dir.path(), "bob")
+        .args(["root", "--decline", "--comment", "too strong"])
+        .assert()
+        .success();
+    fs::write(
+        dir.path().join("argument/arg.inka"),
+        "objective other {\n    ```\n    another claim\n    ```\n    supporters: leaf\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+    )
+    .expect("writes");
+    approve(dir.path(), "alice", "other").success();
+    approve(dir.path(), "alice", "leaf").success();
+
+    // Act & Assert: every node is judged and established, the hold is named
+    // with why it fails, and the run fails. The JSON report carries it too.
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(predicate::str::starts_with("established 2/2\nholds:\n"))
+        .stdout(predicate::str::contains(
+            "by bob on objective:root: too strong (in force on no node)",
+        ))
+        .stdout(predicate::str::contains(
+            "holds that fail the overall result:\n",
+        ))
+        .stdout(predicate::str::contains(
+            "on objective:root: no node is left for it to be in force on",
+        ));
+    let output = inka()
+        .args(["eval", "--json"])
+        .arg(dir.path())
+        .output()
+        .expect("the command runs");
+    assert_eq!(output.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&output.stdout).expect("JSON");
+    assert_eq!(report["established"], 2);
+    assert_eq!(report["holds"][0]["target"], "objective:root");
+    assert_eq!(report["holds"][0]["fails"], true);
+    assert_eq!(report["holds"][0]["in_force_on"], serde_json::json!([]));
 }
 
 #[test]

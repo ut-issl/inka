@@ -47,7 +47,7 @@ use crate::source::SourceMap;
 ///
 /// Doubles as the promotion target of a deadline: `promote:` names the mode a
 /// node is to become, and the modes it may name are a subset of these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {

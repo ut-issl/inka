@@ -41,10 +41,12 @@ use std::fmt;
 
 use serde::Serialize;
 
+use crate::counting::Counting;
 use crate::evidence::{EvidenceSet, Outcome, TestEvidence};
 use crate::hash::{LocalView, LocalViewError, ViewHash};
 use crate::manifest::PhasesSection;
 use crate::record::{Label, Record};
+use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
 /// The declared phase order, resolved to ordinals for expiry comparison.
@@ -189,6 +191,127 @@ pub fn approval_status<'r>(
     }
 }
 
+/// What the records of a project say about its nodes: the counting rule of
+/// the project's format, as evaluation and the review queue ask it.
+///
+/// Format 1 answers from v1 records by [`approval_status`]; format 2 answers
+/// from v2 records by [`Counting`]. Everything else about an evaluation — the
+/// order nodes are judged in, evidence, what a node needs of the nodes it
+/// lists — is the same code for both.
+pub(crate) trait Rule {
+    /// How `node` stands, its current view hash being `hash`.
+    fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError>;
+
+    /// What stops `node` whatever its hash is, for a node that has none: a
+    /// bind without its evidence cannot be hashed, and can still be on hold.
+    fn without_hash(&self, _node: &ViewNode) -> Vec<BlameReason> {
+        Vec::new()
+    }
+
+    /// Whether `reviewer` has judged `node` at `hash`.
+    fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool;
+
+    /// Every hold that has not been released, with where it is in force.
+    fn holds(&self) -> Vec<HoldStanding> {
+        Vec::new()
+    }
+}
+
+/// How one node stands under a [`Rule`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// At least one approval counts, and nothing stops the node.
+    Satisfied {
+        /// Whose approvals count, sorted and deduplicated.
+        approvers: Vec<String>,
+    },
+    /// A judgement against the node is in force: a decline on its current
+    /// content under format 1, a hold under format 2.
+    Stopped {
+        /// Who stops it, sorted and deduplicated.
+        by: Vec<String>,
+        /// What blame says of it, one reason per judgement.
+        reasons: Vec<BlameReason>,
+    },
+    /// The node's `until:` has expired; no approval counts any more.
+    Expired { until: String },
+    /// Approvals exist, but only for earlier content.
+    Stale { approvers: Vec<String> },
+    /// No approval was ever given.
+    Missing,
+}
+
+/// The rule of format 1: [`approval_status`] over v1 records.
+struct V1Rule<'a> {
+    records: &'a [Record],
+    phases: &'a PhaseOrder,
+}
+
+impl Rule for V1Rule<'_> {
+    fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError> {
+        let approvers = |records: &[&Record]| {
+            let mut names: Vec<String> = records
+                .iter()
+                .map(|record| record.approver().to_owned())
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            names
+        };
+        Ok(
+            match approval_status(self.records, node, hash, self.phases)? {
+                ApprovalStatus::Satisfied { approvals } => Standing::Satisfied {
+                    approvers: approvers(&approvals),
+                },
+                ApprovalStatus::Declined { declines } => Standing::Stopped {
+                    by: approvers(&declines),
+                    reasons: declines
+                        .iter()
+                        .map(|decline| BlameReason::Declined {
+                            by: decline.approver().to_owned(),
+                            comment: decline
+                                .comment()
+                                .expect("a decline record carries a comment")
+                                .to_owned(),
+                        })
+                        .collect(),
+                },
+                ApprovalStatus::Expired { until } => Standing::Expired { until },
+                ApprovalStatus::Stale { approvers } => Standing::Stale { approvers },
+                ApprovalStatus::Missing => Standing::Missing,
+            },
+        )
+    }
+
+    fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool {
+        self.records.iter().any(|record| {
+            record.approver() == reviewer
+                && record.target().kind() == node.mode
+                && record.target().id() == node.id
+                && record.view_hash() == hash
+        })
+    }
+}
+
+/// The rule the records of a project are counted by, which follows the
+/// version of the records, and so the format of the project.
+///
+/// # Errors
+///
+/// Returns an [`EvalError`] when the rule of format 2 cannot be prepared: a
+/// hand-built view that cannot be hashed.
+pub(crate) fn rule_of<'a>(
+    view: &'a ArgumentView,
+    phases: &'a PhaseOrder,
+    records: &'a Records,
+    evidence: &EvidenceSet,
+) -> Result<Box<dyn Rule + 'a>, EvalError> {
+    Ok(match records {
+        Records::V1(records) => Box::new(V1Rule { records, phases }),
+        Records::V2(records) => Box::new(Counting::new(view, records, evidence, phases)?),
+    })
+}
+
 /// The node's `until:` phase when it has expired, `None` when it has not or
 /// the node carries no deadline. Hash-independent, so callers that cannot
 /// compute a view hash can still judge it.
@@ -197,7 +320,10 @@ pub fn approval_status<'r>(
 ///
 /// Returns [`EvalError::UnknownUntilPhase`] when `until:` names a phase the
 /// declared order does not list.
-fn expired_deadline(node: &ViewNode, phases: &PhaseOrder) -> Result<Option<String>, EvalError> {
+pub(crate) fn expired_deadline(
+    node: &ViewNode,
+    phases: &PhaseOrder,
+) -> Result<Option<String>, EvalError> {
     let Some(deadline) = &node.deadline else {
         return Ok(None);
     };
@@ -221,6 +347,18 @@ pub enum BlameReason {
     StaleApproval { approvers: Vec<String> },
     /// A decline on the current content: a veto regardless of quorum.
     Declined { by: String, comment: String },
+    /// A hold that has not been released is in force on the node. `target`
+    /// is where the hold was addressed, `<kind>:<id>`, which is another node
+    /// when the hold reached this one through what it was placed on.
+    ///
+    /// Only a project of format 2 has holds. The page of the Web UI does not
+    /// know the cause yet: it is sent a hold as the decline it reads like.
+    #[cfg_attr(test, ts(skip))]
+    OnHold {
+        by: String,
+        comment: String,
+        target: String,
+    },
     /// The node's `until:` has expired; no approval counts any more.
     UntilExpired { until: String },
     /// No loaded test evidence provides the bind's `test:` reference.
@@ -243,6 +381,11 @@ impl fmt::Display for BlameReason {
                 approvers.join(", ")
             ),
             BlameReason::Declined { by, comment } => write!(f, "declined by {by}: {comment}"),
+            BlameReason::OnHold {
+                by,
+                comment,
+                target,
+            } => write!(f, "on hold by {by}, placed on {target}: {comment}"),
             BlameReason::UntilExpired { until } => write!(
                 f,
                 "approvals no longer count: the current phase is past until:{until}"
@@ -285,6 +428,31 @@ pub struct NodeStatus {
     pub established: bool,
 }
 
+/// A hold that has not been released, and where it stands in the current
+/// argument.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HoldStanding {
+    /// The identifier of the hold record, which a release names it by.
+    pub id: String,
+    /// Where the hold was addressed when it was recorded, `<kind>:<id>`.
+    pub target: String,
+    /// Who placed it.
+    pub approver: String,
+    /// Why.
+    pub comment: String,
+    /// The tags its target carried when it was recorded: what a hold is
+    /// found by. They play no part in where it is in force.
+    pub tags: Vec<String>,
+    /// The ids of the nodes the hold is in force on, in the view's order.
+    pub in_force_on: Vec<String>,
+    /// The ids of the recorded nodes at which a branch of the climb was
+    /// lost: nodes that are gone, with no lister recorded above them.
+    pub lost_at: Vec<String>,
+    /// Whether the hold fails the overall result: it is in force on no node,
+    /// or a branch was lost.
+    pub fails: bool,
+}
+
 /// The whole argument, evaluated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Evaluation {
@@ -292,6 +460,10 @@ pub struct Evaluation {
     pub nodes: Vec<NodeStatus>,
     /// Every node failing through its own cause, in the same order.
     pub blame: Vec<Blame>,
+    /// Every hold that has not been released, in record order. Always empty
+    /// for a project of format 1, which has no holds.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub holds: Vec<HoldStanding>,
 }
 
 impl Evaluation {
@@ -307,10 +479,12 @@ impl Evaluation {
         self.nodes.len()
     }
 
-    /// Whether every node is established.
+    /// Whether every node is established, and no hold fails the overall
+    /// result: one that is in force on no node stops no node, and the
+    /// argument is not established while it is unreleased.
     #[must_use]
     pub fn is_clean(&self) -> bool {
-        self.nodes.iter().all(|node| node.established)
+        self.nodes.iter().all(|node| node.established) && !self.holds.iter().any(|hold| hold.fails)
     }
 }
 
@@ -350,7 +524,39 @@ pub fn evaluate(
     evidence: &EvidenceSet,
 ) -> Result<Evaluation, EvalError> {
     let order = PhaseOrder::new(phases)?;
+    let rule = V1Rule {
+        records,
+        phases: &order,
+    };
+    evaluate_by(view, &order, evidence, &rule)
+}
 
+/// Evaluates a whole argument against the records of its project, by the
+/// rule of the project's format: [`evaluate`] for v1 records; for v2 records
+/// the rule of [`Counting`], under which an approval is matched by kind and
+/// hash and a hold is in force until it is released.
+///
+/// # Errors
+///
+/// As [`evaluate`].
+pub fn evaluate_records(
+    view: &ArgumentView,
+    phases: &PhasesSection,
+    records: &Records,
+    evidence: &EvidenceSet,
+) -> Result<Evaluation, EvalError> {
+    let order = PhaseOrder::new(phases)?;
+    let rule = rule_of(view, &order, records, evidence)?;
+    evaluate_by(view, &order, evidence, rule.as_ref())
+}
+
+/// The evaluation itself, whatever rule the records are counted by.
+fn evaluate_by(
+    view: &ArgumentView,
+    order: &PhaseOrder,
+    evidence: &EvidenceSet,
+    rule: &dyn Rule,
+) -> Result<Evaluation, EvalError> {
     let index_of: HashMap<&str, usize> = view
         .nodes
         .iter()
@@ -370,7 +576,7 @@ pub fn evaluate(
     let mut reasons: Vec<Vec<BlameReason>> = vec![Vec::new(); view.nodes.len()];
     while let Some(index) = queue.pop_front() {
         let node = &view.nodes[index];
-        let (satisfied, own_reasons) = judge(view, node, records, &order, evidence)?;
+        let (satisfied, own_reasons) = judge(view, node, rule, order, evidence)?;
         let children_established = node.children.iter().all(|child| {
             index_of
                 .get(child.as_str())
@@ -394,7 +600,7 @@ pub fn evaluate(
     if established.iter().any(Option::is_none) {
         return Err(EvalError::Cycle);
     }
-    Ok(assemble(view, &established, reasons))
+    Ok(assemble(view, &established, reasons, rule.holds()))
 }
 
 /// The reverse adjacency and per-node dependency counts Kahn's algorithm
@@ -428,6 +634,7 @@ fn assemble(
     view: &ArgumentView,
     established: &[Option<bool>],
     reasons: Vec<Vec<BlameReason>>,
+    holds: Vec<HoldStanding>,
 ) -> Evaluation {
     let nodes = view
         .nodes
@@ -450,7 +657,11 @@ fn assemble(
             reasons,
         })
         .collect();
-    Evaluation { nodes, blame }
+    Evaluation {
+        nodes,
+        blame,
+        holds,
+    }
 }
 
 /// Judges one node's own cause: whether its approval is satisfied, and the
@@ -461,17 +672,16 @@ fn assemble(
 fn judge(
     view: &ArgumentView,
     node: &ViewNode,
-    records: &[Record],
+    rule: &dyn Rule,
     phases: &PhaseOrder,
     evidence: &EvidenceSet,
 ) -> Result<(bool, Vec<BlameReason>), EvalError> {
     if node.mode == Mode::Bind {
-        return judge_bind(view, node, records, phases, evidence);
+        return judge_bind(view, node, rule, phases, evidence);
     }
 
     let current_hash = LocalView::of_node(view, node, None)?.view_hash();
-    let status = approval_status(records, node, current_hash, phases)?;
-    Ok(approval_verdict(status))
+    Ok(approval_verdict(rule.standing(node, current_hash)?))
 }
 
 /// Judges a bind: approval and evidence are independent causes, and both
@@ -486,7 +696,7 @@ fn judge(
 fn judge_bind(
     view: &ArgumentView,
     node: &ViewNode,
-    records: &[Record],
+    rule: &dyn Rule,
     phases: &PhaseOrder,
     evidence: &EvidenceSet,
 ) -> Result<(bool, Vec<BlameReason>), EvalError> {
@@ -499,10 +709,14 @@ fn judge_bind(
         .into());
     };
     match reference.kind {
-        EvidenceKind::Veriq => Ok((false, vec![BlameReason::VeriqNotEvaluated])),
+        EvidenceKind::Veriq => {
+            let mut reasons = rule.without_hash(node);
+            reasons.push(BlameReason::VeriqNotEvaluated);
+            Ok((false, reasons))
+        }
         EvidenceKind::Test => {
             let Some(test) = evidence.get(&reference.target) else {
-                let mut reasons = Vec::new();
+                let mut reasons = rule.without_hash(node);
                 if let Some(until) = expired_deadline(node, phases)? {
                     reasons.push(BlameReason::UntilExpired { until });
                 }
@@ -513,8 +727,7 @@ fn judge_bind(
             };
             let current_hash =
                 LocalView::of_node(view, node, Some(test.interface_hash))?.view_hash();
-            let status = approval_status(records, node, current_hash, phases)?;
-            let (approved, mut reasons) = approval_verdict(status);
+            let (approved, mut reasons) = approval_verdict(rule.standing(node, current_hash)?);
             let evidence_blame = evidence_reasons(test);
             let passing = evidence_blame.is_empty();
             reasons.extend(evidence_blame);
@@ -550,28 +763,14 @@ fn evidence_reasons(test: &TestEvidence) -> Vec<BlameReason> {
     reasons
 }
 
-/// Maps an approval status onto the shared (satisfied, blame) shape.
-fn approval_verdict(status: ApprovalStatus<'_>) -> (bool, Vec<BlameReason>) {
-    match status {
-        ApprovalStatus::Satisfied { .. } => (true, Vec::new()),
-        ApprovalStatus::Declined { declines } => {
-            let reasons = declines
-                .iter()
-                .map(|decline| BlameReason::Declined {
-                    by: decline.approver().to_owned(),
-                    comment: decline
-                        .comment()
-                        .expect("a decline record carries a comment")
-                        .to_owned(),
-                })
-                .collect();
-            (false, reasons)
-        }
-        ApprovalStatus::Expired { until } => (false, vec![BlameReason::UntilExpired { until }]),
-        ApprovalStatus::Stale { approvers } => {
-            (false, vec![BlameReason::StaleApproval { approvers }])
-        }
-        ApprovalStatus::Missing => (false, vec![BlameReason::MissingApproval]),
+/// Maps a standing onto the shared (satisfied, blame) shape.
+fn approval_verdict(standing: Standing) -> (bool, Vec<BlameReason>) {
+    match standing {
+        Standing::Satisfied { .. } => (true, Vec::new()),
+        Standing::Stopped { reasons, .. } => (false, reasons),
+        Standing::Expired { until } => (false, vec![BlameReason::UntilExpired { until }]),
+        Standing::Stale { approvers } => (false, vec![BlameReason::StaleApproval { approvers }]),
+        Standing::Missing => (false, vec![BlameReason::MissingApproval]),
     }
 }
 
