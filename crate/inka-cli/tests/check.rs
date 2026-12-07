@@ -64,7 +64,7 @@ fn undefined_reference_fails_and_renders_a_snippet() {
     // Assert: freeze the rendered snippet so display drift is caught.
     let stderr = String::from_utf8(assert.get_output().stderr.clone())
         .expect("diagnostic output should be valid UTF-8");
-    insta::assert_snapshot!(stderr);
+    insta::assert_snapshot!(common::with_forward_slashes(&stderr));
 }
 
 #[test]
@@ -80,7 +80,7 @@ fn an_undeclared_until_phase_fails_and_renders_a_snippet() {
     // Assert: freeze the snippet pointing at the phase name.
     let stderr = String::from_utf8(assert.get_output().stderr.clone())
         .expect("diagnostic output should be valid UTF-8");
-    insta::assert_snapshot!(stderr);
+    insta::assert_snapshot!(common::with_forward_slashes(&stderr));
 }
 
 #[test]
@@ -111,7 +111,7 @@ fn errors_and_warnings_interleave_in_source_order() {
     // Assert: freeze the interleaved rendering so ordering drift is caught.
     let stderr = String::from_utf8(assert.get_output().stderr.clone())
         .expect("diagnostic output should be valid UTF-8");
-    insta::assert_snapshot!(stderr);
+    insta::assert_snapshot!(common::with_forward_slashes(&stderr));
 }
 
 #[test]
