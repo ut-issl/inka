@@ -144,6 +144,57 @@ fn inlay_hints_carry_the_referenced_first_contract_line() {
 }
 
 #[test]
+fn an_inlay_hint_follows_a_defeaters_entry_as_it_does_a_supporters_one() {
+    // Arrange: a project of format 2 whose root lists `doubt` as a defeater.
+    let temp = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+    )
+    .expect("manifest");
+    let a = temp.path().join("argument/a.inka");
+    std::fs::write(
+        &a,
+        concat!(
+            "objective root {\n  ```\n  goal\n  ```\n  supporters: leaf\n  defeaters: doubt\n}\n",
+            "fiat leaf {\n  ```\n  taken as given\n  ```\n}\n",
+            "fiat doubt {\n  ```\n  the goal is too strong\n  and more\n  ```\n}\n",
+        ),
+    )
+    .expect("a.inka");
+    let client = Client::start();
+
+    // Act: only the line of the `defeaters:` property is asked for.
+    client.request::<InlayHintRequest>(
+        2,
+        serde_json::json!({
+            "textDocument": { "uri": uri_of(&a) },
+            "range": {
+                "start": { "line": 5, "character": 0 },
+                "end": { "line": 5, "character": 18 },
+            },
+        }),
+    );
+    let response = client.receive_response(2);
+
+    // Assert: one hint, right after the `doubt` reference, padded off the
+    // id, carrying the first line of the counterclaim.
+    let hints: Vec<InlayHint> =
+        serde_json::from_value(response.response_result.expect("hints are answered"))
+            .expect("valid inlay hints");
+    assert_eq!(hints.len(), 1, "got {hints:?}");
+    assert_eq!(hints[0].position, Position::new(5, 18));
+    let InlayHintLabel::String(label) = &hints[0].label else {
+        panic!("expected a plain string label, got {:?}", hints[0].label);
+    };
+    assert_eq!(label, "the goal is too strong");
+    assert_eq!(hints[0].padding_left, Some(true));
+
+    client.shutdown();
+}
+
+#[test]
 fn inlay_hints_annotate_every_child_on_one_line() {
     // Arrange: one `supporters:` line naming two leaves.
     let temp = tempfile::tempdir().expect("temp dir");

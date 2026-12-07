@@ -17,7 +17,7 @@
 //!   { "data": { "id": "detumble_ok->mtq_authority_ok",
 //!               "source": "detumble_ok", "target": "mtq_authority_ok",
 //!               "comment": "…" } },
-//!   { "data": { "id": "detumble_ok->wheels_saturate",
+//!   { "data": { "id": "detumble_ok~>wheels_saturate",
 //!               "source": "detumble_ok", "target": "wheels_saturate",
 //!               "kind": "defeater" } }
 //! ]
@@ -27,7 +27,9 @@
 //! block that carries the list to the block the entry names. Its `kind` says
 //! which list: it is `"defeater"` on an entry of `defeaters:`, and omitted on
 //! an entry of `supporters:`, so an argument without defeaters exports as it
-//! always did.
+//! always did. Its `id` says so too: `parent->child` for a supporter and
+//! `parent~>child` for a defeater, so the two entries of a block that names
+//! one block in both lists are two elements.
 //!
 //! Comments follow their anchors: a node carries the comments on its block
 //! (`block`) and on its properties (keyed by property name), and a supporter
@@ -97,9 +99,12 @@ struct DeadlineData<'v> {
 
 #[derive(Debug, Serialize)]
 struct EdgeData<'v> {
-    /// `parent->child`, which is unique because a pair appears at most once:
-    /// a block named in both lists of another is on both sides, and such an
-    /// argument is not exported.
+    /// `parent->child` for an entry of `supporters:` and `parent~>child` for
+    /// one of `defeaters:`. A list names a block at most once, so an id is
+    /// unique within its kind; and no block id contains `>` or `~`, so an id
+    /// of one kind is never an id of the other. A block may name one block
+    /// in both lists and still be exported: it is on both sides only when an
+    /// objective reaches it.
     id: String,
     source: &'v str,
     target: &'v str,
@@ -176,7 +181,10 @@ fn edge_element<'v>(view: &'v ArgumentView, edge: &'v ViewEdge) -> Element<'v> {
     };
     Element::Edge {
         data: EdgeData {
-            id: format!("{}->{}", edge.parent, edge.child),
+            id: match edge.kind {
+                EdgeKind::Supporter => format!("{}->{}", edge.parent, edge.child),
+                EdgeKind::Defeater => format!("{}~>{}", edge.parent, edge.child),
+            },
             source: &edge.parent,
             target: &edge.child,
             kind: (edge.kind == EdgeKind::Defeater).then_some(edge.kind),
@@ -498,7 +506,7 @@ mod tests {
         assert!(data_of(&elements[3]).get("kind").is_none());
         assert!(data_of(&elements[4]).get("kind").is_none());
         let defeater = data_of(&elements[5]);
-        assert_eq!(defeater["id"], "verified->assumed");
+        assert_eq!(defeater["id"], "verified~>assumed");
         assert_eq!(defeater["source"], "verified");
         assert_eq!(defeater["target"], "assumed");
         assert_eq!(defeater["kind"], "defeater");

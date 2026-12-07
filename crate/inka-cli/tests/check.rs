@@ -297,6 +297,33 @@ fn a_node_reachable_on_both_sides_fails_and_renders_a_snippet() {
 }
 
 #[test]
+fn a_side_conflict_beside_an_undefined_reference_reports_both_and_does_not_panic() {
+    // Arrange: `root` names `x` in both lists and, before it, `ghost`,
+    // which no block defines.
+    let dir = scratch(
+        Some(2),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        x,\n        \
+         ghost\n    defeaters: x\n}\n\n\
+         fiat x {\n    ```\n    named twice\n    ```\n}\n",
+    );
+
+    // Act & Assert: both findings, and the exit status of a failed check,
+    // not of a crash.
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains("undefined reference `ghost`"))
+        .stderr(predicate::str::contains(
+            "`x` is reachable on both sides: on the claim side as a supporter of the \
+             claim-side `root`, and on the defeater side as a defeater of the claim-side `root`",
+        ))
+        .stderr(predicate::str::contains("panicked").not());
+}
+
+#[test]
 fn a_cycle_through_a_defeaters_edge_fails_and_renders_a_snippet() {
     // Act: two blocks that list each other as defeaters.
     let assert = inka()

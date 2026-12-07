@@ -424,11 +424,19 @@ mod tests {
 
     /// Loads a one-file project around `argument` and hands back its tokens.
     fn tokens_of(argument: &str) -> SemanticTokens {
+        tokens_in("", argument)
+    }
+
+    /// As [`tokens_of`], in a project whose `[project]` table also holds
+    /// `project_keys`.
+    fn tokens_in(project_keys: &str, argument: &str) -> SemanticTokens {
         let temp = tempfile::tempdir().expect("temp dir");
         std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
         std::fs::write(
             temp.path().join("inka.toml"),
-            "[project]\nname = \"t\"\n\n[phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n[values]\nfiles = []\n",
+            format!(
+                "[project]\nname = \"t\"\n{project_keys}\n[phases]\norder = [\"P0\"]\ncurrent = \"P0\"\n\n[values]\nfiles = []\n"
+            ),
         )
         .expect("manifest");
         std::fs::write(temp.path().join("argument/a.inka"), argument).expect("argument");
@@ -441,6 +449,46 @@ mod tests {
             .next()
             .expect("one file is loaded");
         full(&project, file).expect("the file is in the map")
+    }
+
+    #[test]
+    fn a_defeaters_entry_is_a_type_reference_like_a_supporters_one() {
+        // Arrange & Act: a project of format 2; `doubt` is named on line 5.
+        let tokens = tokens_in(
+            "format = 2\n",
+            concat!(
+                "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n  defeaters: doubt\n}\n",
+                "fiat leaf {\n  ```\n  ok\n  ```\n}\n",
+                "fiat doubt {\n  ```\n  no\n  ```\n}\n",
+            ),
+        );
+
+        // Assert: the token after the `leaf` reference is on the next line,
+        // at the column of `doubt`, five columns long, a type, and no
+        // declaration. Its own declaration, further down, has the modifier.
+        let mut line = 0;
+        let absolute: Vec<(u32, u32, u32, u32, u32)> = tokens
+            .data
+            .iter()
+            .map(|token| {
+                line += token.delta_line;
+                (
+                    line,
+                    token.delta_start,
+                    token.length,
+                    token.token_type,
+                    token.token_modifiers_bitset,
+                )
+            })
+            .collect();
+        assert!(
+            absolute.contains(&(5, 13, 5, TYPE_TOKEN, 0)),
+            "{absolute:?}"
+        );
+        assert!(
+            absolute.contains(&(12, 5, 5, TYPE_TOKEN, DECLARATION_BIT)),
+            "{absolute:?}"
+        );
     }
 
     #[test]

@@ -318,6 +318,45 @@ mod tests {
     }
 
     #[test]
+    fn a_side_conflict_beside_an_undefined_reference_yields_both_findings() {
+        // Arrange: `leaf` in both lists of the objective, and `ghost`, which
+        // no block defines, among its supporters.
+        let text = WITH_A_DEFEATER
+            .replace("supporters: leaf", "supporters: leaf, ghost")
+            .replace("defeaters: doubt", "defeaters: leaf");
+        let temp = project_with(&[("argument/a.inka", &text)]);
+        std::fs::write(
+            temp.path().join("inka.toml"),
+            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+        )
+        .expect("manifest");
+
+        // Act: the analysis an editor asks for on every change.
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert: both are answered; describing the conflict does not ask
+        // for the block that is not there.
+        let path = temp.path().join("argument/a.inka");
+        let diagnostics = found.get(&path).expect("findings on a.inka");
+        let messages: Vec<&str> = diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic.severity == Some(DiagnosticSeverity::ERROR))
+            .map(|diagnostic| diagnostic.message.as_str())
+            .collect();
+        assert_eq!(messages.len(), 2, "{messages:?}");
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.contains("undefined reference `ghost`"))
+        );
+        assert!(
+            messages
+                .iter()
+                .any(|m| m.starts_with("`leaf` is reachable on both sides"))
+        );
+    }
+
+    #[test]
     fn an_unreachable_block_is_a_warning() {
         // Arrange
         let temp = project_with(&[(

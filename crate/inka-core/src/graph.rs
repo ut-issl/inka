@@ -507,26 +507,33 @@ impl<'p> Graph<'p> {
 
     /// One way `node` comes to be on `side`, as words that follow "on the
     /// … side": the first parent, in block-ID order, whose own side and list
-    /// put it there, or that it is an objective.
+    /// put it there — a `supporters:` list before a `defeaters:` one — or
+    /// that it is an objective.
+    ///
+    /// The edges are the ones the graph holds, not the lists of the blocks
+    /// read again: a list may name a block that does not exist, which is an
+    /// error of its own and no edge.
     fn way_onto(&self, node: NodeId, side: Side) -> String {
         if side == Side::Claim && matches!(self.block(node), Block::Objective(_)) {
             return "as an objective".to_owned();
         }
-        for parent in self.parents(node) {
+        let mut incoming: Vec<(NodeId, EdgeKind)> = self
+            .storage
+            .edges_directed(node.index(), Direction::Incoming)
+            .map(|edge| (NodeId::from_index(edge.source()), *edge.weight()))
+            .collect();
+        incoming.sort_unstable();
+        incoming.dedup();
+        for (parent, kind) in incoming {
             let reached = self.reached[parent.index().index()];
-            for edge in self.edges(parent) {
-                if edge.target != node {
-                    continue;
-                }
-                for from in [Side::Claim, Side::Defeater] {
-                    if reached.on(from) && from.across(edge.kind) == side {
-                        return format!(
-                            "as a {} of the {}-side `{}`",
-                            edge.kind.name(),
-                            from.name(),
-                            self.id(parent)
-                        );
-                    }
+            for from in [Side::Claim, Side::Defeater] {
+                if reached.on(from) && from.across(kind) == side {
+                    return format!(
+                        "as a {} of the {}-side `{}`",
+                        kind.name(),
+                        from.name(),
+                        self.id(parent)
+                    );
                 }
             }
         }
@@ -1417,6 +1424,39 @@ fiat shared {
         assert_eq!(side_of(&graph, "shared"), None);
         assert_eq!(side_of(&graph, "below"), None);
         assert_eq!(side_of(&graph, "a"), Some(Side::Claim));
+    }
+
+    #[test]
+    fn a_side_conflict_beside_an_undefined_reference_reports_both() {
+        // Arrange: `root` names `x` in both lists, and `ghost`, which no
+        // block defines, before it.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["x", "ghost"], &["x"]),
+                block("fiat", "x", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act: the check that keeps going past a construction error.
+        let diagnostics = check_blocks(&blocks);
+
+        // Assert: describing the conflict reads the edges, so the reference
+        // that became no edge is not asked for again.
+        let messages: Vec<&str> = diagnostics
+            .errors
+            .iter()
+            .map(|e| e.message.as_str())
+            .collect();
+        assert_eq!(
+            messages,
+            [
+                "undefined reference `ghost`",
+                "`x` is reachable on both sides: on the claim side as a supporter of the \
+                 claim-side `root`, and on the defeater side as a defeater of the claim-side \
+                 `root`",
+            ]
+        );
     }
 
     #[test]

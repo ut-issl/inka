@@ -21,11 +21,14 @@ tags: Array<string>,
  */
 root: boolean,
 /**
- * Direct parents, in sorted block-ID order.
+ * Direct parents — the nodes that list this one, under either list — in
+ * sorted block-ID order.
  */
 parents: Array<string>,
 /**
- * Direct children, in the order the block declares them.
+ * Direct children: the nodes this one lists, its supporters and then
+ * its defeaters, each in the order the block declares them. Which list
+ * a child is in is in [`NodeData::local`].
  */
 children: Array<string>,
 /**

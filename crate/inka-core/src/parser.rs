@@ -448,6 +448,17 @@ impl<'a> Parser<'a> {
         let mut message = format!("expected a {} identifier", name.entry());
         loop {
             let entry_first = self.pos;
+            // An identifier directly followed by `:` is the name of the next
+            // property, not an entry: the entry is missing, and the property
+            // is left to be read as what it is. A namespace is joined by
+            // `::`, which is another token, so a qualified reference is not
+            // taken for one.
+            if matches!(self.peek_kind(), Some(TokenKind::Ident(_)))
+                && matches!(self.peek_kind_at(1), Some(TokenKind::Colon))
+            {
+                self.error(name_span, message.clone());
+                break;
+            }
             let Some(id) = self.parse_reference(&message) else {
                 self.skip_to_entry_boundary();
                 break;
@@ -1865,6 +1876,62 @@ structure s { // (3) block
             "{:?}",
             messages(&parse)
         );
+    }
+
+    #[test]
+    fn an_empty_list_does_not_take_the_next_property_as_its_entry() {
+        // Arrange: a list with no entry, in each order of the two lists,
+        // before another property, and after a trailing comma.
+        let cases = [
+            ("defeaters:\nsupporters: leaf", "defeater", "defeaters"),
+            ("supporters:\ndefeaters: doubt", "supporter", "supporters"),
+            (
+                "supporters: leaf\ndefeaters:\nuntil: M3",
+                "defeater",
+                "defeaters",
+            ),
+            ("supporters: leaf,\nuntil: M3", "supporter", "supporters"),
+        ];
+
+        for (body, entry, list) in cases {
+            let input = format!("structure s {{\n```\nClaim\n```\n{body}\n}}\n");
+            let parse = parse_str(&input);
+
+            // Assert: one error, for the missing entry, on the list's name —
+            // and the property after it read as itself.
+            let expected = if body.contains(',') {
+                format!("expected a {entry} identifier after `,`")
+            } else {
+                format!("expected a {entry} identifier")
+            };
+            assert_eq!(messages(&parse), [expected.as_str()], "{body}");
+            let span = parse.errors[0].span.expect("anchored");
+            assert_eq!(&input[span.start..span.end], list, "{body}");
+            let Some(Block::Structure(block)) = parse.blocks.first() else {
+                panic!("{body}: the block is still read");
+            };
+            if body.contains("supporters: leaf") {
+                assert_eq!(ids(&block.supporters), ["leaf"], "{body}");
+            }
+            if body.contains("defeaters: doubt") {
+                assert_eq!(ids(parse.blocks[0].defeaters()), ["doubt"], "{body}");
+            }
+            if body.contains("until: M3") {
+                let until = block.deadline.as_ref().expect("the deadline is read");
+                assert_eq!(until.until.value, "M3", "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_qualified_reference_and_a_plain_one_are_still_entries() {
+        let parse = parse_str(
+            "structure s {\n```\nClaim\n```\nsupporters: power::a, b\ndefeaters: ns::d\n}\n",
+        );
+
+        assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
+        assert_eq!(ids(parse.blocks[0].supporters()), ["power::a", "b"]);
+        assert_eq!(ids(parse.blocks[0].defeaters()), ["ns::d"]);
     }
 
     #[test]
