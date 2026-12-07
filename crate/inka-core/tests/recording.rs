@@ -55,23 +55,36 @@ fn abstain(target: &str, comment: Option<&str>) -> Operation {
 }
 
 /// What the store holds, to show a refusal wrote nothing: every record
-/// line, and the name of every stored view.
-fn store(project: &Project) -> (Vec<Record>, Vec<String>) {
-    let mut views: Vec<String> = fs::read_dir(project.store().join(VIEWS_DIR))
-        .map(|entries| {
-            entries
-                .map(|entry| {
-                    entry
-                        .expect("an entry")
-                        .file_name()
-                        .to_string_lossy()
-                        .into_owned()
-                })
-                .collect()
+/// file by its name with its bytes as they are on disk, and the name of
+/// every stored view. Not the records as they read: a line appended twice
+/// reads as one record, and would not show.
+fn store(project: &Project) -> (Vec<(String, String)>, Vec<String>) {
+    let names = |directory: &std::path::Path| -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(directory)
+            .map(|entries| {
+                entries
+                    .map(|entry| {
+                        entry
+                            .expect("an entry")
+                            .file_name()
+                            .to_string_lossy()
+                            .into_owned()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        names.sort();
+        names
+    };
+    let files = names(&project.store())
+        .into_iter()
+        .filter(|name| name != VIEWS_DIR)
+        .map(|name| {
+            let text = fs::read_to_string(project.store().join(&name)).expect("a record file");
+            (name, text)
         })
-        .unwrap_or_default();
-    views.sort();
-    (project.records(), views)
+        .collect();
+    (files, names(&project.store().join(VIEWS_DIR)))
 }
 
 /// Applies an operation that must be refused by a rule, and checks that
@@ -701,19 +714,102 @@ fn any_record_said_again_at_the_same_instant_is_refused_whatever_its_label() {
     let refusal = refused_at(&mut project, "erin", release(), instant);
     assert_eq!(refusal, Refusal::AlreadyReleased { id: placed.id() });
 
-    // The same words by another approver, or at another instant, are
-    // another record.
-    project
-        .apply_at("frank", approve("leaf", Some("as given")), at(instant))
-        .expect("another approver's record is new");
-    project
+    // The same words at another instant are another record, and it takes
+    // effect: alice's abstain was her last judgement on `leaf`, nobody else
+    // has approved it, and now it is approved.
+    assert!(!good(&project.evaluate()).contains(&"leaf"));
+    let fresh = project
         .apply_at(
             "alice",
             approve("leaf", Some("as given")),
             at("2026-12-07T12:00:01Z"),
         )
-        .expect("a record at another instant is new");
+        .expect("a record at another instant is new")
+        .remove(0);
+    assert_ne!(fresh.id(), accept.id());
+    assert!(project.records().contains(&fresh));
     assert!(good(&project.evaluate()).contains(&"leaf"));
+}
+
+#[test]
+fn the_same_words_at_the_same_instant_by_another_approver_are_another_record() {
+    // Arrange: alice accepts `leaf` and then abstains, so nothing approves
+    // it.
+    let mut project = Project::new(&argument());
+    let instant = "2026-12-07T12:00:00Z";
+    let hers = project
+        .apply_at("alice", approve("leaf", Some("as given")), at(instant))
+        .expect("the accept is recorded")
+        .remove(0);
+    project.record("alice", abstain("leaf", Some("I looked too quickly")));
+    assert!(!good(&project.evaluate()).contains(&"leaf"));
+
+    // Act: frank says the same, at the same instant.
+    let his = project
+        .apply_at("frank", approve("leaf", Some("as given")), at(instant))
+        .expect("another approver's record is new")
+        .remove(0);
+
+    // Assert: his own record, which counts.
+    assert_ne!(his.id(), hers.id());
+    assert_eq!(his.approver(), "frank");
+    assert!(good(&project.evaluate()).contains(&"leaf"));
+}
+
+#[test]
+fn a_record_said_again_without_a_comment_is_told_it_is_there_and_not_to_say_why() {
+    // Arrange: a first accept, which needs no comment.
+    let mut project = Project::new(&argument());
+    let instant = "2026-12-07T12:00:00Z";
+    let accept = project
+        .apply_at("alice", approve("leaf", None), at(instant))
+        .expect("a first accept needs no comment")
+        .remove(0);
+
+    // Act & Assert: the same again, at the same instant. It is the record
+    // that is there — with a comment it would be another.
+    let refusal = refused_at(&mut project, "alice", approve("leaf", None), instant);
+    assert_eq!(
+        refusal,
+        Refusal::AlreadyRecorded {
+            id: accept.id(),
+            label: Label::Accept
+        }
+    );
+
+    // Act & Assert: without a comment at another instant it is a further
+    // record on the target, and that must say why.
+    let refusal = refused_at(
+        &mut project,
+        "alice",
+        approve("leaf", None),
+        "2026-12-07T12:00:01Z",
+    );
+    assert!(
+        matches!(&refusal, Refusal::CommentRequiredAgain { approver, .. } if approver == "alice"),
+        "{refusal:?}"
+    );
+    // The same for a record about a hold.
+    let placed = project.hold("bob", "doubt", "not grounded");
+    let on_hold = || Operation::AbstainOnHold {
+        hold: placed.id(),
+        comment: None,
+    };
+    let first = project
+        .apply_at("carol", on_hold(), at(instant))
+        .expect("a first abstain needs no comment")
+        .remove(0);
+    assert_eq!(
+        refused_at(&mut project, "carol", on_hold(), instant),
+        Refusal::AlreadyRecorded {
+            id: first.id(),
+            label: Label::Abstain
+        }
+    );
+    assert!(matches!(
+        refused_at(&mut project, "carol", on_hold(), "2026-12-07T12:00:01Z"),
+        Refusal::CommentRequiredAgain { .. }
+    ));
 }
 
 #[test]
@@ -879,6 +975,80 @@ fn reattaching_is_a_new_hold_that_quotes_the_old_one_and_a_release_that_names_th
     assert_eq!(standing.id, new.id().to_string());
     assert_eq!(standing.in_force_on, ["restated"]);
     assert!(!standing.fails);
+}
+
+#[cfg(unix)]
+#[test]
+fn the_two_records_of_a_reattachment_are_written_together_or_not_at_all() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let (mut project, old) = failing_hold();
+    let reattach = || Operation::Reattach {
+        hold: old.id(),
+        to: "restated".to_owned(),
+        comment: None,
+    };
+    let carols = project.store().join("carol.jsonl");
+
+    // Arrange: carol's record file is there, empty, and cannot be written:
+    // the store reads, and the append at the end of the operation fails.
+    fs::write(&carols, "").expect("the file writes");
+    fs::set_permissions(&carols, fs::Permissions::from_mode(0o444)).expect("permissions set");
+    if fs::OpenOptions::new().append(true).open(&carols).is_ok() {
+        // Whoever runs this may write anywhere, so the append cannot be
+        // made to fail this way.
+        return;
+    }
+    let before = store(&project);
+
+    // Act
+    let error = project
+        .apply("carol", reattach())
+        .expect_err("the records cannot be written");
+
+    // Assert: a failure of the store, and neither record is in it: not the
+    // new hold without the release that goes with it. The old hold stands
+    // as it did.
+    assert!(matches!(error, DecideError::Store(_)), "{error}");
+    assert_eq!(store(&project).0, before.0);
+    let evaluation = project.evaluate();
+    assert_eq!(the_hold(&evaluation).id, old.id().to_string());
+    assert!(the_hold(&evaluation).fails);
+
+    // Act: the same once the file can be written.
+    fs::set_permissions(&carols, fs::Permissions::from_mode(0o644)).expect("permissions set");
+    let written = project
+        .apply("carol", reattach())
+        .expect("the hold is reattached");
+
+    // Assert: both lines, the hold and then its release, and nothing else
+    // in the file: one append.
+    let lines: Vec<String> = written
+        .iter()
+        .map(|record| serde_json::to_string(record).expect("JSON"))
+        .collect();
+    assert_eq!(written.len(), 2);
+    assert_eq!(written[0].label(), Label::Hold);
+    assert_eq!(written[1].label(), Label::Release);
+    assert_eq!(
+        fs::read_to_string(&carols).expect("carol's records"),
+        format!("{}\n{}\n", lines[0], lines[1])
+    );
+    let evaluation = project.evaluate();
+    assert_eq!(the_hold(&evaluation).id, written[0].id().to_string());
+    assert!(!the_hold(&evaluation).fails);
+
+    // One operation, tried again after it took: the old hold is released,
+    // and nothing more is written.
+    let before = store(&project);
+    let error = project
+        .apply("carol", reattach())
+        .expect_err("the old hold is released");
+    assert!(
+        matches!(error, DecideError::Refused(Refusal::AlreadyReleased { .. })),
+        "{error}"
+    );
+    assert_eq!(store(&project), before);
 }
 
 #[test]

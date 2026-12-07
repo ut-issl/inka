@@ -1934,6 +1934,54 @@ mod tests {
     }
 
     #[test]
+    fn a_skipped_target_that_a_later_approval_settles_is_not_counted_as_remaining() {
+        // Arrange: `leaf` and `twin` say the same thing.
+        let argument = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf, twin\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat twin {\n    ```\n    taken as given\n    ```\n}\n";
+        let dir = project_of_format_2(argument);
+
+        // Act: skip the leaf, approve the twin and the root.
+        let (outcome, transcript) = run_interactive_as("alice", dir.path(), b"s\na\na\n");
+
+        // Assert: the approval of the twin settles the leaf, which was
+        // shown and skipped: it is not walked again, nothing is said of it,
+        // and nothing remains.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(transcript.contains("[1/3] fiat:leaf"), "{transcript}");
+        assert!(transcript.contains("[2/3] fiat:twin"), "{transcript}");
+        assert!(transcript.contains("[3/3] objective:root"), "{transcript}");
+        assert!(
+            !transcript.contains("needs no decision any more"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.ends_with("decisions recorded: 2; targets remaining: 0\n"),
+            "{transcript}"
+        );
+
+        // A skipped target that nothing settles is still counted: here the
+        // root, skipped, with the leaf approved and the twin settled by it.
+        let other = project_of_format_2(argument);
+        let (_, transcript) = run_interactive_as("alice", other.path(), b"a\ns\n");
+        assert!(
+            transcript.contains("fiat:twin needs no decision any more"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.ends_with("decisions recorded: 1; targets remaining: 1\n"),
+            "{transcript}"
+        );
+        // And skipping everything leaves everything.
+        let untouched = project_of_format_2(argument);
+        let (_, transcript) = run_interactive_as("alice", untouched.path(), b"s\ns\ns\n");
+        assert!(
+            transcript.ends_with("decisions recorded: 0; targets remaining: 3\n"),
+            "{transcript}"
+        );
+    }
+
+    #[test]
     fn an_approval_that_must_say_why_asks_for_the_reason_and_is_recorded_with_it() {
         // Arrange: alice approved the leaf and then abstained on it, so it
         // is hers to judge again, and a further record of hers must say
@@ -1942,7 +1990,6 @@ mod tests {
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
         );
-        run_interactive(dir.path(), "a\nq\n");
         let argument = inka_core::argument::load_argument(dir.path()).expect("the project loads");
         let store = dir.path().join("records");
         let storage = WorkingTree::new(dir.path());
@@ -1954,6 +2001,21 @@ mod tests {
             phase: "M0",
             frontend: Frontend::Review,
         };
+        // The first approval is of another day than the session below, whose
+        // clock stands still: said at the same instant, the approval asked
+        // for there would be this very record, and not a further one.
+        inka_core::recording::apply(
+            &reviewer,
+            &argument.view,
+            &argument.evidence,
+            None,
+            inka_core::recording::Operation::Approve {
+                target: "leaf".to_owned(),
+                comment: None,
+            },
+            "2026-10-31T00:00:00Z".parse().expect("the instant parses"),
+        )
+        .expect("the approval is recorded");
         inka_core::recording::apply(
             &reviewer,
             &argument.view,

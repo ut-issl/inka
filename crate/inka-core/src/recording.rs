@@ -249,6 +249,17 @@ impl<S> State<'_, S> {
             // whatever key id the reviewer names.
             signature: None,
         })?;
+        // Whether it is new comes first. The same record said again is told
+        // that it is there already, with or without a comment: asked for a
+        // comment instead, it would come back as another record.
+        let id = record.id();
+        if self.existing.iter().any(|earlier| earlier.id() == id) {
+            return Err(Refusal::AlreadyRecorded {
+                id,
+                label: record.label(),
+            }
+            .into());
+        }
         let again = self.existing.iter().any(|earlier| {
             same_approver(earlier, &record)
                 && earlier.target().kind() == record.target().kind()
@@ -258,14 +269,6 @@ impl<S> State<'_, S> {
             return Err(Refusal::CommentRequiredAgain {
                 id: record.target().id().to_owned(),
                 approver: record.approver().to_owned(),
-            }
-            .into());
-        }
-        let id = record.id();
-        if self.existing.iter().any(|earlier| earlier.id() == id) {
-            return Err(Refusal::AlreadyRecorded {
-                id,
-                label: record.label(),
             }
             .into());
         }
@@ -470,7 +473,8 @@ pub fn apply<S: Storage>(
     };
 
     // The views and the records in one conditional write, the views first:
-    // a record never names a view that is not stored.
+    // a record never names a view that is not stored, and a reattachment is
+    // not left with its new hold and without the release of the old one.
     let views: Vec<_> = views.iter().map(|(hash, view)| (*hash, view)).collect();
     records::record(reviewer.storage, store, &views, &written)?;
     Ok(written)
