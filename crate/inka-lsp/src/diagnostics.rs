@@ -108,7 +108,9 @@ fn diagnostic(range: Range, severity: DiagnosticSeverity, message: &str) -> Diag
 /// The file a span-less load failure is about, when the error names one.
 fn anchor_of(error: &LoadError) -> Option<PathBuf> {
     match error {
-        LoadError::Read { path, .. } | LoadError::Manifest { path, .. } => Some(path.clone()),
+        LoadError::Read { path, .. }
+        | LoadError::Manifest { path, .. }
+        | LoadError::Version { path, .. } => Some(path.clone()),
         LoadError::Values(values) => Some(match values {
             ValuesError::Read { path, .. }
             | ValuesError::Toml { path, .. }
@@ -164,6 +166,36 @@ mod tests {
 
         // Assert
         assert!(found.is_empty(), "expected no findings, got {found:?}");
+    }
+
+    #[test]
+    fn a_project_of_another_version_is_an_error_on_the_manifest() {
+        // Arrange: the manifest names a version no inka is.
+        let temp = project_with(&[(
+            "argument/a.inka",
+            "objective root {\n  ```\n  ok\n  ```\n  children: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n",
+        )]);
+        let manifest = temp.path().join("inka.toml");
+        std::fs::write(
+            &manifest,
+            MANIFEST.replace("name = \"t\"", "name = \"t\"\ninka-version = \"0.0.0\""),
+        )
+        .expect("manifest");
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert: one finding, on `inka.toml`, and none on the argument this
+        // inka did not compute.
+        assert_eq!(found.len(), 1, "{found:?}");
+        let diagnostics = found.get(&manifest).expect("a finding on inka.toml");
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("the project uses inka 0.0.0")
+        );
     }
 
     #[test]

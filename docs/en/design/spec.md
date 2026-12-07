@@ -502,9 +502,10 @@ record can be written.
 - Locally, `inka review` and `inka serve` write to the working tree at once;
   committing and pushing are left to the user. An `inka serve` that can sign
   binds to a loopback address only.
-- The version. A project names the version of inka it uses in `inka.toml`.
-  The Web UI opened directly in a browser loads the core of that version; a
-  local inka of another version computes nothing and fails.
+- The version. A project names the version of inka it uses as `[project] inka-version` in `inka.toml`, written
+  as in `0.1.2`. The Web UI opened directly in a browser loads the core of that version; a local inka of
+  another version computes nothing and fails, naming both versions. A project that names none is computed
+  by whichever inka reads it. `inka init` writes the version of the inka that ran it.
 
 ## Evaluation semantics
 

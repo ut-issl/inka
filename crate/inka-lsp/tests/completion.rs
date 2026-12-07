@@ -174,6 +174,29 @@ fn a_description_offers_value_keys_after_the_dollar_only() {
 }
 
 #[test]
+fn a_project_of_another_version_offers_no_value_keys() {
+    // Arrange: the same project, naming a version no inka is.
+    let (temp, uri) = project();
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        MANIFEST.replace("name = \"t\"", "name = \"t\"\ninka-version = \"0.0.0\""),
+    )
+    .expect("manifest");
+    let client = Client::start();
+    client.open(
+        &uri,
+        "fiat leaf {\n    ```\n    Mass {$ and text\n    ```\n}\n",
+    );
+
+    // Act
+    let keys = complete(&client, 2, &uri, Position::new(2, 11));
+
+    // Assert: the values file is there, and this inka does not read it.
+    assert!(keys.is_empty(), "no key is read, got {keys:?}");
+    client.shutdown();
+}
+
+#[test]
 fn between_blocks_the_mode_keywords_are_offered() {
     // Arrange
     let (_temp, uri) = project();

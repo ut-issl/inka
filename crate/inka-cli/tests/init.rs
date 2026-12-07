@@ -28,6 +28,13 @@ fn init_creates_a_project_that_checks_and_is_formatted() {
         .stderr("");
 
     let project = dir.path().join("demo");
+    // The new project names the running version, so the commands below, run
+    // by the same binary, compute it.
+    let manifest =
+        std::fs::read_to_string(project.join("inka.toml")).expect("inka.toml should be written");
+    // A whole line, so a commented-out key would not pass for the key.
+    let key = format!("inka-version = \"{}\"", env!("CARGO_PKG_VERSION"));
+    assert!(manifest.lines().any(|line| line.trim() == key));
     inka()
         .arg("check")
         .arg(&project)
