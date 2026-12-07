@@ -291,6 +291,89 @@ fn code_lenses_follow_the_approval_state() {
     client.shutdown();
 }
 
+/// The argument of the format-2 lens test: `root` rests on `leaf`, `leaf` is
+/// argued against by `doubt`, and `doubt` is answered by `answer`.
+fn argued(doubt: &str) -> String {
+    format!(
+        "objective root {{\n  ```\n  the goal\n  ```\n  supporters: leaf\n}}\n\
+         fiat leaf {{\n  ```\n  taken as given\n  ```\n  defeaters: doubt\n}}\n\
+         fiat doubt {{\n  ```\n  {doubt}\n  ```\n  defeaters: answer\n}}\n\
+         fiat answer {{\n  ```\n  it was measured\n  ```\n}}\n"
+    )
+}
+
+#[test]
+fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defeaters() {
+    // Arrange: a project of format 2, every node approved the way the served
+    // page records an approval — through the core, so the record is whatever
+    // this format's store takes and names the hash this format computes.
+    let temp = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+    )
+    .expect("manifest");
+    let a = temp.path().join("argument/a.inka");
+    std::fs::write(&a, argued("it was never given")).expect("a.inka");
+    let argument = inka_core::argument::load_argument(temp.path()).expect("the project loads");
+    for node in &argument.view.nodes {
+        let hash = LocalView::of_node(&argument.view, node, None)
+            .expect("nodes here carry no evidence")
+            .view_hash();
+        let response = inka_core::wire::decide(
+            temp.path(),
+            "alice",
+            None,
+            inka_core::wire::DecisionRequest {
+                target: node.id.clone(),
+                view_hash: hash.to_string(),
+                decision: inka_core::wire::DecisionData::Approve { comment: None },
+            },
+            "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+        );
+        assert_eq!(
+            response,
+            inka_core::wire::DecisionResponse::Recorded,
+            "{}",
+            node.id
+        );
+    }
+    let client = Client::start();
+    let uri = uri_of(&a);
+    let titles = |id: i32| -> Vec<String> {
+        request_lenses(&client, id, &uri)
+            .iter()
+            .map(lens_title)
+            .collect()
+    };
+
+    // Act & Assert: the approvals name the hashes of this format, so every
+    // block reads established — in file order: root, leaf, doubt, answer.
+    assert_eq!(titles(2), ["✓ established"; 4]);
+
+    // Act: reword the direct defeater of `leaf`, in the open buffer.
+    client.open(&uri, &argued("it was never shown to be given"));
+
+    // Assert: the defeater's own approval is of the earlier text, and so is
+    // the approval of the node that lists it, whose local view holds that
+    // text. The root lists `leaf`, whose text did not change: its approval
+    // stands, and it fails only through what it lists. The answer is as it
+    // was.
+    let stale = "✗ approvals are stale: alice approved an earlier version";
+    assert_eq!(
+        titles(3),
+        [
+            "✗ a child is not established",
+            stale,
+            stale,
+            "✓ established"
+        ]
+    );
+
+    client.shutdown();
+}
+
 #[test]
 fn an_unreadable_approvals_file_is_one_loud_lens() {
     // Arrange: a record line no loader accepts.

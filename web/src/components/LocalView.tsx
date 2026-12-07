@@ -4,8 +4,14 @@
  *
  * The content and its order are the server's (`LocalContent`), the same that
  * `inka review` prints: the comment on the block, the description, the
- * evidence reference, the direct children — each with the comment on its
- * entry — and the deadline, every property under the comment attached to it.
+ * evidence reference, the direct children and then the direct defeaters —
+ * each with the comment on its entry — and the deadline, every property under
+ * the comment attached to it.
+ *
+ * The defeaters are contract content like the children: in a project whose
+ * view hash covers them, an approval binds to their descriptions and to the
+ * comments on their entries, so they are on screen wherever they are there. A
+ * node without any shows nothing for them.
  *
  * Nothing deeper is shown and nothing expands in place: a child appears as its
  * description only, and reading below it means opening that child's own local
@@ -13,7 +19,9 @@
  * exception is the exact spacing of a description, read in its source.
  *
  * A child's card also says where the child stands — its status, and when it
- * is blamed, why — as `inka review` does in the child's frame. The queue
+ * is blamed, why — as `inka review` does in the child's frame. A defeater's
+ * card does not yet: what "stands" means for a node that argues against the
+ * target is not what the status of a child says. The queue
  * offers a parent whatever state its children are in, and a blocked child is
  * never offered at all, so without this a reviewer could not tell why a
  * parent turned up before the claims under it. The status is not contract
@@ -25,6 +33,7 @@
 
 import type { ReactNode } from 'react'
 
+import type { ChildrenContent } from '../generated/ChildrenContent'
 import type { NodeData } from '../generated/NodeData'
 import { childStatusDetail, reviewDetail, statusDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
@@ -77,30 +86,10 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
         ) : null}
 
         {local.children ? (
-          <div className="local__property">
-            <Comment text={local.children.comment} />
-            <span className="local__key">children:</span>
-            <ul className="local__children">
-              {local.children.entries.map((child) => (
-                <li key={child.id} className="local__child">
-                  <Comment text={child.comment} />
-                  <div className="local__child-card">
-                    <div className="local__child-id">
-                      {reference(child.id)}
-                      <ChildStatus child={nodes?.get(child.id)} />
-                    </div>
-                    {child.description === null ? (
-                      <p className="local__missing">(not defined)</p>
-                    ) : (
-                      <Description text={child.description} />
-                    )}
-                    <ChildStatusDetail child={nodes?.get(child.id)} />
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
+          <Listed name="children" list={local.children} nodes={nodes} reference={reference} />
         ) : null}
+        {/* Nothing is drawn for a node that lists no defeater: the field is absent. */}
+        {local.defeaters ? <Listed name="defeaters" list={local.defeaters} reference={reference} /> : null}
 
         {local.deadline ? (
           <>
@@ -131,6 +120,52 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
         </aside>
       ) : null}
     </article>
+  )
+}
+
+/**
+ * One list property of the node — its children, or its defeaters — under the
+ * comment attached to it: the property's name, which says in words which of
+ * the two lists this is, then each listed node under the comment on its entry,
+ * with its description.
+ *
+ * With `nodes`, each card also says where the listed node stands.
+ */
+function Listed({
+  name,
+  list,
+  nodes,
+  reference,
+}: {
+  name: 'children' | 'defeaters'
+  list: ChildrenContent
+  nodes?: ReadonlyMap<string, NodeData> | undefined
+  reference: (id: string) => ReactNode
+}) {
+  return (
+    <div className="local__property">
+      <Comment text={list.comment} />
+      <span className="local__key">{name}:</span>
+      <ul className={`local__children local__children--${name}`} aria-label={name}>
+        {list.entries.map((entry) => (
+          <li key={entry.id} className="local__child">
+            <Comment text={entry.comment} />
+            <div className="local__child-card">
+              <div className="local__child-id">
+                {reference(entry.id)}
+                <ChildStatus child={nodes?.get(entry.id)} />
+              </div>
+              {entry.description === null ? (
+                <p className="local__missing">(not defined)</p>
+              ) : (
+                <Description text={entry.description} />
+              )}
+              <ChildStatusDetail child={nodes?.get(entry.id)} />
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 
