@@ -135,7 +135,7 @@ function ending(endedBy: EndedBy): string {
     case 'edit_or_retraction':
       return 'edit or retract to resolve'
     case 'release':
-      return 'on hold until a release of the hold; an edit does not end it'
+      return 'on hold until a release of the hold; neither an approval nor an edit ends it'
   }
 }
 

@@ -91,7 +91,9 @@ describe('ReviewSurface', () => {
 
     const queue = screen.getByRole('navigation', { name: 'Review queue' })
     expect(
-      within(queue).getByText('by iwata (on hold until a release of the hold; an edit does not end it)'),
+      within(queue).getByText(
+        'by iwata (on hold until a release of the hold; neither an approval nor an edit ends it)',
+      ),
     ).toBeInTheDocument()
     expect(within(queue).queryByText(/edit or retract/)).not.toBeInTheDocument()
     expect(

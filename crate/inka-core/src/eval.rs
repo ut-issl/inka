@@ -254,6 +254,11 @@ pub(crate) enum Standing {
         reasons: Vec<BlameReason>,
         /// What ends the judgement.
         ended_by: EndedBy,
+        /// The node's `until:`, when it has expired as well: a hold stops a
+        /// node whatever its deadline, and once the hold is released no
+        /// approval of the node would count. `None` under format 1, where a
+        /// decline is read before the deadline and that is all there is.
+        expired: Option<String>,
     },
     /// The node's `until:` has expired; no approval counts any more.
     Expired { until: String },
@@ -300,6 +305,7 @@ impl Rule for V1Rule<'_> {
                         })
                         .collect(),
                     ended_by: EndedBy::EditOrRetraction,
+                    expired: None,
                 },
                 ApprovalStatus::Expired { until } => Standing::Expired { until },
                 ApprovalStatus::Stale { approvers } => Standing::Stale { approvers },

@@ -805,8 +805,11 @@ fn review_lists_a_held_bind_without_its_evidence_as_blocked_and_on_hold() {
         .arg("--list")
         .assert()
         .success()
+        // The list says of a hold what ends it, for a reviewer it is
+        // offered to as well.
         .stdout(predicate::str::contains(
-            "Declined (1)\n  bind:tested  by bob\n",
+            "Declined (1)\n  bind:tested  by bob (on hold until a release of the hold; neither an \
+             approval nor an edit ends it)\n",
         ));
 
     // Act: the evidence is taken away, and with it the bind's hash.

@@ -293,6 +293,19 @@ fn derive_queue_by(
                     Standing::Stale { approvers } => {
                         queue.push_item(node, current_hash, QueueState::Stale { approvers });
                     }
+                    // The deadline first: past it no approval would count,
+                    // also once the hold is released, so the target is not
+                    // offered. It is blocked, and says who holds it.
+                    Standing::Stopped {
+                        by,
+                        expired: Some(until),
+                        ..
+                    } => queue.blocked.push(BlockedItem {
+                        id: node.id.clone(),
+                        mode: node.mode,
+                        reason: BlockedReason::UntilExpired { until },
+                        held_by: by,
+                    }),
                     Standing::Stopped { by, ended_by, .. } => {
                         let undecided = reviewer
                             .is_some_and(|reviewer| !rule.judged(node, current_hash, reviewer));

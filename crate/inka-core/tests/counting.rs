@@ -195,6 +195,36 @@ impl Project {
         (place(hold, &current), climbed(hold, &current))
     }
 
+    /// Makes `current` the current phase.
+    fn phase(&self, current: &str) {
+        let manifest = self.dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        let line = text
+            .lines()
+            .find(|line| line.starts_with("current = "))
+            .expect("the manifest names the current phase")
+            .to_owned();
+        fs::write(
+            &manifest,
+            text.replace(&line, &format!("current = \"{current}\"")),
+        )
+        .expect("the manifest writes");
+    }
+
+    /// The review state the served page gives the node `id` for `reviewer`,
+    /// as it is sent.
+    fn sent_review(&self, reviewer: &str, id: &str) -> serde_json::Value {
+        let page = serde_json::to_value(inka_core::wire::page(self.dir.path(), Some(reviewer)))
+            .expect("a page serializes");
+        page["nodes"]
+            .as_array()
+            .expect("the page lists its nodes")
+            .iter()
+            .find(|node| node["id"] == id)
+            .unwrap_or_else(|| panic!("`{id}` is on the page"))["review"]
+            .clone()
+    }
+
     /// Delivers the test evidence `tests` names, or takes all evidence away.
     fn deliver(&self, tests: Option<&str>) {
         let evidence = match tests {
@@ -1371,10 +1401,27 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
         ),
         "{held:?}"
     );
+    assert_eq!(
+        project.sent_review("carol", "tested"),
+        serde_json::json!({
+            "state": "declined",
+            "by": ["bob"],
+            "ended_by": "release",
+            "undecided": true,
+        })
+    );
 
     // Act: the evidence is taken away. The bind has no interface hash, and
     // so no view hash.
     project.deliver(None);
+    assert_eq!(
+        project.sent_review("carol", "tested"),
+        serde_json::json!({
+            "state": "blocked",
+            "reason": {"cause": "missing_evidence", "target": TEST_ID},
+            "held_by": ["bob"],
+        })
+    );
 
     // Assert: on hold, and missing its evidence — both. The queue cannot
     // offer it, and says who holds it all the same.
@@ -1430,6 +1477,146 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
     assert_eq!(
         free.queue(Some("alice")).blocked[0].held_by,
         [] as [String; 0]
+    );
+}
+
+// --- A deadline that has passed ---------------------------------------------
+
+/// `root` rests on `leaf`, which is to be replaced by the phase M1.
+fn with_a_deadline() -> Vec<String> {
+    vec![
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        "fiat leaf {\n    ```\n    taken as given for now\n    ```\n    until: M1\n}\n\n"
+            .to_owned(),
+    ]
+}
+
+fn expired() -> BlockedReason {
+    BlockedReason::UntilExpired {
+        until: "M1".to_owned(),
+    }
+}
+
+#[test]
+fn an_approval_counts_until_the_phase_of_its_node_has_passed_and_not_after() {
+    // Arrange: everything approved in M1, the phase `leaf` is given until.
+    let mut project = Project::new(&with_a_deadline());
+    project.approve_all("alice");
+    assert_eq!(established(&project.evaluate()), ["leaf", "root"]);
+    assert_eq!(project.queue(Some("bob")).blocked, []);
+
+    // Act: the project moves to M2. Nothing is edited, nothing recorded.
+    project.phase("M2");
+
+    // Assert: the approval of `leaf` no longer counts, and the reason given
+    // is the deadline, not a missing approval. No new approval would count
+    // either, so review does not offer the node.
+    let evaluation = project.evaluate();
+    assert_eq!(established(&evaluation), [] as [&str; 0]);
+    assert_eq!(
+        blamed_for(&evaluation, "leaf"),
+        [BlameReason::UntilExpired {
+            until: "M1".to_owned()
+        }]
+    );
+    let queue = project.queue(Some("bob"));
+    assert!(
+        queue.items.iter().all(|item| item.id != "leaf"),
+        "{queue:?}"
+    );
+    assert_eq!(
+        queue.blocked,
+        [BlockedItem {
+            id: "leaf".to_owned(),
+            mode: inka_core::view::Mode::Fiat,
+            reason: expired(),
+            held_by: Vec::new(),
+        }]
+    );
+}
+
+#[test]
+fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered() {
+    // Arrange: `leaf`, given until M1, held by bob in M1.
+    let mut project = Project::new(&with_a_deadline());
+    project.approve_all("alice");
+    project.hold("bob", "leaf", "not given");
+
+    // Assert: before the deadline a held node is offered to a reviewer who
+    // has not judged it.
+    assert_eq!(
+        queued(&project, "carol", "leaf"),
+        Some(QueueState::Declined {
+            by: vec!["bob".to_owned()],
+            ended_by: EndedBy::Release,
+            undecided: true,
+        })
+    );
+    assert_eq!(project.queue(Some("carol")).blocked, []);
+
+    // Act: the phase moves on while the hold remains.
+    project.phase("M2");
+
+    // Assert: an approval recorded now would never count, hold or no hold,
+    // so the node is not offered. It is blocked for its deadline, and the
+    // hold on it is still said, here and on the page.
+    let queue = project.queue(Some("carol"));
+    assert!(
+        queue.items.iter().all(|item| item.id != "leaf"),
+        "{queue:?}"
+    );
+    assert_eq!(
+        queue.blocked,
+        [BlockedItem {
+            id: "leaf".to_owned(),
+            mode: inka_core::view::Mode::Fiat,
+            reason: expired(),
+            held_by: vec!["bob".to_owned()],
+        }]
+    );
+    assert_eq!(
+        project.sent_review("carol", "leaf"),
+        serde_json::json!({
+            "state": "blocked",
+            "reason": {"cause": "until_expired", "until": "M1"},
+            "held_by": ["bob"],
+        })
+    );
+    // Evaluation still blames the hold: it stops the node whatever its
+    // deadline.
+    assert_eq!(on_hold(&project.evaluate()), ["leaf"]);
+
+    // The reviewer's shape: the hold comes to a node with a deadline from
+    // a supporter of it that was removed.
+    let mut climbed = Project::new(&[
+        block("objective", "root", "the claim", &["branch"], &[]),
+        "structure branch {\n    ```\n    the branch\n    ```\n    supporters: held, kept\n    until: M1\n}\n\n".to_owned(),
+        fiat("held", "the held text"),
+        fiat("kept", "beside it"),
+    ]);
+    climbed.hold("bob", "held", "not shown");
+    climbed.write(&[
+        block("objective", "root", "the claim", &["branch"], &[]),
+        "structure branch {\n    ```\n    the branch\n    ```\n    supporters: kept\n    until: M1\n}\n\n".to_owned(),
+        fiat("kept", "beside it"),
+    ]);
+    assert!(matches!(
+        queued(&climbed, "carol", "branch"),
+        Some(QueueState::Declined {
+            undecided: true,
+            ..
+        })
+    ));
+    climbed.phase("M2");
+    assert_eq!(queued(&climbed, "carol", "branch"), None);
+    assert_eq!(
+        climbed.queue(Some("carol")).blocked,
+        [BlockedItem {
+            id: "branch".to_owned(),
+            mode: inka_core::view::Mode::Structure,
+            reason: expired(),
+            held_by: vec!["bob".to_owned()],
+        }]
     );
 }
 
@@ -1583,6 +1770,54 @@ fn an_abstain_under_one_spelling_replaces_the_accept_under_the_other() {
         },
     );
     assert_eq!(established(&project.evaluate()), ["leaf", "twin"]);
+}
+
+#[test]
+fn a_judgement_written_to_a_store_with_two_files_for_one_approver_is_their_last() {
+    // Arrange: an accept under one spelling, in the file the store made.
+    let mut project = Project::new(&twins());
+    let accept = project.approve(SMALL, "leaf");
+    // A second file for the same approver, put there by hand, which sorts
+    // before the first: capitals come before small letters. A file system
+    // that does not tell case apart cannot hold it, and there is then
+    // nothing to test.
+    let by_hand = Record::new(RecordFields {
+        approver: CAPITAL.to_owned(),
+        comment: Some("as I said".to_owned()),
+        ..fields_of(&accept)
+    })
+    .expect("a valid record");
+    fs::write(
+        project.store().join(format!("{CAPITAL}.jsonl")),
+        format!("{}\n", serde_json::to_string(&by_hand).expect("JSON")),
+    )
+    .expect("the file writes");
+    let store = project.store();
+    let files = || {
+        fs::read_dir(&store)
+            .expect("lists")
+            .filter(|entry| entry.as_ref().expect("an entry").path().is_file())
+            .count()
+    };
+    if files() != 2 {
+        return;
+    }
+    assert_eq!(project.records(), [by_hand.clone(), accept.clone()]);
+    assert_eq!(established(&project.evaluate()), ["leaf", "twin"]);
+
+    // Act: the approver withdraws, through the store.
+    let abstain = project.append(RecordFields {
+        label: Label::Abstain,
+        comment: Some("I looked too quickly".to_owned()),
+        approver: "ALICE@example.com".to_owned(),
+        ..fields_of(&accept)
+    });
+
+    // Assert: the abstain is read after every record they had, in either
+    // file, and is their last judgement: nothing is approved any more.
+    assert_eq!(files(), 2);
+    assert_eq!(project.records(), [by_hand, accept, abstain]);
+    assert_eq!(established(&project.evaluate()), [] as [&str; 0]);
 }
 
 #[test]
@@ -1780,6 +2015,19 @@ fn the_served_page_and_the_queue_show_a_hold_as_a_decline_for_now() {
     }
     for id in ["x", "y"] {
         assert_eq!(status_of(id)["state"], "established", "{id}");
+    }
+    // What ends it is sent with it: a release, not an edit.
+    for id in ["A", "P"] {
+        assert_eq!(
+            project.sent_review("alice", id),
+            serde_json::json!({
+                "state": "declined",
+                "by": ["bob"],
+                "ended_by": "release",
+                "undecided": true,
+            }),
+            "{id}"
+        );
     }
     let page = sent.to_string();
     assert!(!page.contains("on_hold"), "{page}");

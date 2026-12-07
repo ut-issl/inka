@@ -877,8 +877,11 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         .map(|item| Row {
             target: screen.target(item.mode, &item.id),
             detail: state_detail(&item.state).map(|detail| match &item.state {
-                QueueState::Declined { ended_by, .. } if prelude => {
-                    format!("{detail} ({})", ending(*ended_by))
+                QueueState::Declined {
+                    ended_by: EndedBy::EditOrRetraction,
+                    ..
+                } if prelude => {
+                    format!("{detail} ({})", ending(EndedBy::EditOrRetraction))
                 }
                 _ => detail,
             }),
@@ -1285,6 +1288,11 @@ fn status_footer(node: &NodeData, width: usize) -> Vec<String> {
 
 /// What a state says beyond its name: who approved an earlier version, or
 /// who declined. An unapproved target has nothing to add.
+///
+/// A hold says what ends it wherever it is shown, also where the target is
+/// offered for a decision: neither an approval nor an edit ends a hold, and
+/// a reviewer about to record one should know. A decline of format 1 says
+/// so only in the row of a target the walk will not prompt on, as before.
 fn state_detail(state: &QueueState) -> Option<String> {
     match state {
         QueueState::Missing => None,
@@ -1295,6 +1303,15 @@ fn state_detail(state: &QueueState) -> Option<String> {
         QueueState::ApprovedByOthers { approvers } => {
             Some(format!("by {}", sanitize(&approvers.join(", "))))
         }
+        QueueState::Declined {
+            by,
+            ended_by: EndedBy::Release,
+            ..
+        } => Some(format!(
+            "by {} ({})",
+            sanitize(&by.join(", ")),
+            ending(EndedBy::Release)
+        )),
         QueueState::Declined { by, .. } => Some(format!("by {}", sanitize(&by.join(", ")))),
     }
 }
@@ -1305,7 +1322,9 @@ fn ending(ended_by: EndedBy) -> &'static str {
     match ended_by {
         EndedBy::EditOrRetraction => "edit or retract to resolve",
         // Nothing writes a release yet, so no command is named.
-        EndedBy::Release => "on hold until a release of the hold; an edit does not end it",
+        EndedBy::Release => {
+            "on hold until a release of the hold; neither an approval nor an edit ends it"
+        }
     }
 }
 
@@ -1536,8 +1555,8 @@ mod tests {
         )
         .expect("the manifest writes");
         run_interactive(dir.path(), "d\nnot given\nq\n");
-        let row = "Declined (1)\n  fiat:leaf  by alice (on hold until a release of the hold; an \
-                   edit does not end it)\n";
+        let ends = "(on hold until a release of the hold; neither an approval nor an edit ends it)";
+        let row = format!("Declined (1)\n  fiat:leaf  by alice {ends}\n");
 
         // Act: alice looks again; then the leaf is reworded and bob, who has
         // judged nothing, walks the queue.
@@ -1552,14 +1571,19 @@ mod tests {
 
         // Assert: what the row says is true of a hold, before the edit and
         // after it, and it does not send the reader to an edit.
-        assert!(alice.starts_with(row), "{alice}");
+        assert!(alice.starts_with(&row), "{alice}");
         assert!(!alice.contains("edit or retract"), "{alice}");
         // The hold is on the reworded leaf still. Alice has not judged the
         // new text, and neither has bob: they are asked, not told.
         for transcript in [&after_the_edit, &bob] {
             assert!(!transcript.contains("edit or retract"), "{transcript}");
             assert!(transcript.contains("fiat:leaf ── declined"), "{transcript}");
-            assert!(transcript.contains("   by alice\n"), "{transcript}");
+            // Where the target is offered, the same is said: what would
+            // be recorded here does not end the hold.
+            assert!(
+                transcript.contains(&format!("   by alice {ends}\n")),
+                "{transcript}"
+            );
         }
     }
 

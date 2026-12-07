@@ -431,6 +431,7 @@ impl Rule for Counting<'_> {
                 by: names(holds.iter().copied()),
                 reasons: holds.into_iter().map(on_hold).collect(),
                 ended_by: EndedBy::Release,
+                expired: expired_deadline(node, self.phases)?,
             });
         }
         if let Some(until) = expired_deadline(node, self.phases)? {
