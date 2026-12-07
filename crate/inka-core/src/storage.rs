@@ -341,8 +341,13 @@ impl ReadText for DiskText {
         let mut entries = Vec::new();
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
-            // A working tree's own lock is not one of the project's files.
-            if path.file_name().is_some_and(|name| name == LOCK_FILE) {
+            // A working tree's own lock is not one of the project's files,
+            // and neither is a file a write is being staged in: one that
+            // comes and goes while another writer works is no change.
+            if path
+                .file_name()
+                .is_some_and(|name| name == LOCK_FILE || is_staging_name(name))
+            {
                 continue;
             }
             // `fs::metadata` follows links, as `Path::is_dir` does.
@@ -397,7 +402,10 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 ///   same time.
 /// - Each file is written to a temporary file beside it and renamed over
 ///   it, so a reader, or a crash, sees the old content or the new and never
-///   a part of either.
+///   a part of either. The temporary file is created under a name nothing
+///   has, with the permissions of the file it replaces before any content
+///   is in it, and a listing leaves it out as it does the lock file. A file
+///   that exists and cannot be written is not replaced.
 ///
 /// The limits:
 ///
@@ -520,21 +528,13 @@ fn replace(file: &FileWrite<'_>) -> Result<(), WriteError> {
         move |source| WriteError::Io { path, source }
     };
     // A link is written through, as opening the file to append did.
-    let target = match fs::symlink_metadata(file.path) {
-        Ok(metadata) if metadata.is_symlink() => {
-            fs::canonicalize(file.path).map_err(failed(file.path))?
-        }
-        _ => file.path.to_owned(),
-    };
+    let target = resolve_links(file.path).map_err(failed(file.path))?;
     let dir = target.parent().unwrap_or(Path::new(""));
     fs::create_dir_all(dir).map_err(failed(dir))?;
 
-    let (temporary, mut out) = create_beside(&target).map_err(failed(file.path))?;
+    let (temporary, mut out) = stage(&target).map_err(failed(file.path))?;
     let written = (|| {
         out.write_all(file.content)?;
-        if let Ok(metadata) = fs::metadata(&target) {
-            fs::set_permissions(&temporary, metadata.permissions())?;
-        }
         out.sync_all()?;
         drop(out);
         fs::rename(&temporary, &target)
@@ -546,36 +546,106 @@ fn replace(file: &FileWrite<'_>) -> Result<(), WriteError> {
     written.map_err(failed(file.path))
 }
 
-/// Creates a new, empty file in the directory of `target` to write its next
-/// content into, and returns it with its path.
+/// The file a write to `path` lands in: `path` itself, or what it leads to
+/// when it is a symbolic link — also when the file at the end of the links
+/// does not exist yet, so that the write creates it and the link stays.
+fn resolve_links(path: &Path) -> io::Result<PathBuf> {
+    // The number of links Linux follows before it gives up.
+    const MOST_LINKS: usize = 40;
+    let mut target = path.to_owned();
+    for _ in 0..MOST_LINKS {
+        match fs::symlink_metadata(&target) {
+            Ok(metadata) if metadata.is_symlink() => {
+                let to = fs::read_link(&target)?;
+                // A relative link is relative to where the link is.
+                target = target.parent().unwrap_or(Path::new("")).join(to);
+            }
+            _ => return Ok(target),
+        }
+    }
+    Err(io::Error::other("too many levels of symbolic links"))
+}
+
+/// Opens an empty staging file beside `target`, ready to take its next
+/// content: nothing is written to it before it is as private as `target`.
 ///
-/// The file is created only if nothing has its name, so a file that was
-/// already there — whatever it is called — is never opened, truncated or
-/// renamed away. The name carries neither `.inka` nor `.jsonl` as its
-/// extension, so a reader that lists the directory meanwhile does not take
-/// it for a project file.
-fn create_beside(target: &Path) -> io::Result<(PathBuf, fs::File)> {
+/// An existing target that cannot be written refuses the write here, as
+/// opening it to append did: the rename that follows would not ask, since
+/// it needs only the directory to be writable.
+fn stage(target: &Path) -> io::Result<(PathBuf, fs::File)> {
+    let replaced = match fs::OpenOptions::new().append(true).open(target) {
+        // Opened only to ask; nothing is written through this handle.
+        Ok(existing) => Some(existing.metadata()?.permissions()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error),
+    };
+    let (path, file) = create_first_free(staging_candidates(target), replaced.is_some())?;
+    if let Some(permissions) = replaced
+        && let Err(error) = fs::set_permissions(&path, permissions)
+    {
+        let _ = fs::remove_file(&path);
+        return Err(error);
+    }
+    Ok((path, file))
+}
+
+/// What the name of every staging file ends with. Neither `.inka` nor
+/// `.jsonl`, so nothing takes a staging file for a project file.
+const STAGING_SUFFIX: &str = ".inka-tmp";
+
+/// Whether `name` is one a staging file is given: `.<file>.<unique>.inka-tmp`.
+fn is_staging_name(name: &std::ffi::OsStr) -> bool {
+    let name = name.as_encoded_bytes();
+    name.starts_with(b".") && name.ends_with(STAGING_SUFFIX.as_bytes())
+}
+
+/// The names to try for a staging file beside `target`, each one new to
+/// this process.
+fn staging_candidates(target: &Path) -> impl Iterator<Item = PathBuf> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
-    loop {
+    std::iter::repeat_with(move || {
         let mut name = std::ffi::OsString::from(".");
         name.push(target.file_name().unwrap_or_default());
         name.push(format!(
-            ".{}-{}.inka-tmp",
+            ".{}-{}{STAGING_SUFFIX}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
-        let path = target.with_file_name(name);
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
+        target.with_file_name(name)
+    })
+}
+
+/// Creates the first of `candidates` that nothing has the name of, and
+/// returns it with its path.
+///
+/// A file is created only if nothing has its name, so one that was already
+/// there is never opened, truncated or renamed away. A `private` file is
+/// created readable and writable by its owner alone where the platform has
+/// such a thing, whatever the process would give a new file by default.
+fn create_first_free(
+    candidates: impl IntoIterator<Item = PathBuf>,
+    private: bool,
+) -> io::Result<(PathBuf, fs::File)> {
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    if private {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    for path in candidates {
+        match options.open(&path) {
             Ok(file) => return Ok((path, file)),
             // Left by an earlier process with the same id: try the next.
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }
     }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "every name for a staging file is taken",
+    ))
 }
 
 /// A project held in memory: the implementation of the storage interface
@@ -1102,31 +1172,208 @@ mod tests {
             fs::read(&sibling).expect("the file reads"),
             b"someone else's"
         );
+        let left: Vec<_> = fs::read_dir(dir.path().join("approvals"))
+            .expect("the directory lists")
+            .collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+    }
+
+    #[test]
+    fn a_staging_name_that_is_taken_is_passed_over_for_the_next() {
+        // Arrange: the first candidate exists, the second does not.
+        let dir = tree();
+        let taken = dir.path().join("approvals/.iwata.jsonl.1-0.inka-tmp");
+        let free = dir.path().join("approvals/.iwata.jsonl.1-1.inka-tmp");
+        fs::write(&taken, "kept").expect("the file is written");
+
+        // Act
+        let created = create_first_free([taken.clone(), free.clone()], false);
+        let exhausted = create_first_free([taken.clone(), free.clone()], false);
+
+        // Assert
+        let (path, _) = created.expect("the second candidate is free");
+        assert_eq!(path, free);
+        assert_eq!(fs::read(&taken).expect("the file reads"), b"kept");
+        assert_eq!(fs::read(&free).expect("the file reads"), b"");
         assert_eq!(
-            DiskText
-                .list(&dir.path().join("approvals"))
-                .expect("the directory lists")
-                .len(),
-            2
+            exhausted.expect_err("both are taken now").kind(),
+            io::ErrorKind::AlreadyExists
         );
     }
 
     #[test]
-    fn a_staging_file_is_created_under_a_name_nothing_has() {
-        // Arrange: the names the next two calls would take are both taken.
-        let dir = tree();
-        let record = dir.path().join("approvals/iwata.jsonl");
-        let (first, _) = create_beside(&record).expect("a staging file creates");
-        let (second, _) = create_beside(&record).expect("a staging file creates");
-        fs::write(&first, "kept").expect("the file is written");
+    fn the_staging_names_of_one_file_are_all_different_and_beside_it() {
+        // Arrange
+        let record = Path::new("p/approvals/iwata.jsonl");
 
         // Act
-        let (third, _) = create_beside(&record).expect("a staging file creates");
+        let names: Vec<PathBuf> = staging_candidates(record).take(3).collect();
 
         // Assert
-        assert!(first != second && second != third && first != third);
-        assert_eq!(fs::read(&first).expect("the file reads"), b"kept");
-        assert_eq!(third.parent(), record.parent());
+        assert!(names[0] != names[1] && names[1] != names[2] && names[0] != names[2]);
+        for name in &names {
+            assert_eq!(name.parent(), record.parent());
+            assert!(is_staging_name(name.file_name().expect("a file name")));
+        }
+        assert!(!is_staging_name(std::ffi::OsStr::new("iwata.jsonl")));
+        assert!(!is_staging_name(std::ffi::OsStr::new(LOCK_FILE)));
+    }
+
+    #[test]
+    fn a_staging_file_that_comes_and_goes_between_two_listings_is_no_change() {
+        // Arrange: another writer's staging file is there for the first
+        // listing and gone, renamed into place, for the second.
+        let dir = tree();
+        let storage = WorkingTree::new(dir.path());
+        let approvals = dir.path().join("approvals");
+        let record = approvals.join("iwata.jsonl");
+        let (staged, _) = stage(&record).expect("a staging file creates");
+        let first = storage.list(&approvals).expect("the directory lists");
+        fs::remove_file(&staged).expect("the staging file goes");
+        let second = storage.list(&approvals).expect("the directory lists");
+
+        // Act
+        let result = storage.write(&storage.state(), &write(&record, "{}\n{}\n"));
+
+        // Assert
+        assert_eq!(first, second);
+        assert_eq!(first.len(), 1, "{first:?}");
+        result.expect("the two listings agree");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staging_file_is_as_private_as_its_target_before_any_content_is_in_it() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // Arrange: a record only its owner may read.
+        let dir = tree();
+        let record = dir.path().join("approvals/iwata.jsonl");
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o600)).expect("the mode sets");
+        let mode = |path: &Path| {
+            let metadata = fs::metadata(path).expect("the file is there");
+            metadata.permissions().mode() & 0o777
+        };
+
+        // Act: the staging file as a write has it when it starts to write.
+        let (staged, _file) = stage(&record).expect("a staging file creates");
+        let (staged_mode, staged_content) = (mode(&staged), fs::read(&staged));
+        fs::remove_file(&staged).expect("the staging file goes");
+        let storage = WorkingTree::new(dir.path());
+        let written = storage.write(&storage.state(), &write(&record, "{}\n{}\n"));
+
+        // Assert
+        assert_eq!(staged_mode, 0o600);
+        assert_eq!(staged_content.expect("the file reads"), b"");
+        written.expect("nothing changed");
+        assert_eq!(mode(&record), 0o600);
+        assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n{}\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_staging_file_takes_a_wider_mode_from_its_target_too() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // Arrange
+        let dir = tree();
+        let record = dir.path().join("approvals/iwata.jsonl");
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o664)).expect("the mode sets");
+
+        // Act
+        let (staged, _file) = stage(&record).expect("a staging file creates");
+
+        // Assert
+        let metadata = fs::metadata(&staged).expect("the file is there");
+        assert_eq!(metadata.permissions().mode() & 0o777, 0o664);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_record_that_is_a_link_to_a_file_not_there_yet_is_created_through_the_link() {
+        // Arrange
+        let dir = tree();
+        let link = dir.path().join("approvals/suzuki.jsonl");
+        let target = dir.path().join("approvals/suzuki.records");
+        std::os::unix::fs::symlink("suzuki.records", &link).expect("the link is made");
+        let storage = WorkingTree::new(dir.path());
+        storage.read(&link).expect_err("the link leads nowhere yet");
+
+        // Act
+        let result = storage.write(&storage.state(), &write(&link, "{}\n"));
+
+        // Assert: the file the link names is created, and the link stays.
+        result.expect("nothing changed");
+        assert_eq!(fs::read(&target).expect("the file reads"), b"{}\n");
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("the link is there")
+                .is_symlink()
+        );
+        assert_eq!(fs::read(&link).expect("the link reads"), b"{}\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_record_that_is_a_link_to_an_existing_file_is_written_through_the_link() {
+        // Arrange
+        let dir = tree();
+        let link = dir.path().join("approvals/suzuki.jsonl");
+        std::os::unix::fs::symlink("iwata.jsonl", &link).expect("the link is made");
+        let storage = WorkingTree::new(dir.path());
+
+        // Act
+        let result = storage.write(&storage.state(), &write(&link, "{}\n{}\n"));
+
+        // Assert
+        result.expect("nothing changed");
+        assert_eq!(
+            fs::read(dir.path().join("approvals/iwata.jsonl")).expect("the file reads"),
+            b"{}\n{}\n"
+        );
+        assert!(
+            fs::symlink_metadata(&link)
+                .expect("the link is there")
+                .is_symlink()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_may_not_be_written_is_not_replaced() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // Arrange: a read-only record in a directory that can be written.
+        let dir = tree();
+        let record = dir.path().join("approvals/iwata.jsonl");
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o444)).expect("the mode sets");
+        if fs::OpenOptions::new().append(true).open(&record).is_ok() {
+            // Whoever runs this may write anything, as root may: there is
+            // no refusal to see.
+            return;
+        }
+        let storage = WorkingTree::new(dir.path());
+        let fresh = dir.path().join("approvals/suzuki.jsonl");
+
+        // Act
+        let refused = storage.write(&storage.state(), &write(&record, "{}\n{}\n"));
+        let created = storage.write(&storage.state(), &write(&fresh, "{}\n"));
+
+        // Assert
+        assert!(
+            matches!(
+                &refused,
+                Err(WriteError::Io { path, source })
+                    if path == &record && source.kind() == io::ErrorKind::PermissionDenied
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n");
+        let left: Vec<_> = fs::read_dir(dir.path().join("approvals"))
+            .expect("the directory lists")
+            .collect();
+        created.expect("a file that is not there yet is created");
+        assert_eq!(left.len(), 2, "no staging file is left: {left:?}");
     }
 
     #[test]
