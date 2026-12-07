@@ -1540,6 +1540,203 @@ fn a_signed_approval_under_the_reviewers_name_does_not_take_the_node_off_their_q
     );
 }
 
+// --- A name in another case is the same approver ----------------------------
+
+const SMALL: &str = "alice@example.com";
+const CAPITAL: &str = "Alice@Example.com";
+
+#[test]
+fn an_abstain_under_one_spelling_replaces_the_accept_under_the_other() {
+    // Arrange: an accept under one spelling of the address.
+    let mut project = Project::new(&twins());
+    let accept = project.approve(SMALL, "leaf");
+    assert_eq!(established(&project.evaluate()), ["leaf", "twin"]);
+
+    // Act: an abstain on the same target under the other.
+    let abstain = project.append(RecordFields {
+        label: Label::Abstain,
+        approver: CAPITAL.to_owned(),
+        ..fields_of(&accept)
+    });
+
+    // Assert: one approver, whose last judgement on the target is the
+    // abstain. Each record keeps the name as it was entered, in one file.
+    assert!(same_approver(&accept, &abstain));
+    assert_eq!(established(&project.evaluate()), [] as [&str; 0]);
+    let written = project.records();
+    let spelled: Vec<&str> = written.iter().map(Record::approver).collect();
+    assert_eq!(spelled, [SMALL, CAPITAL]);
+    assert_eq!(
+        fs::read_dir(project.store())
+            .expect("lists")
+            .filter(|entry| entry.as_ref().expect("an entry").path().is_file())
+            .count(),
+        1
+    );
+
+    // Act & Assert: and an accept under the first spelling replaces that.
+    project.decide(
+        SMALL,
+        "twin",
+        Decision::Approve {
+            comment: Some("looked again".to_owned()),
+        },
+    );
+    assert_eq!(established(&project.evaluate()), ["leaf", "twin"]);
+}
+
+#[test]
+fn two_names_are_one_approver_only_when_case_is_all_that_differs_and_both_are_signed_or_neither() {
+    let mut project = Project::new(&twins());
+    let small = project.approve(SMALL, "leaf");
+    let with = |approver: &str, key: Option<&str>| {
+        Record::new(RecordFields {
+            approver: approver.to_owned(),
+            signature: key.map(signature),
+            ..fields_of(&small)
+        })
+        .expect("a valid record")
+    };
+
+    assert!(same_approver(&small, &with(CAPITAL, None)));
+    assert!(same_approver(&small, &with("ALICE@EXAMPLE.COM", None)));
+    assert!(!same_approver(&small, &with("alice@example.org", None)));
+    assert!(!same_approver(&small, &with("alice2@example.com", None)));
+    // Signed: the name the same way, and the key as it was.
+    let signed = with(SMALL, Some("SHA256:one"));
+    assert!(same_approver(&signed, &with(CAPITAL, Some("SHA256:one"))));
+    assert!(!same_approver(&signed, &with(CAPITAL, Some("SHA256:two"))));
+    assert!(!same_approver(&signed, &with(CAPITAL, None)));
+    assert!(!same_approver(&small, &with(CAPITAL, Some("SHA256:one"))));
+}
+
+#[test]
+fn a_session_under_one_spelling_sees_the_judgement_under_the_other_as_its_own() {
+    // Arrange: `leaf` approved under one spelling; `root` held by bob and
+    // judged under that spelling too.
+    let mut project = Project::new(&[
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    project.approve(SMALL, "leaf");
+    let hold = project.hold("bob", "root", "too wide");
+    project.append(RecordFields {
+        label: Label::Abstain,
+        comment: None,
+        approver: SMALL.to_owned(),
+        ..fields_of(&hold)
+    });
+
+    // Act & Assert: the session of the other spelling has approved `leaf`,
+    // and has judged `root`: nothing is left for it to be asked.
+    for reviewer in [SMALL, CAPITAL, "ALICE@EXAMPLE.COM"] {
+        assert_eq!(queued(&project, reviewer, "leaf"), None, "{reviewer}");
+        assert_eq!(
+            queued(&project, reviewer, "root"),
+            Some(QueueState::Declined {
+                by: vec!["bob".to_owned()],
+                ended_by: EndedBy::Release,
+                undecided: false,
+            }),
+            "{reviewer}"
+        );
+    }
+    // A name that differs by more than case is another approver's session.
+    assert_eq!(
+        queued(&project, "alice@example.org", "leaf"),
+        Some(QueueState::ApprovedByOthers {
+            approvers: vec![SMALL.to_owned()]
+        })
+    );
+    assert!(matches!(
+        queued(&project, "alice@example.org", "root"),
+        Some(QueueState::Declined {
+            undecided: true,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
+    // Arrange: two holds on `leaf` by one approver, under two spellings,
+    // and an approval of `root` under each spelling of another.
+    let mut project = Project::new(&[
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    let first = project.hold("Bob@Example.com", "leaf", "not given");
+    let second = project.hold("bob@example.com", "leaf", "nor shown");
+    assert!(same_approver(&first, &second));
+    project.approve(CAPITAL, "root");
+
+    // Assert: each hold under the name on it, in blame and in the list of
+    // holds.
+    let evaluation = project.evaluate();
+    let by: Vec<&str> = blamed_for(&evaluation, "leaf")
+        .iter()
+        .map(|reason| match reason {
+            BlameReason::OnHold { by, .. } => by.as_str(),
+            other => panic!("expected a hold, got {other:?}"),
+        })
+        .collect();
+    assert_eq!(by, ["Bob@Example.com", "bob@example.com"]);
+    let holders: Vec<&str> = evaluation
+        .holds
+        .iter()
+        .map(|hold| hold.approver.as_str())
+        .collect();
+    assert_eq!(holders, ["Bob@Example.com", "bob@example.com"]);
+    // The page is sent the same names.
+    let page = serde_json::to_string(&inka_core::wire::page(project.dir.path(), Some("carol")))
+        .expect("a page serializes");
+    assert!(
+        page.contains(r#""by":"Bob@Example.com","comment":"not given""#),
+        "{page}"
+    );
+    assert!(
+        page.contains(r#""by":"bob@example.com","comment":"nor shown""#),
+        "{page}"
+    );
+    // Where one name stands for the approver of several records, it is the
+    // one approver, once, as the last of those records has the name.
+    assert_eq!(
+        queued(&project, "carol", "leaf"),
+        Some(QueueState::Declined {
+            by: vec!["bob@example.com".to_owned()],
+            ended_by: EndedBy::Release,
+            undecided: true,
+        })
+    );
+    // An approval is listed under the name on the record that counts.
+    assert_eq!(
+        queued(&project, "carol", "root"),
+        Some(QueueState::ApprovedByOthers {
+            approvers: vec![CAPITAL.to_owned()]
+        })
+    );
+    project.decide(
+        SMALL,
+        "root",
+        Decision::Approve {
+            comment: Some("looked again".to_owned()),
+        },
+    );
+    assert_eq!(
+        queued(&project, "carol", "root"),
+        Some(QueueState::ApprovedByOthers {
+            approvers: vec![SMALL.to_owned()]
+        })
+    );
+    // Nothing was folded in the store.
+    let written = project.records();
+    let spelled: Vec<&str> = written.iter().map(Record::approver).collect();
+    assert_eq!(
+        spelled,
+        [CAPITAL, SMALL, "Bob@Example.com", "bob@example.com"]
+    );
+}
+
 // --- What the review surfaces are handed -----------------------------------
 
 #[test]

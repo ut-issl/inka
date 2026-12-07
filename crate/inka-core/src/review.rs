@@ -276,7 +276,9 @@ fn derive_queue_by(
                         // is asked of the identity of the session; the names
                         // of all who approved are for showing.
                         if let Some(reviewer) = reviewer
-                            && sessions.iter().all(|approver| approver != reviewer)
+                            && sessions
+                                .iter()
+                                .all(|approver| !rule.same_name(approver, reviewer))
                         {
                             queue.push_item(
                                 node,
@@ -1247,6 +1249,37 @@ mod tests {
             }));
         assert_eq!(iwata, ReviewQueue::default());
         assert_eq!(nobody, ReviewQueue::default());
+    }
+
+    #[test]
+    fn under_format_1_two_names_that_differ_in_case_are_two_approvers() {
+        // Arrange: `alice` approved everything, and declined nothing.
+        let view = chain();
+        let records: Vec<Record> = view
+            .nodes
+            .iter()
+            .map(|node| approve(node.mode, &node.id, hash_of(&view, &node.id), "alice"))
+            .collect();
+        let queue_of = |reviewer: &str| {
+            derive_queue(
+                &view,
+                &phases("M1"),
+                &records,
+                &EvidenceSet::default(),
+                Some(reviewer),
+            )
+            .expect("the queue derives")
+        };
+
+        // Act & Assert: nothing is left for `alice`, and all of it is left
+        // for `Alice`, approved by another.
+        assert_eq!(queued_ids(&queue_of("alice")), [] as [&str; 0]);
+        let capital = queue_of("Alice");
+        assert_eq!(queued_ids(&capital), ["leaf", "branch", "root"]);
+        assert!(capital.items.iter().all(|item| item.state
+            == QueueState::ApprovedByOthers {
+                approvers: vec!["alice".to_owned()]
+            }));
     }
 
     #[test]

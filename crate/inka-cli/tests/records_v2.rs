@@ -631,6 +631,51 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     assert_eq!(report["holds"][0]["in_force_on"], serde_json::json!([]));
 }
 
+#[test]
+fn eval_and_review_show_each_name_as_it_was_entered_and_count_the_two_as_one_approver() {
+    // Arrange: everything approved under one spelling of an address, and
+    // `leaf` held under one spelling of another.
+    let dir = project();
+    for id in ["leaf", "answer", "doubt", "root"] {
+        approve(dir.path(), "alice@example.com", id).success();
+    }
+    review(dir.path(), "Bob@Example.com")
+        .args(["leaf", "--decline", "--comment", "not given"])
+        .assert()
+        .success()
+        .stdout("recorded hold of fiat:leaf in records/Bob@Example.com.jsonl\n");
+
+    // Assert: the hold is shown under the name on it.
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains(
+            "fiat:leaf: on hold by Bob@Example.com, placed on fiat:leaf: not given",
+        ))
+        .stdout(predicate::str::contains(
+            "by Bob@Example.com on fiat:leaf: not given",
+        ));
+
+    // The session of the other spelling of the approver has nothing left to
+    // approve; one of another name is shown the approvals under the name
+    // they were entered with.
+    review(dir.path(), "Alice@Example.com")
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Approved by others").not())
+        .stdout(predicate::str::contains("by Bob@Example.com"));
+    review(dir.path(), "carol")
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("Approved by others"))
+        .stdout(predicate::str::contains("by alice@example.com"))
+        .stdout(predicate::str::contains("by Bob@Example.com"));
+}
+
 /// A project of format 2 whose argument is `argument`.
 fn project_with(argument: &str) -> tempfile::TempDir {
     let dir = project();

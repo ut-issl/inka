@@ -29,7 +29,7 @@ use crate::eval::{
 };
 use crate::evidence::EvidenceSet;
 use crate::hash::{LocalView, ViewHash};
-use crate::record::v2::{Label, Record, RecordId};
+use crate::record::v2::{Label, Record, RecordId, same_name};
 use crate::review::EndedBy;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -259,11 +259,13 @@ impl<'a> Climb<'a> {
 ///
 /// The one place approvers are compared: the last judgement on a target, and
 /// whose approval is counted, both ask here. Two unsigned records are, when
-/// their approver names are equal. A signed record and an unsigned one never
-/// are, whatever the names, so a name that is merely given cannot replace a
+/// their approver names are the same name: equal, the case of letters apart
+/// (see [`same_name`]). A signed record and an unsigned one never are,
+/// whatever the names, so a name that is merely given cannot replace a
 /// judgement of the account that holds it.
 ///
-/// Two signed records are compared by approver name and key id for now.
+/// Two signed records are compared by approver name, in the same way, and
+/// key id for now.
 /// What makes them one approver is the provider and the account number in
 /// their certificates, which nothing reads yet; a key id is the nearest
 /// thing a record says by itself, and it errs toward two approvers, so no
@@ -271,9 +273,9 @@ impl<'a> Climb<'a> {
 #[must_use]
 pub fn same_approver(one: &Record, other: &Record) -> bool {
     match (one.signature(), other.signature()) {
-        (None, None) => one.approver() == other.approver(),
+        (None, None) => same_name(one.approver(), other.approver()),
         (Some(_), None) | (None, Some(_)) => false,
-        (Some(a), Some(b)) => one.approver() == other.approver() && a.key_id == b.key_id,
+        (Some(a), Some(b)) => same_name(one.approver(), other.approver()) && a.key_id == b.key_id,
     }
 }
 
@@ -389,12 +391,23 @@ impl<'a> Counting<'a> {
     }
 }
 
-/// The approvers of `records`, sorted and deduplicated.
+/// The approvers of `records`, which are in stored order, as names to show:
+/// each name once, sorted. A name entered in more than one case among them
+/// is one name (see [`same_name`]), shown as the last of those records has
+/// it. Nothing is folded: every spelling shown is one that was entered.
 fn names<'r>(records: impl Iterator<Item = &'r Record>) -> Vec<String> {
-    let mut names: Vec<String> = records.map(|record| record.approver().to_owned()).collect();
+    let mut names: Vec<&str> = Vec::new();
+    for record in records {
+        match names
+            .iter_mut()
+            .find(|name| same_name(name, record.approver()))
+        {
+            Some(name) => *name = record.approver(),
+            None => names.push(record.approver()),
+        }
+    }
     names.sort_unstable();
-    names.dedup();
-    names
+    names.into_iter().map(str::to_owned).collect()
 }
 
 fn on_hold(hold: &Record) -> BlameReason {
@@ -464,6 +477,10 @@ impl Rule for Counting<'_> {
         self.holds_on(node).map(on_hold).collect()
     }
 
+    fn same_name(&self, one: &str, other: &str) -> bool {
+        same_name(one, other)
+    }
+
     fn held_by(&self, node: &ViewNode) -> Vec<String> {
         names(self.holds_on(node))
     }
@@ -472,7 +489,7 @@ impl Rule for Counting<'_> {
         self.records.iter().any(|record| {
             is_judgement(record)
                 && of_a_session(record)
-                && record.approver() == reviewer
+                && same_name(record.approver(), reviewer)
                 && record.target().kind() == node.mode
                 && record.view_hash() == hash
         })

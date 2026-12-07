@@ -213,6 +213,13 @@ pub(crate) trait Rule {
     /// approver a review session names itself as, which is an unsigned name.
     fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool;
 
+    /// Whether two approver names are the name of one approver, as the
+    /// records of this rule have it: exactly equal under format 1, equal the
+    /// case of letters apart under format 2.
+    fn same_name(&self, one: &str, other: &str) -> bool {
+        one == other
+    }
+
     /// Who holds `node`, sorted and deduplicated, whether or not it has a
     /// hash. Empty under a rule that has no holds.
     fn held_by(&self, _node: &ViewNode) -> Vec<String> {
