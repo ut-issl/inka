@@ -135,7 +135,7 @@ fn fmt_rewrites_children_to_supporters_and_leaves_the_rest_alone() {
         .args(["fmt", "--check"])
         .assert()
         .failure()
-        .stdout("./argument/main.inka\n");
+        .stdout(common::with_native_separators("./argument/main.inka\n"));
     inka().arg("fmt").arg(dir.path()).assert().success();
     assert_eq!(read(&dir, "main.inka"), with("supporters"));
     inka()

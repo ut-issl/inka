@@ -180,7 +180,11 @@ fn an_argument_written_with_children_still_checks_with_a_warning_naming_supporte
         .stderr(predicate::str::contains(
             "`children:` is now written `supporters:`",
         ))
-        .stderr(predicate::str::contains("./argument/main.inka:5:5"));
+        // Where the warning points, in the separators of the machine: a
+        // diagnostic names the file as the operating system writes it.
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./argument/main.inka:5:5",
+        )));
 }
 
 #[test]
@@ -293,7 +297,7 @@ fn a_node_reachable_on_both_sides_fails_and_renders_a_snippet() {
     // Assert: freeze the snippet naming the block, and only that block.
     let stderr = String::from_utf8(assert.get_output().stderr.clone())
         .expect("diagnostic output should be valid UTF-8");
-    insta::assert_snapshot!(stderr);
+    insta::assert_snapshot!(common::with_forward_slashes(&stderr));
 }
 
 #[test]
@@ -336,7 +340,7 @@ fn a_cycle_through_a_defeaters_edge_fails_and_renders_a_snippet() {
     // Assert
     let stderr = String::from_utf8(assert.get_output().stderr.clone())
         .expect("diagnostic output should be valid UTF-8");
-    insta::assert_snapshot!(stderr);
+    insta::assert_snapshot!(common::with_forward_slashes(&stderr));
 }
 
 #[test]
@@ -353,7 +357,7 @@ fn an_undefined_defeater_fails_the_way_an_undefined_supporter_does() {
     // pointing into the other list.
     let stderr = String::from_utf8(assert.get_output().stderr.clone())
         .expect("diagnostic output should be valid UTF-8");
-    insta::assert_snapshot!(stderr);
+    insta::assert_snapshot!(common::with_forward_slashes(&stderr));
 }
 
 #[test]
