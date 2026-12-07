@@ -31,6 +31,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use crate::hash::{InvalidDigest, ViewHash};
 use crate::view::Mode;
 
+pub mod v2;
+
 /// The record layout version this build writes and reads.
 const RECORD_VERSION: u64 = 1;
 
@@ -298,12 +300,33 @@ impl Record {
         Self::new(Label::Decline, Some(comment), fields)
     }
 
+    /// A record in the v1 shape for a judgement that was made as a v2
+    /// record, whose approver is held to the rule of v2 records and may
+    /// therefore be a name no v1 record takes — an email address. Every
+    /// other invariant of a v1 record is checked. The result is read by
+    /// code that was written for v1 records, and is never stored.
+    pub(crate) fn of_a_v2_judgement(
+        label: Label,
+        comment: Option<String>,
+        fields: RecordFields,
+    ) -> Result<Self, RecordError> {
+        let record = Self::unchecked(label, comment, fields);
+        record.validate_but_the_approver()?;
+        Ok(record)
+    }
+
     fn new(
         label: Label,
         comment: Option<String>,
         fields: RecordFields,
     ) -> Result<Self, RecordError> {
-        let record = Self {
+        let record = Self::unchecked(label, comment, fields);
+        record.validate()?;
+        Ok(record)
+    }
+
+    fn unchecked(label: Label, comment: Option<String>, fields: RecordFields) -> Self {
+        Self {
             v: RECORD_VERSION,
             target: fields.target,
             view_hash: fields.view_hash,
@@ -316,9 +339,7 @@ impl Record {
             until: fields.until,
             policy_hash: fields.policy_hash,
             sig: String::new(),
-        };
-        record.validate()?;
-        Ok(record)
+        }
     }
 
     /// The one place every record invariant is spelled: both construction and
@@ -330,6 +351,11 @@ impl Record {
         if !is_safe_file_stem(&self.approver) {
             return Err(RecordError::InvalidApprover(self.approver.clone()));
         }
+        self.validate_but_the_approver()
+    }
+
+    /// Every invariant but the one on the approver's name.
+    fn validate_but_the_approver(&self) -> Result<(), RecordError> {
         if self.key_id.trim().is_empty() {
             return Err(RecordError::BlankKeyId);
         }

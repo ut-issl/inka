@@ -1,0 +1,6 @@
+# The smallest record: an unsigned accept of an objective nothing lists, so
+# it has no ancestors, no tags and no comment. Every optional field is there,
+# as `null`.
+line = "{\"v\":2,\"target\":\"objective:orbit_kept\",\"view_hash\":\"sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29\",\"side\":\"pro\",\"label\":\"accept\",\"comment\":null,\"re\":null,\"ancestors\":[],\"tags\":[],\"approver\":\"iwata\",\"timestamp\":\"2026-12-07T08:30:00Z\",\"phase\":\"M3\",\"until\":null,\"policy_hash\":null,\"frontend\":\"review\",\"key_id\":null,\"sig\":null,\"cert\":null}"
+canonical = "{\"ancestors\":[],\"approver\":\"iwata\",\"comment\":null,\"frontend\":\"review\",\"key_id\":null,\"label\":\"accept\",\"phase\":\"M3\",\"policy_hash\":null,\"re\":null,\"side\":\"pro\",\"tags\":[],\"target\":\"objective:orbit_kept\",\"timestamp\":\"2026-12-07T08:30:00Z\",\"until\":null,\"v\":2,\"view_hash\":\"sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29\"}"
+id = "sha256:f22d7072f5e5ba719a534fd2770c15ab90ede2f08644eae9ae3f42bff4a2cc0e"

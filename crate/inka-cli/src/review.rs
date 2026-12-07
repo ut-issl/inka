@@ -42,11 +42,12 @@ use std::io::{self, BufRead, Write};
 use std::path::Path;
 
 use console::{Alignment, Style, measure_text_width, pad_str};
-use inka_core::approvals::APPROVALS_DIR;
 use inka_core::argument::Argument;
 use inka_core::eval::BlameReason;
 use inka_core::local::{ChildrenContent, LocalContent};
 use inka_core::record::Timestamp;
+use inka_core::record::v2::Frontend;
+use inka_core::records;
 use inka_core::review::{
     self as core_review, BlockedReason, PageData, QueueItem, QueueState, ReviewQueue, Reviewer,
 };
@@ -255,13 +256,20 @@ pub fn run(
     let Some(argument) = load_project_view_with(project_dir, &storage, err, color)? else {
         return Ok(Outcome::Failed);
     };
-    let approvals_dir = project_dir.join(APPROVALS_DIR);
+    // The store of the project's format: `approvals/` or `records/`.
+    let format = argument.view.format;
+    let approvals_dir = records::store_dir(project_dir, format);
     let context = Reviewer {
         storage: &storage,
         approvals_dir: &approvals_dir,
         approver: &request.approver,
         key_id: request.key_id.as_deref(),
         phase: &argument.manifest.phases.current,
+        // A decision given on the command line is one no page was shown for.
+        frontend: match request.action {
+            Action::Single { .. } => Frontend::ReviewArgs,
+            Action::List | Action::Interactive => Frontend::Review,
+        },
     };
 
     // A single decision reads no page: it is recorded whether or not the rest
@@ -269,7 +277,7 @@ pub fn run(
     // does not read, and the records read here are part of what its write
     // is conditional on.
     if let Action::Single { target, decision } = &request.action {
-        if let Err(error) = core_review::check_store(&approvals_dir, &storage) {
+        if let Err(error) = core_review::check_store(&approvals_dir, format, &storage) {
             return fail(&error.to_string(), err, color);
         }
         return match single(&context, &argument, target, decision, &mut session) {
@@ -330,14 +338,17 @@ fn single(
         timestamp,
     )
     .map_err(|error| error.to_string())?;
+    let word = label_word(&argument.view, record.target().id(), label);
     Ok(format!(
-        "{} in {APPROVALS_DIR}/{}.jsonl",
+        "{} in {}/{}.jsonl",
         recorded_line(
             label,
+            word,
             record.target().kind(),
             record.target().id(),
             session.screen
         ),
+        records::store_name(argument.view.format),
         context.approver
     ))
 }
@@ -435,7 +446,12 @@ fn interactive(
         if let Some((label, comment)) = decision {
             match write_record(context, argument, item, label, comment, session) {
                 Ok(()) => {
-                    writeln!(out, "{}", recorded_line(label, node.mode, &node.id, screen))?;
+                    let word = label_word(view, &node.id, label);
+                    writeln!(
+                        out,
+                        "{}",
+                        recorded_line(label, word, node.mode, &node.id, screen)
+                    )?;
                     recorded += 1;
                     match standing(argument, context) {
                         Ok(current) => snapshot = current,
@@ -488,13 +504,27 @@ impl ReviewLabel {
     }
 }
 
-/// The confirmation of one recorded decision, the decision in its colour.
-fn recorded_line(label: ReviewLabel, mode: Mode, id: &str, screen: Screen) -> String {
+/// The word for the record an answer on the node named `id` is written as,
+/// which follows the format of the project: see
+/// [`written_label`](core_review::written_label).
+fn label_word(view: &ArgumentView, id: &str, label: ReviewLabel) -> &'static str {
+    let decision = match label {
+        ReviewLabel::Approve => core_review::Decision::Approve { comment: None },
+        ReviewLabel::Decline => core_review::Decision::Decline {
+            comment: String::new(),
+        },
+    };
+    view.node(id).map_or(label.name(), |node| {
+        core_review::written_label(view, node, &decision)
+    })
+}
+
+/// The confirmation of one recorded decision, the decision in its colour,
+/// under the `word` the record carries.
+fn recorded_line(label: ReviewLabel, word: &str, mode: Mode, id: &str, screen: Screen) -> String {
     format!(
         "{} of {}",
-        screen
-            .label(label)
-            .apply_to(format!("recorded {}", label.name())),
+        screen.label(label).apply_to(format!("recorded {word}")),
         screen.target(mode, id)
     )
 }
@@ -1261,6 +1291,68 @@ mod tests {
     }
 
     #[test]
+    fn in_a_project_of_format_2_the_walk_writes_v2_records_that_name_the_interactive_mode() {
+        // Arrange: an objective over a fiat, argued against by a fiat.
+        let dir = project_with(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    too strong\n    ```\n}\n",
+        );
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            text.replace(
+                "name = \"review-scenario\"",
+                "name = \"review-scenario\"\nformat = 2",
+            ),
+        )
+        .expect("the manifest writes");
+
+        // Act: hold the leaf, approve the root, approve the counterclaim.
+        let transcript = run_interactive(dir.path(), "d\nnot given\na\na\n");
+
+        // Assert: each answer under the word its record carries.
+        assert!(
+            transcript.contains("recorded resolved of fiat:doubt"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded hold of fiat:leaf"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded accept of objective:root"),
+            "{transcript}"
+        );
+        let lines: Vec<serde_json::Value> =
+            fs::read_to_string(dir.path().join("records/alice.jsonl"))
+                .expect("the records are under `records/`")
+                .lines()
+                .map(|line| serde_json::from_str(line).expect("a line is JSON"))
+                .collect();
+        let written: Vec<(&str, &str, &str)> = lines
+            .iter()
+            .map(|line| {
+                (
+                    line["target"].as_str().expect("a target"),
+                    line["label"].as_str().expect("a label"),
+                    line["frontend"].as_str().expect("a front end"),
+                )
+            })
+            .collect();
+        assert_eq!(
+            written,
+            [
+                ("fiat:leaf", "hold", "review"),
+                ("objective:root", "accept", "review"),
+                ("fiat:doubt", "resolved", "review"),
+            ]
+        );
+        assert!(!dir.path().join("approvals").exists());
+    }
+
+    #[test]
     fn a_target_another_reviewer_declined_is_walked_until_this_one_has_judged_it() {
         // Arrange: alice vetoes the leaf.
         let dir = scenario_project();
@@ -1519,6 +1611,7 @@ fiat leaf {
             deadline: None,
             children: Vec::new(),
             defeaters: Vec::new(),
+            side: None,
             comments: NodeComments {
                 properties: BTreeMap::from([(Property::Veriq, "the shipped check".to_owned())]),
                 ..NodeComments::default()
@@ -1566,6 +1659,7 @@ fiat leaf {
             deadline: None,
             children: Vec::new(),
             defeaters: Vec::new(),
+            side: None,
             comments: NodeComments::default(),
         };
         let mut claim = node("claim", Mode::Structure, "power holds");
@@ -1678,6 +1772,7 @@ fiat leaf {
             deadline: None,
             children: Vec::new(),
             defeaters: Vec::new(),
+            side: None,
             comments: NodeComments::default(),
         };
         let item = QueueItem {

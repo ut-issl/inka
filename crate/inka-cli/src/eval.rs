@@ -11,9 +11,9 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use inka_core::approvals::{self, APPROVALS_DIR};
 use inka_core::eval::{Blame, Evaluation, NodeStatus, evaluate};
-use inka_core::source::{Diagnostics, Error, SourceMap};
+use inka_core::records;
+use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
 use serde::Serialize;
 
 use crate::check::Outcome;
@@ -47,10 +47,25 @@ pub fn run(
     else {
         return Ok(Outcome::Failed);
     };
-    let records = match approvals::load_dir(&project_dir.join(APPROVALS_DIR)) {
-        Ok(records) => records,
+    // The records as the counting rule of this stage reads them; what it has
+    // no reading for is named below, not dropped.
+    let format = view.format;
+    let loaded = match records::load(&records::store_dir(project_dir, format), format) {
+        Ok(loaded) => loaded,
         Err(error) => return fail(&error.to_string(), err, color),
     };
+    let mut warnings: Vec<Warning> = records::leftover_approvals(project_dir, format)
+        .into_iter()
+        .collect();
+    warnings.extend(uncounted_warning(&loaded.uncounted));
+    if !warnings.is_empty() {
+        let diagnostics = Diagnostics {
+            errors: Vec::new(),
+            warnings,
+        };
+        render(&SourceMap::new(), &diagnostics, err, color)?;
+    }
+    let records = loaded.counted;
     let evaluation = match evaluate(&view, &manifest.phases, &records, &evidence) {
         Ok(evaluation) => evaluation,
         Err(error) => return fail(&error.to_string(), err, color),
@@ -66,6 +81,29 @@ pub fn run(
     } else {
         Outcome::Failed
     })
+}
+
+/// The warning that names the records evaluation does not count yet: under
+/// format 2, an abstain and a release are read and judged by nothing.
+fn uncounted_warning(uncounted: &[inka_core::record::v2::Record]) -> Option<Warning> {
+    use inka_core::record::v2::Label;
+
+    if uncounted.is_empty() {
+        return None;
+    }
+    let count = |label: Label| {
+        uncounted
+            .iter()
+            .filter(|record| record.label() == label)
+            .count()
+    };
+    Some(Warning::unanchored(format!(
+        "{} of the records are read and not counted: evaluation does not yet judge by an \
+         abstain ({}) or a release ({}), so a hold a release refers to is still in force",
+        uncounted.len(),
+        count(Label::Abstain),
+        count(Label::Release),
+    )))
 }
 
 /// Reports one unanchored error through the shared rendering path.

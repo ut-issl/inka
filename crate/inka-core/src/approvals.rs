@@ -111,6 +111,46 @@ pub fn append<S: Storage>(
         })
 }
 
+/// Appends one line to `<directory>/<approver>.jsonl` in the working tree,
+/// creating directory and file as needed: the write the store of v2 records
+/// makes until it goes through the storage interface as [`append`] does.
+/// `approver` is a validated record's, so it is a safe file name.
+pub(crate) fn append_line(
+    directory: &Path,
+    approver: &str,
+    mut line: String,
+) -> Result<(), StoreError> {
+    use std::fs::{self, OpenOptions};
+    use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+
+    fs::create_dir_all(directory).map_err(|source| StoreError::Write {
+        path: directory.to_owned(),
+        source,
+    })?;
+
+    let path = record_file(directory, approver);
+    line.push('\n');
+
+    OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(&path)
+        .and_then(|mut file| {
+            file.lock()?;
+            if file.seek(SeekFrom::End(0))? != 0 {
+                file.seek(SeekFrom::End(-1))?;
+                let mut last = [0];
+                file.read_exact(&mut last)?;
+                if last[0] != b'\n' {
+                    line.insert(0, '\n');
+                }
+            }
+            file.write_all(line.as_bytes())
+        })
+        .map_err(|source| StoreError::Write { path, source })
+}
+
 /// Loads every record in one approver's file on disk, in stored order.
 ///
 /// # Errors
@@ -266,6 +306,8 @@ pub enum StoreError {
         line: usize,
         message: String,
     },
+    #[error("{}: not a stored local view: {message}", path.display())]
+    MalformedView { path: PathBuf, message: String },
     #[error(
         "{}:{line}: record names approver `{found}` but the file belongs to `{expected}`",
         path.display()

@@ -11,6 +11,7 @@ use std::path::Path;
 
 use inka_core::graph;
 use inka_core::project::{LoadError, LoadOutcome, load_project};
+use inka_core::records;
 use inka_core::source::{Diagnostics, Error, SourceMap};
 
 use crate::render::render;
@@ -42,9 +43,12 @@ pub fn run(project_dir: &Path, out: &mut impl Write, color: bool) -> io::Result<
     match result {
         Ok(project) => {
             let findings = graph::check(&project);
+            // The record store is checked without reading a record: what a
+            // project of format 2 keeps beside its records must be intact.
+            let store = records::check(project_dir, project.format());
             let diagnostics = Diagnostics {
-                errors: findings.errors,
-                warnings: [warnings, findings.warnings].concat(),
+                errors: [findings.errors, store.errors].concat(),
+                warnings: [warnings, findings.warnings, store.warnings].concat(),
             };
             render(&project.source_map, &diagnostics, out, color)?;
             Ok(verdict(&diagnostics))

@@ -574,7 +574,7 @@ fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no
             .arg("--approve")
             .assert()
             .success()
-            .stdout(predicate::str::contains("recorded approve of"));
+            .stdout(predicate::str::contains("in records/alice.jsonl"));
     }
     // Evaluation does not read defeaters yet: the root is established over
     // its supporter although a counterclaim hangs from it.

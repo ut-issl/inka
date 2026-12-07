@@ -1,0 +1,6 @@
+# An accept whose approver is an email address, the name of a person who
+# logs in with one: `@`, `+` and `.` are part of a name, and of the name of
+# the file the record is kept in.
+line = "{\"v\":2,\"target\":\"fiat:drag_model_valid\",\"view_hash\":\"sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29\",\"side\":\"pro\",\"label\":\"accept\",\"comment\":null,\"re\":null,\"ancestors\":[[\"orbit_kept\",\"drag_model_valid\"]],\"tags\":[],\"approver\":\"shun.iwata+inka@example-lab.ac.jp\",\"timestamp\":\"2026-12-10T05:00:00Z\",\"phase\":\"M3\",\"until\":null,\"policy_hash\":null,\"frontend\":\"browser\",\"key_id\":null,\"sig\":null,\"cert\":null}"
+canonical = "{\"ancestors\":[[\"orbit_kept\",\"drag_model_valid\"]],\"approver\":\"shun.iwata+inka@example-lab.ac.jp\",\"comment\":null,\"frontend\":\"browser\",\"key_id\":null,\"label\":\"accept\",\"phase\":\"M3\",\"policy_hash\":null,\"re\":null,\"side\":\"pro\",\"tags\":[],\"target\":\"fiat:drag_model_valid\",\"timestamp\":\"2026-12-10T05:00:00Z\",\"until\":null,\"v\":2,\"view_hash\":\"sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29\"}"
+id = "sha256:2110c4d69c460a60e7502c935122df7d4874eeded2847b1f387eb95964a4af18"

@@ -82,6 +82,7 @@ fn bind_view() -> ArgumentView {
         deadline: None,
         children: Vec::new(),
         defeaters: Vec::new(),
+        side: None,
         comments: NodeComments::default(),
     };
     ArgumentView {

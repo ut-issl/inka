@@ -29,7 +29,7 @@ use petgraph::Direction;
 use petgraph::algo::{tarjan_scc, toposort};
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::{Dfs, EdgeRef};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ast::Block;
 use crate::deadline;
@@ -93,7 +93,7 @@ pub struct Edge {
 ///
 /// The pro side is what the project wants to hold, the con side what
 /// it wants not to hold.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     Pro,

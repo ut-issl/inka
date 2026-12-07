@@ -112,6 +112,7 @@ fn approve_leaf_after<S: Storage>(
         approver: "iwata",
         key_id: None,
         phase: &argument.manifest.phases.current,
+        frontend: inka_core::record::v2::Frontend::Review,
     };
 
     meanwhile(&argument);

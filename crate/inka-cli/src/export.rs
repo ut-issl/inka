@@ -261,6 +261,7 @@ mod tests {
                     deadline: None,
                     children: vec!["verified".to_owned(), "assumed".to_owned()],
                     defeaters: Vec::new(),
+                    side: None,
                     comments: NodeComments {
                         block: Some("the mission statement".to_owned()),
                         properties: BTreeMap::from([(
@@ -286,6 +287,7 @@ mod tests {
                     deadline: None,
                     children: Vec::new(),
                     defeaters: Vec::new(),
+                    side: None,
                     comments: NodeComments::default(),
                 },
                 ViewNode {
@@ -301,6 +303,7 @@ mod tests {
                     }),
                     children: Vec::new(),
                     defeaters: Vec::new(),
+                    side: None,
                     comments: NodeComments::default(),
                 },
             ],
@@ -430,6 +433,7 @@ mod tests {
     fn writes_node_comments_block_first_then_properties_in_name_order() {
         let node = ViewNode {
             defeaters: Vec::new(),
+            side: None,
             comments: NodeComments {
                 block: Some("b".to_owned()),
                 properties: BTreeMap::from([
