@@ -23,7 +23,11 @@
 //! rather than each formatter dedenting for itself — and that is the same form
 //! hashing reads, so what a reviewer sees is what their approval is bound to.
 //! Comments travel the same way: every comment attached to a block, a
-//! property, or a child entry is on the node, as the text hashing reads.
+//! property, or a list entry is on the node, as the text hashing reads.
+//!
+//! The view also says which [`Format`] its project is of. That is what
+//! decides which layout a view hash of one of its nodes is computed under, so
+//! a pass that is handed a view cannot hash it under the other one.
 
 use std::collections::BTreeMap;
 
@@ -34,7 +38,9 @@ use crate::ast::{
 };
 use crate::graph::{EdgeKind, Graph, NodeId};
 use crate::interpolate::RenderedDescription;
+use crate::manifest::Format;
 use crate::normalize;
+use crate::project::Project;
 use crate::source::SourceMap;
 
 /// The four ways a proposition is discharged.
@@ -97,11 +103,13 @@ pub struct Deadline {
 ///
 /// `Children` is the `supporters:` property, under the name it had when the
 /// hash v1 was frozen: [`Property::name`] is what that hash reads, so the
-/// spelling stays whichever keyword the source uses.
+/// spelling stays whichever keyword the source uses. A project of format 2
+/// reads [`Property::name_in`], which calls it `supporters`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Property {
     Children,
+    Defeaters,
     Test,
     Veriq,
     Until,
@@ -109,15 +117,28 @@ pub enum Property {
 }
 
 impl Property {
-    /// The property's name as the DSL spells it.
+    /// The property's name in a project of format 1, which is the anchor
+    /// name the hash v1 reads: the DSL's spelling, but for `supporters:`,
+    /// which is `children` here.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
             Property::Children => "children",
+            Property::Defeaters => "defeaters",
             Property::Test => "test",
             Property::Veriq => "veriq",
             Property::Until => "until",
             Property::Promote => "promote",
+        }
+    }
+
+    /// The property's name in a project of `format`: under format 2 the name
+    /// the DSL spells, which is also the anchor name the hash v2 reads.
+    #[must_use]
+    pub const fn name_in(self, format: Format) -> &'static str {
+        match (format, self) {
+            (Format::V2, Property::Children) => "supporters",
+            _ => self.name(),
         }
     }
 }
@@ -152,7 +173,20 @@ pub struct ViewNode {
     pub deadline: Option<Deadline>,
     /// The block's supporters, in the order it declares them.
     pub children: Vec<String>,
+    /// The block's defeaters, in the order it declares them.
+    pub defeaters: Vec<ListedDefeater>,
     pub comments: NodeComments,
+}
+
+/// One entry of a block's `defeaters:` list: the block it names and the
+/// comment on the entry.
+///
+/// The comment is here rather than in [`NodeComments`], which holds the
+/// comments of the supporter entries keyed by id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListedDefeater {
+    pub id: String,
+    pub comment: Option<String>,
 }
 
 /// An edge from a block to one it lists, named by block id.
@@ -174,9 +208,8 @@ pub struct ArgumentView {
     /// parent, its supporters and then its defeaters, each in the order the
     /// block declares them.
     ///
-    /// The defeater edges are here and nowhere else in the view yet: a
-    /// node's `children` are its supporters only, which is what evaluation
-    /// and the local view read.
+    /// A node's `children` are its supporters only and its `defeaters` the
+    /// other list; the edges are the two together.
     pub edges: Vec<ViewEdge>,
     /// The objectives the argument hangs from: objective blocks nothing
     /// references, in sorted block-ID order.
@@ -184,15 +217,31 @@ pub struct ArgumentView {
     /// An objective some other block names is not a root — it is a node inside
     /// a larger argument — so this is the set a reader starts from.
     pub roots: Vec<String>,
+    /// The format of the project the argument belongs to, which decides the
+    /// layout its view hashes are computed under.
+    #[serde(skip_serializing)]
+    pub format: Format,
 }
 
 impl ArgumentView {
-    /// Projects a built graph.
+    /// Projects the graph of a loaded project, in the project's format.
+    #[must_use]
+    pub fn of_project(project: &Project, graph: &Graph<'_>) -> Self {
+        Self::build_in(project.format(), graph, &project.source_map)
+    }
+
+    /// Projects a built graph as the argument of a project of format 1.
     ///
     /// `source_map` resolves each block's file, which is where a node's
-    /// namespace comes from until namespace resolution lands.
+    /// namespace comes from until namespace resolution lands. A caller that
+    /// has the project uses [`ArgumentView::of_project`], which asks it for
+    /// its format.
     #[must_use]
     pub fn build(graph: &Graph<'_>, source_map: &SourceMap) -> Self {
+        Self::build_in(Format::V1, graph, source_map)
+    }
+
+    fn build_in(format: Format, graph: &Graph<'_>, source_map: &SourceMap) -> Self {
         let nodes: Vec<ViewNode> = graph
             .nodes()
             .map(|node| project_node(graph, source_map, node))
@@ -220,6 +269,7 @@ impl ArgumentView {
             nodes,
             edges,
             roots,
+            format,
         }
     }
 
@@ -246,6 +296,14 @@ fn project_node(graph: &Graph<'_>, source_map: &SourceMap, node: NodeId) -> View
             .iter()
             .map(|child| child.id.value.clone())
             .collect(),
+        defeaters: block
+            .defeaters()
+            .iter()
+            .map(|entry| ListedDefeater {
+                id: entry.id.value.clone(),
+                comment: entry.comment.as_ref().map(Comment::text),
+            })
+            .collect(),
         comments: comments_of(block),
     }
 }
@@ -260,6 +318,9 @@ fn comments_of(block: &Block<RenderedDescription>) -> NodeComments {
     };
     if let Some(deadline) = block.deadline() {
         put(Property::Until, deadline.comment.as_ref());
+    }
+    if let Some(defeaters) = &block.common().defeaters {
+        put(Property::Defeaters, defeaters.comment.as_ref());
     }
     match block {
         Block::Objective(objective) => {

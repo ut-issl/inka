@@ -65,6 +65,38 @@
 //! This layout is frozen by the golden vectors under `tests/golden/hash/v1/`.
 //! An incompatible change ships as a parallel v2 with its own domain tags, so
 //! recorded approvals never silently change meaning.
+//!
+//! # Layout (v2)
+//!
+//! A project of format 2 hashes under v2, which is v1 with the counterclaims
+//! in view: an approval is made knowing what argues against the node, so the
+//! node's direct defeaters are part of what it covers, in the same form as
+//! its supporters and no deeper. The framing rules are v1's.
+//!
+//! ```text
+//! objective = field("inka:objective:v2") ‖ field(desc) ‖ list(annotations)
+//!             ‖ list(comments) ‖ entries(supporters) ‖ entries(defeaters)
+//! structure = field("inka:structure:v2") ‖ field(desc) ‖ list(annotations)
+//!             ‖ list(comments) ‖ entries(supporters) ‖ entries(defeaters)
+//! fiat      = field("inka:fiat:v2")      ‖ field(desc) ‖ list(annotations)
+//!             ‖ list(comments) ‖ entries(defeaters)
+//! bind      = field("inka:bind:v2")      ‖ field(desc) ‖ list(annotations)
+//!             ‖ list(comments) ‖ field(interface_hash) ‖ list(assumptions)
+//!             ‖ entries(defeaters)
+//! ```
+//!
+//! Every slot is always framed: a node without defeaters carries an empty
+//! `entries`, so no layout is a prefix of another kind's. The anchor of a
+//! comment on the `supporters:` property is `supporters`, which v1 calls
+//! `children`, and `defeaters` is an anchor beside it. Each list of entries is
+//! sorted on its own, by text and then comment.
+//!
+//! Adding a defeater to a node therefore changes that node's hash and no
+//! other, and editing a defeater's text changes the defeater's hash and the
+//! hash of each node that lists it; the nodes above those keep theirs. The
+//! side of a node is not hashed.
+//!
+//! This layout is frozen by the golden vectors under `tests/golden/hash/v2/`.
 
 use std::fmt;
 use std::str::FromStr;
@@ -72,8 +104,9 @@ use std::str::FromStr;
 use serde::{Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
+use crate::manifest::Format;
 use crate::normalize;
-use crate::view::{ArgumentView, Deadline, Mode, NodeComments, ViewNode};
+use crate::view::{ArgumentView, Deadline, Mode, NodeComments, Property, ViewNode};
 
 /// Bytes in a SHA-256 digest.
 const DIGEST_LEN: usize = 32;
@@ -207,9 +240,15 @@ pub struct LocalView<'a> {
     /// travel with the children.
     comments: Option<&'a NodeComments>,
     discharge: Discharge<'a>,
+    /// The direct defeaters' entries, in any order: hashing sorts them. Read
+    /// by the v2 layout only.
+    defeaters: Vec<ChildContract<'a>>,
+    /// The format whose layout [`LocalView::view_hash`] computes.
+    format: Format,
 }
 
-/// One child entry as its parent's local view sees it.
+/// One entry of a list — a supporter or a defeater — as the local view of
+/// the node that lists it sees it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ChildContract<'a> {
     /// The child's contract text.
@@ -255,6 +294,8 @@ impl<'a> LocalView<'a> {
             deadline,
             comments: None,
             discharge: Discharge::Decomposition(children.into_iter().map(Into::into).collect()),
+            defeaters: Vec::new(),
+            format: Format::V1,
         }
     }
 
@@ -271,6 +312,8 @@ impl<'a> LocalView<'a> {
             deadline,
             comments: None,
             discharge: Discharge::Decomposition(children.into_iter().map(Into::into).collect()),
+            defeaters: Vec::new(),
+            format: Format::V1,
         }
     }
 
@@ -287,6 +330,8 @@ impl<'a> LocalView<'a> {
             deadline,
             comments: None,
             discharge: Discharge::Evidence(interface),
+            defeaters: Vec::new(),
+            format: Format::V1,
         }
     }
 
@@ -299,6 +344,8 @@ impl<'a> LocalView<'a> {
             deadline,
             comments: None,
             discharge: Discharge::Assertion,
+            defeaters: Vec::new(),
+            format: Format::V1,
         }
     }
 
@@ -314,7 +361,28 @@ impl<'a> LocalView<'a> {
         }
     }
 
-    /// Assembles the local view of one projected node.
+    /// Adds the entries of the node's `defeaters:` list, which a node of any
+    /// mode may carry. Only the v2 layout reads them.
+    #[must_use]
+    pub fn with_defeaters<C: Into<ChildContract<'a>>>(
+        self,
+        defeaters: impl IntoIterator<Item = C>,
+    ) -> Self {
+        Self {
+            defeaters: defeaters.into_iter().map(Into::into).collect(),
+            ..self
+        }
+    }
+
+    /// Sets the format whose layout [`LocalView::view_hash`] computes. The
+    /// constructors start from format 1.
+    #[must_use]
+    pub fn in_format(self, format: Format) -> Self {
+        Self { format, ..self }
+    }
+
+    /// Assembles the local view of one projected node, in the format of the
+    /// view it is projected in.
     ///
     /// `interface` is the evidence interface hash and is consulted for bind
     /// nodes only; every other mode ignores it.
@@ -347,10 +415,14 @@ impl<'a> LocalView<'a> {
                 Self::bind(&node.description, deadline, interface)
             }
         };
-        Ok(local.with_comments(&node.comments))
+        Ok(local
+            .with_comments(&node.comments)
+            .with_defeaters(defeater_contracts(view, node)?)
+            .in_format(view.format))
     }
 
-    /// Computes the v1 view hash.
+    /// Computes the view hash, under the layout of the view's format: v1
+    /// for format 1, v2 for format 2.
     ///
     /// Descriptions are normalized here rather than trusted to arrive
     /// normalized: normalization is idempotent, so a caller that already
@@ -358,6 +430,42 @@ impl<'a> LocalView<'a> {
     /// that disagrees with everyone else's.
     #[must_use]
     pub fn view_hash(&self) -> ViewHash {
+        match self.format {
+            Format::V1 => self.view_hash_v1(),
+            Format::V2 => self.view_hash_v2(),
+        }
+    }
+
+    /// The v2 layout; see the module documentation.
+    fn view_hash_v2(&self) -> ViewHash {
+        let mut preimage = Preimage::default();
+        preimage.field(domain_tag_v2(self.mode).as_bytes());
+        preimage.field(normalize::description(self.description).as_bytes());
+        preimage.list(&annotations(self.deadline));
+        preimage.list(&canonical_comments_v2(self.comments));
+
+        match &self.discharge {
+            Discharge::Decomposition(supporters) => {
+                preimage.entries(&sorted_entries(supporters));
+            }
+            Discharge::Evidence(interface) => {
+                preimage.field(interface.as_bytes());
+                // The assumption slot, as in v1: empty until assumption
+                // aggregation lands, and framed so that filling it is not a
+                // layout change.
+                preimage.list::<String>(&[]);
+            }
+            Discharge::Assertion => {}
+        }
+        // Last on every kind, and framed when empty too.
+        preimage.entries(&sorted_entries(&self.defeaters));
+
+        ViewHash(Sha256::digest(preimage.finish()).into())
+    }
+
+    /// The v1 layout, frozen; see the module documentation. It reads no
+    /// defeaters.
+    fn view_hash_v1(&self) -> ViewHash {
         let mut preimage = Preimage::default();
         preimage.field(domain_tag(self.mode).as_bytes());
         preimage.field(normalize::description(self.description).as_bytes());
@@ -399,7 +507,29 @@ pub enum LocalViewError {
     UndefinedChild { parent: String, child: String },
 }
 
-/// The domain tag separating the four kinds of hash.
+/// The domain tag separating the four kinds of hash, under v2.
+fn domain_tag_v2(mode: Mode) -> &'static str {
+    match mode {
+        Mode::Objective => "inka:objective:v2",
+        Mode::Structure => "inka:structure:v2",
+        Mode::Bind => "inka:bind:v2",
+        Mode::Fiat => "inka:fiat:v2",
+    }
+}
+
+/// The entries of one list in their canonical order: each as its normalized
+/// text and its comment, sorted bytewise on the text and then the comment,
+/// so that reordering a list is a filing change, not a contract change.
+fn sorted_entries<'a>(entries: &[ChildContract<'a>]) -> Vec<(String, &'a str)> {
+    let mut sorted: Vec<(String, &str)> = entries
+        .iter()
+        .map(|entry| (normalize::description(entry.description), entry.comment))
+        .collect();
+    sorted.sort_unstable();
+    sorted
+}
+
+/// The domain tag separating the four kinds of hash, under v1.
 fn domain_tag(mode: Mode) -> &'static str {
     match mode {
         Mode::Objective => "inka:objective:v1",
@@ -456,6 +586,53 @@ fn canonical_comments(comments: Option<&NodeComments>) -> Vec<String> {
         .collect();
     canonical.sort_unstable();
     canonical
+}
+
+/// The v2 canonical form of the comments on a node and its properties: as
+/// [`canonical_comments`], with each property under the name format 2 gives
+/// it, so the `supporters:` property is anchored `supporters`.
+fn canonical_comments_v2(comments: Option<&NodeComments>) -> Vec<String> {
+    let Some(comments) = comments else {
+        return Vec::new();
+    };
+    let mut canonical: Vec<String> = comments
+        .block
+        .iter()
+        .map(|text| format!("block:{text}"))
+        .chain(
+            comments
+                .properties
+                .iter()
+                .map(|(property, text): (&Property, _)| {
+                    format!("{}:{text}", property.name_in(Format::V2))
+                }),
+        )
+        .collect();
+    canonical.sort_unstable();
+    canonical
+}
+
+/// A node's direct defeater entries, in declaration order.
+fn defeater_contracts<'a>(
+    view: &'a ArgumentView,
+    node: &'a ViewNode,
+) -> Result<Vec<ChildContract<'a>>, LocalViewError> {
+    node.defeaters
+        .iter()
+        .map(|entry| {
+            let description = view
+                .node(&entry.id)
+                .map(|defeater| defeater.description.as_str())
+                .ok_or_else(|| LocalViewError::UndefinedChild {
+                    parent: node.id.clone(),
+                    child: entry.id.clone(),
+                })?;
+            Ok(ChildContract {
+                description,
+                comment: entry.comment.as_deref().unwrap_or(""),
+            })
+        })
+        .collect()
 }
 
 /// A node's direct child entries, in declaration order.
@@ -868,6 +1045,7 @@ mod tests {
                     evidence: None,
                     deadline: None,
                     children: Vec::new(),
+                    defeaters: Vec::new(),
                     comments: NodeComments::default(),
                 },
                 ViewNode {
@@ -879,6 +1057,7 @@ mod tests {
                     evidence: None,
                     deadline: None,
                     children: vec!["leaf".to_owned()],
+                    defeaters: Vec::new(),
                     comments: NodeComments {
                         children: BTreeMap::from([("leaf".to_owned(), "why".to_owned())]),
                         ..NodeComments::default()
@@ -891,6 +1070,7 @@ mod tests {
                 kind: EdgeKind::Supporter,
             }],
             roots: Vec::new(),
+            format: Format::V1,
         }
     }
 
@@ -965,5 +1145,61 @@ mod tests {
 
         // Assert: only a bind is discharged against evidence.
         assert_eq!(offered.view_hash(), plain.view_hash());
+    }
+
+    #[test]
+    fn the_v1_layout_reads_no_defeaters() {
+        // Arrange
+        let plain = LocalView::fiat("taken as given", None);
+        let argued = plain.clone().with_defeaters(["it is not given"]);
+
+        // Act & Assert: frozen means a list v1 never knew cannot move it.
+        assert_eq!(argued.view_hash(), plain.view_hash());
+        assert_ne!(
+            argued.in_format(Format::V2).view_hash(),
+            plain.in_format(Format::V2).view_hash()
+        );
+    }
+
+    #[test]
+    fn the_v2_layout_tells_a_supporter_from_a_defeater_and_every_kind_apart() {
+        // Arrange: the same text everywhere, in each place v2 has for it.
+        let v2 = |local: LocalView<'_>| local.in_format(Format::V2).view_hash();
+        let hashes = [
+            v2(LocalView::objective("claim", None, ["entry"])),
+            v2(LocalView::objective("claim", None, [] as [&str; 0]).with_defeaters(["entry"])),
+            v2(LocalView::structure("claim", None, ["entry"])),
+            v2(LocalView::structure("claim", None, [] as [&str; 0]).with_defeaters(["entry"])),
+            v2(LocalView::fiat("claim", None)),
+            v2(LocalView::fiat("claim", None).with_defeaters(["entry"])),
+            v2(LocalView::bind("claim", None, INTERFACE)),
+            v2(LocalView::bind("claim", None, INTERFACE).with_defeaters(["entry"])),
+        ];
+
+        // Act
+        let distinct: std::collections::HashSet<_> = hashes.iter().collect();
+
+        // Assert
+        assert_eq!(distinct.len(), hashes.len());
+    }
+
+    #[test]
+    fn a_projected_node_hashes_under_the_layout_of_its_views_format() {
+        // Arrange: one view, read as a project of each format.
+        let v1 = view();
+        let v2 = ArgumentView {
+            format: Format::V2,
+            ..view()
+        };
+        let hash = |view: &ArgumentView| {
+            LocalView::of_node(view, &view.nodes[0], None)
+                .expect("a local view")
+                .view_hash()
+        };
+
+        // Act & Assert
+        assert_ne!(hash(&v1), hash(&v2));
+        let local = LocalView::of_node(&v1, &v1.nodes[0], None).expect("a local view");
+        assert_eq!(hash(&v2), local.in_format(Format::V2).view_hash());
     }
 }

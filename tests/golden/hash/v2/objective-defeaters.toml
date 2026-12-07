@@ -1,0 +1,29 @@
+# An objective with every anchor it can carry commented, the full deadline
+# group, and a counterclaim hung from it. The comment on `supporters:` is
+# anchored `supporters`, which the v1 layout calls `children`.
+kind = "objective"
+description = "the satellite keeps its orbit for the mission lifetime"
+normalized = "the satellite keeps its orbit for the mission lifetime"
+view_hash = "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
+
+[annotations]
+until = "CDR"
+promote = "structure"
+
+[comments]
+block = "the mission statement"
+supporters = "one per resource"
+defeaters = "raised at the design review"
+until = "until the orbit analysis is rerun"
+promote = "split by phase then"
+
+[[supporters]]
+description = "the thruster delivers the impulse each manoeuvre needs"
+
+[[supporters]]
+description = "the loaded propellant covers every planned manoeuvre"
+comment = "the budget of issue 4"
+
+[[defeaters]]
+description = "drag at solar maximum is higher than the budget assumes"
+comment = "raised against the whole claim"

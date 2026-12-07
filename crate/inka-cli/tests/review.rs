@@ -534,3 +534,75 @@ fn a_piped_queue_is_coloured_only_when_asked() {
     );
     assert_eq!(console::strip_ansi_codes(&always), auto);
 }
+
+/// Writes a project of format 2: objective root → fiat leaf, with `doubt`
+/// hung from the root as a defeater, and from the leaf too when asked.
+fn format_2_project(dir: &Path, leaf_is_doubted: bool) {
+    fs::write(
+        dir.join("inka.toml"),
+        "[project]\nname = \"review-format-2\"\nformat = 2\n\n[phases]\norder = [\"M0\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n",
+    )
+    .expect("the manifest writes");
+    fs::create_dir_all(dir.join("argument")).expect("the argument directory creates");
+    let on_leaf = if leaf_is_doubted {
+        "    defeaters: doubt\n"
+    } else {
+        ""
+    };
+    let text = format!(
+        "objective root {{\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}}\n\n\
+         fiat leaf {{\n    ```\n    taken as given\n    ```\n{on_leaf}}}\n\n\
+         fiat doubt {{\n    ```\n    the claim is too strong\n    ```\n}}\n"
+    );
+    fs::write(dir.join("argument/arg.inka"), text).expect("the argument writes");
+}
+
+#[test]
+fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no_other() {
+    // Arrange: approve everything, the defeater included. Every block is a
+    // target, and for now a counterclaim is approved like any other block.
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    format_2_project(dir.path(), false);
+    for id in ["root", "leaf", "doubt"] {
+        inka()
+            .arg("review")
+            .arg("--path")
+            .arg(dir.path())
+            .arg("--as")
+            .arg("alice")
+            .arg(id)
+            .arg("--approve")
+            .assert()
+            .success()
+            .stdout(predicate::str::contains("recorded approve of"));
+    }
+    // Evaluation does not read defeaters yet: the root is established over
+    // its supporter although a counterclaim hangs from it.
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("established 3/3"));
+
+    // Act: hang the same counterclaim from the leaf as well.
+    format_2_project(dir.path(), true);
+
+    // Assert: the leaf's local view gained a defeater, so the leaf is stale.
+    // The root, which lists the leaf, and the defeater keep their approvals.
+    inka()
+        .arg("review")
+        .arg("--path")
+        .arg(dir.path())
+        .arg("--as")
+        .arg("alice")
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with("1 target needs review\n"))
+        .stdout(predicate::str::contains(
+            "fiat:leaf  alice approved an earlier version\n",
+        ))
+        .stdout(predicate::str::contains("root").not())
+        .stdout(predicate::str::contains("doubt").not());
+}

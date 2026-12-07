@@ -140,7 +140,7 @@ pub fn load_argument_with(project_dir: &Path, reader: &dyn ReadText) -> Result<A
         ));
     }
 
-    let view = ArgumentView::build(&graph, &project.source_map);
+    let view = ArgumentView::of_project(&project, &graph);
     Ok(Argument {
         manifest: project.manifest,
         evidence: project.evidence,

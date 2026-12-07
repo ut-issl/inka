@@ -34,9 +34,10 @@
 //! Comments follow their anchors: a node carries the comments on its block
 //! (`block`) and on its properties (keyed by property name), and a supporter
 //! edge carries the comment on its entry. Both are omitted when there is
-//! none. The comment on the `supporters:` property is keyed `children`, the
-//! name the property had when this shape was fixed. The comments on a
-//! `defeaters:` property and on its entries are not exported yet.
+//! none; a defeater edge carries the comment on its entry the same way. The
+//! comment on the `supporters:` property is keyed `children` in a project of
+//! format 1, the name the property had when this shape was fixed, and
+//! `supporters` in a project of format 2.
 //!
 //! Two properties consumers rely on: node elements come in the view's sorted
 //! block-ID order, and edge elements come parent by parent in each parent's
@@ -111,7 +112,8 @@ struct EdgeData<'v> {
     /// `defeater` on an entry of `defeaters:`; absent on a supporter.
     #[serde(skip_serializing_if = "Option::is_none")]
     kind: Option<EdgeKind>,
-    /// The comment on the parent's `supporters:` entry for this child.
+    /// The comment on the parent's entry for this child, in the list the
+    /// edge comes from.
     #[serde(skip_serializing_if = "Option::is_none")]
     comment: Option<&'v str>,
 }
@@ -148,12 +150,12 @@ fn node_element<'v>(view: &'v ArgumentView, node: &'v ViewNode) -> Element<'v> {
             root: view.roots.iter().any(|root| root == &node.id),
             evidence: node.evidence.as_ref().map(evidence_data),
             deadline: node.deadline.as_ref().map(deadline_data),
-            comments: comments_data(node),
+            comments: comments_data(view, node),
         },
     }
 }
 
-fn comments_data(node: &ViewNode) -> BTreeMap<&'static str, &str> {
+fn comments_data<'v>(view: &ArgumentView, node: &'v ViewNode) -> BTreeMap<&'static str, &'v str> {
     let comments = &node.comments;
     comments
         .block
@@ -164,20 +166,22 @@ fn comments_data(node: &ViewNode) -> BTreeMap<&'static str, &str> {
             comments
                 .properties
                 .iter()
-                .map(|(property, text)| (property.name(), text.as_str())),
+                .map(|(property, text)| (property.name_in(view.format), text.as_str())),
         )
         .collect()
 }
 
 fn edge_element<'v>(view: &'v ArgumentView, edge: &'v ViewEdge) -> Element<'v> {
-    // The view keeps entry comments for supporters only, keyed by child id,
-    // so a defeater edge must not pick up the comment of a supporter entry.
+    // Each list keeps the comments of its own entries: a defeater edge must
+    // not pick up the comment of a supporter entry for the same block.
+    let parent = view.node(&edge.parent);
     let comment = match edge.kind {
-        EdgeKind::Supporter => view
-            .node(&edge.parent)
+        EdgeKind::Supporter => parent
             .and_then(|parent| parent.comments.children.get(&edge.child))
             .map(String::as_str),
-        EdgeKind::Defeater => None,
+        EdgeKind::Defeater => parent
+            .and_then(|parent| parent.defeaters.iter().find(|entry| entry.id == edge.child))
+            .and_then(|entry| entry.comment.as_deref()),
     };
     Element::Edge {
         data: EdgeData {
@@ -239,7 +243,7 @@ pub fn run(
 mod tests {
     use super::*;
 
-    use inka_core::view::{NodeComments, Property};
+    use inka_core::view::{ListedDefeater, NodeComments, Property};
     use serde_json::Value;
 
     /// A hand-built view: the export transcribes a projection, so the tests
@@ -256,6 +260,7 @@ mod tests {
                     evidence: None,
                     deadline: None,
                     children: vec!["verified".to_owned(), "assumed".to_owned()],
+                    defeaters: Vec::new(),
                     comments: NodeComments {
                         block: Some("the mission statement".to_owned()),
                         properties: BTreeMap::from([(
@@ -280,6 +285,7 @@ mod tests {
                     }),
                     deadline: None,
                     children: Vec::new(),
+                    defeaters: Vec::new(),
                     comments: NodeComments::default(),
                 },
                 ViewNode {
@@ -294,6 +300,7 @@ mod tests {
                         promote: Some(Mode::Bind),
                     }),
                     children: Vec::new(),
+                    defeaters: Vec::new(),
                     comments: NodeComments::default(),
                 },
             ],
@@ -310,6 +317,7 @@ mod tests {
                 },
             ],
             roots: vec!["root".to_owned()],
+            format: inka_core::manifest::Format::V1,
         }
     }
 
@@ -421,6 +429,7 @@ mod tests {
     #[test]
     fn writes_node_comments_block_first_then_properties_in_name_order() {
         let node = ViewNode {
+            defeaters: Vec::new(),
             comments: NodeComments {
                 block: Some("b".to_owned()),
                 properties: BTreeMap::from([
@@ -432,7 +441,7 @@ mod tests {
             ..view().nodes[0].clone()
         };
 
-        let json = serde_json::to_string(&comments_data(&node)).expect("serializes");
+        let json = serde_json::to_string(&comments_data(&view(), &node)).expect("serializes");
 
         assert_eq!(json, r#"{"block":"b","children":"c","until":"u"}"#);
     }
@@ -529,6 +538,49 @@ mod tests {
 
         // Assert
         assert!(data_of(&elements[5]).get("comment").is_none());
+    }
+
+    #[test]
+    fn a_defeater_edge_carries_the_comment_on_its_own_entry() {
+        // Arrange: `verified` lists `assumed` as a defeater, with a comment.
+        let mut view = view();
+        view.nodes[1].defeaters = vec![ListedDefeater {
+            id: "assumed".to_owned(),
+            comment: Some("raised at the review".to_owned()),
+        }];
+        view.edges.push(ViewEdge {
+            parent: "verified".to_owned(),
+            child: "assumed".to_owned(),
+            kind: EdgeKind::Defeater,
+        });
+
+        // Act
+        let json = to_json(&view).expect("the view should serialize");
+        let elements: Vec<Value> = serde_json::from_str(&json).expect("valid JSON");
+
+        // Assert
+        assert_eq!(data_of(&elements[5])["comment"], "raised at the review");
+    }
+
+    #[test]
+    fn a_project_of_format_2_keys_the_list_comments_by_the_names_it_writes() {
+        // Arrange: the comments on both list properties of the objective.
+        let mut view = view();
+        view.format = inka_core::manifest::Format::V2;
+        view.nodes[0]
+            .comments
+            .properties
+            .insert(Property::Defeaters, "what argues against it".to_owned());
+
+        // Act
+        let json = to_json(&view).expect("the view should serialize");
+        let elements: Vec<Value> = serde_json::from_str(&json).expect("valid JSON");
+
+        // Assert: `supporters`, where a project of format 1 says `children`.
+        let comments = &data_of(&elements[0])["comments"];
+        assert_eq!(comments["supporters"], "one per hazard");
+        assert_eq!(comments["defeaters"], "what argues against it");
+        assert!(comments.get("children").is_none());
     }
 
     #[test]

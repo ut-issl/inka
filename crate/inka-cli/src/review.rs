@@ -766,8 +766,15 @@ fn write_target(
             out,
         )?;
     }
+    // The lists under the names the project's format gives them: the
+    // supporters are `children:` in a project of format 1.
     if let Some(children) = &content.children {
-        write_children(children, statuses, screen, out)?;
+        let name = Property::Children.name_in(view.format);
+        write_list(name, children, statuses, screen, out)?;
+    }
+    if let Some(defeaters) = &content.defeaters {
+        let name = Property::Defeaters.name_in(view.format);
+        write_list(name, defeaters, statuses, screen, out)?;
     }
     if let Some(deadline) = &content.deadline {
         write_property(
@@ -920,15 +927,17 @@ fn frame(
     framed
 }
 
-/// The `children:` property as a tree: each direct child hangs from a guide
-/// with the comment on its entry and then its description, wrapped to the
-/// terminal in a frame that carries its id in the top edge.
+/// A list property — the supporters or the defeaters — as a tree under its
+/// `name`: each listed node hangs from a guide with the comment on its entry
+/// and then its description, wrapped to the terminal in a frame that carries
+/// its id in the top edge.
 ///
 /// The top edge also carries the child's status, after the id, and what the
 /// status needs said beyond its name stands under a rule at the foot of the
 /// frame: every reason a blamed child fails on, or how many blamed nodes lie
 /// below one that is not established. An established child gets no foot.
-fn write_children(
+fn write_list(
+    name: &str,
     children: &ChildrenContent,
     statuses: &Statuses<'_>,
     screen: Screen,
@@ -963,7 +972,7 @@ fn write_children(
         ));
         Tree::new(lines.join("\n")).with_multiline(true)
     });
-    let tree = Tree::new(screen.key().apply_to("children:").to_string())
+    let tree = Tree::new(screen.key().apply_to(format!("{name}:")).to_string())
         .with_glyphs(GUIDES)
         .with_leaves(entries);
     for line in tree.to_string().lines() {
@@ -1509,6 +1518,7 @@ fiat leaf {
             }),
             deadline: None,
             children: Vec::new(),
+            defeaters: Vec::new(),
             comments: NodeComments {
                 properties: BTreeMap::from([(Property::Veriq, "the shipped check".to_owned())]),
                 ..NodeComments::default()
@@ -1524,6 +1534,7 @@ fiat leaf {
             nodes: vec![node.clone()],
             edges: Vec::new(),
             roots: Vec::new(),
+            format: inka_core::manifest::Format::V1,
         };
         let mut out = Vec::new();
 
@@ -1540,6 +1551,84 @@ fiat leaf {
             ),
             "{text}"
         );
+    }
+
+    /// A structure with one supporter and one commented defeater, as a view
+    /// of a project of `format`.
+    fn view_with_a_defeater(format: inka_core::manifest::Format) -> ArgumentView {
+        let node = |id: &str, mode: Mode, description: &str| ViewNode {
+            id: id.to_owned(),
+            mode,
+            namespace: "arg".to_owned(),
+            description: description.to_owned(),
+            tags: Vec::new(),
+            evidence: None,
+            deadline: None,
+            children: Vec::new(),
+            defeaters: Vec::new(),
+            comments: NodeComments::default(),
+        };
+        let mut claim = node("claim", Mode::Structure, "power holds");
+        claim.children = vec!["leaf".to_owned()];
+        claim.defeaters = vec![inka_core::view::ListedDefeater {
+            id: "doubt".to_owned(),
+            comment: Some("raised at the review".to_owned()),
+        }];
+        claim.comments.properties =
+            BTreeMap::from([(Property::Defeaters, "what argues against it".to_owned())]);
+        ArgumentView {
+            nodes: vec![
+                claim,
+                node("doubt", Mode::Fiat, "the eclipse is too long"),
+                node("leaf", Mode::Fiat, "taken as given"),
+            ],
+            edges: Vec::new(),
+            roots: Vec::new(),
+            format,
+        }
+    }
+
+    fn written(view: &ArgumentView) -> String {
+        let node = &view.nodes[0];
+        let item = QueueItem {
+            id: node.id.clone(),
+            mode: node.mode,
+            current_hash: LocalView::fiat("unused", None).view_hash(),
+            state: QueueState::Missing,
+        };
+        let mut out = Vec::new();
+        write_target(node, &item, 1, 1, view, &Statuses::new(), PLAIN, &mut out)
+            .expect("writing to a vec succeeds");
+        String::from_utf8(out).expect("UTF-8")
+    }
+
+    #[test]
+    fn a_target_shows_its_defeaters_after_its_supporters_under_the_names_of_format_2() {
+        // Arrange & Act
+        let text = written(&view_with_a_defeater(inka_core::manifest::Format::V2));
+
+        // Assert: the supporters, then the comment on the property, the
+        // property, and the entry under its own comment with its text.
+        let supporters = text.find("  supporters:\n").expect(&text);
+        let defeaters = text
+            .find("  // what argues against it\n  defeaters:\n")
+            .expect(&text);
+        assert!(supporters < defeaters, "{text}");
+        let listed = &text[defeaters..];
+        assert!(listed.contains("// raised at the review"), "{text}");
+        assert!(listed.contains("doubt"), "{text}");
+        assert!(listed.contains("the eclipse is too long"), "{text}");
+        assert!(!text.contains("children:"), "{text}");
+    }
+
+    #[test]
+    fn the_supporters_are_still_called_children_in_a_project_of_format_1() {
+        // Arrange & Act: the same content; only the format differs.
+        let text = written(&view_with_a_defeater(inka_core::manifest::Format::V1));
+
+        // Assert
+        assert!(text.contains("  children:\n"), "{text}");
+        assert!(!text.contains("supporters:"), "{text}");
     }
 
     #[test]
@@ -1588,6 +1677,7 @@ fiat leaf {
             evidence: None,
             deadline: None,
             children: Vec::new(),
+            defeaters: Vec::new(),
             comments: NodeComments::default(),
         };
         let item = QueueItem {
@@ -1600,6 +1690,7 @@ fiat leaf {
             nodes: vec![node.clone()],
             edges: Vec::new(),
             roots: Vec::new(),
+            format: inka_core::manifest::Format::V1,
         };
         let narrow = Screen {
             color: false,

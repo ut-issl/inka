@@ -1,0 +1,10 @@
+# A bind without defeaters: the interface hash as a field of its 32 raw bytes,
+# then the empty assumption list, then the empty list of defeater entries.
+kind = "bind"
+description = "the qualification firing reaches the rated impulse"
+normalized = "the qualification firing reaches the rated impulse"
+interface_hash = "sha256:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f04040404040404040404040404040404"
+view_hash = "sha256:60cda241fd1661d3b91c383eff2389174e24d4ed40f26c5ee26aa30719839338"
+
+[comments]
+test = "the firing of the flight unit"

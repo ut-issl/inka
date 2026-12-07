@@ -1,0 +1,22 @@
+# A structure without defeaters, with every anchor it can carry commented and
+# an entry comment over two lines. The list of defeater entries is framed,
+# empty.
+kind = "structure"
+description = "the pointing error stays within budget"
+normalized = "the pointing error stays within budget"
+view_hash = "sha256:ec7336a94d6c3e3a313ab5fb3c875fcbc2619f7c373b8517df97a4c7cb6bd258"
+
+[annotations]
+until = "CDR"
+
+[comments]
+block = "shared with momentum_ok"
+supporters = "one entry per error source"
+until = "revisit once the wheel model lands"
+
+[[supporters]]
+description = "the attitude knowledge error is bounded"
+comment = "from the star tracker datasheet\nand the gyro noise model"
+
+[[supporters]]
+description = "the control error is bounded"

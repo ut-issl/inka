@@ -164,4 +164,27 @@ describe('visibleEdges', () => {
       { source: 'root', target: 'doubt', commented: false },
     ])
   })
+
+  test('a comment on a defeater entry marks its edge as one on a supporter entry does', () => {
+    const page = snapshot([
+      node('root', { mode: 'objective', root: true }),
+      node('leaf', { mode: 'fiat' }),
+      node('doubt', { mode: 'fiat' }),
+      edge('root', 'leaf'),
+    ])
+    const root = page.nodes.find((entry) => entry.id === 'root')
+    if (!root) throw new Error('the page holds the root')
+    root.children.push('doubt')
+    root.local.defeaters = {
+      comment: null,
+      entries: [{ id: 'doubt', comment: 'raised at the review', description: 'doubt holds' }],
+    }
+    const argued = viewOf(page).nodes
+    const expanded = new Set(['root'])
+
+    expect(visibleEdges(argued, ['root', 'leaf', 'doubt'], expanded)).toEqual([
+      { source: 'root', target: 'leaf', commented: false },
+      { source: 'root', target: 'doubt', commented: true },
+    ])
+  })
 })
