@@ -158,6 +158,18 @@ impl Warning {
     }
 }
 
+impl Warning {
+    /// A warning about the project as a whole, with no source range to point
+    /// at.
+    #[must_use]
+    pub fn unanchored(message: impl Into<String>) -> Self {
+        Self {
+            span: None,
+            message: message.into(),
+        }
+    }
+}
+
 impl std::fmt::Display for Warning {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "warning: {}", self.message)

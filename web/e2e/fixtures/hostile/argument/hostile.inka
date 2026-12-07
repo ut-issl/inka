@@ -1,0 +1,83 @@
+// <script>window.__inka_ran = 'block comment script'</script>
+// <img src="https://outside.invalid/block-comment.png" onerror="window.__inka_ran = 'block comment img'">
+objective hostile_root {
+    ```
+    Raw HTML in a description is text. <script>window.__inka_ran = 'description script'</script>
+
+    <script src="https://outside.invalid/description.js"></script>
+
+    <img src="https://outside.invalid/description.png" onerror="window.__inka_ran = 'description img'">
+
+    <svg onload="window.__inka_ran = 'description svg'"><image href="https://outside.invalid/description.svg" /></svg>
+
+    <iframe src="https://outside.invalid/description.html" srcdoc="<script>parent.__inka_ran = 'description iframe'</script>"></iframe>
+
+    <link rel="stylesheet" href="https://outside.invalid/description.css">
+
+    <style>@import url("https://outside.invalid/description-import.css");</style>
+
+    <a href="javascript:window.__inka_ran = 'description anchor'" onclick="window.__inka_ran = 'description onclick'">raw anchor</a>
+    ```
+    // <svg onload="window.__inka_ran = 'children comment svg'"></svg>
+    children:
+        // <iframe src="https://outside.invalid/entry-comment.html"></iframe>
+        hostile_markdown,
+        hostile_handlers,
+        hostile_deadline
+}
+
+structure hostile_markdown {
+    ```
+    Markdown that points outside loads nothing and runs nothing.
+
+    ![a remote image](https://outside.invalid/markdown.png "image title")
+
+    ![a script image](javascript:window.__inka_ran='markdown-image')
+
+    [a script link](javascript:window.__inka_ran='markdown-link')
+
+    [a data link](data:text/html;base64,PHNjcmlwdD5vcGVuZXIuX19pbmthX3Jhbj0xPC9zY3JpcHQ+)
+
+    [a reference link][ref] and ![a reference image][ref]
+
+    <javascript:window.__inka_ran='autolink'> and <https://outside.invalid/autolink>
+
+    [ref]: https://outside.invalid/reference.png "reference title"
+    ```
+    children: hostile_leaf
+}
+
+// <body onload="window.__inka_ran = 'leaf comment'">
+fiat hostile_leaf {
+    ```
+    A leaf to decline. <img src=x onerror="window.__inka_ran = 'leaf img'">
+    ```
+}
+
+fiat hostile_handlers {
+    ```
+    Handlers on raw elements never fire.
+
+    <details open ontoggle="window.__inka_ran = 'details'"><summary>summary</summary></details>
+
+    <input autofocus onfocus="window.__inka_ran = 'input'">
+
+    <video autoplay src="https://outside.invalid/video.mp4" onerror="window.__inka_ran = 'video'"></video>
+
+    <object data="https://outside.invalid/object.swf"></object>
+
+    <meta http-equiv="refresh" content="0; url=https://outside.invalid/refresh">
+
+    <base href="https://outside.invalid/">
+    ```
+}
+
+fiat hostile_deadline {
+    ```
+    A deadline whose comments carry payloads.
+    ```
+    // <img src="https://outside.invalid/until-comment.png" onerror="window.__inka_ran = 'until comment'">
+    until: M2
+    // <script>window.__inka_ran = 'promote comment'</script>
+    promote: bind
+}

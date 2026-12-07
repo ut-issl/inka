@@ -11,7 +11,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use inka_core::manifest::parse_manifest;
+use inka_core::manifest::{RUNNING_VERSION, parse_manifest};
 use inka_core::source::{Diagnostics, Error, SourceMap};
 
 use crate::check::Outcome;
@@ -178,6 +178,9 @@ fn manifest_text(name: &str, phases: &[String]) -> String {
 
 [project]
 name = {name}
+# The version of inka this project uses. An inka of another version stops
+# instead of computing; change this when the project moves to another one.
+inka-version = {version}
 
 [phases]
 # The total order of the project's phases, and the phase it is in now.
@@ -189,6 +192,7 @@ current = {current}
 files = [{values}]
 ",
         name = quote(name),
+        version = quote(RUNNING_VERSION),
         order = order.join(", "),
         values = quote(VALUES),
     )

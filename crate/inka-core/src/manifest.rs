@@ -32,6 +32,153 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct ProjectSection {
     pub name: String,
+    /// How the project's hashes and records are laid out. A manifest that
+    /// does not say is format 1, so a project written before the key existed
+    /// keeps evaluating as it did.
+    #[serde(default)]
+    pub format: Format,
+    /// The version of inka the project uses, when it names one. An inka of
+    /// another version computes nothing for the project: see
+    /// [`require_running_version`]. A project that names none is
+    /// computed by whichever inka reads it.
+    #[serde(default, rename = "inka-version")]
+    pub inka_version: Option<String>,
+}
+
+/// The layout of a project's hashes and records, named by `project.format`.
+///
+/// This is the one thing a project says about which of inka's behaviours it
+/// asks for: code that differs between the two asks [`Project::format`]
+/// rather than reading the manifest itself. It is not the version of inka —
+/// the format says how records and hashes are laid out, not which release
+/// computes them.
+///
+/// [`Project::format`]: crate::project::Project::format
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(try_from = "i64")]
+pub enum Format {
+    /// The hash v1 and the record v1.
+    #[default]
+    V1,
+    /// The hash v2 and the record v2. Experimental until every part of it
+    /// has landed: see [`Format::is_experimental`].
+    V2,
+}
+
+impl Format {
+    /// The number `inka.toml` writes for this format.
+    #[must_use]
+    pub fn number(self) -> u8 {
+        match self {
+            Self::V1 => 1,
+            Self::V2 => 2,
+        }
+    }
+
+    /// Whether the format is still being built, so that a project asking for
+    /// it is told its behaviour may change between releases.
+    #[must_use]
+    pub fn is_experimental(self) -> bool {
+        matches!(self, Self::V2)
+    }
+}
+
+impl TryFrom<i64> for Format {
+    type Error = String;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::V1),
+            2 => Ok(Self::V2),
+            other => Err(format!(
+                "unknown project format {other}: this inka knows formats 1 and 2"
+            )),
+        }
+    }
+}
+
+/// The version of the inka that is running, as a project names it in
+/// `project.inka-version`.
+///
+/// Every crate of the workspace carries the same version, so the core's own
+/// is the version of the binary that links it.
+pub const RUNNING_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// A project names a version of inka other than the one that is running.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "the project uses inka {project}, and this is inka {running}: \
+     run inka {project}, or change project.inka-version"
+)]
+pub struct VersionMismatch {
+    /// The version `inka.toml` names.
+    pub project: String,
+    /// The version of the running inka.
+    pub running: String,
+}
+
+/// Checks the version the text of an `inka.toml` names, apart from everything
+/// else the manifest says.
+///
+/// The version decides whether this inka may read the rest at all, so it is
+/// looked up before the manifest is validated: a manifest that another
+/// version would accept and this one rejects — an unknown key, an empty
+/// phase order — is still refused for its version, not for that. Text that is
+/// not TOML, or that names no version or a malformed one, passes here and is
+/// judged by [`parse_manifest`].
+///
+/// # Errors
+///
+/// Returns a [`VersionMismatch`] naming both versions when the text names a
+/// well-formed version that is not [`RUNNING_VERSION`].
+pub fn require_running_version(text: &str) -> Result<(), VersionMismatch> {
+    require_version(text, RUNNING_VERSION)
+}
+
+fn require_version(text: &str, running: &str) -> Result<(), VersionMismatch> {
+    let declared = text
+        .parse::<toml::Table>()
+        .ok()
+        .and_then(|table| {
+            table
+                .get("project")?
+                .get("inka-version")?
+                .as_str()
+                .map(str::to_owned)
+        })
+        .filter(|version| is_version(version));
+    match declared {
+        Some(project) if project != running => Err(VersionMismatch {
+            project,
+            running: running.to_string(),
+        }),
+        _ => Ok(()),
+    }
+}
+
+/// Whether `text` has the shape of a version of inka: `MAJOR.MINOR.PATCH`,
+/// optionally followed by `-` and a pre-release tag of letters, digits, dots
+/// and hyphens. Leading zeros are not allowed in the three numbers, so a
+/// version has one spelling and comparing two is comparing their text.
+fn is_version(text: &str) -> bool {
+    let (core, pre_release) = match text.split_once('-') {
+        Some((core, pre_release)) => (core, Some(pre_release)),
+        None => (text, None),
+    };
+    let numbers: Vec<&str> = core.split('.').collect();
+    let numbers_ok = numbers.len() == 3
+        && numbers.iter().all(|number| {
+            !number.is_empty()
+                && number.bytes().all(|byte| byte.is_ascii_digit())
+                && (*number == "0" || !number.starts_with('0'))
+        });
+    let pre_release_ok = pre_release.is_none_or(|tag| {
+        !tag.is_empty()
+            && tag
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'.' || byte == b'-')
+    });
+    numbers_ok && pre_release_ok
 }
 
 /// The `[phases]` section: the total order of phases and the current one.
@@ -84,6 +231,8 @@ pub enum ManifestError {
     Toml(#[from] toml::de::Error),
     #[error("project.name must not be empty")]
     EmptyProjectName,
+    #[error("project.inka-version `{value}` is not a version: write it as in `0.1.2`")]
+    MalformedInkaVersion { value: String },
     #[error("phases.order must not be empty")]
     EmptyPhaseOrder,
     #[error("phases.order contains a blank phase name")]
@@ -99,7 +248,9 @@ pub enum ManifestError {
 /// # Errors
 ///
 /// Returns a [`ManifestError`] when the TOML is malformed, contains unknown
-/// keys, has an empty or blank `project.name`, has an empty `phases.order` or
+/// keys, names a `project.format` inka does not know, has an empty or blank
+/// `project.name`, names a `project.inka-version` that is not written as a
+/// version, has an empty `phases.order` or
 /// a blank phase name in it, repeats a phase in `phases.order`, or names a
 /// `phases.current` that `phases.order` does not contain.
 pub fn parse_manifest(text: &str) -> Result<Manifest, ManifestError> {
@@ -111,6 +262,14 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, ManifestError> {
 fn validate(manifest: &Manifest) -> Result<(), ManifestError> {
     if manifest.project.name.trim().is_empty() {
         return Err(ManifestError::EmptyProjectName);
+    }
+
+    if let Some(version) = &manifest.project.inka_version
+        && !is_version(version)
+    {
+        return Err(ManifestError::MalformedInkaVersion {
+            value: version.clone(),
+        });
     }
 
     let phases = &manifest.phases;
@@ -171,6 +330,186 @@ mod tests {
             manifest.values.files,
             [PathBuf::from("values.toml"), PathBuf::from("extra.toml")]
         );
+    }
+
+    #[test]
+    fn format_is_1_when_the_manifest_does_not_say() {
+        // Arrange
+        let text = manifest_text(Some(PROJECT), Some(PHASES), Some(VALUES));
+
+        // Act
+        let manifest = parse_manifest(&text).expect("manifest should parse");
+
+        // Assert
+        assert_eq!(manifest.project.format, Format::V1);
+    }
+
+    #[test]
+    fn reads_each_known_format() {
+        for (number, expected) in [(1, Format::V1), (2, Format::V2)] {
+            // Arrange
+            let project = format!("{PROJECT}\nformat = {number}");
+            let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+
+            // Act
+            let manifest = parse_manifest(&text).expect("known format should parse");
+
+            // Assert
+            assert_eq!(manifest.project.format, expected);
+            assert_eq!(i64::from(expected.number()), number);
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_format_naming_the_value() {
+        for value in ["0", "3", "-1"] {
+            // Arrange
+            let project = format!("{PROJECT}\nformat = {value}");
+            let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+
+            // Act
+            let error = parse_manifest(&text).expect_err("unknown format should be rejected");
+
+            // Assert
+            assert!(matches!(error, ManifestError::Toml(_)));
+            let message = error.to_string();
+            assert!(message.contains(&format!("unknown project format {value}")));
+            assert!(message.contains("formats 1 and 2"));
+        }
+    }
+
+    #[test]
+    fn rejects_format_that_is_not_an_integer() {
+        // Arrange
+        let project = format!("{PROJECT}\nformat = \"2\"");
+        let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+
+        // Act
+        let error = parse_manifest(&text).expect_err("string format should be rejected");
+
+        // Assert
+        assert!(matches!(error, ManifestError::Toml(_)));
+    }
+
+    #[test]
+    fn only_format_2_is_experimental() {
+        assert!(!Format::V1.is_experimental());
+        assert!(Format::V2.is_experimental());
+    }
+
+    #[test]
+    fn inka_version_is_absent_when_the_manifest_does_not_say() {
+        // Arrange
+        let text = manifest_text(Some(PROJECT), Some(PHASES), Some(VALUES));
+
+        // Act
+        let manifest = parse_manifest(&text).expect("manifest should parse");
+
+        // Assert: and a project naming no version accepts any.
+        assert_eq!(manifest.project.inka_version, None);
+        assert_eq!(require_version(&text, "9.9.9"), Ok(()));
+    }
+
+    #[test]
+    fn reads_the_inka_version() {
+        for version in ["0.0.9", "1.20.300", "1.0.0-rc.1", "0.1.0-alpha-2"] {
+            // Arrange
+            let project = format!("{PROJECT}\ninka-version = \"{version}\"");
+            let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+
+            // Act
+            let manifest = parse_manifest(&text).expect("a version should parse");
+
+            // Assert
+            assert_eq!(manifest.project.inka_version.as_deref(), Some(version));
+        }
+    }
+
+    #[test]
+    fn rejects_an_inka_version_that_is_not_written_as_a_version() {
+        for value in [
+            "", "1", "1.2", "1.2.3.4", "v1.2.3", "1.02.3", "1.2.x", "1.2.3-", "^1.2.3", "1.2.3 ",
+        ] {
+            // Arrange
+            let project = format!("{PROJECT}\ninka-version = \"{value}\"");
+            let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+
+            // Act
+            let error = parse_manifest(&text).expect_err("a malformed version should be rejected");
+
+            // Assert
+            assert_eq!(
+                error,
+                ManifestError::MalformedInkaVersion {
+                    value: value.to_string()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn the_running_version_must_be_the_one_the_project_names() {
+        // Arrange
+        let project = format!("{PROJECT}\ninka-version = \"1.2.3\"");
+        let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+        parse_manifest(&text).expect("manifest should parse");
+
+        // Act & Assert: the same version passes; any other is named with it.
+        assert_eq!(require_version(&text, "1.2.3"), Ok(()));
+        let mismatch =
+            require_version(&text, "1.2.4").expect_err("another version should be refused");
+        assert_eq!(mismatch.project, "1.2.3");
+        assert_eq!(mismatch.running, "1.2.4");
+        let message = mismatch.to_string();
+        assert!(message.contains("inka 1.2.3"));
+        assert!(message.contains("inka 1.2.4"));
+    }
+
+    #[test]
+    fn another_version_is_refused_whatever_else_the_manifest_gets_wrong() {
+        // Arrange: an empty phase order, a key this inka does not know, and a
+        // missing section, each beside a version that is not the running one.
+        let version = "inka-version = \"1.2.3\"";
+        let texts = [
+            manifest_text(
+                Some(&format!("{PROJECT}\n{version}")),
+                Some("order = []\ncurrent = \"M0\""),
+                Some(VALUES),
+            ),
+            manifest_text(
+                Some(&format!("{PROJECT}\n{version}\nnew-key = true")),
+                Some(PHASES),
+                Some(VALUES),
+            ),
+            manifest_text(Some(&format!("{PROJECT}\n{version}")), None, None),
+        ];
+
+        for text in texts {
+            // Act & Assert: the manifest itself is invalid, and the version
+            // is still what is reported.
+            parse_manifest(&text).expect_err("the manifest should be invalid");
+            let mismatch =
+                require_version(&text, "1.2.4").expect_err("the version should be refused");
+            assert_eq!(mismatch.project, "1.2.3");
+            assert_eq!(require_version(&text, "1.2.3"), Ok(()));
+        }
+    }
+
+    #[test]
+    fn text_that_names_no_usable_version_is_left_to_the_parser() {
+        for text in [
+            "not toml at all [",
+            "[project]\nname = \"demo\"\n",
+            "[project]\ninka-version = \"latest\"\n",
+            "[project]\ninka-version = 3\n",
+        ] {
+            assert_eq!(require_version(text, "1.2.4"), Ok(()));
+        }
+    }
+
+    #[test]
+    fn the_running_version_is_written_as_a_version() {
+        assert!(is_version(RUNNING_VERSION));
     }
 
     #[test]

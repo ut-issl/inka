@@ -169,6 +169,12 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 - `inka.toml`: `[project] name`; `[phases] order` (total order) + `current`
   (validated against order); `[values] files`; and the version of inka the
   project uses (see [Front ends](#front-ends)). Unknown keys are rejected.
+- `[project] format` names the layout of the project's hashes and records: 1,
+  the hash v1 and the record v1, or 2, the ones this document describes.
+  Without the key the format is 1. Format 2 is being built a piece at a time
+  and is experimental until it is complete: `check` says so for a project that
+  names it. Any other value is an error. The key goes away with format 1, when
+  format 2 becomes the only one.
 - The argument is read by convention: every `*.inka` under `argument/`.
 - Records live under `records/`: one `<name>.jsonl` per approver, and the
   stored local views in `views/` (see [Records](#records-v2)). The repository
@@ -496,9 +502,10 @@ record can be written.
 - Locally, `inka review` and `inka serve` write to the working tree at once;
   committing and pushing are left to the user. An `inka serve` that can sign
   binds to a loopback address only.
-- The version. A project names the version of inka it uses in `inka.toml`.
-  The Web UI opened directly in a browser loads the core of that version; a
-  local inka of another version computes nothing and fails.
+- The version. A project names the version of inka it uses as `[project] inka-version` in `inka.toml`, written
+  as in `0.1.2`. The Web UI opened directly in a browser loads the core of that version; a local inka of
+  another version computes nothing and fails, naming both versions. A project that names none is computed
+  by whichever inka reads it. `inka init` writes the version of the inka that ran it.
 
 ## Evaluation semantics
 

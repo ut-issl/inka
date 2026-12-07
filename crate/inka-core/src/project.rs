@@ -20,7 +20,9 @@ use crate::evidence::{EvidenceError, EvidenceSet, load_files};
 use crate::format::format_source;
 use crate::interpolate::{RenderedDescription, interpolate};
 use crate::lexer::Lexer;
-use crate::manifest::{Manifest, ManifestError, parse_manifest};
+use crate::manifest::{
+    Format, Manifest, ManifestError, VersionMismatch, parse_manifest, require_running_version,
+};
 use crate::parser::parse;
 use crate::source::{Error, SourceMap, Warning};
 use crate::storage::{DiskText, Entry, EntryKind, ReadText};
@@ -42,6 +44,18 @@ pub struct Project {
     /// manifest imports none. Loaded here so that a missing or malformed
     /// evidence file is an input error for every command, not only `eval`.
     pub evidence: EvidenceSet,
+}
+
+impl Project {
+    /// The layout of this project's hashes and records.
+    ///
+    /// The one place that answers "which format is this project": code whose
+    /// behaviour differs between formats asks here instead of reading the
+    /// manifest, so the question has a single spelling to search for.
+    #[must_use]
+    pub fn format(&self) -> Format {
+        self.manifest.project.format
+    }
 }
 
 /// The outcome of loading a project directory.
@@ -74,6 +88,14 @@ pub enum LoadError {
         path: PathBuf,
         #[source]
         source: ManifestError,
+    },
+    /// The project names a version of inka other than the running one.
+    /// Nothing was computed from it.
+    #[error("{}: {source}", .path.display())]
+    Version {
+        path: PathBuf,
+        #[source]
+        source: VersionMismatch,
     },
     #[error(transparent)]
     Values(#[from] ValuesError),
@@ -119,21 +141,64 @@ pub fn load_project(project_dir: &Path) -> LoadOutcome {
 /// through, so the write is conditional on these reads — see [`ReadText`].
 #[must_use]
 pub fn load_project_with(project_dir: &Path, reader: &dyn ReadText) -> LoadOutcome {
-    // No load-stage pass emits warnings yet: the lane exists so every caller
-    // is already shaped for the day one does.
-    LoadOutcome {
-        warnings: Vec::new(),
-        result: load(project_dir, reader),
+    let result = load(project_dir, reader);
+    // The only load-stage warning: a project that asks for a format still
+    // being built is told so wherever it is loaded.
+    let warnings = match &result {
+        Ok(project) if project.format().is_experimental() => {
+            vec![experimental_format_warning(project.format())]
+        }
+        _ => Vec::new(),
+    };
+    LoadOutcome { warnings, result }
+}
+
+fn experimental_format_warning(format: Format) -> Warning {
+    Warning::unanchored(format!(
+        "project format {} is experimental: what inka does under it changes between \
+         releases until the format is complete",
+        format.number()
+    ))
+}
+
+/// Reads and validates `inka.toml`, and refuses a project that names another
+/// version of inka. Every entry point that computes from a project starts
+/// here, so none of them reads a values or argument file for a project this
+/// inka must not compute.
+fn load_manifest(project_dir: &Path, reader: &dyn ReadText) -> Result<Manifest, LoadError> {
+    let manifest_path = project_dir.join("inka.toml");
+    let manifest_text = read_file(&manifest_path, reader)?;
+    // The version first, on the text: a manifest this inka finds invalid may
+    // be valid for the version it names, so its version is what to report.
+    if let Err(source) = require_running_version(&manifest_text) {
+        return Err(LoadError::Version {
+            path: manifest_path,
+            source,
+        });
+    }
+    parse_manifest(&manifest_text).map_err(|source| LoadError::Manifest {
+        path: manifest_path,
+        source,
+    })
+}
+
+/// The reason this inka must not compute the project at `project_dir`, when
+/// the project names another version.
+///
+/// For a caller that carries on with a project that does not load — a server
+/// that shows the findings until they are fixed — and still has to stop on
+/// this one finding, which no edit of the argument fixes. Any other problem
+/// with the manifest is `None` here and is reported by loading the project.
+#[must_use]
+pub fn version_mismatch(project_dir: &Path, reader: &dyn ReadText) -> Option<LoadError> {
+    match load_manifest(project_dir, reader) {
+        Err(error @ LoadError::Version { .. }) => Some(error),
+        _ => None,
     }
 }
 
 fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError> {
-    let manifest_path = project_dir.join("inka.toml");
-    let manifest_text = read_file(&manifest_path, reader)?;
-    let manifest = parse_manifest(&manifest_text).map_err(|source| LoadError::Manifest {
-        path: manifest_path,
-        source,
-    })?;
+    let manifest = load_manifest(project_dir, reader)?;
     let values = load_values(project_dir, &manifest.values.files, reader)?;
     let evidence = match &manifest.evidence {
         Some(section) => load_files(project_dir, &section.files, reader)?,
@@ -206,12 +271,7 @@ pub fn format_project(
     project_dir: &Path,
     reader: &dyn ReadText,
 ) -> Result<ProjectFormat, LoadError> {
-    let manifest_path = project_dir.join("inka.toml");
-    let manifest_text = read_file(&manifest_path, reader)?;
-    let manifest = parse_manifest(&manifest_text).map_err(|source| LoadError::Manifest {
-        path: manifest_path,
-        source,
-    })?;
+    let manifest = load_manifest(project_dir, reader)?;
     let values = load_values(project_dir, &manifest.values.files, reader)?;
 
     let mut source_map = SourceMap::new();

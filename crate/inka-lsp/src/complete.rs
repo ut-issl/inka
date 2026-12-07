@@ -32,7 +32,7 @@ use lsp_types::{
 };
 
 use inka_core::lexer::{Lexer, Token, TokenKind};
-use inka_core::manifest::{Manifest, parse_manifest};
+use inka_core::manifest::{Manifest, parse_manifest, require_running_version};
 use inka_core::normalize;
 use inka_core::source::{FileId, SourceFile, SourceMap};
 use inka_core::storage::ReadText;
@@ -665,9 +665,12 @@ fn scratch_file() -> FileId {
     SourceMap::new().add_file(std::path::PathBuf::new(), String::new())
 }
 
-/// The project's manifest, when it reads and parses.
+/// The project's manifest, when it reads and parses and this inka is the
+/// version it names. A project of another version offers nothing that is read
+/// from its files: this inka computes nothing for it.
 fn manifest(root: &Path, reader: &dyn ReadText) -> Option<Manifest> {
     let text = reader.read_text(&root.join("inka.toml")).ok()?;
+    require_running_version(&text).ok()?;
     parse_manifest(&text).ok()
 }
 

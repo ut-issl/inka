@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use inka_core::approvals::{self, APPROVALS_DIR, StoreError};
 use inka_core::argument::{Argument, load_argument_with};
+use inka_core::hash::ViewHash;
 use inka_core::local::LocalContent;
 use inka_core::record::{Label, Record, RecordFields, Target, Timestamp};
 use inka_core::review::{self, DecideError, Decision, Reviewer};
@@ -66,13 +67,21 @@ fn approval() -> Decision {
     Decision::Approve { comment: None }
 }
 
+/// The hash a decision on the leaf names: the one its page shows. The page
+/// is generated against a store of its own, with no record in it, so that
+/// nothing is read through the storage of the test.
+fn leaf_hash(argument: &Argument) -> ViewHash {
+    let page = review::page(argument, Path::new("no-records"), &InMemory::new(), None)
+        .expect("the page generates");
+    let leaf = page.queue.items.iter().find(|item| item.id == "leaf");
+    leaf.expect("the leaf is queued").current_hash
+}
+
 /// A line another approver's file would hold: here, a veto of the leaf.
 fn decline_by(approver: &str, argument: &Argument) -> String {
-    let leaf = argument.view.node("leaf").expect("the leaf exists");
     let fields = RecordFields {
         target: Target::new(Mode::Fiat, "leaf").expect("a valid target"),
-        view_hash: review::current_hash(&argument.view, leaf, &argument.evidence)
-            .expect("the leaf hashes"),
+        view_hash: leaf_hash(argument),
         approver: approver.to_owned(),
         key_id: approver.to_owned(),
         timestamp: now(),
@@ -664,12 +673,9 @@ impl Storage for EditedBeforeWrite<'_> {
 
 fn request(storage: &InMemory) -> DecisionRequest {
     let argument = load_argument_with(project_dir(), storage).expect("the project loads");
-    let leaf = argument.view.node("leaf").expect("the leaf exists");
     DecisionRequest {
         target: "leaf".to_owned(),
-        view_hash: review::current_hash(&argument.view, leaf, &argument.evidence)
-            .expect("the leaf hashes")
-            .to_string(),
+        view_hash: leaf_hash(&argument).to_string(),
         decision: DecisionData::Approve { comment: None },
     }
 }
