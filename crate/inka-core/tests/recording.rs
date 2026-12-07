@@ -156,6 +156,82 @@ fn a_release_must_say_why() {
 }
 
 #[test]
+fn a_second_record_under_another_spelling_of_the_approvers_name_must_say_why() {
+    // Arrange: an accept under one spelling of an address.
+    let mut project = Project::new(&argument());
+    project.approve("alice@example.com", "leaf");
+    assert!(good(&project.evaluate()).contains(&"leaf"));
+
+    // Refused: the same approver under another spelling already has a
+    // record on the target, under either id it has. The refusal names the
+    // approver as entered this time.
+    for operation in [abstain("leaf", None), approve("twin", None)] {
+        let refusal = refused(&mut project, "Alice@Example.com", operation);
+        assert!(
+            matches!(
+                &refusal,
+                Refusal::CommentRequiredAgain { approver, .. } if approver == "Alice@Example.com"
+            ),
+            "{refusal:?}"
+        );
+    }
+    assert_eq!(
+        refused(&mut project, "Alice@Example.com", abstain("leaf", None)).to_string(),
+        "`Alice@Example.com` already has a record on `leaf` as it reads now: a further record \
+         must say why, a comment is required"
+    );
+
+    // Taken with a comment, kept under the name as entered, in the file
+    // the approver has — and it replaces the accept under the other
+    // spelling: it is the approver's last judgement on the target.
+    let abstained = project.record(
+        "Alice@Example.com",
+        abstain("leaf", Some("I looked too quickly")),
+    );
+    assert_eq!(abstained.approver(), "Alice@Example.com");
+    let files: Vec<String> = fs::read_dir(project.store())
+        .expect("lists")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name != VIEWS_DIR)
+        .collect();
+    assert_eq!(files, ["alice@example.com.jsonl"]);
+    let evaluation = project.evaluate();
+    assert!(!good(&evaluation).contains(&"leaf"), "{evaluation:?}");
+    assert!(!good(&evaluation).contains(&"twin"), "{evaluation:?}");
+
+    // A name that differs by more than case has no record there, and needs
+    // no comment.
+    project.record("alice@example.org", approve("leaf", None));
+
+    // A hold is named in a refusal as it was entered on the hold.
+    project.hold("Bob@Example.com", "answer", "it answers nothing");
+    let refusal = refused(&mut project, "carol", approve("answer", None));
+    let Refusal::OnHold { holds, .. } = &refusal else {
+        panic!("expected a refusal for the hold, got {refusal:?}");
+    };
+    assert_eq!(
+        holds,
+        &[HoldInForce {
+            approver: "Bob@Example.com".to_owned(),
+            comment: "it answers nothing".to_owned(),
+            target: "fiat:answer".to_owned(),
+        }]
+    );
+    // And its holder, under the other spelling, already has a record there.
+    let refusal = refused(&mut project, "bob@example.com", abstain("answer", None));
+    assert!(
+        matches!(&refusal, Refusal::CommentRequiredAgain { approver, .. } if approver == "bob@example.com"),
+        "{refusal:?}"
+    );
+}
+
+#[test]
 fn a_second_record_of_an_approver_on_a_target_must_say_why() {
     let mut project = Project::new(&argument());
     project.approve("alice", "leaf");
