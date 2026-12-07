@@ -412,7 +412,9 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 /// - A program that is not inka — an editor, `git checkout` — does not take
 ///   the lock. A change it makes after the check and before the rename is
 ///   not noticed, and a change to a file being written is overwritten. The
-///   window is the few system calls between the two.
+///   window is the few system calls between the two. On Windows, a file
+///   such a program holds open in a way that forbids replacing it is not
+///   replaced: the write fails with that file as it was.
 /// - The lock is as good as the file system's: on one that does not
 ///   support advisory locks the write fails, and on a network file system
 ///   it excludes only as far as that file system honours such locks.

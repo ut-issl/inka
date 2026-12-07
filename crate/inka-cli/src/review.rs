@@ -1290,7 +1290,7 @@ mod tests {
         // the single form has read the store, before it records.
         let dir = scenario_project();
         run_interactive_as("bob", dir.path(), b"a\nq\n");
-        let theirs = dir.path().join("approvals/bob.jsonl");
+        let theirs = dir.path().join("approvals").join("bob.jsonl");
         let doubled = fs::read_to_string(&theirs)
             .expect("bob's file reads")
             .repeat(2);
@@ -1339,7 +1339,7 @@ mod tests {
         // Arrange: the argument is edited after the session read it, at the
         // moment the first decision is about to be recorded.
         let dir = scenario_project();
-        let file = dir.path().join("argument/arg.inka");
+        let file = dir.path().join("argument").join("arg.inka");
         let edited = fs::read_to_string(&file).expect("the argument reads") + "\n";
         let request = Request {
             approver: "alice".to_owned(),
