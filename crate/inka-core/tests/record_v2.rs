@@ -699,6 +699,20 @@ fn two_lines_with_the_same_identifier_are_read_as_one_record() {
     let loaded = records::load_dir(dir.path()).expect("the store loads");
 
     // Assert: each once, the first line of each kept, in stored order.
+    assert_eq!(loaded, vec![plain.clone(), signed.clone(), hold.clone()]);
+
+    // Act: the first record is written once more, after everything.
+    records::append(dir.path(), &plain).expect("the record appends");
+
+    // Assert: its line is appended, and it is the same record where it
+    // first stood. Writing a record again does not make it the last.
+    let text = fs::read_to_string(dir.path().join("iwata.jsonl")).expect("the file");
+    assert_eq!(text.lines().count(), 6);
+    assert_eq!(
+        text.lines().last(),
+        Some(serde_json::to_string(&plain).expect("JSON").as_str())
+    );
+    let loaded = records::load_dir(dir.path()).expect("the store loads");
     assert_eq!(loaded, vec![plain, signed, hold]);
 }
 
@@ -977,11 +991,16 @@ fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_f
     // that does not tell case apart cannot hold them, and there is then
     // nothing to test.
     let dir = tempfile::tempdir().expect("a temporary directory");
+    // The record in the file that is read first is the later of the two by
+    // its timestamp, by a day: were records put in order of time, at any
+    // point, it would come last.
     let small = record(fields("alice@example.com"));
     let capital = record(RecordFields {
         approver: "Alice@Example.com".to_owned(),
+        timestamp: "2026-12-08T08:30:00Z".parse().expect("a valid timestamp"),
         ..fields_of(Label::Hold)
     });
+    assert!(capital.timestamp().to_string() > small.timestamp().to_string());
     let line = |record: &Record| format!("{}\n", serde_json::to_string(record).expect("JSON"));
     // The small letters are written first, and the later timestamp is in
     // the file that is read first: neither decides the order.
@@ -1001,10 +1020,14 @@ fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_f
     // Act: the approver, whose accept is in the file read last, abstains
     // through the store, under either spelling.
     assert_eq!(small.label(), Label::Accept);
+    // Its timestamp is the earliest of the three: it is last because of
+    // where it was written, not because of when.
     let third = record(RecordFields {
         approver: "ALICE@example.com".to_owned(),
+        timestamp: "2026-12-06T08:30:00Z".parse().expect("a valid timestamp"),
         ..fields_of(Label::Abstain)
     });
+    assert!(third.timestamp().to_string() < small.timestamp().to_string());
     records::append(dir.path(), &third).expect("the record appends");
 
     // Assert: the abstain is the last record read for the approver, after
@@ -1622,6 +1645,15 @@ fn project_of(format: u8, source: &str) -> tempfile::TempDir {
 
 /// An approval of `target` asked for from the page of the project at `root`.
 fn approve_from_the_page(root: &Path, target: &str) -> inka_core::wire::DecisionResponse {
+    approve_from_the_page_as(root, "iwata", target)
+}
+
+/// As [`approve_from_the_page`], by `approver`.
+fn approve_from_the_page_as(
+    root: &Path,
+    approver: &str,
+    target: &str,
+) -> inka_core::wire::DecisionResponse {
     use inka_core::argument::load_argument;
     use inka_core::wire::{self, DecisionData, DecisionRequest};
 
@@ -1632,7 +1664,7 @@ fn approve_from_the_page(root: &Path, target: &str) -> inka_core::wire::Decision
         .view_hash();
     wire::decide(
         root,
-        "iwata",
+        approver,
         None,
         DecisionRequest {
             target: target.to_owned(),
@@ -1775,6 +1807,91 @@ fn a_node_on_neither_side_is_blocked_in_the_queue_of_format_2_and_offered_in_for
     assert_eq!(
         approve_from_the_page(one.path(), "orphan"),
         DecisionResponse::Recorded
+    );
+}
+
+#[test]
+fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_its_own() {
+    use inka_core::argument::load_argument;
+    use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse, ReviewState};
+
+    // Arrange: `leaf` approved and `other` declined under one spelling.
+    let dir = project_of(
+        2,
+        "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf, other\n}\n\n\
+         fiat leaf {\n    ```\n    given\n    ```\n}\n\n\
+         fiat other {\n    ```\n    also given\n    ```\n}\n",
+    );
+    assert_eq!(
+        approve_from_the_page_as(dir.path(), "alice@example.com", "leaf"),
+        DecisionResponse::Recorded
+    );
+    let argument = load_argument(dir.path()).expect("the project loads");
+    let other = argument.view.node("other").expect("other is projected");
+    let hash = LocalView::of_node(&argument.view, other, None)
+        .expect("a local view")
+        .view_hash();
+    let declined = wire::decide(
+        dir.path(),
+        "alice@example.com",
+        None,
+        DecisionRequest {
+            target: "other".to_owned(),
+            view_hash: hash.to_string(),
+            decision: DecisionData::Decline {
+                comment: "not given".to_owned(),
+            },
+        },
+        "2026-12-07T08:31:00Z".parse().expect("a valid timestamp"),
+    );
+    assert_eq!(declined, DecisionResponse::Recorded);
+    let review_of = |reviewer: &str, id: &str| {
+        let wire::Page::Argument(snapshot) = wire::page(dir.path(), Some(reviewer)) else {
+            panic!("the project presents");
+        };
+        snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .expect("the node is on the page")
+            .review
+            .clone()
+    };
+
+    // Assert: the session of either spelling has approved `leaf` and has
+    // judged `other`; it is told of the one and not asked about the other.
+    for reviewer in [
+        "alice@example.com",
+        "Alice@Example.com",
+        "ALICE@EXAMPLE.COM",
+    ] {
+        assert_eq!(review_of(reviewer, "leaf"), None, "{reviewer}");
+        assert!(
+            matches!(
+                review_of(reviewer, "other"),
+                Some(ReviewState::Declined {
+                    undecided: false,
+                    ..
+                })
+            ),
+            "{reviewer}"
+        );
+    }
+    // A session of another name is asked about both, and shown the name as
+    // it was entered on the records.
+    assert_eq!(
+        review_of("alice@example.org", "leaf"),
+        Some(ReviewState::ApprovedByOthers {
+            approvers: vec!["alice@example.com".to_owned()]
+        })
+    );
+    let state = review_of("alice@example.org", "other");
+    assert!(
+        matches!(
+            &state,
+            Some(ReviewState::Declined { by, undecided: true, .. }) if by == &["alice@example.com"]
+        ),
+        "{state:?}"
     );
 }
 

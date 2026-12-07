@@ -164,17 +164,25 @@ fn an_email_address_given_with_as_is_an_approver_under_format_2_only() {
 
 #[test]
 fn a_name_entered_in_another_case_is_the_same_approver_with_one_file_and_both_spellings() {
-    // Arrange: an approval under one spelling of an address.
+    // Arrange: an argument of three nodes that say three things, and an
+    // approval under one spelling of an address.
     let dir = project();
+    fs::write(
+        dir.path().join("argument/arg.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        leaf,\n        other\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+         fiat other {\n    ```\n    taken as given too\n    ```\n}\n",
+    )
+    .expect("the argument writes");
     approve(dir.path(), "alice@example.com", "leaf")
         .success()
         .stdout("recorded accept of fiat:leaf in records/alice@example.com.jsonl\n");
 
     // Act: another under a second spelling.
-    approve(dir.path(), "Alice@Example.com", "answer")
+    approve(dir.path(), "Alice@Example.com", "other")
         .success()
         // Said to be where it is: in the file the approver already has.
-        .stdout("recorded accept of fiat:answer in records/alice@example.com.jsonl\n");
+        .stdout("recorded accept of fiat:other in records/alice@example.com.jsonl\n");
 
     // Assert: one file, each record with the name as it was entered.
     let files: Vec<String> = fs::read_dir(dir.path().join("records"))
@@ -194,14 +202,67 @@ fn a_name_entered_in_another_case_is_the_same_approver_with_one_file_and_both_sp
     assert_eq!(records[0]["approver"], "alice@example.com");
     assert_eq!(records[1]["approver"], "Alice@Example.com");
     // And the store reads: a record under the other spelling sits in the
-    // approver's file.
+    // approver's file, and both are counted. The verdict is there, so a
+    // store that could not be read does not pass for one that says nothing
+    // of the two nodes.
     inka()
         .arg("eval")
         .arg(dir.path())
         .assert()
+        .failure()
+        .code(1)
+        .stdout(predicate::str::starts_with("established 2/3\n"))
         .stdout(predicate::str::contains("fiat:leaf").not())
-        .stdout(predicate::str::contains("fiat:answer").not())
+        .stdout(predicate::str::contains("fiat:other").not())
+        .stdout(predicate::str::contains("objective:root"))
         .stderr(predicate::str::contains("names approver").not());
+}
+
+#[test]
+fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
+    // Arrange: `leaf` approved and `other` declined under one spelling.
+    let dir = project();
+    fs::write(
+        dir.path().join("argument/arg.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        leaf,\n        other\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+         fiat other {\n    ```\n    taken as given too\n    ```\n}\n",
+    )
+    .expect("the argument writes");
+    approve(dir.path(), "alice@example.com", "leaf").success();
+    review(dir.path(), "alice@example.com")
+        .args(["other", "--decline", "--comment", "not given"])
+        .assert()
+        .success();
+    let list = |approver: &str| {
+        let output = review(dir.path(), approver)
+            .arg("--list")
+            .output()
+            .expect("the command runs");
+        assert!(output.status.success(), "{approver}");
+        String::from_utf8(output.stdout).expect("the list is text")
+    };
+
+    // Act: the same list, with only the spelling of `--as` changed.
+    let small = list("alice@example.com");
+    let capital = list("Alice@Example.com");
+
+    // Assert: the same, to the byte. The approval is the session's own and
+    // is not offered back to it as another's; the name on the record is
+    // shown as it was entered.
+    assert_eq!(capital, small);
+    assert!(!small.contains("Approved by others"), "{small}");
+    assert!(
+        small.contains("fiat:other  by alice@example.com"),
+        "{small}"
+    );
+    // A session of another name is offered the approval, as another's.
+    let another = list("alice@example.org");
+    assert!(
+        another.contains("Approved by others (1)\n  fiat:leaf"),
+        "{another}"
+    );
+    assert!(another.contains("by alice@example.com"), "{another}");
 }
 
 #[test]

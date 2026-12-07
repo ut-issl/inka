@@ -208,7 +208,9 @@ pub fn derive_queue(
                 match approval_status(records, node, current_hash, &order)? {
                     ApprovalStatus::Satisfied { approvals } => {
                         if let Some(reviewer) = reviewer
-                            && approvals.iter().all(|record| record.approver() != reviewer)
+                            && approvals
+                                .iter()
+                                .all(|record| !is_reviewer(view.format, record, reviewer))
                         {
                             let approvers = names(&approvals);
                             queue.push_item(
@@ -227,7 +229,7 @@ pub fn derive_queue(
                     ApprovalStatus::Declined { declines } => {
                         let by = names(&declines);
                         let undecided = reviewer.is_some_and(|reviewer| {
-                            !has_judged(records, node, current_hash, reviewer)
+                            !has_judged(view.format, records, node, current_hash, reviewer)
                         });
                         queue.push_item(node, current_hash, QueueState::Declined { by, undecided });
                     }
@@ -245,13 +247,31 @@ pub fn derive_queue(
 
 /// Whether a record of `reviewer`, approval or decline, names the current
 /// content of `node`.
-fn has_judged(records: &[Record], node: &ViewNode, current_hash: ViewHash, reviewer: &str) -> bool {
+fn has_judged(
+    format: Format,
+    records: &[Record],
+    node: &ViewNode,
+    current_hash: ViewHash,
+    reviewer: &str,
+) -> bool {
     records.iter().any(|record| {
-        record.approver() == reviewer
+        is_reviewer(format, record, reviewer)
             && record.target().kind() == node.mode
             && record.target().id() == node.id
             && record.view_hash() == current_hash
     })
+}
+
+/// Whether `record` is the reviewer's own, in a project of `format`. Under
+/// format 1 a name is the approver's exactly as it is written. Under format
+/// 2 the name a session gives and the name a record keeps may differ in the
+/// case of their letters and still be one approver's (see
+/// [`v2::same_name`]); the record keeps its spelling, and is shown with it.
+fn is_reviewer(format: Format, record: &Record, reviewer: &str) -> bool {
+    match format {
+        Format::V1 => record.approver() == reviewer,
+        Format::V2 => v2::same_name(record.approver(), reviewer),
+    }
 }
 
 /// Who wrote `records`, sorted and deduplicated.

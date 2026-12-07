@@ -164,6 +164,13 @@ pub fn as_counted(record: &v2::Record) -> Option<RecordV1> {
 /// to the last of them in the order [`load_dir`] reads them, so that it is
 /// the last record read for its approver, as a record just written must be.
 ///
+/// That is said of a record that is new to the store. A record whose
+/// identifier is already in it is the same record, and is not moved by
+/// being written again: its line is appended like any other — it may differ
+/// from the first in its signature and certificate, which the identifier
+/// does not cover — and the reader keeps the record once, where it first
+/// stood.
+///
 /// # Errors
 ///
 /// Returns [`StoreError::Read`] when the directory cannot be listed, and
@@ -200,6 +207,18 @@ pub fn file_stem(store: &Path, format: Format, approver: &str) -> String {
 /// record file, in the order they are read, whose stem is the approver's
 /// name; the name as it is given when there is none. The last, so that what
 /// is appended is read after every record the approver already has.
+///
+/// Nothing is held between this choice and the append that follows it: the
+/// lock [`approvals::append_line`] takes is on the file, once chosen. So
+/// when no file is there yet, two processes that write an approver's first
+/// record at the same time under two spellings each find none and each
+/// make their own, and on a file system that tells case apart the approver
+/// then has two — which are read as one approver's, in the byte order of
+/// their names, so the later of the two records may be read first. That
+/// window is not closed here, on purpose: it is closed by the lock of the
+/// project that the storage interface holds across a read and the write
+/// that follows from it, under which [`append`] as a whole — this choice
+/// and the append — is to run.
 fn file_owner(records_dir: &Path, approver: &str) -> Result<String, StoreError> {
     let existing = files_with_extension(records_dir, "jsonl")?
         .into_iter()
