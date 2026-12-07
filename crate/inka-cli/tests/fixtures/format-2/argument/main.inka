@@ -1,0 +1,12 @@
+objective root {
+    ```
+    the root claim
+    ```
+    children: a
+}
+
+fiat a {
+    ```
+    a supported leaf
+    ```
+}

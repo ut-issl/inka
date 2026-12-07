@@ -20,7 +20,7 @@ use crate::evidence::{EvidenceError, EvidenceSet, load_files};
 use crate::format::format_source;
 use crate::interpolate::{RenderedDescription, interpolate};
 use crate::lexer::Lexer;
-use crate::manifest::{Manifest, ManifestError, parse_manifest};
+use crate::manifest::{Format, Manifest, ManifestError, parse_manifest};
 use crate::parser::parse;
 use crate::read::{DiskText, ReadText};
 use crate::source::{Error, SourceMap, Warning};
@@ -42,6 +42,18 @@ pub struct Project {
     /// manifest imports none. Loaded here so that a missing or malformed
     /// evidence file is an input error for every command, not only `eval`.
     pub evidence: EvidenceSet,
+}
+
+impl Project {
+    /// The layout of this project's hashes and records.
+    ///
+    /// The one place that answers "which format is this project": code whose
+    /// behaviour differs between formats asks here instead of reading the
+    /// manifest, so the question has a single spelling to search for.
+    #[must_use]
+    pub fn format(&self) -> Format {
+        self.manifest.project.format
+    }
 }
 
 /// The outcome of loading a project directory.
@@ -119,12 +131,24 @@ pub fn load_project(project_dir: &Path) -> LoadOutcome {
 /// filesystem — see [`ReadText`].
 #[must_use]
 pub fn load_project_with(project_dir: &Path, reader: &dyn ReadText) -> LoadOutcome {
-    // No load-stage pass emits warnings yet: the lane exists so every caller
-    // is already shaped for the day one does.
-    LoadOutcome {
-        warnings: Vec::new(),
-        result: load(project_dir, reader),
-    }
+    let result = load(project_dir, reader);
+    // The only load-stage warning: a project that asks for a format still
+    // being built is told so wherever it is loaded.
+    let warnings = match &result {
+        Ok(project) if project.format().is_experimental() => {
+            vec![experimental_format_warning(project.format())]
+        }
+        _ => Vec::new(),
+    };
+    LoadOutcome { warnings, result }
+}
+
+fn experimental_format_warning(format: Format) -> Warning {
+    Warning::unanchored(format!(
+        "project format {} is experimental: what inka does under it changes between \
+         releases until the format is complete",
+        format.number()
+    ))
 }
 
 fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError> {
