@@ -30,8 +30,9 @@ const SOURCE: &str = "inka";
 pub fn analyze(root: &Path, reader: &dyn ReadText) -> HashMap<PathBuf, Vec<Diagnostic>> {
     let mut found: HashMap<PathBuf, Vec<Diagnostic>> = HashMap::new();
     let manifest = root.join("inka.toml");
-    // Load-stage warnings are not mapped: no pass emits one yet, and only
-    // the success and `Invalid` paths would carry the map to resolve a span.
+    // Load-stage warnings are not mapped: the only one, that the project's
+    // format is experimental, is about the project as a whole and has no
+    // range in an argument file to attach to. `inka check` reports it.
     match load_project_with(root, reader).result {
         Ok(project) => {
             for finding in graph::check(&project).in_source_order() {

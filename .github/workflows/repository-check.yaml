@@ -88,7 +88,7 @@ jobs:
 
       - name: Run actionlint (reviewdog)
         if: github.event_name == 'pull_request'
-        uses: reviewdog/action-actionlint@ae857e78c1b42b3d0a49637181b09d3d56d402b4 # v1.84.1
+        uses: reviewdog/action-actionlint@21b0d2b49e827194ccb5d015624c00b5a84c093b # v1.85.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           reporter: github-pr-review
@@ -134,13 +134,13 @@ jobs:
           persist-credentials: false
 
       - name: Set up Node.js
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 26
 
       - name: Validate Renovate config
         run: |
-          npx --yes --package renovate@45.4.0 \
+          npx --yes --package renovate@45.14.1 \
             renovate-config-validator .github/renovate.json5
 
   lint-markdown:
@@ -249,9 +249,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Tombi
-        uses: tombi-toml/setup-tombi@7417bd6e820cf0d4f89d77b48d13ba5d060435bf # v1.11.3
+        uses: tombi-toml/setup-tombi@8db5783a902890d78c51007afcc16036e02c9f76 # v1.11.4
         with:
-          version: '1.11.3'
+          version: '1.11.4'
 
       - name: Lint TOML
         if: github.event_name != 'pull_request'
@@ -326,9 +326,9 @@ jobs:
 
       - name: Install uv
         if: github.event_name != 'pull_request'
-        uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
-          version: '0.13.10'
+          version: '0.13.12'
 
       - name: Lint YAML
         if: github.event_name != 'pull_request'
@@ -417,7 +417,7 @@ jobs:
       - name: Check prek
         uses: j178/prek-action@ffc18817213fd6a7359ef0c4a8f3bcbc1590bee2 # v3.1.2
         with:
-          prek-version: 'v0.5.12'
+          prek-version: 'v0.6.0'
           extra-args: '--all-files --skip no-commit-to-branch'
 
   check-typos:
@@ -437,11 +437,11 @@ jobs:
 
       - name: Check spelling
         if: github.event_name != 'pull_request'
-        uses: crate-ci/typos@276087d9a4f06398b3e04825487805e2d7375888 # v1.52.2
+        uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
 
       - name: Check spelling (reviewdog)
         if: github.event_name == 'pull_request'
-        uses: reviewdog/action-typos@5c47488c7d57273738b3fff7daea2a1f5736a903 # v1.20.0
+        uses: reviewdog/action-typos@638c4bf4eaf4b2d8a754590632810f1e2a9f2a5d # v1.21.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           reporter: github-pr-review

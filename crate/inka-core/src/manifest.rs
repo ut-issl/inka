@@ -32,12 +32,69 @@ pub struct Manifest {
 #[serde(deny_unknown_fields)]
 pub struct ProjectSection {
     pub name: String,
+    /// How the project's hashes and records are laid out. A manifest that
+    /// does not say is format 1, so a project written before the key existed
+    /// keeps evaluating as it did.
+    #[serde(default)]
+    pub format: Format,
     /// The version of inka the project uses, when it names one. An inka of
     /// another version computes nothing for the project: see
     /// [`require_running_version`]. A project that names none is
     /// computed by whichever inka reads it.
     #[serde(default, rename = "inka-version")]
     pub inka_version: Option<String>,
+}
+
+/// The layout of a project's hashes and records, named by `project.format`.
+///
+/// This is the one thing a project says about which of inka's behaviours it
+/// asks for: code that differs between the two asks [`Project::format`]
+/// rather than reading the manifest itself. It is not the version of inka —
+/// the format says how records and hashes are laid out, not which release
+/// computes them.
+///
+/// [`Project::format`]: crate::project::Project::format
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(try_from = "i64")]
+pub enum Format {
+    /// The hash v1 and the record v1.
+    #[default]
+    V1,
+    /// The hash v2 and the record v2. Experimental until every part of it
+    /// has landed: see [`Format::is_experimental`].
+    V2,
+}
+
+impl Format {
+    /// The number `inka.toml` writes for this format.
+    #[must_use]
+    pub fn number(self) -> u8 {
+        match self {
+            Self::V1 => 1,
+            Self::V2 => 2,
+        }
+    }
+
+    /// Whether the format is still being built, so that a project asking for
+    /// it is told its behaviour may change between releases.
+    #[must_use]
+    pub fn is_experimental(self) -> bool {
+        matches!(self, Self::V2)
+    }
+}
+
+impl TryFrom<i64> for Format {
+    type Error = String;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        match value {
+            1 => Ok(Self::V1),
+            2 => Ok(Self::V2),
+            other => Err(format!(
+                "unknown project format {other}: this inka knows formats 1 and 2"
+            )),
+        }
+    }
 }
 
 /// The version of the inka that is running, as a project names it in
@@ -191,8 +248,9 @@ pub enum ManifestError {
 /// # Errors
 ///
 /// Returns a [`ManifestError`] when the TOML is malformed, contains unknown
-/// keys, has an empty or blank `project.name`, names a `project.inka-version`
-/// that is not written as a version, has an empty `phases.order` or
+/// keys, names a `project.format` inka does not know, has an empty or blank
+/// `project.name`, names a `project.inka-version` that is not written as a
+/// version, has an empty `phases.order` or
 /// a blank phase name in it, repeats a phase in `phases.order`, or names a
 /// `phases.current` that `phases.order` does not contain.
 pub fn parse_manifest(text: &str) -> Result<Manifest, ManifestError> {
@@ -205,6 +263,7 @@ fn validate(manifest: &Manifest) -> Result<(), ManifestError> {
     if manifest.project.name.trim().is_empty() {
         return Err(ManifestError::EmptyProjectName);
     }
+
     if let Some(version) = &manifest.project.inka_version
         && !is_version(version)
     {
@@ -271,6 +330,71 @@ mod tests {
             manifest.values.files,
             [PathBuf::from("values.toml"), PathBuf::from("extra.toml")]
         );
+    }
+
+    #[test]
+    fn format_is_1_when_the_manifest_does_not_say() {
+        // Arrange
+        let text = manifest_text(Some(PROJECT), Some(PHASES), Some(VALUES));
+
+        // Act
+        let manifest = parse_manifest(&text).expect("manifest should parse");
+
+        // Assert
+        assert_eq!(manifest.project.format, Format::V1);
+    }
+
+    #[test]
+    fn reads_each_known_format() {
+        for (number, expected) in [(1, Format::V1), (2, Format::V2)] {
+            // Arrange
+            let project = format!("{PROJECT}\nformat = {number}");
+            let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+
+            // Act
+            let manifest = parse_manifest(&text).expect("known format should parse");
+
+            // Assert
+            assert_eq!(manifest.project.format, expected);
+            assert_eq!(i64::from(expected.number()), number);
+        }
+    }
+
+    #[test]
+    fn rejects_unknown_format_naming_the_value() {
+        for value in ["0", "3", "-1"] {
+            // Arrange
+            let project = format!("{PROJECT}\nformat = {value}");
+            let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+
+            // Act
+            let error = parse_manifest(&text).expect_err("unknown format should be rejected");
+
+            // Assert
+            assert!(matches!(error, ManifestError::Toml(_)));
+            let message = error.to_string();
+            assert!(message.contains(&format!("unknown project format {value}")));
+            assert!(message.contains("formats 1 and 2"));
+        }
+    }
+
+    #[test]
+    fn rejects_format_that_is_not_an_integer() {
+        // Arrange
+        let project = format!("{PROJECT}\nformat = \"2\"");
+        let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+
+        // Act
+        let error = parse_manifest(&text).expect_err("string format should be rejected");
+
+        // Assert
+        assert!(matches!(error, ManifestError::Toml(_)));
+    }
+
+    #[test]
+    fn only_format_2_is_experimental() {
+        assert!(!Format::V1.is_experimental());
+        assert!(Format::V2.is_experimental());
     }
 
     #[test]
