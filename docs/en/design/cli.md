@@ -83,8 +83,10 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 - `--reattach <hold> --to <node>` places a hold that fails the overall result on the node named: a new hold
   there, and a release of the old one, written in one write or not at all.
-- Only a hold that fails the overall result is reattached; one that is in force on a node is released
-  instead, and the refusal says so. A destination on the other side than the hold was placed on is refused.
+- Only a hold that fails the overall result is reattached: one that is in force on no node, and one that
+  lost a path of its climb, also while it is still in force on another node. A hold that does not fail the
+  overall result is released instead, and the refusal says so. A destination on the other side than the hold
+  was placed on is refused.
 
 ### Signing
 

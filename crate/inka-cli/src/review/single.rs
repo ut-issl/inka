@@ -282,6 +282,10 @@ fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<Rec
         return Ok(id);
     }
     let digits = named.strip_prefix("sha256:").unwrap_or(named);
+    // All of the digits without `sha256:` in front are the identifier too.
+    if let Ok(id) = format!("sha256:{digits}").parse::<RecordId>() {
+        return Ok(id);
+    }
     let shaped = digits.len() >= SHORTEST_PREFIX
         && digits.len() < 64
         && digits

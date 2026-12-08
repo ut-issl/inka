@@ -240,6 +240,23 @@ fn a_hold_is_named_in_full_or_by_the_first_digits_of_its_identifier() {
         .assert()
         .success();
     assert_eq!(lines(path, "dave")[0]["re"], id.as_str());
+    // All 64 digits without the prefix are the identifier as well.
+    assert_eq!(digits.len(), 64);
+    review(path, "frank")
+        .args(["--abstain", "--on", digits])
+        .assert()
+        .success()
+        .stdout(format!(
+            "recorded abstain of {id} (on fiat:leaf) in records/frank.jsonl\n"
+        ));
+    // And 64 digits that are those of no record are answered by the rules.
+    let none = "0".repeat(64);
+    refused(
+        path,
+        "frank",
+        &["--release", &none, "--comment", "why"],
+        &format!("no hold has the identifier sha256:{none}"),
+    );
 
     // Fewer than eight digits, what is no digit, and the start of no hold's
     // identifier are refused.
