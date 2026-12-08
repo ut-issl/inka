@@ -154,15 +154,8 @@ pub(super) fn run(
     };
 
     let timestamp = (session.now)();
-    let written = core_review::apply(
-        context,
-        &argument.view,
-        &argument.evidence,
-        None,
-        operation,
-        timestamp,
-    )
-    .map_err(|error| error.to_string())?;
+    let written = core_review::apply(context, project_dir, argument, None, operation, timestamp)
+        .map_err(|error| error.to_string())?;
 
     let file = format!(
         "{}/{}.jsonl",
