@@ -234,7 +234,7 @@ pub(crate) fn raise<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     project_dir: &Path,
     argument: &Argument,
-    expected: Option<ViewHash>,
+    expected: Expected,
     raise: &Raise,
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
@@ -255,13 +255,24 @@ pub(crate) fn raise<S: Storage>(
             target: raise.on.clone(),
         })?;
     let current = current_local(view, attacked, &argument.evidence)?.view_hash();
-    if let Some(expected) = expected
+    if let Some(expected) = expected.view_hash
         && expected != current
     {
         return Err(DecideError::Changed {
             id: attacked.id.clone(),
             expected,
             current,
+        });
+    }
+    // The side of the node decides the side of what argues against it: a
+    // node that changed sides is not the one the defeater was written on.
+    if let Some(shown) = expected.side
+        && attacked.side != Some(shown)
+    {
+        return Err(DecideError::SideChanged {
+            id: attacked.id.clone(),
+            shown,
+            current: attacked.side,
         });
     }
 
@@ -297,7 +308,7 @@ pub(crate) fn raise<S: Storage>(
         &raise.id,
         Some(Label::Hold),
         Some(RAISED_IN_REVIEW.to_owned()),
-        None,
+        Expected::default(),
     )?;
     let mut records = vec![hold];
     if let Some(from) = raise.from_hold {

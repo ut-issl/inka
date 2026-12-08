@@ -660,7 +660,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         &mut self,
         on: &str,
         written: Written,
-        expected: Option<ViewHash>,
+        expected: Expected,
         from_hold: Option<RecordId>,
     ) -> io::Result<Tried> {
         let raise = core_review::Raise {
@@ -947,7 +947,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 // changed: it is shown again with the defeater in it, and
                 // the judgement is asked again.
                 Judgement::Defeater(written) => {
-                    if self.raise(id, written, shown.hash, None)? == Tried::Lost {
+                    if self.raise(id, written, shown.expected(), None)? == Tried::Lost {
                         return Ok(Flow::Quit);
                     }
                     continue;
@@ -1147,14 +1147,19 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                         let Some(written) = self.new_defeater(Some(&hold.comment))? else {
                             break;
                         };
-                        let expected = self
+                        // The node as the reading in hand has it: its hash,
+                        // and its side.
+                        let shown = self
                             .reading
                             .page
                             .snapshot
                             .nodes
                             .iter()
-                            .find(|node| node.id == id)
-                            .and_then(hash_of);
+                            .find(|node| node.id == id);
+                        let expected = Expected {
+                            view_hash: shown.and_then(hash_of),
+                            side: shown.and_then(|node| node.side).flatten(),
+                        };
                         match self.raise(id, written, expected, Some(named))? {
                             Tried::Recorded(_) => {
                                 turned = true;

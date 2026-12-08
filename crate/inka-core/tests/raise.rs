@@ -12,11 +12,14 @@ use std::path::{Path, PathBuf};
 use inka_core::approvals::StoreError;
 use inka_core::argument::load_argument_with;
 use inka_core::format::format_source;
+use inka_core::graph::Side;
 use inka_core::hash::ViewHash;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
 use inka_core::records::{self, Records};
-use inka_core::review::{self, DecideError, Operation, Raise, RaiseError, Refusal, Reviewer};
+use inka_core::review::{
+    self, DecideError, Expected, Operation, Raise, RaiseError, Refusal, Reviewer,
+};
 use inka_core::source::SourceMap;
 use inka_core::storage::{EntryKind, InMemory, ReadText};
 
@@ -476,4 +479,68 @@ fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_noth
         "{error}"
     );
     assert_eq!(everything(&storage), before);
+}
+
+#[test]
+fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on() {
+    // Arrange: `doubt` is a counterclaim, on the con side; the reviewer was
+    // shown a node of that name on the pro side.
+    let storage = project(2, ARGUMENT);
+    let argument = load_argument_with(Path::new(PROJECT), &storage).expect("the project loads");
+    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let reviewer = Reviewer {
+        storage: &storage,
+        approvals_dir: &store,
+        approver: "alice",
+        key_id: None,
+        phase: &argument.manifest.phases.current,
+        frontend: Frontend::Review,
+    };
+    let before = everything(&storage);
+    let on = |side: Side| Expected {
+        view_hash: None,
+        side: Some(side),
+    };
+    let raised = || {
+        Operation::Raise(defeater(
+            "doubt",
+            "answer",
+            "it is as strong as the evidence",
+        ))
+    };
+
+    // Act
+    let error = review::apply(
+        &reviewer,
+        Path::new(PROJECT),
+        &argument,
+        on(Side::Pro),
+        raised(),
+        instant(1),
+    )
+    .expect_err("the node is on the other side");
+
+    // Assert: answered as a node that changed; neither the source nor a
+    // record is written. On the side it is on, the defeater is written.
+    assert!(
+        matches!(
+            error,
+            DecideError::SideChanged {
+                shown: Side::Pro,
+                current: Some(Side::Con),
+                ..
+            }
+        ),
+        "{error}"
+    );
+    assert_eq!(everything(&storage), before);
+    review::apply(
+        &reviewer,
+        Path::new(PROJECT),
+        &argument,
+        on(Side::Con),
+        raised(),
+        instant(1),
+    )
+    .expect("the node is as it was shown");
 }

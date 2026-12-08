@@ -1085,8 +1085,15 @@ pub fn apply<S: Storage>(
     // The one operation that writes to the argument: the source and the
     // records it stands for are one conditional write, or nothing.
     if let Operation::Raise(raise) = &operation {
-        return recording::raise(reviewer, project_dir, argument, expected, raise, timestamp)
-            .map(Records::V2);
+        return recording::raise(
+            reviewer,
+            project_dir,
+            argument,
+            expected.into(),
+            raise,
+            timestamp,
+        )
+        .map(Records::V2);
     }
     judge(
         reviewer,
