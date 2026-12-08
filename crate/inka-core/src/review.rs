@@ -54,11 +54,13 @@ use crate::hash::{InterfaceHash, LocalView, LocalViewError, ViewHash};
 use crate::manifest::{Format, PhasesSection};
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Label, Record, RecordError, RecordFields, Target, Timestamp};
-use crate::recording::{self, Operation, Refusal};
+use crate::recording;
 use crate::records::{self, Records};
 use crate::storage::{ReadText, Storage, WorkingTree};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 use crate::wire::{self, Snapshot};
+
+pub use crate::recording::{Operation, Refusal};
 
 /// Why a target needs a decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -769,61 +771,69 @@ pub(crate) fn ancestors(view: &ArgumentView, id: &str) -> Vec<[String; 2]> {
     found
 }
 
-/// Applies an operation: records `decision` on the target named `target`,
-/// whatever its queue state — an extra approval or a veto is a judgement too,
-/// and counting is eval's job. The one place a record is written; [`page`] is
-/// its counterpart for reading.
+/// Applies an operation: the one place a record is written, and with
+/// [`page`], which is its counterpart for reading, the whole of what a front
+/// end calls. `inka review`, `inka serve` and whatever comes after them read
+/// and record through this pair and nothing else.
 ///
-/// In a project of format 2 the decision is an [`Operation`] like any other
-/// — an approval, or a hold for a decline — and passes through the rules of
-/// [`recording::apply`], which may refuse it: an approval of a node a hold is
-/// in force on, say.
+/// The operation is any of those a review is made of ([`Operation`]): the
+/// five labels a record can carry, the hold a release or an abstain refers
+/// to, and the reattachment of a hold. Whether it is recorded is for the
+/// rules of the project's format:
 ///
-/// With `expected`, the decision is recorded only if that is still the
-/// target's current hash — the guard a caller needs when the content was
+/// - In a project of format 2 it passes through [`recording::apply`], which
+///   writes the records it stands for — one, or the two of a reattachment —
+///   or refuses it with the rule that is not met.
+/// - In a project of format 1 an approval is recorded as an approval and a
+///   hold, which there is a decline, as a decline, on the target whatever
+///   its queue state: an extra approval or a veto is a judgement too, and
+///   counting is eval's job. Nothing else can be said in that format, and
+///   every other operation is refused.
+///
+/// A refused operation writes nothing.
+///
+/// With `expected`, an operation on a node is recorded only if that is still
+/// the node's current hash — the guard a caller needs when the content was
 /// shown at one moment and judged at a later one.
 ///
 /// # Errors
 ///
-/// Returns [`DecideError::UnknownTarget`] when the view has no such node,
-/// [`DecideError::Changed`] when `expected` is not the current hash, and
-/// otherwise whatever [`current_hash`] or [`record_decision`] return. In a
-/// project of format 2, also [`DecideError::Refused`] with the rule that
-/// refuses the decision.
-///
-/// # Panics
-///
-/// Never in practice: an approval or a hold that was recorded is one record.
-pub fn decide<S: Storage>(
+/// Returns [`DecideError::Refused`] with the rule that refuses the
+/// operation, [`DecideError::UnknownTarget`] when the view has no node the
+/// operation names, [`DecideError::Changed`] when `expected` is not the
+/// current hash, and otherwise whatever [`current_hash`],
+/// [`record_decision`] or [`recording::apply`] return.
+pub fn apply<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     view: &ArgumentView,
     evidence: &EvidenceSet,
-    target: &str,
     expected: Option<ViewHash>,
-    decision: Decision,
+    operation: Operation,
     timestamp: Timestamp,
-) -> Result<Record, DecideError> {
+) -> Result<Records, DecideError> {
     if view.format == Format::V2 {
-        let target = target.to_owned();
-        let operation = match decision {
-            Decision::Approve { comment } => Operation::Approve { target, comment },
-            Decision::Decline { comment } => Operation::Hold {
-                target,
-                comment: Some(comment),
-            },
-        };
-        let written = recording::apply(reviewer, view, evidence, expected, operation, timestamp)?;
-        // What the callers of this function read of a record is what the
-        // two versions share.
-        return Ok(written
-            .first()
-            .and_then(records::as_counted)
-            .expect("an approval or a hold is one record, with the shape of a v1 one"));
+        return recording::apply(reviewer, view, evidence, expected, operation, timestamp)
+            .map(Records::V2);
     }
-    let Some(node) = view.node(target) else {
-        return Err(DecideError::UnknownTarget {
-            target: target.to_owned(),
-        });
+    let (target, decision) = match operation {
+        Operation::Approve { target, comment } => (target, Decision::Approve { comment }),
+        Operation::Hold {
+            target,
+            comment: Some(comment),
+        } => (target, Decision::Decline { comment }),
+        Operation::Hold { comment: None, .. } => {
+            return Err(Refusal::CommentRequired {
+                label: v2::Label::Hold,
+            }
+            .into());
+        }
+        Operation::Abstain { .. }
+        | Operation::AbstainOnHold { .. }
+        | Operation::Release { .. }
+        | Operation::Reattach { .. } => return Err(Refusal::Format1.into()),
+    };
+    let Some(node) = view.node(&target) else {
+        return Err(DecideError::UnknownTarget { target });
     };
     let local = current_local(view, node, evidence)?;
     let current = local.view_hash();
@@ -837,6 +847,48 @@ pub fn decide<S: Storage>(
         });
     }
     record_decision(reviewer, node, current, decision, timestamp)
+        .map(|record| Records::V1(vec![record]))
+}
+
+/// Records `decision` on the target named `target`: [`apply`] for the two
+/// decisions every format has, an approval and a decline, answered with the
+/// record in the shape the two versions share. In a project of format 2 the
+/// approval is an accept or a resolved by the side of the node, and the
+/// decline a hold.
+///
+/// # Errors
+///
+/// As [`apply`].
+///
+/// # Panics
+///
+/// Never in practice: an approval or a decline that was recorded is one
+/// record, with the shape of a v1 one.
+pub fn decide<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
+    view: &ArgumentView,
+    evidence: &EvidenceSet,
+    target: &str,
+    expected: Option<ViewHash>,
+    decision: Decision,
+    timestamp: Timestamp,
+) -> Result<Record, DecideError> {
+    let target = target.to_owned();
+    let operation = match decision {
+        Decision::Approve { comment } => Operation::Approve { target, comment },
+        Decision::Decline { comment } => Operation::Hold {
+            target,
+            comment: Some(comment),
+        },
+    };
+    let written = apply(reviewer, view, evidence, expected, operation, timestamp)?;
+    // What the callers of this function read of a record is what the two
+    // versions share.
+    let record = match written {
+        Records::V1(mut written) => written.pop(),
+        Records::V2(written) => written.first().and_then(records::as_counted),
+    };
+    Ok(record.expect("an approval or a decline is one record, with the shape of a v1 one"))
 }
 
 #[cfg(test)]
