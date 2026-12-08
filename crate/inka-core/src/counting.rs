@@ -28,6 +28,7 @@ use crate::eval::{
     BlameReason, EvalError, HoldStanding, PhaseOrder, Rule, Standing, expired_deadline,
 };
 use crate::evidence::EvidenceSet;
+use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
 use crate::record::v2::{Label, Record, RecordId, same_name};
 use crate::review::EndedBy;
@@ -349,22 +350,33 @@ pub fn abstained_on(records: &[Record], hold: RecordId, reviewer: &str) -> bool 
     })
 }
 
-/// The last judgement a session under the name `reviewer` has recorded on
-/// the text of `kind` that hashes to `hash`, in the order of `records`.
+/// The judgement a session under the name `reviewer` has on the text of
+/// `kind` that hashes to `hash`, on a node that is on `side`: the last one
+/// it recorded on that text, in the order of `records`.
+///
+/// An approval is one for a side — an accept on the pro side, a resolved on
+/// the con side — and the last judgement is none when it is an approval for
+/// the other side: the node has changed side under the same text, and that
+/// approval does not count for it ([`Rule::standing`]). An earlier
+/// judgement is not brought back in its place: the later record superseded
+/// it. A hold or an abstain is a judgement on either side.
 #[must_use]
 pub fn own_judgement<'r>(
     records: &'r [Record],
     kind: Mode,
     hash: ViewHash,
+    side: Option<Side>,
     reviewer: &str,
 ) -> Option<&'r Record> {
-    records.iter().rev().find(|record| {
+    let last = records.iter().rev().find(|record| {
         is_judgement(record)
             && of_a_session(record)
             && same_name(record.approver(), reviewer)
             && record.target().kind() == kind
             && record.view_hash() == hash
-    })
+    })?;
+    let approval = matches!(last.label(), Label::Accept | Label::Resolved);
+    (!approval || Some(last.label()) == side.map(Label::approval_on)).then_some(last)
 }
 
 /// The last approval — an accept or a resolved — a session under the name

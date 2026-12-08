@@ -708,7 +708,8 @@ fn reviewed(
         let Ok(hash) = current_hash(&argument.view, node, &argument.evidence) else {
             continue;
         };
-        if let Some(record) = counting::own_judgement(records, node.mode, hash, reviewer) {
+        if let Some(record) = counting::own_judgement(records, node.mode, hash, node.side, reviewer)
+        {
             found.own.insert(
                 node.id.clone(),
                 wire::OwnJudgement {

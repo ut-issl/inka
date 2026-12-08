@@ -333,15 +333,6 @@ pub fn run(
         return Ok(Outcome::Failed);
     }
 
-    // A session registers, when it starts, every defeater the source has
-    // and the records do not. A read-only server writes nothing, and says
-    // which are missing.
-    if store.is_some() {
-        for line in defeaters_at_start(project_dir, options.reviewer.as_ref()) {
-            writeln!(err, "{line}")?;
-        }
-    }
-
     let address = SocketAddr::new(options.host, options.port);
     let project_dir = project_dir.to_path_buf();
     let reviewer = options.reviewer.clone();
@@ -359,6 +350,16 @@ pub fn run(
             Some(reviewer) => Some(Arc::new(Recording::new(reviewer, bound)?)),
             None => None,
         };
+        // A session registers, when it starts, every defeater the source
+        // has and the records do not. A read-only server writes nothing,
+        // and says which are missing. This comes after the address is
+        // bound and the session is made: a server that cannot start has
+        // opened no session, and writes nothing.
+        if store.is_some() {
+            for line in defeaters_at_start(&project_dir, reviewer.as_ref()) {
+                writeln!(err, "{line}")?;
+            }
+        }
         if let Some(recording) = &recording {
             match &store {
                 Some((store, Some(file))) => writeln!(

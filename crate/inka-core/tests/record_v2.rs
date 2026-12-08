@@ -1873,6 +1873,21 @@ fn first_hold_on(dir: &Path, id: &str) -> String {
         .clone()
 }
 
+/// What the page of `reviewer` asks of them on the node `id`.
+fn review_on(dir: &Path, reviewer: &str, id: &str) -> Option<inka_core::wire::ReviewState> {
+    let inka_core::wire::Page::Argument(snapshot) = inka_core::wire::page(dir, Some(reviewer))
+    else {
+        panic!("the project presents");
+    };
+    snapshot
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .expect("the node is on the page")
+        .review
+        .clone()
+}
+
 #[test]
 fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_its_own() {
     use inka_core::argument::load_argument;
@@ -1909,6 +1924,18 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
         "2026-12-07T08:31:00Z".parse().expect("a valid timestamp"),
     );
     assert_eq!(declined, DecisionResponse::Recorded);
+    let review_of = |reviewer: &str, id: &str| review_on(dir.path(), reviewer, id);
+    // Their own hold is still one to deal with: placing it is not that.
+    let undecided = |state| {
+        matches!(
+            state,
+            Some(ReviewState::OnHold {
+                undecided: true,
+                ..
+            })
+        )
+    };
+    assert!(undecided(review_of("Alice@Example.com", "other")));
     // And abstains on the hold, under the other spelling: the hold is dealt
     // with for that session.
     let hold = first_hold_on(dir.path(), "other");
@@ -1929,18 +1956,6 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
         "2026-12-07T08:32:00Z".parse().expect("a valid timestamp"),
     );
     assert_eq!(abstained, DecisionResponse::Recorded);
-    let review_of = |reviewer: &str, id: &str| {
-        let wire::Page::Argument(snapshot) = wire::page(dir.path(), Some(reviewer)) else {
-            panic!("the project presents");
-        };
-        snapshot
-            .nodes
-            .iter()
-            .find(|node| node.id == id)
-            .expect("the node is on the page")
-            .review
-            .clone()
-    };
 
     // Assert: the session of either spelling has approved `leaf` and has
     // dealt with the hold on `other`; it is told of the one and not asked
@@ -1978,6 +1993,53 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
         ),
         "{state:?}"
     );
+}
+
+#[test]
+fn an_approval_made_on_the_other_side_is_not_shown_as_the_judgement_on_the_node() {
+    use inka_core::record::v2::Label;
+    use inka_core::wire::{self, DecisionResponse};
+
+    // Arrange: alice accepts `leaf` while the root lists it as a supporter.
+    let supporter = "objective root {\n    ```\n    the claim\n    ```\n    supporters:\n        base,\n        leaf\n}\n\n\
+                     fiat base {\n    ```\n    the base\n    ```\n}\n\n\
+                     fiat leaf {\n    ```\n    given\n    ```\n}\n";
+    let dir = project_of(2, supporter);
+    assert_eq!(
+        approve_from_the_page_as(dir.path(), "alice", "leaf"),
+        DecisionResponse::Recorded
+    );
+    let own = |id: &str| {
+        let wire::Page::Argument(snapshot) = wire::page(dir.path(), Some("alice")) else {
+            panic!("the project presents");
+        };
+        let node = snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .expect("the node is on the page");
+        (node.own.as_ref().map(|own| own.label), node.review.clone())
+    };
+    // On the side it was made on, the accept is her judgement on the node.
+    assert_eq!(own("leaf"), (Some(Label::Accept), None));
+
+    // Act: the root lists `leaf` as a defeater instead. Its text, and so
+    // its view hash, is what it was.
+    std::fs::write(
+        dir.path().join("argument/a.inka"),
+        supporter.replace(
+            "    supporters:\n        base,\n        leaf\n",
+            "    supporters: base\n    defeaters: leaf\n",
+        ),
+    )
+    .expect("the argument writes");
+
+    // Assert: an accept is no approval on the con side, where counting
+    // does not count it. The page shows no judgement of hers on the node,
+    // and asks her for one, as the queue does.
+    let (label, review) = own("leaf");
+    assert_eq!(label, None);
+    assert_eq!(review, Some(wire::ReviewState::Unapproved));
 }
 
 // --- Through the storage interface ------------------------------------------

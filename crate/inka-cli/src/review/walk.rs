@@ -27,16 +27,19 @@ use inka_core::manifest::Format;
 use inka_core::record::v2::{Frontend, Label, Record, RecordId};
 use inka_core::recording::Refusal;
 use inka_core::records::{self, Records};
-use inka_core::review::{self as core_review, DecideError, Expected, Operation, Reviewer};
+use inka_core::review::{
+    self as core_review, BlockedReason, DecideError, Expected, Operation, Reviewer,
+};
 use inka_core::storage::WorkingTree;
 use inka_core::view::{Deadline, Mode};
 use inka_core::wire::{FailingHold, HoldData, NodeData, Status, ViewDifference};
 
 use super::single::{line_v2, remaining_holds};
 use super::{
-    Frame, Group, Heading, Reading, Request, Screen, Session, fail, frame, has_changed,
-    prompt_comment, read_again, read_answer, sanitize, settled_line, state_detail, status_name,
-    statuses_of, wrap, write_failing_hold, write_failing_holds, write_sections, write_shown,
+    Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, fail, frame,
+    has_changed, prompt_comment, read_again, read_answer, sanitize, settled_line, state_detail,
+    status_name, statuses_of, wrap, write_failing_hold, write_failing_holds, write_sections,
+    write_shown,
 };
 use crate::check::Outcome;
 
@@ -198,9 +201,16 @@ pub(super) fn run(
         walked = walk.walked_targets(all, opened)?;
         walk.targets(&walked, all)?;
     }
-    let left = walked
+    // Counted in the reading the session ends on, not among the targets it
+    // walked: a write can leave a target to decide that was not one when
+    // the walk started.
+    let left = walk
+        .reading
+        .page
+        .queue
+        .items
         .iter()
-        .filter(|id| walk.reading.target(id).is_some())
+        .filter(|item| item.state.takes_decision())
         .count();
     if !walked.is_empty() || walk.recorded > 0 || walk.failed > 0 {
         writeln!(
@@ -799,9 +809,21 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             let Judgement::Approve { comment } = judgement else {
                 return Ok(Flow::On);
             };
+            let label = shown.side.map_or(Label::Accept, Label::approval_on);
+            // The holds were gone through on readings taken after the
+            // target was shown. What was recorded there stays; the approval
+            // is for the target as the last of them has it.
+            if let Some(why) = self.takes_no_approval(id) {
+                writeln!(
+                    self.out,
+                    "no {} recorded: {} {why}",
+                    label.name(),
+                    self.screen().target(shown.mode, id)
+                )?;
+                return Ok(Flow::On);
+            }
             let left = self.holds_in_force(id);
             if !left.is_empty() {
-                let label = shown.side.map_or(Label::Accept, Label::approval_on);
                 writeln!(
                     self.out,
                     "no {} recorded: {} on {}",
@@ -828,6 +850,42 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         }
     }
 
+    /// Why the reading in hand takes no approval of the target `id`, in
+    /// words that follow its name: it is gone from the argument, or it is
+    /// blocked. `None` when it takes one.
+    fn takes_no_approval(&self, id: &str) -> Option<String> {
+        if self.reading.argument.view.node(id).is_none() {
+            return Some("is no longer in the argument".to_owned());
+        }
+        self.blocked(id)
+            .map(|reason| format!("takes no decision now: {}", blocked_line(reason)))
+    }
+
+    /// Why the reading in hand lists the target `id` as blocked, when it
+    /// does.
+    fn blocked(&self, id: &str) -> Option<&BlockedReason> {
+        self.reading
+            .page
+            .queue
+            .blocked
+            .iter()
+            .find(|blocked| blocked.id == id)
+            .map(|blocked| &blocked.reason)
+    }
+
+    /// Whether the hold `id` fails the overall result in the reading in
+    /// hand: such a hold is asked about when the session starts, and not
+    /// again on a node it is still in force on.
+    fn fails_the_result(&self, id: &str) -> bool {
+        self.reading
+            .page
+            .snapshot
+            .failing_holds
+            .iter()
+            .flatten()
+            .any(|hold| hold.id == id)
+    }
+
     /// The holds in force on the node `id` in the reading in hand.
     fn holds_in_force(&self, id: &str) -> Vec<HoldData> {
         self.reading
@@ -844,13 +902,16 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// has not abstained on, one at a time, with what is chosen for it
     /// recorded before the next is shown. `placed` is the hold this session
     /// has just recorded on the node, which is not one that was already
-    /// there.
+    /// there. A hold that fails the overall result was asked about when
+    /// the session started and is not asked about here; left in force, it
+    /// still keeps an approval from being recorded.
     fn holds_on(&mut self, id: &str, placed: Option<RecordId>) -> io::Result<Flow> {
         let placed = placed.map(|placed| placed.to_string());
         let asked: Vec<String> = self
             .holds_in_force(id)
             .into_iter()
             .filter(|hold| !hold.abstained && Some(&hold.id) != placed.as_ref())
+            .filter(|hold| !self.fails_the_result(&hold.id))
             .map(|hold| hold.id)
             .collect();
         for asked in asked {
@@ -911,7 +972,10 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 .iter()
                 .find(|node| node.id == id),
         );
-        let Some((node, data)) = found.filter(|_| queued.is_some() || all) else {
+        // With `--all` a target the reviewer has judged is shown too, and
+        // one the reading lists as blocked is not: no record is taken on it.
+        let offered = queued.is_some() || (all && self.blocked(id).is_none());
+        let Some((node, data)) = found.filter(|_| offered) else {
             if let Some(node) = view.node(id) {
                 writeln!(self.out, "{}", settled_line(node.mode, id, screen))?;
             }
@@ -1174,13 +1238,43 @@ fn entry_text(description: &str, comment: Option<&str>) -> String {
     }
 }
 
+/// The most cells the table of a line difference may have: about eight
+/// megabytes. The lines two texts share at their start and at their end
+/// take none, so a long text with a short edit is far below it.
+const DIFFERENCE_CELLS: usize = 1 << 20;
+
 /// Two texts line by line: a line that is gone under `-`, a new one under
-/// `+`, and one that stayed under neither.
-fn line_by_line(before: &str, now: &str) -> Vec<String> {
-    let old: Vec<&str> = before.lines().collect();
-    let new: Vec<&str> = now.lines().collect();
-    // The longest common subsequence of the lines, by the table of its
-    // lengths over the suffixes.
+/// `+`, and one that stayed under neither. Two texts whose differing parts
+/// are too long for that are not compared: one line says so, with the
+/// number of lines of each.
+pub(super) fn line_by_line(before: &str, now: &str) -> Vec<String> {
+    let all_old: Vec<&str> = before.lines().collect();
+    let all_new: Vec<&str> = now.lines().collect();
+    // What the two share at the start and at the end needs no table.
+    let head = all_old
+        .iter()
+        .zip(&all_new)
+        .take_while(|(old, new)| old == new)
+        .count();
+    let tail = all_old[head..]
+        .iter()
+        .rev()
+        .zip(all_new[head..].iter().rev())
+        .take_while(|(old, new)| old == new)
+        .count();
+    let old = &all_old[head..all_old.len() - tail];
+    let new = &all_new[head..all_new.len() - tail];
+    if (old.len() + 1).saturating_mul(new.len() + 1) > DIFFERENCE_CELLS {
+        return vec![format!(
+            "  (too long to compare line by line: {} lines before, {} now)",
+            all_old.len(),
+            all_new.len()
+        )];
+    }
+    let kept =
+        |lines: &[&str]| -> Vec<String> { lines.iter().map(|line| format!("  {line}")).collect() };
+    // The longest common subsequence of the lines between, by the table of
+    // its lengths over the suffixes.
     let mut common = vec![vec![0usize; new.len() + 1]; old.len() + 1];
     for i in (0..old.len()).rev() {
         for j in (0..new.len()).rev() {
@@ -1191,7 +1285,7 @@ fn line_by_line(before: &str, now: &str) -> Vec<String> {
             };
         }
     }
-    let mut lines = Vec::new();
+    let mut lines = kept(&all_old[..head]);
     let (mut i, mut j) = (0, 0);
     while i < old.len() || j < new.len() {
         if i < old.len() && j < new.len() && old[i] == new[j] {
@@ -1206,5 +1300,6 @@ fn line_by_line(before: &str, now: &str) -> Vec<String> {
             j += 1;
         }
     }
+    lines.extend(kept(&all_old[all_old.len() - tail..]));
     lines
 }

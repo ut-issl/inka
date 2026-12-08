@@ -234,6 +234,82 @@ fn a_recording_server_refuses_to_listen_beyond_loopback() {
 }
 
 #[test]
+fn a_recording_server_that_cannot_listen_registers_no_defeater() {
+    use std::time::{Duration, Instant};
+
+    // Arrange: a project of format 2 with a defeater no record registers,
+    // and a port something else is listening on.
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M0\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n",
+    )
+    .expect("the manifest writes");
+    std::fs::create_dir(dir.path().join("argument")).expect("the directory creates");
+    std::fs::write(
+        dir.path().join("argument/arg.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+         fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n",
+    )
+    .expect("the argument writes");
+    let occupied = std::net::TcpListener::bind("127.0.0.1:0").expect("a port binds");
+    let port = occupied
+        .local_addr()
+        .expect("an address")
+        .port()
+        .to_string();
+
+    // Act: a recording server is started on that port.
+    let mut process = Command::new(env!("CARGO_BIN_EXE_inka"))
+        .arg("serve")
+        .arg(dir.path())
+        .args(["--host", "127.0.0.1", "--port", &port, "--as", "alice"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("the inka binary should start");
+    let started = Instant::now();
+    let status = loop {
+        if let Some(status) = process.try_wait().expect("the process is asked") {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(30) {
+            let _ = process.kill();
+            let _ = process.wait();
+            panic!("the server kept running on a port that was taken");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut stderr = String::new();
+    process
+        .stderr
+        .take()
+        .expect("stderr should be piped")
+        .read_to_string(&mut stderr)
+        .expect("stderr should be readable");
+
+    // Assert: it fails, having opened no session, and has written nothing:
+    // the defeater is left for the session that does start to register.
+    assert!(!status.success(), "{stderr}");
+    assert!(!stderr.contains("inka serve: http://"), "{stderr}");
+    assert!(!stderr.contains("registered"), "{stderr}");
+    assert!(!dir.path().join("records").exists(), "{stderr}");
+    drop(occupied);
+
+    // The same server on a free port registers it.
+    let server = Server::start_with(dir.path(), &["--as", "alice"]);
+    assert!(
+        server
+            .startup
+            .contains("inka serve: registered fiat:doubt from source"),
+        "{}",
+        server.startup
+    );
+    assert!(dir.path().join("records/alice.jsonl").is_file());
+}
+
+#[test]
 fn a_key_id_without_an_approver_is_refused() {
     let output = Command::new(env!("CARGO_BIN_EXE_inka"))
         .arg("serve")
