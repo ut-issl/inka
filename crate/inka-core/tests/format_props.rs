@@ -5,8 +5,9 @@
 //! no view hash) changes, and formatting a formatted file changes nothing.
 //! These check all three against arguments written in arbitrary layouts —
 //! any indentation, line breaks anywhere tokens allow them, properties in any
-//! order, comments own-line and trailing on any token, CRLF or CR endings —
-//! with values that make some fences unsafe to re-indent.
+//! order, comments own-line and trailing on any token, CRLF or CR endings,
+//! `supporters:` under either of its names, `defeaters:` on any mode — with
+//! values that make some fences unsafe to re-indent.
 
 use std::collections::HashMap;
 
@@ -85,7 +86,12 @@ struct GenBlock {
     description: Vec<usize>,
     fence_length: usize,
     info: Option<&'static str>,
-    children: Vec<&'static str>,
+    supporters: Vec<&'static str>,
+    /// Whether the supporters are written under the earlier name,
+    /// `children:`.
+    earlier_name: bool,
+    /// Empty when the block has no `defeaters:`.
+    defeaters: Vec<&'static str>,
     until: bool,
 }
 
@@ -108,9 +114,21 @@ fn block() -> impl Strategy<Value = GenBlock> {
         prop::option::of(prop::sample::select(INFO_STRINGS)),
         prop::collection::vec(prop::sample::select(vec!["a", "b", "ns::c", "d"]), 1..4),
         any::<bool>(),
+        prop::collection::vec(prop::sample::select(vec!["x", "ns::y", "z"]), 0..3),
+        any::<bool>(),
     )
         .prop_map(
-            |(kind, tags, description, fence_length, info, children, until)| GenBlock {
+            |(
+                kind,
+                tags,
+                description,
+                fence_length,
+                info,
+                supporters,
+                earlier_name,
+                defeaters,
+                until,
+            )| GenBlock {
                 // A promotion is only valid with a deadline.
                 until: until
                     || matches!(
@@ -122,7 +140,9 @@ fn block() -> impl Strategy<Value = GenBlock> {
                 description,
                 fence_length,
                 info,
-                children,
+                supporters,
+                earlier_name,
+                defeaters,
             },
         )
 }
@@ -279,24 +299,37 @@ fn tokens(parts: &[&str]) -> Property {
     Property::Tokens(parts.iter().map(|part| (*part).to_owned()).collect())
 }
 
+/// A list property: its name, then its entries separated by commas.
+fn list(name: &str, entries: &[&str]) -> Property {
+    let mut parts = vec![name, ":"];
+    for (index, entry) in entries.iter().enumerate() {
+        if index > 0 {
+            parts.push(",");
+        }
+        parts.push(entry);
+    }
+    tokens(&parts)
+}
+
 fn properties(block: &GenBlock) -> Vec<Property> {
     let mut properties = vec![Property::Description];
     match block.kind {
         Kind::Objective { .. } | Kind::Structure => {
-            let mut parts = vec!["children", ":"];
-            for (index, child) in block.children.iter().enumerate() {
-                if index > 0 {
-                    parts.push(",");
-                }
-                parts.push(child);
-            }
-            properties.push(tokens(&parts));
+            let name = if block.earlier_name {
+                "children"
+            } else {
+                "supporters"
+            };
+            properties.push(list(name, &block.supporters));
         }
         Kind::Bind { veriq } => {
             let key = if veriq { "veriq" } else { "test" };
             properties.push(tokens(&[key, ":", "\"tests/x.rs::y\""]));
         }
         Kind::Fiat { .. } => {}
+    }
+    if !block.defeaters.is_empty() {
+        properties.push(list("defeaters", &block.defeaters));
     }
     if block.until {
         properties.push(tokens(&["until", ":", "M3"]));
@@ -387,21 +420,27 @@ fn promotion<T: std::fmt::Debug>(
 fn tree(block: &Block) -> String {
     let common = block.common();
     let description = &common.description;
-    let children: Vec<(String, Vec<String>)> = block
-        .children()
-        .iter()
-        .map(|entry| (entry.id.value.clone(), lines(entry.comment.as_ref())))
-        .collect();
+    let entries = |entries: &[inka_core::ast::ListEntry]| -> Vec<(String, Vec<String>)> {
+        entries
+            .iter()
+            .map(|entry| (entry.id.value.clone(), lines(entry.comment.as_ref())))
+            .collect()
+    };
+    let supporters = entries(block.supporters());
+    let defeaters = common
+        .defeaters
+        .as_ref()
+        .map(|d| (lines(d.comment.as_ref()), entries(&d.entries)));
     let deadline = block
         .deadline()
         .map(|d| (d.until.value.clone(), lines(d.comment.as_ref())));
     let specific = match block {
         Block::Objective(b) => format!(
             "objective {:?} {:?}",
-            lines(b.children_comment.as_ref()),
+            lines(b.supporters_comment.as_ref()),
             promotion(b.deadline.as_ref().and_then(|d| d.promote.as_ref())),
         ),
-        Block::Structure(b) => format!("structure {:?}", lines(b.children_comment.as_ref())),
+        Block::Structure(b) => format!("structure {:?}", lines(b.supporters_comment.as_ref())),
         Block::Bind(b) => format!(
             "bind {:?} {:?}",
             b.source.value,
@@ -414,7 +453,7 @@ fn tree(block: &Block) -> String {
     };
     format!(
         "{specific} id={} tags={:?} comment={:?} info={:?} fence={} content={:?} \
-         children={children:?} deadline={deadline:?}",
+         supporters={supporters:?} defeaters={defeaters:?} deadline={deadline:?}",
         common.id.value,
         common.tags.iter().map(|t| &t.value).collect::<Vec<_>>(),
         lines(common.comment.as_ref()),

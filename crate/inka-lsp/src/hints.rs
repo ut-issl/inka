@@ -1,10 +1,10 @@
-//! Inlay hints: each `children:` entry carries the first line of the child's
-//! contract, so an argument reads in place instead of one jump per name. When
+//! Inlay hints: each `supporters:` or `defeaters:` entry carries the first
+//! line of the contract of the block it names, so an argument reads in place instead of one jump per name. When
 //! the label does not show the whole contract, a Markdown tooltip does.
 //!
 //! VS Code caps the *combined* label length of every hint on one line
 //! (`editor.inlayHints.maximumLength`, 43 by default) and drops the hints past
-//! the cap, so a `children:` line naming several blocks would show only the
+//! the cap, so a `supporters:` line naming several blocks would show only the
 //! first. The bundled extension lifts that cap for inka files; other clients
 //! get the same per-hint labels and their own line policy.
 
@@ -31,7 +31,7 @@ pub fn hints(project: &Project, file: FileId, start: usize, end: usize) -> Vec<I
     };
     let mut found = Vec::new();
     for block in &project.blocks {
-        for child in block.children().iter().map(|entry| &entry.id) {
+        for child in block.references().map(|entry| &entry.id) {
             if child.span.file_id != file || child.span.end < start || child.span.start > end {
                 continue;
             }

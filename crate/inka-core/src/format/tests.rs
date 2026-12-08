@@ -37,7 +37,7 @@ fn lays_out_the_formatting_page_example() {
         "  ```\n",
         "  In steady-state observation mode, the pointing control error is at most {$pointing_accuracy}\n",
         "  ```\n",
-        "  children: attitude_knowledge_ok, // Comment on this child.\n",
+        "  supporters: attitude_knowledge_ok, // Comment on this child.\n",
         "    control_law_ok, mass_properties_valid // Comment on the last child.\n",
         "}\n",
         "fiat mass_properties_valid {\n",
@@ -51,7 +51,7 @@ fn lays_out_the_formatting_page_example() {
         "```\n",
         "...\n",
         "```\n",
-        "children: only_child }\n",
+        "supporters: only_child }\n",
     );
     let expected = concat!(
         "// File comment.\n",
@@ -61,7 +61,7 @@ fn lays_out_the_formatting_page_example() {
         "    ```\n",
         "    In steady-state observation mode, the pointing control error is at most {$pointing_accuracy}\n",
         "    ```\n",
-        "    children:\n",
+        "    supporters:\n",
         "        // Comment on this child.\n",
         "        attitude_knowledge_ok,\n",
         "        control_law_ok,\n",
@@ -82,7 +82,7 @@ fn lays_out_the_formatting_page_example() {
         "    ```\n",
         "    ...\n",
         "    ```\n",
-        "    children: only_child\n",
+        "    supporters: only_child\n",
         "}\n",
     );
 
@@ -107,7 +107,7 @@ fn a_comment_on_children_is_written_above_the_property() {
         "x\n",
         "```\n",
         "// why these children\n",
-        "children: a, b\n",
+        "supporters: a, b\n",
         "}\n",
     );
     let expected = concat!(
@@ -116,7 +116,7 @@ fn a_comment_on_children_is_written_above_the_property() {
         "    x\n",
         "    ```\n",
         "    // why these children\n",
-        "    children:\n",
+        "    supporters:\n",
         "        a,\n",
         "        b\n",
         "}\n",
@@ -127,13 +127,13 @@ fn a_comment_on_children_is_written_above_the_property() {
 
 #[test]
 fn a_single_child_with_a_comment_goes_on_its_own_line() {
-    let input = "structure s {\n```\nx\n```\nchildren: a // the only one\n}\n";
+    let input = "structure s {\n```\nx\n```\nsupporters: a // the only one\n}\n";
     let expected = concat!(
         "structure s {\n",
         "    ```\n",
         "    x\n",
         "    ```\n",
-        "    children:\n",
+        "    supporters:\n",
         "        // the only one\n",
         "        a\n",
         "}\n",
@@ -144,13 +144,13 @@ fn a_single_child_with_a_comment_goes_on_its_own_line() {
 
 #[test]
 fn namespaced_children_are_written_as_written() {
-    let input = "objective root {\n```\nx\n```\nchildren: power::battery, thermal::radiator\n}\n";
+    let input = "objective root {\n```\nx\n```\nsupporters: power::battery, thermal::radiator\n}\n";
     let expected = concat!(
         "objective root {\n",
         "    ```\n",
         "    x\n",
         "    ```\n",
-        "    children:\n",
+        "    supporters:\n",
         "        power::battery,\n",
         "        thermal::radiator\n",
         "}\n",
@@ -167,7 +167,7 @@ fn bind_sources_and_objective_promotion_are_written_in_order() {
         "```\n",
         "goal\n",
         "```\n",
-        "children: a }\n",
+        "supporters: a }\n",
         "bind a { veriq: \"aocs.check\" // the check\n",
         "```\n",
         "a\n",
@@ -186,7 +186,7 @@ fn bind_sources_and_objective_promotion_are_written_in_order() {
         "    ```\n",
         "    goal\n",
         "    ```\n",
-        "    children: a\n",
+        "    supporters: a\n",
         "    until: CDR\n",
         "    promote: structure\n",
         "}\n",
@@ -383,4 +383,128 @@ fn a_text_with_a_lex_error_is_not_formatted() {
     let errors = try_format("fiat f {\n```\nunclosed\n").expect_err("an unclosed fence");
 
     assert!(errors.iter().any(|error| error.contains("unclosed fenced")));
+}
+
+#[test]
+fn children_is_rewritten_to_supporters_with_its_comments() {
+    let input = concat!(
+        "structure s {\n",
+        "```\n",
+        "x\n",
+        "```\n",
+        "// why these\n",
+        "children: a, // the first\n",
+        "  b\n",
+        "}\n",
+        "structure t {\n",
+        "```\n",
+        "y\n",
+        "```\n",
+        "children: a\n",
+        "}\n",
+    );
+    let expected = concat!(
+        "structure s {\n",
+        "    ```\n",
+        "    x\n",
+        "    ```\n",
+        "    // why these\n",
+        "    supporters:\n",
+        "        // the first\n",
+        "        a,\n",
+        "        b\n",
+        "}\n",
+        "\n",
+        "structure t {\n",
+        "    ```\n",
+        "    y\n",
+        "    ```\n",
+        "    supporters: a\n",
+        "}\n",
+    );
+
+    assert_formats(input, expected);
+}
+
+#[test]
+fn defeaters_follow_supporters_or_the_source_and_precede_the_deadline() {
+    let input = concat!(
+        "objective o {\n",
+        "until: M3\n",
+        "defeaters: d1, ns::d2 // on d2\n",
+        "promote: structure\n",
+        "supporters: a\n",
+        "```\n",
+        "o\n",
+        "```\n",
+        "}\n",
+        "bind b {\n",
+        "defeaters: d1 // on the only one\n",
+        "until: M3\n",
+        "test: \"tests/x.rs::y\"\n",
+        "```\n",
+        "b\n",
+        "```\n",
+        "}\n",
+        "fiat f { // on f\n",
+        "until: M3\n",
+        "// on the list\n",
+        "defeaters: d1\n",
+        "```\n",
+        "f\n",
+        "```\n",
+        "}\n",
+        "structure s {\n",
+        "```\n",
+        "s\n",
+        "```\n",
+        "defeaters: d1\n",
+        "supporters: a\n",
+        "}\n",
+    );
+    let expected = concat!(
+        "objective o {\n",
+        "    ```\n",
+        "    o\n",
+        "    ```\n",
+        "    supporters: a\n",
+        "    defeaters:\n",
+        "        d1,\n",
+        "        // on d2\n",
+        "        ns::d2\n",
+        "    until: M3\n",
+        "    promote: structure\n",
+        "}\n",
+        "\n",
+        "bind b {\n",
+        "    ```\n",
+        "    b\n",
+        "    ```\n",
+        "    test: \"tests/x.rs::y\"\n",
+        "    defeaters:\n",
+        "        // on the only one\n",
+        "        d1\n",
+        "    until: M3\n",
+        "}\n",
+        "\n",
+        "// on f\n",
+        "fiat f {\n",
+        "    ```\n",
+        "    f\n",
+        "    ```\n",
+        "    // on the list\n",
+        "    defeaters: d1\n",
+        "    until: M3\n",
+        "}\n",
+        "\n",
+        "structure s {\n",
+        "    ```\n",
+        "    s\n",
+        "    ```\n",
+        "    supporters: a\n",
+        "    defeaters: d1\n",
+        "}\n",
+    );
+
+    assert_formats(input, expected);
 }

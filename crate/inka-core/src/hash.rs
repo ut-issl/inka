@@ -538,6 +538,7 @@ mod tests {
 
     use std::collections::BTreeMap;
 
+    use crate::graph::EdgeKind;
     use crate::view::{Property, ViewEdge, ViewNode};
 
     const INTERFACE: InterfaceHash = InterfaceHash::from_bytes([0x11; DIGEST_LEN]);
@@ -887,6 +888,7 @@ mod tests {
             edges: vec![ViewEdge {
                 parent: "root".to_owned(),
                 child: "leaf".to_owned(),
+                kind: EdgeKind::Supporter,
             }],
             roots: Vec::new(),
         }

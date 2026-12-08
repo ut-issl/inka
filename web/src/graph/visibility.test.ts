@@ -2,7 +2,7 @@ import { describe, expect, test } from 'vitest'
 
 import { edge, node, snapshot } from '../test/factory'
 import { viewOf } from '../model/view'
-import { allExpanded, graphRoots, revealing, toggled, visibleNodes } from './visibility'
+import { allExpanded, graphRoots, revealing, toggled, visibleEdges, visibleNodes } from './visibility'
 
 /**
  * root ─┬─ left ──┐
@@ -105,5 +105,63 @@ describe('revealing', () => {
 
   test('needs nothing to reveal a root', () => {
     expect([...revealing(nodes, new Set(), 'root')]).toEqual([])
+  })
+})
+
+describe('visibleEdges', () => {
+  test('one edge from each expanded node to each visible node it lists, in the order it lists them', () => {
+    const expanded = new Set(['root', 'right'])
+    const visible = visibleNodes(nodes, ['root'], expanded)
+
+    expect(visibleEdges(nodes, visible, expanded)).toEqual([
+      { source: 'root', target: 'left', commented: false },
+      { source: 'root', target: 'right', commented: false },
+      { source: 'right', target: 'shared', commented: false },
+      { source: 'right', target: 'lonely', commented: false },
+    ])
+  })
+
+  test('a collapsed node has no edge below it, and an entry with a comment says so', () => {
+    const commented = viewOf(
+      snapshot([
+        node('root', { mode: 'objective', root: true }),
+        node('plain', { mode: 'fiat' }),
+        node('noted', { mode: 'fiat' }),
+        edge('root', 'plain'),
+        edge('root', 'noted', 'pending the mass test'),
+      ]),
+    ).nodes
+
+    expect(visibleEdges(commented, ['root'], new Set())).toEqual([])
+    expect(visibleEdges(commented, ['root', 'plain', 'noted'], new Set(['root']))).toEqual([
+      { source: 'root', target: 'plain', commented: false },
+      { source: 'root', target: 'noted', commented: true },
+    ])
+  })
+
+  test('a node listed only as a defeater gets an edge from the node that lists it', () => {
+    // The page lists a defeater among a node's children, and the node's local
+    // view holds its supporters alone: `doubt` is in the one and not the other.
+    const page = snapshot([
+      node('root', { mode: 'objective', root: true }),
+      node('leaf', { mode: 'fiat' }),
+      node('doubt', { mode: 'fiat' }),
+      edge('root', 'leaf'),
+    ])
+    const root = page.nodes.find((entry) => entry.id === 'root')
+    const doubt = page.nodes.find((entry) => entry.id === 'doubt')
+    if (!root || !doubt) throw new Error('the page holds both nodes')
+    root.children.push('doubt')
+    doubt.parents.push('root')
+    const argued = viewOf(page).nodes
+    const expanded = new Set(['root'])
+
+    const visible = visibleNodes(argued, ['root'], expanded)
+
+    expect(visible).toEqual(['root', 'leaf', 'doubt'])
+    expect(visibleEdges(argued, visible, expanded)).toEqual([
+      { source: 'root', target: 'leaf', commented: false },
+      { source: 'root', target: 'doubt', commented: false },
+    ])
   })
 })

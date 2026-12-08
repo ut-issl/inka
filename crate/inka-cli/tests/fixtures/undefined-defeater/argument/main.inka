@@ -1,0 +1,13 @@
+objective root {
+    ```
+    the root claim
+    ```
+    supporters: a
+    defeaters: missing
+}
+
+fiat a {
+    ```
+    a supported leaf
+    ```
+}

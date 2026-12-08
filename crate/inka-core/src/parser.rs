@@ -10,20 +10,23 @@
 //! the file. Fences are single tokens from the lexer, so a `}` inside a
 //! description can never be mistaken for the end of a block.
 //!
+//! The one warning is for `children:`, the earlier name of `supporters:`,
+//! which still parses and means the same.
+//!
 //! Comments never cause an error. The parser reads the comment-free token
 //! stream, records which tokens each anchor of a block covers, and then hands
 //! every comment to [`crate::attach`] to find the element it belongs to.
 
 use crate::ast::{
-    BindBlock, Block, BlockCommon, ChildEntry, Comment, Deadline, Description, FiatBlock,
-    FiatDeadline, FiatPromoteTarget, ObjectiveBlock, ObjectiveDeadline, ObjectivePromoteTarget,
-    Promotion, SourceRef, StructureBlock,
+    BindBlock, Block, BlockCommon, Comment, Deadline, Defeaters, Description, FiatBlock,
+    FiatDeadline, FiatPromoteTarget, ListEntry, ObjectiveBlock, ObjectiveDeadline,
+    ObjectivePromoteTarget, Promotion, SourceRef, StructureBlock,
 };
 use crate::attach::{
     Anchor, AnchorRange, CommentQueue, CommentSlots, PendingComment, Position, distribute,
 };
 use crate::lexer::{Token, TokenKind};
-use crate::source::{Error, FileId, Span, Spanned};
+use crate::source::{Error, FileId, Span, Spanned, Warning};
 
 /// The outcome of a parse: every block that could be constructed, plus every
 /// error collected along the way. A non-empty `errors` does not imply
@@ -36,6 +39,9 @@ pub struct Parse {
     pub comment: Option<Comment>,
     /// Every problem found, in source order.
     pub errors: Vec<Error>,
+    /// Every spelling that still parses but is on its way out, in source
+    /// order. The blocks are what they would be without them.
+    pub warnings: Vec<Warning>,
 }
 
 /// Parses a token stream into blocks and errors.
@@ -67,6 +73,51 @@ enum SourceScheme {
     Veriq,
 }
 
+/// The spelling a list of references was written under.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListName {
+    Supporters,
+    /// The earlier name of `supporters:`, which means the same.
+    Children,
+    Defeaters,
+}
+
+impl ListName {
+    fn of(name: &str) -> Option<Self> {
+        match name {
+            "supporters" => Some(Self::Supporters),
+            "children" => Some(Self::Children),
+            "defeaters" => Some(Self::Defeaters),
+            _ => None,
+        }
+    }
+
+    const fn text(self) -> &'static str {
+        match self {
+            Self::Supporters => "supporters",
+            Self::Children => "children",
+            Self::Defeaters => "defeaters",
+        }
+    }
+
+    /// What one entry of the list is called in a message.
+    const fn entry(self) -> &'static str {
+        match self {
+            Self::Supporters => "supporter",
+            Self::Children => "child",
+            Self::Defeaters => "defeater",
+        }
+    }
+}
+
+/// A list of references as read: the name it was written under, the span of
+/// that name, and the references.
+struct RawList {
+    name: ListName,
+    name_span: Span,
+    ids: Vec<Spanned<String>>,
+}
+
 /// Properties collected from a block body before mode-specific assembly.
 ///
 /// Everything is optional here: the parser gathers whatever the body provides,
@@ -75,11 +126,13 @@ enum SourceScheme {
 #[derive(Default)]
 struct RawBlock {
     descriptions: Vec<Description>,
-    children: Option<Spanned<Vec<Spanned<String>>>>,
+    /// The `supporters:` list, under either of its names.
+    supporters: Option<RawList>,
+    defeaters: Option<RawList>,
     source: Option<Spanned<SourceRef>>,
     until: Option<Spanned<String>>,
     promote: Option<Spanned<PromoteMode>>,
-    /// The token range of every property and child entry that was accepted.
+    /// The token range of every property and list entry that was accepted.
     anchors: Vec<AnchorRange>,
 }
 
@@ -95,7 +148,8 @@ struct BlockParts {
     description: Option<Description>,
     deadline: Option<Deadline>,
     promote: Option<Spanned<PromoteMode>>,
-    children: Option<Spanned<Vec<Spanned<String>>>>,
+    supporters: Option<RawList>,
+    defeaters: Option<Defeaters>,
     source: Option<Spanned<SourceRef>>,
     comments: CommentSlots,
 }
@@ -107,6 +161,7 @@ struct Parser<'a> {
     pos: usize,
     end_offset: usize,
     errors: Vec<Error>,
+    warnings: Vec<Warning>,
     /// The comments not yet attached.
     comments: CommentQueue,
 }
@@ -146,6 +201,7 @@ impl<'a> Parser<'a> {
             pos: 0,
             end_offset,
             errors: Vec::new(),
+            warnings: Vec::new(),
             comments: CommentQueue::new(comments),
         }
     }
@@ -180,6 +236,7 @@ impl<'a> Parser<'a> {
             blocks,
             comment: Comment::from_lines(file_lines),
             errors: self.errors,
+            warnings: self.warnings,
         }
     }
 
@@ -353,7 +410,10 @@ impl<'a> Parser<'a> {
         self.pos += 1;
 
         let anchor = match name.as_str() {
-            "children" => self.parse_children(raw, name_span),
+            "supporters" | "children" | "defeaters" => {
+                let list = ListName::of(&name).expect("the arm names the three lists");
+                self.parse_list(raw, name_span, list)
+            }
             "test" => self.parse_source(raw, name_span, SourceScheme::Test),
             "veriq" => self.parse_source(raw, name_span, SourceScheme::Veriq),
             "until" => self.parse_until(raw, name_span),
@@ -373,15 +433,33 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Parses a `children:` list, returning its anchor when the property is
-    /// accepted. Each entry covers its reference and the `,` after it.
-    fn parse_children(&mut self, raw: &mut RawBlock, name_span: Span) -> Option<Anchor> {
+    /// Parses a `supporters:` or `defeaters:` list, returning its anchor when
+    /// the property is accepted. Each entry covers its reference and the `,`
+    /// after it.
+    fn parse_list(
+        &mut self,
+        raw: &mut RawBlock,
+        name_span: Span,
+        name: ListName,
+    ) -> Option<Anchor> {
+        let defeaters = name == ListName::Defeaters;
         let mut ids = Vec::new();
         let mut entries = Vec::new();
-        let mut message = "expected a child identifier";
+        let mut message = format!("expected a {} identifier", name.entry());
         loop {
             let entry_first = self.pos;
-            let Some(id) = self.parse_child_ref(message) else {
+            // An identifier directly followed by `:` is the name of the next
+            // property, not an entry: the entry is missing, and the property
+            // is left to be read as what it is. A namespace is joined by
+            // `::`, which is another token, so a qualified reference is not
+            // taken for one.
+            if matches!(self.peek_kind(), Some(TokenKind::Ident(_)))
+                && matches!(self.peek_kind_at(1), Some(TokenKind::Colon))
+            {
+                self.error(name_span, message.clone());
+                break;
+            }
+            let Some(id) = self.parse_reference(&message) else {
                 self.skip_to_entry_boundary();
                 break;
             };
@@ -390,7 +468,11 @@ impl<'a> Parser<'a> {
                 self.pos += 1;
             }
             entries.push(AnchorRange {
-                anchor: Anchor::Child(ids.len()),
+                anchor: if defeaters {
+                    Anchor::Defeater(ids.len())
+                } else {
+                    Anchor::Supporter(ids.len())
+                },
                 first: entry_first,
                 last: self.pos - 1,
             });
@@ -398,25 +480,43 @@ impl<'a> Parser<'a> {
             if !has_comma {
                 break;
             }
-            message = "expected a child identifier after `,`";
+            message = format!("expected a {} identifier after `,`", name.entry());
         }
 
-        if raw.children.is_some() {
-            self.error(name_span, "duplicate property `children`");
+        let slot = if defeaters {
+            &mut raw.defeaters
+        } else {
+            &mut raw.supporters
+        };
+        if let Some(earlier) = slot {
+            let message = if earlier.name == name {
+                format!("duplicate property `{}`", name.text())
+            } else {
+                // Only `supporters:` has a second name.
+                "a block cannot have both `supporters:` and `children:`: `children:` is the \
+                 earlier name of `supporters:`"
+                    .to_owned()
+            };
+            self.error(name_span, message);
             return None;
         }
-        raw.anchors.extend(entries);
-        raw.children = Some(Spanned {
-            span: name_span,
-            value: ids,
+        *slot = Some(RawList {
+            name,
+            name_span,
+            ids,
         });
-        Some(Anchor::Children)
+        raw.anchors.extend(entries);
+        Some(if defeaters {
+            Anchor::Defeaters
+        } else {
+            Anchor::Supporters
+        })
     }
 
-    /// Parses one child reference: an identifier optionally qualified with
+    /// Parses one reference of a list: an identifier optionally qualified with
     /// `::` namespace segments (`power::x`), collapsed into a single spanned
     /// string exactly as written.
-    fn parse_child_ref(&mut self, message: &str) -> Option<Spanned<String>> {
+    fn parse_reference(&mut self, message: &str) -> Option<Spanned<String>> {
         let mut id = self.expect_ident(message)?;
         while matches!(self.peek_kind(), Some(TokenKind::DoubleColon)) {
             self.pos += 1;
@@ -532,6 +632,20 @@ impl<'a> Parser<'a> {
             comment: Comment::from_lines(std::mem::take(&mut comments.until)),
         });
 
+        let defeaters = raw.defeaters.take().map(|list| Defeaters {
+            keyword: list.name_span,
+            entries: list
+                .ids
+                .into_iter()
+                .enumerate()
+                .map(|(index, id)| ListEntry {
+                    id,
+                    comment: comments.take_defeater(index),
+                })
+                .collect(),
+            comment: Comment::from_lines(std::mem::take(&mut comments.defeaters)),
+        });
+
         let parts = BlockParts {
             id,
             tags,
@@ -539,7 +653,8 @@ impl<'a> Parser<'a> {
             description,
             deadline,
             promote: raw.promote.take(),
-            children: raw.children.take(),
+            supporters: raw.supporters.take(),
+            defeaters,
             source: raw.source.take(),
             comments,
         };
@@ -590,51 +705,53 @@ impl<'a> Parser<'a> {
                 None
             }
         };
-        let children = self.require_children(
-            parts.children,
+        let supporters = self.require_supporters(
+            parts.supporters,
             &mut parts.comments,
             parts.id.span,
             "objective",
         );
         Some(Block::Objective(ObjectiveBlock {
-            children_comment: Comment::from_lines(parts.comments.children),
+            supporters_comment: Comment::from_lines(parts.comments.supporters),
             common: common(
                 parts.id,
                 parts.tags,
                 parts.description?,
                 parts.comments.block,
+                parts.defeaters,
                 parts.span,
             ),
             deadline,
-            children,
+            supporters,
         }))
     }
 
     fn build_structure(&mut self, mut parts: BlockParts) -> Option<Block> {
         self.forbid_source(parts.source.as_ref(), "structure");
         self.forbid_promote(parts.promote.as_ref(), "structure");
-        let children = self.require_children(
-            parts.children,
+        let supporters = self.require_supporters(
+            parts.supporters,
             &mut parts.comments,
             parts.id.span,
             "structure",
         );
         Some(Block::Structure(StructureBlock {
-            children_comment: Comment::from_lines(parts.comments.children),
+            supporters_comment: Comment::from_lines(parts.comments.supporters),
             common: common(
                 parts.id,
                 parts.tags,
                 parts.description?,
                 parts.comments.block,
+                parts.defeaters,
                 parts.span,
             ),
             deadline: parts.deadline,
-            children,
+            supporters,
         }))
     }
 
     fn build_bind(&mut self, parts: BlockParts) -> Option<Block> {
-        self.forbid_children(parts.children.as_ref(), "bind");
+        self.forbid_supporters(parts.supporters.as_ref(), "bind");
         self.forbid_promote(parts.promote.as_ref(), "bind");
         if parts.source.is_none() {
             self.error(
@@ -648,6 +765,7 @@ impl<'a> Parser<'a> {
                 parts.tags,
                 parts.description?,
                 parts.comments.block,
+                parts.defeaters,
                 parts.span,
             ),
             deadline: parts.deadline,
@@ -657,7 +775,7 @@ impl<'a> Parser<'a> {
     }
 
     fn build_fiat(&mut self, parts: BlockParts) -> Option<Block> {
-        self.forbid_children(parts.children.as_ref(), "fiat");
+        self.forbid_supporters(parts.supporters.as_ref(), "fiat");
         self.forbid_source(parts.source.as_ref(), "fiat");
         let deadline = match (parts.deadline, parts.promote) {
             (Some(deadline), promote) => Some(FiatDeadline {
@@ -678,6 +796,7 @@ impl<'a> Parser<'a> {
                 parts.tags,
                 parts.description?,
                 parts.comments.block,
+                parts.defeaters,
                 parts.span,
             ),
             deadline,
@@ -703,33 +822,44 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Builds the child entries, each with its comment, or reports the
-    /// missing `children:` property.
-    fn require_children(
+    /// Builds the `supporters:` entries, each with its comment, or reports
+    /// the missing property. A list written as `children:` is taken as it is
+    /// and warned about.
+    fn require_supporters(
         &mut self,
-        children: Option<Spanned<Vec<Spanned<String>>>>,
+        supporters: Option<RawList>,
         comments: &mut CommentSlots,
         header: Span,
         mode: &str,
-    ) -> Vec<ChildEntry> {
-        let Some(children) = children else {
-            self.error(header, format!("a {mode} requires `children:`"));
+    ) -> Vec<ListEntry> {
+        let Some(supporters) = supporters else {
+            self.error(header, format!("a {mode} requires `supporters:`"));
             return Vec::new();
         };
-        children
-            .value
+        if supporters.name == ListName::Children {
+            self.warnings.push(Warning::new(
+                supporters.name_span,
+                "`children:` is now written `supporters:`, and will stop being accepted; \
+                 `inka fmt` rewrites it",
+            ));
+        }
+        supporters
+            .ids
             .into_iter()
             .enumerate()
-            .map(|(index, id)| ChildEntry {
+            .map(|(index, id)| ListEntry {
                 id,
-                comment: comments.take_child(index),
+                comment: comments.take_supporter(index),
             })
             .collect()
     }
 
-    fn forbid_children(&mut self, children: Option<&Spanned<Vec<Spanned<String>>>>, mode: &str) {
-        if let Some(children) = children {
-            self.error(children.span, format!("a {mode} cannot have `children:`"));
+    fn forbid_supporters(&mut self, supporters: Option<&RawList>, mode: &str) {
+        if let Some(supporters) = supporters {
+            self.error(
+                supporters.name_span,
+                format!("a {mode} cannot have `{}:`", supporters.name.text()),
+            );
         }
     }
 
@@ -879,6 +1009,7 @@ fn common(
     tags: Vec<Spanned<String>>,
     description: Description,
     comment: Vec<Spanned<String>>,
+    defeaters: Option<Defeaters>,
     span: Span,
 ) -> BlockCommon {
     BlockCommon {
@@ -886,6 +1017,7 @@ fn common(
         tags,
         description,
         comment: Comment::from_lines(comment),
+        defeaters,
         span,
     }
 }
@@ -969,7 +1101,11 @@ mod tests {
         };
         assert_eq!(block.common.id.value, "root");
         assert_eq!(block.common.description.raw, "Root claim\n");
-        let child_ids: Vec<&str> = block.children.iter().map(|c| c.id.value.as_str()).collect();
+        let child_ids: Vec<&str> = block
+            .supporters
+            .iter()
+            .map(|c| c.id.value.as_str())
+            .collect();
         assert_eq!(child_ids, vec!["alpha", "beta"]);
         assert!(block.deadline.is_none());
     }
@@ -1264,10 +1400,14 @@ mod tests {
         let Some(Block::Objective(block)) = parse.blocks.first() else {
             panic!("expected an objective block");
         };
-        let child_ids: Vec<&str> = block.children.iter().map(|c| c.id.value.as_str()).collect();
+        let child_ids: Vec<&str> = block
+            .supporters
+            .iter()
+            .map(|c| c.id.value.as_str())
+            .collect();
         assert_eq!(child_ids, vec!["power::x", "y"]);
 
-        let first = &block.children[0];
+        let first = &block.supporters[0];
         assert_eq!(&input[first.id.span.start..first.id.span.end], "power::x");
     }
 
@@ -1322,7 +1462,11 @@ mod tests {
         let Some(Block::Objective(block)) = parse.blocks.first() else {
             panic!("expected an objective block");
         };
-        let child_ids: Vec<&str> = block.children.iter().map(|c| c.id.value.as_str()).collect();
+        let child_ids: Vec<&str> = block
+            .supporters
+            .iter()
+            .map(|c| c.id.value.as_str())
+            .collect();
         assert_eq!(child_ids, vec!["a"]);
     }
 
@@ -1430,14 +1574,14 @@ structure s { // (3) block
             Some("(2) block\n(3) block\n(4) block")
         );
         assert_eq!(
-            text(block.children_comment.as_ref()).as_deref(),
+            text(block.supporters_comment.as_ref()).as_deref(),
             Some("(2) children")
         );
         assert_eq!(
-            text(block.children[0].comment.as_ref()).as_deref(),
+            text(block.supporters[0].comment.as_ref()).as_deref(),
             Some("(2) child a\n(3) child a")
         );
-        assert_eq!(block.children[1].comment, None);
+        assert_eq!(block.supporters[1].comment, None);
         let deadline = block.deadline.as_ref().expect("a deadline");
         assert_eq!(
             text(deadline.comment.as_ref()).as_deref(),
@@ -1602,5 +1746,234 @@ structure s { // (3) block
             .expect("an unclosed-block error");
         let span = error.span.expect("anchored");
         assert_eq!(span.start, input.find("// dangling").expect("present"));
+    }
+
+    fn ids(entries: &[ListEntry]) -> Vec<&str> {
+        entries
+            .iter()
+            .map(|entry| entry.id.value.as_str())
+            .collect()
+    }
+
+    fn warnings(parse: &Parse) -> Vec<&str> {
+        parse.warnings.iter().map(|w| w.message.as_str()).collect()
+    }
+
+    #[test]
+    fn supporters_is_the_list_a_structure_is_discharged_by() {
+        let parse = parse_str("structure s {\n```\nClaim\n```\nsupporters: a, power::b\n}\n");
+
+        assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
+        assert_eq!(warnings(&parse), [] as [&str; 0]);
+        assert_eq!(ids(parse.blocks[0].supporters()), ["a", "power::b"]);
+    }
+
+    #[test]
+    fn children_means_supporters_and_is_warned_about_at_the_keyword() {
+        let input = "structure s {\n```\nClaim\n```\nchildren: a, b\n}\n";
+        let old = parse_str(input);
+        let new = parse_str(&input.replace("children", "supporters"));
+
+        assert!(old.errors.is_empty(), "{:?}", messages(&old));
+        assert_eq!(
+            ids(old.blocks[0].supporters()),
+            ids(new.blocks[0].supporters())
+        );
+        let [warning] = old.warnings.as_slice() else {
+            panic!("expected one warning, got {:?}", old.warnings);
+        };
+        assert!(
+            warning.message.contains("`supporters:`"),
+            "{}",
+            warning.message
+        );
+        let span = warning.span.expect("anchored on the keyword");
+        assert_eq!(&input[span.start..span.end], "children");
+    }
+
+    #[test]
+    fn a_block_with_both_names_of_supporters_is_an_error() {
+        for body in ["supporters: a\nchildren: b", "children: a\nsupporters: b"] {
+            let parse = parse_str(&format!("structure s {{\n```\nClaim\n```\n{body}\n}}\n"));
+
+            assert!(
+                has_message(&parse, "cannot have both `supporters:` and `children:`"),
+                "{body}: {:?}",
+                messages(&parse)
+            );
+        }
+    }
+
+    #[test]
+    fn a_repeated_list_is_a_duplicate_property_under_its_own_name() {
+        let supporters = parse_str("structure s {\n```\nC\n```\nsupporters: a\nsupporters: b\n}\n");
+        let defeaters = parse_str("fiat f {\n```\nC\n```\ndefeaters: a\ndefeaters: b\n}\n");
+
+        assert!(has_message(&supporters, "duplicate property `supporters`"));
+        assert!(has_message(&defeaters, "duplicate property `defeaters`"));
+    }
+
+    #[test]
+    fn a_missing_or_misplaced_list_is_named_as_it_is_written() {
+        let missing = parse_str("structure s {\n```\nC\n```\n}\n");
+        let on_fiat = parse_str("fiat f {\n```\nC\n```\nsupporters: a\n}\n");
+        let on_bind = parse_str("bind b {\n```\nC\n```\ntest: \"t\"\nchildren: a\n}\n");
+
+        assert!(has_message(&missing, "a structure requires `supporters:`"));
+        assert!(has_message(&on_fiat, "a fiat cannot have `supporters:`"));
+        assert!(has_message(&on_bind, "a bind cannot have `children:`"));
+        // A list in the wrong place is an error already, not a warning too.
+        assert_eq!(warnings(&on_bind), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn defeaters_parse_on_a_block_of_every_mode() {
+        let parse = parse_str(concat!(
+            "objective o {\n```\nC\n```\nsupporters: s\ndefeaters: d1, ns::d2\n}\n",
+            "structure s {\n```\nC\n```\ndefeaters: d1\nsupporters: b\n}\n",
+            "bind b {\n```\nC\n```\ntest: \"t\"\ndefeaters: d1\n}\n",
+            "fiat f {\n```\nC\n```\ndefeaters: d1\nuntil: M3\n}\n",
+            "fiat plain {\n```\nC\n```\n}\n",
+        ));
+
+        assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
+        assert_eq!(warnings(&parse), [] as [&str; 0]);
+        let defeaters: Vec<Vec<&str>> = parse.blocks.iter().map(|b| ids(b.defeaters())).collect();
+        assert_eq!(
+            defeaters,
+            [
+                vec!["d1", "ns::d2"],
+                vec!["d1"],
+                vec!["d1"],
+                vec!["d1"],
+                vec![]
+            ]
+        );
+        // The supporters are untouched by the other list.
+        assert_eq!(ids(parse.blocks[0].supporters()), ["s"]);
+        assert_eq!(ids(parse.blocks[1].supporters()), ["b"]);
+        assert!(parse.blocks[4].common().defeaters.is_none());
+    }
+
+    #[test]
+    fn the_defeaters_keyword_span_is_kept() {
+        let input = "fiat f {\n```\nC\n```\ndefeaters: d\n}\n";
+        let parse = parse_str(input);
+
+        let defeaters = parse.blocks[0].common().defeaters.as_ref().expect("a list");
+        assert_eq!(
+            &input[defeaters.keyword.start..defeaters.keyword.end],
+            "defeaters"
+        );
+    }
+
+    #[test]
+    fn a_defeaters_list_needs_an_entry() {
+        let parse = parse_str("fiat f {\n```\nC\n```\ndefeaters:\n}\n");
+
+        assert!(
+            has_message(&parse, "expected a defeater identifier"),
+            "{:?}",
+            messages(&parse)
+        );
+    }
+
+    #[test]
+    fn an_empty_list_does_not_take_the_next_property_as_its_entry() {
+        // Arrange: a list with no entry, in each order of the two lists,
+        // before another property, and after a trailing comma.
+        let cases = [
+            ("defeaters:\nsupporters: leaf", "defeater", "defeaters"),
+            ("supporters:\ndefeaters: doubt", "supporter", "supporters"),
+            (
+                "supporters: leaf\ndefeaters:\nuntil: M3",
+                "defeater",
+                "defeaters",
+            ),
+            ("supporters: leaf,\nuntil: M3", "supporter", "supporters"),
+        ];
+
+        for (body, entry, list) in cases {
+            let input = format!("structure s {{\n```\nClaim\n```\n{body}\n}}\n");
+            let parse = parse_str(&input);
+
+            // Assert: one error, for the missing entry, on the list's name —
+            // and the property after it read as itself.
+            let expected = if body.contains(',') {
+                format!("expected a {entry} identifier after `,`")
+            } else {
+                format!("expected a {entry} identifier")
+            };
+            assert_eq!(messages(&parse), [expected.as_str()], "{body}");
+            let span = parse.errors[0].span.expect("anchored");
+            assert_eq!(&input[span.start..span.end], list, "{body}");
+            let Some(Block::Structure(block)) = parse.blocks.first() else {
+                panic!("{body}: the block is still read");
+            };
+            if body.contains("supporters: leaf") {
+                assert_eq!(ids(&block.supporters), ["leaf"], "{body}");
+            }
+            if body.contains("defeaters: doubt") {
+                assert_eq!(ids(parse.blocks[0].defeaters()), ["doubt"], "{body}");
+            }
+            if body.contains("until: M3") {
+                let until = block.deadline.as_ref().expect("the deadline is read");
+                assert_eq!(until.until.value, "M3", "{body}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_qualified_reference_and_a_plain_one_are_still_entries() {
+        let parse = parse_str(
+            "structure s {\n```\nClaim\n```\nsupporters: power::a, b\ndefeaters: ns::d\n}\n",
+        );
+
+        assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
+        assert_eq!(ids(parse.blocks[0].supporters()), ["power::a", "b"]);
+        assert_eq!(ids(parse.blocks[0].defeaters()), ["ns::d"]);
+    }
+
+    #[test]
+    fn comments_attach_to_the_defeaters_property_and_to_its_entries() {
+        let parse = parse_str(
+            "\
+structure s {
+    ```
+    Claim
+    ```
+    // on supporters
+    supporters:
+        // on a
+        a
+    // on defeaters
+    defeaters:
+        // on d1
+        d1, // also on d1
+        d2
+}
+",
+        );
+
+        assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
+        let block = only_structure(&parse);
+        assert_eq!(
+            text(block.supporters_comment.as_ref()).as_deref(),
+            Some("on supporters")
+        );
+        assert_eq!(
+            text(block.supporters[0].comment.as_ref()).as_deref(),
+            Some("on a")
+        );
+        let defeaters = block.common.defeaters.as_ref().expect("a list");
+        assert_eq!(
+            text(defeaters.comment.as_ref()).as_deref(),
+            Some("on defeaters")
+        );
+        assert_eq!(
+            text(defeaters.entries[0].comment.as_ref()).as_deref(),
+            Some("on d1\nalso on d1")
+        );
+        assert_eq!(defeaters.entries[1].comment, None);
     }
 }

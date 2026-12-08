@@ -2,7 +2,7 @@
 //!
 //! Formatting is printing the syntax tree back out: the file is lexed and
 //! parsed, and every element is written in a fixed place — comments directly
-//! above their anchor, properties in a fixed order, one child entry per line.
+//! above their anchor, properties in a fixed order, one list entry per line.
 //! Nothing is carried over from the source layout except what the tree holds,
 //! so the output depends only on the tree, which makes formatting idempotent.
 //!
@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use std::hash::BuildHasher;
 
 use crate::ast::{
-    Block, BlockCommon, ChildEntry, Comment, Deadline, FiatPromoteTarget, ObjectivePromoteTarget,
+    Block, BlockCommon, Comment, Deadline, FiatPromoteTarget, ListEntry, ObjectivePromoteTarget,
     SourceRef,
 };
 use crate::lexer::Lexer;
@@ -88,15 +88,16 @@ fn print<S: BuildHasher>(parsed: &Parse, values: &HashMap<String, String, S>) ->
 struct Body<'a> {
     keyword: &'static str,
     common: &'a BlockCommon,
-    children: Option<Children<'a>>,
+    supporters: Option<List<'a>>,
+    defeaters: Option<List<'a>>,
     source: Option<(&'a SourceRef, Option<&'a Comment>)>,
     deadline: Option<&'a Deadline>,
     promote: Option<(&'static str, Option<&'a Comment>)>,
 }
 
-/// A `children:` property: its entries and its own comment.
-struct Children<'a> {
-    entries: &'a [ChildEntry],
+/// A `supporters:` or `defeaters:` property: its entries and its own comment.
+struct List<'a> {
+    entries: &'a [ListEntry],
     comment: Option<&'a Comment>,
 }
 
@@ -104,14 +105,19 @@ impl<'a> Body<'a> {
     fn of(block: &'a Block) -> Self {
         let common = block.common();
         let deadline = block.deadline();
+        let defeaters = common.defeaters.as_ref().map(|defeaters| List {
+            entries: &defeaters.entries,
+            comment: defeaters.comment.as_ref(),
+        });
         match block {
             Block::Objective(b) => Self {
                 keyword: "objective",
                 common,
-                children: Some(Children {
-                    entries: &b.children,
-                    comment: b.children_comment.as_ref(),
+                supporters: Some(List {
+                    entries: &b.supporters,
+                    comment: b.supporters_comment.as_ref(),
                 }),
+                defeaters,
                 source: None,
                 deadline,
                 promote: b
@@ -126,10 +132,11 @@ impl<'a> Body<'a> {
             Block::Structure(b) => Self {
                 keyword: "structure",
                 common,
-                children: Some(Children {
-                    entries: &b.children,
-                    comment: b.children_comment.as_ref(),
+                supporters: Some(List {
+                    entries: &b.supporters,
+                    comment: b.supporters_comment.as_ref(),
                 }),
+                defeaters,
                 source: None,
                 deadline,
                 promote: None,
@@ -137,7 +144,8 @@ impl<'a> Body<'a> {
             Block::Bind(b) => Self {
                 keyword: "bind",
                 common,
-                children: None,
+                supporters: None,
+                defeaters,
                 source: Some((&b.source.value, b.source_comment.as_ref())),
                 deadline,
                 promote: None,
@@ -145,7 +153,8 @@ impl<'a> Body<'a> {
             Block::Fiat(b) => Self {
                 keyword: "fiat",
                 common,
-                children: None,
+                supporters: None,
+                defeaters,
                 source: None,
                 deadline,
                 promote: b
@@ -207,8 +216,10 @@ impl Printer {
         self.line(0, &header);
 
         self.description(common, values);
-        if let Some(children) = &body.children {
-            self.children(children);
+        // Written `supporters:` whichever name the source used: `children:`
+        // is the earlier name, and formatting is what moves a file off it.
+        if let Some(supporters) = &body.supporters {
+            self.list("supporters", supporters);
         }
         if let Some((source, comment)) = body.source {
             self.comment(1, comment);
@@ -217,6 +228,9 @@ impl Printer {
                 SourceRef::Veriq(reference) => ("veriq", reference),
             };
             self.line(1, &format!("{key}: \"{reference}\""));
+        }
+        if let Some(defeaters) = &body.defeaters {
+            self.list("defeaters", defeaters);
         }
         if let Some(deadline) = body.deadline {
             self.comment(1, deadline.comment.as_ref());
@@ -250,17 +264,17 @@ impl Printer {
         self.line(1, &fence);
     }
 
-    fn children(&mut self, children: &Children<'_>) {
-        self.comment(1, children.comment);
-        if let [only] = children.entries
+    fn list(&mut self, name: &str, property: &List<'_>) {
+        self.comment(1, property.comment);
+        if let [only] = property.entries
             && only.comment.is_none()
         {
-            self.line(1, &format!("children: {}", only.id.value));
+            self.line(1, &format!("{name}: {}", only.id.value));
             return;
         }
-        self.line(1, "children:");
-        let last = children.entries.len().saturating_sub(1);
-        for (index, entry) in children.entries.iter().enumerate() {
+        self.line(1, &format!("{name}:"));
+        let last = property.entries.len().saturating_sub(1);
+        for (index, entry) in property.entries.iter().enumerate() {
             self.comment(2, entry.comment.as_ref());
             let separator = if index == last { "" } else { "," };
             self.line(2, &format!("{}{separator}", entry.id.value));

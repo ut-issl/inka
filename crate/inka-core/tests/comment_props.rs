@@ -14,14 +14,17 @@ use inka_core::source::SourceMap;
 use proptest::prelude::*;
 
 /// An argument that exercises every anchor: block headers with tags, a
-/// description, a multi-line `children:` list, an evidence reference, and the
-/// full deadline group.
+/// description, a multi-line `supporters:` list, one under its earlier name
+/// `children:`, `defeaters:` lists, an evidence reference, and the full
+/// deadline group.
 const ARGUMENT: &str = "\
 objective root #mission {
   ```
   the satellite survives
   ```
-  children: branch,
+  supporters: branch,
+    leaf
+  defeaters: doubt,
     leaf
   until: M3
   promote: structure
@@ -39,6 +42,14 @@ bind checked {
   checked in CI
   ```
   test: \"tests/x.rs::y\"
+  defeaters: doubt
+}
+
+fiat doubt {
+  ```
+  the test does not cover eclipse
+  ```
+  defeaters: leaf
 }
 
 fiat leaf {
@@ -122,7 +133,14 @@ fn with_comments(placements: &[Placement]) -> (String, usize) {
 }
 
 /// Everything about a block except where it is and what is commented on it.
-type Shape = (String, String, Vec<String>, Vec<String>, Option<String>);
+type Shape = (
+    String,
+    String,
+    Vec<String>,
+    Vec<String>,
+    Vec<String>,
+    Option<String>,
+);
 
 fn shape(block: &Block) -> Shape {
     let common = block.common();
@@ -131,9 +149,14 @@ fn shape(block: &Block) -> Shape {
         common.description.raw.clone(),
         common.tags.iter().map(|tag| tag.value.clone()).collect(),
         block
-            .children()
+            .supporters()
             .iter()
-            .map(|child| child.id.value.clone())
+            .map(|entry| entry.id.value.clone())
+            .collect(),
+        block
+            .defeaters()
+            .iter()
+            .map(|entry| entry.id.value.clone())
             .collect(),
         block
             .deadline()
@@ -146,15 +169,18 @@ fn attached_lines(parse: &Parse) -> usize {
     let mut comments: Vec<_> = parse.comment.iter().collect();
     for block in &parse.blocks {
         comments.extend(block.common().comment.iter());
-        comments.extend(block.children().iter().filter_map(|c| c.comment.as_ref()));
+        let entries = block.supporters().iter().chain(block.defeaters());
+        comments.extend(entries.filter_map(|entry| entry.comment.as_ref()));
+        let defeaters = block.common().defeaters.as_ref();
+        comments.extend(defeaters.and_then(|d| d.comment.as_ref()));
         comments.extend(block.deadline().and_then(|d| d.comment.as_ref()));
         match block {
             Block::Objective(b) => {
-                comments.extend(b.children_comment.iter());
+                comments.extend(b.supporters_comment.iter());
                 let promote = b.deadline.as_ref().and_then(|d| d.promote.as_ref());
                 comments.extend(promote.and_then(|p| p.comment.as_ref()));
             }
-            Block::Structure(b) => comments.extend(b.children_comment.iter()),
+            Block::Structure(b) => comments.extend(b.supporters_comment.iter()),
             Block::Bind(b) => comments.extend(b.source_comment.iter()),
             Block::Fiat(b) => {
                 let promote = b.deadline.as_ref().and_then(|d| d.promote.as_ref());

@@ -1,0 +1,12 @@
+---
+source: crate/inka-cli/tests/check.rs
+expression: stderr
+---
+Error: dependency cycle: a → b → a
+   ╭─[ ./argument/main.inka:8:6 ]
+   │
+ 8 │ fiat a {
+   │      ┬  
+   │      ╰── dependency cycle: a → b → a
+───╯
+warning: project format 2 is experimental: what inka does under it changes between releases until the format is complete

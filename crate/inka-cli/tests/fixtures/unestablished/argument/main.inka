@@ -2,7 +2,7 @@ objective root {
     ```
     the mission succeeds
     ```
-    children:
+    supporters:
         branch,
         declined_leaf,
         expired_leaf,
@@ -16,7 +16,7 @@ structure branch {
     ```
     the subsystem works
     ```
-    children: leaf
+    supporters: leaf
 }
 
 fiat leaf {

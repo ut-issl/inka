@@ -16,14 +16,27 @@
 //!               "comments": { "block": "…", "until": "…" } } },
 //!   { "data": { "id": "detumble_ok->mtq_authority_ok",
 //!               "source": "detumble_ok", "target": "mtq_authority_ok",
-//!               "comment": "…" } }
+//!               "comment": "…" } },
+//!   { "data": { "id": "detumble_ok~>wheels_saturate",
+//!               "source": "detumble_ok", "target": "wheels_saturate",
+//!               "kind": "defeater" } }
 //! ]
 //! ```
 //!
+//! An edge is one entry of a `supporters:` or `defeaters:` list, from the
+//! block that carries the list to the block the entry names. Its `kind` says
+//! which list: it is `"defeater"` on an entry of `defeaters:`, and omitted on
+//! an entry of `supporters:`, so an argument without defeaters exports as it
+//! always did. Its `id` says so too: `parent->child` for a supporter and
+//! `parent~>child` for a defeater, so the two entries of a block that names
+//! one block in both lists are two elements.
+//!
 //! Comments follow their anchors: a node carries the comments on its block
-//! (`block`) and on its properties (keyed by property name), and an edge — one
-//! `children:` entry — carries the comment on that entry. Both are omitted
-//! when there is none.
+//! (`block`) and on its properties (keyed by property name), and a supporter
+//! edge carries the comment on its entry. Both are omitted when there is
+//! none. The comment on the `supporters:` property is keyed `children`, the
+//! name the property had when this shape was fixed. The comments on a
+//! `defeaters:` property and on its entries are not exported yet.
 //!
 //! Two properties consumers rely on: node elements come in the view's sorted
 //! block-ID order, and edge elements come parent by parent in each parent's
@@ -34,6 +47,7 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::Path;
 
+use inka_core::graph::EdgeKind;
 use inka_core::view::{ArgumentView, Deadline, Evidence, EvidenceKind, Mode, ViewEdge, ViewNode};
 use serde::Serialize;
 
@@ -85,11 +99,19 @@ struct DeadlineData<'v> {
 
 #[derive(Debug, Serialize)]
 struct EdgeData<'v> {
-    /// `parent->child`, which is unique because a pair appears at most once.
+    /// `parent->child` for an entry of `supporters:` and `parent~>child` for
+    /// one of `defeaters:`. A list names a block at most once, so an id is
+    /// unique within its kind; and no block id contains `>` or `~`, so an id
+    /// of one kind is never an id of the other. A block may name one block
+    /// in both lists and still be exported: it is on both sides only when an
+    /// objective reaches it.
     id: String,
     source: &'v str,
     target: &'v str,
-    /// The comment on the parent's `children:` entry for this child.
+    /// `defeater` on an entry of `defeaters:`; absent on a supporter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kind: Option<EdgeKind>,
+    /// The comment on the parent's `supporters:` entry for this child.
     #[serde(skip_serializing_if = "Option::is_none")]
     comment: Option<&'v str>,
 }
@@ -148,15 +170,24 @@ fn comments_data(node: &ViewNode) -> BTreeMap<&'static str, &str> {
 }
 
 fn edge_element<'v>(view: &'v ArgumentView, edge: &'v ViewEdge) -> Element<'v> {
-    let comment = view
-        .node(&edge.parent)
-        .and_then(|parent| parent.comments.children.get(&edge.child))
-        .map(String::as_str);
+    // The view keeps entry comments for supporters only, keyed by child id,
+    // so a defeater edge must not pick up the comment of a supporter entry.
+    let comment = match edge.kind {
+        EdgeKind::Supporter => view
+            .node(&edge.parent)
+            .and_then(|parent| parent.comments.children.get(&edge.child))
+            .map(String::as_str),
+        EdgeKind::Defeater => None,
+    };
     Element::Edge {
         data: EdgeData {
-            id: format!("{}->{}", edge.parent, edge.child),
+            id: match edge.kind {
+                EdgeKind::Supporter => format!("{}->{}", edge.parent, edge.child),
+                EdgeKind::Defeater => format!("{}~>{}", edge.parent, edge.child),
+            },
             source: &edge.parent,
             target: &edge.child,
+            kind: (edge.kind == EdgeKind::Defeater).then_some(edge.kind),
             comment,
         },
     }
@@ -270,10 +301,12 @@ mod tests {
                 ViewEdge {
                     parent: "root".to_owned(),
                     child: "verified".to_owned(),
+                    kind: EdgeKind::Supporter,
                 },
                 ViewEdge {
                     parent: "root".to_owned(),
                     child: "assumed".to_owned(),
+                    kind: EdgeKind::Supporter,
                 },
             ],
             roots: vec!["root".to_owned()],
@@ -453,6 +486,49 @@ mod tests {
         assert_eq!(edge["id"], "root->verified");
         assert_eq!(edge["source"], "root");
         assert_eq!(edge["target"], "verified");
+    }
+
+    #[test]
+    fn says_which_list_a_defeater_edge_comes_from_and_nothing_on_a_supporter() {
+        // Arrange: the fiat argues against the bind.
+        let mut view = view();
+        view.edges.push(ViewEdge {
+            parent: "verified".to_owned(),
+            child: "assumed".to_owned(),
+            kind: EdgeKind::Defeater,
+        });
+
+        // Act
+        let json = to_json(&view).expect("the view should serialize");
+        let elements: Vec<Value> = serde_json::from_str(&json).expect("valid JSON");
+
+        // Assert: the supporter edges are spelled as they always were.
+        assert!(data_of(&elements[3]).get("kind").is_none());
+        assert!(data_of(&elements[4]).get("kind").is_none());
+        let defeater = data_of(&elements[5]);
+        assert_eq!(defeater["id"], "verified~>assumed");
+        assert_eq!(defeater["source"], "verified");
+        assert_eq!(defeater["target"], "assumed");
+        assert_eq!(defeater["kind"], "defeater");
+    }
+
+    #[test]
+    fn a_defeater_edge_does_not_take_the_comment_of_a_supporter_entry() {
+        // Arrange: `root` comments its supporter entry for `assumed`; a
+        // defeater edge between the same two blocks is another entry.
+        let mut view = view();
+        view.edges.push(ViewEdge {
+            parent: "root".to_owned(),
+            child: "assumed".to_owned(),
+            kind: EdgeKind::Defeater,
+        });
+
+        // Act
+        let json = to_json(&view).expect("the view should serialize");
+        let elements: Vec<Value> = serde_json::from_str(&json).expect("valid JSON");
+
+        // Assert
+        assert!(data_of(&elements[5]).get("comment").is_none());
     }
 
     #[test]

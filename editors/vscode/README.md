@@ -10,8 +10,9 @@ language server. The server provides:
 - semantic tokens — ids read as type names (teal in the default dark theme),
   and the CommonMark inside fenced descriptions is highlighted the way the
   current theme styles Markdown;
-- inlay hints showing each child's first contract line after its
-  `children:` entry, with the whole contract as a tooltip. VS Code caps the
+- inlay hints showing, after each `supporters:` or `defeaters:` entry, the
+  first contract line of the block it names, with the whole contract as a
+  tooltip. VS Code caps the
   combined hint length per line and drops hints past the cap, so this
   extension sets `editor.inlayHints.maximumLength` to `0` (no cap) for inka
   files only — override it under `"[inka]"` in your settings if you prefer;
@@ -23,7 +24,7 @@ language server. The server provides:
   on for you — enable `editor.formatOnSave` under `"[inka]"` if you want it;
 - completion, accepted with Tab or Enter: the mode keywords between blocks,
   the properties a block's mode still lacks, the ids of other blocks in a
-  `children:` list, the phases after `until:`, the modes after `promote:`,
+  `supporters:` or `defeaters:` list, the phases after `until:`, the modes after `promote:`,
   and the value keys after `{$` in a description. It works from the text
   around the cursor, so it keeps working while the file does not parse.
 
@@ -66,7 +67,7 @@ server of the checkout without any setting.
 4. In the Extension Development Host window, File → Open Folder… and pick a
    folder containing an inka project (any ancestor works — the server finds
    the nearest `inka.toml` per file), then open a `.inka` file. Break a
-   `children:` reference to see a diagnostic appear before saving.
+   `supporters:` reference to see a diagnostic appear before saving.
 
 To stop, close the Extension Development Host window or press the red stop
 button in the first window.

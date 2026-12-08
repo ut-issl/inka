@@ -30,13 +30,13 @@ pub const MANIFEST: &str = concat!(
 );
 
 pub const CLEAN_ARGUMENT: &str = concat!(
-    "objective root {\n  ```\n  ok\n  ```\n  children: leaf\n}\n",
+    "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n}\n",
     "\n",
     "fiat leaf {\n  ```\n  ok\n  ```\n}\n",
 );
 
 pub const BROKEN_ARGUMENT: &str = concat!(
-    "objective root {\n  ```\n  ok\n  ```\n  children: ghost\n}\n",
+    "objective root {\n  ```\n  ok\n  ```\n  supporters: ghost\n}\n",
     "\n",
     "fiat leaf {\n  ```\n  ok\n  ```\n}\n",
 );

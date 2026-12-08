@@ -18,7 +18,7 @@ use inka_core::source::{FileId, Span, Spanned};
 pub enum Symbol<'p> {
     /// The id in a block header.
     Definition(&'p Block<RenderedDescription>),
-    /// One name in a `children:` list.
+    /// One name in a `supporters:` or `defeaters:` list.
     Reference(&'p Spanned<String>),
 }
 
@@ -50,9 +50,9 @@ pub fn symbol_at(project: &Project, file: FileId, offset: usize) -> Option<Symbo
         if covers(block.common().id.span, file, offset) {
             return Some(Symbol::Definition(block));
         }
-        for child in block.children().iter().map(|entry| &entry.id) {
-            if covers(child.span, file, offset) {
-                return Some(Symbol::Reference(child));
+        for reference in block.references().map(|entry| &entry.id) {
+            if covers(reference.span, file, offset) {
+                return Some(Symbol::Reference(reference));
             }
         }
     }
@@ -82,14 +82,15 @@ pub fn definitions<'p>(project: &'p Project, name: &str) -> Vec<&'p Block<Render
         .collect()
 }
 
-/// The spans of every `children:` entry naming `name`, across all files.
+/// The spans of every `supporters:` or `defeaters:` entry naming `name`,
+/// across all files.
 pub fn references(project: &Project, name: &str) -> Vec<Span> {
     project
         .blocks
         .iter()
-        .flat_map(Block::children)
-        .filter(|child| child.id.value == name)
-        .map(|child| child.id.span)
+        .flat_map(Block::references)
+        .filter(|entry| entry.id.value == name)
+        .map(|entry| entry.id.span)
         .collect()
 }
 
@@ -254,7 +255,7 @@ mod tests {
         std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
         std::fs::write(
             temp.path().join("argument/a.inka"),
-            "objective root {\n  ```\n  the goal\n  ```\n  children: leaf, helper\n}\n",
+            "objective root {\n  ```\n  the goal\n  ```\n  supporters: leaf, helper\n}\n",
         )
         .expect("a.inka");
         std::fs::write(
@@ -262,7 +263,7 @@ mod tests {
             concat!(
                 "fiat leaf {\n  ```\n  accepted as is\n  ```\n  until: P1\n",
                 "  promote: bind\n}\n\n",
-                "structure helper {\n  ```\n  helps\n  ```\n  children: leaf\n}\n",
+                "structure helper {\n  ```\n  helps\n  ```\n  supporters: leaf\n}\n",
             ),
         )
         .expect("b.inka");
@@ -293,8 +294,8 @@ mod tests {
         assert!(matches!(definition, Symbol::Definition(_)));
         assert_eq!(definition.name(), "root");
 
-        // Inside a children entry.
-        let leaf_offset = "objective root {\n  ```\n  the goal\n  ```\n  children: ".len();
+        // Inside a supporters entry.
+        let leaf_offset = "objective root {\n  ```\n  the goal\n  ```\n  supporters: ".len();
         let reference = symbol_at(&project, a, leaf_offset).expect("a symbol");
         assert!(matches!(reference, Symbol::Reference(_)));
         assert_eq!(reference.name(), "leaf");
@@ -318,6 +319,34 @@ mod tests {
             leaf_references.iter().map(|span| span.file_id).collect();
         assert_eq!(files.len(), 2, "references come from two files");
         assert_eq!(mode_keyword(defined), "fiat");
+    }
+
+    #[test]
+    fn an_entry_of_defeaters_is_a_reference_like_an_entry_of_supporters() {
+        // Arrange: the scenario as a project of format 2, with `leaf` also
+        // listed as a defeater of a counterclaim.
+        let (temp, _) = scenario();
+        std::fs::write(
+            temp.path().join("inka.toml"),
+            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+        )
+        .expect("manifest");
+        let doubt = "fiat doubt {\n  ```\n  no\n  ```\n  defeaters: leaf\n}\n";
+        std::fs::write(temp.path().join("argument/c.inka"), doubt).expect("c.inka");
+        let project = load_project(temp.path()).result.expect("the project loads");
+        let c = file_of(&project, "c.inka");
+
+        // Act
+        let offset = "fiat doubt {\n  ```\n  no\n  ```\n  defeaters: ".len() + 1;
+        let symbol = symbol_at(&project, c, offset).expect("a symbol");
+        let leaf_references = references(&project, "leaf");
+
+        // Assert: the entry resolves, and it is among what a rename rewrites.
+        assert!(matches!(symbol, Symbol::Reference(_)));
+        assert_eq!(symbol.name(), "leaf");
+        assert_eq!(leaf_references.len(), 3);
+        assert!(leaf_references.iter().any(|span| span.file_id == c));
+        assert_eq!(rename_spans(&project, "leaf").len(), 4);
     }
 
     #[test]

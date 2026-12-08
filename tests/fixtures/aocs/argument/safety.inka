@@ -4,7 +4,7 @@ structure detumble_ok #safety {
     ```
     From both post-separation and FDIR re-entry conditions, the satellite completes detumbling and reaches safe mode without external intervention
     ```
-    children:
+    supporters:
         detumble_convergence_ok,
         mtq_authority_ok,
         rate_sensor_available
@@ -39,7 +39,7 @@ structure safe_mode_ok #safety {
     - Mode transition completes within {$safemode_entry_time} of anomaly detection
     - All mission equipment is off and every unit stays within its thermal safety range
     ```
-    children:
+    supporters:
         sun_pointing_stable,
         fdir_transition_ok,
         safemode_power_positive

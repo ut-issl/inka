@@ -12,7 +12,8 @@
 //!
 //! Ordering is fixed here so no consumer has to re-derive it. Nodes follow the
 //! graph's sorted block-ID order, each node's children follow the order its
-//! block declares, and edges are enumerated parent by parent in node order.
+//! block declares, and edges are enumerated parent by parent in node order,
+//! a parent's supporters before its defeaters.
 //! The same project therefore always projects to the same view, whatever the
 //! file layout.
 //!
@@ -31,7 +32,7 @@ use serde::Serialize;
 use crate::ast::{
     Block, Comment, Deadline as AstDeadline, FiatPromoteTarget, ObjectivePromoteTarget, SourceRef,
 };
-use crate::graph::{Graph, NodeId};
+use crate::graph::{EdgeKind, Graph, NodeId};
 use crate::interpolate::RenderedDescription;
 use crate::normalize;
 use crate::source::SourceMap;
@@ -93,6 +94,10 @@ pub struct Deadline {
 }
 
 /// A block property a comment can be attached to.
+///
+/// `Children` is the `supporters:` property, under the name it had when the
+/// hash v1 was frozen: [`Property::name`] is what that hash reads, so the
+/// spelling stays whichever keyword the source uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Property {
@@ -145,16 +150,19 @@ pub struct ViewNode {
     /// Present on bind blocks only, which are the blocks that carry evidence.
     pub evidence: Option<Evidence>,
     pub deadline: Option<Deadline>,
-    /// Children in the order this block declares them.
+    /// The block's supporters, in the order it declares them.
     pub children: Vec<String>,
     pub comments: NodeComments,
 }
 
-/// A parent-to-child edge, named by block id.
+/// An edge from a block to one it lists, named by block id.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ViewEdge {
     pub parent: String,
     pub child: String,
+    /// The list of `parent` that names `child`: `supporters:` or
+    /// `defeaters:`.
+    pub kind: EdgeKind,
 }
 
 /// One argument, as every output sees it.
@@ -163,7 +171,12 @@ pub struct ArgumentView {
     /// Every node, in sorted block-ID order.
     pub nodes: Vec<ViewNode>,
     /// Every edge, enumerated parent by parent in node order and, within a
-    /// parent, in the order the block declares its children.
+    /// parent, its supporters and then its defeaters, each in the order the
+    /// block declares them.
+    ///
+    /// The defeater edges are here and nowhere else in the view yet: a
+    /// node's `children` are its supporters only, which is what evaluation
+    /// and the local view read.
     pub edges: Vec<ViewEdge>,
     /// The objectives the argument hangs from: objective blocks nothing
     /// references, in sorted block-ID order.
@@ -185,12 +198,13 @@ impl ArgumentView {
             .map(|node| project_node(graph, source_map, node))
             .collect();
 
-        let edges = nodes
-            .iter()
+        let edges = graph
+            .nodes()
             .flat_map(|node| {
-                node.children.iter().map(|child| ViewEdge {
-                    parent: node.id.clone(),
-                    child: child.clone(),
+                graph.edges(node).into_iter().map(move |edge| ViewEdge {
+                    parent: graph.id(node).to_owned(),
+                    child: graph.id(edge.target).to_owned(),
+                    kind: edge.kind,
                 })
             })
             .collect();
@@ -228,7 +242,7 @@ fn project_node(graph: &Graph<'_>, source_map: &SourceMap, node: NodeId) -> View
         evidence: evidence_of(block),
         deadline: deadline_of(block),
         children: block
-            .children()
+            .supporters()
             .iter()
             .map(|child| child.id.value.clone())
             .collect(),
@@ -249,12 +263,12 @@ fn comments_of(block: &Block<RenderedDescription>) -> NodeComments {
     }
     match block {
         Block::Objective(objective) => {
-            put(Property::Children, objective.children_comment.as_ref());
+            put(Property::Children, objective.supporters_comment.as_ref());
             let promote = objective.deadline.as_ref().and_then(|d| d.promote.as_ref());
             put(Property::Promote, promote.and_then(|p| p.comment.as_ref()));
         }
         Block::Structure(structure) => {
-            put(Property::Children, structure.children_comment.as_ref());
+            put(Property::Children, structure.supporters_comment.as_ref());
         }
         Block::Bind(bind) => {
             let property = match bind.source.value {
@@ -272,7 +286,7 @@ fn comments_of(block: &Block<RenderedDescription>) -> NodeComments {
         block: block.common().comment.as_ref().map(Comment::text),
         properties,
         children: block
-            .children()
+            .supporters()
             .iter()
             .filter_map(|child| {
                 let comment = child.comment.as_ref()?;

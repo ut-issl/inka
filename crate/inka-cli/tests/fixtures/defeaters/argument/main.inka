@@ -1,0 +1,91 @@
+// The orbit is kept, and what argues against it is answered.
+objective orbit_kept {
+    ```
+    The satellite keeps its orbit for the mission lifetime
+    ```
+    supporters:
+        thrust_sufficient,
+        propellant_sufficient,
+        // Shared with the answer to the drag counterclaim.
+        drag_model_valid
+    // What a reviewer raised at the design review.
+    defeaters:
+        // Raised against the whole claim.
+        drag_underestimated
+    until: P1
+    promote: structure
+}
+
+structure thrust_sufficient {
+    ```
+    The thruster delivers the impulse each manoeuvre needs
+    ```
+    supporters: thruster_qualified
+    defeaters: valve_sticks
+}
+
+bind thruster_qualified {
+    ```
+    The qualification firing reaches the rated impulse
+    ```
+    test: "tests/thruster.rs::rated_impulse"
+    defeaters: test_at_room_temperature
+}
+
+fiat propellant_sufficient {
+    ```
+    The loaded propellant covers every planned manoeuvre
+    ```
+    defeaters: leak_rate_unknown
+    until: P1
+    promote: bind
+}
+
+fiat drag_model_valid {
+    ```
+    The drag model matches the tracking data of comparable satellites
+    ```
+}
+
+// A counterclaim, decomposed like any other claim.
+structure drag_underestimated {
+    ```
+    Drag at solar maximum is higher than the budget assumes
+    ```
+    supporters: solar_maximum_in_lifetime
+    defeaters:
+        // The same block that supports the objective answers this one.
+        drag_model_valid,
+        margin_covers_solar_maximum
+}
+
+fiat solar_maximum_in_lifetime {
+    ```
+    The mission lifetime includes a solar maximum
+    ```
+}
+
+bind margin_covers_solar_maximum {
+    ```
+    The propellant margin covers the drag at solar maximum
+    ```
+    veriq: "orbit.verify_drag_margin"
+}
+
+fiat valve_sticks {
+    ```
+    The thruster valve sticks after long storage
+    ```
+}
+
+fiat test_at_room_temperature {
+    ```
+    The firing was done at room temperature only
+    ```
+}
+
+fiat leak_rate_unknown {
+    ```
+    The leak rate of the tank has not been measured
+    ```
+}

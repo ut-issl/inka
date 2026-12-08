@@ -2,14 +2,15 @@
 //!
 //! Each discharge mode has its own block type, and [`Block`] provides the
 //! common enum over them. This makes invalid combinations, such as a fiat with
-//! children or a structure with a source, unrepresentable in the AST.
+//! supporters or a structure with a source, unrepresentable in the AST.
 //!
 //! The AST preserves the parsed source structure only. Operations such as
 //! interpolation, hashing, and evidence matching are handled by later passes.
 //! Source locations used for diagnostics are represented with [`Spanned`].
 //!
 //! Comments are part of the tree: each one sits on the element it is attached
-//! to — a block, one of its properties, or one child entry — as a [`Comment`].
+//! to — a block, one of its properties, or one entry of a `supporters:` or
+//! `defeaters:` list — as a [`Comment`].
 //!
 //! Block types are generic over their description type `D`, which encodes the
 //! processing stage: [`Description`] (the default) holds the raw fence text
@@ -41,17 +42,33 @@ impl<D> Block<D> {
         }
     }
 
-    /// Returns the child entries of the block.
+    /// Returns the entries of the block's `supporters:` list.
     ///
-    /// Bind and fiat blocks are leaves by construction, so they yield an
-    /// empty slice rather than an `Option`.
+    /// Bind and fiat blocks take no supporters by construction, so they yield
+    /// an empty slice rather than an `Option`.
     #[must_use]
-    pub fn children(&self) -> &[ChildEntry] {
+    pub fn supporters(&self) -> &[ListEntry] {
         match self {
-            Block::Objective(b) => &b.children,
-            Block::Structure(b) => &b.children,
+            Block::Objective(b) => &b.supporters,
+            Block::Structure(b) => &b.supporters,
             Block::Bind(_) | Block::Fiat(_) => &[],
         }
+    }
+
+    /// Returns the entries of the block's `defeaters:` list, which a block of
+    /// any mode may carry; empty when the block has none.
+    #[must_use]
+    pub fn defeaters(&self) -> &[ListEntry] {
+        self.common()
+            .defeaters
+            .as_ref()
+            .map_or(&[], |defeaters| &defeaters.entries)
+    }
+
+    /// Returns every entry the block lists: its supporters, then its
+    /// defeaters. This is every place a block names another.
+    pub fn references(&self) -> impl Iterator<Item = &ListEntry> {
+        self.supporters().iter().chain(self.defeaters())
     }
 
     /// Returns the block's `until:` annotation, whichever mode carries it.
@@ -79,14 +96,14 @@ impl<D> Block<D> {
             Block::Objective(b) => Block::Objective(ObjectiveBlock {
                 common: b.common.with_description(description),
                 deadline: b.deadline,
-                children: b.children,
-                children_comment: b.children_comment,
+                supporters: b.supporters,
+                supporters_comment: b.supporters_comment,
             }),
             Block::Structure(b) => Block::Structure(StructureBlock {
                 common: b.common.with_description(description),
                 deadline: b.deadline,
-                children: b.children,
-                children_comment: b.children_comment,
+                supporters: b.supporters,
+                supporters_comment: b.supporters_comment,
             }),
             Block::Bind(b) => Block::Bind(BindBlock {
                 common: b.common.with_description(description),
@@ -113,6 +130,8 @@ pub struct BlockCommon<D = Description> {
     pub description: D,
     /// The comment attached to the block itself.
     pub comment: Option<Comment>,
+    /// The block's `defeaters:` property, when it has one.
+    pub defeaters: Option<Defeaters>,
     /// Span covering the entire block, from the mode keyword through the
     /// closing brace.
     pub span: Span,
@@ -127,6 +146,7 @@ impl<D> BlockCommon<D> {
             tags: self.tags,
             description,
             comment: self.comment,
+            defeaters: self.defeaters,
             span: self.span,
         }
     }
@@ -191,12 +211,26 @@ impl Comment {
     }
 }
 
-/// One entry of a `children:` list: the referenced block and the comment
-/// attached to the entry.
+/// One entry of a `supporters:` or `defeaters:` list: the referenced block
+/// and the comment attached to the entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ChildEntry {
-    /// The child reference, namespace-qualified exactly as written.
+pub struct ListEntry {
+    /// The reference, namespace-qualified exactly as written.
     pub id: Spanned<String>,
+    pub comment: Option<Comment>,
+}
+
+/// A `defeaters:` property: the nodes that argue against the block.
+///
+/// The entries are ordinary blocks. That they are defeaters here is decided
+/// by this list naming them, not by anything on the blocks themselves.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Defeaters {
+    /// Span of the property name, which is where a finding about the property
+    /// as a whole points.
+    pub keyword: Span,
+    pub entries: Vec<ListEntry>,
+    /// The comment attached to the `defeaters:` property.
     pub comment: Option<Comment>,
 }
 
@@ -269,19 +303,23 @@ pub enum SourceRef {
 pub struct ObjectiveBlock<D = Description> {
     pub common: BlockCommon<D>,
     pub deadline: Option<ObjectiveDeadline>,
-    pub children: Vec<ChildEntry>,
-    /// The comment attached to the `children:` property.
-    pub children_comment: Option<Comment>,
+    /// The entries of `supporters:`, which a block may still spell
+    /// `children:`; the tree does not keep which spelling was used.
+    pub supporters: Vec<ListEntry>,
+    /// The comment attached to the `supporters:` property.
+    pub supporters_comment: Option<Comment>,
 }
 
-/// A proposition discharged by decomposition into child blocks.
+/// A proposition discharged by decomposition into its supporters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StructureBlock<D = Description> {
     pub common: BlockCommon<D>,
     pub deadline: Option<Deadline>,
-    pub children: Vec<ChildEntry>,
-    /// The comment attached to the `children:` property.
-    pub children_comment: Option<Comment>,
+    /// The entries of `supporters:`, which a block may still spell
+    /// `children:`; the tree does not keep which spelling was used.
+    pub supporters: Vec<ListEntry>,
+    /// The comment attached to the `supporters:` property.
+    pub supporters_comment: Option<Comment>,
 }
 
 /// A proposition discharged by reference to machine-verifiable evidence.
@@ -296,7 +334,7 @@ pub struct BindBlock<D = Description> {
 
 /// A proposition accepted without further argument.
 ///
-/// Fiat blocks are always leaves.
+/// A fiat block takes no supporters.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FiatBlock<D = Description> {
     pub common: BlockCommon<D>,

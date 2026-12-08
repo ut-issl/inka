@@ -630,6 +630,7 @@ pub fn decide<S: Storage>(
 mod tests {
     use super::*;
 
+    use crate::graph::EdgeKind;
     use crate::storage::InMemory;
     use crate::view::{Deadline, Evidence, NodeComments, ViewEdge};
 
@@ -667,6 +668,7 @@ mod tests {
                 parent.children.iter().map(|child| ViewEdge {
                     parent: parent.id.clone(),
                     child: child.clone(),
+                    kind: EdgeKind::Supporter,
                 })
             })
             .collect();

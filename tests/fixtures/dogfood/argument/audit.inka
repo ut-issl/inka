@@ -4,7 +4,7 @@ structure records_auditable {
     ```
     A third party can mechanically verify, for the approval state at any commit, who approved what, and under which policy and phase
     ```
-    children:
+    supporters:
         target_unswappable,
         approver_unforgeable,
         log_tamper_evident,
@@ -16,7 +16,7 @@ structure target_unswappable {
     ```
     Swapping an approval record's target (pretending an approval covers different content) is detected by checking the view_hash
     ```
-    children: local_view_hash_sound
+    supporters: local_view_hash_sound
 }
 
 // approver_unforgeable is the value-interpolation example; sig_scheme is defined

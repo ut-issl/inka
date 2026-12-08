@@ -1,7 +1,7 @@
 //! Completion: what may be typed at the cursor, from the text around it.
 //!
 //! Completion runs while the text is being written, which is exactly when it
-//! does not parse — a `children:` list ending in a comma, a block without its
+//! does not parse — a `supporters:` list ending in a comma, a block without its
 //! required properties yet. So unlike every other request this one never
 //! loads the project. The context comes from lexing the text *before* the
 //! cursor, which is well-formed far more often than the whole file; the
@@ -13,9 +13,10 @@
 //!
 //! - between blocks: the mode keywords;
 //! - where a property may start: the properties the block's mode allows and
-//!   it does not have yet;
-//! - after `children:` or a `,` in that list: the ids of other blocks, minus
-//!   the objective and the ones already listed;
+//!   it does not have yet — `defeaters` among them only in a project whose
+//!   format has it;
+//! - after `supporters:` or `defeaters:`, or a `,` in such a list: the ids of
+//!   other blocks, minus the objective and the ones the block already lists;
 //! - after `until:`: the phases of `phases.order`;
 //! - after `promote:`: the modes the block may promote to;
 //! - inside a description, after `{$`: the value keys.
@@ -32,7 +33,7 @@ use lsp_types::{
 };
 
 use inka_core::lexer::{Lexer, Token, TokenKind};
-use inka_core::manifest::{Manifest, parse_manifest, require_running_version};
+use inka_core::manifest::{Format, Manifest, parse_manifest, require_running_version};
 use inka_core::normalize;
 use inka_core::source::{FileId, SourceFile, SourceMap};
 use inka_core::storage::ReadText;
@@ -41,7 +42,7 @@ use inka_core::values::load_values;
 use crate::position;
 
 /// The characters that open a completion by themselves: the colon ending a
-/// property name, the comma between children, and the `$` of `{$`.
+/// property name, the comma between list entries, and the `$` of `{$`.
 pub const TRIGGER_CHARACTERS: [&str; 3] = [":", ",", "$"];
 
 /// The lexer's message for a fence the text has not closed — before the
@@ -75,8 +76,8 @@ pub fn complete(
 
     let candidates = match context {
         Context::Keyword => keywords(),
-        Context::Property { mode, present } => property_names(mode, &present),
-        Context::Child { own, listed } => children(
+        Context::Property { mode, present } => property_names(mode, &present, format(root, reader)),
+        Context::Entry { own, listed } => entries(
             &inventory(root, path, file, offset, reader),
             own.as_deref(),
             &listed,
@@ -148,11 +149,12 @@ fn keywords() -> Vec<Candidate> {
         .collect()
 }
 
-/// The properties `mode` allows that `present` does not rule out, each
-/// inserted with its colon.
-fn property_names(mode: Mode, present: &[String]) -> Vec<Candidate> {
+/// The properties `mode` allows in a project of `format` that `present` does
+/// not rule out, each inserted with its colon.
+fn property_names(mode: Mode, present: &[String], format: Format) -> Vec<Candidate> {
     properties(mode)
         .iter()
+        .filter(|property| property.name != DEFEATERS.name || format.has_defeaters())
         .enumerate()
         .filter(|(_, property)| {
             !property
@@ -169,9 +171,9 @@ fn property_names(mode: Mode, present: &[String]) -> Vec<Candidate> {
         .collect()
 }
 
-/// The declared blocks a `children:` entry of `own` may still name: not the
+/// The declared blocks an entry of a list of `own` may still name: not the
 /// objective (the root has no parent), not `own` itself, not one `listed`.
-fn children(declared: &[Declared], own: Option<&str>, listed: &[String]) -> Vec<Candidate> {
+fn entries(declared: &[Declared], own: Option<&str>, listed: &[String]) -> Vec<Candidate> {
     declared
         .iter()
         .filter(|block| block.mode != Mode::Objective)
@@ -240,9 +242,9 @@ enum Context {
     Keyword,
     /// A property name in a block of `mode` that already has `present`.
     Property { mode: Mode, present: Vec<String> },
-    /// A `children:` entry of the block `own` (when its id was written),
-    /// which already lists `listed`.
-    Child {
+    /// An entry of a `supporters:` or `defeaters:` list of the block `own`
+    /// (when its id was written), which already lists `listed` in either.
+    Entry {
         own: Option<String>,
         listed: Vec<String>,
     },
@@ -292,10 +294,17 @@ struct Property {
     excluded_by: &'static [&'static str],
 }
 
-const CHILDREN: Property = Property {
-    name: "children",
+/// `children` is the earlier name of `supporters`: it is not offered, and a
+/// block that has it has its supporters.
+const SUPPORTERS: Property = Property {
+    name: "supporters",
     detail: "the nodes this one is discharged by",
-    excluded_by: &["children"],
+    excluded_by: &["supporters", "children"],
+};
+const DEFEATERS: Property = Property {
+    name: "defeaters",
+    detail: "the nodes that argue against this one",
+    excluded_by: &["defeaters"],
 };
 const UNTIL: Property = Property {
     name: "until",
@@ -318,13 +327,15 @@ const VERIQ: Property = Property {
     excluded_by: &["test", "veriq"],
 };
 
-/// The properties of a mode, in the order they are offered.
+/// The properties of a mode, in the order they are offered, which is the
+/// order the formatter writes them in. `DEFEATERS` is on every mode; whether
+/// the project's format has it is the caller's to ask.
 fn properties(mode: Mode) -> &'static [Property] {
     match mode {
-        Mode::Objective => &[CHILDREN, UNTIL, PROMOTE],
-        Mode::Structure => &[CHILDREN, UNTIL],
-        Mode::Bind => &[TEST, VERIQ, UNTIL],
-        Mode::Fiat => &[UNTIL, PROMOTE],
+        Mode::Objective => &[SUPPORTERS, DEFEATERS, UNTIL, PROMOTE],
+        Mode::Structure => &[SUPPORTERS, DEFEATERS, UNTIL],
+        Mode::Bind => &[TEST, VERIQ, DEFEATERS, UNTIL],
+        Mode::Fiat => &[DEFEATERS, UNTIL, PROMOTE],
     }
 }
 
@@ -461,7 +472,8 @@ struct Body {
     id: Option<String>,
     /// The properties written so far.
     present: Vec<String>,
-    /// The `children:` entries written so far.
+    /// The entries written so far, under `supporters:` and `defeaters:`
+    /// alike: a block names another in one of its lists at most.
     listed: Vec<String>,
     /// The property whose value is being read.
     property: Option<String>,
@@ -479,7 +491,7 @@ enum Last {
     Name(String),
     /// The colon after a property name.
     Colon(String),
-    /// A comma in a `children:` list.
+    /// A comma in a `supporters:` or `defeaters:` list.
     Comma,
     /// A value of the current property.
     Value,
@@ -499,8 +511,8 @@ impl Body {
         }
     }
 
-    fn in_children(&self) -> bool {
-        self.property.as_deref() == Some("children")
+    fn in_list(&self) -> bool {
+        self.property.as_deref().is_some_and(is_list)
     }
 
     /// Takes one token other than the closing brace.
@@ -513,7 +525,7 @@ impl Body {
             }
             TokenKind::Ident(name) => match self.last {
                 Last::Colon(_) | Last::Comma => {
-                    if self.in_children() {
+                    if self.in_list() {
                         self.listed.push(name.clone());
                     }
                     Last::Value
@@ -529,7 +541,7 @@ impl Body {
                 }
                 _ => Last::Other,
             },
-            TokenKind::Comma if self.last == Last::Value && self.in_children() => Last::Comma,
+            TokenKind::Comma if self.last == Last::Value && self.in_list() => Last::Comma,
             // `promote:` takes a mode, which lexes as its keyword.
             TokenKind::StringLiteral(_) if after_colon => Last::Value,
             _ if after_colon && Mode::of(kind).is_some() => Last::Value,
@@ -539,18 +551,18 @@ impl Body {
 
     fn context(self) -> Option<Context> {
         match self.last {
-            // A finished `children:` entry may be followed by a property
+            // A finished list entry may be followed by a property
             // just as well as by the comma the user has not typed.
             Last::Boundary | Last::Value => Some(Context::Property {
                 mode: self.mode,
                 present: self.present,
             }),
-            Last::Comma => Some(Context::Child {
+            Last::Comma => Some(Context::Entry {
                 own: self.id,
                 listed: self.listed,
             }),
             Last::Colon(property) => match property.as_str() {
-                "children" => Some(Context::Child {
+                name if is_list(name) => Some(Context::Entry {
                     own: self.id,
                     listed: self.listed,
                 }),
@@ -563,6 +575,12 @@ impl Body {
     }
 }
 
+/// Whether a property takes a list of block ids: `supporters:`, under either
+/// of its names, and `defeaters:`.
+fn is_list(property: &str) -> bool {
+    matches!(property, "supporters" | "children" | "defeaters")
+}
+
 /// A block an argument file declares, as far as its tokens tell.
 struct Declared {
     mode: Mode,
@@ -572,7 +590,7 @@ struct Declared {
 }
 
 /// Every block declared under `argument/`. Read from tokens, not parsed: a
-/// block still missing a required property is a perfectly good child to
+/// block still missing a required property is a perfectly good entry to
 /// offer. The open document is `file` (its current text); when the whole of
 /// it does not lex, the part before the cursor still does more often than
 /// not.
@@ -668,6 +686,15 @@ fn scratch_file() -> FileId {
 /// The project's manifest, when it reads and parses and this inka is the
 /// version it names. A project of another version offers nothing that is read
 /// from its files: this inka computes nothing for it.
+/// The format of the project, or the one a manifest without the key has
+/// when the manifest cannot be read.
+///
+/// Completion never loads the project, so it cannot ask `Project::format`;
+/// this is the same answer read from the manifest alone.
+fn format(root: &Path, reader: &dyn ReadText) -> Format {
+    manifest(root, reader).map_or_else(Format::default, |manifest| manifest.project.format)
+}
+
 fn manifest(root: &Path, reader: &dyn ReadText) -> Option<Manifest> {
     let text = reader.read_text(&root.join("inka.toml")).ok()?;
     require_running_version(&text).ok()?;
@@ -692,7 +719,7 @@ mod tests {
 
     #[allow(clippy::unnecessary_wraps)] // compared against `at_end`
     fn child(own: &str, listed: &[&str]) -> Option<Context> {
-        Some(Context::Child {
+        Some(Context::Entry {
             own: Some(own.to_owned()),
             listed: listed.iter().map(|name| (*name).to_owned()).collect(),
         })
@@ -739,8 +766,13 @@ mod tests {
 
     #[test]
     fn children_take_ids_after_the_colon_and_each_comma() {
+        assert_eq!(at_end(&format!("{HEAD}    supporters:")), child("s", &[]));
+        assert_eq!(
+            at_end(&format!("{HEAD}    supporters: le")),
+            child("s", &[])
+        );
+        // The earlier name of the list still takes ids.
         assert_eq!(at_end(&format!("{HEAD}    children:")), child("s", &[]));
-        assert_eq!(at_end(&format!("{HEAD}    children: le")), child("s", &[]));
         assert_eq!(
             at_end(&format!(
                 "{HEAD}    children:\n        a,\n        b,\n        "

@@ -3,9 +3,9 @@ source: crate/inka-cli/tests/check.rs
 expression: stderr
 ---
 Error: undefined reference `missing`
-   ╭─[ ./argument/main.inka:5:15 ]
+   ╭─[ ./argument/main.inka:5:17 ]
    │
- 5 │     children: missing
-   │               ───┬───  
-   │                  ╰───── undefined reference `missing`
+ 5 │     supporters: missing
+   │                 ───┬───  
+   │                    ╰───── undefined reference `missing`
 ───╯

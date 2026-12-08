@@ -8,14 +8,14 @@ objective root {
     ```
     the root claim
     ```
-    children: a
+    supporters: a
 }
 
 structure a {
     ```
     first half of a loop
     ```
-    children:
+    supporters:
         b,
         missing
 }
@@ -24,5 +24,5 @@ structure b {
     ```
     second half of a loop
     ```
-    children: a
+    supporters: a
 }

@@ -75,6 +75,12 @@ impl Format {
         }
     }
 
+    /// Whether a block of a project of this format may carry `defeaters:`.
+    #[must_use]
+    pub fn has_defeaters(self) -> bool {
+        matches!(self, Self::V2)
+    }
+
     /// Whether the format is still being built, so that a project asking for
     /// it is told its behaviour may change between releases.
     #[must_use]

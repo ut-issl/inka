@@ -623,126 +623,157 @@ ArgumentView {
         ViewEdge {
             parent: "approvals_meaningful",
             child: "description_is_contract",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "approvals_meaningful",
             child: "labels_cover_reality",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "approvals_meaningful",
             child: "policy_is_reviewable",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "approvals_meaningful",
             child: "queue_minimizes_friction",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "approvals_meaningful",
             child: "browser_review_sound",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "browser_review_sound",
             child: "web_shows_whole_local_view",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "browser_review_sound",
             child: "web_binds_hash_on_screen",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "browser_review_sound",
             child: "web_identity_is_servers",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "browser_review_sound",
             child: "web_only_own_pages_record",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "description_is_contract",
             child: "lint_flags_leaky_contracts",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "description_is_contract",
             child: "approvers_follow_norm",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "edit_cost_proportional",
             child: "invalidation_exact",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "edit_cost_proportional",
             child: "surface_edits_free",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "inka_ok",
             child: "edit_cost_proportional",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "inka_ok",
             child: "approvals_meaningful",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "inka_ok",
             child: "records_auditable",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "inka_ok",
             child: "truth_validity_separated",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "invalidation_exact",
             child: "local_view_binding",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "invalidation_exact",
             child: "local_view_hash_sound",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "invalidation_exact",
             child: "hash_vectors_replay",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "records_auditable",
             child: "target_unswappable",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "records_auditable",
             child: "approver_unforgeable",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "records_auditable",
             child: "log_tamper_evident",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "records_auditable",
             child: "eval_reproducible",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "records_auditable",
             child: "git_hosting_intact",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "surface_edits_free",
             child: "local_view_hash_sound",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "surface_edits_free",
             child: "id_not_in_contract",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "target_unswappable",
             child: "local_view_hash_sound",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "truth_validity_separated",
             child: "verification_truth_by_machine",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "truth_validity_separated",
             child: "bind_validity_by_human",
+            kind: Supporter,
         },
         ViewEdge {
             parent: "truth_validity_separated",
             child: "assumptions_surfaced",
+            kind: Supporter,
         },
     ],
     roots: [

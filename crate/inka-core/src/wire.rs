@@ -37,7 +37,7 @@ use crate::review::{
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
 use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
-use crate::view::{ArgumentView, Mode, ViewNode};
+use crate::view::{ArgumentView, Mode};
 
 /// What one request for a project answers with.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -88,9 +88,12 @@ pub struct NodeData {
     pub tags: Vec<String>,
     /// Whether the node is one of [`Snapshot::roots`].
     pub root: bool,
-    /// Direct parents, in sorted block-ID order.
+    /// Direct parents — the nodes that list this one, under either list — in
+    /// sorted block-ID order.
     pub parents: Vec<String>,
-    /// Direct children, in the order the block declares them.
+    /// Direct children: the nodes this one lists, its supporters and then
+    /// its defeaters, each in the order the block declares them. Which list
+    /// a child is in is in [`NodeData::local`].
     pub children: Vec<String>,
     /// How many distinct nodes lie below this one.
     pub below: u32,
@@ -495,7 +498,10 @@ pub(crate) fn snapshot(
                     .iter()
                     .map(|&parent| view.nodes[parent].id.clone())
                     .collect(),
-                children: node.children.clone(),
+                children: relations.children[index]
+                    .iter()
+                    .map(|&child| view.nodes[child].id.clone())
+                    .collect(),
                 below: count(below.len()),
                 blamed_below: count(blamed_below),
                 status,
@@ -610,10 +616,16 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
 
 /// The edges of a view by node index — a node's index being its position in
 /// sorted block-ID order.
+///
+/// They are the view's typed edges, of both lists: what a node lists as a
+/// defeater is below it as what it lists as a supporter is, so that the page
+/// reaches every node `inka check` reaches. A node's own `children` are its
+/// supporters alone, and are not what is read here.
 struct Relations {
     /// Each node's direct parents, ascending.
     parents: Vec<Vec<usize>>,
-    /// Each node's direct children, in declaration order.
+    /// Each node's direct children: its supporters, then its defeaters, in
+    /// declaration order, each once.
     children: Vec<Vec<usize>>,
 }
 
@@ -627,21 +639,26 @@ impl Relations {
             .enumerate()
             .map(|(index, node)| (node.id.as_str(), index))
             .collect();
-        let children: Vec<Vec<usize>> = view
-            .nodes
-            .iter()
-            .map(|node: &ViewNode| {
-                node.children
-                    .iter()
-                    .filter_map(|child| index_of.get(child.as_str()).copied())
-                    .collect()
-            })
-            .collect();
-        let mut parents = vec![Vec::new(); children.len()];
-        for (parent, below) in children.iter().enumerate() {
-            for &child in below {
+        // The view enumerates its edges parent by parent in node order, and
+        // within a parent its supporters before its defeaters, so pushing in
+        // that order gives both lists the order they are documented in.
+        let mut children: Vec<Vec<usize>> = vec![Vec::new(); view.nodes.len()];
+        let mut parents: Vec<Vec<usize>> = vec![Vec::new(); view.nodes.len()];
+        for edge in &view.edges {
+            let (Some(&parent), Some(&child)) = (
+                index_of.get(edge.parent.as_str()),
+                index_of.get(edge.child.as_str()),
+            ) else {
+                continue;
+            };
+            // A block may name one block in both lists: one child, once.
+            if !children[parent].contains(&child) {
+                children[parent].push(child);
                 parents[child].push(parent);
             }
+        }
+        for parents in &mut parents {
+            parents.sort_unstable();
         }
         Self { parents, children }
     }
@@ -1174,6 +1191,79 @@ mod tests {
         assert_eq!(snapshot.roots, ["root"]);
         assert_eq!(snapshot.unreachable_roots, ["stray"]);
         assert_eq!(node(&snapshot, "under").parents, ["stray"]);
+    }
+
+    #[test]
+    fn a_node_only_a_defeaters_list_names_is_below_the_node_that_lists_it() {
+        // Arrange: a project of format 2 whose root is argued against by
+        // `doubt`, which is answered by `answer`; nothing supports either.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        fs::write(
+            dir.path().join("inka.toml"),
+            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+        )
+        .expect("the manifest is written");
+        fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
+        fs::write(
+            dir.path().join("argument/a.inka"),
+            "objective root {\n    ```\n    root holds\n    ```\n    supporters: leaf\n    \
+             defeaters: doubt\n}\n\n\
+             fiat leaf {\n    ```\n    leaf holds\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    doubt holds\n    ```\n    defeaters: answer\n}\n\n\
+             fiat answer {\n    ```\n    answer holds\n    ```\n}\n",
+        )
+        .expect("the argument is written");
+
+        // Act
+        let snapshot = snapshot_of(dir.path());
+
+        // Assert: `inka check` reaches both, and so does the page — neither
+        // is a root of its own, each has the node that lists it as a parent,
+        // and both count among what lies below the root.
+        assert_eq!(snapshot.roots, ["root"]);
+        assert_eq!(snapshot.unreachable_roots, Vec::<String>::new());
+        assert_eq!(node(&snapshot, "doubt").parents, ["root"]);
+        assert_eq!(node(&snapshot, "answer").parents, ["doubt"]);
+        assert_eq!(node(&snapshot, "root").children, ["leaf", "doubt"]);
+        assert_eq!(node(&snapshot, "doubt").children, ["answer"]);
+        assert_eq!(node(&snapshot, "root").below, 3);
+        // Parents before children over the edges of both lists; among the
+        // nodes ready together, block-ID order: `answer` follows `doubt`.
+        assert_eq!(snapshot.order, ["root", "doubt", "answer", "leaf"]);
+    }
+
+    #[test]
+    fn a_node_named_in_both_lists_of_one_block_is_its_child_once() {
+        // Arrange: no objective reaches `orphan`, so it may name `x` in both
+        // of its lists and the project still checks, with the warning.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        fs::write(
+            dir.path().join("inka.toml"),
+            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+        )
+        .expect("the manifest is written");
+        fs::create_dir(dir.path().join("argument")).expect("the argument directory is created");
+        fs::write(
+            dir.path().join("argument/a.inka"),
+            "objective root {\n    ```\n    root holds\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    leaf holds\n    ```\n}\n\n\
+             structure orphan {\n    ```\n    orphan holds\n    ```\n    supporters: x\n    \
+             defeaters: x\n}\n\n\
+             fiat x {\n    ```\n    x holds\n    ```\n}\n",
+        )
+        .expect("the argument is written");
+
+        // Act
+        let snapshot = snapshot_of(dir.path());
+
+        // Assert: two edges of the view, one relation of the page — the
+        // parent lists the child once, the child has the parent once, one
+        // node lies below, and each node is in the order once.
+        assert_eq!(node(&snapshot, "orphan").children, ["x"]);
+        assert_eq!(node(&snapshot, "x").parents, ["orphan"]);
+        assert_eq!(node(&snapshot, "orphan").below, 1);
+        assert_eq!(snapshot.unreachable_roots, ["orphan"]);
+        assert_eq!(snapshot.order, ["orphan", "root", "leaf", "x"]);
     }
 
     #[test]
