@@ -4952,12 +4952,14 @@ fiat leaf {
         assert_eq!(records.lines().count(), 2);
         assert!(!records.contains("fiat:leaf"), "{records}");
         // The view of the decision that failed is written before its
-        // record, and a write that fails part way is not undone: the view
-        // is left in the store, a valid one that no record names.
+        // record, and a write that fails part way is put back: the view is
+        // not left in the store, and the error says that nothing was
+        // written.
         let views = || fs::read_dir(store.join("views")).expect("lists").count();
-        assert_eq!(views(), 3, "the view of the failed decision is there too");
-        // What is left is harmless: the store checks, and the leaf is
-        // recorded by the next session.
+        assert_eq!(views(), 2, "the view of the failed decision is put back");
+        assert!(err.contains("; nothing was written\n"), "{err}");
+        // The store checks, and the leaf is recorded by the next session,
+        // which stores its view.
         let checked = records::check(dir.path(), inka_core::manifest::Format::V2);
         assert_eq!(checked.errors.len(), 0, "{checked:?}");
         let transcript = walked("alice", dir.path(), "a\n");
