@@ -351,8 +351,10 @@ impl<'p> Graph<'p> {
     /// The supporters of a node, in the order the block declares them.
     ///
     /// Reads the block's own list rather than petgraph's edge storage:
-    /// declaration order is then self-evident, and `build` guarantees every
-    /// reference resolves.
+    /// declaration order is then self-evident. In a graph [`Graph::build`]
+    /// returned, every entry resolves and none is repeated. In the graph of
+    /// a [`UsableGraph`] an entry is read the way the edges were made: one
+    /// that names nothing is left out, and so is one repeated in the list.
     #[must_use]
     pub fn children(&self, node: NodeId) -> Vec<NodeId> {
         self.resolve(self.block(node).supporters())
@@ -377,10 +379,17 @@ impl<'p> Graph<'p> {
             .collect()
     }
 
+    /// The nodes one list names, in its order: the edges construction made
+    /// from the list. An entry that names nothing gave no edge, and an
+    /// entry repeated in the list gave none beyond the first; neither
+    /// occurs in a graph that built without errors, where this is the list
+    /// as written.
     fn resolve(&self, entries: &[crate::ast::ListEntry]) -> Vec<NodeId> {
+        let mut seen: HashSet<NodeId> = HashSet::new();
         entries
             .iter()
-            .map(|entry| self.index[entry.id.value.as_str()])
+            .filter_map(|entry| self.index.get(entry.id.value.as_str()).copied())
+            .filter(|&node| seen.insert(node))
             .collect()
     }
 
@@ -661,6 +670,10 @@ impl<'p> Graph<'p> {
 ///   lists it stays a node, and so do its other entries' edges.
 /// - **A reference repeated in one list.** The first entry gives the edge,
 ///   the repeated one nothing. No edge is lost.
+///
+/// The graph answers its lists accordingly: [`Graph::children`],
+/// [`Graph::defeaters`] and [`Graph::edges`] leave out an entry that names
+/// nothing and an entry repeated in its list, and keep the declared order.
 ///
 /// [`UsableGraph::side`] answers a side only where these choices cannot
 /// have made it wrong:
@@ -1841,6 +1854,118 @@ fiat shared {
                 ("root", Some(Side::Pro)),
                 ("claim", Some(Side::Pro)),
                 ("doubt", Some(Side::Con)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_lists_of_a_usable_graph_are_the_edges_it_was_built_with() {
+        // Arrange: `root` repeats an entry in each list, names `ghost`,
+        // which no block defines, and names `claim` in both lists.
+        let blocks = blocks(
+            &[
+                block(
+                    "objective",
+                    "root",
+                    &["claim", "ghost", "other", "claim"],
+                    &["doubt", "doubt", "claim"],
+                ),
+                block("fiat", "claim", &[], &[]),
+                block("fiat", "other", &[], &[]),
+                block("fiat", "doubt", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+        let graph = usable.graph();
+        let root = graph.node("root").expect("root should exist");
+
+        // Assert: each list without the entry that names nothing and
+        // without repeats, the first entry kept, in declared order. The
+        // two lists stay apart: `claim` is in both.
+        assert_eq!(usable.errors().len(), 3, "{:?}", usable.errors());
+        assert_eq!(ids(graph, &graph.children(root)), ["claim", "other"]);
+        assert_eq!(ids(graph, &graph.defeaters(root)), ["doubt", "claim"]);
+        let edges: Vec<(EdgeKind, &str)> = graph
+            .edges(root)
+            .into_iter()
+            .map(|edge| (edge.kind, graph.id(edge.target)))
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                (EdgeKind::Supporter, "claim"),
+                (EdgeKind::Supporter, "other"),
+                (EdgeKind::Defeater, "doubt"),
+                (EdgeKind::Defeater, "claim"),
+            ]
+        );
+        let claim = graph.node("claim").expect("claim should exist");
+        assert_eq!(ids(graph, &graph.parents(claim)), ["root"]);
+    }
+
+    #[test]
+    fn a_block_no_objective_reaches_has_no_side_in_a_usable_graph() {
+        // Arrange: a graph with an error, in which nothing lists `orphan`
+        // and only the unlisted `apart` lists `under`.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["claim", "ghost"], &[]),
+                block("fiat", "claim", &[], &[]),
+                block("fiat", "orphan", &[], &[]),
+                block("structure", "apart", &["under"], &[]),
+                block("fiat", "under", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+
+        // Assert
+        assert_eq!(usable.errors().len(), 1, "{:?}", usable.errors());
+        assert_eq!(
+            usable_sides(&usable, &["root", "claim", "orphan", "apart", "under"]),
+            [
+                ("root", Some(Side::Pro)),
+                ("claim", Some(Side::Pro)),
+                ("orphan", None),
+                ("apart", None),
+                ("under", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_reached_on_both_sides_has_no_side_in_a_usable_graph() {
+        // Arrange: `shared` supports `root`, on the pro side, and `doubt`,
+        // on the con side. `twin` is defined twice and lists nothing, so
+        // `shared` is below no definition of a duplicated id.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["shared", "twin"], &["doubt"]),
+                block("structure", "doubt", &["shared"], &[]),
+                block("fiat", "shared", &[], &[]),
+                block("fiat", "twin", &[], &[]),
+                block("fiat", "twin", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+
+        // Assert: the blocks around `shared` have their sides.
+        assert_eq!(usable.errors().len(), 1, "{:?}", usable.errors());
+        assert_eq!(
+            usable_sides(&usable, &["root", "doubt", "shared", "twin"]),
+            [
+                ("root", Some(Side::Pro)),
+                ("doubt", Some(Side::Con)),
+                ("shared", None),
+                ("twin", None),
             ]
         );
     }
