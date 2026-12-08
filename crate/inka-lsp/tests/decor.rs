@@ -551,14 +551,18 @@ fn all_hints(client: &Client, id: i32, uri: &Uri) -> Vec<(Position, String)> {
 }
 
 #[test]
-fn a_duplicated_id_leaves_no_side_hint_and_keeps_the_entry_hints() {
-    // Arrange: a project of format 2 that defines `twin` twice, so the graph
-    // does not build.
+fn a_duplicated_id_takes_the_side_hint_from_its_definitions_and_the_blocks_below_them() {
+    // Arrange: a project of format 2 that defines `mid` twice, so the graph
+    // does not build. The first definition lists `first`, the second
+    // `second`; `kept` and `doubt` are listed by `root` alone.
     let text = [
-        block("objective", "root", "leaf, twin", ""),
-        block("fiat", "leaf", "", ""),
-        block("fiat", "twin", "", ""),
-        block("fiat", "twin", "", ""),
+        block("objective", "root", "mid, kept", "doubt"),
+        block("structure", "mid", "first", ""),
+        block("structure", "mid", "second", ""),
+        block("fiat", "first", "", ""),
+        block("fiat", "second", "", ""),
+        block("fiat", "kept", "", ""),
+        block("fiat", "doubt", "", ""),
     ]
     .concat();
     let (_temp, paths) = project_v2(&[("a.inka", &text)]);
@@ -567,21 +571,36 @@ fn a_duplicated_id_leaves_no_side_hint_and_keeps_the_entry_hints() {
     // Act
     let hints = all_hints(&client, 2, &uri_of(&paths[0]));
 
-    // Assert: no block carries a side, and the entry naming the one
-    // definition of `leaf` keeps its hint. The entry naming `twin` has
-    // none, as it had before sides were hinted.
-    assert_eq!(hints, [(Position::new(4, 18), "leaf".to_owned())]);
+    // Assert: the blocks no definition of `mid` leads to keep their side.
+    // Neither definition of `mid` (lines 7 and 13) carries one, nor do
+    // `first` (line 19) and `second` (line 24) below them. The entries
+    // naming a block defined once keep their hints; the one naming `mid`
+    // has none, as it had before sides were hinted.
+    assert_eq!(
+        hints,
+        [
+            (Position::new(0, 0), "(pro)".to_owned()), // objective root
+            (Position::new(4, 23), "kept".to_owned()),
+            (Position::new(5, 18), "doubt".to_owned()),
+            (Position::new(11, 19), "first".to_owned()),
+            (Position::new(17, 20), "second".to_owned()),
+            (Position::new(29, 0), "(pro)".to_owned()), // fiat kept
+            (Position::new(34, 0), "(con)".to_owned()), // fiat doubt
+        ]
+    );
 
     client.shutdown();
 }
 
 #[test]
-fn a_reference_to_nothing_leaves_no_side_hint_and_keeps_the_entry_hints() {
+fn a_reference_to_nothing_takes_no_side_hint_away() {
     // Arrange: a project of format 2 whose root lists `ghost`, which no
-    // block defines, so the graph does not build.
+    // block defines, so the graph does not build. No block lists `lost`.
     let text = [
-        block("objective", "root", "leaf, ghost", ""),
+        block("objective", "root", "leaf, ghost", "doubt"),
         block("fiat", "leaf", "", ""),
+        block("fiat", "doubt", "", ""),
+        block("fiat", "lost", "", ""),
     ]
     .concat();
     let (_temp, paths) = project_v2(&[("a.inka", &text)]);
@@ -590,9 +609,20 @@ fn a_reference_to_nothing_leaves_no_side_hint_and_keeps_the_entry_hints() {
     // Act
     let hints = all_hints(&client, 2, &uri_of(&paths[0]));
 
-    // Assert: no block carries a side, and the entry naming `leaf` keeps
-    // its hint.
-    assert_eq!(hints, [(Position::new(4, 18), "leaf".to_owned())]);
+    // Assert: every block a defined entry leads to carries its side, and
+    // the entries naming them keep their hints. `lost` (line 17), which no
+    // objective reaches, has no side: the entry that names nothing is not
+    // taken to mean it.
+    assert_eq!(
+        hints,
+        [
+            (Position::new(0, 0), "(pro)".to_owned()), // objective root
+            (Position::new(4, 18), "leaf".to_owned()),
+            (Position::new(5, 18), "doubt".to_owned()),
+            (Position::new(7, 0), "(pro)".to_owned()), // fiat leaf
+            (Position::new(12, 0), "(con)".to_owned()), // fiat doubt
+        ]
+    );
 
     client.shutdown();
 }

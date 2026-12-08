@@ -7,7 +7,7 @@
 //!
 //! Each block carries its side before its keyword, `(pro)` or `(con)`: the
 //! side follows from the graph and is written nowhere in the source. The
-//! core decides it ([`Graph::side`]); nothing here walks an edge.
+//! core decides it ([`Graph::build_usable`]); nothing here walks an edge.
 //!
 //! VS Code caps the *combined* label length of every hint on one line
 //! (`editor.inlayHints.maximumLength`, 43 by default) and drops the hints past
@@ -76,13 +76,18 @@ pub fn hints(project: &Project, file: FileId, start: usize, end: usize) -> Vec<I
 /// `[start, end]` byte range, as a hint before the keyword.
 ///
 /// A block the graph gives no side gets no hint: one reachable on both
-/// sides, which `check` rejects, and one no objective reaches. Nothing is
-/// hinted either while the graph does not build — a duplicated id or a
-/// reference to nothing, which diagnostics report — because the core
-/// answers sides for a built graph only.
+/// sides, which `check` rejects, and one no objective reaches.
+///
+/// While the graph does not build — a duplicated id or a reference to
+/// nothing, which diagnostics report — the hints are the sides the errors
+/// leave certain, as the core answers them ([`UsableGraph::side`]): a
+/// reference to nothing takes no hint away, and a duplicated id takes it
+/// from every definition of the id and from every block below one of them.
 ///
 /// Only a project whose format has `defeaters:` is hinted: without the
 /// list every block an objective reaches is on the pro side.
+///
+/// [`UsableGraph::side`]: inka_core::graph::UsableGraph::side
 fn sides(project: &Project, file: FileId, start: usize, end: usize) -> Vec<InlayHint> {
     if !project.format().has_defeaters() {
         return Vec::new();
@@ -90,17 +95,15 @@ fn sides(project: &Project, file: FileId, start: usize, end: usize) -> Vec<Inlay
     let Some(source) = project.source_map.file(file) else {
         return Vec::new();
     };
-    let Ok(graph) = Graph::build(&project.blocks) else {
-        return Vec::new();
-    };
+    let usable = Graph::build_usable(&project.blocks);
     let mut found = Vec::new();
-    for node in graph.nodes() {
+    for block in &project.blocks {
         // A block's span starts at its mode keyword.
-        let span = graph.block(node).common().span;
+        let span = block.common().span;
         if span.file_id != file || span.start < start || span.start > end {
             continue;
         }
-        let Some(side) = graph.side(node) else {
+        let Some(side) = usable.side(&block.common().id.value) else {
             continue;
         };
         found.push(InlayHint {
