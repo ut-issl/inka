@@ -238,19 +238,36 @@ pub fn store_view<S: Storage>(
 ///
 /// # The views
 ///
-/// A stored view is published once and never rewritten. A view whose file
-/// is not there is written with the records. One whose file is there is
-/// read and held against its name: when it recomputes to it, it is this
-/// view, and it is left as it is; when it does not, that is an error, the
-/// file is left as it is, and nothing is recorded. The read is part of the
-/// condition, so a file that appears under the name between the read and
-/// the write stops the write.
+/// A stored view is published once and never rewritten, so what is
+/// published must be right: each view handed over is recomputed first, and
+/// one that does not hash to the name it would be stored under, or that is
+/// no local view at all, is refused before anything is read or written.
+///
+/// A view whose file is not there is written with the records. One whose
+/// file is there is read and held against its name: when it recomputes to
+/// it, it is this view, and it is left as it is; when it does not, that is
+/// an error, the file is left as it is, and nothing is recorded. The read
+/// is part of the condition, so a file that appears under the name between
+/// the read and the write stops the write.
+///
+/// # A write that fails part way
+///
+/// The files are written one after another, the views first. In a working
+/// tree a failure in between — the records directory cannot be written,
+/// say — can therefore leave a view stored and no record that names it,
+/// never the other way round. Such a view is valid, is what a later write
+/// of the same view finds and leaves as it is, and is harmless: nothing
+/// counts a view. The storage the write went through has then read a
+/// project that is no longer the one on disk, and is not written through
+/// again: the next operation reads the project anew.
 ///
 /// # Errors
 ///
 /// Returns [`StoreError::Read`] when the records directory cannot be listed
-/// or a file cannot be read, [`StoreError::BrokenView`] when the file under
-/// the name of a view does not hold that view, [`StoreError::Changed`] when
+/// or a file cannot be read, [`StoreError::MismatchedView`] when a view
+/// handed over does not hash to its name, [`StoreError::BrokenView`] when
+/// the file under the name of a view does not hold that view,
+/// [`StoreError::Changed`] when
 /// what was read has changed since, [`StoreError::Locked`] when another
 /// writer keeps the storage locked, and [`StoreError::Write`] when a
 /// directory or file cannot be created or written.
@@ -272,6 +289,19 @@ pub fn record<S: Storage>(
     // through one storage at once could each take the other's for part of
     // what it had read.
     let _one_at_a_time = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+
+    // Before anything else: a view is stored under the hash it has.
+    for (hash, view) in views {
+        let mismatched = |message: String| StoreError::MismatchedView {
+            path: view_file(records_dir, *hash),
+            message,
+        };
+        match view.view_hash() {
+            Ok(found) if found == *hash => {}
+            Ok(found) => return Err(mismatched(format!("its content hashes to {found}"))),
+            Err(error) => return Err(mismatched(format!("it is not a local view: {error}"))),
+        }
+    }
 
     // (path, content) of every file the write creates or replaces: the
     // views first, then the approver's file.

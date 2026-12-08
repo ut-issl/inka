@@ -2037,7 +2037,11 @@ fn a_view_and_its_record_are_written_together_and_a_stored_view_is_never_written
     let hash = local.view_hash();
     let stored = local.stored();
     let view_path = view_path(dir, hash);
-    let first = record(fields("iwata"));
+    // The record names the view it is written with.
+    let first = record(RecordFields {
+        view_hash: hash,
+        ..fields("iwata")
+    });
 
     // Act: one operation, a view and the record made on it.
     records::record(
@@ -2048,16 +2052,21 @@ fn a_view_and_its_record_are_written_together_and_a_stored_view_is_never_written
     )
     .expect("the view and the record are written");
 
-    // Assert: both are there.
-    let written = held(&storage, &view_path).expect("the view is stored");
+    // Assert: both are there, and they are linked: the view is found by
+    // the hash the persisted record names, and recomputes to it.
+    assert_eq!(held(&storage, &dir.join("iwata.jsonl")), Some(line(&first)));
+    let persisted = records::load_dir_with(dir, &storage).expect("the store loads");
+    assert_eq!(persisted, std::slice::from_ref(&first));
+    let named = persisted[0].view_hash();
+    let written =
+        held(&storage, &self::view_path(dir, named)).expect("the view the record names is stored");
     assert_eq!(
         serde_json::from_str::<StoredView>(&written)
             .expect("a stored view")
             .view_hash()
             .expect("it recomputes"),
-        hash
+        named
     );
-    assert_eq!(held(&storage, &dir.join("iwata.jsonl")), Some(line(&first)));
 
     // Act: the same view under the same name, spelled another way by hand,
     // and a second record on it.
@@ -2068,7 +2077,10 @@ fn a_view_and_its_record_are_written_together_and_a_stored_view_is_never_written
     for path in [view_path.clone(), dir.join("iwata.jsonl")] {
         fresh.put(&path, storage.get(&path).expect("the file is there"));
     }
-    let second = record(fields_of(Label::Hold));
+    let second = record(RecordFields {
+        view_hash: hash,
+        ..fields_of(Label::Hold)
+    });
     records::record(
         &fresh,
         dir,
@@ -2084,6 +2096,98 @@ fn a_view_and_its_record_are_written_together_and_a_stored_view_is_never_written
         held(&fresh, &dir.join("iwata.jsonl")),
         Some(format!("{}{}", line(&first), line(&second)))
     );
+}
+
+#[test]
+fn a_view_that_does_not_hash_to_the_name_it_is_given_is_not_published() {
+    // Arrange: an empty store, the hash of one view, and another view.
+    let storage = InMemory::new();
+    let dir = in_memory_store();
+    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let hash = local.view_hash();
+    let other = LocalView::fiat("something else", None)
+        .in_format(Format::V2)
+        .stored();
+    let entry = record(RecordFields {
+        view_hash: hash,
+        ..fields("iwata")
+    });
+
+    // Act: the pair is handed over, with a record and without.
+    let with_a_record = records::record(
+        &storage,
+        dir,
+        &[(hash, &other)],
+        std::slice::from_ref(&entry),
+    )
+    .expect_err("the view is not the one the hash names");
+    let alone = records::store_view(&storage, dir, hash, &other)
+        .expect_err("the view is not the one the hash names");
+
+    // Assert: refused, and nothing is written — a view published under a
+    // name it does not hash to would never be replaced.
+    for error in [&with_a_record, &alone] {
+        assert!(
+            matches!(error, StoreError::MismatchedView { path, .. } if *path == view_path(dir, hash)),
+            "{error}"
+        );
+        assert!(
+            error.to_string().contains("its content hashes to sha256:"),
+            "{error}"
+        );
+    }
+    assert_eq!(held(&storage, &view_path(dir, hash)), None);
+    assert_eq!(held(&storage, &dir.join("iwata.jsonl")), None);
+
+    // What is no local view at all is refused the same way: a bind without
+    // the interface hash it is hashed with.
+    let invalid = StoredView {
+        kind: Mode::Bind,
+        ..local.stored()
+    };
+    let error = records::record(
+        &storage,
+        dir,
+        &[(hash, &invalid)],
+        std::slice::from_ref(&entry),
+    )
+    .expect_err("it is not a local view");
+    assert!(
+        matches!(&error, StoreError::MismatchedView { .. }),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("it is not a local view"),
+        "{error}"
+    );
+    assert_eq!(held(&storage, &view_path(dir, hash)), None);
+    assert_eq!(held(&storage, &dir.join("iwata.jsonl")), None);
+
+    // One wrong view among several stops them all.
+    let second = LocalView::fiat("a second view", None).in_format(Format::V2);
+    let error = records::record(
+        &storage,
+        dir,
+        &[(second.view_hash(), &second.stored()), (hash, &other)],
+        std::slice::from_ref(&entry),
+    )
+    .expect_err("one of the views is wrong");
+    assert!(
+        matches!(error, StoreError::MismatchedView { .. }),
+        "{error}"
+    );
+    assert_eq!(held(&storage, &view_path(dir, second.view_hash())), None);
+
+    // The right pair is taken.
+    records::record(
+        &storage,
+        dir,
+        &[(hash, &local.stored())],
+        std::slice::from_ref(&entry),
+    )
+    .expect("the view hashes to its name");
+    assert!(held(&storage, &view_path(dir, hash)).is_some());
+    assert_eq!(held(&storage, &dir.join("iwata.jsonl")), Some(line(&entry)));
 }
 
 #[test]
@@ -2282,16 +2386,30 @@ fn a_write_to_a_working_tree_leaves_only_the_files_of_the_store_and_the_lock() {
     let records_dir = dir.path().join(RECORDS_DIR);
     let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
     let hash = local.view_hash();
+    let written = record(RecordFields {
+        view_hash: hash,
+        ..fields("iwata")
+    });
     records::record(
         &WorkingTree::new(dir.path()),
         &records_dir,
         &[(hash, &local.stored())],
-        &[record(fields("iwata"))],
+        std::slice::from_ref(&written),
     )
     .expect("the view and the record are written");
 
-    // Assert: the lock in the root of the project, the record file, the
-    // view, and no file a write was staged in.
+    // Assert: the record names a view that is stored, and it is that view.
+    let persisted = records::load_dir(&records_dir).expect("the store loads");
+    assert_eq!(persisted, [written]);
+    let named = persisted[0].view_hash();
+    let view = records::load_view(&records_dir, named)
+        .expect("the view reads")
+        .expect("the view the record names is stored");
+    assert_eq!(view, local.stored());
+    assert_eq!(view.view_hash().expect("it recomputes"), named);
+
+    // The lock in the root of the project, the record file, the view, and
+    // no file a write was staged in.
     let mut root: Vec<String> = fs::read_dir(dir.path())
         .expect("lists")
         .map(|entry| {

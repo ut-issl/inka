@@ -276,6 +276,14 @@ pub enum StoreError {
         path.display()
     )]
     BrokenView { path: PathBuf, message: String },
+    /// A view handed over to be stored is not the one its hash names: it
+    /// does not hash to it, or is no local view at all. Nothing was written.
+    #[error(
+        "{}: the local view to store there does not hash to that name: {message}; nothing \
+         was recorded",
+        path.display()
+    )]
+    MismatchedView { path: PathBuf, message: String },
     #[error(
         "{}:{line}: record names approver `{found}` but the file belongs to `{expected}`",
         path.display()
