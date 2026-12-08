@@ -254,6 +254,14 @@ pub(crate) fn raise<S: Storage>(
         .ok_or_else(|| DecideError::UnknownTarget {
             target: raise.on.clone(),
         })?;
+    // What was shown is the hash and the side, here as for a judgement:
+    // one without the other is refused.
+    if expected.view_hash.is_some() && expected.side.is_none() {
+        return Err(Refusal::SideMissing {
+            id: attacked.id.clone(),
+        }
+        .into());
+    }
     let current = current_local(view, attacked, &argument.evidence)?.view_hash();
     if let Some(expected) = expected.view_hash
         && expected != current

@@ -13,7 +13,6 @@ use inka_core::approvals::StoreError;
 use inka_core::argument::load_argument_with;
 use inka_core::format::format_source;
 use inka_core::graph::Side;
-use inka_core::hash::ViewHash;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
 use inka_core::records::{self, Records};
@@ -98,7 +97,7 @@ fn keep(storage: &InMemory, reading: &InMemory) {
 fn raise(
     storage: &InMemory,
     approver: &str,
-    expected: Option<ViewHash>,
+    expected: impl Into<Expected>,
     raise: &Raise,
     second: u32,
 ) -> Result<Vec<Record>, DecideError> {
@@ -385,11 +384,25 @@ fn a_defeater_that_cannot_be_written_as_asked_writes_nothing() {
         raise(
             &storage,
             "alice",
-            Some(held.view_hash()),
+            Expected {
+                view_hash: Some(held.view_hash()),
+                side: Some(Side::Pro),
+            },
             &defeater("root", "x", "text"),
             2
         ),
         Err(DecideError::Changed { .. })
+    ));
+    // A hash without the side it was shown on is half of what was shown.
+    assert!(matches!(
+        raise(
+            &storage,
+            "alice",
+            Some(held.view_hash()),
+            &defeater("leaf", "x", "text"),
+            2
+        ),
+        Err(DecideError::Refused(Refusal::SideMissing { .. }))
     ));
     assert_eq!(everything(&storage), before);
 
