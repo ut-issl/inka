@@ -769,8 +769,45 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 writeln!(self.out, "{}", sanitize(&error.to_string()))?;
                 Ok(Tried::GivenUp)
             }
-            Err(error) => self.not_recorded(&error),
+            Err(error) => {
+                let left = self.left_by(&error, &raise);
+                let tried = self.not_recorded(&error)?;
+                if let Some(left) = left {
+                    writeln!(self.err, "{left}")?;
+                    self.err.flush()?;
+                }
+                Ok(tried)
+            }
         }
+    }
+
+    /// What a write of a defeater that failed has left behind, in words for
+    /// the reviewer: `None` when it left nothing.
+    ///
+    /// The files are replaced one after another, the source first, and the
+    /// error names the file that could not be written. When that is a file
+    /// of the record store, the source was replaced before it: the
+    /// defeater is in the argument and its records are not. When it is the
+    /// source itself, nothing was replaced.
+    fn left_by(&self, error: &DecideError, raise: &core_review::Raise) -> Option<String> {
+        let DecideError::Store(inka_core::approvals::StoreError::Write { path, .. }) = error else {
+            return None;
+        };
+        if !path.starts_with(&self.reading.store) {
+            return None;
+        }
+        // For one written from a hold, the hold is still there.
+        let unreleased = raise.from_hold.map_or_else(String::new, |hold| {
+            format!(
+                "; the hold {hold} it was written from is not released: release it with `inka \
+                 review --release {hold} --comment <why>`"
+            )
+        });
+        Some(format!(
+            "note: the defeater `{}` was written to the source and its records were not: `inka \
+             check` names it as not registered, and the next session registers it{unreleased}",
+            sanitize(&raise.id)
+        ))
     }
 
     /// The nodes the hold `id` is in force on in the reading in hand.

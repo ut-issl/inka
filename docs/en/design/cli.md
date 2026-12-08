@@ -262,9 +262,15 @@ A key means one thing wherever it is offered.
 - The reviewer's hold on the new defeater, with the comment `raised in review`, is recorded in the same step.
   For a defeater written from a hold, that hold is released in the same step, and the release's comment is
   `turned into defeater <id>`.
-- The source and the records are one conditional write: both are there, or neither is. It is conditional on
-  the argument files and the records as they were read for it, and on the local view of the block being
-  written next to.
+- The source and the records are written in one conditional step: when the project is not what was read for
+  it — the argument files, the records, the local view of the block being written next to — nothing is
+  written. Past that check the files are replaced one after another, each whole: the source, the stored
+  view, the records.
+- A failure between them can leave the defeater in the source without its hold, and, for a defeater written
+  from a hold, that hold unreleased. The walk says so when it happens. `inka check` then fails on the
+  defeater as one that is not registered, and names it; the next session registers it, with a hold that is
+  that session's and carries the comment `registered from source`. A hold that a failed conversion left
+  unreleased is released by hand, with a reason: `inka review --release <hold> --comment <text>`.
 - What is printed is `wrote defeater fiat:<id> on <kind>:<id>`, then a line for each record.
 - A defeater that cannot be written as it was typed — an id that is taken or is no identifier — writes
   nothing, is said, and is not a failure: the target is shown again. When it was to be written from a hold,

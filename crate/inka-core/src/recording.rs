@@ -98,6 +98,13 @@ pub enum Operation {
     /// defeater. It is the one operation that writes to the argument, so
     /// it is applied by [`crate::review::apply`], which is given the
     /// project.
+    ///
+    /// The source and the records are one conditional step: nothing is
+    /// written when the project is not what was read. The files are then
+    /// replaced one after another — the source, the stored view, the
+    /// records — and a failure between them leaves the defeater in the
+    /// source without its hold, and a hold it was written from unreleased
+    /// ([`crate::records::record_beside`]).
     Raise(Raise),
 }
 

@@ -302,9 +302,14 @@ pub fn record<S: Storage>(
 /// means is the storage's. A working tree replaces the files one after
 /// another, each atomically, in the order given, and stops at the first
 /// that fails without undoing those before it: a failure or a crash part
-/// way leaves the files of `beside` written and the records not. For a
-/// defeater that is a block in the source with no hold on it, which `inka
-/// check` reports as not registered.
+/// way leaves the files of `beside` written and the records not. Nothing
+/// rolls that back, and nothing records it for a later run to finish.
+///
+/// For a defeater that is a block in the source with no hold on it, and,
+/// for one written from a hold, that hold unreleased. It is found and
+/// mended by what comes next: `inka check` fails on the defeater as one
+/// that is not registered, the next session registers it with a hold of
+/// its own, and the hold left unreleased is released by hand.
 ///
 /// # Errors
 ///
