@@ -3906,7 +3906,7 @@ fiat leaf {
             "bob",
             dir.path(),
             false,
-            "d\nleaf_is_assumed\nagain\n\n\nd\nlate\ntext\n\nM9\nq\n",
+            "d\nleaf_is_assumed\nagain\n\n\nd\nnot an id\ntext\n\n\nq\n",
         );
         assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
         assert_eq!(
@@ -3931,11 +3931,22 @@ fiat leaf {
         let transcript = walked(
             "alice",
             dir.path(),
-            "s\ns\nd\nanswer\nit is as strong as the evidence\n\nM0\nq\n",
+            "s\ns\nd\nanswer\nit is as strong as the evidence\n\nM0\n7\n1\nq\n",
         );
 
-        // Assert: the answer is written after the doubt, on the pro side,
-        // and holds the reviewer's hold.
+        // Assert: the phase of its deadline is chosen among the phases of
+        // the project, by number; a name, and a number that is none of
+        // them, are not taken.
+        assert!(
+            transcript.contains(
+                "until: [0] none  [1] M0\nuntil (a number; none when empty) > please answer a \
+                 number from 0 to 1\nuntil (a number; none when empty) > please answer a number \
+                 from 0 to 1\nuntil (a number; none when empty) > wrote defeater"
+            ),
+            "{transcript}"
+        );
+        // The answer is written after the doubt, on the pro side, and holds
+        // the reviewer's hold.
         assert!(
             transcript.contains("wrote defeater fiat:answer on fiat:doubt\n"),
             "{transcript}"

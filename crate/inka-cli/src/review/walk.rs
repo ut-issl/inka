@@ -604,14 +604,51 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 return Ok(None);
             }
         };
-        write!(self.out, "until (optional) > ")?;
-        self.out.flush()?;
-        let until = read_answer(self.session)?.filter(|phase| !phase.is_empty());
+        let until = self.deadline()?;
         Ok(Some(Written {
             id,
             description,
             until,
         }))
+    }
+
+    /// Asks which phase the `until:` of a new defeater names: one of the
+    /// project's phases, in their order, or none, which an empty answer is.
+    /// The phase is chosen by its number, so one the project does not have
+    /// cannot be given. A project without phases is not asked.
+    fn deadline(&mut self) -> io::Result<Option<String>> {
+        let phases = self.reading.argument.manifest.phases.order.clone();
+        if phases.is_empty() {
+            return Ok(None);
+        }
+        let choices: Vec<String> = std::iter::once("[0] none".to_owned())
+            .chain(
+                phases
+                    .iter()
+                    .enumerate()
+                    .map(|(index, phase)| format!("[{}] {}", index + 1, sanitize(phase))),
+            )
+            .collect();
+        writeln!(self.out, "until: {}", choices.join("  "))?;
+        loop {
+            write!(self.out, "until (a number; none when empty) > ")?;
+            self.out.flush()?;
+            let Some(answer) = read_answer(self.session)?.filter(|answer| !answer.is_empty())
+            else {
+                return Ok(None);
+            };
+            match answer.parse::<usize>() {
+                Ok(0) => return Ok(None),
+                Ok(chosen) if chosen <= phases.len() => {
+                    return Ok(Some(phases[chosen - 1].clone()));
+                }
+                _ => writeln!(
+                    self.out,
+                    "please answer a number from 0 to {}",
+                    phases.len()
+                )?,
+            }
+        }
     }
 
     /// Writes `written` as a defeater on the node `on`, shown with the hash

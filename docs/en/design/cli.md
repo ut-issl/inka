@@ -242,7 +242,12 @@ A key means one thing wherever it is offered.
 
 - Raise defeater, on a node of the pro side, and Answer defeater, on a node of the con side, are one
   operation under the word of its place. It asks for the id of the new block, its text — lines, ended by an
-  empty one — and, optionally, the phase of an `until:`. Nothing else is asked: the block is a `fiat`.
+  empty one — and the phase of an `until:`. Nothing else is asked: the block is a `fiat`.
+- The phase is chosen, not typed. The phases of the project are listed in their order, with none first, each
+  under a number — `until: [0] none  [1] BBM  [2] EM  [3] FM` — and the prompt
+  `until (a number; none when empty) >` takes one of the numbers. An empty answer is none. Anything else is
+  not taken and is asked again, so a phase the project does not have cannot be given. A project without
+  phases is not asked.
 - Turn into defeater, on a hold, asks the same. The comment of the hold is the text unless another is typed.
 - The new block is written directly after the block it argues against, and its id is added to that block's
   `defeaters:`. Only the new block and that property are laid out as `inka fmt` lays them out; nothing else in
@@ -254,8 +259,9 @@ A key means one thing wherever it is offered.
   the argument files and the records as they were read for it, and on the local view of the block being
   written next to.
 - What is printed is `wrote defeater fiat:<id> on <kind>:<id>`, then a line for each record.
-- A defeater that cannot be written as it was typed — an id that is taken or is no identifier, an `until:`
-  that names no phase — writes nothing, is said, and is not a failure: the target is shown again.
+- A defeater that cannot be written as it was typed — an id that is taken or is no identifier — writes
+  nothing, is said, and is not a failure: the target is shown again. The core refuses an `until:` that names
+  no phase of the project all the same, for a request that is not made in this walk.
 
 ### Every target, with `--all`
 
