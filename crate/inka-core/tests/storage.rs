@@ -678,6 +678,7 @@ fn request(storage: &InMemory) -> DecisionRequest {
     DecisionRequest {
         target: Some("leaf".to_owned()),
         view_hash: Some(leaf_hash(&argument).to_string()),
+        // A project of format 1: its request states no side.
         side: None,
         decision: DecisionData::Approve { comment: None },
     }

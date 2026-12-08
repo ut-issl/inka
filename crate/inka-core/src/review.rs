@@ -840,10 +840,11 @@ pub(crate) fn ancestors(view: &ArgumentView, id: &str) -> Vec<[String; 2]> {
 /// function for both.
 ///
 /// With `expected`, an operation on a node is recorded only if the node is
-/// still what was shown — its current hash and, when the side that was shown
-/// is stated, its side ([`Expected`]) — the guard a caller needs when the
-/// node was shown at one moment and judged at a later one. A plain hash, or
-/// none, is taken as it was before the side could be stated.
+/// still what was shown — its current hash and its side ([`Expected`]) — the
+/// guard a caller needs when the node was shown at one moment and judged at
+/// a later one. In a project of format 2 a hash is given with the side: one
+/// without it is refused. In a project of format 1, which has no sides, the
+/// hash is given alone.
 ///
 /// # Errors
 ///
@@ -905,12 +906,17 @@ fn judge<S: Storage>(
         | Operation::Release { .. }
         | Operation::Reattach { .. } => return Err(Refusal::Format1.into()),
     };
+    // A project of format 1 has no sides: one that is stated belongs to
+    // nothing, and is not taken as if it had been read.
+    if expected.side.is_some() {
+        return Err(Refusal::SideInFormat1.into());
+    }
     let Some(node) = view.node(&target) else {
         return Err(DecideError::UnknownTarget { target });
     };
     let local = current_local(view, node, evidence)?;
     let current = local.view_hash();
-    // A project of format 1 has no sides: only the hash is held.
+    // Only the hash is held.
     if let Some(expected) = expected.view_hash
         && expected != current
     {
@@ -947,6 +953,18 @@ pub fn decide<S: Storage>(
     decision: Decision,
     timestamp: Timestamp,
 ) -> Result<Record, DecideError> {
+    // The view given is the one the target was shown from, so the side it
+    // was shown on is the one it has there: in a project of format 2 the
+    // hash is held together with it. A node on neither side takes no
+    // record, which the rules say for themselves.
+    let shown = match (view.format, view.node(target).and_then(|node| node.side)) {
+        (Format::V1, _) => expected.into(),
+        (Format::V2, Some(side)) => Expected {
+            view_hash: expected,
+            side: expected.map(|_| side),
+        },
+        (Format::V2, None) => Expected::default(),
+    };
     let target = target.to_owned();
     let operation = match decision {
         Decision::Approve { comment } => Operation::Approve { target, comment },
@@ -955,14 +973,7 @@ pub fn decide<S: Storage>(
             comment: Some(comment),
         },
     };
-    let written = judge(
-        reviewer,
-        view,
-        evidence,
-        expected.into(),
-        operation,
-        timestamp,
-    )?;
+    let written = judge(reviewer, view, evidence, shown, operation, timestamp)?;
     // What the callers of this function read of a record is what the two
     // versions share.
     let record = match written {

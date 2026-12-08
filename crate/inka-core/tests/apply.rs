@@ -68,7 +68,7 @@ fn instant(second: u32) -> Timestamp {
 fn apply(
     storage: &InMemory,
     approver: &str,
-    expected: Option<ViewHash>,
+    expected: impl Into<Expected>,
     operation: Operation,
     second: u32,
 ) -> Result<Records, DecideError> {
@@ -421,7 +421,10 @@ fn an_operation_the_rules_refuse_writes_nothing_and_returns_the_reason() {
     let error = apply(
         &storage,
         "alice",
-        Some(placed.view_hash()),
+        Expected {
+            view_hash: Some(placed.view_hash()),
+            side: Some(Side::Pro),
+        },
         approve("answer"),
         8,
     )
@@ -604,6 +607,10 @@ fn send(
     second: u32,
 ) -> (DecisionResponse, InMemory) {
     let view = argument(storage).view;
+    // The side the page showed the target on goes with the hash.
+    let side = target
+        .and_then(|id| view.node(id))
+        .and_then(|node| node.side);
     let view_hash = target.map(|id| {
         LocalView::of_node(&view, view.node(id).expect("the node"), None)
             .expect("a local view")
@@ -619,7 +626,7 @@ fn send(
         DecisionRequest {
             target: target.map(str::to_owned),
             view_hash,
-            side: None,
+            side,
             decision,
         },
         instant(second),
@@ -794,7 +801,7 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
         DecisionRequest {
             target: Some("answer".to_owned()),
             view_hash: Some(placed.view_hash().to_string()),
-            side: None,
+            side: Some(Side::Pro),
             decision: DecisionData::Approve { comment: None },
         },
         instant(7),
@@ -1235,13 +1242,33 @@ fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_
     );
     assert_eq!(every_content(&storage), before);
 
-    // The side it is on now is taken; and with no side stated, the hash
-    // alone is held, as before a side could be stated.
+    // A hash with no side is half of what was shown: it is refused, and
+    // nothing is written, whatever side the node is on.
+    for storage in [&storage, &shown] {
+        let reading = reading_of(storage);
+        let error = try_with(&reading, on(None)).expect_err("the side is not stated");
+        assert!(
+            matches!(
+                &error,
+                DecideError::Refused(Refusal::SideMissing { id }) if id == "leaf"
+            ),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the side `leaf` was shown on is missing: in a project of format 2 a decision on a \
+             node states the side with the view hash that was shown"
+        );
+        assert_eq!(every_content(&reading), every_content(storage));
+    }
+
+    // The side it is on now is taken; and an operation chosen on nothing
+    // that was shown — given whole on the command line — names neither.
     let reading = reading_of(&storage);
     let written = try_with(&reading, on(Some(Side::Con))).expect("the node is as shown");
     assert!(matches!(written, Records::V2(records) if records[0].label() == Label::Resolved));
-    let written = try_with(&reading_of(&storage), on(None)).expect("the hash is the node's");
-    assert!(matches!(written, Records::V2(records) if records[0].label() == Label::Resolved));
+    let written = try_with(&reading_of(&shown), Expected::default()).expect("nothing was shown");
+    assert!(matches!(written, Records::V2(records) if records[0].label() == Label::Accept));
 }
 
 #[test]
@@ -1289,16 +1316,43 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         }
     );
 
-    // A request that states no side — the key left out, or `null` — is held
-    // to the hash alone, and a request of a project of format 1 is such a
-    // one.
+    // A request on a node that states no side — the key left out, or
+    // `null` — is refused in a project of format 2, with what is missing,
+    // and writes nothing.
     for side in ["", r#","side":null"#] {
+        let reading = reading_of(&storage);
         assert_eq!(
-            answer(&reading_of(&storage), &approval(side)),
-            DecisionResponse::Recorded,
+            answer(&reading, &approval(side)),
+            DecisionResponse::Refused {
+                message: "the side `leaf` was shown on is missing: in a project of format 2 a \
+                          decision on a node states the side with the view hash that was shown"
+                    .to_owned()
+            },
             "{side}"
         );
+        assert_eq!(every_content(&reading), before);
     }
+    // So are a decline and an abstain on a node.
+    for decision in [
+        r#"{"label":"decline","comment":"why"}"#,
+        r#"{"label":"abstain","comment":null}"#,
+    ] {
+        let request = format!(r#"{{"target":"leaf","view_hash":"{hash}","decision":{decision}}}"#);
+        let reading = reading_of(&storage);
+        assert!(
+            matches!(
+                answer(&reading, &request),
+                DecisionResponse::Refused { message } if message.contains("is missing")
+            ),
+            "{decision}"
+        );
+        assert_eq!(every_content(&reading), before);
+    }
+    // With the side the target is on now, it is recorded.
+    assert_eq!(
+        answer(&reading_of(&storage), &approval(r#","side":"con""#)),
+        DecisionResponse::Recorded
+    );
     let old = project(
         1,
         "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
@@ -1312,4 +1366,17 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         answer(&reading_of(&old), &request),
         DecisionResponse::Recorded
     );
+    // A project of format 1 has no sides: a request that states one there
+    // is refused, and writes nothing.
+    let with_a_side = request.replace(r#","decision""#, r#","side":"pro","decision""#);
+    let reading = reading_of(&old);
+    assert_eq!(
+        answer(&reading, &with_a_side),
+        DecisionResponse::Refused {
+            message: "a project of format 1 has no sides: `side` does not belong in a decision \
+                      on it"
+                .to_owned()
+        }
+    );
+    assert_eq!(every_content(&reading), every_content(&old));
 }

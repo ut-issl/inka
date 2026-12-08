@@ -93,9 +93,11 @@ pub enum Operation {
 /// changed sides with its text untouched is therefore not the node that was
 /// judged either, and is held against the side that was shown as well.
 ///
-/// What is left out is not checked: an operation given whole on the command
-/// line names neither, and a request that states no side is held to the
-/// hash alone.
+/// An operation given whole on the command line was chosen on nothing that
+/// was shown, and names neither. What was shown is the two together: in a
+/// project of format 2 a hash without the side it was shown on is refused,
+/// since half of what was judged would go unchecked. A project of format 1
+/// has no sides: there the hash stands alone, and a side is refused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Expected {
     /// The hash of the local view that was shown.
@@ -173,6 +175,16 @@ pub enum Refusal {
     AlreadyRecorded { id: RecordId, label: Label },
     #[error("a project of format 1 records an approval or a decline, and nothing else")]
     Format1,
+    /// A node was shown, by its hash, and the side it was shown on is not
+    /// stated: in a project of format 2 what was shown is both.
+    #[error(
+        "the side `{id}` was shown on is missing: in a project of format 2 a decision on a \
+         node states the side with the view hash that was shown"
+    )]
+    SideMissing { id: String },
+    /// A side was stated in a project of format 1, which has none.
+    #[error("a project of format 1 has no sides: `side` does not belong in a decision on it")]
+    SideInFormat1,
 }
 
 fn article(label: Label) -> String {
@@ -328,17 +340,6 @@ impl<S> State<'_, S> {
         expected: Expected,
     ) -> Result<(Record, crate::hash::StoredView), DecideError> {
         let node = self.node(target)?;
-        let local = current_local(self.view, node, self.evidence)?;
-        let view_hash = local.view_hash();
-        if let Some(expected) = expected.view_hash
-            && expected != view_hash
-        {
-            return Err(DecideError::Changed {
-                id: node.id.clone(),
-                expected,
-                current: view_hash,
-            });
-        }
         // Checked where the hash is, and answered the same way: the node on
         // the other side is not the one that was shown, and the label an
         // approval would take there is not the one that was chosen.
@@ -354,6 +355,25 @@ impl<S> State<'_, S> {
         let side = node.side.ok_or_else(|| DecideError::NoSide {
             id: node.id.clone(),
         })?;
+        // What was shown is the hash and the side: one without the other
+        // is not taken as if the side had been checked.
+        if expected.view_hash.is_some() && expected.side.is_none() {
+            return Err(Refusal::SideMissing {
+                id: node.id.clone(),
+            }
+            .into());
+        }
+        let local = current_local(self.view, node, self.evidence)?;
+        let view_hash = local.view_hash();
+        if let Some(expected) = expected.view_hash
+            && expected != view_hash
+        {
+            return Err(DecideError::Changed {
+                id: node.id.clone(),
+                expected,
+                current: view_hash,
+            });
+        }
         let label = label.unwrap_or_else(|| Label::approval_on(side));
         if matches!(label, Label::Hold) && comment.is_none() {
             return Err(Refusal::CommentRequired { label }.into());

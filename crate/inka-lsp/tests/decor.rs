@@ -717,7 +717,7 @@ fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defea
             inka_core::wire::DecisionRequest {
                 target: Some(node.id.clone()),
                 view_hash: Some(hash.to_string()),
-                side: None,
+                side: node.side,
                 decision: inka_core::wire::DecisionData::Approve { comment: None },
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
@@ -779,7 +779,7 @@ fn decide_v2(root: &Path, approver: &str, target: &str, decision: inka_core::wir
         inka_core::wire::DecisionRequest {
             target: Some(target.to_owned()),
             view_hash: Some(hash.to_string()),
-            side: None,
+            side: node.side,
             decision,
         },
         "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),

@@ -1667,7 +1667,7 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(hash.to_string()),
-            side: None,
+            side: loaded.view.node("leaf").and_then(|node| node.side),
             decision: DecisionData::Approve { comment: None },
         },
         "2026-12-08T00:00:00Z".parse().expect("a valid timestamp"),

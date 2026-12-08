@@ -1013,9 +1013,12 @@ mod tests {
     ) -> serde_json::Value {
         let page = page_for(approver, dir).await;
         let view_hash = target.map(|id| node_of(&page, id)["view_hash"].clone());
+        // The side the page shows the target on goes with the hash.
+        let side = target.map(|id| node_of(&page, id)["side"].clone());
         let body = serde_json::json!({
             "target": target,
             "view_hash": view_hash,
+            "side": side,
             "decision": decision,
         })
         .to_string();

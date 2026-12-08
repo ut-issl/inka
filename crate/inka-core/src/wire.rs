@@ -376,9 +376,10 @@ pub struct DecisionRequest {
     /// The side `target` was shown on, in a project of format 2: `pro` or
     /// `con`. The decision is recorded only if the target is still on it:
     /// the view hash does not cover the side, and the side decides whether
-    /// an approval is an accept or a resolved. Left out, or `null`, it is
-    /// not checked, and the decision is held to the hash alone: a project
-    /// of format 1 has no sides, and a target on neither takes no record.
+    /// an approval is an accept or a resolved. A decision on a node of a
+    /// project of format 2 states it, and is refused without it. A project
+    /// of format 1 has no sides: there it is left out, and is refused when
+    /// it is given. A decision about a hold never carries it.
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub side: Option<Side>,
