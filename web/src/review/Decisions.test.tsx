@@ -149,9 +149,8 @@ describe('recording a decision', () => {
     const fetcher = answer({ outcome: 'recorded' })
     const page = queued()
     page.nodes.find((candidate) => candidate.id === 'vetoed')!.review = {
-      state: 'declined',
+      state: 'on_hold',
       by: ['sato'],
-      ended_by: 'release',
       undecided: true,
     }
     page.queue.walk = ['leaf', 'vetoed', 'root']

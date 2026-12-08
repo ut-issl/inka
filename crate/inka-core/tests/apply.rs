@@ -17,6 +17,7 @@ use inka_core::record::{Label as LabelV1, Timestamp};
 use inka_core::records::{self, Records, VIEWS_DIR};
 use inka_core::review::{self, DecideError, Decision, Operation, Refusal, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};
+use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
 const PROJECT: &str = "project";
 
@@ -578,4 +579,412 @@ fn in_a_project_of_format_1_an_approval_and_a_decline_are_applied_and_nothing_el
         matches!(refusal, Refusal::CommentRequired { .. }),
         "{refusal:?}"
     );
+}
+
+// --- Through the request a page sends ---------------------------------------
+
+/// A storage of its own reading over what `storage` holds, as a server
+/// makes one for each request.
+fn reading_of(storage: &InMemory) -> InMemory {
+    let copy = InMemory::new();
+    for (path, text) in every_content(storage) {
+        copy.put(path, text);
+    }
+    copy
+}
+
+/// Sends `decision` on `target` as the page of `approver` would, naming the
+/// hash of the target as it reads now, and returns the answer with the
+/// project as it is afterwards.
+fn send(
+    storage: &InMemory,
+    approver: &str,
+    target: Option<&str>,
+    decision: DecisionData,
+    second: u32,
+) -> (DecisionResponse, InMemory) {
+    let view = argument(storage).view;
+    let view_hash = target.map(|id| {
+        LocalView::of_node(&view, view.node(id).expect("the node"), None)
+            .expect("a local view")
+            .view_hash()
+            .to_string()
+    });
+    let reading = reading_of(storage);
+    let response = wire::decide_with(
+        &reading,
+        Path::new(PROJECT),
+        approver,
+        None,
+        DecisionRequest {
+            target: target.map(str::to_owned),
+            view_hash,
+            decision,
+        },
+        instant(second),
+    );
+    (response, reading)
+}
+
+/// The records of `approver`, parsed.
+fn records_of(storage: &InMemory, approver: &str) -> Vec<Record> {
+    lines(storage, approver)
+        .iter()
+        .map(|line| Record::from_line(line).expect("a v2 record"))
+        .collect()
+}
+
+#[test]
+fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it() {
+    let mut storage = project(2, ARGUMENT);
+    let mut step = |approver: &str, target: Option<&str>, decision: DecisionData, second: u32| {
+        let (response, after) = send(&storage, approver, target, decision, second);
+        storage = after;
+        (response, reading_of(&storage))
+    };
+    let approve = || DecisionData::Approve { comment: None };
+
+    // An approval is an accept on the pro side and a resolved on the con
+    // side; a decline is a hold.
+    assert_eq!(
+        step("alice", Some("leaf"), approve(), 1).0,
+        DecisionResponse::Recorded
+    );
+    assert_eq!(
+        step("alice", Some("doubt"), approve(), 2).0,
+        DecisionResponse::Recorded
+    );
+    let (response, now) = step(
+        "bob",
+        Some("answer"),
+        DecisionData::Decline {
+            comment: "it answers nothing".to_owned(),
+        },
+        3,
+    );
+    assert_eq!(response, DecisionResponse::Recorded);
+    let placed = records_of(&now, "bob").remove(0);
+    // An abstain on a node, and one on the hold; then the release.
+    assert_eq!(
+        step(
+            "carol",
+            Some("root"),
+            DecisionData::Abstain {
+                comment: None,
+                hold: None,
+            },
+            4,
+        )
+        .0,
+        DecisionResponse::Recorded
+    );
+    assert_eq!(
+        step(
+            "carol",
+            None,
+            DecisionData::Abstain {
+                comment: None,
+                hold: Some(placed.id().to_string()),
+            },
+            5,
+        )
+        .0,
+        DecisionResponse::Recorded
+    );
+    let (response, now) = step(
+        "dave",
+        None,
+        DecisionData::Release {
+            hold: placed.id().to_string(),
+            comment: "it does answer it".to_owned(),
+        },
+        6,
+    );
+    assert_eq!(response, DecisionResponse::Recorded);
+
+    // Assert: the five labels, each written by the server's front end.
+    let labels = |approver: &str| -> Vec<Label> {
+        records_of(&now, approver)
+            .iter()
+            .map(Record::label)
+            .collect()
+    };
+    assert_eq!(labels("alice"), [Label::Accept, Label::Resolved]);
+    assert_eq!(labels("bob"), [Label::Hold]);
+    assert_eq!(labels("carol"), [Label::Abstain, Label::Abstain]);
+    assert_eq!(labels("dave"), [Label::Release]);
+    let carols = records_of(&now, "carol");
+    assert_eq!(carols[0].re(), None);
+    assert_eq!(carols[1].re(), Some(placed.id()));
+    assert_eq!(records_of(&now, "dave")[0].re(), Some(placed.id()));
+    for approver in ["alice", "bob", "carol", "dave"] {
+        for record in records_of(&now, approver) {
+            assert_eq!(record.frontend(), Frontend::Serve, "{record:?}");
+        }
+    }
+}
+
+#[test]
+fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_nothing() {
+    let storage = project(2, ARGUMENT);
+    let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
+    let before = every_content(&storage);
+    let refused_with = |target: Option<&str>, decision: DecisionData| {
+        let (response, after) = send(&storage, "alice", target, decision, 2);
+        assert_eq!(every_content(&after), before, "a refusal writes nothing");
+        match response {
+            DecisionResponse::Refused { message } => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        }
+    };
+
+    // A rule: an approval of a node on hold.
+    let message = refused_with(Some("leaf"), DecisionData::Approve { comment: None });
+    assert!(message.starts_with("`leaf` is on hold"), "{message}");
+    // A decision on a node that names no node.
+    let message = refused_with(None, DecisionData::Approve { comment: None });
+    assert_eq!(
+        message,
+        "a decision on a node names the node and the view hash that was shown"
+    );
+    // A hold named by what is no identifier, and by the identifier of none.
+    let message = refused_with(
+        None,
+        DecisionData::Release {
+            hold: "the one on leaf".to_owned(),
+            comment: "why".to_owned(),
+        },
+    );
+    assert_eq!(
+        message,
+        "`the one on leaf` is not the identifier of a record"
+    );
+    let message = refused_with(
+        None,
+        DecisionData::Release {
+            hold: placed.view_hash().to_string(),
+            comment: "why".to_owned(),
+        },
+    );
+    assert!(
+        message.starts_with("no hold has the identifier"),
+        "{message}"
+    );
+    // A reattachment of a hold that does not fail the overall result.
+    let message = refused_with(
+        Some("root"),
+        DecisionData::Reattach {
+            hold: placed.id().to_string(),
+            comment: None,
+        },
+    );
+    assert!(
+        message.contains("only a hold that fails the overall result"),
+        "{message}"
+    );
+
+    // A hash that is no longer the target's is answered as a change.
+    let reading = reading_of(&storage);
+    let response = wire::decide_with(
+        &reading,
+        Path::new(PROJECT),
+        "alice",
+        None,
+        DecisionRequest {
+            target: Some("answer".to_owned()),
+            view_hash: Some(placed.view_hash().to_string()),
+            decision: DecisionData::Approve { comment: None },
+        },
+        instant(7),
+    );
+    assert_eq!(response, DecisionResponse::Changed);
+    assert_eq!(every_content(&reading), before);
+}
+
+#[test]
+fn a_reattachment_asked_for_by_a_page_names_the_destination_as_its_target() {
+    let before = project(
+        2,
+        "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+    );
+    let old = taken(&before, "bob", hold("root", "too strong"), 1).remove(0);
+    let storage = project(
+        2,
+        "objective other {\n    ```\n    another claim\n    ```\n    supporters: leaf\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+    );
+    for (path, text) in every_content(&before) {
+        if path.starts_with(Path::new(PROJECT).join("records")) {
+            storage.put(path, text);
+        }
+    }
+
+    let (response, after) = send(
+        &storage,
+        "carol",
+        Some("other"),
+        DecisionData::Reattach {
+            hold: old.id().to_string(),
+            comment: None,
+        },
+        2,
+    );
+
+    assert_eq!(response, DecisionResponse::Recorded);
+    let written = records_of(&after, "carol");
+    assert_eq!(written.len(), 2);
+    assert_eq!(written[0].label(), Label::Hold);
+    assert_eq!(written[0].target().to_string(), "objective:other");
+    assert_eq!(written[1].label(), Label::Release);
+    assert_eq!(written[1].re(), Some(old.id()));
+}
+
+// --- What a page is given -----------------------------------------------------
+
+/// The page of the project `storage` holds for `reviewer`, as it is sent.
+fn page(storage: &InMemory, reviewer: &str) -> serde_json::Value {
+    let reading = reading_of(storage);
+    let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
+    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let page = review::page(&argument, &store, &reading, Some(reviewer)).expect("the page reads");
+    serde_json::to_value(&page.snapshot).expect("a page serializes")
+}
+
+fn node<'p>(page: &'p serde_json::Value, id: &str) -> &'p serde_json::Value {
+    page["nodes"]
+        .as_array()
+        .expect("the page lists its nodes")
+        .iter()
+        .find(|node| node["id"] == id)
+        .unwrap_or_else(|| panic!("`{id}` is on the page"))
+}
+
+#[test]
+fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
+    // Arrange: an argument with a node no objective reaches, and a hold on
+    // the leaf.
+    let storage = project(
+        2,
+        &format!("{ARGUMENT}\nfiat orphan {{\n    ```\n    reached by nothing\n    ```\n}}\n"),
+    );
+    let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
+    let source = Path::new(PROJECT).join("argument").join("a.inka");
+
+    // Act
+    let sent = page(&storage, "carol");
+
+    // Assert: the side of each node, `null` for the one on neither.
+    for (id, side) in [
+        ("root", serde_json::json!("pro")),
+        ("leaf", serde_json::json!("pro")),
+        ("doubt", serde_json::json!("con")),
+        ("answer", serde_json::json!("pro")),
+        ("orphan", serde_json::Value::Null),
+    ] {
+        let node = node(&sent, id);
+        assert!(
+            node.as_object().expect("an object").contains_key("side"),
+            "{id}"
+        );
+        assert_eq!(node["side"], side, "{id}");
+    }
+    // The hold on the leaf: who, why, what it was placed on, and the local
+    // view as it was — the one stored beside the record.
+    let view = stored_view(&storage, placed.view_hash()).expect("the view is stored");
+    assert_eq!(
+        node(&sent, "leaf")["holds"],
+        serde_json::json!([{
+            "id": placed.id().to_string(),
+            "approver": "bob",
+            "comment": "not given at all",
+            "target": "fiat:leaf",
+            "text": serde_json::to_value(&view).expect("JSON"),
+        }])
+    );
+    assert_eq!(view.description, "taken as given");
+    assert_eq!(node(&sent, "root")["holds"], serde_json::json!([]));
+
+    // Act: the leaf is reworded. The hold stays, with the text it was
+    // placed on.
+    storage.put(
+        &source,
+        format!(
+            "{}\nfiat orphan {{\n    ```\n    reached by nothing\n    ```\n}}\n",
+            ARGUMENT.replace("taken as given", "taken as given, more or less")
+        ),
+    );
+    let sent = page(&storage, "carol");
+    assert_eq!(
+        node(&sent, "leaf")["holds"][0]["text"]["description"],
+        "taken as given"
+    );
+
+    // Act: the leaf is removed. On the node the hold moved to, it names
+    // where it was placed.
+    storage.put(
+        &source,
+        ARGUMENT
+            .replace("supporters: leaf", "supporters: kept")
+            .replace(
+                "fiat leaf {\n    ```\n    taken as given\n    ```\n}",
+                "fiat kept {\n    ```\n    something else\n    ```\n}",
+            ),
+    );
+    let sent = page(&storage, "carol");
+    assert_eq!(node(&sent, "root")["holds"][0]["target"], "fiat:leaf");
+    assert_eq!(node(&sent, "root")["holds"][0]["approver"], "bob");
+
+    // Act: the stored view is taken away.
+    let spelled = placed.view_hash().to_string();
+    let hex = spelled.rsplit(':').next().expect("a digest");
+    storage.remove(
+        &Path::new(PROJECT)
+            .join("records")
+            .join(VIEWS_DIR)
+            .join(format!("{hex}.json")),
+    );
+
+    // Assert: the hold is still given, with no text.
+    let sent = page(&storage, "carol");
+    let held = &node(&sent, "root")["holds"][0];
+    assert_eq!(held["id"], placed.id().to_string());
+    assert_eq!(held["text"], serde_json::Value::Null);
+
+    // Once released, it is on no node.
+    taken(
+        &reading_of(&storage),
+        "dave",
+        Operation::Release {
+            hold: placed.id(),
+            comment: Some("it is given".to_owned()),
+        },
+        2,
+    );
+}
+
+#[test]
+fn a_page_of_format_1_has_neither_sides_nor_holds() {
+    let storage = project(
+        1,
+        "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+    );
+    assert!(matches!(
+        apply(&storage, "alice", None, hold("leaf", "not given"), 1),
+        Ok(Records::V1(_))
+    ));
+
+    let sent = page(&storage, "bob");
+
+    // The keys are not there at all: the page is spelled as it was before
+    // a project could have sides and holds.
+    for id in ["root", "leaf"] {
+        let node = node(&sent, id).as_object().expect("an object");
+        assert!(!node.contains_key("side"), "{id}");
+        assert!(!node.contains_key("holds"), "{id}");
+    }
+    let text = sent.to_string();
+    assert!(!text.contains("\"side\""), "{text}");
+    assert!(!text.contains("\"holds\""), "{text}");
 }

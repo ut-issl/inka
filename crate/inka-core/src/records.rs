@@ -589,8 +589,21 @@ fn existing_view(path: &Path, content: &[u8], hash: ViewHash) -> Result<(), Stor
 /// Returns [`StoreError::Read`] when the file is there and cannot be read,
 /// and [`StoreError::MalformedView`] when it does not hold a stored view.
 pub fn load_view(records_dir: &Path, hash: ViewHash) -> Result<Option<StoredView>, StoreError> {
+    load_view_with(records_dir, hash, &DiskText)
+}
+
+/// As [`load_view`], read through `reader`.
+///
+/// # Errors
+///
+/// As [`load_view`].
+pub fn load_view_with(
+    records_dir: &Path,
+    hash: ViewHash,
+    reader: &dyn ReadText,
+) -> Result<Option<StoredView>, StoreError> {
     let path = view_file(records_dir, hash);
-    match DiskText.read_text(&path) {
+    match reader.read_text(&path) {
         Ok(text) => parse_view(&path, &text).map(Some),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(source) => Err(StoreError::Read { path, source }),

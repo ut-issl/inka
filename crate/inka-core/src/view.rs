@@ -92,6 +92,7 @@ pub struct Evidence {
 
 /// An `until:` annotation with its optional promotion target.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct Deadline {
     /// Phase after which approvals for this node no longer count.

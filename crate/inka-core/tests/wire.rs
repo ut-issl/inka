@@ -159,6 +159,7 @@ fn the_queue_agrees_with_review() {
                     of(|state| matches!(state, QueueState::ApprovedByOthers { .. }))
                 }
                 ReviewGroup::Declined => of(|state| matches!(state, QueueState::Declined { .. })),
+                ReviewGroup::OnHold => of(|state| matches!(state, QueueState::OnHold { .. })),
                 ReviewGroup::Blocked => queue.blocked.iter().map(|item| item.id.as_str()).collect(),
             };
             assert_eq!(group.targets, expected);

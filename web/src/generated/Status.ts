@@ -4,4 +4,4 @@ import type { BlameReason } from "./BlameReason";
 /**
  * The verdict `inka eval` gives a node.
  */
-export type Status = { "state": "established" } | { "state": "blamed", reasons: Array<BlameReason>, } | { "state": "unestablished" };
+export type Status = { "state": "established" } | { "state": "blamed", reasons: Array<BlameReason>, } | { "state": "unestablished" } | { "state": "defeater_resolved" } | { "state": "defeater_standing", reasons: Array<BlameReason>, };

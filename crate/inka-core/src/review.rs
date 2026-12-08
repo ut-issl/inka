@@ -48,9 +48,9 @@ use serde::Serialize;
 
 use crate::approvals::{self, StoreError};
 use crate::argument::Argument;
-use crate::eval::{EvalError, PhaseOrder, Rule, Standing, evaluate_records, rule_of};
+use crate::eval::{EvalError, Evaluation, PhaseOrder, Rule, Standing, evaluate_records, rule_of};
 use crate::evidence::EvidenceSet;
-use crate::hash::{InterfaceHash, LocalView, LocalViewError, ViewHash};
+use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash};
 use crate::manifest::{Format, PhasesSection};
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Label, Record, RecordError, RecordFields, Target, Timestamp};
@@ -79,31 +79,41 @@ pub enum QueueState {
         /// Who approved the current content, sorted and deduplicated.
         approvers: Vec<String>,
     },
-    /// A judgement against the target is in force: a decline of its current
-    /// content under format 1, a hold under format 2. Approving over it does
-    /// not lift it; `ended_by` says what does.
+    /// A decline of the target's current content is in force: format 1
+    /// only. Approving over it does not lift it; an edit of the target
+    /// leaves it behind, and so does retracting it.
     Declined {
-        /// Who declined the current content, or holds the target, sorted and
-        /// deduplicated.
+        /// Who declined the current content, sorted and deduplicated.
         by: Vec<String>,
-        /// What ends the judgement.
-        ended_by: EndedBy,
         /// Whether the reviewer has yet to judge the current content: no
         /// record of theirs, approval or decline, names it. `false` when the
         /// queue is derived for no reviewer.
+        undecided: bool,
+    },
+    /// A hold is in force on the target: format 2 only. It stays until a
+    /// release names it; neither an approval nor an edit of the target ends
+    /// it.
+    OnHold {
+        /// Who holds the target, sorted and deduplicated.
+        by: Vec<String>,
+        /// Whether the reviewer has yet to deal with a hold in force on the
+        /// target. `false` when the queue is derived for no reviewer.
         undecided: bool,
     },
 }
 
 impl QueueState {
     /// Whether a walk of the queue offers the target for a decision. Only a
-    /// declined target the reviewer has already judged, or that is read for
-    /// no reviewer, is listed for information alone.
+    /// declined or held target the reviewer has already judged, or that is
+    /// read for no reviewer, is listed for information alone.
     #[must_use]
     pub const fn takes_decision(&self) -> bool {
         !matches!(
             self,
             QueueState::Declined {
+                undecided: false,
+                ..
+            } | QueueState::OnHold {
                 undecided: false,
                 ..
             }
@@ -117,19 +127,13 @@ impl QueueState {
     /// end does not offer what the rules refuse. What they take on such a
     /// target is still offered: a hold of the reviewer's own.
     ///
-    /// This is read off the state the queue already gives: a target declined
-    /// with [`EndedBy::Release`] is one a hold is in force on, placed by the
-    /// same [`crate::counting::place`] the rule asks. A decline of format 1
+    /// This is read off the state the queue already gives: a target on hold
+    /// is one a hold is in force on, placed by the same
+    /// [`crate::counting::place`] the rule asks. A decline of format 1
     /// refuses nothing, and an approval beside it is offered as it was.
     #[must_use]
     pub const fn offers_approval(&self) -> bool {
-        !matches!(
-            self,
-            QueueState::Declined {
-                ended_by: EndedBy::Release,
-                ..
-            }
-        )
+        !matches!(self, QueueState::OnHold { .. })
     }
 }
 
@@ -147,9 +151,7 @@ pub struct QueueItem {
 }
 
 /// What ends a judgement against a target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndedBy {
     /// A decline of format 1 is on the content it was made on: an edit of
     /// the target leaves it behind, and so does retracting it.
@@ -244,9 +246,8 @@ pub fn derive_queue(
 
 /// Derives the review queue against the records of a project, by the rule
 /// of the project's format: see [`derive_queue`], which this is for v1
-/// records. Under format 2 a target a hold is in force on is queued as a
-/// declined one is, with [`EndedBy::Release`]; one that is blocked is listed
-/// as blocked, with who holds it.
+/// records. Under format 2 a target a hold is in force on is queued as on
+/// hold; one that is blocked is listed as blocked, with who holds it.
 ///
 /// # Errors
 ///
@@ -334,15 +335,11 @@ fn derive_queue_by(
                     Standing::Stopped { by, ended_by, .. } => {
                         let undecided = reviewer
                             .is_some_and(|reviewer| !rule.judged(node, current_hash, reviewer));
-                        queue.push_item(
-                            node,
-                            current_hash,
-                            QueueState::Declined {
-                                by,
-                                ended_by,
-                                undecided,
-                            },
-                        );
+                        let state = match ended_by {
+                            EndedBy::EditOrRetraction => QueueState::Declined { by, undecided },
+                            EndedBy::Release => QueueState::OnHold { by, undecided },
+                        };
+                        queue.push_item(node, current_hash, state);
                     }
                     Standing::Expired { until } => queue.blocked.push(BlockedItem {
                         id: node.id.clone(),
@@ -507,8 +504,36 @@ pub fn page(
     let records = records::load_with(approvals_dir, view.format, reader)?;
     let evaluation = evaluate_records(view, &manifest.phases, &records, evidence)?;
     let queue = derive_queue_records(view, &manifest.phases, &records, evidence, reviewer)?;
-    let snapshot = wire::snapshot(argument, &evaluation, &queue);
+    let texts = held_texts(&records, &evaluation, approvals_dir, reader);
+    let snapshot = wire::snapshot(argument, &evaluation, &queue, &texts);
     Ok(PageData { queue, snapshot })
+}
+
+/// The local view each unreleased hold was placed on, by the identifier of
+/// the hold: the view stored beside the records when the hold was written.
+/// A hold whose view is not stored, or is stored and cannot be read as one,
+/// has no entry: the page then says so, and `inka check` says what is wrong
+/// with the store.
+fn held_texts(
+    records: &Records,
+    evaluation: &Evaluation,
+    records_dir: &Path,
+    reader: &dyn ReadText,
+) -> HashMap<String, StoredView> {
+    let Records::V2(records) = records else {
+        return HashMap::new();
+    };
+    evaluation
+        .holds
+        .iter()
+        .filter_map(|hold| {
+            let record = records
+                .iter()
+                .find(|record| record.id().to_string() == hold.id)?;
+            let view = records::load_view_with(records_dir, record.view_hash(), reader).ok()??;
+            Some((hold.id.clone(), view))
+        })
+        .collect()
 }
 
 /// Checks that the records in `approvals_dir`, the store of a project of
@@ -1510,7 +1535,6 @@ mod tests {
             queue.items[0].state,
             QueueState::Declined {
                 by: vec!["sato".to_owned()],
-                ended_by: EndedBy::EditOrRetraction,
                 undecided: false,
             }
         );
@@ -1545,7 +1569,6 @@ mod tests {
         };
         let declined = |undecided: bool| QueueState::Declined {
             by: vec!["sato".to_owned()],
-            ended_by: EndedBy::EditOrRetraction,
             undecided,
         };
 

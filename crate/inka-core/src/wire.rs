@@ -31,14 +31,17 @@ use crate::approvals::APPROVALS_DIR;
 use crate::approvals::StoreError;
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, Evaluation};
-use crate::hash::ViewHash;
+use crate::graph::Side;
+use crate::hash::{StoredView, ViewHash};
 use crate::local::LocalContent;
+use crate::manifest::Format;
 use crate::record::Timestamp;
-use crate::record::v2::Frontend;
+use crate::record::v2::{Frontend, RecordId};
 use crate::records;
+#[cfg(test)]
+use crate::review::Decision;
 use crate::review::{
-    self, BlockedReason, DecideError, Decision, EndedBy, QueueState, ReviewQueue, Reviewer,
-    current_hash,
+    self, BlockedReason, DecideError, Operation, QueueState, ReviewQueue, Reviewer, current_hash,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
 use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
@@ -143,6 +146,39 @@ pub struct NodeData {
     /// The node's local view: its description and everything else an
     /// approval of it binds to.
     pub local: LocalContent,
+    /// The side of the argument the node is on: `pro`, `con`, or `null` for
+    /// a node no objective reaches. Only a project of format 2 has sides:
+    /// the key is left out of the JSON for a project of format 1, whose page
+    /// is spelled as it was before the field existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub side: Option<Option<Side>>,
+    /// The holds in force on the node, in the order they were recorded:
+    /// those placed on it, and those that came to it from a node that is
+    /// gone. Left out of the JSON for a project of format 1, which has no
+    /// holds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub holds: Option<Vec<HoldData>>,
+}
+
+/// One hold in force on a node.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct HoldData {
+    /// The identifier of the hold record, which a release names it by.
+    pub id: String,
+    /// Who placed it, as the name was entered on the hold.
+    pub approver: String,
+    /// Why it was placed.
+    pub comment: String,
+    /// What it was placed on when it was recorded, `<kind>:<id>`: another
+    /// node than the one it is listed under when it came to this one from a
+    /// node that is gone.
+    pub target: String,
+    /// The local view as it was when the hold was placed: the view stored
+    /// beside the record. `null` when that view is not in the store.
+    pub text: Option<StoredView>,
 }
 
 /// The verdict `inka eval` gives a node.
@@ -157,6 +193,16 @@ pub enum Status {
     },
     /// Not established only because something below it is not.
     Unestablished,
+    /// A node of the con side that no longer stops the node it hangs from:
+    /// the documents' "Defeater resolved". Format 2 only.
+    DefeaterResolved,
+    /// A node of the con side that still stops the node it hangs from: the
+    /// documents' "Defeater standing". `reasons` are the causes of its own
+    /// that keep it from being resolved, and is empty when it stands only
+    /// because nothing it lists defeats it yet. Format 2 only.
+    DefeaterStanding {
+        reasons: Vec<BlameReason>,
+    },
 }
 
 /// Why a node is in the review queue.
@@ -171,21 +217,37 @@ pub enum ReviewState {
     /// Approvals cover the current content, but none is the reviewer's own.
     /// Only a page read for a reviewer carries it.
     ApprovedByOthers { approvers: Vec<String> },
-    /// A decline vetoes the current content, or a hold is in force on the
-    /// node. `ended_by` says what ends it. `undecided` says whether the
-    /// page's reviewer has yet to judge that content and may still do so;
-    /// otherwise the state is shown for information.
+    /// A decline vetoes the current content: format 1 only. `ended_by` says
+    /// what ends it. `undecided` says whether the page's reviewer has yet
+    /// to judge that content and may still do so; otherwise the state is
+    /// shown for information.
     Declined {
         by: Vec<String>,
         ended_by: EndedBy,
         undecided: bool,
     },
+    /// A hold is in force on the node: format 2 only. A release ends it;
+    /// neither an approval nor an edit does, and no approval is offered
+    /// while it is in force. `undecided` says whether the page's reviewer
+    /// has yet to deal with a hold on the node; otherwise the state is
+    /// shown for information.
+    OnHold { by: Vec<String>, undecided: bool },
     /// No decision can be recorded until something else changes. `held_by`
     /// names who holds the node all the same, and is empty when no one does.
     Blocked {
         reason: BlockedReason,
         held_by: Vec<String>,
     },
+}
+
+/// What ends a decline.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum EndedBy {
+    /// A decline is on the content it was made on: an edit of the target
+    /// leaves it behind, and so does retracting it.
+    EditOrRetraction,
 }
 
 /// The states the queue is grouped by, in the order it lists them.
@@ -197,6 +259,7 @@ pub enum ReviewGroup {
     Stale,
     ApprovedByOthers,
     Declined,
+    OnHold,
     Blocked,
 }
 
@@ -209,6 +272,7 @@ impl ReviewState {
             ReviewState::Stale { .. } => ReviewGroup::Stale,
             ReviewState::ApprovedByOthers { .. } => ReviewGroup::ApprovedByOthers,
             ReviewState::Declined { .. } => ReviewGroup::Declined,
+            ReviewState::OnHold { .. } => ReviewGroup::OnHold,
             ReviewState::Blocked { .. } => ReviewGroup::Blocked,
         }
     }
@@ -299,11 +363,15 @@ pub struct ReviewerSession {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct DecisionRequest {
-    /// The id of the node the decision is on.
-    pub target: String,
-    /// The view hash of the local view that was on screen. The decision is
-    /// recorded only if this is still the target's current hash.
-    pub view_hash: String,
+    /// The id of the node the decision is on: the node judged, or, for a
+    /// reattachment, the node the hold is placed on. `null` for a decision
+    /// that is about a hold and names no node: a release, and an abstain on
+    /// a hold.
+    pub target: Option<String>,
+    /// The view hash of the local view of `target` that was on screen. The
+    /// decision is recorded only if this is still the target's current
+    /// hash. `null` exactly when `target` is.
+    pub view_hash: Option<String>,
     pub decision: DecisionData,
 }
 
@@ -312,10 +380,29 @@ pub struct DecisionRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "label", rename_all = "snake_case")]
 pub enum DecisionData {
-    /// An approval, with an optional note.
+    /// An approval, with an optional note. In a project of format 2 it is
+    /// recorded as an accept on a node of the pro side and as a resolved on
+    /// one of the con side: the label is not the reviewer's to choose.
     Approve { comment: Option<String> },
-    /// A veto; it must say why.
+    /// A veto; it must say why. In a project of format 2 it is a hold.
     Decline { comment: String },
+    /// No judgement: on the target, or, with `hold`, on whether the hold
+    /// with that record identifier should be released. Format 2 only.
+    Abstain {
+        comment: Option<String>,
+        #[serde(default)]
+        hold: Option<String>,
+    },
+    /// Ends the hold with the record identifier `hold`; it must say why.
+    /// Format 2 only.
+    Release { hold: String, comment: String },
+    /// Places the hold with the record identifier `hold`, which fails the
+    /// overall result, on the target: a new hold there, and a release of
+    /// the old one. Format 2 only.
+    Reattach {
+        hold: String,
+        comment: Option<String>,
+    },
 }
 
 /// What became of a decision.
@@ -389,8 +476,12 @@ pub fn decide_with<S: Storage>(
     timestamp: Timestamp,
 ) -> DecisionResponse {
     let refused = |message: String| DecisionResponse::Refused { message };
-    let Ok(expected) = request.view_hash.parse::<ViewHash>() else {
-        return refused(format!("`{}` is not a view hash", request.view_hash));
+    // What is asked, before anything is read: a decision on a node names
+    // the node and the hash that was on screen; one about a hold names
+    // neither.
+    let (operation, expected) = match operation_of(request) {
+        Ok(asked) => asked,
+        Err(message) => return refused(message),
     };
     let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
@@ -415,17 +506,12 @@ pub fn decide_with<S: Storage>(
         // The one front end that records through this function.
         frontend: Frontend::Serve,
     };
-    let decision = match request.decision {
-        DecisionData::Approve { comment } => Decision::Approve { comment },
-        DecisionData::Decline { comment } => Decision::Decline { comment },
-    };
-    match review::decide(
+    match review::apply(
         &reviewer,
         &argument.view,
         &argument.evidence,
-        &request.target,
-        Some(expected),
-        decision,
+        expected,
+        operation,
         timestamp,
     ) {
         Ok(_) => DecisionResponse::Recorded,
@@ -437,6 +523,68 @@ pub fn decide_with<S: Storage>(
         },
         Err(error) => refused(error.to_string()),
     }
+}
+
+/// The operation a request asks for, and the hash its write is to be
+/// conditional on, or what is wrong with the request.
+fn operation_of(request: DecisionRequest) -> Result<(Operation, Option<ViewHash>), String> {
+    let hold_named = |hold: &str| {
+        hold.parse::<RecordId>()
+            .map_err(|_| format!("`{hold}` is not the identifier of a record"))
+    };
+    let DecisionRequest {
+        target,
+        view_hash,
+        decision,
+    } = request;
+    // A decision about a hold names no node.
+    match decision {
+        DecisionData::Release { hold, comment } => {
+            return Ok((
+                Operation::Release {
+                    hold: hold_named(&hold)?,
+                    comment: Some(comment),
+                },
+                None,
+            ));
+        }
+        DecisionData::Abstain {
+            comment,
+            hold: Some(hold),
+        } => {
+            return Ok((
+                Operation::AbstainOnHold {
+                    hold: hold_named(&hold)?,
+                    comment,
+                },
+                None,
+            ));
+        }
+        _ => {}
+    }
+    let (Some(target), Some(view_hash)) = (target, view_hash) else {
+        return Err(
+            "a decision on a node names the node and the view hash that was shown".to_owned(),
+        );
+    };
+    let expected = view_hash
+        .parse::<ViewHash>()
+        .map_err(|_| format!("`{view_hash}` is not a view hash"))?;
+    let operation = match decision {
+        DecisionData::Approve { comment } => Operation::Approve { target, comment },
+        DecisionData::Decline { comment } => Operation::Hold {
+            target,
+            comment: Some(comment),
+        },
+        DecisionData::Abstain { comment, .. } => Operation::Abstain { target, comment },
+        DecisionData::Reattach { hold, comment } => Operation::Reattach {
+            hold: hold_named(&hold)?,
+            to: target,
+            comment,
+        },
+        DecisionData::Release { .. } => unreachable!("a release was answered above"),
+    };
+    Ok((operation, Some(expected)))
 }
 
 /// Reads the project rooted at `project_dir` and answers with its page: the
@@ -470,23 +618,6 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
     }
 }
 
-/// Blame reasons as the page knows them. The page has no cause for a hold
-/// yet, so one is sent as the decline it reads like: who, and why. Every
-/// other cause is sent as it is — the terminal review reads this page too,
-/// and a cause left out of it is a node shown failing for no reason.
-fn as_the_page_reads(reasons: &[BlameReason]) -> Vec<BlameReason> {
-    reasons
-        .iter()
-        .map(|reason| match reason {
-            BlameReason::OnHold { by, comment, .. } => BlameReason::Declined {
-                by: by.clone(),
-                comment: comment.clone(),
-            },
-            other => other.clone(),
-        })
-        .collect()
-}
-
 /// The rejection of a project that loaded but cannot be evaluated: the one
 /// error that stopped it, after every warning the load had already raised —
 /// a rejection lists every finding of the run, not only the last.
@@ -507,6 +638,7 @@ pub(crate) fn snapshot(
     argument: &Argument,
     evaluation: &Evaluation,
     queue: &ReviewQueue,
+    texts: &HashMap<String, StoredView>,
 ) -> Snapshot {
     let Argument {
         evidence,
@@ -531,18 +663,11 @@ pub(crate) fn snapshot(
         .zip(&evaluation.nodes)
         .enumerate()
         .map(|(index, (node, verdict))| {
-            let status = if verdict.established {
-                Status::Established
-            } else {
-                // Blamed with its causes, or failing through what it lists.
-                match blame
-                    .get(node.id.as_str())
-                    .map(|reasons| as_the_page_reads(reasons))
-                {
-                    Some(reasons) if !reasons.is_empty() => Status::Blamed { reasons },
-                    _ => Status::Unestablished,
-                }
-            };
+            let status = status_of(
+                node.side,
+                verdict.established,
+                blame.get(node.id.as_str()).copied().unwrap_or_default(),
+            );
             let below = relations.below(index);
             let blamed_below = below
                 .iter()
@@ -568,6 +693,8 @@ pub(crate) fn snapshot(
                 review: review.get(node.id.as_str()).cloned(),
                 view_hash: current_hash(view, node, evidence).ok(),
                 local: LocalContent::of(view, node),
+                side: (view.format == Format::V2).then_some(node.side),
+                holds: (view.format == Format::V2).then(|| holds_on(&node.id, evaluation, texts)),
             }
         })
         .collect();
@@ -618,6 +745,46 @@ fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
 }
 
+/// The status of a node on `side` that is or is not in a good state, with
+/// the causes of its own. A node of the con side is resolved or standing;
+/// every other node, and every node of a project of format 1, which has no
+/// sides, is established or not.
+fn status_of(side: Option<Side>, good: bool, reasons: &[BlameReason]) -> Status {
+    match (side == Some(Side::Con), good) {
+        (true, true) => Status::DefeaterResolved,
+        (true, false) => Status::DefeaterStanding {
+            reasons: reasons.to_vec(),
+        },
+        (false, true) => Status::Established,
+        // Blamed with its causes, or failing through what it lists.
+        (false, false) if reasons.is_empty() => Status::Unestablished,
+        (false, false) => Status::Blamed {
+            reasons: reasons.to_vec(),
+        },
+    }
+}
+
+/// The holds in force on the node `id`, in the order they were recorded,
+/// each with the text it was placed on when that is stored.
+fn holds_on(
+    id: &String,
+    evaluation: &Evaluation,
+    texts: &HashMap<String, StoredView>,
+) -> Vec<HoldData> {
+    evaluation
+        .holds
+        .iter()
+        .filter(|hold| hold.in_force_on.contains(id))
+        .map(|hold| HoldData {
+            id: hold.id.clone(),
+            approver: hold.approver.clone(),
+            comment: hold.comment.clone(),
+            target: hold.target.clone(),
+            text: texts.get(&hold.id).cloned(),
+        })
+        .collect()
+}
+
 /// Each queued node's state, by id.
 fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
     let items = queue.items.iter().map(|item| {
@@ -629,13 +796,13 @@ fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
             QueueState::ApprovedByOthers { approvers } => ReviewState::ApprovedByOthers {
                 approvers: approvers.clone(),
             },
-            QueueState::Declined {
-                by,
-                ended_by,
-                undecided,
-            } => ReviewState::Declined {
+            QueueState::Declined { by, undecided } => ReviewState::Declined {
                 by: by.clone(),
-                ended_by: *ended_by,
+                ended_by: EndedBy::EditOrRetraction,
+                undecided: *undecided,
+            },
+            QueueState::OnHold { by, undecided } => ReviewState::OnHold {
+                by: by.clone(),
                 undecided: *undecided,
             },
         };
@@ -665,6 +832,7 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
                         QueueState::Stale { .. } => ReviewGroup::Stale,
                         QueueState::ApprovedByOthers { .. } => ReviewGroup::ApprovedByOthers,
                         QueueState::Declined { .. } => ReviewGroup::Declined,
+                        QueueState::OnHold { .. } => ReviewGroup::OnHold,
                     }
             })
             .map(|item| item.id.clone())
@@ -678,6 +846,7 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
             of(ReviewGroup::ApprovedByOthers),
         ),
         (ReviewGroup::Declined, of(ReviewGroup::Declined)),
+        (ReviewGroup::OnHold, of(ReviewGroup::OnHold)),
         (
             ReviewGroup::Blocked,
             queue.blocked.iter().map(|item| item.id.clone()).collect(),
@@ -1455,8 +1624,8 @@ mod tests {
 
     fn request(target: &str, view_hash: &str, decision: DecisionData) -> DecisionRequest {
         DecisionRequest {
-            target: target.to_owned(),
-            view_hash: view_hash.to_owned(),
+            target: Some(target.to_owned()),
+            view_hash: Some(view_hash.to_owned()),
             decision,
         }
     }

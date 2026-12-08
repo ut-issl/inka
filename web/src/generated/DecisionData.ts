@@ -3,4 +3,4 @@
 /**
  * The judgement itself.
  */
-export type DecisionData = { "label": "approve", comment: string | null, } | { "label": "decline", comment: string, };
+export type DecisionData = { "label": "approve", comment: string | null, } | { "label": "decline", comment: string, } | { "label": "abstain", comment: string | null, hold: string | null, } | { "label": "release", hold: string, comment: string, } | { "label": "reattach", hold: string, comment: string | null, };

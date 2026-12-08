@@ -118,7 +118,7 @@ fn the_page_names_the_cause_of_a_counterclaim_that_stands() {
     let page = serde_json::to_value(wire::page(project.dir.path(), Some("bob")))
         .expect("a page serializes");
 
-    // Assert: the counterclaim is blamed, with its cause — not sent as
+    // Assert: the counterclaim is standing, with its cause — not sent as
     // failing through nodes below it, of which it has none.
     let doubt = page["nodes"]
         .as_array()
@@ -128,7 +128,10 @@ fn the_page_names_the_cause_of_a_counterclaim_that_stands() {
         .expect("doubt is on the page");
     assert_eq!(
         doubt["status"],
-        serde_json::json!({"state": "blamed", "reasons": [{"cause": "defeater_standing"}]})
+        serde_json::json!({
+            "state": "defeater_standing",
+            "reasons": [{"cause": "defeater_standing"}],
+        })
     );
     assert_eq!(doubt["blamed_below"], 0);
 }
@@ -1662,8 +1665,8 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
         "alice",
         None,
         DecisionRequest {
-            target: "leaf".to_owned(),
-            view_hash: hash.to_string(),
+            target: Some("leaf".to_owned()),
+            view_hash: Some(hash.to_string()),
             decision: DecisionData::Approve { comment: None },
         },
         "2026-12-08T00:00:00Z".parse().expect("a valid timestamp"),

@@ -254,8 +254,8 @@ fn in_a_project_of_format_2_rename_rewrites_sources_and_no_record_and_loses_no_a
             "alice",
             None,
             inka_core::wire::DecisionRequest {
-                target: node.id.clone(),
-                view_hash: hash.to_string(),
+                target: Some(node.id.clone()),
+                view_hash: Some(hash.to_string()),
                 decision: inka_core::wire::DecisionData::Approve { comment: None },
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),

@@ -9,7 +9,6 @@
 
 import type { BlameReason } from '../generated/BlameReason'
 import type { BlockedReason } from '../generated/BlockedReason'
-import type { EndedBy } from '../generated/EndedBy'
 import type { FailingHold } from '../generated/FailingHold'
 import type { NodeData } from '../generated/NodeData'
 import type { ReviewGroup } from '../generated/ReviewGroup'
@@ -25,6 +24,10 @@ export function statusLabel(status: Status): string {
       return 'blamed'
     case 'unestablished':
       return 'not established'
+    case 'defeater_resolved':
+      return 'defeater resolved'
+    case 'defeater_standing':
+      return 'defeater standing'
   }
 }
 
@@ -37,8 +40,15 @@ export function statusDetail(status: Status): string[] {
       return status.reasons.map(blameReason)
     case 'unestablished':
       return ['something below it is not established']
+    case 'defeater_resolved':
+      return []
+    case 'defeater_standing':
+      return status.reasons.length === 0 ? [NOTHING_DEFEATS_IT] : status.reasons.map(blameReason)
   }
 }
+
+/** Why a node of the con side stands when it has no cause of its own. */
+const NOTHING_DEFEATS_IT = 'nothing it lists defeats it yet'
 
 /**
  * What a child's status says beyond its name where its parent's local view
@@ -46,24 +56,32 @@ export function statusDetail(status: Status): string[] {
  * of the nodes below it are. Which nodes those are is read in the child's own
  * local view.
  *
- * A declined structure says who declined it and not why: the comment argues
- * about how the structure is built from its own children, which the parent's
- * local view does not show. It is read in the structure's own local view.
+ * A declined structure says who declined it and not why, and one on hold who
+ * holds it and not why: the comment argues about how the structure is built
+ * from its own children, which the parent's local view does not show. It is
+ * read in the structure's own local view.
  */
 export function childStatusDetail(child: NodeData): string[] {
+  const own = (reasons: BlameReason[]): string[] =>
+    reasons.map((reason) => {
+      if (child.mode === 'structure' && reason.cause === 'declined') return `declined by ${reason.by}`
+      if (child.mode === 'structure' && reason.cause === 'on_hold') return `on hold by ${reason.by}`
+      return blameReason(reason)
+    })
   switch (child.status.state) {
     case 'established':
+    case 'defeater_resolved':
       return []
     case 'blamed':
-      return child.status.reasons.map((reason) =>
-        reason.cause === 'declined' && child.mode === 'structure' ? `declined by ${reason.by}` : blameReason(reason),
-      )
+      return own(child.status.reasons)
     case 'unestablished':
       return [
         child.blamed_below === 1
           ? '1 node below it is blamed'
           : `${child.blamed_below} nodes below it are blamed`,
       ]
+    case 'defeater_standing':
+      return child.status.reasons.length === 0 ? [NOTHING_DEFEATS_IT] : own(child.status.reasons)
   }
 }
 
@@ -76,6 +94,8 @@ export function blameReason(reason: BlameReason): string {
       return `approvals are stale: ${reason.approvers.join(', ')} approved an earlier version`
     case 'declined':
       return `declined by ${reason.by}: ${reason.comment}`
+    case 'on_hold':
+      return `on hold by ${reason.by}, placed on ${reason.target}: ${reason.comment}`
     case 'until_expired':
       return `approvals no longer count: the current phase is past until:${reason.until}`
     case 'missing_evidence':
@@ -93,7 +113,14 @@ export function blameReason(reason: BlameReason): string {
 
 /** A review state as a target's header spells it. */
 export function reviewLabel(state: ReviewState): string {
-  return state.state === 'approved_by_others' ? 'approved by others' : state.state
+  switch (state.state) {
+    case 'approved_by_others':
+      return 'approved by others'
+    case 'on_hold':
+      return 'on hold'
+    default:
+      return state.state
+  }
 }
 
 /** A queue section's heading. */
@@ -107,6 +134,8 @@ export function groupHeading(group: ReviewGroup): string {
       return 'Approved by others'
     case 'declined':
       return 'Declined'
+    case 'on_hold':
+      return 'On hold'
     case 'blocked':
       return 'Blocked'
   }
@@ -122,7 +151,10 @@ export function reviewDetail(state: ReviewState): string | null {
     case 'approved_by_others':
       return `by ${state.approvers.join(', ')}`
     case 'declined':
-      return `by ${state.by.join(', ')} (${ending(state.ended_by)})`
+      return `by ${state.by.join(', ')} (edit or retract to resolve)`
+    case 'on_hold':
+      // Nothing in the page writes a release yet, so no control is named.
+      return `by ${state.by.join(', ')} (until a release of the hold; neither an approval nor an edit ends it)`
     case 'blocked':
       // A hold is in force on a target whether or not a record can be made
       // on it, so it is said beside what blocks the target.
@@ -147,16 +179,6 @@ export function whyAHoldFails(hold: FailingHold): string {
   return hold.lost_at.length === 0
     ? 'no node is left for it to be in force on'
     : `what listed its node is gone, and the climb from it is lost at ${hold.lost_at.join(', ')}`
-}
-
-/** What ends a judgement against a target. Nothing writes a release yet, so no command is named. */
-function ending(endedBy: EndedBy): string {
-  switch (endedBy) {
-    case 'edit_or_retraction':
-      return 'edit or retract to resolve'
-    case 'release':
-      return 'on hold until a release of the hold; neither an approval nor an edit ends it'
-  }
 }
 
 function blockedReason(reason: BlockedReason): string {
@@ -185,7 +207,7 @@ function blockedReason(reason: BlockedReason): string {
  * `QueueState::offers_approval` of the core, read off the same state.
  */
 export function offersApproval(state: ReviewState | null): boolean {
-  return !(state !== null && state.state === 'declined' && state.ended_by === 'release')
+  return state?.state !== 'on_hold'
 }
 
 export function takesDecision(state: ReviewState | null): boolean {
@@ -196,6 +218,7 @@ export function takesDecision(state: ReviewState | null): boolean {
     case 'approved_by_others':
       return true
     case 'declined':
+    case 'on_hold':
       return state.undecided
     case 'blocked':
       return false

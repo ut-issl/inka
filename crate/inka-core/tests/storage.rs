@@ -676,8 +676,8 @@ impl Storage for EditedBeforeWrite<'_> {
 fn request(storage: &InMemory) -> DecisionRequest {
     let argument = load_argument_with(project_dir(), storage).expect("the project loads");
     DecisionRequest {
-        target: "leaf".to_owned(),
-        view_hash: leaf_hash(&argument).to_string(),
+        target: Some("leaf".to_owned()),
+        view_hash: Some(leaf_hash(&argument).to_string()),
         decision: DecisionData::Approve { comment: None },
     }
 }

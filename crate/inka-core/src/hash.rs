@@ -552,6 +552,7 @@ impl<'a> LocalView<'a> {
 /// text after interpolation: a value used in it stays in the store when it is
 /// taken out of the argument.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct StoredView {
     /// The mode of the node, which selects the domain tag.
@@ -573,6 +574,7 @@ pub struct StoredView {
 
 /// One list entry of a [`StoredView`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct StoredEntry {
     /// The listed node's description, normalized.

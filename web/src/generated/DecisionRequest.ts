@@ -6,11 +6,15 @@ import type { DecisionData } from "./DecisionData";
  */
 export type DecisionRequest = {
 /**
- * The id of the node the decision is on.
+ * The id of the node the decision is on: the node judged, or, for a
+ * reattachment, the node the hold is placed on. `null` for a decision
+ * that is about a hold and names no node: a release, and an abstain on
+ * a hold.
  */
-target: string,
+target: string | null,
 /**
- * The view hash of the local view that was on screen. The decision is
- * recorded only if this is still the target's current hash.
+ * The view hash of the local view of `target` that was on screen. The
+ * decision is recorded only if this is still the target's current
+ * hash. `null` exactly when `target` is.
  */
-view_hash: string, decision: DecisionData, };
+view_hash: string | null, decision: DecisionData, };
