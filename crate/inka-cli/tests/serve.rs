@@ -283,7 +283,7 @@ fn a_recording_server_names_the_record_file_the_reviewer_has() {
     let recorded = Command::new(env!("CARGO_BIN_EXE_inka"))
         .args(["review", "--path"])
         .arg(dir.path())
-        .args(["--as", "alice", "leaf", "--approve"])
+        .args(["--as", "alice", "leaf", "--accept"])
         .output()
         .expect("the inka binary should run");
     assert!(recorded.status.success());

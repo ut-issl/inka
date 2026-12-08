@@ -571,7 +571,11 @@ fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no
             .arg("--as")
             .arg("alice")
             .arg(id)
-            .arg("--approve")
+            .arg(if id == "doubt" {
+                "--resolved"
+            } else {
+                "--accept"
+            })
             .assert()
             .success()
             .stdout(predicate::str::contains("in records/alice.jsonl"));

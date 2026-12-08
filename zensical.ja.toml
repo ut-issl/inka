@@ -23,6 +23,7 @@ nav = [
     { "全体実装方針" = "design/full-plan.md" },
     { "テスト証拠" = "design/test-evidence.md" },
     { "Web UI" = "design/web-ui.md" },
+    { "コマンドライン" = "design/cli.md" },
     { "未決事項" = "design/open-questions.md" },
   ] },
 ]
