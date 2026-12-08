@@ -4784,7 +4784,7 @@ fiat leaf {
     }
 
     #[test]
-    fn a_write_that_could_not_be_put_back_tells_the_reviewer_what_may_be_left() {
+    fn a_write_that_was_not_all_put_back_tells_the_reviewer_what_is_left_and_what_to_do() {
         use inka_core::approvals::StoreError;
 
         let raise = |from_hold: Option<&str>| core_review::Raise {
@@ -4794,47 +4794,98 @@ fiat leaf {
             until: None,
             from_hold: from_hold.map(|id| id.parse().expect("an identifier")),
         };
-        let failed = || std::io::Error::other("the disk is full");
-        let left = DecideError::Store(StoreError::WriteLeft {
-            path: "records/alice.jsonl".into(),
-            source: failed(),
-            left: vec!["argument/arg.inka".into()],
-        });
+        let store = Path::new("project/records");
+        let failed = |left: &[&str], changed: &[&str]| {
+            DecideError::Store(StoreError::WriteLeft {
+                path: "project/records/alice.jsonl".into(),
+                source: std::io::Error::other("the disk is full"),
+                left: left.iter().map(PathBuf::from).collect(),
+                changed: changed.iter().map(PathBuf::from).collect(),
+            })
+        };
         let hold = format!("sha256:{}", "a".repeat(64));
+        let said = |error: &DecideError, from_hold: bool| {
+            walk::left_by(error, &raise(from_hold.then_some(hold.as_str())), store)
+                .expect("something was left")
+        };
 
         // A write that was put back leaves nothing to say beyond its error.
         let put_back = DecideError::Store(StoreError::Write {
-            path: "records/alice.jsonl".into(),
-            source: failed(),
+            path: "project/records/alice.jsonl".into(),
+            source: std::io::Error::other("the disk is full"),
         });
-        assert_eq!(walk::left_by(&put_back, &raise(None)), None);
+        assert_eq!(walk::left_by(&put_back, &raise(None), store), None);
         assert!(put_back.to_string().ends_with("; nothing was written"));
 
-        // One that was not names the defeater, and the hold it was written
-        // from when there is one.
+        // The source left as the write made it holds the defeater: it is
+        // named, and the hold it was written from is to be released.
+        let source = failed(&["project/argument/arg.inka"], &[]);
         assert_eq!(
-            walk::left_by(&left, &raise(None)).as_deref(),
-            Some(
-                "note: the defeater `leaf_is_assumed` may be in the source without its records: \
-                 run `inka check`, which names a defeater that is not registered, and the next \
-                 session registers it"
+            said(&source, false),
+            "note: the defeater `leaf_is_assumed` is in the source without its records: `inka \
+             check` names it as not registered, and the next session registers it"
+        );
+        assert_eq!(
+            said(&source, true),
+            format!(
+                "note: the defeater `leaf_is_assumed` is in the source without its records: \
+                 `inka check` names it as not registered, and the next session registers it; \
+                 the hold {hold} it was written from is not released: release it with `inka \
+                 review --release {hold} --comment <why>`"
+            )
+        );
+        assert!(
+            source.to_string().contains(
+                "what was written before could not all be put back, and these are left as this \
+                 write made them: project/argument/arg.inka"
+            ),
+            "{source}"
+        );
+
+        // Only a stored view left: the source was put back, and no defeater
+        // is in it. Nothing tells the reviewer to release the hold.
+        let view = failed(&["project/records/views/abc.json"], &[]);
+        assert_eq!(
+            said(&view, true),
+            "note: the defeater `leaf_is_assumed` is not in the source: what was left is in the \
+             record store, and no record names it; the hold it was to be written from stands, \
+             and the conversion can be tried again"
+        );
+        assert!(!said(&view, true).contains("--release"));
+        assert_eq!(
+            said(&view, false),
+            "note: the defeater `leaf_is_assumed` is not in the source: what was left is in the \
+             record store, and no record names it; it can be raised again"
+        );
+
+        // The source changed by something else meanwhile: whether it holds
+        // the defeater is for the check to say, and the release follows
+        // only from that.
+        let edited = failed(&[], &["project/argument/arg.inka"]);
+        assert_eq!(
+            said(&edited, true),
+            format!(
+                "note: the source was changed by something else while the defeater \
+                 `leaf_is_assumed` was written, and was left as found: run `inka check`; if it \
+                 names the defeater as not registered, the next session registers it, and the \
+                 hold {hold} it was written from is then released with `inka review --release \
+                 {hold} --comment <why>`; if it does not, the defeater is not in the source: \
+                 the hold stands, and the conversion can be tried again"
             )
         );
         assert_eq!(
-            walk::left_by(&left, &raise(Some(&hold))),
-            Some(format!(
-                "note: the defeater `leaf_is_assumed` may be in the source without its records: \
-                 run `inka check`, which names a defeater that is not registered, and the next \
-                 session registers it; the hold {hold} it was written from is not released: \
-                 release it with `inka review --release {hold} --comment <why>`"
-            ))
+            said(&edited, false),
+            "note: the source was changed by something else while the defeater \
+             `leaf_is_assumed` was written, and was left as found: run `inka check`; if it \
+             names the defeater as not registered, the next session registers it; if it does \
+             not, the defeater is not in the source, and it can be raised again"
         );
         assert!(
-            left.to_string().contains(
-                "what was written before could not all be put back, and these are left as this \
-                 write made them: argument/arg.inka"
+            edited.to_string().ends_with(
+                "these were changed by something else meanwhile and are left as found: \
+                 project/argument/arg.inka"
             ),
-            "{left}"
+            "{edited}"
         );
     }
 

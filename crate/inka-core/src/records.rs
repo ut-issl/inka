@@ -304,14 +304,19 @@ pub fn record<S: Storage>(
 /// fails it puts back those before it: the files of `beside` and the
 /// records are then both there, or neither is.
 ///
-/// Two things that does not cover. A crash between two replacements leaves
-/// the earlier ones written, and so does a putting back that fails itself,
-/// which the error then names ([`StoreError::WriteLeft`]). For a defeater
-/// that is a block in the source with no hold on it, and, for one written
-/// from a hold, that hold unreleased. It is found and mended by what comes
-/// next: `inka check` fails on the defeater as one that is not registered,
-/// the next session registers it with a hold of its own, and the hold left
-/// unreleased is released by hand.
+/// Three things that does not cover. A crash between two replacements
+/// leaves the earlier ones written. So does a putting back that fails
+/// itself. And a file that something else changed after it was replaced is
+/// not put back over that change. The error names what was left in the
+/// last two, and which of them it is ([`StoreError::WriteLeft`]).
+///
+/// For a defeater, the file of `beside` left as it was written is a block
+/// in the source with no hold on it, and, for one written from a hold,
+/// that hold unreleased. It is found and mended by what comes next: `inka
+/// check` fails on the defeater as one that is not registered, the next
+/// session registers it with a hold of its own, and the hold left
+/// unreleased is released by hand. When only a stored view was left, the
+/// source was put back: there is no defeater, and the hold stands.
 ///
 /// # Errors
 ///
@@ -403,7 +408,17 @@ pub fn record_beside<S: Storage>(
             WriteError::Changed { path } => StoreError::Changed { path },
             WriteError::Locked { path } => StoreError::Locked { path },
             WriteError::Io { path, source } => StoreError::Write { path, source },
-            WriteError::Left { path, source, left } => StoreError::WriteLeft { path, source, left },
+            WriteError::Left {
+                path,
+                source,
+                left,
+                changed,
+            } => StoreError::WriteLeft {
+                path,
+                source,
+                left,
+                changed,
+            },
         })
 }
 

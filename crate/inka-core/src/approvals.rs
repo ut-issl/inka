@@ -108,7 +108,17 @@ pub fn append<S: Storage>(
             WriteError::Changed { path } => StoreError::Changed { path },
             WriteError::Locked { path } => StoreError::Locked { path },
             WriteError::Io { path, source } => StoreError::Write { path, source },
-            WriteError::Left { path, source, left } => StoreError::WriteLeft { path, source, left },
+            WriteError::Left {
+                path,
+                source,
+                left,
+                changed,
+            } => StoreError::WriteLeft {
+                path,
+                source,
+                left,
+                changed,
+            },
         })
 }
 
@@ -251,17 +261,18 @@ pub enum StoreError {
     #[error("failed to write {}: {source}; nothing was written", path.display())]
     Write { path: PathBuf, source: io::Error },
     /// The write failed, and not everything written before the failure
-    /// could be put back: the files of `left` hold what it gave them.
+    /// was put back: the files of `left` hold what it gave them, and those
+    /// of `changed` what something else gave them after it did.
     #[error(
-        "failed to write {}: {source}; what was written before could not all be put back, and \
-         these are left as this write made them: {}",
+        "failed to write {}: {source}; {}",
         path.display(),
-        left.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
+        crate::storage::not_put_back(left, changed)
     )]
     WriteLeft {
         path: PathBuf,
         source: io::Error,
         left: Vec<PathBuf>,
+        changed: Vec<PathBuf>,
     },
     /// What the record was computed from is no longer what the storage
     /// holds. Nothing was written.

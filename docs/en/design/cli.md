@@ -171,7 +171,7 @@ a project of format 2. A record made in it has the `frontend` value `review`.
 - The header names the place in the walk, the target, its side and its state:
   `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it.
 - `[s]kip` at the judgement gives none now; the holds on the node are still gone through, each of which can be
-  skipped too. `[q]uit` ends the session wherever it is asked.
+  skipped too. `[q]uit` ends the session at any prompt that offers it.
 - Step 5 is for the target as the project reads after the holds: one that is gone from the argument by then,
   or blocked — its `until:` has passed — gets no approval, which is said, as in
   `no accept recorded: fiat:leaf is no longer in the argument`, and is not a failure. What was recorded for
@@ -232,8 +232,14 @@ A key means one thing wherever it is offered.
 | A hold in force on the node | `re[l]ease hold`, `a[b]stain`, `[t]urn into defeater` |
 | A target the reviewer has judged as it reads | `[c]hange decision`, and `raise [d]efeater` or `answer [d]efeater` |
 
-`[s]kip` and `[q]uit` follow on every prompt, as in
+`[s]kip` and `[q]uit` follow on every prompt that offers choices, as in
 `[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >`.
+
+- A prompt that asks for something to be typed — a comment, the node of a reattachment, the id, the text and
+  the phase of a defeater — offers no keys: `q` there is what was typed. What ends such a prompt without
+  an answer is an empty line where something is required — a comment that must be given, the node, the id of
+  a defeater — which is said, as in `no id given; skipped`, and the end of the input. Nothing is recorded
+  for it.
 
 - Not resolved records a hold, and Place hold does: each asks for the reason.
 - A target the reviewer has judged as it reads now is shown with that judgement — `your judgement: accept` —
@@ -252,7 +258,9 @@ A key means one thing wherever it is offered.
   one with a space — is not offered, and is named in a line before the list. A project with no phase to
   offer is not asked.
 - The end of the input while a defeater is being typed — at the id, in the text, at the phase — is not an
-  answer: no defeater is written, which is said.
+  answer: no defeater is written, which is said. An empty id cancels it the same way. A defeater that was
+  cancelled on a node is no judgement: the holds on the node follow, as after a skip. One that was cancelled
+  on a hold leaves the hold as it is, and the walk moves on from that hold, as after a skip of it.
 - Turn into defeater, on a hold, asks the same. The comment of the hold is the text unless another is typed.
   The defeater is written on the node the hold is shown on, as the reviewer was shown it; a hold is turned
   into a defeater only on a node it is in force on.
@@ -268,19 +276,30 @@ A key means one thing wherever it is offered.
   view, the records. When one of them cannot be replaced, those replaced before it are put back as they
   were, so the source and the records are both there or neither is, and the walk says that nothing was
   written.
-- Two things are not covered by that. A crash or a loss of power between two replacements leaves the earlier
-  ones written; and the putting back can itself fail, in which case the error names the files that are left
-  as the write made them and the walk says that the defeater may be in the source without its records. The
-  defeater is then in the source without its hold, and, for one written from a hold, that hold is
-  unreleased. `inka check` fails on the defeater as one that is not registered, and names it; the next
-  session registers it, with a hold that is that session's and carries the comment `registered from
-  source`. A hold left unreleased is released by hand, with a reason:
-  `inka review --release <hold> --comment <text>`.
+- A file is put back only while it still holds what the write gave it. One that something else has changed
+  meanwhile — an editor that saved the source — is not overwritten: it is left as it was found, and the
+  error names it as changed meanwhile.
+- So three things are not covered. A crash or a loss of power between two replacements leaves the earlier
+  ones written. The putting back can itself fail. And a file can have been changed meanwhile. In the last
+  two the error names each file that was left and which of the two it is, and the walk adds what that means
+  for the defeater:
+  - the source was left as the write made it: the defeater is in the source without its hold, and, for one
+    written from a hold, that hold is unreleased. `inka check` fails on the defeater as one that is not
+    registered, and names it; the next session registers it, with a hold that is that session's and carries
+    the comment `registered from source`. The hold left unreleased is released by hand, with a reason:
+    `inka review --release <hold> --comment <text>`. A crash leaves this state too, with nothing said.
+  - only files of the record store were left — a stored view that no record names: the source was put back
+    and the defeater is not in it. A hold it was to be written from stands and is not to be released for
+    it: the conversion, or the raising, can be tried again.
+  - the source was changed by something else and left as found: whether the defeater is in it is what
+    `inka check` says. If the check names it as not registered, it is, and the first case applies; if not,
+    the second does.
 - What is printed is `wrote defeater fiat:<id> on <kind>:<id>`, then a line for each record.
 - A defeater that cannot be written as it was typed — an id that is taken or is no identifier — writes
   nothing, is said, and is not a failure: the target is shown again. When it was to be written from a hold,
   the target is shown again as well, the judgement is asked again, and the hold and its choices follow: so
-  it is after every conversion that was not recorded, a project that changed meanwhile among them. The core
+  it is after every conversion that was submitted and not recorded, a project that changed meanwhile among
+  them. A conversion that was cancelled before it was submitted is not one of these. The core
   refuses an `until:` that names no phase of the project, or cannot be written, all the same, for a request
   that is not made in this walk.
 

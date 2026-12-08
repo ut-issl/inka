@@ -331,6 +331,47 @@ fn a_hold_is_turned_into_a_defeater_and_released_in_the_same_write() {
 }
 
 #[test]
+fn a_text_with_a_line_of_three_backticks_is_written_under_a_longer_fence() {
+    // Arrange: a text that quotes a fence of its own.
+    let storage = project(2, ARGUMENT);
+    let quoted = "the claim quotes this:\n```\nnot the end of the text\n```\nand goes on";
+
+    // Act
+    raise(
+        &storage,
+        "alice",
+        None,
+        &defeater("leaf", "fenced", quoted),
+        1,
+    )
+    .expect("the defeater is written");
+
+    // Assert: the new block is fenced with more backticks than the text
+    // has, so the line of three ends nothing; the text is read back as it
+    // was typed, and the file is in the canonical layout.
+    let written = text(&storage);
+    let block = written
+        .split_once("fiat fenced {\n")
+        .expect("the new block")
+        .1;
+    assert!(block.starts_with("    ````\n"), "{written}");
+    assert!(
+        block.contains("\n    ```\n    not the end of the text\n    ```\n"),
+        "{written}"
+    );
+    let argument = load_argument_with(Path::new(PROJECT), &storage).expect("the project loads");
+    assert_eq!(
+        argument
+            .view
+            .node("fenced")
+            .expect("the defeater")
+            .description,
+        quoted
+    );
+    assert!(is_formatted(&storage));
+}
+
+#[test]
 fn a_defeater_that_cannot_be_written_as_asked_writes_nothing() {
     let storage = project(2, ARGUMENT);
     let held = hold(&storage, "bob", "leaf", "not given", 1);
