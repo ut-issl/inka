@@ -51,12 +51,13 @@ use inka_core::review::{
     self as core_review, BlockedReason, PageData, QueueItem, QueueState, ReviewQueue, Reviewer,
 };
 use inka_core::source::{Diagnostics, Error, SourceMap};
+use inka_core::storage::WorkingTree;
 use inka_core::view::{ArgumentView, Mode, Property, ViewNode};
 use inka_core::wire::{NodeData, Snapshot, Status};
 use termtree::{GlyphPalette, Tree};
 
 use crate::check::Outcome;
-use crate::load::load_project_view;
+use crate::load::load_project_view_with;
 use crate::render::render;
 
 /// What one `inka review` invocation was asked to do.
@@ -248,11 +249,15 @@ pub fn run(
     color: bool,
 ) -> io::Result<Outcome> {
     let screen = session.screen;
-    let Some(argument) = load_project_view(project_dir, err, color)? else {
+    // Everything is read through the storage the records are written
+    // through, so a decision is recorded only on the project as it was read.
+    let storage = WorkingTree::new(project_dir);
+    let Some(argument) = load_project_view_with(project_dir, &storage, err, color)? else {
         return Ok(Outcome::Failed);
     };
     let approvals_dir = project_dir.join(APPROVALS_DIR);
     let context = Reviewer {
+        storage: &storage,
         approvals_dir: &approvals_dir,
         approver: &request.approver,
         key_id: request.key_id.as_deref(),
@@ -261,9 +266,10 @@ pub fn run(
 
     // A single decision reads no page: it is recorded whether or not the rest
     // of the argument evaluates. It is still not recorded into a store that
-    // does not read.
+    // does not read, and the records read here are part of what its write
+    // is conditional on.
     if let Action::Single { target, decision } = &request.action {
-        if let Err(error) = core_review::check_store(&approvals_dir) {
+        if let Err(error) = core_review::check_store(&approvals_dir, &storage) {
             return fail(&error.to_string(), err, color);
         }
         return match single(&context, &argument, target, decision, &mut session) {
@@ -277,7 +283,8 @@ pub fn run(
 
     // The page is this reviewer's: what only others approved is theirs to
     // judge too.
-    let page = match core_review::page(&argument, &approvals_dir, Some(context.approver)) {
+    let page = match core_review::page(&argument, &approvals_dir, &storage, Some(context.approver))
+    {
         Ok(page) => page,
         Err(error) => return fail(&error.to_string(), err, color),
     };
@@ -347,9 +354,14 @@ fn statuses_of(nodes: &[NodeData]) -> Statuses<'_> {
 /// snapshot the web UI is served, so the two surfaces say the same of a
 /// child.
 fn standing(argument: &Argument, context: &Reviewer<'_>) -> Result<Snapshot, String> {
-    core_review::page(argument, context.approvals_dir, Some(context.approver))
-        .map(|page| page.snapshot)
-        .map_err(|error| error.to_string())
+    core_review::page(
+        argument,
+        context.approvals_dir,
+        context.storage,
+        Some(context.approver),
+    )
+    .map(|page| page.snapshot)
+    .map_err(|error| error.to_string())
 }
 
 /// Walks the actionable queue one target at a time, reading `a`/`d`/`s`/`q`.
@@ -1270,6 +1282,107 @@ mod tests {
                 "{transcript}"
             );
         }
+    }
+
+    #[test]
+    fn a_single_decision_is_not_recorded_when_another_approver_s_file_gains_a_line_meanwhile() {
+        // Arrange: bob has a record; a second line lands in his file after
+        // the single form has read the store, before it records.
+        let dir = scenario_project();
+        run_interactive_as("bob", dir.path(), b"a\nq\n");
+        let theirs = dir.path().join("approvals").join("bob.jsonl");
+        let doubled = fs::read_to_string(&theirs)
+            .expect("bob's file reads")
+            .repeat(2);
+        let request = Request {
+            approver: "alice".to_owned(),
+            key_id: None,
+            action: Action::Single {
+                target: "leaf".to_owned(),
+                decision: Decision::Approve { comment: None },
+            },
+        };
+        let mut input = Cursor::new(Vec::new());
+        let mut now = || -> Timestamp {
+            fs::write(&theirs, &doubled).expect("bob's file gains a line");
+            "2026-11-01T00:00:00Z"
+                .parse()
+                .expect("the fixed instant parses")
+        };
+        let session = Session {
+            input: &mut input,
+            input_is_tty: false,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        // Act
+        let outcome = run(dir.path(), &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+
+        // Assert
+        assert!(matches!(outcome, Outcome::Failed));
+        assert_eq!(
+            String::from_utf8(err).expect("UTF-8"),
+            format!(
+                "error: {} changed after it was read; nothing was recorded\n",
+                theirs.display()
+            )
+        );
+        assert_eq!(out, b"");
+        assert_eq!(record_lines(dir.path()), [] as [String; 0]);
+        let own = dir.path().join("approvals").join("alice.jsonl");
+        assert!(!own.exists(), "no record file is created");
+    }
+
+    #[test]
+    fn a_project_edited_under_the_session_stops_every_decision_from_then_on() {
+        // Arrange: the argument is edited after the session read it, at the
+        // moment the first decision is about to be recorded.
+        let dir = scenario_project();
+        let file = dir.path().join("argument").join("arg.inka");
+        let edited = fs::read_to_string(&file).expect("the argument reads") + "\n";
+        let request = Request {
+            approver: "alice".to_owned(),
+            key_id: None,
+            action: Action::Interactive,
+        };
+        let mut input = Cursor::new(b"a\na\nq\n".to_vec());
+        let mut now = || -> Timestamp {
+            fs::write(&file, &edited).expect("the argument is edited");
+            "2026-11-01T00:00:00Z"
+                .parse()
+                .expect("the fixed instant parses")
+        };
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        // Act
+        let outcome = run(dir.path(), &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+
+        // Assert: both decisions fail, the second as the first, and neither
+        // is recorded.
+        assert!(matches!(outcome, Outcome::Failed));
+        let message = format!(
+            "error: {} changed after it was read; nothing was recorded\n",
+            file.display()
+        );
+        assert_eq!(String::from_utf8(err).expect("UTF-8"), message.repeat(2));
+        assert!(
+            !String::from_utf8(out)
+                .expect("UTF-8")
+                .contains("recorded approve")
+        );
+        assert_eq!(record_lines(dir.path()), [] as [String; 0]);
+        let own = dir.path().join("approvals").join("alice.jsonl");
+        assert!(!own.exists(), "no record file is created");
     }
 
     #[test]

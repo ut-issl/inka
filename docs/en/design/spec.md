@@ -180,6 +180,14 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   stored local views in `views/` (see [Records](#records-v2)). The repository
   holds no table of keys: whose key a record was signed with is carried by the
   record itself (see [Identity](#identity)).
+- A write to a project in a working tree takes an advisory lock of the
+  operating system on `.inka.lock` in the project root. The first write
+  creates the file, and it stays there: it is empty, holds no data, and inka
+  never removes it. Deleting it while no inka is running is harmless. inka
+  writes no ignore rule into a project, so a project that does not want git to
+  show the file adds `.inka.lock` to its `.gitignore`. While a file is being
+  written, a staging file named `.inka-….inka-tmp` may appear beside it; it is
+  gone when the write ends.
 - Values files are TOML maps; top-level keys match the identifier grammar, so
   every key is referenceable as `{$key}`. A string value is taken verbatim; any
   other TOML value — numbers, booleans, arrays, tables (e.g. a vector

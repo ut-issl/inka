@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use inka_core::evidence::EvidenceError;
 use inka_core::graph;
 use inka_core::project::{LoadError, load_project_with};
-use inka_core::read::ReadText;
 use inka_core::source::{DiagnosticRef, SourceMap, Span};
+use inka_core::storage::ReadText;
 use inka_core::values::ValuesError;
 use lsp_types::{Diagnostic, DiagnosticSeverity, Range};
 
@@ -135,7 +135,7 @@ fn anchor_of(error: &LoadError) -> Option<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use inka_core::read::DiskText;
+    use inka_core::storage::DiskText;
 
     const MANIFEST: &str = concat!(
         "[project]\nname = \"t\"\n\n",

@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use inka_core::read::{DiskText, ReadText};
+use inka_core::storage::{DiskText, Entry, ReadText};
 
 /// Open-document texts keyed by filesystem path.
 #[derive(Debug, Default)]
@@ -35,11 +35,17 @@ impl Overlays {
 }
 
 impl ReadText for Overlays {
-    fn read_text(&self, path: &Path) -> std::io::Result<String> {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
         match self.texts.get(path) {
-            Some(text) => Ok(text.clone()),
-            None => DiskText.read_text(path),
+            Some(text) => Ok(text.clone().into_bytes()),
+            None => DiskText.read(path),
         }
+    }
+
+    /// Which files exist is the disk's to say: an unsaved buffer always
+    /// shadows a file that already has a path.
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<Entry>> {
+        DiskText.list(dir)
     }
 }
 

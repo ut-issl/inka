@@ -168,6 +168,10 @@ child is blamed. Every decision is appended to
 given for, so editing a block makes its approval stale, and its parents' too, since they rest on its
 contract. Each block with a stale approval goes back in the queue.
 
+Recording a decision leaves an empty file, `.inka.lock`, in the project directory: inka locks it
+while it writes and never removes it. It holds no data. Add `.inka.lock` to the project's
+`.gitignore` if you do not want git to show it.
+
 The queue is the one of the reviewer named by `--as`. Everyone may review every block, so a block
 someone else has approved is still offered, as approved by others, until you approve its current
 content yourself. A block someone else declined is offered too, until you have recorded a decision

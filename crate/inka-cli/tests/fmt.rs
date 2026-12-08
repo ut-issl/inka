@@ -214,3 +214,26 @@ fn a_fence_is_reindented_only_when_its_contract_survives() {
         )
     );
 }
+
+#[test]
+fn a_rewrite_takes_the_lock_of_the_project_and_a_check_or_a_formatted_project_does_not() {
+    // Arrange
+    let unformatted = project(&[("leaf.inka", UNFORMATTED)]);
+    let checked = project(&[("leaf.inka", UNFORMATTED)]);
+    let formatted = project(&[("leaf.inka", FORMATTED)]);
+
+    // Act
+    inka().arg("fmt").arg(unformatted.path()).assert().success();
+    inka()
+        .args(["fmt", "--check"])
+        .arg(checked.path())
+        .assert()
+        .failure();
+    inka().arg("fmt").arg(formatted.path()).assert().success();
+
+    // Assert: the lock file is what a write leaves, and it is empty.
+    let lock = fs::read(unformatted.path().join(".inka.lock")).expect("the lock file is left");
+    assert_eq!(lock, b"");
+    assert!(!checked.path().join(".inka.lock").exists());
+    assert!(!formatted.path().join(".inka.lock").exists());
+}

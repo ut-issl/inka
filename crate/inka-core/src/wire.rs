@@ -26,8 +26,8 @@ use serde::{Deserialize, Serialize};
 // The tests read the store directly, through `super::*`.
 #[cfg(test)]
 use crate::approvals;
-use crate::approvals::APPROVALS_DIR;
-use crate::argument::{Argument, Rejected, load_argument};
+use crate::approvals::{APPROVALS_DIR, StoreError};
+use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, Evaluation};
 use crate::hash::ViewHash;
 use crate::local::LocalContent;
@@ -36,6 +36,7 @@ use crate::review::{
     self, BlockedReason, DecideError, Decision, QueueState, ReviewQueue, Reviewer, current_hash,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
+use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
 use crate::view::{ArgumentView, Mode, ViewNode};
 
 /// What one request for a project answers with.
@@ -278,8 +279,11 @@ pub enum DecisionData {
 pub enum DecisionResponse {
     /// One record was appended.
     Recorded,
-    /// The target's content is no longer what was on screen. Nothing was
-    /// written; the page should show the current content.
+    /// The project is no longer what was on screen: the target's content
+    /// has another hash than the request names, or a file the decision was
+    /// computed from — another approver's records among them — changed
+    /// before the record could be written. Nothing was written; the page
+    /// should show the project as it is now.
     Changed,
     /// The decision cannot be recorded as asked — an unknown target, a target
     /// with no hash to name, a decline without a reason. Nothing was written.
@@ -291,12 +295,47 @@ pub enum DecisionResponse {
 /// Records the decision a page asked for, as `inka review` would: through the
 /// same [`review::decide`], into the same file.
 ///
-/// The project is read afresh, and the decision is recorded only if the hash
-/// the request names is the target's hash in that reading — so an edit made
-/// while the page was open is never approved unseen. `approver`, `key_id`
-/// and `timestamp` are the caller's: a request cannot name them.
+/// Two things are checked. The project is read afresh, and the decision is
+/// recorded only if the view hash the request names — the one the page
+/// showed — is the target's hash in that reading. And the write is
+/// conditional on everything read for this decision (see [`decide_with`]).
+///
+/// What the page showed beyond that hash is not compared: a record another
+/// approver added after the page was loaded and before the request arrived
+/// does not stop the decision. Carrying the state a page was computed from
+/// to the request is ut-issl/inka#446.
+///
+/// `approver`, `key_id` and `timestamp` are the caller's: a request cannot
+/// name them.
 #[must_use]
 pub fn decide(
+    project_dir: &Path,
+    approver: &str,
+    key_id: Option<&str>,
+    request: DecisionRequest,
+    timestamp: Timestamp,
+) -> DecisionResponse {
+    let storage = WorkingTree::new(project_dir);
+    decide_with(&storage, project_dir, approver, key_id, request, timestamp)
+}
+
+/// [`decide`] on a project kept in `storage` instead of the working tree.
+///
+/// The project and every record in its store are read through `storage`
+/// and the record is written through it, so the write happens only if that
+/// reading still holds: the manifest, the values and evidence files it
+/// names, the argument files and the list of them, and the record files and
+/// the list of them. An edit, or a record of another approver, that lands
+/// after this reading and before the write stops it. Such a write answers
+/// [`DecisionResponse::Changed`], as a request that names an outdated hash
+/// does, so the page reads the project again.
+///
+/// A store that does not read — a malformed line in anyone's file — refuses
+/// the decision, as `inka review` does: what the decision would be computed
+/// from is not known.
+#[must_use]
+pub fn decide_with<S: Storage>(
+    storage: &S,
     project_dir: &Path,
     approver: &str,
     key_id: Option<&str>,
@@ -307,11 +346,22 @@ pub fn decide(
     let Ok(expected) = request.view_hash.parse::<ViewHash>() else {
         return refused(format!("`{}` is not a view hash", request.view_hash));
     };
-    let Ok(argument) = load_argument(project_dir) else {
+    let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
     let approvals_dir = project_dir.join(APPROVALS_DIR);
+    // Read for the state: a decision is conditional on the records it was
+    // made beside, whoever wrote them.
+    if let Err(error) = review::check_store(&approvals_dir, storage) {
+        return refused(error.to_string());
+    }
+    // The write is conditional on the state as these reads left it. A
+    // storage shared with another operation takes in what that operation
+    // writes; held here, the state does not, so a record written through it
+    // from now on stops this write as one written by anyone else does.
+    let storage = &Pinned::new(storage);
     let reviewer = Reviewer {
+        storage,
         approvals_dir: &approvals_dir,
         approver,
         key_id,
@@ -331,7 +381,9 @@ pub fn decide(
         timestamp,
     ) {
         Ok(_) => DecisionResponse::Recorded,
-        Err(DecideError::Changed { .. }) => DecisionResponse::Changed,
+        Err(DecideError::Changed { .. } | DecideError::Store(StoreError::Changed { .. })) => {
+            DecisionResponse::Changed
+        }
         Err(DecideError::Store(error)) => DecisionResponse::Failed {
             message: error.to_string(),
         },
@@ -363,7 +415,12 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
             });
         }
     };
-    match review::page(&argument, &project_dir.join(APPROVALS_DIR), reviewer) {
+    match review::page(
+        &argument,
+        &project_dir.join(APPROVALS_DIR),
+        &DiskText,
+        reviewer,
+    ) {
         Ok(page) => Page::Argument(page.snapshot),
         Err(error) => rejected(&argument, &error.to_string()),
     }
@@ -713,6 +770,7 @@ mod tests {
         let argument = load_argument(dir).expect("the project loads");
         let approvals_dir = dir.join(APPROVALS_DIR);
         let reviewer = Reviewer {
+            storage: &WorkingTree::new(dir),
             approvals_dir: &approvals_dir,
             approver: "iwata",
             key_id: None,
@@ -825,6 +883,7 @@ mod tests {
         let approvals_dir = dir.path().join(APPROVALS_DIR);
         record(
             &Reviewer {
+                storage: &WorkingTree::new(dir.path()),
                 approvals_dir: &approvals_dir,
                 approver: "iwata",
                 key_id: None,
@@ -952,6 +1011,7 @@ mod tests {
         let approvals_dir = dir.path().join(APPROVALS_DIR);
         record(
             &Reviewer {
+                storage: &WorkingTree::new(dir.path()),
                 approvals_dir: &approvals_dir,
                 approver: "iwata",
                 key_id: None,

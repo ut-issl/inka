@@ -1,4 +1,5 @@
-//! Append-only jsonl storage for approval records.
+//! Append-only jsonl storage for approval records, read and written through
+//! the storage interface ([`crate::storage`]).
 //!
 //! One file per approver — `approvals/<name>.jsonl`, where `<name>` is the
 //! approver the records inside name — and one record per line. Append-only is
@@ -13,11 +14,12 @@
 //! `approvals/` directory, which is how a project that has recorded nothing
 //! yet looks.
 
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use crate::record::Record;
+use crate::storage::{DiskText, EntryKind, FileWrite, ReadText, Storage, WriteError};
 
 /// The directory approval records live under, relative to the project root.
 pub const APPROVALS_DIR: &str = "approvals";
@@ -32,52 +34,94 @@ fn record_file(approvals_dir: &Path, approver: &str) -> PathBuf {
     approvals_dir.join(format!("{approver}.jsonl"))
 }
 
-/// Appends one record to its approver's file, creating directory and file as
-/// needed.
-/// A missing final newline is appended before the new record. The file is
-/// locked through the boundary check and write so concurrent appends cannot
-/// insert an extra separator or interleave records.
+/// Appends one record to its approver's file through `storage`, creating
+/// directory and file as needed.
+/// A missing final newline is appended before the new record.
+///
+/// The write is conditional on everything read through `storage` so far, to
+/// which this adds the listing of the approvals directory and the content of
+/// the approver's file. If any of it has changed by the time of the write —
+/// another record appended to the file, an approver's file added — nothing
+/// is written.
+///
+/// Appends run one at a time within a process. A storage keeps one state
+/// for everything read through it, so two appends through the same storage
+/// at once could each take the other's write for part of what it had read,
+/// and the later one would replace the file without the earlier record.
 ///
 /// # Errors
 ///
-/// Returns [`StoreError::Write`] when the directory or file cannot be created,
-/// locked, inspected, or written.
+/// Returns [`StoreError::Read`] when the approvals directory cannot be
+/// listed or the approver's file cannot be read,
+/// [`StoreError::Changed`] when what was read has changed since,
+/// [`StoreError::Locked`] when another writer keeps the storage locked, and
+/// [`StoreError::Write`] when the directory or file cannot be created or
+/// written.
 ///
 /// # Panics
 ///
 /// Panics if the record fails to serialize to JSON, which a validated record
 /// cannot do.
-pub fn append(approvals_dir: &Path, record: &Record) -> Result<(), StoreError> {
-    fs::create_dir_all(approvals_dir).map_err(|source| StoreError::Write {
-        path: approvals_dir.to_owned(),
-        source,
-    })?;
+pub fn append<S: Storage>(
+    storage: &S,
+    approvals_dir: &Path,
+    record: &Record,
+) -> Result<(), StoreError> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    // Held from the read to the write. Nothing under it can leave the lock
+    // in a state that matters, so a poisoned one is taken all the same.
+    let _one_at_a_time = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
 
     let path = record_file(approvals_dir, record.approver());
-    let mut line = serde_json::to_string(record).expect("a record serializes to JSON");
-    line.push('\n');
+    // Listed for the state alone: the write must not survive a file added to
+    // or removed from the directory. A directory that is not there yet is
+    // part of the state as well; one that cannot be listed is not, so the
+    // write could not be conditional on it and does not happen.
+    match storage.list(approvals_dir) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(StoreError::Read {
+                path: approvals_dir.to_owned(),
+                source,
+            });
+        }
+    }
+    let mut content = match storage.read(&path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(source) => return Err(StoreError::Read { path, source }),
+    };
+    if content.last().is_some_and(|&last| last != b'\n') {
+        content.push(b'\n');
+    }
+    serde_json::to_writer(&mut content, record).expect("a record serializes to JSON");
+    content.push(b'\n');
 
-    OpenOptions::new()
-        .create(true)
-        .read(true)
-        .append(true)
-        .open(&path)
-        .and_then(|mut file| {
-            file.lock()?;
-            if file.seek(SeekFrom::End(0))? != 0 {
-                file.seek(SeekFrom::End(-1))?;
-                let mut last = [0];
-                file.read_exact(&mut last)?;
-                if last[0] != b'\n' {
-                    line.insert(0, '\n');
-                }
-            }
-            file.write_all(line.as_bytes())
+    let write = FileWrite {
+        path: &path,
+        content: &content,
+    };
+    storage
+        .write(&storage.state(), &[write])
+        .map_err(|error| match error {
+            WriteError::Changed { path } => StoreError::Changed { path },
+            WriteError::Locked { path } => StoreError::Locked { path },
+            WriteError::Io { path, source } => StoreError::Write { path, source },
         })
-        .map_err(|source| StoreError::Write { path, source })
 }
 
-/// Loads every record in one approver's file, in stored order.
+/// Loads every record in one approver's file on disk, in stored order.
+///
+/// # Errors
+///
+/// As [`load_file_with`].
+pub fn load_file(path: &Path) -> Result<Vec<Record>, StoreError> {
+    load_file_with(path, &DiskText)
+}
+
+/// Loads every record in one approver's file, read through `reader`, in
+/// stored order.
 ///
 /// # Errors
 ///
@@ -86,8 +130,8 @@ pub fn append(approvals_dir: &Path, record: &Record) -> Result<(), StoreError> {
 /// including blank lines and unknown fields — and
 /// [`StoreError::ApproverMismatch`] when a record names an approver other
 /// than the file it sits in.
-pub fn load_file(path: &Path) -> Result<Vec<Record>, StoreError> {
-    let file = File::open(path).map_err(|source| StoreError::Read {
+pub fn load_file_with(path: &Path, reader: &dyn ReadText) -> Result<Vec<Record>, StoreError> {
+    let content = reader.read(path).map_err(|source| StoreError::Read {
         path: path.to_owned(),
         source,
     })?;
@@ -96,15 +140,17 @@ pub fn load_file(path: &Path) -> Result<Vec<Record>, StoreError> {
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    BufReader::new(file)
-        .split(b'\n')
+    if content.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A final newline ends the last line; it does not start an empty one.
+    content
+        .strip_suffix(b"\n")
+        .unwrap_or(&content)
+        .split(|&byte| byte == b'\n')
         .enumerate()
         .map(|(index, bytes)| {
-            let bytes = bytes.map_err(|source| StoreError::Read {
-                path: path.to_owned(),
-                source,
-            })?;
-            let line = std::str::from_utf8(&bytes).map_err(|error| StoreError::MalformedLine {
+            let line = std::str::from_utf8(bytes).map_err(|error| StoreError::MalformedLine {
                 path: path.to_owned(),
                 line: index + 1,
                 message: error.to_string(),
@@ -114,8 +160,18 @@ pub fn load_file(path: &Path) -> Result<Vec<Record>, StoreError> {
         .collect()
 }
 
-/// Loads every record under an approvals directory, file by file in sorted
-/// path order.
+/// Loads every record under an approvals directory on disk, file by file in
+/// sorted path order.
+///
+/// # Errors
+///
+/// As [`load_dir_with`].
+pub fn load_dir(approvals_dir: &Path) -> Result<Vec<Record>, StoreError> {
+    load_dir_with(approvals_dir, &DiskText)
+}
+
+/// Loads every record under an approvals directory, read through `reader`,
+/// file by file in sorted path order.
 ///
 /// A missing directory is an empty record set — that is what a project that
 /// has recorded nothing yet looks like. Only `*.jsonl` entries are read, so a
@@ -124,9 +180,12 @@ pub fn load_file(path: &Path) -> Result<Vec<Record>, StoreError> {
 /// # Errors
 ///
 /// Returns [`StoreError::Read`] when the directory or a file in it cannot be
-/// read, and everything [`load_file`] returns for the files themselves.
-pub fn load_dir(approvals_dir: &Path) -> Result<Vec<Record>, StoreError> {
-    let entries = match fs::read_dir(approvals_dir) {
+/// read, and everything [`load_file_with`] returns for the files themselves.
+pub fn load_dir_with(
+    approvals_dir: &Path,
+    reader: &dyn ReadText,
+) -> Result<Vec<Record>, StoreError> {
+    let entries = match reader.list(approvals_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(source) => {
@@ -138,21 +197,16 @@ pub fn load_dir(approvals_dir: &Path) -> Result<Vec<Record>, StoreError> {
     };
 
     let mut files: Vec<PathBuf> = entries
-        .map(|entry| {
-            entry
-                .map(|entry| entry.path())
-                .map_err(|source| StoreError::Read {
-                    path: approvals_dir.to_owned(),
-                    source,
-                })
-        })
-        .collect::<Result<_, _>>()?;
-    files.retain(|path| path.is_file() && path.extension().is_some_and(|ext| ext == "jsonl"));
+        .into_iter()
+        .filter(|entry| entry.kind == EntryKind::File)
+        .map(|entry| entry.path)
+        .filter(|path| path.extension().is_some_and(|ext| ext == "jsonl"))
+        .collect();
     files.sort();
 
     let mut records = Vec::new();
     for file in &files {
-        records.extend(load_file(file)?);
+        records.extend(load_file_with(file, reader)?);
     }
     Ok(records)
 }
@@ -194,6 +248,18 @@ pub enum StoreError {
     Read { path: PathBuf, source: io::Error },
     #[error("failed to write {}: {source}", path.display())]
     Write { path: PathBuf, source: io::Error },
+    /// What the record was computed from is no longer what the storage
+    /// holds. Nothing was written.
+    #[error(
+        "{} changed after it was read; nothing was recorded", path.display()
+    )]
+    Changed { path: PathBuf },
+    /// Another writer kept the storage locked. Nothing was written.
+    #[error(
+        "another inka process has kept {} locked; nothing was recorded",
+        path.display()
+    )]
+    Locked { path: PathBuf },
     #[error("{}:{line}: malformed approval record: {message}", path.display())]
     MalformedLine {
         path: PathBuf,

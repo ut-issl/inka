@@ -18,6 +18,7 @@ use inka_core::graph::Graph;
 use inka_core::hash::LocalView;
 use inka_core::project::load_project;
 use inka_core::record::{Record, RecordFields, Target};
+use inka_core::storage::WorkingTree;
 use inka_core::view::ArgumentView;
 
 mod common;
@@ -259,7 +260,7 @@ fn evidence_project(name: &str) -> PathBuf {
             None,
         )
         .expect("a valid record");
-        approvals::append(&dir.join("approvals"), &record)
+        approvals::append(&WorkingTree::new(&dir), &dir.join("approvals"), &record)
             .expect("the record should be appendable");
     }
     dir
@@ -311,7 +312,7 @@ fn approved_project(name: &str) -> PathBuf {
             None,
         )
         .expect("a valid record");
-        approvals::append(&dir.join("approvals"), &record)
+        approvals::append(&WorkingTree::new(&dir), &dir.join("approvals"), &record)
             .expect("the record should be appendable");
     }
     dir

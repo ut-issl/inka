@@ -18,6 +18,7 @@ use inka_core::graph::Graph;
 use inka_core::hash::LocalView;
 use inka_core::project::load_project;
 use inka_core::record::{Record, RecordFields, Target};
+use inka_core::storage::WorkingTree;
 use inka_core::view::ArgumentView;
 
 use common::{Client, MANIFEST, uri_of};
@@ -375,6 +376,7 @@ fn approve_all(root: &Path, approver: &str) {
             policy_hash: None,
         };
         let record = Record::approve(fields, None).expect("valid record");
-        approvals::append(&root.join(APPROVALS_DIR), &record).expect("record appends");
+        approvals::append(&WorkingTree::new(root), &root.join(APPROVALS_DIR), &record)
+            .expect("record appends");
     }
 }

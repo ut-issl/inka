@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use inka_core::ast::{Block, SourceRef};
 use inka_core::project::{LoadError, LoadOutcome, Project, load_project, load_project_with};
-use inka_core::read::{DiskText, ReadText};
+use inka_core::storage::{DiskText, Entry, ReadText};
 use inka_core::values::ValuesError;
 
 mod common;
@@ -515,11 +515,15 @@ struct OverlayReader {
 }
 
 impl ReadText for OverlayReader {
-    fn read_text(&self, path: &std::path::Path) -> std::io::Result<String> {
+    fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
         match self.overlays.iter().find(|(overlaid, _)| overlaid == path) {
-            Some((_, text)) => Ok(text.clone()),
-            None => DiskText.read_text(path),
+            Some((_, text)) => Ok(text.clone().into_bytes()),
+            None => DiskText.read(path),
         }
+    }
+
+    fn list(&self, dir: &std::path::Path) -> std::io::Result<Vec<Entry>> {
+        DiskText.list(dir)
     }
 }
 
