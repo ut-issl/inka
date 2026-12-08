@@ -1638,6 +1638,7 @@ fn a_decision_from_the_served_page_is_a_v2_record_that_names_that_front_end() {
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(hash.to_string()),
+            side: None,
             decision: DecisionData::Approve { comment: None },
         },
         "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
@@ -1710,6 +1711,7 @@ fn approve_from_the_page_as(
         DecisionRequest {
             target: Some(target.to_owned()),
             view_hash: Some(hash.to_string()),
+            side: None,
             decision: DecisionData::Approve { comment: None },
         },
         "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
@@ -1884,6 +1886,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
         DecisionRequest {
             target: Some("other".to_owned()),
             view_hash: Some(hash.to_string()),
+            side: None,
             decision: DecisionData::Decline {
                 comment: "not given".to_owned(),
             },

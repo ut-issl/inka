@@ -84,6 +84,35 @@ pub enum Operation {
     },
 }
 
+/// What was on screen when an operation on a node was chosen: the
+/// operation is recorded only while the node is still that.
+///
+/// The view hash says which text was judged. It does not cover the side of
+/// the node, which follows from where the node is listed, and the side
+/// decides what an approval is — an accept or a resolved. A node that has
+/// changed sides with its text untouched is therefore not the node that was
+/// judged either, and is held against the side that was shown as well.
+///
+/// What is left out is not checked: an operation given whole on the command
+/// line names neither, and a request that states no side is held to the
+/// hash alone.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Expected {
+    /// The hash of the local view that was shown.
+    pub view_hash: Option<ViewHash>,
+    /// The side the node was shown on.
+    pub side: Option<Side>,
+}
+
+impl From<Option<ViewHash>> for Expected {
+    fn from(view_hash: Option<ViewHash>) -> Self {
+        Self {
+            view_hash,
+            side: None,
+        }
+    }
+}
+
 /// A hold in force on a node an approval was asked for, as a refusal names
 /// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -296,18 +325,30 @@ impl<S> State<'_, S> {
         target: &str,
         label: Option<Label>,
         comment: Option<String>,
-        expected: Option<ViewHash>,
+        expected: Expected,
     ) -> Result<(Record, crate::hash::StoredView), DecideError> {
         let node = self.node(target)?;
         let local = current_local(self.view, node, self.evidence)?;
         let view_hash = local.view_hash();
-        if let Some(expected) = expected
+        if let Some(expected) = expected.view_hash
             && expected != view_hash
         {
             return Err(DecideError::Changed {
                 id: node.id.clone(),
                 expected,
                 current: view_hash,
+            });
+        }
+        // Checked where the hash is, and answered the same way: the node on
+        // the other side is not the one that was shown, and the label an
+        // approval would take there is not the one that was chosen.
+        if let Some(shown) = expected.side
+            && node.side != Some(shown)
+        {
+            return Err(DecideError::SideChanged {
+                id: node.id.clone(),
+                shown,
+                current: node.side,
             });
         }
         let side = node.side.ok_or_else(|| DecideError::NoSide {
@@ -380,8 +421,8 @@ impl<S> State<'_, S> {
 /// records it stands for, in order, and returns them — or refuses, and
 /// writes nothing.
 ///
-/// With `expected`, an operation on a node is recorded only if that is still
-/// the node's current hash.
+/// With `expected`, an operation on a node is recorded only if the node is
+/// still what was shown: its current hash, and its side ([`Expected`]).
 ///
 /// The records the rules are applied to are read through the reviewer's
 /// storage, and everything the operation writes — its records and the local
@@ -405,10 +446,11 @@ pub fn apply<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     view: &ArgumentView,
     evidence: &EvidenceSet,
-    expected: Option<ViewHash>,
+    expected: impl Into<Expected>,
     operation: Operation,
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
+    let expected = expected.into();
     if view.format != Format::V2 {
         return Err(Refusal::Format1.into());
     }

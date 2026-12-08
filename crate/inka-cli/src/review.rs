@@ -401,7 +401,9 @@ impl Reading {
 fn has_changed(error: &DecideError) -> bool {
     matches!(
         error,
-        DecideError::Changed { .. } | DecideError::Store(StoreError::Changed { .. })
+        DecideError::Changed { .. }
+            | DecideError::SideChanged { .. }
+            | DecideError::Store(StoreError::Changed { .. })
     )
 }
 

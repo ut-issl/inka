@@ -41,7 +41,8 @@ use crate::records;
 #[cfg(test)]
 use crate::review::Decision;
 use crate::review::{
-    self, BlockedReason, DecideError, Operation, QueueState, ReviewQueue, Reviewer, current_hash,
+    self, BlockedReason, DecideError, Expected, Operation, QueueState, ReviewQueue, Reviewer,
+    current_hash,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
 use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
@@ -372,6 +373,15 @@ pub struct DecisionRequest {
     /// decision is recorded only if this is still the target's current
     /// hash. `null` exactly when `target` is.
     pub view_hash: Option<String>,
+    /// The side `target` was shown on, in a project of format 2: `pro` or
+    /// `con`. The decision is recorded only if the target is still on it:
+    /// the view hash does not cover the side, and the side decides whether
+    /// an approval is an accept or a resolved. Left out, or `null`, it is
+    /// not checked, and the decision is held to the hash alone: a project
+    /// of format 1 has no sides, and a target on neither takes no record.
+    #[serde(default)]
+    #[cfg_attr(test, ts(optional))]
+    pub side: Option<Side>,
     pub decision: DecisionData,
 }
 
@@ -515,9 +525,11 @@ pub fn decide_with<S: Storage>(
         timestamp,
     ) {
         Ok(_) => DecisionResponse::Recorded,
-        Err(DecideError::Changed { .. } | DecideError::Store(StoreError::Changed { .. })) => {
-            DecisionResponse::Changed
-        }
+        Err(
+            DecideError::Changed { .. }
+            | DecideError::SideChanged { .. }
+            | DecideError::Store(StoreError::Changed { .. }),
+        ) => DecisionResponse::Changed,
         Err(DecideError::Store(error)) => DecisionResponse::Failed {
             message: error.to_string(),
         },
@@ -527,7 +539,7 @@ pub fn decide_with<S: Storage>(
 
 /// The operation a request asks for, and the hash its write is to be
 /// conditional on, or what is wrong with the request.
-fn operation_of(request: DecisionRequest) -> Result<(Operation, Option<ViewHash>), String> {
+fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), String> {
     let hold_named = |hold: &str| {
         hold.parse::<RecordId>()
             .map_err(|_| format!("`{hold}` is not the identifier of a record"))
@@ -535,15 +547,17 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Option<ViewHash>
     let DecisionRequest {
         target,
         view_hash,
+        side,
         decision,
     } = request;
     // A decision about a hold names no node: a node or a hash sent with
     // it would be read by nothing, so it is not taken as if it had been.
     let about_a_hold = || -> Result<(), String> {
-        let stray = match (&target, &view_hash) {
-            (Some(_), _) => "target",
-            (None, Some(_)) => "view_hash",
-            (None, None) => return Ok(()),
+        let stray = match (&target, &view_hash, &side) {
+            (Some(_), _, _) => "target",
+            (None, Some(_), _) => "view_hash",
+            (None, None, Some(_)) => "side",
+            (None, None, None) => return Ok(()),
         };
         Err(format!(
             "a decision about a hold names no node: `{stray}` does not belong in it"
@@ -557,7 +571,7 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Option<ViewHash>
                     hold: hold_named(&hold)?,
                     comment: Some(comment),
                 },
-                None,
+                Expected::default(),
             ));
         }
         DecisionData::Abstain {
@@ -570,7 +584,7 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Option<ViewHash>
                     hold: hold_named(&hold)?,
                     comment,
                 },
-                None,
+                Expected::default(),
             ));
         }
         _ => {}
@@ -597,7 +611,13 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Option<ViewHash>
         },
         DecisionData::Release { .. } => unreachable!("a release was answered above"),
     };
-    Ok((operation, Some(expected)))
+    Ok((
+        operation,
+        Expected {
+            view_hash: Some(expected),
+            side,
+        },
+    ))
 }
 
 /// Reads the project rooted at `project_dir` and answers with its page: the
@@ -1639,6 +1659,7 @@ mod tests {
         DecisionRequest {
             target: Some(target.to_owned()),
             view_hash: Some(view_hash.to_owned()),
+            side: None,
             decision,
         }
     }

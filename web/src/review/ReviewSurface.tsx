@@ -87,7 +87,7 @@ export function ReviewSurface({ snapshot, nodes, reviewer = null, onReload }: Pr
   const decide = async (decision: DecisionData) => {
     if (!reviewer || !current || hash === null || key === null) return
     const target = `${current.mode}:${current.id}`
-    const response = await recordDecision(DECISIONS_URL, reviewer, current.id, hash, decision)
+    const response = await recordDecision(DECISIONS_URL, reviewer, current.id, hash, decision, current.side ?? null)
     // The reviewer may have opened another target while the server answered.
     const stillShown = shownRef.current === current.id
     switch (response.outcome) {

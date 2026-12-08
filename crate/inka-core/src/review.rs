@@ -50,6 +50,7 @@ use crate::approvals::{self, StoreError};
 use crate::argument::Argument;
 use crate::eval::{EvalError, Evaluation, PhaseOrder, Rule, Standing, evaluate_records, rule_of};
 use crate::evidence::EvidenceSet;
+use crate::graph::Side;
 use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash};
 use crate::manifest::{Format, PhasesSection};
 use crate::record::v2::{self, Frontend};
@@ -60,7 +61,7 @@ use crate::storage::{ReadText, Storage, WorkingTree};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 use crate::wire::{self, Snapshot};
 
-pub use crate::recording::{Operation, Refusal};
+pub use crate::recording::{Expected, Operation, Refusal};
 
 /// Why a target needs a decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -632,6 +633,20 @@ pub enum DecideError {
         expected: ViewHash,
         current: ViewHash,
     },
+    /// The target is not on the side the decision was taken on.
+    #[error(
+        "`{id}` has changed since it was shown: it was on the {} side and is now on {}",
+        .shown.name(),
+        .current.map_or("neither side", |side| match side {
+            Side::Pro => "the pro side",
+            Side::Con => "the con side",
+        })
+    )]
+    SideChanged {
+        id: String,
+        shown: Side,
+        current: Option<Side>,
+    },
     #[error(transparent)]
     LocalView(#[from] LocalViewError),
     #[error(transparent)]
@@ -824,22 +839,25 @@ pub(crate) fn ancestors(view: &ArgumentView, id: &str) -> Vec<[String; 2]> {
 /// one that writes to the argument itself needs its files, and there is one
 /// function for both.
 ///
-/// With `expected`, an operation on a node is recorded only if that is still
-/// the node's current hash — the guard a caller needs when the content was
-/// shown at one moment and judged at a later one.
+/// With `expected`, an operation on a node is recorded only if the node is
+/// still what was shown — its current hash and, when the side that was shown
+/// is stated, its side ([`Expected`]) — the guard a caller needs when the
+/// node was shown at one moment and judged at a later one. A plain hash, or
+/// none, is taken as it was before the side could be stated.
 ///
 /// # Errors
 ///
 /// Returns [`DecideError::Refused`] with the rule that refuses the
 /// operation, [`DecideError::UnknownTarget`] when the view has no node the
 /// operation names, [`DecideError::Changed`] when `expected` is not the
-/// current hash, and otherwise whatever [`current_hash`],
+/// current hash, [`DecideError::SideChanged`] when it is not the node's
+/// side, and otherwise whatever [`current_hash`],
 /// [`record_decision`] or [`recording::apply`] return.
 pub fn apply<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     project_dir: &Path,
     argument: &Argument,
-    expected: Option<ViewHash>,
+    expected: impl Into<Expected>,
     operation: Operation,
     timestamp: Timestamp,
 ) -> Result<Records, DecideError> {
@@ -850,7 +868,7 @@ pub fn apply<S: Storage>(
         reviewer,
         &argument.view,
         &argument.evidence,
-        expected,
+        expected.into(),
         operation,
         timestamp,
     )
@@ -862,7 +880,7 @@ fn judge<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     view: &ArgumentView,
     evidence: &EvidenceSet,
-    expected: Option<ViewHash>,
+    expected: Expected,
     operation: Operation,
     timestamp: Timestamp,
 ) -> Result<Records, DecideError> {
@@ -892,7 +910,8 @@ fn judge<S: Storage>(
     };
     let local = current_local(view, node, evidence)?;
     let current = local.view_hash();
-    if let Some(expected) = expected
+    // A project of format 1 has no sides: only the hash is held.
+    if let Some(expected) = expected.view_hash
         && expected != current
     {
         return Err(DecideError::Changed {
@@ -936,7 +955,14 @@ pub fn decide<S: Storage>(
             comment: Some(comment),
         },
     };
-    let written = judge(reviewer, view, evidence, expected, operation, timestamp)?;
+    let written = judge(
+        reviewer,
+        view,
+        evidence,
+        expected.into(),
+        operation,
+        timestamp,
+    )?;
     // What the callers of this function read of a record is what the two
     // versions share.
     let record = match written {

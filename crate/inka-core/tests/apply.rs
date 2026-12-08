@@ -15,7 +15,7 @@ use inka_core::hash::{LocalView, StoredView, ViewHash};
 use inka_core::record::v2::{Frontend, Label, Record};
 use inka_core::record::{Label as LabelV1, Timestamp};
 use inka_core::records::{self, Records, VIEWS_DIR};
-use inka_core::review::{self, DecideError, Decision, Operation, Refusal, Reviewer};
+use inka_core::review::{self, DecideError, Decision, Expected, Operation, Refusal, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
@@ -619,6 +619,7 @@ fn send(
         DecisionRequest {
             target: target.map(str::to_owned),
             view_hash,
+            side: None,
             decision,
         },
         instant(second),
@@ -793,6 +794,7 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
         DecisionRequest {
             target: Some("answer".to_owned()),
             view_hash: Some(placed.view_hash().to_string()),
+            side: None,
             decision: DecisionData::Approve { comment: None },
         },
         instant(7),
@@ -1028,6 +1030,7 @@ fn a_request_about_a_hold_that_names_a_node_or_a_hash_is_refused_before_anything
             DecisionRequest {
                 target: target.map(str::to_owned),
                 view_hash: view_hash.map(str::to_owned),
+                side: None,
                 decision,
             },
             instant(2),
@@ -1153,5 +1156,160 @@ fn a_hold_whose_stored_view_cannot_be_used_is_kept_on_the_page_with_no_text() {
     assert_eq!(
         held(&page(&storage, "carol"))["text"]["description"],
         "taken as given"
+    );
+}
+
+// --- The side that was shown ---------------------------------------------------
+
+/// `leaf` listed by the root as a supporter, which puts it on the pro side.
+const AS_SUPPORTER: &str = "objective root {\n    ```\n    the claim\n    ```\n    supporters:\n        base,\n        leaf\n}\n\n\
+     fiat base {\n    ```\n    the base\n    ```\n}\n\n\
+     fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
+
+/// The same blocks with `leaf` listed as a defeater: its text, and so its
+/// view hash, is what it was, and it is on the con side.
+const AS_DEFEATER: &str = "objective root {\n    ```\n    the claim\n    ```\n    supporters: base\n    defeaters: leaf\n}\n\n\
+     fiat base {\n    ```\n    the base\n    ```\n}\n\n\
+     fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
+
+/// The hash of the local view of the node `id` in the project `storage`
+/// holds.
+fn hash_of(storage: &InMemory, id: &str) -> ViewHash {
+    let view = argument(storage).view;
+    LocalView::of_node(&view, view.node(id).expect("the node"), None)
+        .expect("a local view")
+        .view_hash()
+}
+
+#[test]
+fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_was_shown() {
+    // Arrange: the leaf is shown on the pro side; then it is listed as a
+    // defeater instead. Its own text is untouched, and so is its hash.
+    let shown = project(2, AS_SUPPORTER);
+    let hash = hash_of(&shown, "leaf");
+    let storage = project(2, AS_DEFEATER);
+    assert_eq!(hash_of(&storage, "leaf"), hash);
+    let before = every_content(&storage);
+    let on = |side: Option<Side>| Expected {
+        view_hash: Some(hash),
+        side,
+    };
+    let try_with = |storage: &InMemory, expected: Expected| {
+        let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
+        let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+        let reviewer = Reviewer {
+            storage,
+            approvals_dir: &store,
+            approver: "alice",
+            key_id: None,
+            phase: &argument.manifest.phases.current,
+            frontend: Frontend::Serve,
+        };
+        review::apply(
+            &reviewer,
+            Path::new(PROJECT),
+            &argument,
+            expected,
+            approve("leaf"),
+            instant(1),
+        )
+    };
+
+    // Act: the accept that was chosen on the pro side.
+    let error = try_with(&reading_of(&storage), on(Some(Side::Pro)))
+        .expect_err("the node is not on the side it was shown on");
+
+    // Assert: it is answered as a node that changed, and nothing is
+    // written; it is not recorded as the resolved the node would take now.
+    assert!(
+        matches!(
+            &error,
+            DecideError::SideChanged { id, shown: Side::Pro, current: Some(Side::Con) }
+                if id == "leaf"
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        "`leaf` has changed since it was shown: it was on the pro side and is now on the con side"
+    );
+    assert_eq!(every_content(&storage), before);
+
+    // The side it is on now is taken; and with no side stated, the hash
+    // alone is held, as before a side could be stated.
+    let reading = reading_of(&storage);
+    let written = try_with(&reading, on(Some(Side::Con))).expect("the node is as shown");
+    assert!(matches!(written, Records::V2(records) if records[0].label() == Label::Resolved));
+    let written = try_with(&reading_of(&storage), on(None)).expect("the hash is the node's");
+    assert!(matches!(written, Records::V2(records) if records[0].label() == Label::Resolved));
+}
+
+#[test]
+fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_changed() {
+    // Arrange: as above; the page showed the leaf on the pro side.
+    let hash = hash_of(&project(2, AS_SUPPORTER), "leaf").to_string();
+    let storage = project(2, AS_DEFEATER);
+    let before = every_content(&storage);
+    let answer = |storage: &InMemory, request: &str| {
+        wire::decide_with(
+            storage,
+            Path::new(PROJECT),
+            "alice",
+            None,
+            serde_json::from_str(request).expect("a request"),
+            instant(1),
+        )
+    };
+    let approval = |side: &str| {
+        format!(
+            r#"{{"target":"leaf","view_hash":"{hash}"{side},"decision":{{"label":"approve","comment":null}}}}"#
+        )
+    };
+
+    // Act & Assert: the side shown is not the node's any more.
+    let reading = reading_of(&storage);
+    assert_eq!(
+        answer(&reading, &approval(r#","side":"pro""#)),
+        DecisionResponse::Changed
+    );
+    assert_eq!(every_content(&reading), before);
+
+    // A request about a hold states no side.
+    let reading = reading_of(&storage);
+    let placed = taken(&reading, "bob", hold("base", "not the base"), 2).remove(0);
+    let release = format!(
+        r#"{{"target":null,"view_hash":null,"side":"pro","decision":{{"label":"release","hold":"{}","comment":"why"}}}}"#,
+        placed.id()
+    );
+    assert_eq!(
+        answer(&reading_of(&reading), &release),
+        DecisionResponse::Refused {
+            message: "a decision about a hold names no node: `side` does not belong in it"
+                .to_owned()
+        }
+    );
+
+    // A request that states no side — the key left out, or `null` — is held
+    // to the hash alone, and a request of a project of format 1 is such a
+    // one.
+    for side in ["", r#","side":null"#] {
+        assert_eq!(
+            answer(&reading_of(&storage), &approval(side)),
+            DecisionResponse::Recorded,
+            "{side}"
+        );
+    }
+    let old = project(
+        1,
+        "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+    );
+    let hash = hash_of(&old, "leaf");
+    let request = format!(
+        r#"{{"target":"leaf","view_hash":"{hash}","decision":{{"label":"approve","comment":null}}}}"#
+    );
+    assert_eq!(
+        answer(&reading_of(&old), &request),
+        DecisionResponse::Recorded
     );
 }
