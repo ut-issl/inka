@@ -1,4 +1,5 @@
-//! A defeater written through the review, [`review::raise`]: the block in
+//! A defeater written through the review, [`Operation::Raise`] of
+//! [`review::apply`]: the block in
 //! the source, the reviewer's hold on it, and, for a defeater written from
 //! a hold, the release of that hold — in one write.
 //!
@@ -109,16 +110,19 @@ fn raise(
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
     };
-    let written = review::raise(
+    let written = review::apply(
         &reviewer,
         Path::new(PROJECT),
         &argument,
         expected,
-        raise,
+        Operation::Raise(raise.clone()),
         instant(second),
     );
     keep(storage, &reading);
-    written
+    written.map(|written| match written {
+        Records::V2(records) => records,
+        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
+    })
 }
 
 /// Places a hold as `approver` on `target`.
@@ -136,8 +140,8 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
     };
     let written = review::apply(
         &reviewer,
-        &argument.view,
-        &argument.evidence,
+        Path::new(PROJECT),
+        &argument,
         None,
         Operation::Hold {
             target: target.to_owned(),
@@ -416,12 +420,16 @@ fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hol
     let before = everything(&storage);
 
     // Act
-    let error = review::raise(
+    let error = review::apply(
         &reviewer,
         Path::new(PROJECT),
         &argument,
         None,
-        &defeater("leaf", "leaf_is_assumed", "nothing shows that it is given"),
+        Operation::Raise(defeater(
+            "leaf",
+            "leaf_is_assumed",
+            "nothing shows that it is given",
+        )),
         instant(1),
     )
     .expect_err("the write is conditional on the source as it was read");
@@ -429,6 +437,42 @@ fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hol
     // Assert: neither the source nor a record is written.
     assert!(
         matches!(error, DecideError::Store(StoreError::Changed { .. })),
+        "{error}"
+    );
+    assert_eq!(everything(&storage), before);
+}
+
+#[test]
+fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_nothing() {
+    // Arrange
+    let storage = project(2, ARGUMENT);
+    let argument = load_argument_with(Path::new(PROJECT), &storage).expect("the project loads");
+    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let reviewer = Reviewer {
+        storage: &storage,
+        approvals_dir: &store,
+        approver: "alice",
+        key_id: None,
+        phase: &argument.manifest.phases.current,
+        frontend: Frontend::Review,
+    };
+    let before = everything(&storage);
+
+    // Act: the function of the rules, which is given the view and the
+    // evidence alone, cannot write to the argument.
+    let error = inka_core::recording::apply(
+        &reviewer,
+        &argument.view,
+        &argument.evidence,
+        None,
+        Operation::Raise(defeater("leaf", "leaf_is_assumed", "text")),
+        instant(1),
+    )
+    .expect_err("there is one function that applies an operation");
+
+    // Assert
+    assert!(
+        matches!(error, DecideError::Raise(RaiseError::NeedsProject)),
         "{error}"
     );
     assert_eq!(everything(&storage), before);

@@ -92,6 +92,13 @@ pub enum Operation {
     /// together or not at all, and nothing is written when every defeater
     /// is registered.
     Register,
+    /// Writes a defeater into the source of the argument, with the
+    /// reviewer's hold on it and, for one written from a hold, the release
+    /// of that hold: Raise defeater, Answer defeater and Turn into
+    /// defeater. It is the one operation that writes to the argument, so
+    /// it is applied by [`crate::review::apply`], which is given the
+    /// project.
+    Raise(Raise),
 }
 
 /// The comment of the hold a reviewer receives on a defeater they write
@@ -120,6 +127,10 @@ pub enum RaiseError {
     /// The block to write next to is in no argument file that was read.
     #[error("the source of `{on}` was not found among the argument files")]
     NoSource { on: String },
+    /// The operation was handed to the rules without the project it writes
+    /// to.
+    #[error("a defeater is written to the project: it is applied through `review::apply`")]
+    NeedsProject,
     /// The new block, or the argument with it, has findings: the first.
     #[error("the defeater is not written: {message}")]
     Invalid { message: String },
@@ -219,7 +230,7 @@ fn source_with(
 /// Returns [`DecideError::Raise`] when the defeater cannot be written as
 /// asked — its id is taken or is no identifier, its `until:` names no phase
 /// — and otherwise as [`apply`].
-pub fn raise<S: Storage>(
+pub(crate) fn raise<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     project_dir: &Path,
     argument: &Argument,
@@ -1031,6 +1042,7 @@ pub fn apply<S: Storage>(
         Operation::Reattach { hold, to, comment } => {
             state.reattachment(hold, to, comment, expected)?
         }
+        Operation::Raise(_) => return Err(DecideError::Raise(RaiseError::NeedsProject)),
         Operation::Register => {
             let (views, written) = state.registrations()?;
             if written.is_empty() {

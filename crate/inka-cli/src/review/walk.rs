@@ -634,16 +634,17 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             from_hold,
         };
         let timestamp = (self.session.now)();
-        let outcome = core_review::raise(
+        let outcome = core_review::apply(
             &self.reading.reviewer(self.request),
             self.project_dir,
             &self.reading.argument,
             expected,
-            &raise,
+            Operation::Raise(raise.clone()),
             timestamp,
         );
         match outcome {
-            Ok(records) => {
+            Ok(Records::V1(_)) => unreachable!("the walk is of a project of format 2"),
+            Ok(Records::V2(records)) => {
                 let screen = self.screen();
                 let attacked = self
                     .reading
@@ -1323,7 +1324,7 @@ fn comment_of(operation: &Operation) -> Option<&String> {
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => comment.as_ref(),
-        Operation::Register => None,
+        Operation::Register | Operation::Raise(_) => None,
     }
 }
 
@@ -1335,7 +1336,7 @@ fn with_comment(mut operation: Operation, reason: String) -> Operation {
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => *comment = Some(reason),
-        Operation::Register => {}
+        Operation::Register | Operation::Raise(_) => {}
     }
     operation
 }
