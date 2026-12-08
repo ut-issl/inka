@@ -42,7 +42,7 @@ use crate::record::v2::{Label, Record, RecordFields, RecordId};
 use crate::record::{Target, Timestamp};
 use crate::records;
 use crate::review::{DecideError, Reviewer, ancestors, current_local};
-use crate::storage::Storage;
+use crate::storage::{Pinned, Storage};
 use crate::view::{ArgumentView, ViewNode};
 
 /// One thing a reviewer does.
@@ -218,8 +218,19 @@ impl<S> State<'_, S> {
     }
 
     /// A record of the reviewer that says `said`, held to the rules every
-    /// record is held to: a second record on a target must say why, and a
-    /// record is new to the store.
+    /// record is held to: it is new to the store ([`State::candidate`]), and
+    /// a second record on a target must say why ([`State::says_why`]).
+    fn record(&self, said: Said) -> Result<Record, DecideError> {
+        let record = self.candidate(said)?;
+        self.says_why(&record)?;
+        Ok(record)
+    }
+
+    /// The record of the reviewer that says `said`, which must be new to
+    /// the store. Whether it is comes before every other rule: the same
+    /// record said again is told that it is there already — not that a
+    /// comment is missing, nor that a hold placed since stands in its way —
+    /// since nothing it could add would make it another record's business.
     ///
     /// The identifier of a record covers everything it says, its timestamp
     /// included, so the same thing said again at the same instant is the
@@ -229,7 +240,7 @@ impl<S> State<'_, S> {
     /// given again would still be behind the abstain that followed the
     /// first. Appending it would succeed and mean nothing, so it is refused,
     /// whatever its label.
-    fn record(&self, said: Said) -> Result<Record, DecideError> {
+    fn candidate(&self, said: Said) -> Result<Record, DecideError> {
         let record = Record::new(RecordFields {
             target: said.target,
             view_hash: said.view_hash,
@@ -249,9 +260,6 @@ impl<S> State<'_, S> {
             // whatever key id the reviewer names.
             signature: None,
         })?;
-        // Whether it is new comes first. The same record said again is told
-        // that it is there already, with or without a comment: asked for a
-        // comment instead, it would come back as another record.
         let id = record.id();
         if self.existing.iter().any(|earlier| earlier.id() == id) {
             return Err(Refusal::AlreadyRecorded {
@@ -260,8 +268,14 @@ impl<S> State<'_, S> {
             }
             .into());
         }
+        Ok(record)
+    }
+
+    /// Holds `record` to the rule that a further record of its approver on
+    /// its target must say why.
+    fn says_why(&self, record: &Record) -> Result<(), Refusal> {
         let again = self.existing.iter().any(|earlier| {
-            same_approver(earlier, &record)
+            same_approver(earlier, record)
                 && earlier.target().kind() == record.target().kind()
                 && earlier.view_hash() == record.view_hash()
         });
@@ -269,10 +283,9 @@ impl<S> State<'_, S> {
             return Err(Refusal::CommentRequiredAgain {
                 id: record.target().id().to_owned(),
                 approver: record.approver().to_owned(),
-            }
-            .into());
+            });
         }
-        Ok(record)
+        Ok(())
     }
 
     /// A judgement of `label` on the node named `target`, with the local
@@ -304,6 +317,18 @@ impl<S> State<'_, S> {
         if matches!(label, Label::Hold) && comment.is_none() {
             return Err(Refusal::CommentRequired { label }.into());
         }
+        // The record first, so that one that is already in the store is
+        // told so whatever has been recorded since.
+        let record = self.candidate(Said {
+            target: Target::new(node.mode, &node.id)?,
+            view_hash,
+            side,
+            label,
+            comment,
+            re: None,
+            ancestors: ancestors(self.view, &node.id),
+            tags: node.tags.clone(),
+        })?;
         if matches!(label, Label::Accept | Label::Resolved) {
             let holds: Vec<HoldInForce> = self
                 .unreleased()
@@ -323,16 +348,7 @@ impl<S> State<'_, S> {
                 .into());
             }
         }
-        let record = self.record(Said {
-            target: Target::new(node.mode, &node.id)?,
-            view_hash,
-            side,
-            label,
-            comment,
-            re: None,
-            ancestors: ancestors(self.view, &node.id),
-            tags: node.tags.clone(),
-        })?;
+        self.says_why(&record)?;
         Ok((record, local.stored()))
     }
 
@@ -370,11 +386,13 @@ impl<S> State<'_, S> {
 /// The records the rules are applied to are read through the reviewer's
 /// storage, and everything the operation writes — its records and the local
 /// views they name — is one write through that storage, conditional on what
-/// was read ([`records::record`]). A record that lands in the store between
-/// the reading and the write therefore stops the write: the rules were
-/// applied to a store that is no longer the one there, and nothing is
-/// recorded. The two records of a reattachment are written together or not
-/// at all.
+/// was read ([`records::record`]): on the state of the storage as it was
+/// when the rules read the store, held for this operation alone. A record
+/// that lands in the store between the reading and the write therefore
+/// stops the write, also when it was written through the same storage: the
+/// rules were applied to a store that is no longer the one there, and
+/// nothing is recorded. The two records of a reattachment are written
+/// together or not at all.
 ///
 /// # Errors
 ///
@@ -394,20 +412,30 @@ pub fn apply<S: Storage>(
     if view.format != Format::V2 {
         return Err(Refusal::Format1.into());
     }
+    let store = reviewer.approvals_dir;
+    // The write of this operation is conditional on what this operation
+    // read, and on nothing another operation has read or written since. A
+    // storage keeps one state for everything that goes through it, and
+    // takes in what any operation writes through it: asked for its state at
+    // the time of the write, it would answer with a state that includes a
+    // hold placed after the rules were applied, and the approval the hold
+    // forbids would be recorded. So the store is read into the state, the
+    // state is held as it then is, and the rules read the store through
+    // that: whatever is written from here on, through this storage or any
+    // other, is not in the state the write is conditional on, and stops it.
+    records::load_dir_with(store, reviewer.storage)?;
+    let storage = &Pinned::new(reviewer.storage);
     let state = State {
         reviewer,
         view,
         evidence,
-        // Read through the storage the records are written through: what the
-        // rules are applied to is what the write is conditional on.
-        existing: records::load_dir_with(reviewer.approvals_dir, reviewer.storage)?,
+        existing: records::load_dir_with(store, storage)?,
         current: Current::of(view, evidence).map_err(|error| match error {
             EvalError::LocalView(error) => DecideError::LocalView(error),
             other => unreachable!("reading the argument for holds only hashes it: {other}"),
         })?,
         timestamp,
     };
-    let store = reviewer.approvals_dir;
 
     // Everything is decided before anything is written.
     let (views, written): (Vec<_>, Vec<Record>) = match operation {
@@ -485,6 +513,6 @@ pub fn apply<S: Storage>(
     // a record never names a view that is not stored, and a reattachment is
     // not left with its new hold and without the release of the old one.
     let views: Vec<_> = views.iter().map(|(hash, view)| (*hash, view)).collect();
-    records::record(reviewer.storage, store, &views, &written)?;
+    records::record(storage, store, &views, &written)?;
     Ok(written)
 }

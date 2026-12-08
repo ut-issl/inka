@@ -813,6 +813,50 @@ fn a_record_said_again_without_a_comment_is_told_it_is_there_and_not_to_say_why(
 }
 
 #[test]
+fn an_approval_said_again_after_a_hold_is_told_it_is_recorded_and_a_new_one_that_it_is_on_hold() {
+    // Arrange: alice accepts `leaf`, and then bob holds it.
+    let mut project = Project::new(&argument());
+    let instant = "2026-12-07T12:00:00Z";
+    let accept = project
+        .apply_at("alice", approve("leaf", None), at(instant))
+        .expect("the accept is recorded")
+        .remove(0);
+    project.hold("bob", "leaf", "not given at all");
+
+    // Act & Assert: the same approval again, at the same instant, is the
+    // record that is there. It is told so — not that the hold placed since
+    // stands in the way of a new one.
+    let refusal = refused_at(&mut project, "alice", approve("leaf", None), instant);
+    assert_eq!(
+        refusal,
+        Refusal::AlreadyRecorded {
+            id: accept.id(),
+            label: Label::Accept
+        }
+    );
+
+    // Act & Assert: the same request a second later is another approval,
+    // and that one the hold refuses — before it is asked to say why.
+    let refusal = refused_at(
+        &mut project,
+        "alice",
+        approve("leaf", None),
+        "2026-12-07T12:00:01Z",
+    );
+    assert!(
+        matches!(&refusal, Refusal::OnHold { id, label: Label::Accept, .. } if id == "leaf"),
+        "{refusal:?}"
+    );
+    let refusal = refused_at(
+        &mut project,
+        "alice",
+        approve("leaf", Some("all the same")),
+        "2026-12-07T12:00:01Z",
+    );
+    assert!(matches!(refusal, Refusal::OnHold { .. }), "{refusal:?}");
+}
+
+#[test]
 fn a_reattachment_whose_new_hold_is_already_recorded_is_refused_with_nothing_written() {
     // Arrange: bob holds the root twice, in the same words. The root is
     // replaced, so both holds are in force on no node.
@@ -975,80 +1019,6 @@ fn reattaching_is_a_new_hold_that_quotes_the_old_one_and_a_release_that_names_th
     assert_eq!(standing.id, new.id().to_string());
     assert_eq!(standing.in_force_on, ["restated"]);
     assert!(!standing.fails);
-}
-
-#[cfg(unix)]
-#[test]
-fn the_two_records_of_a_reattachment_are_written_together_or_not_at_all() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let (mut project, old) = failing_hold();
-    let reattach = || Operation::Reattach {
-        hold: old.id(),
-        to: "restated".to_owned(),
-        comment: None,
-    };
-    let carols = project.store().join("carol.jsonl");
-
-    // Arrange: carol's record file is there, empty, and cannot be written:
-    // the store reads, and the append at the end of the operation fails.
-    fs::write(&carols, "").expect("the file writes");
-    fs::set_permissions(&carols, fs::Permissions::from_mode(0o444)).expect("permissions set");
-    if fs::OpenOptions::new().append(true).open(&carols).is_ok() {
-        // Whoever runs this may write anywhere, so the append cannot be
-        // made to fail this way.
-        return;
-    }
-    let before = store(&project);
-
-    // Act
-    let error = project
-        .apply("carol", reattach())
-        .expect_err("the records cannot be written");
-
-    // Assert: a failure of the store, and neither record is in it: not the
-    // new hold without the release that goes with it. The old hold stands
-    // as it did.
-    assert!(matches!(error, DecideError::Store(_)), "{error}");
-    assert_eq!(store(&project).0, before.0);
-    let evaluation = project.evaluate();
-    assert_eq!(the_hold(&evaluation).id, old.id().to_string());
-    assert!(the_hold(&evaluation).fails);
-
-    // Act: the same once the file can be written.
-    fs::set_permissions(&carols, fs::Permissions::from_mode(0o644)).expect("permissions set");
-    let written = project
-        .apply("carol", reattach())
-        .expect("the hold is reattached");
-
-    // Assert: both lines, the hold and then its release, and nothing else
-    // in the file: one append.
-    let lines: Vec<String> = written
-        .iter()
-        .map(|record| serde_json::to_string(record).expect("JSON"))
-        .collect();
-    assert_eq!(written.len(), 2);
-    assert_eq!(written[0].label(), Label::Hold);
-    assert_eq!(written[1].label(), Label::Release);
-    assert_eq!(
-        fs::read_to_string(&carols).expect("carol's records"),
-        format!("{}\n{}\n", lines[0], lines[1])
-    );
-    let evaluation = project.evaluate();
-    assert_eq!(the_hold(&evaluation).id, written[0].id().to_string());
-    assert!(!the_hold(&evaluation).fails);
-
-    // One operation, tried again after it took: the old hold is released,
-    // and nothing more is written.
-    let before = store(&project);
-    let error = project
-        .apply("carol", reattach())
-        .expect_err("the old hold is released");
-    assert!(
-        matches!(error, DecideError::Refused(Refusal::AlreadyReleased { .. })),
-        "{error}"
-    );
-    assert_eq!(store(&project), before);
 }
 
 #[test]
@@ -1324,6 +1294,331 @@ fn the_two_records_of_a_reattachment_are_one_conditional_write() {
         format!("{}\n{}\n", lines[0], lines[1])
     );
     assert_eq!(held(&storage).len(), before.len() + 2);
+}
+
+// --- A storage that can be watched, paused and made to fail -----------------
+
+/// What one write handed to the storage: each file with its whole content.
+type Written = Vec<(std::path::PathBuf, String)>;
+
+/// What a test has happen while an operation is paused.
+type Pause<'h> = Box<dyn FnOnce(&Probe<'h>) + 'h>;
+
+/// A project held in memory whose writes a test can watch and interfere
+/// with: every write that reaches it is kept, one of them can be made to
+/// fail, and an operation can be paused right after the rules have read the
+/// store, for something else to happen through the same storage.
+struct Probe<'h> {
+    inner: inka_core::storage::InMemory,
+    /// Every write that reached the storage, failed or not, in order.
+    writes: std::cell::RefCell<Vec<Written>>,
+    /// The write, counted from one, that fails; none does when `None`.
+    fails_at: std::cell::Cell<Option<usize>>,
+    /// How many times the directory of the stored views has been listed. A
+    /// reading of the store ends with that listing, and an operation reads
+    /// the store twice before it decides: once into the state, once for the
+    /// rules.
+    views_listed: std::cell::Cell<usize>,
+    /// What runs once, right after the second listing of the views: when
+    /// the rules of the first operation have read the store, and before
+    /// that operation writes.
+    after_the_rules_read: std::cell::RefCell<Option<Pause<'h>>>,
+}
+
+impl Probe<'_> {
+    fn over(inner: inka_core::storage::InMemory) -> Self {
+        Self {
+            inner,
+            writes: std::cell::RefCell::default(),
+            fails_at: std::cell::Cell::new(None),
+            views_listed: std::cell::Cell::new(0),
+            after_the_rules_read: std::cell::RefCell::new(None),
+        }
+    }
+
+    /// Applies `operation` for `approver` through this storage, shared with
+    /// every other operation applied through it.
+    fn apply(
+        &self,
+        approver: &str,
+        operation: Operation,
+        second: u32,
+    ) -> Result<Vec<Record>, DecideError> {
+        apply_through(&self.inner, self, approver, operation, second)
+    }
+
+    /// The text of the record file of `approver`, read past the state.
+    fn records_of(&self, approver: &str) -> Option<String> {
+        let path = std::path::Path::new("project/records").join(format!("{approver}.jsonl"));
+        self.inner
+            .get(&path)
+            .map(|content| String::from_utf8(content).expect("text"))
+    }
+}
+
+impl inka_core::storage::ReadText for Probe<'_> {
+    fn read(&self, path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+        self.inner.read(path)
+    }
+
+    fn list(&self, dir: &std::path::Path) -> std::io::Result<Vec<inka_core::storage::Entry>> {
+        let listed = self.inner.list(dir);
+        if dir.ends_with(VIEWS_DIR) {
+            self.views_listed.set(self.views_listed.get() + 1);
+            if self.views_listed.get() == 2 {
+                let pause = self.after_the_rules_read.borrow_mut().take();
+                if let Some(pause) = pause {
+                    pause(self);
+                }
+            }
+        }
+        listed
+    }
+}
+
+impl inka_core::storage::Storage for Probe<'_> {
+    type State = <inka_core::storage::InMemory as inka_core::storage::Storage>::State;
+
+    fn state(&self) -> Self::State {
+        self.inner.state()
+    }
+
+    fn write(
+        &self,
+        state: &Self::State,
+        files: &[inka_core::storage::FileWrite<'_>],
+    ) -> Result<(), inka_core::storage::WriteError> {
+        let written: Written = files
+            .iter()
+            .map(|file| {
+                (
+                    file.path.to_owned(),
+                    String::from_utf8(file.content.to_owned()).expect("text"),
+                )
+            })
+            .collect();
+        let count = {
+            let mut writes = self.writes.borrow_mut();
+            writes.push(written);
+            writes.len()
+        };
+        if self.fails_at.get() == Some(count) {
+            return Err(inka_core::storage::WriteError::Io {
+                path: files[0].path.to_owned(),
+                source: std::io::Error::other("no space left on the device"),
+            });
+        }
+        self.inner.write(state, files)
+    }
+}
+
+#[test]
+fn a_hold_placed_through_the_same_storage_after_the_rules_were_applied_stops_the_approval() {
+    // Arrange: one storage, shared by every operation. Alice asks to
+    // approve `leaf`; when her rules have read the store, and before she
+    // writes, bob holds `leaf` through the same storage.
+    let probe = Probe::over(in_memory(&argument()));
+    *probe.after_the_rules_read.borrow_mut() = Some(Box::new(|probe: &Probe<'_>| {
+        probe
+            .apply("bob", hold("leaf", Some("not given at all")), 2)
+            .expect("the hold is placed");
+    }));
+
+    // Act
+    let error = probe
+        .apply("alice", approve("leaf", None), 1)
+        .expect_err("a hold was placed after the rules were applied");
+
+    // Assert: the approval is not recorded. A storage takes in what is
+    // written through it, so its state at the time of the write includes
+    // the hold; the write is conditional on the state as it was when the
+    // rules read the store, which does not.
+    assert!(
+        matches!(
+            error,
+            DecideError::Store(inka_core::approvals::StoreError::Changed { .. })
+        ),
+        "{error}"
+    );
+    assert_eq!(probe.records_of("alice"), None);
+    assert_eq!(
+        probe
+            .records_of("bob")
+            .expect("bob's records")
+            .lines()
+            .count(),
+        1
+    );
+    // Alice's write was asked of the storage and refused by it: bob's, and
+    // then hers, which stored nothing.
+    assert_eq!(probe.writes.borrow().len(), 2);
+
+    // Act & Assert: asked again, the approval is refused by the rule, for
+    // the hold it now reads.
+    let error = probe
+        .apply("alice", approve("leaf", None), 3)
+        .expect_err("the hold is in force");
+    assert!(
+        matches!(error, DecideError::Refused(Refusal::OnHold { .. })),
+        "{error}"
+    );
+    assert_eq!(probe.records_of("alice"), None);
+}
+
+#[test]
+fn operations_in_sequence_through_one_storage_are_each_recorded() {
+    // Arrange & Act: a hold, its release, another hold and its release,
+    // and then an approval, all through one storage and on one node.
+    let probe = Probe::over(in_memory(&argument()));
+    let first = probe
+        .apply("bob", hold("leaf", Some("not given at all")), 1)
+        .expect("the hold is placed")
+        .remove(0);
+    probe
+        .apply(
+            "carol",
+            Operation::Release {
+                hold: first.id(),
+                comment: Some("it is given".to_owned()),
+            },
+            2,
+        )
+        .expect("the release is recorded");
+    let second = probe
+        .apply("bob", hold("leaf", Some("still not given")), 3)
+        .expect("a second hold is placed");
+    probe
+        .apply(
+            "carol",
+            Operation::Release {
+                hold: second[0].id(),
+                comment: Some("it is given, again".to_owned()),
+            },
+            4,
+        )
+        .expect("the second release is recorded");
+    probe
+        .apply("alice", approve("leaf", None), 5)
+        .expect("nothing holds the node any more");
+
+    // Assert: each operation was one write, and all of them are stored.
+    assert_eq!(probe.writes.borrow().len(), 5);
+    assert_eq!(probe.records_of("bob").expect("bob's").lines().count(), 2);
+    assert_eq!(
+        probe.records_of("carol").expect("carol's").lines().count(),
+        2
+    );
+    assert_eq!(
+        probe.records_of("alice").expect("alice's").lines().count(),
+        1
+    );
+}
+
+/// A storage over a project in which the hold returned fails the overall
+/// result: it was placed on a root that has since been replaced.
+fn probe_with_a_failing_hold<'h>() -> (Probe<'h>, Record) {
+    let before = in_memory(&[
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    let old = apply_through(&before, &before, "bob", hold("root", Some("too strong")), 1)
+        .expect("the hold is placed")
+        .remove(0);
+    // A new reading of the project, with the root replaced.
+    let after = in_memory(&[
+        block("objective", "other", "another claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    for (path, text) in held(&before) {
+        after.put(path, text);
+    }
+    (Probe::over(after), old)
+}
+
+#[test]
+fn the_two_records_of_a_reattachment_reach_the_storage_in_one_write_or_not_at_all() {
+    let reattach = |old: &Record| Operation::Reattach {
+        hold: old.id(),
+        to: "other".to_owned(),
+        comment: None,
+    };
+    let labels = |text: &str| -> Vec<String> {
+        text.lines()
+            .map(|line| {
+                let record: serde_json::Value = serde_json::from_str(line).expect("JSON");
+                record["label"].as_str().expect("a label").to_owned()
+            })
+            .collect()
+    };
+
+    // One write, with both records in it: were the hold and the release two
+    // writes, the second would be the one made to fail here, and the hold
+    // would be stored without its release.
+    let (probe, old) = probe_with_a_failing_hold();
+    probe.fails_at.set(Some(2));
+    let written = probe
+        .apply("carol", reattach(&old), 2)
+        .expect("the reattachment is one write");
+    assert_eq!(written.len(), 2);
+    {
+        let writes = probe.writes.borrow();
+        assert_eq!(writes.len(), 1, "{writes:?}");
+        let carols = writes[0]
+            .iter()
+            .find(|(path, _)| path.ends_with("carol.jsonl"))
+            .expect("the write holds carol's record file");
+        assert_eq!(labels(&carols.1), ["hold", "release"]);
+        // The view the new hold names is in the same write, before it.
+        assert!(
+            writes[0][0].0.to_string_lossy().contains("views"),
+            "{writes:?}"
+        );
+    }
+    assert_eq!(
+        labels(&probe.records_of("carol").expect("carol's records")),
+        ["hold", "release"]
+    );
+
+    // The write fails: nothing of the reattachment is stored, neither
+    // record and no view, and the old hold stands as it did.
+    let (probe, old) = probe_with_a_failing_hold();
+    let before = held(&probe.inner);
+    probe.fails_at.set(Some(1));
+    let error = probe
+        .apply("carol", reattach(&old), 2)
+        .expect_err("the storage cannot be written");
+    assert!(
+        matches!(
+            error,
+            DecideError::Store(inka_core::approvals::StoreError::Write { .. })
+        ),
+        "{error}"
+    );
+    assert_eq!(probe.writes.borrow().len(), 1);
+    assert_eq!(probe.records_of("carol"), None);
+    assert_eq!(held(&probe.inner), before);
+
+    // The fault is gone, and the same operation is asked for again: exactly
+    // one hold and one release, in one write.
+    probe.fails_at.set(None);
+    let written = probe
+        .apply("carol", reattach(&old), 3)
+        .expect("the hold is reattached");
+    assert_eq!(written.len(), 2);
+    assert_eq!(probe.writes.borrow().len(), 2);
+    assert_eq!(
+        labels(&probe.records_of("carol").expect("carol's records")),
+        ["hold", "release"]
+    );
+    // And not a second time: the old hold is released.
+    let error = probe
+        .apply("carol", reattach(&old), 4)
+        .expect_err("the old hold is released");
+    assert!(
+        matches!(error, DecideError::Refused(Refusal::AlreadyReleased { .. })),
+        "{error}"
+    );
+    assert_eq!(probe.writes.borrow().len(), 2);
 }
 
 // --- One function for every front end --------------------------------------

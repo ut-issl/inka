@@ -478,7 +478,12 @@ fn statuses_of(nodes: &[NodeData]) -> Statuses<'_> {
 /// A decision that finds the project changed — by an edit, or by a record
 /// someone else wrote while the target was on screen — is not recorded.
 /// The project is read again and the target shown as it reads now, to be
-/// decided again; that is no failure.
+/// decided again; that is no failure. The same holds for a decision a rule
+/// refuses on a record the reviewer was not shown: a hold placed while the
+/// target was on screen refuses the approval, and when the target reads
+/// differently in the new reading, that is what is said and the target is
+/// shown again. A rule that refuses a decision on the project as it was
+/// shown is a failure.
 ///
 /// On a target the rules take no approval of, none is offered (see
 /// [`QueueState::offers_approval`]). Where they take a record only with a
@@ -545,14 +550,16 @@ fn interactive(
                     Asked::Quit => break 'walk,
                 }
             };
+            // What was on screen, to hold the next reading against.
+            let shown = item.clone();
             let outcome = reading.record(request, item, label, comment.clone(), session);
-            let again = match &outcome {
+            let came = match &outcome {
                 Ok(()) => {
                     let word = label_word(view, &node.id, label);
                     let line = recorded_line(label, word, node.mode, &node.id, screen);
                     writeln!(out, "{line}")?;
                     recorded += 1;
-                    false
+                    Came::Recorded
                 }
                 // A further record of this reviewer on the target must say
                 // why. That is not a failure, and nothing was written: the
@@ -567,40 +574,37 @@ fn interactive(
                     again_with = Some((label, Some(reason)));
                     continue;
                 }
-                Err(error) if has_changed(error) => {
-                    // Not a failure: nothing was recorded on what is no
-                    // longer there, and the target is shown again as it is.
-                    let target = screen.target(node.mode, &node.id);
-                    let said = sanitize(&error.to_string());
-                    writeln!(out, "{said}; showing {target} again as it reads now")?;
-                    true
-                }
-                Err(error) => {
-                    // Surface the failure next to the prompt it answers, not
-                    // after the whole session, and fail the command: a
-                    // decision the reviewer took but the store did not keep
-                    // must not exit zero.
-                    fail(&error.to_string(), err, color)?;
-                    err.flush()?;
-                    failed += 1;
-                    false
-                }
+                Err(error) if has_changed(error) => Came::Changed(error.to_string()),
+                // A rule refused it. Whether that is a failure is known once
+                // the project is read again: the rule may have read a record
+                // that landed after the target was shown.
+                Err(DecideError::Refused(refusal)) => Came::Refused(refusal.to_string()),
+                Err(error) => Came::Failed(error.to_string()),
             };
             // A write was attempted: whatever came of it, the next decision
             // is made on a reading of its own, and the walk is brought up to
             // it.
             let Some(next) = read_again(project_dir, request, err, color)? else {
+                if let Came::Refused(said) | Came::Failed(said) = &came {
+                    fail(said, err, color)?;
+                }
                 failed += 1;
                 break 'walk;
             };
             reading = next;
             settle(&mut remaining, &mut open, &reading.page.queue, screen, out)?;
-            if again {
+            let reads_as_shown = reading.target(&id).map(|(item, _)| item) == Some(&shown);
+            let target = screen.target(shown.mode, &shown.id);
+            match conclude(came, reads_as_shown, &target, out, err, color)? {
+                Concluded::Done => break,
                 // The target on screen is still to decide, whatever the new
                 // reading says of the others.
-                continue;
+                Concluded::ShownAgain => {}
+                Concluded::Failed => {
+                    failed += 1;
+                    break;
+                }
             }
-            break;
         }
     }
     let left = open.len();
@@ -705,6 +709,70 @@ fn open_walk(
         }
     }
     Ok(walk)
+}
+
+/// What came of trying to record one decision.
+enum Came {
+    Recorded,
+    /// Not recorded: the project is no longer what was read for it.
+    Changed(String),
+    /// Not recorded: a rule refuses it, in these words.
+    Refused(String),
+    /// Not recorded, for any other reason.
+    Failed(String),
+}
+
+/// What is to be done about a target after an attempt to record on it.
+enum Concluded {
+    /// Recorded: the walk goes on.
+    Done,
+    /// Not recorded, and no failure: the target is shown again.
+    ShownAgain,
+    /// Not recorded, and that is a failure of the session: the walk goes on.
+    Failed,
+}
+
+/// Says what came of an attempt to record on `target`, now that the project
+/// has been read again, and what follows. `reads_as_shown` is whether the
+/// target reads in the new reading as it did when it was shown.
+fn conclude(
+    came: Came,
+    reads_as_shown: bool,
+    target: &str,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    color: bool,
+) -> io::Result<Concluded> {
+    match came {
+        Came::Recorded => Ok(Concluded::Done),
+        // Not a failure: nothing was recorded on what is no longer there,
+        // and the target is shown again as it is.
+        Came::Changed(said) => {
+            let said = sanitize(&said);
+            writeln!(out, "{said}; showing {target} again as it reads now")?;
+            Ok(Concluded::ShownAgain)
+        }
+        // Nor is this: the rule spoke of a project the reviewer was not
+        // shown. What it said is passed on, and the target is shown as it
+        // reads now — without what the rule refuses.
+        Came::Refused(said) if !reads_as_shown => {
+            let said = sanitize(&said);
+            writeln!(
+                out,
+                "{said}; the project has changed since {target} was shown: showing it again as \
+                 it reads now"
+            )?;
+            Ok(Concluded::ShownAgain)
+        }
+        Came::Refused(said) | Came::Failed(said) => {
+            // Surface the failure next to the prompt it answers, not after
+            // the whole session, and fail the command: a decision the
+            // reviewer took but the store did not keep must not exit zero.
+            fail(&said, err, color)?;
+            err.flush()?;
+            Ok(Concluded::Failed)
+        }
+    }
 }
 
 /// What the reviewer answered on one target.
@@ -2436,6 +2504,171 @@ mod tests {
             assert_eq!(lines("alice"), 3, "format {format}");
             assert_eq!(lines("bob"), 1, "format {format}");
         }
+    }
+
+    /// Records `operation` as `approver` the way another interactive
+    /// session would: on a reading of the project of its own, at `instant`.
+    fn record_from_elsewhere(
+        dir: &Path,
+        approver: &str,
+        operation: inka_core::recording::Operation,
+        instant: &str,
+    ) {
+        let storage = WorkingTree::new(dir);
+        let argument = load_argument_with(dir, &storage).expect("the project loads");
+        let store = records::store_dir(dir, argument.view.format);
+        let reviewer = Reviewer {
+            storage: &storage,
+            approvals_dir: &store,
+            approver,
+            key_id: None,
+            phase: &argument.manifest.phases.current,
+            frontend: Frontend::Review,
+        };
+        inka_core::recording::apply(
+            &reviewer,
+            &argument.view,
+            &argument.evidence,
+            None,
+            operation,
+            instant.parse().expect("the instant parses"),
+        )
+        .expect("the other reviewer's record is written");
+    }
+
+    #[test]
+    fn a_hold_placed_while_a_target_is_on_screen_is_said_and_the_target_shown_again() {
+        // Arrange: a project of format 2. While alice has the leaf on
+        // screen, with an approval on offer, bob holds it as another
+        // process.
+        let dir = scenario_project();
+        in_format_2(dir.path());
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 1 {
+                record_from_elsewhere(
+                    dir.path(),
+                    "bob",
+                    inka_core::recording::Operation::Hold {
+                        target: "leaf".to_owned(),
+                        comment: Some("not given".to_owned()),
+                    },
+                    "2026-11-02T00:00:00Z",
+                );
+            }
+            instant()
+        };
+
+        // Act: approve the leaf; then, shown it again, skip it, and approve
+        // the two after it.
+        let (outcome, transcript, err) =
+            run_session("alice", dir.path(), b"a\ns\na\na\n", &mut now);
+
+        // Assert: the approval is refused by the rule, for a hold alice was
+        // not shown. That is no failure of the session: what the rule said
+        // is passed on, the project is read again, and the leaf is shown as
+        // it reads now — held, and with no approval on offer.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(!err.contains("error:"), "{err}");
+        assert!(
+            transcript.contains(
+                "`leaf` is on hold, and an accept is not recorded on it until every hold on it \
+                 is released: by bob on fiat:leaf (not given); the project has changed since \
+                 fiat:leaf was shown: showing it again as it reads now\n"
+            ),
+            "{transcript}"
+        );
+        let (before, after) = transcript
+            .split_once("showing it again as it reads now\n")
+            .expect("the leaf is shown again");
+        assert!(
+            before.contains("[1/3] fiat:leaf ── unapproved"),
+            "{transcript}"
+        );
+        assert!(
+            before.contains("[a]pprove  [d]ecline  [s]kip  [q]uit > "),
+            "{transcript}"
+        );
+        let again = after
+            .split_once("[2/3]")
+            .expect("the branch follows the leaf")
+            .0;
+        assert!(
+            again.contains("[1/3] fiat:leaf ── declined"),
+            "{transcript}"
+        );
+        assert!(
+            again.contains("   by bob (on hold until a release"),
+            "{transcript}"
+        );
+        assert!(
+            again.contains("\n[d]ecline  [s]kip  [q]uit > "),
+            "{transcript}"
+        );
+        assert!(!again.contains("pprove"), "{transcript}");
+        // The walk goes on: the two targets after it are recorded, and the
+        // leaf, skipped, remains.
+        assert_eq!(
+            transcript.matches("recorded accept of").count(),
+            2,
+            "{transcript}"
+        );
+        assert!(
+            transcript.ends_with("decisions recorded: 2; targets remaining: 1\n"),
+            "{transcript}"
+        );
+        let alices = fs::read_to_string(dir.path().join("records/alice.jsonl")).expect("records");
+        assert!(!alices.contains("fiat:leaf"), "{alices}");
+    }
+
+    #[test]
+    fn a_rule_that_refuses_a_decision_on_the_project_as_it_was_shown_is_a_failure() {
+        // Arrange: alice approved the leaf at the instant the clock of the
+        // session below stands at, and then abstained, so the leaf is hers
+        // to judge again, and an approval at that instant with no comment
+        // is the record that is already there.
+        let dir = scenario_project();
+        in_format_2(dir.path());
+        record_from_elsewhere(
+            dir.path(),
+            "alice",
+            inka_core::recording::Operation::Approve {
+                target: "leaf".to_owned(),
+                comment: None,
+            },
+            "2026-11-01T00:00:00Z",
+        );
+        record_from_elsewhere(
+            dir.path(),
+            "alice",
+            inka_core::recording::Operation::Abstain {
+                target: "leaf".to_owned(),
+                comment: Some("I looked too quickly".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+
+        // Act: approve the leaf, then quit.
+        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\nq\n", &mut instant);
+
+        // Assert: the rule refuses it, and the leaf reads as it was shown:
+        // nothing changed under the reviewer, so that is a failure, said
+        // once, and the walk goes on to the next target.
+        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
+        assert_eq!(err.matches("error: ").count(), 1, "{err}");
+        assert!(err.contains("error: the accept "), "{err}");
+        assert!(err.contains("is already recorded"), "{err}");
+        assert!(!transcript.contains("showing it again"), "{transcript}");
+        assert_eq!(transcript.matches("] fiat:leaf").count(), 1, "{transcript}");
+        assert!(
+            transcript.contains("[2/3] structure:branch"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.ends_with("decisions recorded: 0; targets remaining: 3\n"),
+            "{transcript}"
+        );
     }
 
     #[cfg(unix)]
