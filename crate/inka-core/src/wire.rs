@@ -537,9 +537,21 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Option<ViewHash>
         view_hash,
         decision,
     } = request;
-    // A decision about a hold names no node.
+    // A decision about a hold names no node: a node or a hash sent with
+    // it would be read by nothing, so it is not taken as if it had been.
+    let about_a_hold = || -> Result<(), String> {
+        let stray = match (&target, &view_hash) {
+            (Some(_), _) => "target",
+            (None, Some(_)) => "view_hash",
+            (None, None) => return Ok(()),
+        };
+        Err(format!(
+            "a decision about a hold names no node: `{stray}` does not belong in it"
+        ))
+    };
     match decision {
         DecisionData::Release { hold, comment } => {
+            about_a_hold()?;
             return Ok((
                 Operation::Release {
                     hold: hold_named(&hold)?,
@@ -552,6 +564,7 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Option<ViewHash>
             comment,
             hold: Some(hold),
         } => {
+            about_a_hold()?;
             return Ok((
                 Operation::AbstainOnHold {
                     hold: hold_named(&hold)?,

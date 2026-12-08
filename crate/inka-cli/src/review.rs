@@ -3474,4 +3474,86 @@ fiat leaf {
         assert!(transcript.contains("decisions recorded: 1; targets remaining: 2"));
         assert_eq!(record_lines(dir.path()).len(), 1);
     }
+
+    #[test]
+    fn a_listed_node_of_the_con_side_and_a_held_structure_are_named_as_the_page_gives_them() {
+        // Arrange: the root lists a structure that bob holds, a counterclaim
+        // that is resolved, and one that is marked resolved while nothing it
+        // lists defeats it yet.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: part\n    defeaters:\n        doubt,\n        open\n}\n\n\
+             structure part {\n    ```\n    the part claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    too strong\n    ```\n    defeaters: answer\n}\n\n\
+             fiat answer {\n    ```\n    as strong as the evidence\n    ```\n}\n\n\
+             fiat open {\n    ```\n    too wide\n    ```\n    defeaters: reply\n}\n\n\
+             fiat reply {\n    ```\n    as wide as the evidence\n    ```\n}\n",
+        );
+        let approve = |target: &str| inka_core::recording::Operation::Approve {
+            target: target.to_owned(),
+            comment: None,
+        };
+        record_from_elsewhere(
+            dir.path(),
+            "alice",
+            approve("answer"),
+            "2026-11-02T00:00:00Z",
+        );
+        record_from_elsewhere(
+            dir.path(),
+            "alice",
+            approve("doubt"),
+            "2026-11-02T00:00:01Z",
+        );
+        record_from_elsewhere(dir.path(), "alice", approve("open"), "2026-11-02T00:00:02Z");
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "part".to_owned(),
+                comment: Some("the split is wrong".to_owned()),
+            },
+            "2026-11-02T00:00:03Z",
+        );
+
+        // Act: the local view of the root, as a review prints it.
+        let reading = Reading::take(dir.path(), "carol").expect("the project reads");
+        let (item, node) = reading.target("root").expect("the root takes a decision");
+        let statuses = statuses_of(&reading.page.snapshot.nodes);
+        let mut out = Vec::new();
+        write_target(
+            node,
+            item,
+            1,
+            1,
+            &reading.argument.view,
+            &statuses,
+            PLAIN,
+            &mut out,
+        )
+        .expect("writing to a vec succeeds");
+        let shown = String::from_utf8(out).expect("UTF-8");
+
+        // Assert: a counterclaim that no longer stops the root is resolved,
+        // with nothing to add.
+        assert!(shown.contains("╭─ doubt ── defeater resolved ─"), "{shown}");
+        let doubt = shown
+            .split_once("╭─ doubt ──")
+            .and_then(|(_, from)| from.split_once("╯"))
+            .expect("the frame of the doubt")
+            .0;
+        assert!(!doubt.contains('├'), "{shown}");
+        // One that stands with no cause of its own says what it waits for.
+        assert!(shown.contains("╭─ open ── defeater standing ─"), "{shown}");
+        assert!(
+            shown.contains("│ nothing it lists defeats it yet"),
+            "{shown}"
+        );
+        // A structure on hold says who holds it and not why: the comment
+        // argues about what the structure lists, which is not shown here.
+        assert!(shown.contains("╭─ part ── blamed ─"), "{shown}");
+        assert!(shown.contains("│ on hold by bob"), "{shown}");
+        assert!(!shown.contains("the split is wrong"), "{shown}");
+        assert!(!shown.contains("placed on structure:part"), "{shown}");
+    }
 }

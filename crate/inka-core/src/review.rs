@@ -511,9 +511,10 @@ pub fn page(
 
 /// The local view each unreleased hold was placed on, by the identifier of
 /// the hold: the view stored beside the records when the hold was written.
-/// A hold whose view is not stored, or is stored and cannot be read as one,
-/// has no entry: the page then says so, and `inka check` says what is wrong
-/// with the store.
+/// A hold whose view is not stored, or is stored and cannot be read as the
+/// view its record names — the file does not read, is not a stored view, or
+/// holds one that hashes to something else — has no entry: the page then
+/// says so, and `inka check` says what is wrong with the store.
 fn held_texts(
     records: &Records,
     evaluation: &Evaluation,

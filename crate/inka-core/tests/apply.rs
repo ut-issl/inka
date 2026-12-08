@@ -988,3 +988,170 @@ fn a_page_of_format_1_has_neither_sides_nor_holds() {
     assert!(!text.contains("\"side\""), "{text}");
     assert!(!text.contains("\"holds\""), "{text}");
 }
+
+// --- Findings of the review of the page and the request ------------------------
+
+/// Where the view `hash` names is stored in the project.
+fn view_path(hash: ViewHash) -> PathBuf {
+    let spelled = hash.to_string();
+    let hex = spelled.rsplit(':').next().expect("a digest");
+    Path::new(PROJECT)
+        .join("records")
+        .join(VIEWS_DIR)
+        .join(format!("{hex}.json"))
+}
+
+#[test]
+fn a_request_about_a_hold_that_names_a_node_or_a_hash_is_refused_before_anything_is_read() {
+    // Arrange: a hold on the leaf, and the hash the leaf has.
+    let storage = project(2, ARGUMENT);
+    let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
+    let before = every_content(&storage);
+    let hash = placed.view_hash().to_string();
+    let release = || DecisionData::Release {
+        hold: placed.id().to_string(),
+        comment: "it is given".to_owned(),
+    };
+    let abstain = || DecisionData::Abstain {
+        comment: None,
+        hold: Some(placed.id().to_string()),
+    };
+    let answer = |storage: &InMemory,
+                  target: Option<&str>,
+                  view_hash: Option<&str>,
+                  decision: DecisionData| {
+        wire::decide_with(
+            storage,
+            Path::new(PROJECT),
+            "carol",
+            None,
+            DecisionRequest {
+                target: target.map(str::to_owned),
+                view_hash: view_hash.map(str::to_owned),
+                decision,
+            },
+            instant(2),
+        )
+    };
+    let stray = |field: &str| DecisionResponse::Refused {
+        message: format!("a decision about a hold names no node: `{field}` does not belong in it"),
+    };
+
+    // Act & Assert: a node, a hash that is one, and a hash that is none are
+    // each refused, with the field that does not belong; nothing is written.
+    let decisions: [&dyn Fn() -> DecisionData; 2] = [&release, &abstain];
+    for decision in decisions {
+        let reading = reading_of(&storage);
+        assert_eq!(
+            answer(&reading, Some("leaf"), Some(&hash), decision()),
+            stray("target")
+        );
+        assert_eq!(
+            answer(&reading, Some("leaf"), None, decision()),
+            stray("target")
+        );
+        assert_eq!(
+            answer(&reading, None, Some("not-a-hash"), decision()),
+            stray("view_hash")
+        );
+        assert_eq!(every_content(&reading), before);
+        // It is refused for what it says, before any project is read: where
+        // there is none, the answer is the same.
+        assert_eq!(
+            answer(&InMemory::new(), Some("leaf"), None, decision()),
+            stray("target")
+        );
+    }
+
+    // Without them, the request is taken as before.
+    let reading = reading_of(&storage);
+    assert_eq!(
+        answer(&reading, None, None, abstain()),
+        DecisionResponse::Recorded
+    );
+    let reading = reading_of(&reading);
+    assert_eq!(
+        answer(&reading, None, None, release()),
+        DecisionResponse::Recorded
+    );
+}
+
+/// A reader over `inner` that cannot read the file at `path`.
+struct Unreadable<'a> {
+    inner: &'a InMemory,
+    path: PathBuf,
+}
+
+impl ReadText for Unreadable<'_> {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        if path == self.path {
+            Err(std::io::Error::other("the disk does not answer"))
+        } else {
+            ReadText::read(self.inner, path)
+        }
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<inka_core::storage::Entry>> {
+        ReadText::list(self.inner, dir)
+    }
+}
+
+#[test]
+fn a_hold_whose_stored_view_cannot_be_used_is_kept_on_the_page_with_no_text() {
+    // Arrange: bob holds the leaf, and alice has accepted the answer, so
+    // another view is in the store.
+    let storage = project(2, ARGUMENT);
+    let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
+    let other = taken(&storage, "alice", approve("answer"), 2).remove(0);
+    let path = view_path(placed.view_hash());
+    let stored = storage.get(&path).expect("the view of the hold is stored");
+    let held = |sent: &serde_json::Value| node(sent, "leaf")["holds"][0].clone();
+    assert_eq!(
+        held(&page(&storage, "carol"))["text"]["description"],
+        "taken as given"
+    );
+
+    // Act & Assert: a valid view of other content, stored under the hash of
+    // the hold's: it is not the text the hold was placed on, and is not
+    // given as if it were. The hold stays.
+    storage.put(
+        &path,
+        storage
+            .get(&view_path(other.view_hash()))
+            .expect("the other view is stored"),
+    );
+    let sent = held(&page(&storage, "carol"));
+    assert_eq!(sent["id"], placed.id().to_string());
+    assert_eq!(sent["approver"], "bob");
+    assert_eq!(sent["text"], serde_json::Value::Null);
+
+    // A file that is no stored view.
+    storage.put(&path, "{ this is not JSON");
+    let sent = held(&page(&storage, "carol"));
+    assert_eq!(sent["id"], placed.id().to_string());
+    assert_eq!(sent["text"], serde_json::Value::Null);
+
+    // A file that is there and cannot be read.
+    storage.put(&path, stored);
+    let reading = reading_of(&storage);
+    let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
+    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let unreadable = Unreadable {
+        inner: &reading,
+        path: path.clone(),
+    };
+    let sent = serde_json::to_value(
+        &review::page(&argument, &store, &unreadable, Some("carol"))
+            .expect("the page reads")
+            .snapshot,
+    )
+    .expect("a page serializes");
+    let sent = held(&sent);
+    assert_eq!(sent["id"], placed.id().to_string());
+    assert_eq!(sent["text"], serde_json::Value::Null);
+    // Read as it is, the text is there again.
+    assert_eq!(
+        held(&page(&storage, "carol"))["text"]["description"],
+        "taken as given"
+    );
+}
