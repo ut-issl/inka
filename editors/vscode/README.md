@@ -16,6 +16,10 @@ language server. The server provides:
   combined hint length per line and drops hints past the cap, so this
   extension sets `editor.inlayHints.maximumLength` to `0` (no cap) for inka
   files only — override it under `"[inka]"` in your settings if you prefer;
+- in a project of format 2, an inlay hint before each block's keyword showing
+  the side the block is on, `(pro)` or `(con)`, as in `(con) fiat <id> {`. A
+  block reachable on both sides has no hint, and the `check` error on it says
+  why;
 - read-only code lenses with every block's approval state (established, or
   the reason it is not), refreshed when approval records change on disk;
 - document formatting (Format Document) with exactly the output of

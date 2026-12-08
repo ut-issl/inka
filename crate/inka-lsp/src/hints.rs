@@ -1,6 +1,13 @@
-//! Inlay hints: each `supporters:` or `defeaters:` entry carries the first
-//! line of the contract of the block it names, so an argument reads in place instead of one jump per name. When
-//! the label does not show the whole contract, a Markdown tooltip does.
+//! Inlay hints, of two kinds.
+//!
+//! Each `supporters:` or `defeaters:` entry carries the first line of the
+//! contract of the block it names, so an argument reads in place instead of
+//! one jump per name. When the label does not show the whole contract, a
+//! Markdown tooltip does.
+//!
+//! Each block carries its side before its keyword, `(pro)` or `(con)`: the
+//! side follows from the graph and is written nowhere in the source. The
+//! core decides it ([`Graph::side`]); nothing here walks an edge.
 //!
 //! VS Code caps the *combined* label length of every hint on one line
 //! (`editor.inlayHints.maximumLength`, 43 by default) and drops the hints past
@@ -10,6 +17,7 @@
 
 use lsp_types::{InlayHint, InlayHintLabel, InlayHintTooltip, MarkupContent, MarkupKind};
 
+use inka_core::graph::Graph;
 use inka_core::normalize;
 use inka_core::project::Project;
 use inka_core::source::FileId;
@@ -29,7 +37,7 @@ pub fn hints(project: &Project, file: FileId, start: usize, end: usize) -> Vec<I
     let Some(source) = project.source_map.file(file) else {
         return Vec::new();
     };
-    let mut found = Vec::new();
+    let mut found = sides(project, file, start, end);
     for block in &project.blocks {
         for child in block.references().map(|entry| &entry.id) {
             if child.span.file_id != file || child.span.end < start || child.span.start > end {
@@ -61,6 +69,52 @@ pub fn hints(project: &Project, file: FileId, start: usize, end: usize) -> Vec<I
             });
         }
     }
+    found
+}
+
+/// The side of every block defined in `file` whose keyword lies inside the
+/// `[start, end]` byte range, as a hint before the keyword.
+///
+/// A block the graph gives no side gets no hint: one reachable on both
+/// sides, which `check` rejects, and one no objective reaches. Nothing is
+/// hinted either while the graph does not build — a duplicated id or a
+/// reference to nothing, which diagnostics report — because the core
+/// answers sides for a built graph only.
+///
+/// Only a project whose format has `defeaters:` is hinted: without the
+/// list every block an objective reaches is on the pro side.
+fn sides(project: &Project, file: FileId, start: usize, end: usize) -> Vec<InlayHint> {
+    if !project.format().has_defeaters() {
+        return Vec::new();
+    }
+    let Some(source) = project.source_map.file(file) else {
+        return Vec::new();
+    };
+    let Ok(graph) = Graph::build(&project.blocks) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for node in graph.nodes() {
+        // A block's span starts at its mode keyword.
+        let span = graph.block(node).common().span;
+        if span.file_id != file || span.start < start || span.start > end {
+            continue;
+        }
+        let Some(side) = graph.side(node) else {
+            continue;
+        };
+        found.push(InlayHint {
+            position: position::position(source, span.start),
+            label: InlayHintLabel::String(format!("({})", side.name())),
+            kind: None,
+            text_edits: None,
+            tooltip: None,
+            padding_left: None,
+            padding_right: Some(true),
+            data: None,
+        });
+    }
+    found.sort_by_key(|hint| (hint.position.line, hint.position.character));
     found
 }
 

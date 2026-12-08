@@ -262,6 +262,264 @@ fn inlay_hints_annotate_every_child_on_one_line() {
     client.shutdown();
 }
 
+/// A project of format 2 with one file per entry of `files`, under
+/// `argument/`. The paths come back in the order of `files`.
+fn project_v2(files: &[(&str, &str)]) -> (tempfile::TempDir, Vec<PathBuf>) {
+    let temp = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+    )
+    .expect("manifest");
+    let paths = files
+        .iter()
+        .map(|(name, text)| {
+            let path = temp.path().join("argument").join(name);
+            std::fs::write(&path, text).expect("argument file");
+            path
+        })
+        .collect();
+    (temp, paths)
+}
+
+/// A block of `mode` whose contract is `id`, with the two lists as given
+/// (an empty list is left out).
+fn block(mode: &str, id: &str, supporters: &str, defeaters: &str) -> String {
+    let list = |name: &str, entries: &str| {
+        if entries.is_empty() {
+            String::new()
+        } else {
+            format!("  {name}: {entries}\n")
+        }
+    };
+    let lists = list("supporters", supporters) + &list("defeaters", defeaters);
+    format!("{mode} {id} {{\n  ```\n  {id}\n  ```\n{lists}}}\n")
+}
+
+/// The side hints of the whole document at `uri`, as `(position, label)` in
+/// document order. A side hint is told from an entry's hint by its label.
+fn side_hints(client: &Client, id: i32, uri: &Uri) -> Vec<(Position, String)> {
+    client.request::<InlayHintRequest>(
+        id,
+        serde_json::json!({
+            "textDocument": { "uri": uri },
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 1000, "character": 0 },
+            },
+        }),
+    );
+    let response = client.receive_response(id);
+    let hints: Vec<InlayHint> =
+        serde_json::from_value(response.response_result.expect("hints are answered"))
+            .expect("valid inlay hints");
+    let mut sides: Vec<(Position, String)> = hints
+        .into_iter()
+        .filter_map(|hint| {
+            let InlayHintLabel::String(label) = &hint.label else {
+                panic!("expected a string label, got {:?}", hint.label);
+            };
+            if label != "(pro)" && label != "(con)" {
+                return None;
+            }
+            // Before the keyword and padded off it, as in `(con) fiat`.
+            assert_eq!(hint.padding_left, None, "{hint:?}");
+            assert_eq!(hint.padding_right, Some(true), "{hint:?}");
+            assert!(hint.tooltip.is_none(), "{hint:?}");
+            Some((hint.position, label.clone()))
+        })
+        .collect();
+    sides.sort_by_key(|(position, _)| (position.line, position.character));
+    sides
+}
+
+#[test]
+fn a_block_carries_its_side_before_its_keyword_also_across_files() {
+    // Arrange: `root` rests on `leaf` and is argued against by `doubt`,
+    // which is defined in another file, under a comment.
+    let a_text = [
+        block("objective", "root", "leaf", "doubt"),
+        block("fiat", "leaf", "", ""),
+    ]
+    .concat();
+    let b_text = format!("// a doubt\n{}", block("fiat", "doubt", "", ""));
+    let (_temp, paths) = project_v2(&[("a.inka", &a_text), ("b.inka", &b_text)]);
+    let client = Client::start();
+
+    // Act
+    let a = side_hints(&client, 2, &uri_of(&paths[0]));
+    let b = side_hints(&client, 3, &uri_of(&paths[1]));
+
+    // Assert: each hint is at the first column of the block's keyword, not
+    // of the comment above it. The side of `doubt` follows from a list in
+    // the other file.
+    assert_eq!(
+        a,
+        [
+            (Position::new(0, 0), "(pro)".to_owned()), // objective root
+            (Position::new(7, 0), "(pro)".to_owned()), // fiat leaf
+        ]
+    );
+    assert_eq!(b, [(Position::new(1, 0), "(con)".to_owned())]);
+
+    client.shutdown();
+}
+
+#[test]
+fn a_side_hint_is_answered_only_for_a_keyword_in_the_asked_range() {
+    // Arrange
+    let text = [
+        block("objective", "root", "leaf", "doubt"),
+        block("fiat", "leaf", "", ""),
+        block("fiat", "doubt", "", ""),
+    ]
+    .concat();
+    let (_temp, paths) = project_v2(&[("a.inka", &text)]);
+    let client = Client::start();
+
+    // Act: only the lines of `doubt` are asked for.
+    client.request::<InlayHintRequest>(
+        2,
+        serde_json::json!({
+            "textDocument": { "uri": uri_of(&paths[0]) },
+            "range": {
+                "start": { "line": 12, "character": 0 },
+                "end": { "line": 17, "character": 0 },
+            },
+        }),
+    );
+    let response = client.receive_response(2);
+
+    // Assert
+    let hints: Vec<InlayHint> =
+        serde_json::from_value(response.response_result.expect("hints are answered"))
+            .expect("valid inlay hints");
+    assert_eq!(hints.len(), 1, "got {hints:?}");
+    assert_eq!(hints[0].position, Position::new(12, 0));
+    let InlayHintLabel::String(label) = &hints[0].label else {
+        panic!("expected a plain string label, got {:?}", hints[0].label);
+    };
+    assert_eq!(label, "(con)");
+
+    client.shutdown();
+}
+
+#[test]
+fn a_supporter_of_a_defeater_is_hinted_con_and_a_defeater_of_a_defeater_pro() {
+    // Arrange: `doubt` argues against `root`; `ground` supports `doubt`, and
+    // `answer` argues against it.
+    let text = [
+        block("objective", "root", "leaf", "doubt"),
+        block("structure", "doubt", "ground", "answer"),
+        block("fiat", "ground", "", ""),
+        block("fiat", "answer", "", ""),
+        block("fiat", "leaf", "", ""),
+    ]
+    .concat();
+    let (_temp, paths) = project_v2(&[("a.inka", &text)]);
+    let client = Client::start();
+
+    // Act
+    let sides = side_hints(&client, 2, &uri_of(&paths[0]));
+
+    // Assert
+    assert_eq!(
+        sides,
+        [
+            (Position::new(0, 0), "(pro)".to_owned()), // objective root
+            (Position::new(7, 0), "(con)".to_owned()), // structure doubt
+            (Position::new(14, 0), "(con)".to_owned()), // fiat ground
+            (Position::new(19, 0), "(pro)".to_owned()), // fiat answer
+            (Position::new(24, 0), "(pro)".to_owned()), // fiat leaf
+        ]
+    );
+
+    client.shutdown();
+}
+
+#[test]
+fn a_block_reachable_on_both_sides_gets_no_side_hint() {
+    // Arrange: `shared` supports `root`, on the pro side, and supports
+    // `doubt`, on the con side.
+    let text = [
+        block("objective", "root", "shared", "doubt"),
+        block("structure", "doubt", "shared", ""),
+        block("fiat", "shared", "", ""),
+    ]
+    .concat();
+    let (_temp, paths) = project_v2(&[("a.inka", &text)]);
+    let client = Client::start();
+
+    // Act
+    let sides = side_hints(&client, 2, &uri_of(&paths[0]));
+
+    // Assert: the other blocks keep their hints; `shared`, at line 13, has
+    // none.
+    assert_eq!(
+        sides,
+        [
+            (Position::new(0, 0), "(pro)".to_owned()), // objective root
+            (Position::new(7, 0), "(con)".to_owned()), // structure doubt
+        ]
+    );
+
+    client.shutdown();
+}
+
+#[test]
+fn editing_a_defeaters_list_updates_the_side_hints_of_the_blocks_that_changed_side() {
+    // Arrange: `claim` supports `root`, and `detail` supports `claim`, which
+    // is defined in another file. `base` supports `root` throughout, as an
+    // objective must list a supporter.
+    let argument = |supporters: &str, defeaters: &str| {
+        [
+            block("objective", "root", supporters, defeaters),
+            block("fiat", "detail", "", ""),
+            block("fiat", "base", "", ""),
+        ]
+        .concat()
+    };
+    let b_text = block("structure", "claim", "detail", "");
+    let before = argument("base, claim", "");
+    let (_temp, paths) = project_v2(&[("a.inka", &before), ("b.inka", &b_text)]);
+    let client = Client::start_with(serde_json::json!({
+        "workspace": { "inlayHint": { "refreshSupport": true } }
+    }));
+    let (a, b) = (uri_of(&paths[0]), uri_of(&paths[1]));
+    let pro = |line| (Position::new(line, 0), "(pro)".to_owned());
+    let con = |line| (Position::new(line, 0), "(con)".to_owned());
+    assert_eq!(side_hints(&client, 2, &a), [pro(0), pro(6), pro(11)]);
+    assert_eq!(side_hints(&client, 3, &b), [pro(0)]);
+
+    // Act: in the open buffer, `claim` moves from `supporters:` to
+    // `defeaters:`.
+    client.open(&a, &argument("base", "claim"));
+
+    // Assert: the client is asked to pull its hints again, and both `claim`,
+    // in the file that was not edited, and `detail` under it are now on the
+    // con side. The list adds a line to `root`.
+    assert_eq!(
+        next_server_request(&client).method,
+        "workspace/inlayHint/refresh"
+    );
+    assert_eq!(side_hints(&client, 4, &a), [pro(0), con(7), pro(12)]);
+    assert_eq!(side_hints(&client, 5, &b), [con(0)]);
+
+    // Act: the entry is removed from the list.
+    client.change(&a, 2, &argument("base", ""));
+
+    // Assert: no objective reaches the two blocks, so they have no side.
+    assert_eq!(
+        next_server_request(&client).method,
+        "workspace/inlayHint/refresh"
+    );
+    assert_eq!(side_hints(&client, 6, &a), [pro(0), pro(11)]);
+    assert_eq!(side_hints(&client, 7, &b), []);
+
+    client.shutdown();
+}
+
 #[test]
 fn code_lenses_follow_the_approval_state() {
     // Arrange
