@@ -586,6 +586,9 @@ pub(crate) struct Reviewed {
     pub texts: HashMap<String, StoredView>,
     /// The side each unreleased hold was placed on, by its identifier.
     pub sides: HashMap<String, Side>,
+    /// Every node of the argument as a record names one, `<kind>:<id>`: a
+    /// hold placed on none of them is a hold without a target.
+    pub targets: HashSet<String>,
     /// The unreleased holds the reviewer has abstained on, by identifier.
     pub abstained: HashSet<String>,
     /// The reviewer's last judgement on each node as it reads now, by id.
@@ -701,7 +704,15 @@ fn reviewed(
             .ok()
             .flatten()
     };
-    let mut found = Reviewed::default();
+    let mut found = Reviewed {
+        targets: argument
+            .view
+            .nodes
+            .iter()
+            .map(|node| format!("{}:{}", node.mode.name(), node.id))
+            .collect(),
+        ..Reviewed::default()
+    };
     let held = holds_by_id(records);
     for hold in &evaluation.holds {
         let Some(record) = held.get(&hold.id) else {

@@ -84,6 +84,10 @@ pub struct Request {
     pub approver: String,
     /// The key id records name; the approver name when not given.
     pub key_id: Option<String>,
+    /// The tags the list and the walk are narrowed by: only the nodes that
+    /// carry every one of them, and the holds recorded on nodes that did.
+    /// The counts are not narrowed.
+    pub tags: Vec<String>,
     /// The selected form of the command.
     pub action: Action,
 }
@@ -324,8 +328,7 @@ pub fn run(
         Err(error) => return fail(&error.to_string(), err, color),
     };
     if matches!(request.action, Action::List) {
-        let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
-        write_queue(&page.queue, failing, screen, out)?;
+        write_queue(&page, &request.tags, screen, out)?;
         return Ok(Outcome::Ok);
     }
     let first = Reading {
@@ -473,14 +476,11 @@ fn interactive(
     }
 
     let screen = session.screen;
-    // What no target shows comes first: a hold that fails the overall
-    // result is said before anything is asked.
-    let failing = first.page.snapshot.failing_holds.as_deref();
     // The targets still to walk, and those of the walk that still take a
     // decision, shown or not: a target that was skipped is one of them
     // until something settles it.
     let mut remaining: VecDeque<(Mode, String)> =
-        open_walk(&first.page.queue, failing.unwrap_or_default(), screen, out)?.into();
+        open_walk(&first.page, &request.tags, screen, out)?.into();
     if remaining.is_empty() {
         return Ok(Outcome::Ok);
     }
@@ -647,11 +647,25 @@ fn settle(
 /// `queue`. When there are none it says so, and the session has nothing
 /// more to do.
 fn open_walk(
-    queue: &ReviewQueue,
-    failing: &[FailingHold],
+    page: &PageData,
+    tags: &[String],
     screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<Vec<(Mode, String)>> {
+    // Under a filter, only the targets that carry every tag; what remains
+    // to review is not narrowed, and that is said first.
+    let queue = &narrowed(&page.queue, &page.snapshot.nodes, tags);
+    if !tags.is_empty() {
+        let said = crate::eval::filter_line(
+            tags,
+            &listed(page, queue, (0, 0)),
+            "what remains to review is",
+        );
+        writeln!(out, "{said}")?;
+    }
+    // What no target shows comes first: a hold that fails the overall
+    // result is said before anything is asked.
+    let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
     if !failing.is_empty() {
         write_failing_holds(failing, screen, out)?;
         writeln!(out)?;
@@ -671,7 +685,11 @@ fn open_walk(
         .collect();
     if walk.is_empty() {
         if failing.is_empty() {
-            writeln!(out, "nothing needs a decision")?;
+            if tags.is_empty() {
+                writeln!(out, "nothing needs a decision")?;
+            } else {
+                writeln!(out, "nothing that is listed needs a decision")?;
+            }
         } else {
             writeln!(
                 out,
@@ -953,12 +971,22 @@ fn write_record(
 /// show them on. They are counted in the summary and listed last, and while
 /// there is one the list does not say that nothing needs review: no target
 /// does, and the argument does not pass.
+///
+/// In a project of format 2 every hold in force is listed: under `Holds in
+/// force`, each with where it is in force, and those that fail the overall
+/// result in a section of their own.
+///
+/// `tags` narrow what is listed below the summary, which they do not
+/// narrow: the nodes that carry every tag, and the holds recorded on nodes
+/// that carried them. The list says so while they are given.
 fn write_queue(
-    queue: &ReviewQueue,
-    failing: &[FailingHold],
+    page: &PageData,
+    tags: &[String],
     screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<()> {
+    let queue = &page.queue;
+    let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
     let mut summary = match (queue.items.len(), failing.is_empty()) {
         (0, true) => "nothing needs review".to_owned(),
         (0, false) => "no target needs review".to_owned(),
@@ -976,33 +1004,130 @@ fn write_queue(
         }
     }
     writeln!(out, "{summary}")?;
-    if queue.items.is_empty() && queue.blocked.is_empty() {
-        if !failing.is_empty() {
-            writeln!(out)?;
-            write_failing_holds(failing, screen, out)?;
-        }
-        return Ok(());
+    let queue = &narrowed(queue, &page.snapshot.nodes, tags);
+    let holds: Vec<InForce<'_>> = holds_in_force(&page.snapshot.nodes, failing)
+        .into_iter()
+        .filter(|hold| crate::eval::carries(&hold.hold.tags, tags))
+        .collect();
+    let failing: Vec<FailingHold> = failing
+        .iter()
+        .filter(|hold| crate::eval::carries(&hold.tags, tags))
+        .cloned()
+        .collect();
+    if !tags.is_empty() {
+        writeln!(
+            out,
+            "{}",
+            crate::eval::filter_line(
+                tags,
+                &listed(page, queue, (holds.len() + failing.len(), every_hold(page))),
+                "the line above is"
+            )
+        )?;
     }
-    writeln!(out)?;
-    write_sections(
-        queue,
-        &[
-            Group::Unapproved,
-            Group::Stale,
-            Group::ApprovedByOthers,
-            Group::Declined,
-            Group::OnHold,
-            Group::Blocked,
-        ],
-        false,
-        screen,
-        out,
-    )?;
+    if !(queue.items.is_empty() && queue.blocked.is_empty()) {
+        writeln!(out)?;
+        write_sections(
+            queue,
+            &[
+                Group::Unapproved,
+                Group::Stale,
+                Group::ApprovedByOthers,
+                Group::Declined,
+                Group::OnHold,
+                Group::Blocked,
+            ],
+            false,
+            screen,
+            out,
+        )?;
+    }
+    if !holds.is_empty() {
+        writeln!(out)?;
+        let heading = format!("Holds in force ({})", holds.len());
+        writeln!(
+            out,
+            "{}",
+            screen.group(Group::OnHold).bold().apply_to(heading)
+        )?;
+        for InForce { hold, on } in &holds {
+            writeln!(
+                out,
+                "  {} by {} on {}: {} ({})",
+                sanitize(&hold.id),
+                sanitize(&hold.approver),
+                sanitize(&hold.target),
+                sanitize(&hold.comment),
+                sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
+            )?;
+        }
+    }
     if !failing.is_empty() {
         writeln!(out)?;
-        write_failing_holds(failing, screen, out)?;
+        write_failing_holds(&failing, screen, out)?;
     }
     Ok(())
+}
+
+/// A hold in force that does not fail the overall result, with the nodes
+/// it is in force on.
+struct InForce<'p> {
+    hold: &'p inka_core::wire::HoldData,
+    on: Vec<String>,
+}
+
+/// Every hold in force on a node of `nodes` that the page does not list as
+/// failing the overall result, once each, in the order the nodes give them.
+fn holds_in_force<'p>(nodes: &'p [NodeData], failing: &[FailingHold]) -> Vec<InForce<'p>> {
+    let mut found: Vec<InForce<'_>> = Vec::new();
+    for node in nodes {
+        for hold in node.holds.iter().flatten() {
+            if failing.iter().any(|failing| failing.id == hold.id) {
+                continue;
+            }
+            match found.iter_mut().find(|known| known.hold.id == hold.id) {
+                Some(known) => known.on.push(node.id.clone()),
+                None => found.push(InForce {
+                    hold,
+                    on: vec![node.id.clone()],
+                }),
+            }
+        }
+    }
+    found
+}
+
+/// How many holds are in force, or fail the overall result, in `page`.
+fn every_hold(page: &PageData) -> usize {
+    let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+    holds_in_force(&page.snapshot.nodes, failing).len() + failing.len()
+}
+
+/// `queue` with only the targets that carry every tag of `tags`: all of it
+/// when there are none.
+fn narrowed(queue: &ReviewQueue, nodes: &[NodeData], tags: &[String]) -> ReviewQueue {
+    let carries = |id: &str| {
+        nodes
+            .iter()
+            .find(|node| node.id == id)
+            .is_some_and(|node| crate::eval::carries(&node.tags, tags))
+    };
+    let mut narrowed = queue.clone();
+    if !tags.is_empty() {
+        narrowed.items.retain(|item| carries(&item.id));
+        narrowed.blocked.retain(|item| carries(&item.id));
+    }
+    narrowed
+}
+
+/// What a filter leaves to list, in words: how many of the targets, and
+/// how many of the holds, `holds` being those listed and those there are.
+fn listed(page: &PageData, narrowed: &ReviewQueue, (holds, all_holds): (usize, usize)) -> String {
+    format!(
+        "{} of {} targets and {holds} of {all_holds} holds are listed",
+        narrowed.items.len() + narrowed.blocked.len(),
+        page.queue.items.len() + page.queue.blocked.len()
+    )
 }
 
 /// The holds that fail the overall result, one to a line: the identifier a
@@ -1030,11 +1155,10 @@ fn write_failing_holds(
 /// fails.
 fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) -> io::Result<()> {
     {
-        let place = if hold.in_force_on.is_empty() {
-            "in force on no node".to_owned()
-        } else {
-            format!("in force on {}", sanitize(&hold.in_force_on.join(", ")))
-        };
+        let place = sanitize(&crate::eval::place_of_a_hold(
+            hold.without_target,
+            &hold.in_force_on,
+        ));
         writeln!(
             out,
             "  {} by {} on {}: {} ({place})",
@@ -1735,6 +1859,7 @@ mod tests {
         let request = Request {
             approver: approver.to_owned(),
             key_id: None,
+            tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.to_owned());
@@ -1964,6 +2089,7 @@ mod tests {
         let request = Request {
             approver: "alice".to_owned(),
             key_id: None,
+            tags: Vec::new(),
             action: Action::Single {
                 decision: Decision::Approve {
                     target: "leaf".to_owned(),
@@ -2019,6 +2145,7 @@ mod tests {
         let request = Request {
             approver: approver.to_owned(),
             key_id: None,
+            tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.to_owned());
@@ -2460,6 +2587,7 @@ fiat leaf {
             let request = Request {
                 approver: "alice".to_owned(),
                 key_id: None,
+                tags: Vec::new(),
                 action: Action::Interactive { all: false },
             };
             let mut input = Cursor::new(b"a\nq\n".to_vec());
@@ -2712,6 +2840,7 @@ fiat leaf {
         let request = Request {
             approver: "alice".to_owned(),
             key_id: None,
+            tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(b"a\ns\ns\n".to_vec());
@@ -2886,6 +3015,7 @@ fiat leaf {
         let request = Request {
             approver: approver.to_owned(),
             key_id: None,
+            tags: Vec::new(),
             action: Action::Interactive { all },
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
@@ -2999,11 +3129,13 @@ fiat leaf {
         let list = Request {
             approver: "alice".to_owned(),
             key_id: None,
+            tags: Vec::new(),
             action: Action::List,
         };
         let single = Request {
             approver: "alice".to_owned(),
             key_id: None,
+            tags: Vec::new(),
             action: Action::Single {
                 decision: Decision::Accept {
                     target: "leaf".to_owned(),
@@ -4083,6 +4215,135 @@ fiat leaf {
         }
     }
 
+    // --- A walk narrowed by tags -------------------------------------------
+
+    /// A session of `approver` over `dir` narrowed by `tags`.
+    fn tagged(approver: &str, dir: &Path, tags: &[&str], answers: &str) -> (Outcome, String) {
+        let request = Request {
+            approver: approver.to_owned(),
+            key_id: None,
+            tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
+            action: Action::Interactive { all: false },
+        };
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        (outcome, String::from_utf8(out).expect("UTF-8"))
+    }
+
+    const TAGGED: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        leaf,\n        twin\n}\n\n\
+                          fiat leaf #mass #given {\n    ```\n    the leaf is given\n    ```\n}\n\n\
+                          fiat twin #given {\n    ```\n    the twin is given\n    ```\n}\n";
+
+    #[test]
+    fn a_tag_narrows_the_walk_to_the_targets_that_carry_it_in_either_format() {
+        for format in [1, 2] {
+            // Arrange
+            let dir = if format == 2 {
+                project_of_format_2(TAGGED)
+            } else {
+                project_with(&TAGGED.replace("supporters:", "children:"))
+            };
+            // `a` is an accept in one walk and an approval in the other.
+            let key = "a";
+
+            // Act: only what carries both tags is walked, and judged.
+            let (outcome, transcript) = tagged(
+                "alice",
+                dir.path(),
+                &["given", "#mass"],
+                &format!("{key}\n{key}\n{key}\n"),
+            );
+
+            // Assert: the walk says what it is narrowed to, and that what
+            // remains to review is not narrowed.
+            assert!(matches!(outcome, Outcome::Ok), "{format}: {transcript}");
+            assert!(
+                transcript.starts_with(
+                    "showing only what carries #given #mass: 1 of 3 targets and 0 of 0 holds \
+                     are listed; what remains to review is of the whole argument\n"
+                ),
+                "{format}: {transcript}"
+            );
+            assert!(
+                transcript.contains("[1/1] fiat:leaf"),
+                "{format}: {transcript}"
+            );
+            assert!(
+                !transcript.contains("fiat:twin ──"),
+                "{format}: {transcript}"
+            );
+            assert!(
+                !transcript.contains("objective:root ──"),
+                "{format}: {transcript}"
+            );
+            assert!(
+                transcript.contains("decisions recorded: 1;"),
+                "{format}: {transcript}"
+            );
+
+            // Without the tags, the two others are still to review.
+            let (_, rest) = tagged("alice", dir.path(), &[], "q\n");
+            assert!(rest.contains("[1/2] fiat:twin"), "{format}: {rest}");
+        }
+    }
+
+    #[test]
+    fn a_tag_narrows_the_holds_a_session_starts_with() {
+        // Arrange: bob holds the leaf and the twin, which are then taken
+        // out with what listed them: two holds fail the overall result.
+        let dir = project_of_format_2(TAGGED);
+        for (target, instant) in [
+            ("leaf", "2026-11-02T00:00:00Z"),
+            ("twin", "2026-11-02T00:00:01Z"),
+        ] {
+            record_from_elsewhere(
+                dir.path(),
+                "bob",
+                inka_core::recording::Operation::Hold {
+                    target: target.to_owned(),
+                    comment: Some(format!("not {target}")),
+                },
+                instant,
+            );
+        }
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            "objective other {\n    ```\n    another claim\n    ```\n    supporters: kept\n}\n\n\
+             fiat kept {\n    ```\n    something else\n    ```\n}\n",
+        )
+        .expect("the argument writes");
+
+        // Act: a session narrowed to `mass` skips the one hold it is asked
+        // about.
+        let (_, transcript) = tagged("alice", dir.path(), &["mass"], "s\nq\n");
+
+        // Assert: only the hold recorded on the node that carried the tag.
+        assert!(
+            transcript
+                .starts_with("showing only what carries #mass: 0 of 2 targets and 1 of 2 holds"),
+            "{transcript}"
+        );
+        assert_eq!(
+            transcript.matches("── Hold without a target ─").count(),
+            1,
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("on fiat:leaf: not leaf"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("not twin"), "{transcript}");
+    }
+
     #[test]
     fn a_listed_node_of_the_con_side_and_a_held_structure_are_named_as_the_page_gives_them() {
         // Arrange: the root lists a structure that bob holds, a counterclaim
@@ -5035,6 +5296,7 @@ fiat leaf {
             approver: approver.to_owned(),
             key_id: None,
             action: Action::Interactive { all },
+            tags: Vec::new(),
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
         let session = Session {

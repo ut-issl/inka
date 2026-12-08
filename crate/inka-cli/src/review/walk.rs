@@ -37,9 +37,9 @@ use inka_core::wire::{FailingHold, HoldData, NodeData, Status, ViewDifference};
 use super::single::{line_v2, places_line, remaining_on};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, fail, frame,
-    has_changed, prompt_comment, read_again, read_answer, sanitize, settled_line, state_detail,
-    status_name, statuses_of, wrap, write_failing_hold, write_failing_holds, write_sections,
-    write_shown,
+    has_changed, listed, narrowed, prompt_comment, read_again, read_answer, sanitize, settled_line,
+    state_detail, status_name, statuses_of, wrap, write_failing_hold, write_failing_holds,
+    write_sections, write_shown,
 };
 use crate::check::Outcome;
 
@@ -252,11 +252,9 @@ pub(super) fn run(
     }
     // Counted in the reading the session ends on, not among the targets it
     // walked: a write can leave a target to decide that was not one when
-    // the walk started.
-    let left = walk
-        .reading
-        .page
-        .queue
+    // the walk started. Under a filter, those that carry every tag.
+    let page = &walk.reading.page;
+    let left = narrowed(&page.queue, &page.snapshot.nodes, &request.tags)
         .items
         .iter()
         .filter(|item| item.state.takes_decision())
@@ -378,6 +376,27 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     fn open(&mut self, all: bool) -> io::Result<Opened> {
         let screen = self.screen();
         let page = &self.reading.page;
+        let tags = &self.request.tags;
+        // Under a filter, the targets that carry every tag and the holds
+        // recorded on nodes that carried them; what remains is not
+        // narrowed, and that is said first.
+        let queue = narrowed(&page.queue, &page.snapshot.nodes, tags);
+        let carried = |hold: &&FailingHold| crate::eval::carries(&hold.tags, tags);
+        if !tags.is_empty() {
+            // The holds a session asks about are those that fail the
+            // overall result.
+            let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+            let holds = (failing.iter().filter(carried).count(), failing.len());
+            writeln!(
+                self.out,
+                "{}",
+                crate::eval::filter_line(
+                    tags,
+                    &listed(page, &queue, holds),
+                    "what remains to review is"
+                )
+            )?;
+        }
         // The holds that fail the overall result and that the reviewer has
         // abstained on stay listed, and are not asked about again.
         let abstained: Vec<FailingHold> = page
@@ -385,6 +404,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .failing_holds
             .iter()
             .flatten()
+            .filter(carried)
             .filter(|hold| hold.abstained)
             .cloned()
             .collect();
@@ -394,7 +414,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         }
         if !all {
             write_sections(
-                &page.queue,
+                &queue,
                 &[Group::OnHold, Group::Blocked],
                 true,
                 screen,
@@ -406,6 +426,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .failing_holds
             .iter()
             .flatten()
+            .filter(carried)
             .any(|hold| !hold.abstained);
         Ok(Opened {
             listed: !abstained.is_empty(),
@@ -418,10 +439,23 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// about, that is said, once.
     fn walked_targets(&mut self, all: bool, opened: Opened) -> io::Result<Vec<String>> {
         let page = &self.reading.page;
+        let tags = &self.request.tags;
+        // Under a filter, only the targets that carry every tag.
+        let queue = narrowed(&page.queue, &page.snapshot.nodes, tags);
         let walked: Vec<String> = if all {
-            page.targets.clone()
+            page.targets
+                .iter()
+                .filter(|id| {
+                    page.snapshot
+                        .nodes
+                        .iter()
+                        .find(|node| &&node.id == id)
+                        .is_some_and(|node| crate::eval::carries(&node.tags, tags))
+                })
+                .cloned()
+                .collect()
         } else {
-            page.queue
+            queue
                 .items
                 .iter()
                 .filter(|item| item.state.takes_decision())
@@ -435,8 +469,10 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     "no target needs a decision; the argument does not pass while the holds \
                      above stand"
                 )?;
-            } else {
+            } else if tags.is_empty() {
                 writeln!(self.out, "nothing needs a decision")?;
+            } else {
+                writeln!(self.out, "nothing that is listed needs a decision")?;
             }
         }
         Ok(walked)
@@ -872,6 +908,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .failing_holds
             .iter()
             .flatten()
+            .filter(|hold| crate::eval::carries(&hold.tags, &self.request.tags))
             .filter(|hold| !hold.abstained)
             .map(|hold| hold.id.clone())
             .collect();

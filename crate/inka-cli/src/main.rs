@@ -71,11 +71,11 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             let mut err = io::stderr().lock();
             serve::run(&path, &options, &mut err, color)
         }
-        Command::Eval { path, json } => {
+        Command::Eval { path, json, tags } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let mut out = io::BufWriter::new(io::stdout().lock());
             let mut err = io::BufWriter::new(io::stderr().lock());
-            let outcome = eval::run(&path, json, &mut out, &mut err, color)?;
+            let outcome = eval::run(&path, json, &tags, &mut out, &mut err, color)?;
             err.flush()?;
             out.flush()?;
             Ok(outcome)
@@ -86,6 +86,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             key_id,
             list,
             all,
+            tags,
             decision,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
@@ -97,6 +98,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             let request = review::Request {
                 approver,
                 key_id,
+                tags,
                 action,
             };
             run_review(

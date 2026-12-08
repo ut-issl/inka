@@ -620,6 +620,7 @@ impl Rule for Counting<'_> {
             .map(|hold| HoldStanding {
                 id: hold.record.id().to_string(),
                 target: hold.record.target().to_string(),
+                view_hash: hold.record.view_hash(),
                 approver: hold.record.approver().to_owned(),
                 comment: hold.record.comment().unwrap_or_default().to_owned(),
                 tags: hold.record.tags().to_vec(),

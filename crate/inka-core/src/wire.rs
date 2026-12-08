@@ -121,6 +121,11 @@ pub struct FailingHold {
     /// Whether the page's reviewer has abstained on it: they are not asked
     /// about it again. `false` on a page read for no reviewer.
     pub abstained: bool,
+    /// The tags the node it was placed on carried when it was recorded.
+    pub tags: Vec<String>,
+    /// Whether the node it was placed on is gone from the argument: a hold
+    /// without a target, wherever it is listed.
+    pub without_target: bool,
 }
 
 /// The judgement the page's reviewer has recorded on a node as it reads
@@ -310,6 +315,13 @@ pub struct HoldData {
     /// Whether the page's reviewer has abstained on it: they are not asked
     /// about it again. `false` on a page read for no reviewer.
     pub abstained: bool,
+    /// The tags the node it was placed on carried when it was recorded:
+    /// what holds are found by. They decide nothing about where it is in
+    /// force.
+    pub tags: Vec<String>,
+    /// Whether the node it was placed on is gone from the argument: a hold
+    /// without a target, wherever it is listed.
+    pub without_target: bool,
 }
 
 /// The verdict `inka eval` gives a node.
@@ -879,26 +891,7 @@ pub(crate) fn snapshot(
             .map(|&index| view.nodes[index].id.clone())
             .collect(),
         queue: queue_data(queue),
-        failing_holds: Some(
-            evaluation
-                .holds
-                .iter()
-                .filter(|hold| hold.fails)
-                .map(|hold| FailingHold {
-                    id: hold.id.clone(),
-                    approver: hold.approver.clone(),
-                    target: hold.target.clone(),
-                    comment: hold.comment.clone(),
-                    in_force_on: hold.in_force_on.clone(),
-                    lost_at: hold.lost_at.clone(),
-                    // Every hold of the evaluation is one the store has.
-                    side: reviewed.sides.get(&hold.id).copied().unwrap_or(Side::Pro),
-                    text: reviewed.texts.get(&hold.id).cloned(),
-                    abstained: reviewed.abstained.contains(&hold.id),
-                })
-                .collect::<Vec<_>>(),
-        )
-        .filter(|holds| !holds.is_empty()),
+        failing_holds: Some(failing_holds(evaluation, reviewed)).filter(|holds| !holds.is_empty()),
         warnings: warning_findings(source_map, warnings),
     }
 }
@@ -922,6 +915,30 @@ fn unreachable_roots(
             relations.parents[*index].is_empty() && !roots.contains(node.id.as_str())
         })
         .map(|(_, node)| node.id.clone())
+        .collect()
+}
+
+/// The holds of `evaluation` that fail the overall result, as a page lists
+/// them.
+fn failing_holds(evaluation: &Evaluation, reviewed: &Reviewed) -> Vec<FailingHold> {
+    evaluation
+        .holds
+        .iter()
+        .filter(|hold| hold.fails)
+        .map(|hold| FailingHold {
+            id: hold.id.clone(),
+            approver: hold.approver.clone(),
+            target: hold.target.clone(),
+            comment: hold.comment.clone(),
+            in_force_on: hold.in_force_on.clone(),
+            lost_at: hold.lost_at.clone(),
+            // Every hold of the evaluation is one the store has.
+            side: reviewed.sides.get(&hold.id).copied().unwrap_or(Side::Pro),
+            text: reviewed.texts.get(&hold.id).cloned(),
+            abstained: reviewed.abstained.contains(&hold.id),
+            tags: hold.tags.clone(),
+            without_target: !reviewed.targets.contains(&hold.target),
+        })
         .collect()
 }
 
@@ -958,6 +975,8 @@ fn holds_on(id: &String, evaluation: &Evaluation, reviewed: &Reviewed) -> Vec<Ho
             target: hold.target.clone(),
             text: reviewed.texts.get(&hold.id).cloned(),
             abstained: reviewed.abstained.contains(&hold.id),
+            tags: hold.tags.clone(),
+            without_target: !reviewed.targets.contains(&hold.target),
         })
         .collect()
 }

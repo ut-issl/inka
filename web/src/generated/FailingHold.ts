@@ -46,4 +46,13 @@ text: StoredView | null,
  * Whether the page's reviewer has abstained on it: they are not asked
  * about it again. `false` on a page read for no reviewer.
  */
-abstained: boolean, };
+abstained: boolean,
+/**
+ * The tags the node it was placed on carried when it was recorded.
+ */
+tags: Array<string>,
+/**
+ * Whether the node it was placed on is gone from the argument: a hold
+ * without a target, wherever it is listed.
+ */
+without_target: boolean, };

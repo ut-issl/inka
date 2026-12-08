@@ -626,7 +626,7 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
             "fiat:doubt: on hold by bob, placed on fiat:answer: it answers nothing",
         ))
         .stdout(predicate::str::contains(format!(
-            "{id} by bob on fiat:answer: it answers nothing (in force on doubt)"
+            "{id} by bob on fiat:answer: it answers nothing (hold without a target, in force on doubt)"
         )));
 
     // Act: a release, which `inka review` does not write yet, by hand.
@@ -688,7 +688,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
         .code(1)
         .stdout(predicate::str::starts_with("established 2/2\nholds:\n"))
         .stdout(predicate::str::contains(
-            "by bob on objective:root: too strong (in force on no node)",
+            "by bob on objective:root: too strong (hold without a target, in force on no node)",
         ))
         .stdout(predicate::str::contains(
             "holds that fail the overall result:\n",
@@ -719,7 +719,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
         .stdout(format!(
             "no target needs review, 1 hold fails the overall result\n\n\
              Holds that fail the overall result (1)\n  \
-             {id} by bob on objective:root: too strong (in force on no node)\n    \
+             {id} by bob on objective:root: too strong (hold without a target, in force on no node)\n    \
              no node is left for it to be in force on\n"
         ));
     // For a reviewer with targets left, the hold follows the sections.
@@ -737,7 +737,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     assert!(
         listed.ends_with(&format!(
             "\nHolds that fail the overall result (1)\n  \
-             {id} by bob on objective:root: too strong (in force on no node)\n    \
+             {id} by bob on objective:root: too strong (hold without a target, in force on no node)\n    \
              no node is left for it to be in force on\n"
         )),
         "{listed}"
@@ -831,7 +831,7 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
         .failure()
         .code(1)
         .stdout(predicate::str::contains(
-            "by bob on fiat:held: not shown (in force on kept)",
+            "by bob on fiat:held: not shown (hold without a target, in force on kept)",
         ))
         .stdout(predicate::str::contains(
             "holds that fail the overall result:\n",
@@ -850,7 +850,7 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
             "1 hold fails the overall result\n",
         ))
         .stdout(predicate::str::contains(
-            "by bob on fiat:held: not shown (in force on kept)\n    \
+            "by bob on fiat:held: not shown (hold without a target, in force on kept)\n    \
              what listed its node is gone, and the climb from it is lost at first, second\n",
         ));
     let report: Value = serde_json::from_slice(
@@ -889,7 +889,7 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
         .failure()
         .code(1)
         .stdout(predicate::str::contains(
-            "by bob on fiat:held: not shown (in force on no node)",
+            "by bob on fiat:held: not shown (hold without a target, in force on no node)",
         ))
         .stdout(predicate::str::contains(
             "on fiat:held: what listed its node is gone, and the climb from it is lost at first, second\n",

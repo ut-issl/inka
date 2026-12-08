@@ -7,13 +7,27 @@
 //! (`established 12/15`) followed by the blame list; `--json` emits the same
 //! evaluation machine-readably. An argument that is not fully established
 //! maps to a failed outcome, so the command can sit in CI as it is.
+//!
+//! `--tag` narrows what is listed — the nodes that carry every tag given,
+//! and the holds recorded on nodes that carried them — and nothing else: the
+//! count and the outcome are those of the whole argument, and the report
+//! says so while a filter is active.
+//!
+//! The holds in force are what an author of the argument answers, a person
+//! or a program: `--json` gives each with where it is in force, who placed
+//! it, why, and the local view as it was when the hold was placed
+//! (`docs/en/design/cli.md`, Holds in force for a program).
 
 use std::io::{self, Write};
 use std::path::Path;
 
+use std::collections::HashSet;
+
 use inka_core::eval::{Blame, Evaluation, HoldStanding, NodeStatus, evaluate_records};
+use inka_core::hash::StoredView;
 use inka_core::records;
 use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
+use inka_core::view::ArgumentView;
 use serde::Serialize;
 
 use crate::check::Outcome;
@@ -34,6 +48,7 @@ use crate::render::render;
 pub fn run(
     project_dir: &Path,
     json: bool,
+    tags: &[String],
     out: &mut impl Write,
     err: &mut impl Write,
     color: bool,
@@ -67,10 +82,15 @@ pub fn run(
         Err(error) => return fail(&error.to_string(), err, color),
     };
 
+    // What is listed, which a filter narrows; the verdict is not narrowed.
+    let store = records::store_dir(project_dir, format);
+    let shown = Shown::of(&evaluation, &view, tags, |hold| {
+        records::load_view(&store, hold.view_hash).ok().flatten()
+    });
     if json {
-        write_json(&evaluation, out)?;
+        write_json(&evaluation, &shown, out)?;
     } else {
-        write_human(&evaluation, out)?;
+        write_human(&evaluation, &shown, out)?;
     }
     Ok(if evaluation.is_clean() {
         Outcome::Ok
@@ -89,47 +109,157 @@ fn fail(message: &str, err: &mut impl Write, color: bool) -> io::Result<Outcome>
     Ok(Outcome::Failed)
 }
 
+/// A tag as it is compared: without the `#` it is written with in the
+/// source, which may be typed or left out.
+pub(crate) fn tag_named(given: &str) -> &str {
+    given.strip_prefix('#').unwrap_or(given)
+}
+
+/// Whether `carried` has every tag of `tags`: several tags narrow together.
+pub(crate) fn carries(carried: &[String], tags: &[String]) -> bool {
+    tags.iter()
+        .all(|tag| carried.iter().any(|carried| carried == tag_named(tag)))
+}
+
+/// The sentence a report says while a filter is active: what it shows, and
+/// that `whole` is not narrowed by it.
+pub(crate) fn filter_line(tags: &[String], shown: &str, whole: &str) -> String {
+    let named: Vec<String> = tags
+        .iter()
+        .map(|tag| format!("#{}", tag_named(tag)))
+        .collect();
+    format!(
+        "showing only what carries {}: {shown}; {whole} of the whole argument",
+        named.join(" ")
+    )
+}
+
+/// One hold in force, as the report lists it.
+#[derive(Debug, Serialize)]
+struct ShownHold<'e> {
+    #[serde(flatten)]
+    hold: &'e HoldStanding,
+    /// Whether the node it was placed on is gone from the argument: a hold
+    /// without a target.
+    without_target: bool,
+    /// The local view as it was when the hold was placed: the view stored
+    /// beside the record. `null` when that view is not in the store.
+    text: Option<StoredView>,
+}
+
+/// What a report lists of an evaluation: all of it, or, under a filter, the
+/// nodes that carry every tag and the holds recorded on nodes that did.
+struct Shown<'e> {
+    tags: &'e [String],
+    nodes: Vec<&'e NodeStatus>,
+    blame: Vec<&'e Blame>,
+    holds: Vec<ShownHold<'e>>,
+}
+
+impl<'e> Shown<'e> {
+    fn of(
+        evaluation: &'e Evaluation,
+        view: &ArgumentView,
+        tags: &'e [String],
+        text: impl Fn(&HoldStanding) -> Option<StoredView>,
+    ) -> Self {
+        let carrying: HashSet<&str> = view
+            .nodes
+            .iter()
+            .filter(|node| carries(&node.tags, tags))
+            .map(|node| node.id.as_str())
+            .collect();
+        Self {
+            tags,
+            nodes: evaluation
+                .nodes
+                .iter()
+                .filter(|node| carrying.contains(node.id.as_str()))
+                .collect(),
+            blame: evaluation
+                .blame
+                .iter()
+                .filter(|blame| carrying.contains(blame.node.as_str()))
+                .collect(),
+            holds: evaluation
+                .holds
+                .iter()
+                .filter(|hold| carries(&hold.tags, tags))
+                .map(|hold| ShownHold {
+                    hold,
+                    without_target: !view
+                        .nodes
+                        .iter()
+                        .any(|node| format!("{}:{}", node.mode.name(), node.id) == hold.target),
+                    text: text(hold),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// The summary line and, when anything failed, the blame list — one line per
 /// reason, spelled `<kind>:<id>: <reason>`.
-fn write_human(evaluation: &Evaluation, out: &mut impl Write) -> io::Result<()> {
+fn write_human(evaluation: &Evaluation, shown: &Shown<'_>, out: &mut impl Write) -> io::Result<()> {
     writeln!(
         out,
         "established {}/{}",
         evaluation.established_count(),
         evaluation.total()
     )?;
-    if !evaluation.blame.is_empty() {
+    if !shown.tags.is_empty() {
+        let listed = format!(
+            "{} of {} nodes and {} of {} holds are listed",
+            shown.nodes.len(),
+            evaluation.nodes.len(),
+            shown.holds.len(),
+            evaluation.holds.len()
+        );
+        writeln!(
+            out,
+            "{}",
+            filter_line(shown.tags, &listed, "the count above and the exit code are")
+        )?;
+    }
+    if !shown.blame.is_empty() {
         writeln!(out, "blame:")?;
-        for blame in &evaluation.blame {
+        for blame in &shown.blame {
             for reason in &blame.reasons {
                 writeln!(out, "  {}:{}: {reason}", blame.mode.name(), blame.node)?;
             }
         }
     }
-    write_holds(&evaluation.holds, out)
+    write_holds(&shown.holds, out)
 }
 
 /// The holds that have not been released, which only a project of format 2
 /// has: each with where it is in force, and the ones that fail the overall
 /// result apart, since no node's blame names those.
-fn write_holds(holds: &[HoldStanding], out: &mut impl Write) -> io::Result<()> {
+///
+/// A hold whose own node is gone is named a hold without a target, with the
+/// node it is in force on now.
+fn write_holds(holds: &[ShownHold<'_>], out: &mut impl Write) -> io::Result<()> {
     if holds.is_empty() {
         return Ok(());
     }
     writeln!(out, "holds:")?;
-    for hold in holds {
-        let place = if hold.in_force_on.is_empty() {
-            "in force on no node".to_owned()
-        } else {
-            format!("in force on {}", hold.in_force_on.join(", "))
-        };
+    for shown in holds {
+        let hold = shown.hold;
         writeln!(
             out,
-            "  {} by {} on {}: {} ({place})",
-            hold.id, hold.approver, hold.target, hold.comment
+            "  {} by {} on {}: {} ({})",
+            hold.id,
+            hold.approver,
+            hold.target,
+            hold.comment,
+            place_of_a_hold(shown.without_target, &hold.in_force_on)
         )?;
     }
-    let failing: Vec<&HoldStanding> = holds.iter().filter(|hold| hold.fails).collect();
+    let failing: Vec<&HoldStanding> = holds
+        .iter()
+        .map(|shown| shown.hold)
+        .filter(|hold| hold.fails)
+        .collect();
     if failing.is_empty() {
         return Ok(());
     }
@@ -139,6 +269,21 @@ fn write_holds(holds: &[HoldStanding], out: &mut impl Write) -> io::Result<()> {
         writeln!(out, "  {} on {}: {why}", hold.id, hold.target)?;
     }
     Ok(())
+}
+
+/// Where a hold is, as `inka eval` and `inka review` both say it: the nodes
+/// it is in force on, after the name of a hold whose own node is gone.
+pub(crate) fn place_of_a_hold(without_target: bool, in_force_on: &[String]) -> String {
+    let place = if in_force_on.is_empty() {
+        "in force on no node".to_owned()
+    } else {
+        format!("in force on {}", in_force_on.join(", "))
+    };
+    if without_target {
+        format!("hold without a target, {place}")
+    } else {
+        place
+    }
 }
 
 /// Why a hold that fails the overall result does, `lost_at` being where its
@@ -160,22 +305,36 @@ pub(crate) fn why_a_hold_fails(lost_at: &[String]) -> String {
 /// serialization of every verdict and blame entry.
 #[derive(Debug, Serialize)]
 struct JsonReport<'e> {
+    /// The counts of the whole argument, whatever is listed below.
     established: usize,
     total: usize,
-    nodes: &'e [NodeStatus],
-    blame: &'e [Blame],
-    /// Left out when there is none, as for every project of format 1.
-    #[serde(skip_serializing_if = "<[HoldStanding]>::is_empty")]
-    holds: &'e [HoldStanding],
+    /// The tags the lists below are narrowed by; left out when there are
+    /// none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    filter: Option<JsonFilter<'e>>,
+    nodes: &'e [&'e NodeStatus],
+    blame: &'e [&'e Blame],
+    /// One entry for each hold in force. Left out when there is none, as
+    /// for every project of format 1.
+    #[serde(skip_serializing_if = "<[ShownHold<'_>]>::is_empty")]
+    holds: &'e [ShownHold<'e>],
 }
 
-fn write_json(evaluation: &Evaluation, out: &mut impl Write) -> io::Result<()> {
+#[derive(Debug, Serialize)]
+struct JsonFilter<'e> {
+    tags: Vec<&'e str>,
+}
+
+fn write_json(evaluation: &Evaluation, shown: &Shown<'_>, out: &mut impl Write) -> io::Result<()> {
     let report = JsonReport {
         established: evaluation.established_count(),
         total: evaluation.total(),
-        nodes: &evaluation.nodes,
-        blame: &evaluation.blame,
-        holds: &evaluation.holds,
+        filter: (!shown.tags.is_empty()).then(|| JsonFilter {
+            tags: shown.tags.iter().map(|tag| tag_named(tag)).collect(),
+        }),
+        nodes: &shown.nodes,
+        blame: &shown.blame,
+        holds: &shown.holds,
     };
     let mut json = serde_json::to_string_pretty(&report).map_err(io::Error::other)?;
     json.push('\n');
@@ -188,6 +347,24 @@ mod tests {
 
     use inka_core::eval::BlameReason;
     use inka_core::view::Mode;
+
+    /// Everything of `evaluation`, as a report with no filter lists it.
+    fn whole(evaluation: &Evaluation) -> Shown<'_> {
+        Shown {
+            tags: &[],
+            nodes: evaluation.nodes.iter().collect(),
+            blame: evaluation.blame.iter().collect(),
+            holds: evaluation
+                .holds
+                .iter()
+                .map(|hold| ShownHold {
+                    hold,
+                    without_target: false,
+                    text: None,
+                })
+                .collect(),
+        }
+    }
 
     fn evaluation() -> Evaluation {
         Evaluation {
@@ -218,7 +395,8 @@ mod tests {
         let mut out = Vec::new();
 
         // Act
-        write_human(&evaluation(), &mut out).expect("writing to a vec succeeds");
+        write_human(&evaluation(), &whole(&evaluation()), &mut out)
+            .expect("writing to a vec succeeds");
 
         // Assert
         let text = String::from_utf8(out).expect("the report is UTF-8");
@@ -243,7 +421,7 @@ mod tests {
         let mut out = Vec::new();
 
         // Act
-        write_human(&clean, &mut out).expect("writing to a vec succeeds");
+        write_human(&clean, &whole(&clean), &mut out).expect("writing to a vec succeeds");
 
         // Assert
         assert_eq!(out, b"established 1/1\n");
@@ -255,7 +433,8 @@ mod tests {
         let mut out = Vec::new();
 
         // Act
-        write_json(&evaluation(), &mut out).expect("writing to a vec succeeds");
+        write_json(&evaluation(), &whole(&evaluation()), &mut out)
+            .expect("writing to a vec succeeds");
 
         // Assert
         let json: serde_json::Value =
