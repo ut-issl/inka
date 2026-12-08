@@ -9,6 +9,8 @@
 
 import type { BlameReason } from '../generated/BlameReason'
 import type { BlockedReason } from '../generated/BlockedReason'
+import type { EndedBy } from '../generated/EndedBy'
+import type { FailingHold } from '../generated/FailingHold'
 import type { NodeData } from '../generated/NodeData'
 import type { ReviewGroup } from '../generated/ReviewGroup'
 import type { ReviewState } from '../generated/ReviewState'
@@ -118,9 +120,40 @@ export function reviewDetail(state: ReviewState): string | null {
     case 'approved_by_others':
       return `by ${state.approvers.join(', ')}`
     case 'declined':
-      return `by ${state.by.join(', ')} (edit or retract to resolve)`
+      return `by ${state.by.join(', ')} (${ending(state.ended_by)})`
     case 'blocked':
-      return blockedReason(state.reason)
+      // A hold is in force on a target whether or not a record can be made
+      // on it, so it is said beside what blocks the target.
+      return state.held_by.length === 0
+        ? blockedReason(state.reason)
+        : `${blockedReason(state.reason)}; on hold by ${state.held_by.join(', ')} until a release of the hold`
+  }
+}
+
+/**
+ * A hold that fails the overall result, as `inka review` words it: the
+ * identifier a release names it by, who placed it, on what and why, and where
+ * it is in force.
+ */
+export function failingHold(hold: FailingHold): string {
+  const place = hold.in_force_on.length === 0 ? 'in force on no node' : `in force on ${hold.in_force_on.join(', ')}`
+  return `${hold.id} by ${hold.approver} on ${hold.target}: ${hold.comment} (${place})`
+}
+
+/** Why a hold that fails the overall result does, as `inka eval` and `inka review` word it. */
+export function whyAHoldFails(hold: FailingHold): string {
+  return hold.lost_at.length === 0
+    ? 'no node is left for it to be in force on'
+    : `what listed its node is gone, and the climb from it is lost at ${hold.lost_at.join(', ')}`
+}
+
+/** What ends a judgement against a target. Nothing writes a release yet, so no command is named. */
+function ending(endedBy: EndedBy): string {
+  switch (endedBy) {
+    case 'edit_or_retraction':
+      return 'edit or retract to resolve'
+    case 'release':
+      return 'on hold until a release of the hold; neither an approval nor an edit ends it'
   }
 }
 

@@ -230,6 +230,101 @@ fn rename_rewrites_sources_and_approvals_and_invalidates_nothing() {
 }
 
 #[test]
+fn in_a_project_of_format_2_rename_rewrites_sources_and_no_record_and_loses_no_approval() {
+    // Arrange: v1 records left under `approvals/` from before the project
+    // moved to format 2, which name `leaf` and are read by nothing...
+    let (temp, a, b) = two_file_project();
+    approve_all(temp.path(), "carol");
+    let leftover = temp.path().join("approvals/carol.jsonl");
+    let leftover_before = std::fs::read(&leftover).expect("the leftover records");
+    assert!(String::from_utf8_lossy(&leftover_before).contains("\"target\":\"fiat:leaf\""));
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+    )
+    .expect("manifest");
+    // ...and every node approved the way the served page records it.
+    let argument = inka_core::argument::load_argument(temp.path()).expect("the project loads");
+    for node in &argument.view.nodes {
+        let hash = LocalView::of_node(&argument.view, node, None)
+            .expect("nodes here carry no evidence")
+            .view_hash();
+        let response = inka_core::wire::decide(
+            temp.path(),
+            "alice",
+            None,
+            inka_core::wire::DecisionRequest {
+                target: node.id.clone(),
+                view_hash: hash.to_string(),
+                decision: inka_core::wire::DecisionData::Approve { comment: None },
+            },
+            "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+        );
+        assert_eq!(
+            response,
+            inka_core::wire::DecisionResponse::Recorded,
+            "{}",
+            node.id
+        );
+    }
+    let established = || {
+        let inka_core::wire::Page::Argument(snapshot) = inka_core::wire::page(temp.path(), None)
+        else {
+            panic!("the project presents");
+        };
+        snapshot.established
+    };
+    assert_eq!(established(), 2, "both nodes start established");
+    let records = temp.path().join("records/alice.jsonl");
+    let records_before = std::fs::read(&records).expect("the records");
+    assert!(String::from_utf8_lossy(&records_before).contains("\"target\":\"fiat:leaf\""));
+    let client = Client::start();
+
+    // Act: rename `leaf` to `sheet` from a reference site.
+    client.request::<Rename>(
+        2,
+        serde_json::json!({
+            "textDocument": { "uri": uri_of(&a) },
+            "position": { "line": 4, "character": 15 },
+            "newName": "sheet",
+        }),
+    );
+    let edit: WorkspaceEdit =
+        serde_json::from_value(result_of(&client, 2)).expect("a workspace edit comes back");
+    client.shutdown();
+
+    // Assert: the edit is of the two sources and nothing else...
+    #[allow(clippy::mutable_key_type)]
+    let changes = edit.changes.as_ref().expect("edits use the changes form");
+    let mut edited: Vec<&str> = changes.keys().map(|uri| uri.as_str()).collect();
+    edited.sort_unstable();
+    assert_eq!(edited, [uri_of(&a).as_str(), uri_of(&b).as_str()]);
+    apply(&edit);
+    assert!(
+        std::fs::read_to_string(&b)
+            .expect("b.inka")
+            .starts_with("fiat sheet {")
+    );
+    assert!(
+        std::fs::read_to_string(&a)
+            .expect("a.inka")
+            .contains("supporters: sheet")
+    );
+    // ...not a byte of a record changed, of this format or of the other...
+    assert_eq!(
+        std::fs::read(&records).expect("the records"),
+        records_before
+    );
+    assert_eq!(
+        std::fs::read(&leftover).expect("the leftover records"),
+        leftover_before
+    );
+    // ...and the approval addressed to `leaf` counts for `sheet`: it is
+    // matched by what it was made on.
+    assert_eq!(established(), 2, "the rename invalidated nothing");
+}
+
+#[test]
 fn a_duplicated_id_refuses_rename_and_lists_every_definition() {
     // Arrange: `leaf` defined in b.inka and again in c.inka — broken, but it
     // still loads and navigation still answers.

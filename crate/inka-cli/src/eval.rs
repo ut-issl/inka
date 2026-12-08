@@ -11,7 +11,7 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use inka_core::eval::{Blame, Evaluation, NodeStatus, evaluate};
+use inka_core::eval::{Blame, Evaluation, HoldStanding, NodeStatus, evaluate_records};
 use inka_core::records;
 use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
 use serde::Serialize;
@@ -47,17 +47,14 @@ pub fn run(
     else {
         return Ok(Outcome::Failed);
     };
-    // The records as the counting rule of this stage reads them; what it has
-    // no reading for is named below, not dropped.
     let format = view.format;
-    let loaded = match records::load(&records::store_dir(project_dir, format), format) {
-        Ok(loaded) => loaded,
+    let records = match records::load(&records::store_dir(project_dir, format), format) {
+        Ok(records) => records,
         Err(error) => return fail(&error.to_string(), err, color),
     };
-    let mut warnings: Vec<Warning> = records::leftover_approvals(project_dir, format)
+    let warnings: Vec<Warning> = records::leftover_approvals(project_dir, format)
         .into_iter()
         .collect();
-    warnings.extend(uncounted_warning(&loaded.uncounted));
     if !warnings.is_empty() {
         let diagnostics = Diagnostics {
             errors: Vec::new(),
@@ -65,8 +62,7 @@ pub fn run(
         };
         render(&SourceMap::new(), &diagnostics, err, color)?;
     }
-    let records = loaded.counted;
-    let evaluation = match evaluate(&view, &manifest.phases, &records, &evidence) {
+    let evaluation = match evaluate_records(&view, &manifest.phases, &records, &evidence) {
         Ok(evaluation) => evaluation,
         Err(error) => return fail(&error.to_string(), err, color),
     };
@@ -81,30 +77,6 @@ pub fn run(
     } else {
         Outcome::Failed
     })
-}
-
-/// The warning that names the records evaluation does not count yet: under
-/// format 2, an abstain and a release are read and judged by nothing.
-fn uncounted_warning(uncounted: &[inka_core::record::v2::Record]) -> Option<Warning> {
-    use inka_core::record::v2::Label;
-
-    if uncounted.is_empty() {
-        return None;
-    }
-    let count = |label: Label| {
-        uncounted
-            .iter()
-            .filter(|record| record.label() == label)
-            .count()
-    };
-    Some(Warning::unanchored(format!(
-        "{} of the records are read and not counted: evaluation does not yet judge by an \
-         abstain ({}) or a release ({}). A release ends no hold yet: a hold stops its node \
-         while the node reads as it did when the hold was placed, released or not",
-        uncounted.len(),
-        count(Label::Abstain),
-        count(Label::Release),
-    )))
 }
 
 /// Reports one unanchored error through the shared rendering path.
@@ -126,16 +98,62 @@ fn write_human(evaluation: &Evaluation, out: &mut impl Write) -> io::Result<()> 
         evaluation.established_count(),
         evaluation.total()
     )?;
-    if evaluation.blame.is_empty() {
-        return Ok(());
-    }
-    writeln!(out, "blame:")?;
-    for blame in &evaluation.blame {
-        for reason in &blame.reasons {
-            writeln!(out, "  {}:{}: {reason}", blame.mode.name(), blame.node)?;
+    if !evaluation.blame.is_empty() {
+        writeln!(out, "blame:")?;
+        for blame in &evaluation.blame {
+            for reason in &blame.reasons {
+                writeln!(out, "  {}:{}: {reason}", blame.mode.name(), blame.node)?;
+            }
         }
     }
+    write_holds(&evaluation.holds, out)
+}
+
+/// The holds that have not been released, which only a project of format 2
+/// has: each with where it is in force, and the ones that fail the overall
+/// result apart, since no node's blame names those.
+fn write_holds(holds: &[HoldStanding], out: &mut impl Write) -> io::Result<()> {
+    if holds.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "holds:")?;
+    for hold in holds {
+        let place = if hold.in_force_on.is_empty() {
+            "in force on no node".to_owned()
+        } else {
+            format!("in force on {}", hold.in_force_on.join(", "))
+        };
+        writeln!(
+            out,
+            "  {} by {} on {}: {} ({place})",
+            hold.id, hold.approver, hold.target, hold.comment
+        )?;
+    }
+    let failing: Vec<&HoldStanding> = holds.iter().filter(|hold| hold.fails).collect();
+    if failing.is_empty() {
+        return Ok(());
+    }
+    writeln!(out, "holds that fail the overall result:")?;
+    for hold in failing {
+        let why = why_a_hold_fails(&hold.lost_at);
+        writeln!(out, "  {} on {}: {why}", hold.id, hold.target)?;
+    }
     Ok(())
+}
+
+/// Why a hold that fails the overall result does, `lost_at` being where its
+/// climb was lost: the words `inka eval` and `inka review` both give.
+pub(crate) fn why_a_hold_fails(lost_at: &[String]) -> String {
+    if lost_at.is_empty() {
+        "no node is left for it to be in force on".to_owned()
+    } else {
+        // Not "nothing is recorded above": a node on a cycle of the recorded
+        // edges is such a place too, with something recorded above it.
+        format!(
+            "what listed its node is gone, and the climb from it is lost at {}",
+            lost_at.join(", ")
+        )
+    }
 }
 
 /// The machine-readable evaluation: the counts plus the core's own
@@ -146,6 +164,9 @@ struct JsonReport<'e> {
     total: usize,
     nodes: &'e [NodeStatus],
     blame: &'e [Blame],
+    /// Left out when there is none, as for every project of format 1.
+    #[serde(skip_serializing_if = "<[HoldStanding]>::is_empty")]
+    holds: &'e [HoldStanding],
 }
 
 fn write_json(evaluation: &Evaluation, out: &mut impl Write) -> io::Result<()> {
@@ -154,6 +175,7 @@ fn write_json(evaluation: &Evaluation, out: &mut impl Write) -> io::Result<()> {
         total: evaluation.total(),
         nodes: &evaluation.nodes,
         blame: &evaluation.blame,
+        holds: &evaluation.holds,
     };
     let mut json = serde_json::to_string_pretty(&report).map_err(io::Error::other)?;
     json.push('\n');
@@ -186,6 +208,7 @@ mod tests {
                 mode: Mode::Objective,
                 reasons: vec![BlameReason::MissingApproval],
             }],
+            holds: Vec::new(),
         }
     }
 
@@ -215,6 +238,7 @@ mod tests {
                 established: true,
             }],
             blame: Vec::new(),
+            holds: Vec::new(),
         };
         let mut out = Vec::new();
 

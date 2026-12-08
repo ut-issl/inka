@@ -37,7 +37,8 @@ use crate::record::Timestamp;
 use crate::record::v2::Frontend;
 use crate::records;
 use crate::review::{
-    self, BlockedReason, DecideError, Decision, QueueState, ReviewQueue, Reviewer, current_hash,
+    self, BlockedReason, DecideError, Decision, EndedBy, QueueState, ReviewQueue, Reviewer,
+    current_hash,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
 use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
@@ -76,8 +77,37 @@ pub struct Snapshot {
     /// ready together, sorted block-ID order decides.
     pub order: Vec<String>,
     pub queue: QueueData,
+    /// The holds that fail the overall result though no node is theirs to
+    /// fail: each is in force on no node, or a path of its climb was lost.
+    /// `inka eval` fails for them, and no target in the queue shows them, so
+    /// a review is told of them here. `None`, and left out of the JSON, when
+    /// there is none, as for every project of format 1, whose page is
+    /// spelled as it was before the field existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub failing_holds: Option<Vec<FailingHold>>,
     /// Suspicions raised while loading; the argument stands despite them.
     pub warnings: Vec<Finding>,
+}
+
+/// A hold that has not been released and fails the overall result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct FailingHold {
+    /// The identifier of the hold record, which a release names it by.
+    pub id: String,
+    /// Who placed it, as the name was entered on the hold.
+    pub approver: String,
+    /// What it was placed on when it was recorded, `<kind>:<id>`.
+    pub target: String,
+    /// Why it was placed.
+    pub comment: String,
+    /// The ids of the nodes it is in force on. Empty when it is in force on
+    /// no node, which is one of the two ways a hold fails.
+    pub in_force_on: Vec<String>,
+    /// The ids of the recorded nodes at which a path of its climb was lost,
+    /// which is the other. Each is gone from the argument.
+    pub lost_at: Vec<String>,
 }
 
 /// One node with everything any surface shows of it.
@@ -141,12 +171,21 @@ pub enum ReviewState {
     /// Approvals cover the current content, but none is the reviewer's own.
     /// Only a page read for a reviewer carries it.
     ApprovedByOthers { approvers: Vec<String> },
-    /// A decline vetoes the current content. `undecided` says whether the
+    /// A decline vetoes the current content, or a hold is in force on the
+    /// node. `ended_by` says what ends it. `undecided` says whether the
     /// page's reviewer has yet to judge that content and may still do so;
     /// otherwise the state is shown for information.
-    Declined { by: Vec<String>, undecided: bool },
-    /// No decision can be recorded until something else changes.
-    Blocked { reason: BlockedReason },
+    Declined {
+        by: Vec<String>,
+        ended_by: EndedBy,
+        undecided: bool,
+    },
+    /// No decision can be recorded until something else changes. `held_by`
+    /// names who holds the node all the same, and is empty when no one does.
+    Blocked {
+        reason: BlockedReason,
+        held_by: Vec<String>,
+    },
 }
 
 /// The states the queue is grouped by, in the order it lists them.
@@ -431,6 +470,18 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
     }
 }
 
+/// A blame reason as the page knows it. The page has no cause for a hold
+/// yet, so one is sent as the decline it reads like: who, and why.
+fn as_the_page_reads(reason: &BlameReason) -> BlameReason {
+    match reason {
+        BlameReason::OnHold { by, comment, .. } => BlameReason::Declined {
+            by: by.clone(),
+            comment: comment.clone(),
+        },
+        other => other.clone(),
+    }
+}
+
 /// The rejection of a project that loaded but cannot be evaluated: the one
 /// error that stopped it, after every warning the load had already raised —
 /// a rejection lists every finding of the run, not only the last.
@@ -480,7 +531,7 @@ pub(crate) fn snapshot(
             } else {
                 match blame.get(node.id.as_str()) {
                     Some(reasons) => Status::Blamed {
-                        reasons: reasons.to_vec(),
+                        reasons: reasons.iter().map(as_the_page_reads).collect(),
                     },
                     None => Status::Unestablished,
                 }
@@ -534,6 +585,22 @@ pub(crate) fn snapshot(
             .map(|&index| view.nodes[index].id.clone())
             .collect(),
         queue: queue_data(queue),
+        failing_holds: Some(
+            evaluation
+                .holds
+                .iter()
+                .filter(|hold| hold.fails)
+                .map(|hold| FailingHold {
+                    id: hold.id.clone(),
+                    approver: hold.approver.clone(),
+                    target: hold.target.clone(),
+                    comment: hold.comment.clone(),
+                    in_force_on: hold.in_force_on.clone(),
+                    lost_at: hold.lost_at.clone(),
+                })
+                .collect::<Vec<_>>(),
+        )
+        .filter(|holds| !holds.is_empty()),
         warnings: warning_findings(source_map, warnings),
     }
 }
@@ -555,8 +622,13 @@ fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
             QueueState::ApprovedByOthers { approvers } => ReviewState::ApprovedByOthers {
                 approvers: approvers.clone(),
             },
-            QueueState::Declined { by, undecided } => ReviewState::Declined {
+            QueueState::Declined {
+                by,
+                ended_by,
+                undecided,
+            } => ReviewState::Declined {
                 by: by.clone(),
+                ended_by: *ended_by,
                 undecided: *undecided,
             },
         };
@@ -567,6 +639,7 @@ fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
             item.id.as_str(),
             ReviewState::Blocked {
                 reason: item.reason.clone(),
+                held_by: item.held_by.clone(),
             },
         )
     });
@@ -948,6 +1021,7 @@ mod tests {
             node(&snapshot, "shared").review,
             Some(ReviewState::Declined {
                 by: vec!["iwata".to_owned()],
+                ended_by: EndedBy::EditOrRetraction,
                 undecided: false,
             })
         );
@@ -1056,6 +1130,7 @@ mod tests {
         let declined = |undecided: bool| {
             Some(ReviewState::Declined {
                 by: vec!["iwata".to_owned()],
+                ended_by: EndedBy::EditOrRetraction,
                 undecided,
             })
         };
@@ -1347,6 +1422,7 @@ mod tests {
                 reason: BlockedReason::UntilExpired {
                     until: "M1".to_owned(),
                 },
+                held_by: Vec::new(),
             })
         );
         assert!(debt.view_hash.is_some());

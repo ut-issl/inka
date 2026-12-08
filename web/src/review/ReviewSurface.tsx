@@ -9,6 +9,10 @@
  * The order is a recommendation, not a gate: any target can be opened
  * directly. Declined and blocked targets are listed with what resolves them.
  *
+ * A hold that fails the overall result with no target to show it on — it is
+ * in force on no node, or a path of its climb was lost — is said above the
+ * target, as text: nothing here releases a hold or places it elsewhere.
+ *
  * On a server that records, a target that can take a decision gets the
  * controls to take it, under its local view and nowhere else.
  */
@@ -25,7 +29,8 @@ import type { NodeData } from '../generated/NodeData'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Snapshot } from '../generated/Snapshot'
 import { recordDecision } from '../model/session'
-import { takesDecision } from '../model/wording'
+import type { FailingHold } from '../generated/FailingHold'
+import { failingHold, takesDecision, whyAHoldFails } from '../model/wording'
 import { graphPath, reviewPath } from '../paths'
 import { neutralize } from '../text/neutralize'
 import { DecisionBar } from './DecisionBar'
@@ -49,6 +54,7 @@ export function ReviewSurface({ snapshot, nodes, reviewer = null, onReload }: Pr
   const params = useParams()
   const navigate = useNavigate()
   const walk = snapshot.queue.walk
+  const failing = snapshot.failing_holds ?? []
   const currentId = params.id ?? walk[0]
   const current = currentId === undefined ? undefined : nodes.get(currentId)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
@@ -128,6 +134,7 @@ export function ReviewSurface({ snapshot, nodes, reviewer = null, onReload }: Pr
     <div className="review">
       <Sidebar snapshot={snapshot} nodes={nodes} surface="review" currentId={current?.id} />
       <section ref={main} className="review__main" aria-label="Review target">
+        <FailingHolds holds={failing} />
         {outcome ? (
           <p className={`outcome outcome--${outcome.kind}`} role={outcome.kind === 'problem' ? 'alert' : 'status'}>
             {neutralize(outcome.message)}
@@ -149,7 +156,7 @@ export function ReviewSurface({ snapshot, nodes, reviewer = null, onReload }: Pr
             {decidable ? <DecisionBar key={`${current.id}@${hash}`} reviewer={reviewer} onDecide={decide} /> : null}
           </>
         ) : (
-          <Empty requested={params.id} queued={walk.length} />
+          <Empty requested={params.id} queued={walk.length} failing={failing.length} />
         )}
       </section>
     </div>
@@ -184,7 +191,41 @@ function Progress({ walk, currentId }: { walk: readonly string[]; currentId: str
   )
 }
 
-function Empty({ requested, queued }: { requested: string | undefined; queued: number }) {
+/**
+ * The holds that fail the overall result, each as one line of text and the
+ * reason under it. What a record says is shown as the text it is.
+ */
+function FailingHolds({ holds }: { holds: readonly FailingHold[] }) {
+  if (holds.length === 0) return null
+  return (
+    <section className="notice" role="alert" aria-label="Holds that fail the overall result">
+      <p>
+        {holds.length === 1
+          ? '1 hold fails the overall result'
+          : `${holds.length} holds fail the overall result`}
+      </p>
+      <ul>
+        {holds.map((hold) => (
+          <li key={hold.id}>
+            <span>{neutralize(failingHold(hold))}</span>
+            <br />
+            <span>{neutralize(whyAHoldFails(hold))}</span>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
+}
+
+function Empty({
+  requested,
+  queued,
+  failing,
+}: {
+  requested: string | undefined
+  queued: number
+  failing: number
+}) {
   if (requested !== undefined) {
     return (
       <p className="notice" role="alert">
@@ -192,5 +233,13 @@ function Empty({ requested, queued }: { requested: string | undefined; queued: n
       </p>
     )
   }
-  return <p className="notice">{queued === 0 ? 'Nothing needs a decision.' : null}</p>
+  if (queued !== 0) return <p className="notice" />
+  // Not "nothing": the argument does not pass while a hold fails it.
+  return (
+    <p className="notice">
+      {failing === 0
+        ? 'Nothing needs a decision.'
+        : 'No target needs a decision; the argument does not pass while the holds above stand.'}
+    </p>
+  )
 }

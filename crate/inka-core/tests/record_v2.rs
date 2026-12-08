@@ -637,8 +637,7 @@ fn a_v1_record_is_rejected_with_an_error_that_names_the_version() {
     // Under format 1 the same file reads as it always did, and a v2 line is
     // what is refused there.
     let loaded = records::load(v1_dir.path(), Format::V1).expect("format 1 reads v1");
-    assert_eq!(loaded.counted.len(), 1);
-    assert_eq!(loaded.uncounted, []);
+    assert!(matches!(&loaded, records::Records::V1(read) if read.len() == 1));
     let v2_dir = tempfile::tempdir().expect("a temporary directory");
     append(v2_dir.path(), &record(fields("iwata"))).expect("the record appends");
     assert!(approvals::load_dir(v2_dir.path()).is_err());
@@ -775,39 +774,6 @@ fn a_store_that_is_not_there_is_empty_and_the_views_beside_the_records_are_not_r
     fs::write(missing.join(VIEWS_DIR).join("x.json"), "not a record").expect("writes");
     fs::write(missing.join("README.md"), "notes").expect("writes");
     assert_eq!(records::load_dir(&missing).expect("only jsonl is read"), []);
-}
-
-#[test]
-fn the_counting_rule_of_this_stage_reads_approvals_and_holds_and_names_the_rest() {
-    // Arrange: one record of each label.
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    for label in LABELS {
-        append(dir.path(), &record(fields_of(label))).expect("the record appends");
-    }
-
-    // Act
-    let loaded = records::load(dir.path(), Format::V2).expect("the store loads");
-
-    // Assert: an accept and a resolved as approvals, a hold as a decline
-    // with its comment; an abstain and a release apart, not dropped.
-    let counted: Vec<(inka_core::record::Label, Option<&str>)> = loaded
-        .counted
-        .iter()
-        .map(|record| (record.label(), record.comment()))
-        .collect();
-    assert_eq!(
-        counted,
-        [
-            (inka_core::record::Label::Approve, None),
-            (inka_core::record::Label::Approve, None),
-            (
-                inka_core::record::Label::Decline,
-                Some("the margin math is wrong")
-            ),
-        ]
-    );
-    let uncounted: Vec<Label> = loaded.uncounted.iter().map(Record::label).collect();
-    assert_eq!(uncounted, [Label::Abstain, Label::Release]);
 }
 
 // --- The name of an approver ----------------------------------------------
@@ -1815,7 +1781,8 @@ fn a_node_on_neither_side_is_blocked_in_the_queue_of_format_2_and_offered_in_for
     assert_eq!(
         orphan,
         Some(ReviewState::Blocked {
-            reason: BlockedReason::OnNeitherSide
+            reason: BlockedReason::OnNeitherSide,
+            held_by: Vec::new(),
         })
     );
     assert_eq!(leaf, Some(ReviewState::Unapproved));
@@ -1840,6 +1807,10 @@ fn a_node_on_neither_side_is_blocked_in_the_queue_of_format_2_and_offered_in_for
     let (orphan, _, queue) = state_of(one.path());
     assert_eq!(orphan, Some(ReviewState::Unapproved));
     assert!(queue.walk.iter().any(|id| id == "orphan"), "{queue:?}");
+    // A page of format 1 has no holds, and is spelled without their list.
+    let sent =
+        serde_json::to_string(&wire::page(one.path(), Some("iwata"))).expect("a page serializes");
+    assert!(!sent.contains("failing_holds"), "{sent}");
     assert_eq!(
         approve_from_the_page(one.path(), "orphan"),
         DecisionResponse::Recorded

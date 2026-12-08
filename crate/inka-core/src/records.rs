@@ -16,16 +16,11 @@
 //! line, refused by its version. Two lines with the same identifier are one
 //! record, and are read as one.
 //!
-//! # What counts, for now
+//! # Which records count
 //!
-//! Evaluation and the review queue still judge by the rule they had for v1
-//! records: an approval counts while its hash is current, and a decline on
-//! the current hash is a veto. [`load`] therefore answers for a project of
-//! format 2 with its records as that rule reads them — an accept or a
-//! resolved as an approval, a hold as a decline — and, apart, the records the
-//! rule has no reading for: an abstain and a release. Nothing is dropped
-//! without being named. How approvals are matched, how long a hold stays in
-//! force and what a release ends are not decided here.
+//! That is not decided here. [`load`] answers with the records of the store
+//! in the version the format reads, and the rule of that version counts
+//! them: [`crate::eval::approval_status`] for v1, [`crate::counting`] for v2.
 
 use std::collections::HashSet;
 use std::io;
@@ -63,16 +58,13 @@ pub fn store_dir(project_dir: &Path, format: Format) -> PathBuf {
     project_dir.join(store_name(format))
 }
 
-/// The records of a store, as the counting rule of this stage reads them.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Loaded {
-    /// What evaluation and the review queue judge by. For a project of
-    /// format 1, its records. For one of format 2, each accept or resolved as
-    /// an approval and each hold as a decline, in stored order.
-    pub counted: Vec<RecordV1>,
-    /// The v2 records the rule has no reading for: every abstain and every
-    /// release, in stored order. Always empty for a project of format 1.
-    pub uncounted: Vec<v2::Record>,
+/// The records of a store, in the version its project's format reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Records {
+    /// The v1 records of a project of format 1.
+    V1(Vec<RecordV1>),
+    /// The v2 records of a project of format 2, each once.
+    V2(Vec<v2::Record>),
 }
 
 /// Loads the records in `store`, the record directory of a project of
@@ -81,7 +73,7 @@ pub struct Loaded {
 /// # Errors
 ///
 /// As [`load_with`].
-pub fn load(store: &Path, format: Format) -> Result<Loaded, StoreError> {
+pub fn load(store: &Path, format: Format) -> Result<Records, StoreError> {
     load_with(store, format, &DiskText)
 }
 
@@ -97,32 +89,22 @@ pub fn load_with(
     store: &Path,
     format: Format,
     reader: &dyn ReadText,
-) -> Result<Loaded, StoreError> {
-    match format {
-        Format::V1 => Ok(Loaded {
-            counted: approvals::load_dir_with(store, reader)?,
-            uncounted: Vec::new(),
-        }),
-        Format::V2 => {
-            let mut loaded = Loaded::default();
-            for record in load_dir_with(store, reader)? {
-                match as_counted(&record) {
-                    Some(counted) => loaded.counted.push(counted),
-                    None => loaded.uncounted.push(record),
-                }
-            }
-            Ok(loaded)
-        }
-    }
+) -> Result<Records, StoreError> {
+    Ok(match format {
+        Format::V1 => Records::V1(approvals::load_dir_with(store, reader)?),
+        Format::V2 => Records::V2(load_dir_with(store, reader)?),
+    })
 }
 
-/// A v2 record as the v1 counting rule reads it: an accept or a resolved as
-/// an approval, a hold as a decline; `None` for an abstain and a release,
-/// which that rule has no reading for.
+/// A v2 record in the shape of a v1 one, for a caller that was handed a v1
+/// record when it recorded a decision and reads only what the two share:
+/// an accept or a resolved as an approval, a hold as a decline; `None` for
+/// an abstain and a release, which have no such shape.
 ///
-/// The result is never written anywhere. Its key id is the record's, or the
-/// approver's name for an unsigned record, as a v1 record written without
-/// one has it.
+/// Nothing is counted by it — the records of a project of format 2 are
+/// counted as what they are — and it is never written anywhere. Its key id
+/// is the record's, or the approver's name for an unsigned record, as a v1
+/// record written without one has it.
 ///
 /// # Panics
 ///

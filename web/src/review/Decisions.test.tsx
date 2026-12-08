@@ -19,7 +19,12 @@ function queued(): Snapshot {
     edge('root', 'leaf'),
     edge('root', 'vetoed'),
   ])
-  page.nodes.find((candidate) => candidate.id === 'vetoed')!.review = { state: 'declined', by: ['sato'], undecided: false }
+  page.nodes.find((candidate) => candidate.id === 'vetoed')!.review = {
+    state: 'declined',
+    by: ['sato'],
+    ended_by: 'edit_or_retraction',
+    undecided: false,
+  }
   page.queue = {
     walk: ['leaf', 'root'],
     groups: [
@@ -128,6 +133,7 @@ describe('recording a decision', () => {
     page.nodes.find((candidate) => candidate.id === 'vetoed')!.review = {
       state: 'declined',
       by: ['sato'],
+      ended_by: 'edit_or_retraction',
       undecided: true,
     }
     page.queue.walk = ['leaf', 'vetoed', 'root']

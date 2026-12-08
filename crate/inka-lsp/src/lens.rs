@@ -12,7 +12,7 @@ use std::path::Path;
 
 use lsp_types::{CodeLens, Command, Range};
 
-use inka_core::eval::{Blame, evaluate};
+use inka_core::eval::{Blame, evaluate_records};
 use inka_core::graph::Graph;
 use inka_core::project::Project;
 use inka_core::records;
@@ -32,12 +32,13 @@ pub fn lenses(root: &Path, project: &Project, file: FileId) -> Option<Vec<CodeLe
     let view = ArgumentView::of_project(project, &graph);
     let format = project.format();
     let records = match records::load(&records::store_dir(root, format), format) {
-        Ok(loaded) => loaded.counted,
+        Ok(records) => records,
         // A record store that cannot be read is one loud lens, not a guess:
         // judging without the records would misreport every node.
         Err(error) => return Some(vec![note(format!("approvals unreadable: {error}"))]),
     };
-    let evaluation = evaluate(&view, &project.manifest.phases, &records, &project.evidence).ok()?;
+    let evaluation =
+        evaluate_records(&view, &project.manifest.phases, &records, &project.evidence).ok()?;
     let established: HashMap<&str, bool> = evaluation
         .nodes
         .iter()

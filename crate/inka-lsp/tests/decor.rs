@@ -374,6 +374,122 @@ fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defea
     client.shutdown();
 }
 
+/// Records `decision` on `target` by `approver` the way the served page
+/// does, in the project of format 2 at `root`.
+fn decide_v2(root: &Path, approver: &str, target: &str, decision: inka_core::wire::DecisionData) {
+    let argument = inka_core::argument::load_argument(root).expect("the project loads");
+    let node = argument.view.node(target).expect("the target is projected");
+    let hash = LocalView::of_node(&argument.view, node, None)
+        .expect("nodes here carry no evidence")
+        .view_hash();
+    let response = inka_core::wire::decide(
+        root,
+        approver,
+        None,
+        inka_core::wire::DecisionRequest {
+            target: target.to_owned(),
+            view_hash: hash.to_string(),
+            decision,
+        },
+        "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+    );
+    assert_eq!(
+        response,
+        inka_core::wire::DecisionResponse::Recorded,
+        "{target}"
+    );
+}
+
+#[test]
+fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release() {
+    use inka_core::record::v2::{Label, Record as RecordV2, RecordFields as FieldsV2};
+    use inka_core::records;
+    use inka_core::wire::DecisionData;
+
+    // Arrange: a project of format 2 with every node approved.
+    let temp = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+    )
+    .expect("manifest");
+    let a = temp.path().join("argument/a.inka");
+    std::fs::write(&a, argued("it was never given")).expect("a.inka");
+    for id in ["root", "leaf", "doubt", "answer"] {
+        decide_v2(
+            temp.path(),
+            "alice",
+            id,
+            DecisionData::Approve { comment: None },
+        );
+    }
+    let client = Client::start();
+    let uri = uri_of(&a);
+    let titles = |id: i32| -> Vec<String> {
+        request_lenses(&client, id, &uri)
+            .iter()
+            .map(lens_title)
+            .collect()
+    };
+    // In file order: root, leaf, doubt, answer.
+    assert_eq!(titles(2), ["✓ established"; 4]);
+
+    // Act: bob holds the root.
+    decide_v2(
+        temp.path(),
+        "bob",
+        "root",
+        DecisionData::Decline {
+            comment: "the goal is too wide".to_owned(),
+        },
+    );
+
+    // Assert: the lens of the root gives the hold as the reason, whatever
+    // approves the root, and no other lens moves.
+    assert_eq!(
+        titles(3),
+        [
+            "✗ on hold by bob, placed on objective:root: the goal is too wide",
+            "✓ established",
+            "✓ established",
+            "✓ established",
+        ]
+    );
+
+    // Act: a release that names the hold, which no command writes yet.
+    let store = temp.path().join(records::RECORDS_DIR);
+    let hold = records::load_dir(&store)
+        .expect("the store loads")
+        .into_iter()
+        .find(|record| record.label() == Label::Hold)
+        .expect("the hold was written");
+    let release = RecordV2::new(FieldsV2 {
+        target: hold.target().clone(),
+        view_hash: hold.view_hash(),
+        side: hold.side(),
+        label: Label::Release,
+        comment: Some("the goal was narrowed in review".to_owned()),
+        re: Some(hold.id()),
+        ancestors: hold.ancestors().to_vec(),
+        tags: hold.tags().to_vec(),
+        approver: "carol".to_owned(),
+        timestamp: "2026-11-05T00:00:00Z".parse().expect("valid timestamp"),
+        phase: hold.phase().to_owned(),
+        until: None,
+        policy_hash: None,
+        frontend: hold.frontend(),
+        signature: None,
+    })
+    .expect("a valid release");
+    records::append(&WorkingTree::new(temp.path()), &store, &release).expect("the release appends");
+
+    // Assert: the approvals of the root count again.
+    assert_eq!(titles(4), ["✓ established"; 4]);
+
+    client.shutdown();
+}
+
 #[test]
 fn an_unreadable_approvals_file_is_one_loud_lens() {
     // Arrange: a record line no loader accepts.
