@@ -389,6 +389,14 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   `showing only what carries #mass: 2 of 6 nodes and 1 of 3 holds are listed; the count above and the exit
   code are of the whole argument` である。対話的なレビューは最初にそれを示し、レビューが残っている対象は
   論証全体のものであることを示す。
+- 対話的なレビューの最後の行も、残っている対象を論証全体で数える。絞り込んでいるあいだは、そのうち
+  タグを持つものの数を添える。`decisions recorded: 1; targets remaining: 2 (0 of them with #mass)` である。
+- 対話的なレビューは、一覧が示すのと同じ hold について尋ねる。一覧に出る hold のうち、辿らないノードに
+  だけ適用されているもの(hold を置いたあとでノードからタグが外された場合など)は、対象の前に、
+  `Hold on a node that is not listed` の見出しで、その hold だけを表示する。誰がどこに置いたか、理由、
+  適用されている場所、置かれたときのテキストを示す。選べるのは `re[l]ease hold` と `a[b]stain` である。
+  そのノードは絞り込みの一覧にないので、ノードへの判断は尋ねない。ここでは defeater への変換もしない。
+  変換は、そのノードを辿るレビューで、ノードに対して行う。
 - `inka eval --json` では、配列 `nodes`、`blame`、`holds` を絞り込み、`established` と `total` は絞り込まない。
   `filter` がタグを持つ。`{"tags": ["mass"]}` である。タグの指定がなければ、このキーを出力しない。
 - `--tag` は一覧か対話的なレビューと組み合わせる。判断のフラグと組み合わせるのは、使い方の誤りである。

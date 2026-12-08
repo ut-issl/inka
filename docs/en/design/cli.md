@@ -385,6 +385,14 @@ listed and walked, and nothing else.
   one line after them: `showing only what carries #mass: 2 of 6 nodes and 1 of 3 holds are listed; the count
   above and the exit code are of the whole argument`. A walk says it first, and that what remains to review is
   of the whole argument.
+- The last line of a walk counts what remains over the whole argument too, and under a filter adds how many
+  of those carry the tags: `decisions recorded: 1; targets remaining: 2 (0 of them with #mass)`.
+- A walk asks about the same holds the list shows. A hold that is listed and is in force only on nodes the
+  walk does not come to — the tag was taken off the node after the hold was placed — is shown on its own
+  before the targets, under `Hold on a node that is not listed`, with who placed it, on what, why, where it
+  is in force and the text it was placed on. It takes `re[l]ease hold` or `a[b]stain`. No judgement is asked
+  on its node, which the filter does not list, and it is not turned into a defeater there: that is done on
+  the node, in a walk that comes to it.
 - In `inka eval --json` the arrays `nodes`, `blame` and `holds` are narrowed, `established` and `total` are
   not, and `filter` holds the tags: `{"tags": ["mass"]}`. The key is left out when no tag is given.
 - `--tag` goes with a list or a walk. With the flag of a decision it is a usage error.

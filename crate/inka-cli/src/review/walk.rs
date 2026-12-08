@@ -36,10 +36,10 @@ use inka_core::wire::{FailingHold, HoldData, NodeData, Status, ViewDifference};
 
 use super::single::{line_v2, places_line, remaining_on};
 use super::{
-    Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, fail, frame,
-    has_changed, listed, narrowed, prompt_comment, read_again, read_answer, sanitize, settled_line,
-    state_detail, status_name, statuses_of, wrap, write_failing_hold, write_failing_holds,
-    write_sections, write_shown,
+    Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, every_hold, fail,
+    frame, has_changed, holds_in_force as holds_of_the_page, listed, narrowed, prompt_comment,
+    read_again, read_answer, remaining_line, sanitize, settled_line, state_detail, status_name,
+    statuses_of, wrap, write_failing_hold, write_failing_holds, write_sections, write_shown,
 };
 use crate::check::Outcome;
 
@@ -246,25 +246,22 @@ pub(super) fn run(
     // that fail the overall result were dealt with: a hold reattached there
     // puts its new node among them.
     let mut walked = Vec::new();
+    let mut asked = opened.asked;
     if walk.holds_without_a_target()? == Flow::On && !walk.lost {
-        walked = walk.walked_targets(all, opened)?;
-        walk.targets(&walked, all)?;
+        walked = walk.walked_targets(all);
+        // Under a filter, the holds it lists that no walked target shows.
+        let beside = walk.holds_beside(&walked);
+        asked |= !beside.is_empty();
+        if walked.is_empty() && !asked {
+            walk.nothing_to_ask(opened)?;
+        }
+        if walk.holds_beside_the_walk(beside)? == Flow::On && !walk.lost {
+            walk.targets(&walked, all)?;
+        }
     }
-    // Counted in the reading the session ends on, not among the targets it
-    // walked: a write can leave a target to decide that was not one when
-    // the walk started. Under a filter, those that carry every tag.
-    let page = &walk.reading.page;
-    let left = narrowed(&page.queue, &page.snapshot.nodes, &request.tags)
-        .items
-        .iter()
-        .filter(|item| item.state.takes_decision())
-        .count();
-    if !walked.is_empty() || walk.recorded > 0 || walk.failed > 0 {
-        writeln!(
-            walk.out,
-            "decisions recorded: {}; targets remaining: {left}",
-            walk.recorded
-        )?;
+    if !walked.is_empty() || asked || walk.recorded > 0 || walk.failed > 0 {
+        let left = remaining_line(&walk.reading.page, &request.tags);
+        writeln!(walk.out, "decisions recorded: {}; {left}", walk.recorded)?;
     }
     Ok(if walk.failed == 0 {
         Outcome::Ok
@@ -383,10 +380,18 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         let queue = narrowed(&page.queue, &page.snapshot.nodes, tags);
         let carried = |hold: &&FailingHold| crate::eval::carries(&hold.tags, tags);
         if !tags.is_empty() {
-            // The holds a session asks about are those that fail the
-            // overall result.
+            // The holds are those `--list` counts: every one in force that
+            // was recorded on a node that carried the tags, and those that
+            // fail the overall result.
             let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
-            let holds = (failing.iter().filter(carried).count(), failing.len());
+            let in_force = holds_of_the_page(&page.snapshot.nodes, failing)
+                .iter()
+                .filter(|hold| crate::eval::carries(&hold.hold.tags, tags))
+                .count();
+            let holds = (
+                in_force + failing.iter().filter(carried).count(),
+                every_hold(page),
+            );
             writeln!(
                 self.out,
                 "{}",
@@ -435,14 +440,13 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     }
 
     /// The targets the session walks, in the order of the review, as the
-    /// reading in hand has them. When there are none and no hold was asked
-    /// about, that is said, once.
-    fn walked_targets(&mut self, all: bool, opened: Opened) -> io::Result<Vec<String>> {
+    /// reading in hand has them.
+    fn walked_targets(&self, all: bool) -> Vec<String> {
         let page = &self.reading.page;
         let tags = &self.request.tags;
         // Under a filter, only the targets that carry every tag.
         let queue = narrowed(&page.queue, &page.snapshot.nodes, tags);
-        let walked: Vec<String> = if all {
+        if all {
             page.targets
                 .iter()
                 .filter(|id| {
@@ -461,21 +465,122 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 .filter(|item| item.state.takes_decision())
                 .map(|item| item.id.clone())
                 .collect()
-        };
-        if walked.is_empty() && !opened.asked {
-            if opened.listed {
-                writeln!(
-                    self.out,
-                    "no target needs a decision; the argument does not pass while the holds \
-                     above stand"
-                )?;
-            } else if tags.is_empty() {
-                writeln!(self.out, "nothing needs a decision")?;
-            } else {
-                writeln!(self.out, "nothing that is listed needs a decision")?;
+        }
+    }
+
+    /// Says, once, that the session has no target to walk and no hold to
+    /// ask about.
+    fn nothing_to_ask(&mut self, opened: Opened) -> io::Result<()> {
+        if opened.listed {
+            writeln!(
+                self.out,
+                "no target needs a decision; the argument does not pass while the holds above \
+                 stand"
+            )
+        } else if self.request.tags.is_empty() {
+            writeln!(self.out, "nothing needs a decision")
+        } else {
+            writeln!(self.out, "nothing that is listed needs a decision")
+        }
+    }
+
+    /// Under a filter, the holds it lists that no target of `walked` shows,
+    /// by identifier: those in force that were recorded on a node that
+    /// carried every tag, and are in force now only on nodes the walk does
+    /// not come to — the tag was taken off the node after the hold was
+    /// placed, say. One the reviewer has abstained on is not asked about.
+    /// A hold that fails the overall result is asked about before these.
+    fn holds_beside(&self, walked: &[String]) -> Vec<String> {
+        let tags = &self.request.tags;
+        if tags.is_empty() {
+            return Vec::new();
+        }
+        let page = &self.reading.page;
+        let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+        holds_of_the_page(&page.snapshot.nodes, failing)
+            .into_iter()
+            .filter(|found| !found.hold.abstained)
+            .filter(|found| crate::eval::carries(&found.hold.tags, tags))
+            .filter(|found| !found.on.iter().any(|on| walked.contains(on)))
+            .map(|found| found.hold.id.clone())
+            .collect()
+    }
+
+    /// The hold `id` as the reading in hand has it, with the nodes it is in
+    /// force on, while it is in force, does not fail the overall result,
+    /// and the reviewer has not abstained on it.
+    fn beside(&self, id: &str) -> Option<(HoldData, Vec<String>)> {
+        let page = &self.reading.page;
+        let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+        holds_of_the_page(&page.snapshot.nodes, failing)
+            .into_iter()
+            .find(|found| found.hold.id == id && !found.hold.abstained)
+            .map(|found| (found.hold.clone(), found.on))
+    }
+
+    /// Asks about each hold of `asked` on its own: shown with who placed
+    /// it, on what, why, where it is in force now and the text it was
+    /// placed on, it takes a release or an abstain. No judgement is asked
+    /// on the nodes it is in force on, which the filter does not list; and
+    /// it is not turned into a defeater here, which is written on a node
+    /// that is on screen.
+    fn holds_beside_the_walk(&mut self, asked: Vec<String>) -> io::Result<Flow> {
+        for id in asked {
+            while let Some((hold, on)) = self.beside(&id) {
+                let Ok(named) = hold.id.parse::<RecordId>() else {
+                    break;
+                };
+                self.show_beside(&hold, &on)?;
+                let operation = match self.choose(&[RELEASE_HOLD, ABSTAIN, SKIP, QUIT])? {
+                    'l' => match self.required_comment("a release must say why")? {
+                        Some(comment) => Operation::Release {
+                            hold: named,
+                            comment: Some(comment),
+                        },
+                        None => break,
+                    },
+                    'b' => Operation::AbstainOnHold {
+                        hold: named,
+                        comment: None,
+                    },
+                    's' => break,
+                    _ => return Ok(Flow::Quit),
+                };
+                match self.record(operation, None)? {
+                    Tried::Again => {}
+                    Tried::Lost => return Ok(Flow::Quit),
+                    _ => break,
+                }
             }
         }
-        Ok(walked)
+        Ok(Flow::On)
+    }
+
+    fn show_beside(&mut self, hold: &HoldData, on: &[String]) -> io::Result<()> {
+        let screen = self.screen();
+        let rule = screen.dim();
+        let header = format!(
+            "{} {} ",
+            rule.apply_to("──"),
+            screen
+                .group(Group::OnHold)
+                .apply_to("Hold on a node that is not listed")
+        );
+        let fill = screen
+            .width
+            .saturating_sub(console::measure_text_width(&header));
+        writeln!(self.out, "\n{header}{}", rule.apply_to("─".repeat(fill)))?;
+        writeln!(
+            self.out,
+            "  {} by {} on {}: {} ({})",
+            sanitize(&hold.id),
+            sanitize(&hold.approver),
+            sanitize(&hold.target),
+            sanitize(&hold.comment),
+            sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
+        )?;
+        self.text_as_it_was(hold.text.as_ref())?;
+        writeln!(self.out)
     }
 
     /// Prompts with `offers` until one of them is answered, and returns its
