@@ -498,7 +498,7 @@ impl<S> State<'_, S> {
                 &id,
                 Some(Label::Hold),
                 Some(REGISTERED_FROM_SOURCE.to_owned()),
-                None,
+                Expected::default(),
             )?;
             // One hold registers every defeater with its kind and text.
             let registers = |hold: &Record| {

@@ -144,7 +144,14 @@ pub struct Options {
 /// them.
 fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) -> Vec<String> {
     let Some(reviewer) = reviewer else {
-        let missing = crate::review::unregistered(project_dir);
+        let missing = match crate::review::unregistered(project_dir) {
+            Ok(missing) => missing,
+            Err(message) => {
+                return vec![format!(
+                    "warning: which defeaters are registered is not known: {message}"
+                )];
+            }
+        };
         if missing.is_empty() {
             return Vec::new();
         }

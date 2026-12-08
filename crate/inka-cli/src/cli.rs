@@ -273,4 +273,39 @@ mod tests {
         assert!(!ColorChoice::Auto.resolve(true, true)); // NO_COLOR wins
         assert!(!ColorChoice::Auto.resolve(false, false)); // not a terminal
     }
+
+    #[test]
+    fn all_goes_with_the_walk_and_with_nothing_else() {
+        // Alone, it asks for the walk of every target.
+        let parsed = Cli::try_parse_from(["inka", "review", "--as", "alice", "--all"])
+            .expect("`--all` alone parses");
+        assert!(matches!(
+            parsed.command,
+            Command::Review {
+                all: true,
+                list: false,
+                ..
+            }
+        ));
+        let plain = Cli::try_parse_from(["inka", "review", "--as", "alice"]).expect("it parses");
+        assert!(matches!(plain.command, Command::Review { all: false, .. }));
+
+        // With the list, or with the flag of a decision, it is refused.
+        for rest in [
+            vec!["--all", "--list"],
+            vec!["--all", "leaf", "--accept"],
+            vec!["--all", "leaf", "--approve"],
+            vec!["--all", "--release", "sha256:00"],
+            vec!["--all", "--comment", "why"],
+        ] {
+            let mut args = vec!["inka", "review", "--as", "alice"];
+            args.extend(rest.iter().copied());
+            let error = Cli::try_parse_from(&args).expect_err("the flags do not go together");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+        }
+    }
 }

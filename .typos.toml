@@ -1,3 +1,12 @@
+[default]
+extend-ignore-re = [
+  # A prompt of `inka review` sets the key that chooses an answer in brackets inside the word, as in `[n]ot resolved`.
+  # What follows the bracket is the rest of that word, not a word of its own.
+  "\\[[a-z]\\][a-z]+",
+  # The same words where a prompt is put together from its parts: `offer("", 'n', "ot resolved")`.
+  "offer\\(\"[a-z ]*\", '[a-z]', \"[a-z ]*\"\\)",
+]
+
 [default.extend-words]
 # Rust TUI crate, not a misspelling of "ratatouille"
 ratatui = "ratatui"

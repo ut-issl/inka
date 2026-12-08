@@ -1919,6 +1919,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
         DecisionRequest {
             target: None,
             view_hash: None,
+            side: None,
             // A further record on the text they hold: it must say why.
             decision: DecisionData::Abstain {
                 comment: Some("it stays until the text changes".to_owned()),

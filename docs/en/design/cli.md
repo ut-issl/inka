@@ -115,7 +115,9 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   `inka serve` started with `--as` is a session and registers as it starts; started read-only it writes
   nothing and warns of the defeaters that are not registered.
 - `inka check` fails on a defeater that is not registered and names it:
-  `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it ``.
+  `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it ``. When the
+  records do not read, which defeaters they register is not known: the check fails with what is wrong with
+  the store instead.
 
 ### Holds that fail the overall result come first
 
@@ -161,9 +163,12 @@ a project of format 2. A record made in it has the `frontend` value `review`.
     the stored view holds the text of what was listed and not its id. An entry whose text or comment was
     edited is one entry gone and one new.
   - `interface hash:` — for a bind, the hash that was there and the one that is there now.
-- A decision is recorded only on the local view that was on screen. When the project has changed since —
-  by an edit, or by a record someone else wrote — nothing is recorded, that is said, and the target is shown
-  again as it reads now. That is not a failure.
+- A decision is recorded only on the local view that was on screen, and on the side the target was shown on:
+  the view hash does not cover the side, and the side decides whether an approval is an accept or a resolved.
+  When the project has changed since — by an edit, or by a record someone else wrote — nothing is recorded,
+  that is said, and the target is shown again as it reads now. That is not a failure.
+- A session is of a project of format 2. When the project turns out to be of another format at any reading,
+  the session ends there with an error, and nothing more is recorded.
 
 ### Words and keys
 
@@ -200,7 +205,8 @@ A key means one thing wherever it is offered.
 - Without `--all` the walk is the targets that still take a decision of the reviewer: unapproved, stale,
   approved by others, and those on hold with a hold the reviewer has neither released nor abstained on.
 - `inka review --all` walks every node a record can be made on, in the order of the review, those the reviewer
-  has judged among them. A target that is not in the reviewer's queue is shown under the status of its node.
+  has judged among them. A blocked target — one whose evidence is not there, or whose deadline has passed —
+  is not among them. A target that is not in the reviewer's queue is shown under the status of its node.
   Only a project of format 2 takes the flag.
 
 ## Not invariant

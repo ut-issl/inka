@@ -3886,4 +3886,195 @@ fiat leaf {
         assert!(!shown.contains("the split is wrong"), "{shown}");
         assert!(!shown.contains("placed on structure:part"), "{shown}");
     }
+
+    // --- Findings of the review of the walk ----------------------------------
+
+    #[test]
+    fn records_that_do_not_read_fail_the_check_instead_of_hiding_a_defeater() {
+        // Arrange: a defeater no hold registers, and a record file with a
+        // line that is no record.
+        let dir = project_of_format_2(ARGUED);
+        fs::create_dir(dir.path().join("records")).expect("the store creates");
+        fs::write(
+            dir.path().join("records/alice.jsonl"),
+            "this is not a record\n",
+        )
+        .expect("the file writes");
+
+        // Act
+        let (passes, said) = checked(dir.path());
+
+        // Assert: the check fails, and says what is wrong with the store.
+        assert!(!passes, "{said}");
+        assert!(said.contains("records"), "{said}");
+        assert!(said.contains("alice.jsonl"), "{said}");
+
+        // A project of format 1 has no defeaters, and nothing to say here.
+        let old = scenario_project();
+        assert!(checked(old.path()).0);
+        assert_eq!(unregistered(old.path()), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_hold_reattached_at_the_start_puts_its_new_node_among_the_targets() {
+        // Arrange: alice has accepted `kept`; bob's hold lost its node.
+        let after = "objective other {\n    ```\n    another claim\n    ```\n    supporters: kept\n}\n\n\
+                     fiat kept {\n    ```\n    something else\n    ```\n}\n";
+        let dir = project_of_format_2(&format!("{CLAIM}\n{after}"));
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        fs::write(dir.path().join("argument/arg.inka"), after).expect("the argument writes");
+        let first = walked("alice", dir.path(), "s\na\na\n");
+        assert!(first.contains("recorded accept of fiat:kept"), "{first}");
+        assert!(
+            first.contains("recorded accept of objective:other"),
+            "{first}"
+        );
+
+        // Act: with nothing left in her queue, she reattaches the hold to
+        // `kept`, and then deals with it there.
+        let transcript = walked("alice", dir.path(), "e\nkept\n\ns\ns\n");
+
+        // Assert: `kept` is on hold now and is walked, though it was not a
+        // target when the session started.
+        let (_, after_the_hold) = transcript
+            .split_once("recorded hold of fiat:kept\n")
+            .expect("the hold is reattached");
+        assert!(
+            after_the_hold.contains("── [1/1] fiat:kept ── pro ── on hold ─"),
+            "{transcript}"
+        );
+        assert!(
+            !transcript.contains("nothing needs a decision"),
+            "{transcript}"
+        );
+
+        // Quitting at the hold walks nothing; and with nothing to ask and
+        // nothing to walk, that is said once.
+        let dir = project_of_format_2(CLAIM);
+        walked("alice", dir.path(), "a\na\n");
+        let done = walked("alice", dir.path(), "");
+        assert_eq!(
+            done.matches("nothing needs a decision").count(),
+            1,
+            "{done}"
+        );
+    }
+
+    #[test]
+    fn a_project_that_becomes_one_of_format_1_under_a_session_ends_the_session() {
+        // Arrange: while the leaf is on screen, the manifest stops naming
+        // format 2. The argument is a valid one of format 1 too.
+        let dir = project_of_format_2(CLAIM);
+        let manifest = dir.path().join("inka.toml");
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                let text = fs::read_to_string(&manifest).expect("the manifest reads");
+                fs::write(&manifest, text.replace("\nformat = 2", ""))
+                    .expect("the manifest writes");
+            }
+            tick()
+        };
+
+        // Act: she accepts the leaf, and would go on.
+        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\na\na\n", &mut now);
+
+        // Assert: nothing is recorded on a project the walk is not of, and
+        // the session ends with what happened, without a panic.
+        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
+        assert!(
+            err.contains("the project is no longer of format 2: the session ends here"),
+            "{err}"
+        );
+        assert!(!dir.path().join("records").join("alice.jsonl").exists());
+        assert!(!dir.path().join("approvals").exists());
+        assert_eq!(
+            transcript.matches("fiat:leaf ── pro").count(),
+            1,
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_target_that_changed_sides_while_it_was_on_screen_is_shown_again() {
+        // Arrange: while alice has the leaf on screen as a supporter, the
+        // root lists it as a defeater instead. Its own text is untouched.
+        let supporter = "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        base,\n        leaf\n}\n\n\
+                         fiat base {\n    ```\n    the base\n    ```\n}\n\n\
+                         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
+        let defeater = supporter.replace(
+            "    supporters:\n        base,\n        leaf\n",
+            "    supporters: base\n    defeaters: leaf\n",
+        );
+        let dir = project_of_format_2(supporter);
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(dir.path().join("argument/arg.inka"), &defeater)
+                    .expect("the argument writes");
+            }
+            tick()
+        };
+
+        // Act: she skips the base and accepts the leaf as it was shown;
+        // shown it again, she leaves.
+        let (outcome, transcript, err) = run_session("alice", dir.path(), b"s\na\nq\n", &mut now);
+
+        // Assert: no accept, and no resolved in its place; the leaf is
+        // shown again, on the side it is on now.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains("showing it again as it reads now"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("fiat:leaf ── pro ── unapproved"),
+            "{transcript}"
+        );
+        assert!(transcript.contains("fiat:leaf ── con ── "), "{transcript}");
+        assert!(!transcript.contains("recorded accept"), "{transcript}");
+        assert!(!transcript.contains("recorded resolved"), "{transcript}");
+        assert!(
+            transcript.ends_with("decisions recorded: 0; targets remaining: 3\n"),
+            "{transcript}"
+        );
+        assert!(!dir.path().join("records").join("alice.jsonl").exists());
+    }
+
+    #[test]
+    fn with_all_a_blocked_target_is_not_offered_a_decision() {
+        // Arrange: a fiat whose deadline has passed.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        leaf,\n        old\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat old {\n    ```\n    given until the first phase\n    ```\n    until: M0\n}\n",
+        );
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            text.replace("order = [\"M0\"]", "order = [\"M0\", \"M1\"]")
+                .replace("current = \"M0\"", "current = \"M1\""),
+        )
+        .expect("the manifest writes");
+
+        // Act
+        let (outcome, transcript, err) = session("alice", dir.path(), true, &"s\n".repeat(6));
+
+        // Assert: the two others are walked, and the expired one is not.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(transcript.contains("[1/2] fiat:leaf"), "{transcript}");
+        assert!(transcript.contains("[2/2] objective:root"), "{transcript}");
+        assert!(!transcript.contains("] fiat:old ──"), "{transcript}");
+    }
 }

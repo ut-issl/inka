@@ -23,10 +23,11 @@ use std::path::Path;
 
 use inka_core::graph::Side;
 use inka_core::hash::{StoredView, ViewHash};
+use inka_core::manifest::Format;
 use inka_core::record::v2::{Frontend, Label, Record, RecordId};
 use inka_core::recording::Refusal;
 use inka_core::records::{self, Records};
-use inka_core::review::{self as core_review, DecideError, Operation, Reviewer};
+use inka_core::review::{self as core_review, DecideError, Expected, Operation, Reviewer};
 use inka_core::storage::WorkingTree;
 use inka_core::view::{Deadline, Mode};
 use inka_core::wire::{FailingHold, HoldData, NodeData, Status, ViewDifference};
@@ -99,6 +100,16 @@ enum Tried {
     Lost,
 }
 
+/// What opening a session found to say.
+#[derive(Clone, Copy)]
+struct Opened {
+    /// Whether holds that fail the overall result were listed: those the
+    /// reviewer has abstained on.
+    listed: bool,
+    /// Whether there is such a hold the reviewer is asked about.
+    asked: bool,
+}
+
 /// Where the walk goes after a step.
 #[derive(PartialEq, Eq)]
 enum Flow {
@@ -161,6 +172,11 @@ pub(super) fn run(
     let Some(reading) = read_again(project_dir, request, err, color)? else {
         return Ok(Outcome::Failed);
     };
+    // The first reading after the registration, as every later one: the
+    // words and the records of this walk are those of format 2 only.
+    if reading.argument.view.format != Format::V2 {
+        return fail(NO_LONGER_FORMAT_2, err, color);
+    }
     let mut walk = Walk {
         project_dir,
         request,
@@ -173,9 +189,13 @@ pub(super) fn run(
         failed: 0,
         lost: false,
     };
-    let walked = walk.open(all)?;
-    let flow = walk.holds_without_a_target()?;
-    if flow == Flow::On && !walk.lost {
+    let opened = walk.open(all)?;
+    // The targets are those of the project as it reads after the holds
+    // that fail the overall result were dealt with: a hold reattached there
+    // puts its new node among them.
+    let mut walked = Vec::new();
+    if walk.holds_without_a_target()? == Flow::On && !walk.lost {
+        walked = walk.walked_targets(all, opened)?;
         walk.targets(&walked, all)?;
     }
     let left = walked
@@ -256,30 +276,42 @@ pub fn register(
 
 /// The defeaters of the project at `project_dir` that are not registered,
 /// by id: those a session would place a hold on when it starts. None for a
-/// project of format 1, and none when the project or its records do not
-/// read, which `inka check` reports for itself.
-#[must_use]
-pub fn unregistered(project_dir: &Path) -> Vec<String> {
+/// project of format 1, which has no defeaters, and none when the project
+/// itself does not load, which `inka check` reports for itself.
+///
+/// # Errors
+///
+/// Returns what is wrong with the record store of a project of format 2
+/// when its records do not read: which defeaters they register is then not
+/// known, and is not taken to be all of them.
+pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
     let Ok(argument) = inka_core::argument::load_argument(project_dir) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let format = argument.view.format;
     match records::load(&records::store_dir(project_dir, format), format) {
-        Ok(Records::V2(recorded)) => {
-            core_review::unregistered(&argument.view, &argument.evidence, &recorded)
-        }
-        _ => Vec::new(),
+        Ok(Records::V2(recorded)) => Ok(core_review::unregistered(
+            &argument.view,
+            &argument.evidence,
+            &recorded,
+        )),
+        Ok(Records::V1(_)) => Ok(Vec::new()),
+        Err(error) => Err(error.to_string()),
     }
 }
+
+/// What is said when a session of a project of format 2 finds the project
+/// to be of another format.
+const NO_LONGER_FORMAT_2: &str = "the project is no longer of format 2: the session ends here; \
+                                  start `inka review` again to review it as it is now";
 
 impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     fn screen(&self) -> Screen {
         self.session.screen
     }
 
-    /// Opens the session: says what it will not ask about, and returns the
-    /// targets it will walk, in the order of the review.
-    fn open(&mut self, all: bool) -> io::Result<Vec<String>> {
+    /// Opens the session: says what it will not ask about.
+    fn open(&mut self, all: bool) -> io::Result<Opened> {
         let screen = self.screen();
         let page = &self.reading.page;
         // The holds that fail the overall result and that the reviewer has
@@ -305,6 +337,23 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 self.out,
             )?;
         }
+        let asked = page
+            .snapshot
+            .failing_holds
+            .iter()
+            .flatten()
+            .any(|hold| !hold.abstained);
+        Ok(Opened {
+            listed: !abstained.is_empty(),
+            asked,
+        })
+    }
+
+    /// The targets the session walks, in the order of the review, as the
+    /// reading in hand has them. When there are none and no hold was asked
+    /// about, that is said, once.
+    fn walked_targets(&mut self, all: bool, opened: Opened) -> io::Result<Vec<String>> {
+        let page = &self.reading.page;
         let walked: Vec<String> = if all {
             page.targets.clone()
         } else {
@@ -315,21 +364,15 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 .map(|item| item.id.clone())
                 .collect()
         };
-        let asked = page
-            .snapshot
-            .failing_holds
-            .iter()
-            .flatten()
-            .any(|hold| !hold.abstained);
-        if walked.is_empty() && !asked {
-            if abstained.is_empty() {
-                writeln!(self.out, "nothing needs a decision")?;
-            } else {
+        if walked.is_empty() && !opened.asked {
+            if opened.listed {
                 writeln!(
                     self.out,
                     "no target needs a decision; the argument does not pass while the holds \
                      above stand"
                 )?;
+            } else {
+                writeln!(self.out, "nothing needs a decision")?;
             }
         }
         Ok(walked)
@@ -389,11 +432,20 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// Takes a new reading of the project. When it cannot be read as one to
     /// review, that is said and the session is at its end.
     fn read(&mut self) -> io::Result<()> {
-        if let Some(reading) = read_again(self.project_dir, self.request, self.err, self.color)? {
-            self.reading = reading;
-        } else {
-            self.failed += 1;
-            self.lost = true;
+        match read_again(self.project_dir, self.request, self.err, self.color)? {
+            // The project can become a valid one of another format under
+            // the session. Nothing of this walk is recorded on it.
+            Some(reading) if reading.argument.view.format != Format::V2 => {
+                fail(NO_LONGER_FORMAT_2, self.err, self.color)?;
+                self.err.flush()?;
+                self.failed += 1;
+                self.lost = true;
+            }
+            Some(reading) => self.reading = reading,
+            None => {
+                self.failed += 1;
+                self.lost = true;
+            }
         }
         Ok(())
     }
@@ -405,8 +457,9 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     fn record(
         &mut self,
         mut operation: Operation,
-        expected: Option<ViewHash>,
+        expected: impl Into<Expected>,
     ) -> io::Result<Tried> {
+        let expected = expected.into();
         loop {
             // Where a hold about to be released is in force, read before
             // it ends.
@@ -725,7 +778,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 Judgement::Approve { .. } | Judgement::None => None,
             };
             if let Some(operation) = now {
-                match self.record(operation, shown.hash)? {
+                match self.record(operation, shown.expected())? {
                     Tried::Recorded(records) => placed = records.first().map(Record::id),
                     Tried::Again => continue,
                     Tried::GivenUp | Tried::Failed => return Ok(Flow::On),
@@ -759,7 +812,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 target: target(),
                 comment,
             };
-            match self.record(operation, shown.hash)? {
+            match self.record(operation, shown.expected())? {
                 // The local view is not the one the judgement was made on:
                 // it is shown again, and the judgement asked again.
                 Tried::Again => {}
@@ -967,6 +1020,17 @@ struct Shown {
     judged: bool,
     /// Whether a resolved is offered on it, when it is on the con side.
     takes_resolved: bool,
+}
+
+impl Shown {
+    /// What a judgement on the target is held to: the hash that was on
+    /// screen, and the side, which decides what an approval is.
+    fn expected(&self) -> Expected {
+        Expected {
+            view_hash: self.hash,
+            side: self.side,
+        }
+    }
 }
 
 /// The hash of the local view the page shows for `node`.

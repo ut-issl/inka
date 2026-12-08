@@ -540,10 +540,14 @@ pub fn page(
         reviewer,
     );
     let snapshot = wire::snapshot(argument, &evaluation, &queue, &recorded);
+    // A blocked node takes no record as the argument stands, whatever
+    // blocks it: evidence that is not there, a deadline that has passed.
+    let blocked: HashSet<&str> = queue.blocked.iter().map(|item| item.id.as_str()).collect();
     let targets = leaves_first(view)
         .into_iter()
         .filter(|node| view.format == Format::V1 || node.side.is_some())
         .filter(|node| current_hash(view, node, evidence).is_ok())
+        .filter(|node| !blocked.contains(node.id.as_str()))
         .map(|node| node.id.clone())
         .collect();
     Ok(PageData {
