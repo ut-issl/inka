@@ -32,7 +32,7 @@ use crate::approvals::StoreError;
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
-use crate::hash::{StoredView, ViewHash};
+use crate::hash::{StoredEntry, StoredView, ViewHash};
 use crate::local::LocalContent;
 use crate::manifest::Format;
 use crate::record::Timestamp;
@@ -194,6 +194,100 @@ pub struct NodeData {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub approved_before: Option<StoredView>,
+    /// What differs between `approved_before` and the local view the node
+    /// has now, item by item. Left out when `approved_before` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub changed_since_approved: Option<ViewDifference>,
+}
+
+/// What differs between a local view a reviewer approved and the one the
+/// node has now: every item the view hash covers, each `null` or empty when
+/// it did not change. The kind is not among them: an approval of a node of
+/// another kind is not one of this node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ViewDifference {
+    /// The node's own description.
+    pub description: Option<TextChange>,
+    /// The deadline annotations: `until:` and `promote:`.
+    pub deadline: Option<DeadlineChange>,
+    /// The comments on the node and on its properties, by anchor, in the
+    /// order of the anchors.
+    pub comments: Vec<CommentChange>,
+    /// The entries of `supporters:`.
+    pub supporters: ListChange,
+    /// The entries of `defeaters:`.
+    pub defeaters: ListChange,
+    /// A bind's evidence interface hash.
+    pub interface_hash: Option<HashChange>,
+}
+
+/// A text as it was and as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TextChange {
+    pub before: String,
+    pub now: String,
+}
+
+/// The deadline annotations as they were and as they are; `null` for none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DeadlineChange {
+    pub before: Option<crate::view::Deadline>,
+    pub now: Option<crate::view::Deadline>,
+}
+
+/// An interface hash as it was and as it is; `null` for none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct HashChange {
+    pub before: Option<String>,
+    pub now: Option<String>,
+}
+
+/// The comment at one anchor — `block`, or the name of a property — as it
+/// was and as it is; `null` where there was or is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CommentChange {
+    pub anchor: String,
+    pub before: Option<String>,
+    pub now: Option<String>,
+}
+
+/// The entries of a list that are no longer there and those that are new.
+/// An entry is the description of the listed node and the comment on the
+/// entry: one whose text or comment was edited is a removed entry and an
+/// added one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ListChange {
+    /// As the stored view has them: the text, and no kind or id, which the
+    /// view hash does not cover and the store does not keep.
+    pub removed: Vec<StoredEntry>,
+    pub added: Vec<ListedNow>,
+}
+
+impl ListChange {
+    /// Whether the list is as it was.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.added.is_empty()
+    }
+}
+
+/// An entry a list has now, with the node it lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ListedNow {
+    pub kind: Mode,
+    pub id: String,
+    /// The listed node's description, normalized.
+    pub description: String,
+    /// The comment on the entry; `null` when it has none.
+    pub comment: Option<String>,
 }
 
 /// One hold in force on a node.
@@ -768,6 +862,7 @@ pub(crate) fn snapshot(
                     .then(|| holds_on(&node.id, evaluation, reviewed)),
                 own: reviewed.own.get(&node.id).cloned(),
                 approved_before: reviewed.approved_before.get(&node.id).cloned(),
+                changed_since_approved: reviewed.differences.get(&node.id).cloned(),
             }
         })
         .collect();
@@ -778,15 +873,7 @@ pub(crate) fn snapshot(
         total: count(evaluation.total()),
         nodes,
         roots: view.roots.clone(),
-        unreachable_roots: view
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(index, node)| {
-                relations.parents[*index].is_empty() && !roots.contains(node.id.as_str())
-            })
-            .map(|(_, node)| node.id.clone())
-            .collect(),
+        unreachable_roots: unreachable_roots(view, &relations, &roots),
         order: order
             .iter()
             .map(|&index| view.nodes[index].id.clone())
@@ -820,6 +907,22 @@ pub(crate) fn snapshot(
 /// nodes; one that were would saturate rather than wrap.
 fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// The nodes nothing lists that are no root of the argument, by id.
+fn unreachable_roots(
+    view: &ArgumentView,
+    relations: &Relations,
+    roots: &HashSet<&str>,
+) -> Vec<String> {
+    view.nodes
+        .iter()
+        .enumerate()
+        .filter(|(index, node)| {
+            relations.parents[*index].is_empty() && !roots.contains(node.id.as_str())
+        })
+        .map(|(_, node)| node.id.clone())
+        .collect()
 }
 
 /// The status of a node on `side` that is or is not in a good state, with

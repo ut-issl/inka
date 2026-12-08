@@ -28,8 +28,8 @@ use inka_core::recording::Refusal;
 use inka_core::records::{self, Records};
 use inka_core::review::{self as core_review, DecideError, Operation, Reviewer};
 use inka_core::storage::WorkingTree;
-use inka_core::view::Mode;
-use inka_core::wire::{FailingHold, HoldData, NodeData, Status};
+use inka_core::view::{Deadline, Mode};
+use inka_core::wire::{FailingHold, HoldData, NodeData, Status, ViewDifference};
 
 use super::single::{line_v2, remaining_holds};
 use super::{
@@ -893,8 +893,8 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 own.label.name()
             )?;
         }
-        if let Some(before) = &data.approved_before {
-            for line in difference(&before.description, &node.description) {
+        if let Some(changed) = &data.changed_since_approved {
+            for line in difference(changed) {
                 writeln!(self.out, "  {}", sanitize(&line))?;
             }
             writeln!(self.out)?;
@@ -999,20 +999,116 @@ fn with_comment(mut operation: Operation, reason: String) -> Operation {
     operation
 }
 
-/// The difference between the description the reviewer approved and the one
-/// the node has now, line by line: a line that is gone under `-`, a new one
-/// under `+`, and one that stayed under neither. When the two are the same
-/// text, what changed is elsewhere in the local view, and that is said.
-fn difference(before: &str, now: &str) -> Vec<String> {
+/// What changed in a local view since the reviewer approved it, item by
+/// item, each under its own label: the description and the comments line by
+/// line, the deadline and the interface hash as what was there and what is
+/// there now, and the entries of each list that are gone and that are new.
+/// An item that did not change is left out.
+fn difference(changed: &ViewDifference) -> Vec<String> {
+    let mut lines = vec!["changed since you approved it:".to_owned()];
+    if let Some(description) = &changed.description {
+        lines.push("description:".to_owned());
+        lines.extend(line_by_line(&description.before, &description.now));
+    }
+    if let Some(deadline) = &changed.deadline {
+        let until = |deadline: &Option<Deadline>| {
+            deadline
+                .as_ref()
+                .map_or_else(|| "none".to_owned(), |deadline| deadline.until.clone())
+        };
+        let promote = |deadline: &Option<Deadline>| {
+            deadline
+                .as_ref()
+                .and_then(|deadline| deadline.promote)
+                .map_or("none", Mode::name)
+        };
+        if until(&deadline.before) != until(&deadline.now) {
+            lines.push(format!(
+                "until: was {}, is now {}",
+                until(&deadline.before),
+                until(&deadline.now)
+            ));
+        }
+        if promote(&deadline.before) != promote(&deadline.now) {
+            lines.push(format!(
+                "promote: was {}, is now {}",
+                promote(&deadline.before),
+                promote(&deadline.now)
+            ));
+        }
+    }
+    for comment in &changed.comments {
+        // The anchor is the block, or the property the comment is on.
+        if comment.anchor == "block" {
+            lines.push("comment on the block:".to_owned());
+        } else {
+            lines.push(format!("comment on `{}:`:", comment.anchor));
+        }
+        lines.extend(line_by_line(
+            comment.before.as_deref().unwrap_or_default(),
+            comment.now.as_deref().unwrap_or_default(),
+        ));
+    }
+    for (name, list) in [
+        ("supporters", &changed.supporters),
+        ("defeaters", &changed.defeaters),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        lines.push(format!("{name}:"));
+        for entry in &list.removed {
+            lines.push(format!(
+                "- {}",
+                entry_text(&entry.description, entry.comment.as_deref())
+            ));
+        }
+        for entry in &list.added {
+            lines.push(format!(
+                "+ {}:{} {}",
+                entry.kind.name(),
+                entry.id,
+                entry_text(&entry.description, entry.comment.as_deref())
+            ));
+        }
+    }
+    if let Some(hash) = &changed.interface_hash {
+        let named = |hash: &Option<String>| hash.clone().unwrap_or_else(|| "none".to_owned());
+        lines.push(format!(
+            "interface hash: was {}, is now {}",
+            named(&hash.before),
+            named(&hash.now)
+        ));
+    }
+    lines
+}
+
+/// The most of an entry's text a difference quotes: enough to recognise it.
+const QUOTED: usize = 60;
+
+/// A listed entry as a difference shows it: the start of the listed node's
+/// description, in quotes, and the comment on the entry when it has one.
+fn entry_text(description: &str, comment: Option<&str>) -> String {
+    let first = description.lines().next().unwrap_or_default();
+    let cut = first.chars().count() > QUOTED || description.lines().nth(1).is_some();
+    let mut quoted: String = first.chars().take(QUOTED).collect();
+    if cut {
+        quoted.push('…');
+    }
+    match comment {
+        Some(comment) => format!(
+            "\"{quoted}\" (comment: {})",
+            comment.lines().collect::<Vec<_>>().join(" ")
+        ),
+        None => format!("\"{quoted}\""),
+    }
+}
+
+/// Two texts line by line: a line that is gone under `-`, a new one under
+/// `+`, and one that stayed under neither.
+fn line_by_line(before: &str, now: &str) -> Vec<String> {
     let old: Vec<&str> = before.lines().collect();
     let new: Vec<&str> = now.lines().collect();
-    if old == new {
-        return vec![
-            "changed since you approved it: the description is the one you approved; what it \
-             lists, or a comment, has changed"
-                .to_owned(),
-        ];
-    }
     // The longest common subsequence of the lines, by the table of its
     // lengths over the suffixes.
     let mut common = vec![vec![0usize; new.len() + 1]; old.len() + 1];
@@ -1025,7 +1121,7 @@ fn difference(before: &str, now: &str) -> Vec<String> {
             };
         }
     }
-    let mut lines = vec!["changed since you approved it:".to_owned()];
+    let mut lines = Vec::new();
     let (mut i, mut j) = (0, 0);
     while i < old.len() || j < new.len() {
         if i < old.len() && j < new.len() && old[i] == new[j] {

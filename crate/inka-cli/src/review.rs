@@ -3625,8 +3625,8 @@ fiat leaf {
         assert!(alice.contains("fiat:leaf ── pro ── stale ─"), "{alice}");
         assert!(
             alice.contains(
-                "  changed since you approved it:\n    first line\n  - second line\n  + another \
-                 second line\n    third line\n  + a fourth\n"
+                "  changed since you approved it:\n  description:\n    first line\n  - second \
+                 line\n  + another second line\n    third line\n  + a fourth\n\n"
             ),
             "{alice}"
         );
@@ -3674,6 +3674,135 @@ fiat leaf {
         );
         let written = records_of(dir.path(), "alice");
         assert_eq!(written.len(), 1);
+    }
+
+    /// What a session of `approver` says has changed on the target `id`
+    /// since they approved it: the lines under the heading, without their
+    /// indent.
+    fn changed_on(approver: &str, dir: &Path, id: &str) -> Vec<String> {
+        let (_, transcript, _) = session(approver, dir, false, &"s\n".repeat(12));
+        let (_, from) = transcript
+            .split_once(&format!(":{id} ── "))
+            .unwrap_or_else(|| panic!("`{id}` is walked in:\n{transcript}"));
+        let (_, from) = from
+            .split_once("  changed since you approved it:\n")
+            .unwrap_or_else(|| panic!("`{id}` is shown with what changed in:\n{transcript}"));
+        from.lines()
+            .take_while(|line| !line.is_empty())
+            .map(|line| line.strip_prefix("  ").unwrap_or(line).to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn what_changed_since_an_approval_is_shown_item_by_item() {
+        // Arrange: alice accepts every target; then each item the view hash
+        // covers changes on one of them.
+        let before = "// why the root is claimed\n\
+             objective root {\n    ```\n    the root claim\n    ```\n    \
+             // the grounds\n    supporters:\n        // the main one\n        leaf,\n        twin\n}\n\n\
+             fiat leaf {\n    ```\n    the leaf is given\n    ```\n    until: M0\n}\n\n\
+             fiat twin {\n    ```\n    the twin is given\n    it has two lines\n    ```\n}\n\n\
+             fiat extra {\n    ```\n    the extra is given\n    ```\n}\n\n\
+             objective tests {\n    ```\n    it is tested\n    ```\n    supporters:\n        tested,\n        extra\n}\n\n\
+             bind tested {\n    ```\n    the margin holds\n    ```\n    test: \"margin::holds\"\n}\n";
+        let dir = project_of_format_2(before);
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            format!(
+                "{}\n[evidence]\nfiles = [\"evidence.json\"]\n",
+                text.replace("order = [\"M0\"]", "order = [\"M0\", \"M1\"]")
+            ),
+        )
+        .expect("the manifest writes");
+        let evidence = |body: &str| {
+            fs::write(
+                dir.path().join("evidence.json"),
+                format!(
+                    r#"{{"v": 1, "tests": [{{"id": "margin::holds", "body": "{body}", "executions": [{{"case": "default", "outcome": "pass"}}]}}]}}"#
+                ),
+            )
+            .expect("the evidence writes");
+        };
+        evidence("fn holds() {}");
+        let (_, first, _) = session("alice", dir.path(), false, &"a\n".repeat(10));
+        assert!(
+            first.contains("recorded accept of objective:root"),
+            "{first}"
+        );
+        assert!(first.contains("recorded accept of bind:tested"), "{first}");
+
+        // Act: the root loses a supporter and gains one, its comments
+        // change, and a defeater is added; the leaf's deadline changes; the
+        // evidence of the bind changes.
+        let after = before
+            .replace(
+                "// why the root is claimed",
+                "// why the root is claimed at all",
+            )
+            .replace("// the grounds\n", "")
+            .replace(
+                "        // the main one\n        leaf,\n        twin\n",
+                "        // still the main one\n        leaf,\n        extra\n",
+            )
+            .replace(
+                "        extra\n}\n\nfiat leaf",
+                "        extra\n    defeaters:\n        // new\n        other_doubt\n}\n\nfiat leaf",
+            )
+            .replace("    until: M0\n", "    until: M1\n    promote: bind\n")
+            + "\nfiat other_doubt {\n    ```\n    nothing shows the root\n    ```\n}\n";
+        fs::write(dir.path().join("argument/arg.inka"), after).expect("the argument writes");
+        evidence("fn holds() { assert!(true) }");
+
+        // Assert: each item under its own label, with what was there and
+        // what is there now; an item that did not change is not named.
+        let root = changed_on("alice", dir.path(), "root");
+        assert_eq!(
+            root,
+            [
+                "comment on the block:",
+                "- why the root is claimed",
+                "+ why the root is claimed at all",
+                "comment on `supporters:`:",
+                "- the grounds",
+                "supporters:",
+                "- \"the leaf is given\" (comment: the main one)",
+                "- \"the twin is given…\"",
+                "+ fiat:leaf \"the leaf is given\" (comment: still the main one)",
+                "+ fiat:extra \"the extra is given\"",
+                "defeaters:",
+                "+ fiat:other_doubt \"nothing shows the root\" (comment: new)",
+            ],
+            "{root:#?}"
+        );
+        assert_eq!(
+            changed_on("alice", dir.path(), "leaf"),
+            ["until: was M0, is now M1", "promote: was none, is now bind"]
+        );
+        let tested = changed_on("alice", dir.path(), "tested");
+        assert_eq!(tested.len(), 1, "{tested:#?}");
+        let (was, now) = tested[0]
+            .strip_prefix("interface hash: was sha256:")
+            .expect("the label and the hash that was there")
+            .split_once(", is now ")
+            .expect("two hashes");
+        assert_ne!(was, now);
+        // A deadline that is taken away, and a description beside it.
+        let gone = fs::read_to_string(dir.path().join("argument/arg.inka"))
+            .expect("the argument reads")
+            .replace("    until: M1\n    promote: bind\n", "")
+            .replace("the leaf is given\n", "the leaf is given, more or less\n");
+        fs::write(dir.path().join("argument/arg.inka"), gone).expect("the argument writes");
+        assert_eq!(
+            changed_on("alice", dir.path(), "leaf"),
+            [
+                "description:",
+                "- the leaf is given",
+                "+ the leaf is given, more or less",
+                "until: was M0, is now none",
+            ]
+        );
     }
 
     #[test]

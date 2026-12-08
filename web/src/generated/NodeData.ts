@@ -7,6 +7,7 @@ import type { ReviewState } from "./ReviewState";
 import type { Side } from "./Side";
 import type { Status } from "./Status";
 import type { StoredView } from "./StoredView";
+import type { ViewDifference } from "./ViewDifference";
 
 /**
  * One node with everything any surface shows of it.
@@ -83,4 +84,9 @@ own?: OwnJudgement,
  * it reads: what a review shows the difference from. Left out
  * otherwise.
  */
-approved_before?: StoredView, };
+approved_before?: StoredView,
+/**
+ * What differs between `approved_before` and the local view the node
+ * has now, item by item. Left out when `approved_before` is.
+ */
+changed_since_approved?: ViewDifference, };

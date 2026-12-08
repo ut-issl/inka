@@ -146,10 +146,21 @@ a project of format 2. A record made in it has the `frontend` value `review`.
 - The hold a reviewer has just placed in step 2 is not one that was already there, and is not shown to them
   in step 3. A hold they have abstained on is not shown either, also after the text of its node has changed,
   until it is released.
-- A target the reviewer approved in an earlier version is shown with what changed: under the local view, the
-  description they approved and the one it has now, line by line, a line that is gone under `-` and a new one
-  under `+`. When the description is the same, it says that what changed is in what the node lists or in a
-  comment.
+- A target the reviewer approved in an earlier version is shown with what changed, under the local view,
+  item by item over everything the view hash covers. Each item that changed has its own label, and one that
+  did not is left out:
+  - `description:` — the description they approved and the one it has now, line by line: a line that is
+    gone under `-`, a new one under `+`, one that stayed under neither.
+  - `until:` and `promote:` — what was there and what is there now, `none` for an annotation that is not
+    there: `until: was M0, is now M1`.
+  - `` comment on the block: `` and `` comment on `supporters:`: `` — the comment at each anchor, line by
+    line as the description is.
+  - `supporters:` and `defeaters:` — the entries that are gone under `-` and those that are new under `+`.
+    A new entry is shown with its kind and id and the start of its text, and its comment when it has one:
+    `+ fiat:extra "the extra is given" (comment: new)`. An entry that is gone is shown by its text alone:
+    the stored view holds the text of what was listed and not its id. An entry whose text or comment was
+    edited is one entry gone and one new.
+  - `interface hash:` — for a bind, the hash that was there and the one that is there now.
 - A decision is recorded only on the local view that was on screen. When the project has changed since —
   by an edit, or by a record someone else wrote — nothing is recorded, that is said, and the target is shown
   again as it reads now. That is not a failure.

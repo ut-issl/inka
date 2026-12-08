@@ -576,6 +576,95 @@ pub(crate) struct Reviewed {
     /// when that is not the one it has now and they have not judged it as
     /// it reads now.
     pub approved_before: HashMap<String, StoredView>,
+    /// What differs between that view and the one the node has now, by id.
+    pub differences: HashMap<String, wire::ViewDifference>,
+}
+
+/// What differs between `before`, a local view as it was stored, and the
+/// local view `node` has now: item by item, over everything the view hash
+/// covers. `None` when the node has no local view to compare.
+fn difference(
+    before: &StoredView,
+    view: &ArgumentView,
+    node: &ViewNode,
+    evidence: &EvidenceSet,
+) -> Option<wire::ViewDifference> {
+    let now = current_local(view, node, evidence).ok()?.stored();
+    // The entries a list has now, each with the node it lists.
+    let listed = |entries: Vec<(&String, Option<&String>)>| -> Vec<wire::ListedNow> {
+        entries
+            .into_iter()
+            .filter_map(|(id, comment)| {
+                let listed = view.node(id)?;
+                Some(wire::ListedNow {
+                    kind: listed.mode,
+                    id: listed.id.clone(),
+                    description: crate::normalize::description(&listed.description),
+                    comment: comment.filter(|comment| !comment.is_empty()).cloned(),
+                })
+            })
+            .collect()
+    };
+    // What is on one side of a list and not on the other, an entry being
+    // its text and its comment, counted as often as it is there.
+    let list = |before: &[crate::hash::StoredEntry], now: Vec<wire::ListedNow>| {
+        let mut removed: Vec<crate::hash::StoredEntry> = before.to_vec();
+        let mut added = Vec::new();
+        for entry in now {
+            match removed.iter().position(|old| {
+                old.description == entry.description && old.comment == entry.comment
+            }) {
+                Some(same) => {
+                    removed.remove(same);
+                }
+                None => added.push(entry),
+            }
+        }
+        wire::ListChange { removed, added }
+    };
+    let anchors: std::collections::BTreeSet<&String> =
+        before.comments.keys().chain(now.comments.keys()).collect();
+    Some(wire::ViewDifference {
+        description: (before.description != now.description).then(|| wire::TextChange {
+            before: before.description.clone(),
+            now: now.description.clone(),
+        }),
+        deadline: (before.deadline != now.deadline).then(|| wire::DeadlineChange {
+            before: before.deadline.clone(),
+            now: now.deadline.clone(),
+        }),
+        comments: anchors
+            .into_iter()
+            .filter(|anchor| before.comments.get(*anchor) != now.comments.get(*anchor))
+            .map(|anchor| wire::CommentChange {
+                anchor: anchor.clone(),
+                before: before.comments.get(anchor).cloned(),
+                now: now.comments.get(anchor).cloned(),
+            })
+            .collect(),
+        supporters: list(
+            &before.supporters,
+            listed(
+                node.children
+                    .iter()
+                    .map(|id| (id, node.comments.children.get(id)))
+                    .collect(),
+            ),
+        ),
+        defeaters: list(
+            &before.defeaters,
+            listed(
+                node.defeaters
+                    .iter()
+                    .map(|entry| (&entry.id, entry.comment.as_ref()))
+                    .collect(),
+            ),
+        ),
+        interface_hash: (before.interface_hash != now.interface_hash).then(|| wire::HashChange {
+            before: before.interface_hash.clone(),
+            now: now.interface_hash.clone(),
+        }),
+    })
 }
 
 fn reviewed(
@@ -627,6 +716,9 @@ fn reviewed(
             counting::approved_before(records, node.mode, &node.id, hash, reviewer)
                 .and_then(|record| stored(record.view_hash()))
         {
+            if let Some(changed) = difference(&view, &argument.view, node, &argument.evidence) {
+                found.differences.insert(node.id.clone(), changed);
+            }
             found.approved_before.insert(node.id.clone(), view);
         }
     }
