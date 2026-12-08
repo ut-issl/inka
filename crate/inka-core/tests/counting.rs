@@ -969,6 +969,21 @@ fn an_accept_a_resolved_an_abstain_and_a_new_hold_leave_a_hold_in_force() {
     project.approve("carol", "doubt");
     project.approve("dave", "leaf");
     project.approve("dave", "doubt");
+    // Assert: the approvals lift nothing, the holder's own included. Both
+    // holds are in force as soon as the approvals are written — looked at
+    // here, before an abstain could put back what an approval had hidden.
+    let after_the_approvals = project.evaluate();
+    let in_force: Vec<&str> = after_the_approvals
+        .holds
+        .iter()
+        .map(|hold| hold.id.as_str())
+        .collect();
+    assert_eq!(
+        in_force,
+        [on_leaf.id().to_string(), on_doubt.id().to_string()]
+    );
+    assert_eq!(on_hold(&after_the_approvals), ["doubt", "leaf"]);
+
     for hold in [&on_leaf, &on_doubt] {
         project.append(RecordFields {
             label: Label::Abstain,
