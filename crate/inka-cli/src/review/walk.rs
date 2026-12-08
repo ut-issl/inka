@@ -592,7 +592,13 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                                     to,
                                     comment,
                                 };
-                                match self.record(operation, expected)? {
+                                // The destination as it was offered: its hash, and
+                                // the side of the hold, which it is on.
+                                let shown = Expected {
+                                    view_hash: expected,
+                                    side: Some(hold.side),
+                                };
+                                match self.record(operation, shown)? {
                                     Tried::Again => continue,
                                     Tried::Lost => return Ok(Flow::Quit),
                                     _ => break,
