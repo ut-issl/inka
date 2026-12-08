@@ -31,12 +31,12 @@
 
 use std::collections::BTreeMap;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::ast::{
     Block, Comment, Deadline as AstDeadline, FiatPromoteTarget, ObjectivePromoteTarget, SourceRef,
 };
-use crate::graph::{EdgeKind, Graph, NodeId};
+use crate::graph::{EdgeKind, Graph, NodeId, Side};
 use crate::interpolate::RenderedDescription;
 use crate::manifest::Format;
 use crate::normalize;
@@ -47,7 +47,7 @@ use crate::source::SourceMap;
 ///
 /// Doubles as the promotion target of a deadline: `promote:` names the mode a
 /// node is to become, and the modes it may name are a subset of these.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Mode {
@@ -91,7 +91,8 @@ pub struct Evidence {
 }
 
 /// An `until:` annotation with its optional promotion target.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Deadline {
     /// Phase after which approvals for this node no longer count.
     pub until: String,
@@ -117,6 +118,16 @@ pub enum Property {
 }
 
 impl Property {
+    /// Every property, in the order the type declares them.
+    pub const ALL: [Property; 6] = [
+        Property::Children,
+        Property::Defeaters,
+        Property::Test,
+        Property::Veriq,
+        Property::Until,
+        Property::Promote,
+    ];
+
     /// The property's name in a project of format 1, which is the anchor
     /// name the hash v1 reads: the DSL's spelling, but for `supporters:`,
     /// which is `children` here.
@@ -175,6 +186,10 @@ pub struct ViewNode {
     pub children: Vec<String>,
     /// The block's defeaters, in the order it declares them.
     pub defeaters: Vec<ListedDefeater>,
+    /// The side the block is on, as [`Graph::side`] answers it: `None` when
+    /// no objective reaches the block. A checked argument has no block on
+    /// both sides.
+    pub side: Option<Side>,
     pub comments: NodeComments,
 }
 
@@ -304,6 +319,7 @@ fn project_node(graph: &Graph<'_>, source_map: &SourceMap, node: NodeId) -> View
                 comment: entry.comment.as_ref().map(Comment::text),
             })
             .collect(),
+        side: graph.side(node),
         comments: comments_of(block),
     }
 }

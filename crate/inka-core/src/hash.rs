@@ -98,10 +98,11 @@
 //!
 //! This layout is frozen by the golden vectors under `tests/golden/hash/v2/`.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::str::FromStr;
 
-use serde::{Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use sha2::{Digest, Sha256};
 
 use crate::manifest::Format;
@@ -421,6 +422,46 @@ impl<'a> LocalView<'a> {
             .in_format(view.format))
     }
 
+    /// The components of this local view in the form they are stored in
+    /// beside the records. They are the components of the v2 layout,
+    /// whatever format the view is in: only a project of format 2 stores
+    /// them.
+    #[must_use]
+    pub fn stored(&self) -> StoredView {
+        let entries = |entries: &[ChildContract<'_>]| -> Vec<StoredEntry> {
+            sorted_entries(entries)
+                .into_iter()
+                .map(|(description, comment)| StoredEntry {
+                    description,
+                    comment: (!comment.is_empty()).then(|| comment.to_owned()),
+                })
+                .collect()
+        };
+        let mut comments = BTreeMap::new();
+        if let Some(node) = self.comments {
+            if let Some(block) = &node.block {
+                comments.insert("block".to_owned(), block.clone());
+            }
+            for (property, text) in &node.properties {
+                comments.insert(property.name_in(Format::V2).to_owned(), text.clone());
+            }
+        }
+        let (supporters, interface_hash) = match &self.discharge {
+            Discharge::Decomposition(supporters) => (entries(supporters), None),
+            Discharge::Evidence(interface) => (Vec::new(), Some(interface.to_string())),
+            Discharge::Assertion => (Vec::new(), None),
+        };
+        StoredView {
+            kind: self.mode,
+            description: normalize::description(self.description),
+            deadline: self.deadline.cloned(),
+            comments,
+            supporters,
+            defeaters: entries(&self.defeaters),
+            interface_hash,
+        }
+    }
+
     /// Computes the view hash, under the layout of the view's format: v1
     /// for format 1, v2 for format 2.
     ///
@@ -496,6 +537,128 @@ impl<'a> LocalView<'a> {
 
         ViewHash(Sha256::digest(preimage.finish()).into())
     }
+}
+
+/// The components a v2 view hash is computed from, as they are stored beside
+/// the records: `records/views/<hash in hex>.json`.
+///
+/// A record names a hash, which says which text was judged only to someone
+/// who still has that text. This is the text: enough to read what the
+/// judgement was made on, and enough to recompute the hash, so a stored view
+/// whose content does not match its name can be told.
+///
+/// The form is the canonical one — descriptions normalized, each list in the
+/// order the hash reads it — so one hash has one stored form. The text is the
+/// text after interpolation: a value used in it stays in the store when it is
+/// taken out of the argument.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredView {
+    /// The mode of the node, which selects the domain tag.
+    pub kind: Mode,
+    /// The node's own description, normalized.
+    pub description: String,
+    /// The deadline annotations, when the node has any.
+    pub deadline: Option<Deadline>,
+    /// The comments on the node and its properties, by anchor: `block`, or
+    /// the property name the v2 layout hashes.
+    pub comments: BTreeMap<String, String>,
+    /// The entries of `supporters:`; empty on a bind and a fiat.
+    pub supporters: Vec<StoredEntry>,
+    /// The entries of `defeaters:`.
+    pub defeaters: Vec<StoredEntry>,
+    /// A bind's evidence interface hash, as `sha256:<hex>`; `null` otherwise.
+    pub interface_hash: Option<String>,
+}
+
+/// One list entry of a [`StoredView`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StoredEntry {
+    /// The listed node's description, normalized.
+    pub description: String,
+    /// The comment on the entry; `null` when it has none.
+    pub comment: Option<String>,
+}
+
+/// Stored components that are not those of any local view.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StoredViewError {
+    #[error("`{0}` is not an anchor a comment attaches to")]
+    UnknownAnchor(String),
+    #[error("a {} takes no supporters", .0.name())]
+    UnexpectedSupporters(Mode),
+    #[error("a bind is hashed with its evidence interface hash, and no other kind has one")]
+    InterfaceHash,
+    #[error(transparent)]
+    Digest(#[from] InvalidDigest),
+}
+
+impl StoredView {
+    /// The v2 view hash of the stored components: what the file that holds
+    /// them is named after.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`StoredViewError`] when the components are not those of a
+    /// local view: an anchor no comment attaches to, supporters on a bind or
+    /// a fiat, an interface hash anywhere but on a bind.
+    pub fn view_hash(&self) -> Result<ViewHash, StoredViewError> {
+        let mut comments = NodeComments::default();
+        for (anchor, text) in &self.comments {
+            if anchor == "block" {
+                comments.block = Some(text.clone());
+                continue;
+            }
+            let property = Property::ALL
+                .into_iter()
+                .find(|property| property.name_in(Format::V2) == anchor)
+                .ok_or_else(|| StoredViewError::UnknownAnchor(anchor.clone()))?;
+            comments.properties.insert(property, text.clone());
+        }
+        let deadline = self.deadline.as_ref();
+        let interface = self
+            .interface_hash
+            .as_deref()
+            .map(str::parse::<InterfaceHash>)
+            .transpose()?;
+        let local = match (self.kind, interface) {
+            (Mode::Bind, Some(interface)) => {
+                LocalView::bind(&self.description, deadline, interface)
+            }
+            (Mode::Bind, None) | (_, Some(_)) => return Err(StoredViewError::InterfaceHash),
+            (Mode::Fiat, None) => LocalView::fiat(&self.description, deadline),
+            (Mode::Objective, None) => LocalView::objective(
+                &self.description,
+                deadline,
+                stored_contracts(&self.supporters),
+            ),
+            (Mode::Structure, None) => LocalView::structure(
+                &self.description,
+                deadline,
+                stored_contracts(&self.supporters),
+            ),
+        };
+        if matches!(self.kind, Mode::Bind | Mode::Fiat) && !self.supporters.is_empty() {
+            return Err(StoredViewError::UnexpectedSupporters(self.kind));
+        }
+        Ok(local
+            .with_comments(&comments)
+            .with_defeaters(stored_contracts(&self.defeaters))
+            .in_format(Format::V2)
+            .view_hash())
+    }
+}
+
+/// The entries of a stored list as the hash reads them.
+fn stored_contracts(entries: &[StoredEntry]) -> Vec<ChildContract<'_>> {
+    entries
+        .iter()
+        .map(|entry| ChildContract {
+            description: &entry.description,
+            comment: entry.comment.as_deref().unwrap_or(""),
+        })
+        .collect()
 }
 
 /// A local view that could not be assembled from a projected node.
@@ -1046,6 +1209,7 @@ mod tests {
                     deadline: None,
                     children: Vec::new(),
                     defeaters: Vec::new(),
+                    side: None,
                     comments: NodeComments::default(),
                 },
                 ViewNode {
@@ -1058,6 +1222,7 @@ mod tests {
                     deadline: None,
                     children: vec!["leaf".to_owned()],
                     defeaters: Vec::new(),
+                    side: None,
                     comments: NodeComments {
                         children: BTreeMap::from([("leaf".to_owned(), "why".to_owned())]),
                         ..NodeComments::default()

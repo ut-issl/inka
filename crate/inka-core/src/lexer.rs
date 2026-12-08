@@ -233,6 +233,7 @@ impl<'a> Lexer<'a> {
         self.token(start, self.offset, kind)
     }
 
+    /// Reads a tag: `#` and its name, which is what [`is_tag_name`] takes.
     fn lex_tag(&mut self) -> Result<Token, LexError> {
         let start = self.offset;
         self.offset += 1;
@@ -415,6 +416,16 @@ fn is_closing_fence(line: &str, minimum_length: usize) -> bool {
 
 fn is_ident_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_'
+}
+
+/// Whether `text` is the name of a tag, without its `#`: one or more of the
+/// characters that continue an identifier. A tag need not start as an
+/// identifier does — `#2fa` and `#-legacy` are tags — so this is the rule to
+/// hold a tag to wherever one is written down, and the one the lexer reads
+/// a tag by.
+#[must_use]
+pub fn is_tag_name(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(is_ident_continue)
 }
 
 fn is_ident_continue(byte: u8) -> bool {

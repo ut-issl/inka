@@ -607,6 +607,7 @@ mod tests {
             deadline: None,
             children: children.iter().map(|&child| child.to_owned()).collect(),
             defeaters: Vec::new(),
+            side: None,
             comments: NodeComments::default(),
         }
     }

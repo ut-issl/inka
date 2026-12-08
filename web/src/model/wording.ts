@@ -132,6 +132,8 @@ function blockedReason(reason: BlockedReason): string {
       return 'veriq evidence is not evaluated yet'
     case 'until_expired':
       return `approvals no longer count: the current phase is past until:${reason.until}`
+    case 'on_neither_side':
+      return 'no objective reaches it, so it is on neither side and takes no record'
   }
 }
 

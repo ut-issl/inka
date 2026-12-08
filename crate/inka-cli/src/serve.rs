@@ -242,7 +242,22 @@ pub fn run(
         return Ok(Outcome::Failed);
     }
 
-    if load_project_view(project_dir, err, color)?.is_none() {
+    // Where decisions are recorded follows the project's format, which is
+    // known only while the project checks.
+    // The directory records go to, and the file in it that is the
+    // reviewer's, which under format 2 may spell their name in another case.
+    let store = load_project_view(project_dir, err, color)?.map(|argument| {
+        let format = argument.view.format;
+        let file = options.reviewer.as_ref().map(|reviewer| {
+            inka_core::records::file_stem(
+                &inka_core::records::store_dir(project_dir, format),
+                format,
+                &reviewer.approver,
+            )
+        });
+        (inka_core::records::store_name(format), file)
+    });
+    if store.is_none() {
         writeln!(
             err,
             "warning: the project does not check; the page shows these findings until it does"
@@ -292,11 +307,18 @@ pub fn run(
             None => None,
         };
         if let Some(recording) = &recording {
-            writeln!(
-                err,
-                "inka serve: recording decisions as `{}` in approvals/{}.jsonl",
-                recording.approver, recording.approver
-            )?;
+            match &store {
+                Some((store, Some(file))) => writeln!(
+                    err,
+                    "inka serve: recording decisions as `{}` in {store}/{file}.jsonl",
+                    recording.approver
+                )?,
+                _ => writeln!(
+                    err,
+                    "inka serve: recording decisions as `{}`",
+                    recording.approver
+                )?,
+            }
         }
         let app = router(
             App {

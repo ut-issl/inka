@@ -266,6 +266,24 @@ pub enum StoreError {
         line: usize,
         message: String,
     },
+    #[error("{}: not a stored local view: {message}", path.display())]
+    MalformedView { path: PathBuf, message: String },
+    /// The file under the name of a view to store does not hold that view.
+    /// It is left as it is: a stored view is never rewritten.
+    #[error(
+        "{}: the stored local view does not match its name: {message}; nothing was recorded, \
+         and a stored view is never rewritten",
+        path.display()
+    )]
+    BrokenView { path: PathBuf, message: String },
+    /// A view handed over to be stored is not the one its hash names: it
+    /// does not hash to it, or is no local view at all. Nothing was written.
+    #[error(
+        "{}: the local view to store there does not hash to that name: {message}; nothing \
+         was recorded",
+        path.display()
+    )]
+    MismatchedView { path: PathBuf, message: String },
     #[error(
         "{}:{line}: record names approver `{found}` but the file belongs to `{expected}`",
         path.display()

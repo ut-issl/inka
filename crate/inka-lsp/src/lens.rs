@@ -12,10 +12,10 @@ use std::path::Path;
 
 use lsp_types::{CodeLens, Command, Range};
 
-use inka_core::approvals::{self, APPROVALS_DIR};
 use inka_core::eval::{Blame, evaluate};
 use inka_core::graph::Graph;
 use inka_core::project::Project;
+use inka_core::records;
 use inka_core::source::FileId;
 use inka_core::view::ArgumentView;
 
@@ -30,8 +30,9 @@ pub fn lenses(root: &Path, project: &Project, file: FileId) -> Option<Vec<CodeLe
     let source = project.source_map.file(file)?;
     let graph = Graph::build(&project.blocks).ok()?;
     let view = ArgumentView::of_project(project, &graph);
-    let records = match approvals::load_dir(&root.join(APPROVALS_DIR)) {
-        Ok(records) => records,
+    let format = project.format();
+    let records = match records::load(&records::store_dir(root, format), format) {
+        Ok(loaded) => loaded.counted,
         // A record store that cannot be read is one loud lens, not a guess:
         // judging without the records would misreport every node.
         Err(error) => return Some(vec![note(format!("approvals unreadable: {error}"))]),

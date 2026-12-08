@@ -26,12 +26,16 @@ use serde::{Deserialize, Serialize};
 // The tests read the store directly, through `super::*`.
 #[cfg(test)]
 use crate::approvals;
-use crate::approvals::{APPROVALS_DIR, StoreError};
+#[cfg(test)]
+use crate::approvals::APPROVALS_DIR;
+use crate::approvals::StoreError;
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, Evaluation};
 use crate::hash::ViewHash;
 use crate::local::LocalContent;
 use crate::record::Timestamp;
+use crate::record::v2::Frontend;
+use crate::records;
 use crate::review::{
     self, BlockedReason, DecideError, Decision, QueueState, ReviewQueue, Reviewer, current_hash,
 };
@@ -352,10 +356,10 @@ pub fn decide_with<S: Storage>(
     let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
-    let approvals_dir = project_dir.join(APPROVALS_DIR);
+    let approvals_dir = records::store_dir(project_dir, argument.view.format);
     // Read for the state: a decision is conditional on the records it was
     // made beside, whoever wrote them.
-    if let Err(error) = review::check_store(&approvals_dir, storage) {
+    if let Err(error) = review::check_store(&approvals_dir, argument.view.format, storage) {
         return refused(error.to_string());
     }
     // The write is conditional on the state as these reads left it. A
@@ -369,6 +373,8 @@ pub fn decide_with<S: Storage>(
         approver,
         key_id,
         phase: &argument.manifest.phases.current,
+        // The one front end that records through this function.
+        frontend: Frontend::Serve,
     };
     let decision = match request.decision {
         DecisionData::Approve { comment } => Decision::Approve { comment },
@@ -418,12 +424,8 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
             });
         }
     };
-    match review::page(
-        &argument,
-        &project_dir.join(APPROVALS_DIR),
-        &DiskText,
-        reviewer,
-    ) {
+    let store = records::store_dir(project_dir, argument.view.format);
+    match review::page(&argument, &store, &DiskText, reviewer) {
         Ok(page) => Page::Argument(page.snapshot),
         Err(error) => rejected(&argument, &error.to_string()),
     }
@@ -792,6 +794,7 @@ mod tests {
             approver: "iwata",
             key_id: None,
             phase: "M1",
+            frontend: crate::record::v2::Frontend::Serve,
         };
         for target in targets {
             record(
@@ -905,6 +908,7 @@ mod tests {
                 approver: "iwata",
                 key_id: None,
                 phase: "M1",
+                frontend: crate::record::v2::Frontend::Serve,
             },
             &argument.view,
             &argument.evidence,
@@ -1033,6 +1037,7 @@ mod tests {
                 approver: "iwata",
                 key_id: None,
                 phase: "M1",
+                frontend: crate::record::v2::Frontend::Serve,
             },
             &argument.view,
             &argument.evidence,

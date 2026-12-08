@@ -20,6 +20,9 @@ ArgumentView {
                 "browser_review_sound",
             ],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -43,6 +46,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: Some(
                     "approver_unforgeable is the value-interpolation example; sig_scheme is defined\nin values.toml. Contracts are hashed after interpolation, so changing the value\nprecisely invalidates this approval and the parent's structure approval.",
@@ -61,6 +67,9 @@ ArgumentView {
             deadline: None,
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -84,6 +93,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -100,6 +112,9 @@ ArgumentView {
             deadline: None,
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -121,6 +136,9 @@ ArgumentView {
                 "web_only_own_pages_record",
             ],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: Some(
                     "Reviewing in the browser (docs/en/design/web-ui.md): `inka serve --as` records\nthe same record `inka review` writes. The four leaves are the conditions the\ndesign puts on that; each is covered by tests today and is to be bound to them.",
@@ -142,6 +160,9 @@ ArgumentView {
                 "approvers_follow_norm",
             ],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -161,6 +182,9 @@ ArgumentView {
                 "surface_edits_free",
             ],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -184,6 +208,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -200,6 +227,9 @@ ArgumentView {
             deadline: None,
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -221,6 +251,9 @@ ArgumentView {
             deadline: None,
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: Some(
                     "The first real CI bind (#75): the broad soundness claim above stays a\nfiat, while this narrow slice of it is established through evidence the\nRust adapter emitted from an actual test run and capsula delivered.",
@@ -239,6 +272,9 @@ ArgumentView {
             deadline: None,
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -260,6 +296,9 @@ ArgumentView {
                 "truth_validity_separated",
             ],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -280,6 +319,9 @@ ArgumentView {
                 "hash_vectors_replay",
             ],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -296,6 +338,9 @@ ArgumentView {
             deadline: None,
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: Some(
                     "labels_cover_reality is the markdown-description example.\nFence content is hashed near-verbatim: newlines are part of the contract.",
@@ -321,6 +366,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -344,6 +392,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {
@@ -369,6 +420,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {
@@ -394,6 +448,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -417,6 +474,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: Some(
                     "Bind to policy parser + eval tests.",
@@ -442,6 +502,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: Some(
                     "Bind once the approve session lands.",
@@ -466,6 +529,9 @@ ArgumentView {
                 "git_hosting_intact",
             ],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -485,6 +551,9 @@ ArgumentView {
                 "id_not_in_contract",
             ],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -503,6 +572,9 @@ ArgumentView {
                 "local_view_hash_sound",
             ],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -523,6 +595,9 @@ ArgumentView {
                 "assumptions_surfaced",
             ],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -546,6 +621,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -569,6 +647,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: Some(
                     "Bind to the decision tests of `inka serve`.",
@@ -594,6 +675,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -617,6 +701,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: None,
                 properties: {},
@@ -640,6 +727,9 @@ ArgumentView {
             ),
             children: [],
             defeaters: [],
+            side: Some(
+                Pro,
+            ),
             comments: NodeComments {
                 block: Some(
                     "Bind to the review-surface browser tests.",

@@ -1,0 +1,673 @@
+//! The record store of a project, in whichever format the project is of.
+//!
+//! A project of format 1 keeps v1 records under `approvals/`; that store is
+//! [`crate::approvals`], unchanged, and this module only names it. A project
+//! of format 2 keeps v2 records under `records/` — one `<name>.jsonl` per
+//! approver, append-only — and, beside them, the local view each record
+//! refers to, under `records/views/`.
+//!
+//! Both are read and written through the storage interface
+//! ([`crate::storage`]), as the store of v1 records is: a write is
+//! conditional on what was read, and nothing here touches the file system
+//! itself.
+//!
+//! Loading is as loud as it is for v1: a line that is not a well-formed v2
+//! record fails with the file and the line, never a skip. A v1 line is such a
+//! line, refused by its version. Two lines with the same identifier are one
+//! record, and are read as one.
+//!
+//! # What counts, for now
+//!
+//! Evaluation and the review queue still judge by the rule they had for v1
+//! records: an approval counts while its hash is current, and a decline on
+//! the current hash is a veto. [`load`] therefore answers for a project of
+//! format 2 with its records as that rule reads them — an accept or a
+//! resolved as an approval, a hold as a decline — and, apart, the records the
+//! rule has no reading for: an abstain and a release. Nothing is dropped
+//! without being named. How approvals are matched, how long a hold stays in
+//! force and what a release ends are not decided here.
+
+use std::collections::HashSet;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use crate::approvals::{self, APPROVALS_DIR, StoreError};
+use crate::hash::{StoredView, ViewHash};
+use crate::manifest::Format;
+use crate::record::v2::{self, Label, RecordId};
+use crate::record::{Record as RecordV1, RecordFields as FieldsV1};
+use crate::source::{Diagnostics, Error, Warning};
+use crate::storage::{DiskText, EntryKind, FileWrite, ReadText, Storage, WriteError};
+
+/// The directory v2 records live under, relative to the project root.
+pub const RECORDS_DIR: &str = "records";
+
+/// The directory the stored local views live under, inside the records
+/// directory.
+pub const VIEWS_DIR: &str = "views";
+
+/// The name of the directory a project of `format` keeps its records in.
+#[must_use]
+pub const fn store_name(format: Format) -> &'static str {
+    match format {
+        Format::V1 => APPROVALS_DIR,
+        Format::V2 => RECORDS_DIR,
+    }
+}
+
+/// The directory the project at `project_dir`, of `format`, keeps its
+/// records in.
+#[must_use]
+pub fn store_dir(project_dir: &Path, format: Format) -> PathBuf {
+    project_dir.join(store_name(format))
+}
+
+/// The records of a store, as the counting rule of this stage reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Loaded {
+    /// What evaluation and the review queue judge by. For a project of
+    /// format 1, its records. For one of format 2, each accept or resolved as
+    /// an approval and each hold as a decline, in stored order.
+    pub counted: Vec<RecordV1>,
+    /// The v2 records the rule has no reading for: every abstain and every
+    /// release, in stored order. Always empty for a project of format 1.
+    pub uncounted: Vec<v2::Record>,
+}
+
+/// Loads the records in `store`, the record directory of a project of
+/// `format`, from the working tree.
+///
+/// # Errors
+///
+/// As [`load_with`].
+pub fn load(store: &Path, format: Format) -> Result<Loaded, StoreError> {
+    load_with(store, format, &DiskText)
+}
+
+/// Loads the records in `store`, the record directory of a project of
+/// `format`, read through `reader`.
+///
+/// # Errors
+///
+/// Returns the [`StoreError`] reading the store reports: see
+/// [`approvals::load_dir_with`] for format 1 and [`load_dir_with`] for
+/// format 2.
+pub fn load_with(
+    store: &Path,
+    format: Format,
+    reader: &dyn ReadText,
+) -> Result<Loaded, StoreError> {
+    match format {
+        Format::V1 => Ok(Loaded {
+            counted: approvals::load_dir_with(store, reader)?,
+            uncounted: Vec::new(),
+        }),
+        Format::V2 => {
+            let mut loaded = Loaded::default();
+            for record in load_dir_with(store, reader)? {
+                match as_counted(&record) {
+                    Some(counted) => loaded.counted.push(counted),
+                    None => loaded.uncounted.push(record),
+                }
+            }
+            Ok(loaded)
+        }
+    }
+}
+
+/// A v2 record as the v1 counting rule reads it: an accept or a resolved as
+/// an approval, a hold as a decline; `None` for an abstain and a release,
+/// which that rule has no reading for.
+///
+/// The result is never written anywhere. Its key id is the record's, or the
+/// approver's name for an unsigned record, as a v1 record written without
+/// one has it.
+///
+/// # Panics
+///
+/// Never in practice: every invariant of a v1 record this builds is one the
+/// v2 record already holds.
+#[must_use]
+pub fn as_counted(record: &v2::Record) -> Option<RecordV1> {
+    let fields = FieldsV1 {
+        target: record.target().clone(),
+        view_hash: record.view_hash(),
+        approver: record.approver().to_owned(),
+        key_id: record.signature().map_or_else(
+            || record.approver().to_owned(),
+            |signature| signature.key_id,
+        ),
+        timestamp: record.timestamp().clone(),
+        phase: record.phase().to_owned(),
+        until: record.until().map(str::to_owned),
+        policy_hash: record.policy_hash().map(str::to_owned),
+    };
+    let comment = record.comment().map(str::to_owned);
+    // The approver's name is one a v2 record takes, which may be more than
+    // a v1 record does: an email address.
+    let label = match record.label() {
+        Label::Accept | Label::Resolved => crate::record::Label::Approve,
+        Label::Hold => crate::record::Label::Decline,
+        Label::Abstain | Label::Release => return None,
+    };
+    let counted = RecordV1::of_a_v2_judgement(label, comment, fields);
+    Some(counted.expect("a valid v2 record reads as a valid v1 one"))
+}
+
+/// Appends one v2 record to its approver's file under `records_dir`,
+/// through `storage`: [`record`] with that one record and no view.
+///
+/// # Errors
+///
+/// As [`record`].
+///
+/// # Panics
+///
+/// As [`record`].
+pub fn append<S: Storage>(
+    storage: &S,
+    records_dir: &Path,
+    record: &v2::Record,
+) -> Result<(), StoreError> {
+    self::record(storage, records_dir, &[], std::slice::from_ref(record))
+}
+
+/// Stores the local view `hash` names under `records_dir`, through
+/// `storage`, unless it is stored already: [`record`] with that one view and
+/// no record.
+///
+/// # Errors
+///
+/// As [`record`].
+///
+/// # Panics
+///
+/// As [`record`].
+pub fn store_view<S: Storage>(
+    storage: &S,
+    records_dir: &Path,
+    hash: ViewHash,
+    view: &StoredView,
+) -> Result<(), StoreError> {
+    record(storage, records_dir, &[(hash, view)], &[])
+}
+
+/// Writes what one operation records under `records_dir`, through
+/// `storage`, in one conditional write: the local views in `views` that are
+/// not stored yet, and `records`, all by one approver, appended to that
+/// approver's file in the order given. Either all of it is in the store or
+/// none of it is, and a record never names a view that is not stored.
+///
+/// # The condition
+///
+/// The write is conditional on everything read through `storage` so far, to
+/// which this adds the listing of the records directory, the content of the
+/// approver's file and the file of each view. If any of it has changed by
+/// the time of the write — a record appended by anyone, an approver's file
+/// or a view added — nothing is written, and the caller is told what
+/// changed. A caller that decides from the records — whether a comment is
+/// required, whether a hold is in force — reads them through the same
+/// storage first, so that what it decided from is what its write is
+/// conditional on.
+///
+/// # The approver's file
+///
+/// An approver has one file, whatever the case their name is entered in
+/// (see [`v2::same_name`]): the records go to the file that already has
+/// their name as its stem, the case of letters apart, and only when there is
+/// none is `<name as entered>.jsonl` created. A record keeps the name as
+/// entered. The file is chosen from the listing the write is conditional
+/// on, under the lock the write takes: two writers making an approver's
+/// first record under two spellings cannot each find no file and each make
+/// their own — the second finds the listing changed and writes nothing.
+///
+/// inka itself never makes a second file for an approver. Should two be
+/// there all the same — which only a file system that tells case apart
+/// allows, and only when something else put them there — the records go to
+/// the last of them in the order [`load_dir`] reads them, so that they are
+/// the last records read for their approver, as records just written must
+/// be.
+///
+/// That is said of a record that is new to the store. A record whose
+/// identifier is already in it is the same record, and is not moved by
+/// being written again: its line is appended like any other — it may differ
+/// from the first in its signature and certificate, which the identifier
+/// does not cover — and the reader keeps the record once, where it first
+/// stood.
+///
+/// # The views
+///
+/// A stored view is published once and never rewritten, so what is
+/// published must be right: each view handed over is recomputed first, and
+/// one that does not hash to the name it would be stored under, or that is
+/// no local view at all, is refused before anything is read or written.
+///
+/// A view whose file is not there is written with the records. One whose
+/// file is there is read and held against its name: when it recomputes to
+/// it, it is this view, and it is left as it is; when it does not, that is
+/// an error, the file is left as it is, and nothing is recorded. The read
+/// is part of the condition, so a file that appears under the name between
+/// the read and the write stops the write.
+///
+/// # A write that fails part way
+///
+/// The files are written one after another, the views first. In a working
+/// tree a failure in between — the records directory cannot be written,
+/// say — can therefore leave a view stored and no record that names it,
+/// never the other way round. Such a view is valid, is what a later write
+/// of the same view finds and leaves as it is, and is harmless: nothing
+/// counts a view. The storage the write went through has then read a
+/// project that is no longer the one on disk, and is not written through
+/// again: the next operation reads the project anew.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Read`] when the records directory cannot be listed
+/// or a file cannot be read, [`StoreError::MismatchedView`] when a view
+/// handed over does not hash to its name, [`StoreError::BrokenView`] when
+/// the file under the name of a view does not hold that view,
+/// [`StoreError::Changed`] when
+/// what was read has changed since, [`StoreError::Locked`] when another
+/// writer keeps the storage locked, and [`StoreError::Write`] when a
+/// directory or file cannot be created or written.
+///
+/// # Panics
+///
+/// Panics if the records are not all by one approver, which is the caller's
+/// to ensure, or if a record or a view fails to serialize to JSON, which a
+/// validated one cannot do.
+pub fn record<S: Storage>(
+    storage: &S,
+    records_dir: &Path,
+    views: &[(ViewHash, &StoredView)],
+    records: &[v2::Record],
+) -> Result<(), StoreError> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    // Held from the reads to the write, as in `approvals::append`: a storage
+    // keeps one state for everything read through it, and two writes
+    // through one storage at once could each take the other's for part of
+    // what it had read.
+    let _one_at_a_time = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+
+    // Before anything else: a view is stored under the hash it has.
+    for (hash, view) in views {
+        let mismatched = |message: String| StoreError::MismatchedView {
+            path: view_file(records_dir, *hash),
+            message,
+        };
+        match view.view_hash() {
+            Ok(found) if found == *hash => {}
+            Ok(found) => return Err(mismatched(format!("its content hashes to {found}"))),
+            Err(error) => return Err(mismatched(format!("it is not a local view: {error}"))),
+        }
+    }
+
+    // (path, content) of every file the write creates or replaces: the
+    // views first, then the approver's file.
+    let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    for (hash, view) in views {
+        let path = view_file(records_dir, *hash);
+        if files.iter().any(|(written, _)| *written == path) {
+            continue;
+        }
+        match storage.read(&path) {
+            Ok(content) => existing_view(&path, &content, *hash)?,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let mut text =
+                    serde_json::to_string_pretty(view).expect("a stored view serializes to JSON");
+                text.push('\n');
+                files.push((path, text.into_bytes()));
+            }
+            Err(source) => return Err(StoreError::Read { path, source }),
+        }
+    }
+
+    if let Some((first, rest)) = records.split_first() {
+        assert!(
+            rest.iter()
+                .all(|record| v2::same_name(record.approver(), first.approver())),
+            "the records of one operation are by one approver"
+        );
+        let owner = file_owner(records_dir, first.approver(), storage)?;
+        let path = records_dir.join(format!("{owner}.jsonl"));
+        let mut content = match storage.read(&path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(source) => return Err(StoreError::Read { path, source }),
+        };
+        if content.last().is_some_and(|&last| last != b'\n') {
+            content.push(b'\n');
+        }
+        for record in records {
+            serde_json::to_writer(&mut content, record).expect("a record serializes to JSON");
+            content.push(b'\n');
+        }
+        files.push((path, content));
+    }
+
+    if files.is_empty() {
+        return Ok(());
+    }
+    let writes: Vec<FileWrite<'_>> = files
+        .iter()
+        .map(|(path, content)| FileWrite { path, content })
+        .collect();
+    storage
+        .write(&storage.state(), &writes)
+        .map_err(|error| match error {
+            WriteError::Changed { path } => StoreError::Changed { path },
+            WriteError::Locked { path } => StoreError::Locked { path },
+            WriteError::Io { path, source } => StoreError::Write { path, source },
+        })
+}
+
+/// The stem of the file under `store`, the record directory of a project of
+/// `format`, that a record of `approver` written now goes in, as the working
+/// tree has it: what follows `<store>/` and precedes `.jsonl`. Under format
+/// 1 that is the approver's name. Under format 2 it is the name as the
+/// approver's file has it, which may differ from `approver` in the case of
+/// its letters (see [`record`]). A store that cannot be listed gives the
+/// name as entered: this is for saying where a record went or will go, and
+/// the write itself reports what is wrong with the store.
+#[must_use]
+pub fn file_stem(store: &Path, format: Format, approver: &str) -> String {
+    match format {
+        Format::V1 => approver.to_owned(),
+        Format::V2 => {
+            file_owner(store, approver, &DiskText).unwrap_or_else(|_| approver.to_owned())
+        }
+    }
+}
+
+/// The stem of the file the records of `approver` go in: that of the last
+/// record file, in the order they are read, whose stem is the approver's
+/// name; the name as it is given when there is none. The last, so that what
+/// is appended is read after every record the approver already has.
+///
+/// The directory is listed through `reader`. When that is the storage a
+/// record is then written through ([`record`]), the listing is part of what
+/// the write is conditional on, and the write checks it again under its
+/// lock: the file chosen here is still the right one when the record lands,
+/// or nothing is written. Two writers making an approver's first record at
+/// the same time, under two spellings of the name, therefore do not each
+/// make a file: the one that writes second finds the directory changed.
+fn file_owner(
+    records_dir: &Path,
+    approver: &str,
+    reader: &dyn ReadText,
+) -> Result<String, StoreError> {
+    let existing = files_with_extension(records_dir, "jsonl", reader)?
+        .into_iter()
+        .filter_map(|file| Some(file.file_stem()?.to_str()?.to_owned()))
+        .rfind(|stem| v2::same_name(stem, approver));
+    Ok(existing.unwrap_or_else(|| approver.to_owned()))
+}
+
+/// Loads every v2 record under a records directory, file by file in sorted
+/// path order, each record once.
+///
+/// The order of the records is the order everything that asks for "the last
+/// record" goes by: files in the byte order of their paths, and the lines of
+/// a file in the order they stand. An approver has one file, so their
+/// records are in the order they were written. Where two files have the same
+/// name but for the case of its letters, they are one approver's (see
+/// [`v2::same_name`]), and that is no error. inka itself never makes the
+/// second, and [`record`] writes to the one read last, so a record written
+/// through the store is the approver's last. Otherwise the order across two
+/// such files is the byte order of their names and nothing else: all the
+/// records of the file that sorts first — capitals before small letters —
+/// come before all those of the other, whenever each was written.
+///
+/// A missing directory is an empty record set. Only the `*.jsonl` entries of
+/// the directory itself are read, so the stored views beside them are not.
+/// Lines with the same identifier are one record: the first is kept.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Read`] when the directory or a file in it cannot be
+/// read, [`StoreError::MalformedLine`] when a line is not a well-formed v2
+/// record — a blank line, an unknown or missing field, a v1 record, a release
+/// without `re` — and [`StoreError::ApproverMismatch`] when a record names an
+/// approver other than the one whose file it sits in.
+pub fn load_dir(records_dir: &Path) -> Result<Vec<v2::Record>, StoreError> {
+    load_dir_with(records_dir, &DiskText)
+}
+
+/// As [`load_dir`], read through `reader`.
+///
+/// The directory of the stored views is listed too, for the state alone: a
+/// storage that goes on to record is then conditional on which views are
+/// stored, so one that appears afterwards stops its write.
+///
+/// # Errors
+///
+/// As [`load_dir`].
+pub fn load_dir_with(
+    records_dir: &Path,
+    reader: &dyn ReadText,
+) -> Result<Vec<v2::Record>, StoreError> {
+    let mut seen: HashSet<RecordId> = HashSet::new();
+    let mut records = Vec::new();
+    for file in files_with_extension(records_dir, "jsonl", reader)? {
+        for record in load_file(&file, reader)? {
+            if seen.insert(record.id()) {
+                records.push(record);
+            }
+        }
+    }
+    // Not read: only what is there, and that it may not be.
+    let views = records_dir.join(VIEWS_DIR);
+    match reader.list(&views) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(source) => {
+            return Err(StoreError::Read {
+                path: views,
+                source,
+            });
+        }
+    }
+    Ok(records)
+}
+
+/// Loads every line of one approver's file, in stored order, duplicates
+/// included.
+fn load_file(path: &Path, reader: &dyn ReadText) -> Result<Vec<v2::Record>, StoreError> {
+    let content = reader.read(path).map_err(|source| StoreError::Read {
+        path: path.to_owned(),
+        source,
+    })?;
+    let owner = path
+        .file_stem()
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+
+    if content.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A final newline ends the last line; it does not start an empty one.
+    content
+        .strip_suffix(b"\n")
+        .unwrap_or(&content)
+        .split(|&byte| byte == b'\n')
+        .enumerate()
+        .map(|(index, bytes)| {
+            let line_number = index + 1;
+            let malformed = |message: String| StoreError::MalformedLine {
+                path: path.to_owned(),
+                line: line_number,
+                message,
+            };
+            let line = std::str::from_utf8(bytes).map_err(|error| malformed(error.to_string()))?;
+            if line.trim().is_empty() {
+                return Err(malformed(
+                    "blank line; a records file is one record per line".to_owned(),
+                ));
+            }
+            let record =
+                v2::Record::from_line(line).map_err(|error| malformed(error.to_string()))?;
+            // The file is the approver's whatever the case either is in.
+            if !v2::same_name(record.approver(), &owner) {
+                return Err(StoreError::ApproverMismatch {
+                    path: path.to_owned(),
+                    line: line_number,
+                    found: record.approver().to_owned(),
+                    expected: owner.clone(),
+                });
+            }
+            Ok(record)
+        })
+        .collect()
+}
+
+/// The files directly under `directory` with `extension`, listed through
+/// `reader`, in sorted path order; none when the directory is not there.
+fn files_with_extension(
+    directory: &Path,
+    extension: &str,
+    reader: &dyn ReadText,
+) -> Result<Vec<PathBuf>, StoreError> {
+    let entries = match reader.list(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(source) => {
+            return Err(StoreError::Read {
+                path: directory.to_owned(),
+                source,
+            });
+        }
+    };
+    let mut files: Vec<PathBuf> = entries
+        .into_iter()
+        .filter(|entry| entry.kind == EntryKind::File)
+        .map(|entry| entry.path)
+        .filter(|path| path.extension().is_some_and(|ext| ext == extension))
+        .collect();
+    files.sort();
+    Ok(files)
+}
+
+/// The file the stored view with `hash` belongs in.
+fn view_file(records_dir: &Path, hash: ViewHash) -> PathBuf {
+    // The hash as it is written everywhere, without the name of the
+    // algorithm in front.
+    let spelled = hash.to_string();
+    let hex = spelled.rsplit(':').next().unwrap_or(&spelled);
+    records_dir.join(VIEWS_DIR).join(format!("{hex}.json"))
+}
+
+/// Checks that `content`, what the file at `path` holds, is the view `hash`
+/// names.
+fn existing_view(path: &Path, content: &[u8], hash: ViewHash) -> Result<(), StoreError> {
+    let broken = |message: String| StoreError::BrokenView {
+        path: path.to_owned(),
+        message,
+    };
+    let stored: StoredView = serde_json::from_slice(content)
+        .map_err(|error| broken(format!("it is not a stored local view: {error}")))?;
+    let found = stored
+        .view_hash()
+        .map_err(|error| broken(format!("it is not a stored local view: {error}")))?;
+    if found == hash {
+        Ok(())
+    } else {
+        Err(broken(format!("its content hashes to {found}")))
+    }
+}
+
+/// Reads the stored view `hash` names, or `None` when none is stored.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Read`] when the file is there and cannot be read,
+/// and [`StoreError::MalformedView`] when it does not hold a stored view.
+pub fn load_view(records_dir: &Path, hash: ViewHash) -> Result<Option<StoredView>, StoreError> {
+    let path = view_file(records_dir, hash);
+    match DiskText.read_text(&path) {
+        Ok(text) => parse_view(&path, &text).map(Some),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(source) => Err(StoreError::Read { path, source }),
+    }
+}
+
+fn parse_view(path: &Path, text: &str) -> Result<StoredView, StoreError> {
+    serde_json::from_str(text).map_err(|error| StoreError::MalformedView {
+        path: path.to_owned(),
+        message: error.to_string(),
+    })
+}
+
+/// What `inka check` says about the record store of the project at
+/// `project_dir`, of `format`, without reading any record.
+///
+/// For a project of format 2:
+///
+/// - an `approvals/` directory is a warning naming `records/`: nothing reads
+///   it under this format;
+/// - a stored view whose content does not hash to its name, or that is not a
+///   stored view at all, is an error naming the file.
+///
+/// A project of format 1 has nothing to report here.
+#[must_use]
+pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
+    let mut diagnostics = Diagnostics::new();
+    if format != Format::V2 {
+        return diagnostics;
+    }
+    diagnostics
+        .warnings
+        .extend(leftover_approvals(project_dir, format));
+    let records_dir = store_dir(project_dir, format);
+    let views = match files_with_extension(&records_dir.join(VIEWS_DIR), "json", &DiskText) {
+        Ok(views) => views,
+        Err(error) => {
+            diagnostics
+                .errors
+                .push(Error::unanchored(error.to_string()));
+            return diagnostics;
+        }
+    };
+    for path in views {
+        if let Err(message) = check_view(&path) {
+            diagnostics
+                .errors
+                .push(Error::unanchored(format!("{}: {message}", path.display())));
+        }
+    }
+    diagnostics
+}
+
+/// The warning for a project of format 2 that still has an `approvals/`
+/// directory, which this format does not read.
+#[must_use]
+pub fn leftover_approvals(project_dir: &Path, format: Format) -> Option<Warning> {
+    // A directory that can be listed is there.
+    let leftover = format == Format::V2 && DiskText.list(&project_dir.join(APPROVALS_DIR)).is_ok();
+    leftover.then(|| {
+        Warning::unanchored(format!(
+            "`{APPROVALS_DIR}/` is not read in a project of format 2: its records live under \
+             `{RECORDS_DIR}/`, and are v2 records, which v1 records are not converted to"
+        ))
+    })
+}
+
+/// Recomputes the hash of one stored view and holds it against its name.
+fn check_view(path: &Path) -> Result<(), String> {
+    let text = DiskText
+        .read_text(path)
+        .map_err(|error| format!("cannot be read: {error}"))?;
+    let view: StoredView = serde_json::from_str(&text)
+        .map_err(|error| format!("is not a stored local view: {error}"))?;
+    let hash = view
+        .view_hash()
+        .map_err(|error| format!("is not a stored local view: {error}"))?;
+    if view_file(Path::new(""), hash).file_name() == path.file_name() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the stored local view does not match its name: its content hashes to {hash}; a \
+             stored view is never edited"
+        ))
+    }
+}

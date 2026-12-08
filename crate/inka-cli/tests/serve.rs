@@ -250,8 +250,11 @@ fn a_recording_server_says_who_it_records_as() {
     // Nothing is decided here, so the fixture is not written to.
     let server = Server::start_with(&workspace_fixture("aocs"), &["--as", "iwata"]);
 
+    // A project of format 1: the file is the approver's name as given.
     assert!(
-        server.startup.contains("recording decisions as `iwata`"),
+        server
+            .startup
+            .contains("inka serve: recording decisions as `iwata` in approvals/iwata.jsonl\n"),
         "{}",
         server.startup
     );
@@ -259,6 +262,55 @@ fn a_recording_server_says_who_it_records_as() {
     assert!(status.contains("200 OK"), "{status}");
     let session: Value = serde_json::from_str(&body).expect("the session should be JSON");
     assert_eq!(session["reviewer"]["approver"], "iwata");
+}
+
+#[test]
+fn a_recording_server_names_the_record_file_the_reviewer_has() {
+    // Arrange: a project of format 2 in which `alice` has a record file.
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M0\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n",
+    )
+    .expect("the manifest writes");
+    std::fs::create_dir(dir.path().join("argument")).expect("the directory creates");
+    std::fs::write(
+        dir.path().join("argument/arg.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+    )
+    .expect("the argument writes");
+    let recorded = Command::new(env!("CARGO_BIN_EXE_inka"))
+        .args(["review", "--path"])
+        .arg(dir.path())
+        .args(["--as", "alice", "leaf", "--approve"])
+        .output()
+        .expect("the inka binary should run");
+    assert!(recorded.status.success());
+    assert!(dir.path().join("records/alice.jsonl").is_file());
+
+    // Act: the server is started for the same reviewer, named with a
+    // capital.
+    let server = Server::start_with(dir.path(), &["--as", "Alice"]);
+
+    // Assert: the reviewer as named, and the file their records go to,
+    // which is the one they have. A project of another name has none.
+    assert!(
+        server
+            .startup
+            .contains("inka serve: recording decisions as `Alice` in records/alice.jsonl\n"),
+        "{}",
+        server.startup
+    );
+    drop(server);
+    let server = Server::start_with(dir.path(), &["--as", "Bob"]);
+    assert!(
+        server
+            .startup
+            .contains("inka serve: recording decisions as `Bob` in records/Bob.jsonl\n"),
+        "{}",
+        server.startup
+    );
 }
 
 #[test]

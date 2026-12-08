@@ -1,0 +1,4 @@
+# An abstain on a node: no judgement, and no hold referred to.
+line = "{\"v\":2,\"target\":\"bind:thruster_qualified\",\"view_hash\":\"sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29\",\"side\":\"pro\",\"label\":\"abstain\",\"comment\":null,\"re\":null,\"ancestors\":[],\"tags\":[],\"approver\":\"iwata\",\"timestamp\":\"2026-12-07T08:30:00Z\",\"phase\":\"M3\",\"until\":null,\"policy_hash\":null,\"frontend\":\"browser\",\"key_id\":null,\"sig\":null,\"cert\":null}"
+canonical = "{\"ancestors\":[],\"approver\":\"iwata\",\"comment\":null,\"frontend\":\"browser\",\"key_id\":null,\"label\":\"abstain\",\"phase\":\"M3\",\"policy_hash\":null,\"re\":null,\"side\":\"pro\",\"tags\":[],\"target\":\"bind:thruster_qualified\",\"timestamp\":\"2026-12-07T08:30:00Z\",\"until\":null,\"v\":2,\"view_hash\":\"sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29\"}"
+id = "sha256:8ec805910603ea6b925de0632e702f698cc48f7ecbb88745131111c7a079a949"
