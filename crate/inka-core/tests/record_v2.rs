@@ -748,7 +748,7 @@ fn the_records_of_one_operation_are_appended_as_one_piece_in_the_order_given() {
         fs::read_to_string(dir.path().join("iwata.jsonl")).expect("the file"),
         format!("{}\n{}\n{}\n", line(&first), line(&hold), line(&release))
     );
-    assert_eq!(fs::read_dir(dir.path()).expect("lists").count(), 1);
+    assert_eq!(entries(dir.path()), ["iwata.jsonl"]);
     assert_eq!(
         records::load_dir(dir.path()).expect("the store loads"),
         vec![first, hold, release]

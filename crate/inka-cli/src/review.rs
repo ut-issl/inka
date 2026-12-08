@@ -1992,42 +1992,45 @@ mod tests {
         );
         let argument = inka_core::argument::load_argument(dir.path()).expect("the project loads");
         let store = dir.path().join("records");
-        let storage = WorkingTree::new(dir.path());
-        let reviewer = Reviewer {
-            storage: &storage,
-            approvals_dir: &store,
-            approver: "alice",
-            key_id: None,
-            phase: "M0",
-            frontend: Frontend::Review,
+        // Each through a working tree of its own: one is one reading of the
+        // project, and the sessions below write in between.
+        let record_as_alice = |operation: inka_core::recording::Operation, instant: &str| {
+            let storage = WorkingTree::new(dir.path());
+            let reviewer = Reviewer {
+                storage: &storage,
+                approvals_dir: &store,
+                approver: "alice",
+                key_id: None,
+                phase: "M0",
+                frontend: Frontend::Review,
+            };
+            inka_core::recording::apply(
+                &reviewer,
+                &argument.view,
+                &argument.evidence,
+                None,
+                operation,
+                instant.parse().expect("the instant parses"),
+            )
+            .expect("the operation is recorded");
         };
         // The first approval is of another day than the session below, whose
         // clock stands still: said at the same instant, the approval asked
         // for there would be this very record, and not a further one.
-        inka_core::recording::apply(
-            &reviewer,
-            &argument.view,
-            &argument.evidence,
-            None,
+        record_as_alice(
             inka_core::recording::Operation::Approve {
                 target: "leaf".to_owned(),
                 comment: None,
             },
-            "2026-10-31T00:00:00Z".parse().expect("the instant parses"),
-        )
-        .expect("the approval is recorded");
-        inka_core::recording::apply(
-            &reviewer,
-            &argument.view,
-            &argument.evidence,
-            None,
+            "2026-10-31T00:00:00Z",
+        );
+        record_as_alice(
             inka_core::recording::Operation::Abstain {
                 target: "leaf".to_owned(),
                 comment: Some("I looked too quickly".to_owned()),
             },
-            "2026-11-02T00:00:00Z".parse().expect("the instant parses"),
-        )
-        .expect("the abstain is recorded");
+            "2026-11-02T00:00:00Z",
+        );
 
         // Act: approve the leaf; leave the reason empty once, then give it.
         let (outcome, transcript) =
@@ -2054,18 +2057,13 @@ mod tests {
 
         // With no reason given at all, nothing is recorded and nothing has
         // failed.
-        inka_core::recording::apply(
-            &reviewer,
-            &argument.view,
-            &argument.evidence,
-            None,
+        record_as_alice(
             inka_core::recording::Operation::Abstain {
                 target: "leaf".to_owned(),
                 comment: Some("and again".to_owned()),
             },
-            "2026-11-03T00:00:00Z".parse().expect("the instant parses"),
-        )
-        .expect("the abstain is recorded");
+            "2026-11-03T00:00:00Z",
+        );
         let (outcome, transcript) = run_interactive_as("alice", dir.path(), b"a\n");
         assert!(matches!(outcome, Outcome::Ok), "{transcript}");
         assert!(

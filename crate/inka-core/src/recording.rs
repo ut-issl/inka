@@ -367,13 +367,22 @@ impl<S> State<'_, S> {
 /// With `expected`, an operation on a node is recorded only if that is still
 /// the node's current hash.
 ///
+/// The records the rules are applied to are read through the reviewer's
+/// storage, and everything the operation writes — its records and the local
+/// views they name — is one write through that storage, conditional on what
+/// was read ([`records::record`]). A record that lands in the store between
+/// the reading and the write therefore stops the write: the rules were
+/// applied to a store that is no longer the one there, and nothing is
+/// recorded. The two records of a reattachment are written together or not
+/// at all.
+///
 /// # Errors
 ///
 /// Returns [`DecideError::Refused`] with the rule that refuses the
 /// operation, [`DecideError::UnknownTarget`], [`DecideError::Changed`],
 /// [`DecideError::NoSide`] or [`DecideError::Unhashable`] for a node that
 /// cannot be judged as asked, and [`DecideError::Store`] when the records
-/// cannot be read or written.
+/// cannot be read or written, or have changed since they were read.
 pub fn apply<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     view: &ArgumentView,

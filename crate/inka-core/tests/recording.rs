@@ -1107,6 +1107,225 @@ fn a_hold_that_does_not_fail_the_overall_result_is_released_not_reattached() {
     );
 }
 
+// --- Read, decided and written as one ---------------------------------------
+
+/// A project of format 2 held in memory under `project`, whose argument is
+/// `argument`. Nothing is on disk.
+fn in_memory(argument: &[String]) -> inka_core::storage::InMemory {
+    let storage = inka_core::storage::InMemory::new();
+    storage.put(
+        "project/inka.toml",
+        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+    );
+    storage.put("project/argument/a.inka", argument.concat());
+    storage
+}
+
+/// Applies `operation` for `approver` to the project `storage` holds,
+/// through `through`: the storage itself, or its state held at a moment.
+fn apply_through<S: inka_core::storage::Storage>(
+    storage: &inka_core::storage::InMemory,
+    through: &S,
+    approver: &str,
+    operation: Operation,
+    second: u32,
+) -> Result<Vec<Record>, DecideError> {
+    let project = std::path::Path::new("project");
+    let argument =
+        inka_core::argument::load_argument_with(project, storage).expect("the project loads");
+    let store = inka_core::records::store_dir(project, argument.view.format);
+    let reviewer = Reviewer {
+        storage: through,
+        approvals_dir: &store,
+        approver,
+        key_id: None,
+        phase: "M1",
+        frontend: Frontend::Serve,
+    };
+    inka_core::recording::apply(
+        &reviewer,
+        &argument.view,
+        &argument.evidence,
+        None,
+        operation,
+        format!("2026-12-07T09:00:{second:02}Z")
+            .parse()
+            .expect("a valid timestamp"),
+    )
+}
+
+/// Every file `storage` holds under the records of its project, with its
+/// text.
+fn held(storage: &inka_core::storage::InMemory) -> Vec<(String, String)> {
+    use inka_core::storage::{EntryKind, ReadText};
+
+    let mut found = Vec::new();
+    let mut directories = vec![std::path::PathBuf::from("project/records")];
+    while let Some(directory) = directories.pop() {
+        for entry in storage.list(&directory).unwrap_or_default() {
+            if entry.kind == EntryKind::Directory {
+                directories.push(entry.path);
+            } else {
+                let text =
+                    String::from_utf8(storage.get(&entry.path).expect("held")).expect("text");
+                found.push((entry.path.to_string_lossy().replace('\\', "/"), text));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn a_record_that_lands_after_the_store_was_checked_stops_the_operation_and_nothing_is_written() {
+    use inka_core::storage::Pinned;
+
+    // Arrange: bob holds `leaf`. An operation checks the store, as a front
+    // end does before it decides, and its state is held as it was then.
+    let storage = in_memory(&argument());
+    let placed = apply_through(
+        &storage,
+        &storage,
+        "bob",
+        hold("leaf", Some("not given")),
+        1,
+    )
+    .expect("the hold is placed")
+    .remove(0);
+    let store = std::path::Path::new("project/records");
+    inka_core::records::load_dir_with(store, &storage).expect("the store is checked");
+    let checked = Pinned::new(&storage);
+
+    // Act: carol releases the hold through the same storage, and then the
+    // operation that checked before the release asks to approve `leaf`.
+    apply_through(
+        &storage,
+        &storage,
+        "carol",
+        Operation::Release {
+            hold: placed.id(),
+            comment: Some("it is given".to_owned()),
+        },
+        2,
+    )
+    .expect("the release is recorded");
+    let before = held(&storage);
+    let error = apply_through(&storage, &checked, "alice", approve("leaf", None), 3)
+        .expect_err("the store is not the one that was checked");
+
+    // Assert: the rules were applied to the records as they are now — the
+    // hold is released, so the approval is not refused for it — and the
+    // write is conditional on the records as they were checked: it does not
+    // happen, and neither the record nor its view is written.
+    assert!(
+        matches!(
+            error,
+            DecideError::Store(inka_core::approvals::StoreError::Changed { .. })
+        ),
+        "{error}"
+    );
+    assert_eq!(held(&storage), before);
+
+    // Act & Assert: checked again, the same operation is recorded.
+    inka_core::records::load_dir_with(store, &storage).expect("the store is checked");
+    let written = apply_through(
+        &storage,
+        &Pinned::new(&storage),
+        "alice",
+        approve("leaf", None),
+        4,
+    )
+    .expect("the approval is recorded");
+    assert_eq!(written.len(), 1);
+    assert_eq!(held(&storage).len(), before.len() + 1);
+}
+
+#[test]
+fn the_two_records_of_a_reattachment_are_one_conditional_write() {
+    use inka_core::storage::Pinned;
+
+    // Arrange: a hold on a root that is then replaced, so that it fails the
+    // overall result.
+    let storage = in_memory(&[
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    let old = apply_through(
+        &storage,
+        &storage,
+        "bob",
+        hold("root", Some("too strong")),
+        1,
+    )
+    .expect("the hold is placed")
+    .remove(0);
+    storage.put(
+        "project/argument/a.inka",
+        [
+            block("objective", "other", "another claim", &["leaf"], &[]),
+            fiat("leaf", "taken as given"),
+        ]
+        .concat(),
+    );
+    // A new reading of the project: the argument has changed under the old.
+    let storage = {
+        let fresh = inka_core::storage::InMemory::new();
+        for path in ["project/inka.toml", "project/argument/a.inka"] {
+            fresh.put(path, storage.get(std::path::Path::new(path)).expect("held"));
+        }
+        for (path, text) in held(&storage) {
+            fresh.put(path, text);
+        }
+        fresh
+    };
+    let reattach = || Operation::Reattach {
+        hold: old.id(),
+        to: "other".to_owned(),
+        comment: None,
+    };
+    let store = std::path::Path::new("project/records");
+    let carols = store.join("carol.jsonl");
+
+    // Act: the store is checked, another record lands, and the
+    // reattachment is asked for.
+    inka_core::records::load_dir_with(store, &storage).expect("the store is checked");
+    let checked = Pinned::new(&storage);
+    apply_through(&storage, &storage, "dave", approve("leaf", None), 2)
+        .expect("the approval is recorded");
+    let before = held(&storage);
+    let error = apply_through(&storage, &checked, "carol", reattach(), 3)
+        .expect_err("the store is not the one that was checked");
+
+    // Assert: neither the new hold nor the release, nor the view of the new
+    // hold.
+    assert!(
+        matches!(
+            error,
+            DecideError::Store(inka_core::approvals::StoreError::Changed { .. })
+        ),
+        "{error}"
+    );
+    assert_eq!(held(&storage), before);
+    assert_eq!(storage.get(&carols), None);
+
+    // Act: on the store as it is.
+    let written =
+        apply_through(&storage, &storage, "carol", reattach(), 4).expect("the hold is reattached");
+
+    // Assert: both records in carol's file, the hold first, and the view the
+    // new hold names beside them: one write.
+    let lines: Vec<String> = written
+        .iter()
+        .map(|record| serde_json::to_string(record).expect("JSON"))
+        .collect();
+    assert_eq!(written.len(), 2);
+    assert_eq!(
+        String::from_utf8(storage.get(&carols).expect("carol's records")).expect("text"),
+        format!("{}\n{}\n", lines[0], lines[1])
+    );
+    assert_eq!(held(&storage).len(), before.len() + 2);
+}
+
 // --- One function for every front end --------------------------------------
 
 #[test]
