@@ -156,13 +156,24 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   reachable on both sides — gets no hint; the `check` error on it says why.
 - A defeater in the source that is not *registered* is a `check` error (see
   [Recording](#recording)): a defeater lives in the source, where it can be
-  removed without a trace, so each one is mirrored by a record. A defeater is
-  registered when some hold record that counts (see [Identity](#identity)),
-  released or not, either is addressed to its
-  id or holds a text whose kind and hash equal the defeater's. A rename that
+  removed without a trace, so each one is mirrored by a record. A hold record
+  that counts (see [Identity](#identity)), released or not, is a hold *of* a
+  defeater when it either is addressed to its id or holds a text whose kind
+  and hash equal the defeater's. A defeater is registered when, for each node
+  that lists it now, some hold of it records the edge from that node to the
+  node the hold is addressed to. A rename that
   leaves the text alone therefore keeps the registration, and a released hold
   stays released. A defeater whose id and text have both changed is a new
   defeater as far as the records can tell, and is registered again.
+  - The hold must name each lister because a hold reaches what listed a
+    removed node only through the ancestry it recorded. Two defeaters of the
+    same kind and text under different nodes are therefore registered by a
+    hold each, and each hold is in force on both of them while both exist:
+    such a node shows two holds. When one of the two is taken away, its own
+    hold lands on the node that listed it.
+  - A defeater that a further node comes to list, and one whose lister is
+    renamed, is listed by a node no hold names: it is registered again, with
+    a further hold.
 
 ## Project layout
 

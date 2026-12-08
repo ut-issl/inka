@@ -99,11 +99,23 @@ pub const REGISTERED_FROM_SOURCE: &str = "registered from source";
 /// The defeaters of the source that are not registered, by id, in the order
 /// of the view.
 ///
-/// A defeater is a node some node lists under `defeaters:`. It is registered
-/// when some hold in `records`, released or not, either is addressed to its
-/// id or holds a text whose kind and view hash are the defeater's: a rename
-/// that leaves the text alone keeps the registration, and a released hold
-/// stays one.
+/// A defeater is a node some node lists under `defeaters:`. A hold in
+/// `records`, released or not, is *of* a defeater when it either is
+/// addressed to its id or holds a text whose kind and view hash are the
+/// defeater's. The defeater is registered when, for each node that lists it
+/// now, some hold of it records the edge from that node to the node the
+/// hold is addressed to: the first step of the hold's recorded ancestry.
+///
+/// A rename of the defeater that leaves its text alone therefore keeps the
+/// registration, an edit of its text under the same id keeps it too, and a
+/// released hold stays one. A node that lists it and that no hold of it
+/// names — the defeater was listed somewhere new, the lister was renamed,
+/// or a defeater of the same kind and text was registered under another
+/// node — leaves it unregistered. The hold must reach each lister by its
+/// own record: a hold is placed on what lists a node that is taken away by
+/// climbing what was recorded above the node it was addressed to, so a
+/// hold addressed to a twin under another parent would let this defeater
+/// be removed from its own parent without a trace.
 ///
 /// A defeater that takes no record as the argument stands is not asked for
 /// one: a node no objective reaches, which is on neither side, and a bind
@@ -131,10 +143,24 @@ pub fn unregistered(
                 return false;
             };
             let hash = local.view_hash();
-            !holds.iter().any(|hold| {
-                hold.target().id() == node.id
-                    || (hold.target().kind() == node.mode && hold.view_hash() == hash)
-            })
+            let of_it: Vec<&&Record> = holds
+                .iter()
+                .filter(|hold| {
+                    hold.target().id() == node.id
+                        || (hold.target().kind() == node.mode && hold.view_hash() == hash)
+                })
+                .collect();
+            let names = |lister: &str| {
+                of_it.iter().any(|hold| {
+                    hold.ancestors()
+                        .iter()
+                        .any(|[from, to]| from == lister && to == hold.target().id())
+                })
+            };
+            view.edges
+                .iter()
+                .filter(|edge| edge.child == node.id)
+                .any(|edge| !names(&edge.parent))
         })
         .map(|node| node.id.clone())
         .collect()
@@ -500,15 +526,12 @@ impl<S> State<'_, S> {
                 Some(REGISTERED_FROM_SOURCE.to_owned()),
                 Expected::default(),
             )?;
-            // One hold registers every defeater with its kind and text.
-            let registers = |hold: &Record| {
-                hold.target().kind() == record.target().kind()
-                    && hold.view_hash() == record.view_hash()
-            };
-            if written.iter().any(registers) {
-                continue;
+            // A hold for each: two defeaters of one kind and text are under
+            // their own listers, and each hold records its own. The view
+            // they share is stored once.
+            if !views.iter().any(|(hash, _)| *hash == record.view_hash()) {
+                views.push((record.view_hash(), stored));
             }
-            views.push((record.view_hash(), stored));
             written.push(record);
         }
         Ok((views, written))

@@ -104,7 +104,7 @@ fn unregistered(storage: &InMemory) -> Vec<String> {
 }
 
 #[test]
-fn two_defeaters_of_one_kind_and_text_are_registered_by_one_hold() {
+fn two_defeaters_of_one_kind_and_text_are_registered_by_a_hold_each() {
     // Arrange: two defeaters that say the same thing, so that they have the
     // same kind and view hash.
     let storage = project("the claim is too strong", "the claim is too strong");
@@ -113,19 +113,134 @@ fn two_defeaters_of_one_kind_and_text_are_registered_by_one_hold() {
     // Act
     let written = register(&storage, "alice", 1);
 
-    // Assert: one hold, with the fixed comment, and both are registered by
-    // it: the one it is addressed to by its id, the other by its text.
-    assert_eq!(written.len(), 1, "{written:?}");
-    assert_eq!(written[0].label(), Label::Hold);
-    assert_eq!(written[0].target().to_string(), "fiat:first");
-    assert_eq!(written[0].comment(), Some("registered from source"));
+    // Assert: a hold addressed to each, with the fixed comment, on the one
+    // text. Each records what lists its own defeater.
+    let targets: Vec<String> = written
+        .iter()
+        .map(|record| record.target().to_string())
+        .collect();
+    assert_eq!(targets, ["fiat:first", "fiat:second"]);
+    assert_eq!(written[0].view_hash(), written[1].view_hash());
+    assert_ne!(written[0].id(), written[1].id());
+    for (record, id) in written.iter().zip(["first", "second"]) {
+        assert_eq!(record.label(), Label::Hold);
+        assert_eq!(record.comment(), Some("registered from source"));
+        assert_eq!(record.ancestors(), [["root".to_owned(), id.to_owned()]]);
+    }
     assert_eq!(unregistered(&storage), Vec::<String>::new());
+    // Both holds are in force on both, which have the one kind and text: a
+    // reviewer sees two holds on each.
+    for id in ["first", "second"] {
+        assert_eq!(holds_on(&storage, id).len(), 2, "{id}");
+    }
 
     // A second session, of anyone, adds nothing.
     let before = everything(&storage);
     assert_eq!(register(&storage, "alice", 2), []);
     assert_eq!(register(&storage, "bob", 3), []);
     assert_eq!(everything(&storage), before);
+}
+
+/// Two objectives, `p` argued against by `first` and `q` by `second`, which
+/// say the same thing.
+const UNDER_TWO: &str = "objective p {\n    ```\n    the first claim\n    ```\n    supporters: leaf\n    defeaters: first\n}\n\n\
+     objective q {\n    ```\n    the second claim\n    ```\n    supporters: leaf\n    defeaters: second\n}\n\n\
+     fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+     fiat first {\n    ```\n    the claim is too strong\n    ```\n}\n\n\
+     fiat second {\n    ```\n    the claim is too strong\n    ```\n}\n";
+
+/// Replaces the argument `storage` holds with `source`.
+fn rewrite(storage: &InMemory, source: &str) {
+    storage.put(Path::new(PROJECT).join("argument").join("a.inka"), source);
+}
+
+/// The identifiers of the holds in force on the node `id`.
+fn holds_on(storage: &InMemory, id: &str) -> Vec<String> {
+    let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
+    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let page = review::page(&argument, &store, storage, None).expect("the page reads");
+    page.snapshot
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .unwrap_or_else(|| panic!("`{id}` is on the page"))
+        .holds
+        .iter()
+        .flatten()
+        .map(|hold| hold.id.clone())
+        .collect()
+}
+
+#[test]
+fn a_defeater_taken_from_its_parent_holds_that_parent_though_a_twin_stays_under_another() {
+    // Arrange: identical defeaters under two parents, registered.
+    let storage = project("x", "x");
+    rewrite(&storage, UNDER_TWO);
+    let written = register(&storage, "alice", 1);
+    assert_eq!(written.len(), 2, "{written:?}");
+    let of_second = written[1].id().to_string();
+    assert_eq!(written[1].target().to_string(), "fiat:second");
+    assert_eq!(holds_on(&storage, "q"), Vec::<String>::new());
+
+    // Act: `q` no longer lists its defeater, which is taken out; the twin
+    // under `p` stays.
+    rewrite(
+        &storage,
+        &UNDER_TWO.replace("    defeaters: second\n", "").replace(
+            "fiat second {\n    ```\n    the claim is too strong\n    ```\n}\n",
+            "",
+        ),
+    );
+
+    // Assert: the hold addressed to `second` lands on `q`, by the edge it
+    // recorded, and is still in force on the twin by its text. `p`, which
+    // lost nothing, is not held.
+    assert_eq!(holds_on(&storage, "q"), [of_second]);
+    assert_eq!(holds_on(&storage, "first").len(), 2);
+    assert_eq!(holds_on(&storage, "p"), Vec::<String>::new());
+}
+
+#[test]
+fn a_defeater_is_registered_for_each_node_that_lists_it() {
+    // Arrange: one defeater, registered under the node that lists it.
+    let storage = project("x", "x");
+    let one = UNDER_TWO.replace("    defeaters: second\n", "").replace(
+        "fiat second {\n    ```\n    the claim is too strong\n    ```\n}\n",
+        "",
+    );
+    rewrite(&storage, &one);
+    assert_eq!(register(&storage, "alice", 1).len(), 1);
+    assert_eq!(unregistered(&storage), Vec::<String>::new());
+
+    // A rename of the defeater keeps the registration: the hold is of it
+    // by its text, and records the edge from what lists it.
+    rewrite(&storage, &one.replace("first", "renamed"));
+    assert_eq!(unregistered(&storage), Vec::<String>::new());
+
+    // A second node that lists it is one no hold names: the defeater is
+    // registered again, with a hold that records both.
+    let shared = one.replace(
+        "    the second claim\n    ```\n    supporters: leaf\n",
+        "    the second claim\n    ```\n    supporters: leaf\n    defeaters: first\n",
+    );
+    rewrite(&storage, &shared);
+    assert_eq!(unregistered(&storage), ["first"]);
+    let again = register(&storage, "bob", 2);
+    assert_eq!(again.len(), 1);
+    assert_eq!(
+        again[0].ancestors(),
+        [
+            ["p".to_owned(), "first".to_owned()],
+            ["q".to_owned(), "first".to_owned()]
+        ]
+    );
+    assert_eq!(unregistered(&storage), Vec::<String>::new());
+
+    // A renamed lister is a node no hold names either.
+    rewrite(&storage, &shared.replace("objective q {", "objective r {"));
+    assert_eq!(unregistered(&storage), ["first"]);
+    assert_eq!(register(&storage, "bob", 3).len(), 1);
+    assert_eq!(unregistered(&storage), Vec::<String>::new());
 }
 
 #[test]
