@@ -23,4 +23,11 @@ evidence: EvidenceContent | null,
 /**
  * Present when the node has children.
  */
-children: ChildrenContent | null, deadline: DeadlineContent | null, };
+children: ChildrenContent | null,
+/**
+ * Present when the node lists defeaters, which only a project of
+ * format 2 has: the `defeaters:` property, in the form of `children`.
+ * Left out of the JSON when absent, so the page of a project of format 1
+ * is spelled as it was before the field existed.
+ */
+defeaters?: ChildrenContent, deadline: DeadlineContent | null, };

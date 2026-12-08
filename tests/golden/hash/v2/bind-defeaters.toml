@@ -1,0 +1,19 @@
+# A bind with a counterclaim: the defeater entries come last, after the
+# interface hash and the assumption list.
+kind = "bind"
+description = "the propellant margin covers the drag at solar maximum"
+normalized = "the propellant margin covers the drag at solar maximum"
+interface_hash = "sha256:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f04040404040404040404040404040404"
+view_hash = "sha256:0ccfe4aa79666b63bc423fc2fcb3f65f93e5efa93ba3348b2c2945040b9bea96"
+
+[annotations]
+until = "FM"
+
+[comments]
+block = "computed, not measured"
+defeaters = "what the analysis leaves out"
+veriq = "the margin analysis"
+
+[[defeaters]]
+description = "the analysis assumes a constant ballistic coefficient"
+comment = "true only while the panels track the sun"

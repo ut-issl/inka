@@ -1,0 +1,9 @@
+# The smallest objective: one supporter and nothing else. The list of
+# defeater entries is framed even though it is empty.
+kind = "objective"
+description = "the satellite keeps its orbit"
+normalized = "the satellite keeps its orbit"
+view_hash = "sha256:597232845c6fb1b04968bd1b68a7b4d73d2aa11c095d78f08a3079b40063b861"
+
+[[supporters]]
+description = "the thruster delivers the impulse each manoeuvre needs"

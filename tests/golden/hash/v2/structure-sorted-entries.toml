@@ -1,0 +1,33 @@
+# Each list is sorted on its own, by description and then by comment, so the
+# order the entries are written in is not content: here both lists are written
+# out of order, two supporters share a description and differ in their comment,
+# and one description is in both lists.
+kind = "structure"
+description = "the pointing error stays within budget"
+normalized = "the pointing error stays within budget"
+view_hash = "sha256:cbb024a07afbc10387596df149d4ce54313c79fa11389042db421d7f86c87565"
+
+[[supporters]]
+description = "the control error is bounded"
+comment = "the wheel loop"
+
+[[supporters]]
+description = "the attitude knowledge error is bounded"
+
+[[supporters]]
+description = "the control error is bounded"
+
+[[supporters]]
+description = "the control error is bounded"
+comment = "the magnetorquer loop"
+
+[[defeaters]]
+description = "the wheel jitter exceeds its allocation"
+
+[[defeaters]]
+description = "the control error is bounded"
+comment = "only in sunlight"
+
+[[defeaters]]
+description = "the gyro bias drifts over an orbit"
+comment = "from the datasheet\nand the thermal test"

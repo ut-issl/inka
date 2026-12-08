@@ -19,6 +19,7 @@ type Mode = NodeData['mode']
 interface CommentSpec {
   block?: string
   children?: string
+  defeaters?: string
   test?: string
   veriq?: string
   until?: string
@@ -45,7 +46,15 @@ interface EdgeSpec {
   readonly comment: string | null
 }
 
-export type Spec = NodeSpec | EdgeSpec
+/** An entry of a `defeaters:` list: `target` argues against `source`. */
+interface DefeaterSpec {
+  readonly kind: 'defeater'
+  readonly source: string
+  readonly target: string
+  readonly comment: string | null
+}
+
+export type Spec = NodeSpec | EdgeSpec | DefeaterSpec
 
 type NodeOverrides = Partial<Omit<NodeSpec, 'kind' | 'id'>>
 
@@ -67,16 +76,24 @@ export function edge(source: string, target: string, comment?: string): Spec {
   return { kind: 'edge', source, target, comment: comment ?? null }
 }
 
+export function defeater(source: string, target: string, comment?: string): Spec {
+  return { kind: 'defeater', source, target, comment: comment ?? null }
+}
+
 /** The page for the listed nodes and entries; nodes are listed parents-first. */
 export function snapshot(specs: readonly Spec[]): Snapshot {
   const nodeSpecs = specs.filter((spec) => spec.kind === 'node')
   const edgeSpecs = specs.filter((spec) => spec.kind === 'edge')
+  const defeaterSpecs = specs.filter((spec) => spec.kind === 'defeater')
+  // A node lists another under either list: both are edges of the page.
+  const listed = [...edgeSpecs, ...defeaterSpecs]
   const byId = new Map(nodeSpecs.map((spec) => [spec.id, spec]))
   const sorted = [...byId.keys()].sort()
 
   const nodes: NodeData[] = sorted.map((id) => {
     const spec = byId.get(id) as NodeSpec
     const entries = edgeSpecs.filter((entry) => entry.source === id)
+    const defeaters = defeaterSpecs.filter((entry) => entry.source === id)
     const evidence = spec.evidence
     return {
       id,
@@ -84,10 +101,9 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
       namespace: spec.namespace,
       tags: spec.tags,
       root: spec.root,
-      parents: sorted.filter((parent) =>
-        edgeSpecs.some((entry) => entry.source === parent && entry.target === id),
-      ),
-      children: entries.map((entry) => entry.target),
+      parents: sorted.filter((parent) => listed.some((entry) => entry.source === parent && entry.target === id)),
+      // The supporters, then the defeaters, as the server lists them.
+      children: [...entries, ...defeaters].map((entry) => entry.target),
       below: 0,
       blamed_below: 0,
       status: { state: 'blamed', reasons: [{ cause: 'missing_approval' }] },
@@ -112,6 +128,20 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
                 })),
               }
             : null,
+        // Absent, not null, for a node that lists no defeater: the server
+        // leaves the field out.
+        ...(defeaters.length > 0
+          ? {
+              defeaters: {
+                comment: spec.comments.defeaters ?? null,
+                entries: defeaters.map((entry) => ({
+                  id: entry.target,
+                  comment: entry.comment,
+                  description: byId.get(entry.target)?.description ?? null,
+                })),
+              },
+            }
+          : {}),
         deadline: spec.deadline
           ? {
               until: spec.deadline.until,
@@ -132,7 +162,7 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
     nodes,
     roots: sorted.filter((id) => byId.get(id)?.root),
     unreachable_roots: sorted.filter(
-      (id) => !byId.get(id)?.root && !edgeSpecs.some((entry) => entry.target === id),
+      (id) => !byId.get(id)?.root && !listed.some((entry) => entry.target === id),
     ),
     order,
     queue: { walk: [], groups: [] },

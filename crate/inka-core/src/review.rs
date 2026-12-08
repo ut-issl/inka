@@ -657,6 +657,7 @@ mod tests {
             },
             deadline: None,
             children: children.iter().map(|&child| child.to_owned()).collect(),
+            defeaters: Vec::new(),
             comments: NodeComments::default(),
         }
     }
@@ -686,6 +687,7 @@ mod tests {
             nodes,
             edges,
             roots,
+            format: crate::manifest::Format::V1,
         }
     }
 

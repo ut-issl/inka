@@ -29,7 +29,7 @@ use crate::position;
 pub fn lenses(root: &Path, project: &Project, file: FileId) -> Option<Vec<CodeLens>> {
     let source = project.source_map.file(file)?;
     let graph = Graph::build(&project.blocks).ok()?;
-    let view = ArgumentView::build(&graph, &project.source_map);
+    let view = ArgumentView::of_project(project, &graph);
     let records = match approvals::load_dir(&root.join(APPROVALS_DIR)) {
         Ok(records) => records,
         // A record store that cannot be read is one loud lens, not a guess:

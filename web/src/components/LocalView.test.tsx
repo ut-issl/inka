@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 
 import type { NodeData } from '../generated/NodeData'
-import { edge, node, snapshot } from '../test/factory'
+import { defeater, edge, node, snapshot } from '../test/factory'
 import { expectInert, PAYLOADS } from '../test/hostile'
 import { LocalView } from './LocalView'
 
@@ -31,9 +31,10 @@ describe('LocalView', () => {
       node('target', {
         mode: 'structure',
         description: payload,
-        comments: { block: payload, children: payload, until: payload, promote: payload },
+        comments: { block: payload, children: payload, defeaters: payload, until: payload, promote: payload },
         deadline: { until: 'FM', promote: 'bind' },
       }),
+      node('doubt', { mode: 'fiat', description: payload }),
       node('bound', {
         mode: 'bind',
         description: payload,
@@ -43,6 +44,7 @@ describe('LocalView', () => {
       node('declined', { mode: 'fiat', description: payload }),
       edge('target', 'bound', payload),
       edge('target', 'declined', payload),
+      defeater('target', 'doubt', payload),
     ])
     const find = (id: string) => hostile.nodes.find((candidate) => candidate.id === id)!
     find('bound').status = { state: 'blamed', reasons: [{ cause: 'missing_evidence', target: payload }] }
@@ -123,6 +125,91 @@ describe('LocalView', () => {
       expect.stringContaining('zeta'),
       expect.stringContaining('// the dominant term'),
     ])
+  })
+
+  /** `claim` rests on `ground` and is argued against by `doubt` and `second`. */
+  const argued = snapshot([
+    node('claim', {
+      description: 'The margin is ten percent.',
+      comments: { children: 'what it rests on', defeaters: 'raised at the design review' },
+      deadline: { until: 'FM' },
+    }),
+    node('ground', { mode: 'fiat', description: 'ground contract' }),
+    node('doubt', { mode: 'fiat', description: 'The margin was **never** measured.' }),
+    node('second', { mode: 'fiat', description: 'second doubt contract' }),
+    node('answer', { mode: 'fiat', description: 'never shown from the claim' }),
+    edge('claim', 'ground'),
+    defeater('claim', 'doubt', 'raised by the thermal team'),
+    defeater('claim', 'second'),
+    defeater('doubt', 'answer'),
+  ])
+  const claim = argued.nodes.find((candidate) => candidate.id === 'claim')!
+
+  test('shows each direct defeater with its description and the comment on its entry', () => {
+    render(<LocalView node={claim} nodes={new Map(argued.nodes.map((each) => [each.id, each]))} />)
+
+    const contract = screen.getByRole('region', { name: 'Contract content' })
+    const defeaters = within(contract).getByRole('list', { name: 'defeaters' })
+    const entries = within(defeaters).getAllByRole('listitem')
+    expect(entries).toHaveLength(2)
+    // The first under the comment on its entry, its description drawn as a
+    // child's is; the second with no comment.
+    expect(entries[0]).toHaveTextContent('// raised by the thermal team')
+    expect(entries[0]).toHaveTextContent('doubt')
+    expect(entries[0]).toHaveTextContent('The margin was never measured.')
+    expect(within(entries[0]!).getByText('never').tagName).toBe('STRONG')
+    expect(entries[1]).toHaveTextContent('second doubt contract')
+    expect(entries[1]!.querySelector('.local__comment')).toBeNull()
+    // Nothing deeper: the answer to the doubt is not this node's to show.
+    expect(contract).not.toHaveTextContent('never shown from the claim')
+  })
+
+  test('puts the defeaters after the children and before the deadline, under their own name', () => {
+    render(<LocalView node={claim} />)
+
+    const text = screen.getByRole('region', { name: 'Contract content' }).textContent ?? ''
+    const order = [
+      'The margin is ten percent.',
+      '// what it rests on',
+      'children:',
+      'ground contract',
+      '// raised at the design review',
+      'defeaters:',
+      '// raised by the thermal team',
+      'The margin was never measured.',
+      'second doubt contract',
+      'until:',
+    ].map((piece) => text.indexOf(piece))
+
+    expect(order.every((position) => position >= 0)).toBe(true)
+    expect([...order].sort((a, b) => a - b)).toEqual(order)
+    // The two lists are told apart by their names, in words.
+    expect(screen.getByRole('list', { name: 'children' })).toHaveTextContent('ground contract')
+    expect(screen.getByRole('list', { name: 'children' })).not.toHaveTextContent('never measured')
+  })
+
+  test('shows a defeater on a node that lists nothing else', () => {
+    const page = snapshot([
+      node('leaf', { mode: 'fiat', description: 'taken as given' }),
+      node('doubt', { mode: 'fiat', description: 'it was never given' }),
+      defeater('leaf', 'doubt'),
+    ])
+
+    render(<LocalView node={page.nodes.find((candidate) => candidate.id === 'leaf')!} />)
+
+    expect(screen.queryByRole('list', { name: 'children' })).toBeNull()
+    expect(screen.getByRole('list', { name: 'defeaters' })).toHaveTextContent('it was never given')
+  })
+
+  test('draws nothing for the defeaters of a node that has none', () => {
+    // The page of a project of format 1 has no such field at all.
+    expect(parent.local).not.toHaveProperty('defeaters')
+
+    render(<LocalView node={parent} />)
+
+    const contract = screen.getByRole('region', { name: 'Contract content' })
+    expect(contract).not.toHaveTextContent('defeaters')
+    expect(screen.queryByRole('list', { name: 'defeaters' })).toBeNull()
   })
 
   test('shows nothing deeper than the direct children', () => {

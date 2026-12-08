@@ -1,0 +1,14 @@
+# What a fence leaves around a description is not content, on the node and on
+# the entries of both lists alike: CRLF and CR line ends, a common indent,
+# blank lines at either end, trailing spaces, and text that is not NFC.
+kind = "structure"
+description = "\r\n    the battery holds through eclipse  \r\n      - at the end of life\r\n\r\n"
+normalized = "the battery holds through eclipse\n  - at the end of life"
+view_hash = "sha256:c6ff85631867c57b6f2d123cb46630b4d6c430c6e007c44978472fd43bf23a8f"
+
+[[supporters]]
+description = "  the cells keep 80 % of their capacity\t\n"
+
+[[defeaters]]
+description = "\n  the cafe\u0301 test bench\r  overstates the capacity \n"
+comment = "a re\u0301sume\u0301 of the review"

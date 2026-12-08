@@ -2,8 +2,9 @@
 //! the order it is presented.
 //!
 //! An approval binds to a node's local view — its own description, its
-//! deadline annotations, the comments attached to it and to its child
-//! entries, and its direct children's descriptions; nothing deeper.
+//! deadline annotations, the comments attached to it and to its list
+//! entries, and the descriptions of its direct supporters and, in a project
+//! of format 2, of its direct defeaters; nothing deeper.
 //! [`LocalView`](crate::hash::LocalView) is that content arranged for
 //! hashing. [`LocalContent`] is the same content arranged for reading, plus
 //! the two things a reader needs that the hash leaves out on purpose: the ids
@@ -12,8 +13,8 @@
 //! Every surface that shows a target — `inka review` in a terminal, the Web
 //! UI — renders this one structure, so they cannot disagree about what a
 //! target shows or in what order: the comment on the block, the description,
-//! the evidence reference, the children, the deadline, each property under
-//! the comment attached to it.
+//! the evidence reference, the supporters, the defeaters, the deadline, each
+//! property under the comment attached to it.
 
 use serde::Serialize;
 
@@ -33,6 +34,13 @@ pub struct LocalContent {
     pub evidence: Option<EvidenceContent>,
     /// Present when the node has children.
     pub children: Option<ChildrenContent>,
+    /// Present when the node lists defeaters, which only a project of
+    /// format 2 has: the `defeaters:` property, in the form of `children`.
+    /// Left out of the JSON when absent, so the page of a project of format 1
+    /// is spelled as it was before the field existed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub defeaters: Option<ChildrenContent>,
     pub deadline: Option<DeadlineContent>,
 }
 
@@ -46,7 +54,8 @@ pub struct EvidenceContent {
     pub comment: Option<String>,
 }
 
-/// The `children:` property: its comment, then each direct child.
+/// A list property — `supporters:`, which the hash v1 calls `children:`, or
+/// `defeaters:` — as its comment, then each node it lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ChildrenContent {
@@ -55,8 +64,8 @@ pub struct ChildrenContent {
     pub entries: Vec<ChildContent>,
 }
 
-/// One direct child as its parent's local view shows it: the comment on the
-/// entry and the child's description, nothing below.
+/// One listed node as the local view of the node that lists it shows it: the
+/// comment on the entry and the listed node's description, nothing below.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ChildContent {
@@ -124,6 +133,18 @@ impl LocalContent {
                 })
                 .collect(),
         });
+        let defeaters = (!node.defeaters.is_empty()).then(|| ChildrenContent {
+            comment: on(Property::Defeaters),
+            entries: node
+                .defeaters
+                .iter()
+                .map(|entry| ChildContent {
+                    id: entry.id.clone(),
+                    comment: entry.comment.clone(),
+                    description: view.node(&entry.id).map(|node| node.description.clone()),
+                })
+                .collect(),
+        });
         let deadline = node.deadline.as_ref().map(|deadline| DeadlineContent {
             until: deadline.until.clone(),
             until_comment: on(Property::Until),
@@ -140,6 +161,7 @@ impl LocalContent {
             description: node.description.clone(),
             evidence,
             children,
+            defeaters,
             deadline,
         }
     }
@@ -152,7 +174,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use crate::graph::EdgeKind;
-    use crate::view::{Deadline, Evidence, NodeComments, ViewEdge};
+    use crate::view::{Deadline, Evidence, ListedDefeater, NodeComments, ViewEdge};
 
     fn node(id: &str, mode: Mode, children: &[&str]) -> ViewNode {
         ViewNode {
@@ -164,6 +186,7 @@ mod tests {
             evidence: None,
             deadline: None,
             children: children.iter().map(|&child| child.to_owned()).collect(),
+            defeaters: Vec::new(),
             comments: NodeComments::default(),
         }
     }
@@ -183,6 +206,7 @@ mod tests {
             nodes,
             edges,
             roots: Vec::new(),
+            format: crate::manifest::Format::V1,
         }
     }
 
@@ -311,5 +335,69 @@ mod tests {
         // Assert
         let children = content.children.expect("the entry is still listed");
         assert_eq!(children.entries[0].description, None);
+    }
+
+    #[test]
+    fn a_node_shows_its_defeaters_with_their_entry_comments_beside_its_children() {
+        // Arrange: a bind, which has no children, with two counterclaims.
+        let mut bind = node("checked", Mode::Bind, &[]);
+        bind.defeaters = vec![
+            ListedDefeater {
+                id: "flaky".to_owned(),
+                comment: Some("raised at the review".to_owned()),
+            },
+            ListedDefeater {
+                id: "narrow".to_owned(),
+                comment: None,
+            },
+        ];
+        bind.comments.properties =
+            BTreeMap::from([(Property::Defeaters, "what argues against it".to_owned())]);
+        let view = view(vec![
+            bind,
+            node("flaky", Mode::Fiat, &[]),
+            node("narrow", Mode::Fiat, &[]),
+        ]);
+
+        // Act
+        let content = LocalContent::of(&view, &view.nodes[0]);
+
+        // Assert: declaration order, each with its description.
+        assert_eq!(content.children, None);
+        let defeaters = content.defeaters.expect("the bind lists defeaters");
+        assert_eq!(defeaters.comment.as_deref(), Some("what argues against it"));
+        let entries: Vec<(&str, Option<&str>, Option<&str>)> = defeaters
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.id.as_str(),
+                    entry.comment.as_deref(),
+                    entry.description.as_deref(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            entries,
+            [
+                ("flaky", Some("raised at the review"), Some("flaky holds")),
+                ("narrow", None, Some("narrow holds")),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_node_without_defeaters_serializes_without_the_field() {
+        // Arrange
+        let view = view(vec![node("leaf", Mode::Fiat, &[])]);
+
+        // Act
+        let content = LocalContent::of(&view, &view.nodes[0]);
+        let json = serde_json::to_value(&content).expect("serializes");
+
+        // Assert: the page of a project of format 1 does not change shape.
+        assert_eq!(content.defeaters, None);
+        assert!(json.get("defeaters").is_none(), "{json}");
+        assert!(json.get("children").is_some(), "{json}");
     }
 }

@@ -81,12 +81,14 @@ fn bind_view() -> ArgumentView {
         }),
         deadline: None,
         children: Vec::new(),
+        defeaters: Vec::new(),
         comments: NodeComments::default(),
     };
     ArgumentView {
         nodes: vec![node],
         edges: Vec::new(),
         roots: Vec::new(),
+        format: inka_core::manifest::Format::V1,
     }
 }
 

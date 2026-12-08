@@ -1,0 +1,6 @@
+# A fiat with nothing but its description. Under v2 a fiat frames a list of
+# defeater entries too, empty here.
+kind = "fiat"
+description = "the mass properties match the flight model"
+normalized = "the mass properties match the flight model"
+view_hash = "sha256:80f5adb3dee21677151a60274d406482dfa0a20c8077b79b1c4fa09725a3384d"
