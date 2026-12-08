@@ -108,6 +108,7 @@ pub fn append<S: Storage>(
             WriteError::Changed { path } => StoreError::Changed { path },
             WriteError::Locked { path } => StoreError::Locked { path },
             WriteError::Io { path, source } => StoreError::Write { path, source },
+            WriteError::Left { path, source, left } => StoreError::WriteLeft { path, source, left },
         })
 }
 
@@ -246,8 +247,22 @@ fn parse_line(
 pub enum StoreError {
     #[error("failed to read {}: {source}", path.display())]
     Read { path: PathBuf, source: io::Error },
-    #[error("failed to write {}: {source}", path.display())]
+    /// Nothing of the write remains.
+    #[error("failed to write {}: {source}; nothing was written", path.display())]
     Write { path: PathBuf, source: io::Error },
+    /// The write failed, and not everything written before the failure
+    /// could be put back: the files of `left` hold what it gave them.
+    #[error(
+        "failed to write {}: {source}; what was written before could not all be put back, and \
+         these are left as this write made them: {}",
+        path.display(),
+        left.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
+    )]
+    WriteLeft {
+        path: PathBuf,
+        source: io::Error,
+        left: Vec<PathBuf>,
+    },
     /// What the record was computed from is no longer what the storage
     /// holds. Nothing was written.
     #[error(

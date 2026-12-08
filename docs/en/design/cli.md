@@ -265,12 +265,17 @@ A key means one thing wherever it is offered.
 - The source and the records are written in one conditional step: when the project is not what was read for
   it — the argument files, the records, the local view of the block being written next to — nothing is
   written. Past that check the files are replaced one after another, each whole: the source, the stored
-  view, the records.
-- A failure between them can leave the defeater in the source without its hold, and, for a defeater written
-  from a hold, that hold unreleased. The walk says so when it happens. `inka check` then fails on the
-  defeater as one that is not registered, and names it; the next session registers it, with a hold that is
-  that session's and carries the comment `registered from source`. A hold that a failed conversion left
-  unreleased is released by hand, with a reason: `inka review --release <hold> --comment <text>`.
+  view, the records. When one of them cannot be replaced, those replaced before it are put back as they
+  were, so the source and the records are both there or neither is, and the walk says that nothing was
+  written.
+- Two things are not covered by that. A crash or a loss of power between two replacements leaves the earlier
+  ones written; and the putting back can itself fail, in which case the error names the files that are left
+  as the write made them and the walk says that the defeater may be in the source without its records. The
+  defeater is then in the source without its hold, and, for one written from a hold, that hold is
+  unreleased. `inka check` fails on the defeater as one that is not registered, and names it; the next
+  session registers it, with a hold that is that session's and carries the comment `registered from
+  source`. A hold left unreleased is released by hand, with a reason:
+  `inka review --release <hold> --comment <text>`.
 - What is printed is `wrote defeater fiat:<id> on <kind>:<id>`, then a line for each record.
 - A defeater that cannot be written as it was typed — an id that is taken or is no identifier — writes
   nothing, is said, and is not a failure: the target is shown again. When it was to be written from a hold,

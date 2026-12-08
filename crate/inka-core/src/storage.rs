@@ -116,11 +116,19 @@ pub trait Storage: ReadText {
     /// implementation comes between them. A path that `state` does not cover
     /// is written whatever it holds.
     ///
+    /// The files are written together or not at all, as far as the
+    /// implementation can make it so: a write that fails after some of them
+    /// were written puts those back as they were. What it cannot undo it
+    /// names ([`WriteError::Left`]).
+    ///
     /// # Errors
     ///
     /// Returns [`WriteError::Changed`] when the storage no longer matches
-    /// `state`; nothing is written then. Returns the other variants when the
-    /// storage cannot be locked, checked or written.
+    /// `state`; nothing is written then. Returns [`WriteError::Locked`] or
+    /// [`WriteError::Io`] when the storage cannot be locked, checked or
+    /// written; nothing of the write remains then either. Returns
+    /// [`WriteError::Left`] when it could not be written and what had been
+    /// written before the failure could not all be put back.
     fn write(&self, state: &Self::State, files: &[FileWrite<'_>]) -> Result<(), WriteError>;
 }
 
@@ -204,12 +212,31 @@ pub enum WriteError {
         /// The lock file.
         path: PathBuf,
     },
-    /// The storage could not be locked, checked or written.
-    #[error("failed to write {}: {source}", path.display())]
+    /// The storage could not be locked, checked or written. Nothing of the
+    /// write remains: what had been written before the failure was put
+    /// back.
+    #[error("failed to write {}: {source}; nothing was written", path.display())]
     Io {
         path: PathBuf,
         #[source]
         source: io::Error,
+    },
+    /// The storage could not be written, and not everything that had been
+    /// written before the failure could be put back: the files of `left`
+    /// hold what this write gave them, and the others of the write do not.
+    #[error(
+        "failed to write {}: {source}; what was written before could not all be put back, and \
+         these are left as this write made them: {}",
+        path.display(),
+        left.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", ")
+    )]
+    Left {
+        /// The file that could not be written.
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+        /// The files that were written and could not be put back.
+        left: Vec<PathBuf>,
     },
 }
 
@@ -470,9 +497,17 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 /// - The lock is as good as the file system's: on one that does not
 ///   support advisory locks the write fails, and on a network file system
 ///   it excludes only as far as that file system honours such locks.
-/// - A write of several files renames them one after another. Other inka
-///   writers are excluded throughout, but a crash in between leaves some
-///   written and some not.
+/// - A write of several files replaces them one after another, each
+///   atomically, with other inka writers excluded throughout. When one of
+///   them cannot be replaced, those replaced before it are put back as they
+///   were, in reverse order and under the same lock: a file that was there
+///   gets its content back, and one that was not is removed. A directory
+///   the write created for a file is not removed, and stays, empty. The
+///   write then fails with nothing of it remaining. What this cannot cover
+///   stays: a crash or a loss of power between two replacements leaves the
+///   earlier ones written and the later ones not, and so does a failure of
+///   the putting back itself, which the error then names file by file
+///   ([`WriteError::Left`]).
 /// - The lock is one project's. Two project roots that reach the same file
 ///   — through a symbolic link, say — take different locks and do not
 ///   exclude each other, so a record one of them appends to that file can
@@ -529,11 +564,109 @@ impl Storage for WorkingTree {
         if let Some(path) = state.first_change(&DiskText) {
             return Err(WriteError::Changed { path });
         }
-        for file in files {
-            replace(file)?;
-        }
+        // What the tree remembers of the disk is brought up to the write
+        // only when all of it is there: after a write that was put back,
+        // the disk is what it remembers already.
+        replace_all(files, &Disk)?;
         self.seen().wrote(files, &DiskText);
         Ok(())
+    }
+}
+
+/// What replacing files is made of, so that each step can be made to fail
+/// where a test needs it to.
+trait Replacing {
+    /// The content of the file at `path`, or `None` when there is none.
+    fn before(&self, path: &Path) -> io::Result<Option<Vec<u8>>>;
+    /// Replaces the content of one file, atomically.
+    fn replace(&self, file: &FileWrite<'_>) -> Result<(), WriteError>;
+    /// Removes the file at `path`; one that is not there is removed.
+    fn remove(&self, path: &Path) -> io::Result<()>;
+}
+
+/// The files of the disk.
+struct Disk;
+
+impl Replacing for Disk {
+    fn before(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+        match fs::read(resolve_links(path)?) {
+            Ok(content) => Ok(Some(content)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn replace(&self, file: &FileWrite<'_>) -> Result<(), WriteError> {
+        replace(file)
+    }
+
+    fn remove(&self, path: &Path) -> io::Result<()> {
+        match fs::remove_file(resolve_links(path)?) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        }
+    }
+}
+
+/// Replaces each of `files` in the order given, or none of them: when one
+/// cannot be replaced, those replaced before it are put back as they were,
+/// last first — the content a file had, or its absence.
+///
+/// # Errors
+///
+/// Returns the failure of the file that could not be replaced, as
+/// [`WriteError::Io`] when everything before it was put back, and as
+/// [`WriteError::Left`], naming what was not, otherwise.
+fn replace_all(files: &[FileWrite<'_>], on: &dyn Replacing) -> Result<(), WriteError> {
+    // What each file replaced so far held before.
+    let mut replaced: Vec<(&Path, Option<Vec<u8>>)> = Vec::new();
+    for file in files {
+        let attempt = on
+            .before(file.path)
+            .map_err(|source| WriteError::Io {
+                path: file.path.to_owned(),
+                source,
+            })
+            .and_then(|before| on.replace(file).map(|()| before));
+        match attempt {
+            Ok(before) => replaced.push((file.path, before)),
+            Err(error) => return Err(put_back(&replaced, error, on)),
+        }
+    }
+    Ok(())
+}
+
+/// Puts back what `replaced` held before, last first, and returns the error
+/// the write fails with: `error` when all of it was put back, and one that
+/// names what was not otherwise.
+fn put_back(
+    replaced: &[(&Path, Option<Vec<u8>>)],
+    error: WriteError,
+    on: &dyn Replacing,
+) -> WriteError {
+    let mut left: Vec<PathBuf> = Vec::new();
+    for (path, before) in replaced.iter().rev() {
+        let restored = match before {
+            Some(content) => on.replace(&FileWrite { path, content }).is_ok(),
+            None => on.remove(path).is_ok(),
+        };
+        // A path written twice in one write is put back once it is as it
+        // was before the first of them.
+        left.retain(|other| other != path);
+        if !restored {
+            left.push((*path).to_owned());
+        }
+    }
+    if left.is_empty() {
+        return error;
+    }
+    left.reverse();
+    match error {
+        WriteError::Io { path, source } | WriteError::Left { path, source, .. } => {
+            WriteError::Left { path, source, left }
+        }
+        // A file is replaced or fails to be: no other error comes of it.
+        other => other,
     }
 }
 
@@ -1670,6 +1803,253 @@ mod tests {
         assert_eq!(
             storage.get(Path::new("p/approvals/iwata.jsonl")),
             Some(b"{}\n".to_vec())
+        );
+    }
+
+    // --- A write of several files that fails part way ---------------------------
+
+    /// The three files of a write, in three directories of `root`: one
+    /// that is there, one that is not, and a third.
+    fn three(root: &Path) -> [PathBuf; 3] {
+        [
+            root.join("argument").join("a.inka"),
+            root.join("views").join("new.json"),
+            root.join("records").join("alice.jsonl"),
+        ]
+    }
+
+    /// A write of `content` to each of `paths`.
+    fn writes<'p>(paths: &'p [PathBuf; 3], content: &'p [u8]) -> Vec<FileWrite<'p>> {
+        paths
+            .iter()
+            .map(|path| FileWrite { path, content })
+            .collect()
+    }
+
+    /// The files of the disk, with a replacement that fails where it is
+    /// told to: at the given call, counted from the first, for the path.
+    struct Faulty {
+        fail: Vec<(PathBuf, usize)>,
+        calls: Mutex<Vec<PathBuf>>,
+    }
+
+    impl Faulty {
+        fn failing(fail: &[(&Path, usize)]) -> Self {
+            Self {
+                fail: fail
+                    .iter()
+                    .map(|(path, call)| ((*path).to_owned(), *call))
+                    .collect(),
+                calls: Mutex::new(Vec::new()),
+            }
+        }
+
+        /// Whether this call for `path` is one that is to fail.
+        fn fails(&self, path: &Path) -> bool {
+            let mut calls = self.calls.lock().expect("the calls");
+            calls.push(path.to_owned());
+            let count = calls.iter().filter(|called| *called == path).count();
+            self.fail
+                .iter()
+                .any(|(at, call)| at == path && *call == count)
+        }
+    }
+
+    impl Replacing for Faulty {
+        fn before(&self, path: &Path) -> io::Result<Option<Vec<u8>>> {
+            Disk.before(path)
+        }
+
+        fn replace(&self, file: &FileWrite<'_>) -> Result<(), WriteError> {
+            if self.fails(file.path) {
+                return Err(WriteError::Io {
+                    path: file.path.to_owned(),
+                    source: io::Error::other("the disk is full"),
+                });
+            }
+            Disk.replace(file)
+        }
+
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            if self.fails(path) {
+                return Err(io::Error::other("the disk is full"));
+            }
+            Disk.remove(path)
+        }
+    }
+
+    #[test]
+    fn a_write_whose_second_or_third_file_fails_puts_back_the_files_before_it() {
+        for failing in [1, 2] {
+            // Arrange: the first file is there, the others are not.
+            let dir = tempfile::tempdir().expect("a temporary directory");
+            let paths = three(dir.path());
+            fs::create_dir_all(paths[0].parent().expect("a directory")).expect("it creates");
+            fs::write(&paths[0], "as it was\n").expect("the file writes");
+            let on = Faulty::failing(&[(&paths[failing], 1)]);
+
+            // Act
+            let error = replace_all(&writes(&paths, b"new\n"), &on)
+                .expect_err("one of the files cannot be replaced");
+
+            // Assert: the error is the one of the file that failed, and
+            // nothing of the write remains: the file that was there has its
+            // content back, and those that were not are not there.
+            assert!(
+                matches!(&error, WriteError::Io { path, .. } if *path == paths[failing]),
+                "{failing}: {error}"
+            );
+            assert!(
+                error
+                    .to_string()
+                    .ends_with("the disk is full; nothing was written"),
+                "{error}"
+            );
+            assert_eq!(
+                fs::read_to_string(&paths[0]).expect("the file reads"),
+                "as it was\n",
+                "{failing}"
+            );
+            assert!(!paths[1].exists(), "{failing}");
+            assert!(!paths[2].exists(), "{failing}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_working_tree_that_put_a_write_back_takes_the_next_conditional_write() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        // Arrange: a tree that has read its files, and a directory nothing
+        // can be created in, where the third file of the write goes.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let paths = three(dir.path());
+        for path in &paths {
+            fs::create_dir_all(path.parent().expect("a directory")).expect("it creates");
+        }
+        fs::write(&paths[0], "as it was\n").expect("the file writes");
+        let locked = paths[2].parent().expect("a directory").to_owned();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o555)).expect("permissions");
+        if fs::write(locked.join("probe"), "").is_ok() {
+            // A superuser: the permission does not bind, and there is no
+            // failure to arrange.
+            return;
+        }
+        let tree = WorkingTree::new(dir.path());
+        assert_eq!(tree.read_text(&paths[0]).expect("it reads"), "as it was\n");
+        assert!(tree.read(&paths[1]).is_err());
+
+        // Act
+        let error = tree
+            .write(&tree.state(), &writes(&paths, b"new\n"))
+            .expect_err("the third file cannot be created");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).expect("permissions");
+
+        // Assert: nothing of the write remains on the disk.
+        assert!(matches!(error, WriteError::Io { .. }), "{error}");
+        assert_eq!(
+            fs::read_to_string(&paths[0]).expect("the file reads"),
+            "as it was\n"
+        );
+        assert!(!paths[1].exists());
+        assert!(!paths[2].exists());
+
+        // Act & Assert: what the tree remembers is still what the disk
+        // holds, so the same write, on the same tree, now goes through.
+        tree.write(&tree.state(), &writes(&paths, b"new\n"))
+            .expect("the tree is as it was read");
+        for path in &paths {
+            assert_eq!(fs::read_to_string(path).expect("the file reads"), "new\n");
+        }
+    }
+
+    #[test]
+    fn a_write_that_cannot_be_put_back_names_every_file_it_left_replaced() {
+        // Arrange: the first file is there and the second is not; the third
+        // cannot be replaced, and then neither can the first be put back
+        // nor the second be removed.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let paths = three(dir.path());
+        fs::create_dir_all(paths[0].parent().expect("a directory")).expect("it creates");
+        fs::write(&paths[0], "as it was\n").expect("the file writes");
+        let on = Faulty::failing(&[(&paths[2], 1), (&paths[0], 2), (&paths[1], 2)]);
+
+        // Act
+        let error = replace_all(&writes(&paths, b"new\n"), &on)
+            .expect_err("the third file cannot be replaced");
+
+        // Assert: the error is that of the file that failed, and names the
+        // two that hold what the write gave them, in the order written.
+        let WriteError::Left { path, left, .. } = &error else {
+            panic!("expected what was left, got {error}");
+        };
+        assert_eq!(path, &paths[2]);
+        assert_eq!(left, &paths[..2]);
+        assert!(
+            error.to_string().contains(&format!(
+                "what was written before could not all be put back, and these are left as this \
+                 write made them: {}, {}",
+                paths[0].display(),
+                paths[1].display()
+            )),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(&paths[0]).expect("the file reads"),
+            "new\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&paths[1]).expect("the file reads"),
+            "new\n"
+        );
+        assert!(!paths[2].exists());
+
+        // When only one of them cannot be put back, only that one is named.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let paths = three(dir.path());
+        let on = Faulty::failing(&[(&paths[2], 1), (&paths[1], 2)]);
+        let error = replace_all(&writes(&paths, b"new\n"), &on).expect_err("it fails");
+        assert!(
+            matches!(&error, WriteError::Left { left, .. } if left == &paths[1..2]),
+            "{error}"
+        );
+        assert!(!paths[0].exists());
+    }
+
+    #[test]
+    fn a_memory_storage_writes_every_file_of_a_write_or_none() {
+        // A write that is refused for what was read writes none of its
+        // files; one that is taken writes them all. Nothing in between can
+        // fail: the files are put in one map under one lock.
+        let storage = InMemory::new();
+        storage.put("project/a.inka", "as it was\n");
+        assert_eq!(
+            storage
+                .read_text(Path::new("project/a.inka"))
+                .expect("reads"),
+            "as it was\n"
+        );
+        storage.put("project/a.inka", "edited elsewhere\n");
+        let paths = [
+            PathBuf::from("project/a.inka"),
+            PathBuf::from("project/b.json"),
+        ];
+        let files: Vec<FileWrite<'_>> = paths
+            .iter()
+            .map(|path| FileWrite {
+                path,
+                content: b"new\n",
+            })
+            .collect();
+
+        assert!(matches!(
+            storage.write(&storage.state(), &files),
+            Err(WriteError::Changed { .. })
+        ));
+        assert_eq!(storage.get(Path::new("project/b.json")), None);
+        assert_eq!(
+            storage.get(Path::new("project/a.inka")),
+            Some(b"edited elsewhere\n".to_vec())
         );
     }
 }

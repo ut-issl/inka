@@ -4610,7 +4610,6 @@ fiat leaf {
 
     /// The approvers of the holds the page gives on the node `id`, with the
     /// comment of each.
-    #[cfg(unix)]
     fn holders_of(dir: &Path, id: &str) -> Vec<(String, String)> {
         let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {
             panic!("the project presents");
@@ -4628,98 +4627,74 @@ fiat leaf {
 
     #[cfg(unix)]
     #[test]
-    fn a_raise_that_fails_after_the_source_leaves_a_defeater_the_next_session_registers() {
-        // Arrange: the store exists, and no view can be added to it.
+    fn a_raise_that_fails_part_way_writes_nothing_and_succeeds_once_the_fault_is_gone() {
+        // Arrange: the store exists, and no view can be added to it: the
+        // source is replaced, and the view after it cannot be.
         let dir = held_leaf();
+        let before = store_of(dir.path());
         if !views_locked(dir.path(), true) {
             return;
         }
+        let input = "s\ns\nd\nroot_is_wide\nthe root claims too much\n\n\nq\n";
 
         // Act: alice raises a defeater on the root.
-        let (outcome, transcript, err) = session(
-            "alice",
-            dir.path(),
-            false,
-            "s\ns\nd\nroot_is_wide\nthe root claims too much\n\n\nq\n",
-        );
+        let (outcome, transcript, err) = session("alice", dir.path(), false, input);
         views_locked(dir.path(), false);
 
-        // Assert: the write failed after the source was replaced, which is
-        // a failure of the session, and the reviewer is told what it left.
+        // Assert: the write failed, which is a failure of the session, and
+        // nothing of it remains: the source is byte for byte what it was,
+        // and there is no record. The reviewer is told that, and nothing of
+        // a defeater left behind.
         assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
         assert!(err.contains("error: failed to write "), "{err}");
-        assert!(
-            err.contains(
-                "note: the defeater `root_is_wide` was written to the source and its records \
-                 were not: `inka check` names it as not registered, and the next session \
-                 registers it\n"
-            ),
-            "{err}"
+        assert!(err.contains("; nothing was written\n"), "{err}");
+        assert!(!err.contains("note:"), "{err}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads"),
+            CLAIM
         );
-        assert!(!err.contains("is not released"), "{err}");
-        let source =
-            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
-        assert!(source.contains("fiat root_is_wide {"), "{source}");
-        assert!(source.contains("    defeaters: root_is_wide\n"), "{source}");
-        assert!(!dir.path().join("records").join("alice.jsonl").exists());
-        assert_eq!(holders_of(dir.path(), "root_is_wide"), []);
+        assert_eq!(store_of(dir.path()), before);
+        assert!(checked(dir.path()).0);
 
-        // The check fails and names the defeater.
-        let (passes, said) = checked(dir.path());
-        assert!(!passes, "{said}");
+        // Act & Assert: with the fault gone, the same answers write it.
+        let transcript = walked("alice", dir.path(), input);
         assert!(
-            said.contains("defeater `root_is_wide` is not registered"),
-            "{said}"
-        );
-
-        // Act: the next session, of anyone, starts.
-        let next = walked("carol", dir.path(), "q\n");
-
-        // Assert: it registers the defeater, with a hold of its own, and the
-        // check passes.
-        assert!(
-            next.starts_with("registered fiat:root_is_wide from source: recorded a hold on it"),
-            "{next}"
+            transcript.contains("wrote defeater fiat:root_is_wide on objective:root\n"),
+            "{transcript}"
         );
         assert_eq!(
             holders_of(dir.path(), "root_is_wide"),
-            [("carol".to_owned(), "registered from source".to_owned())]
+            [("alice".to_owned(), "raised in review".to_owned())]
         );
-        let (passes, said) = checked(dir.path());
-        assert!(passes, "{said}");
+        assert!(checked(dir.path()).0);
     }
 
     #[cfg(unix)]
     #[test]
-    fn a_conversion_that_fails_after_the_source_leaves_the_hold_to_be_released_by_hand() {
+    fn a_conversion_that_fails_part_way_writes_nothing_and_succeeds_once_the_fault_is_gone() {
         // Arrange: bob holds the leaf, and no view can be added to the
         // store.
         let dir = held_leaf();
-        let hold = hold_on(dir.path(), "leaf");
+        let before = store_of(dir.path());
         if !views_locked(dir.path(), true) {
             return;
         }
+        let input = "s\nt\nleaf_is_assumed\n\n\nq\n";
 
         // Act: alice turns the hold into a defeater.
-        let (outcome, transcript, err) =
-            session("alice", dir.path(), false, "s\nt\nleaf_is_assumed\n\n\nq\n");
+        let (outcome, transcript, err) = session("alice", dir.path(), false, input);
         views_locked(dir.path(), false);
 
-        // Assert: the defeater is in the source with no hold; the hold it
-        // was written from is still in force; the reviewer is told both.
+        // Assert: nothing of the write remains. The source is as it was,
+        // the hold is in force and not released, and no record was added.
         assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
-        assert!(
-            err.contains(&format!(
-                "note: the defeater `leaf_is_assumed` was written to the source and its records \
-                 were not: `inka check` names it as not registered, and the next session \
-                 registers it; the hold {hold} it was written from is not released: release it \
-                 with `inka review --release {hold} --comment <why>`\n"
-            )),
-            "{err}"
+        assert!(err.contains("; nothing was written\n"), "{err}");
+        assert!(!err.contains("note:"), "{err}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads"),
+            CLAIM
         );
-        let source =
-            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
-        assert!(source.contains("fiat leaf_is_assumed {"), "{source}");
+        assert_eq!(store_of(dir.path()), before);
         assert_eq!(
             holders_of(dir.path(), "leaf"),
             [(
@@ -4727,7 +4702,37 @@ fiat leaf {
                 "nothing shows that it is given".to_owned()
             )]
         );
+
+        // Act & Assert: with the fault gone, the same answers convert it.
+        walked("alice", dir.path(), input);
+        assert_eq!(holders_of(dir.path(), "leaf"), []);
+        assert_eq!(
+            holders_of(dir.path(), "leaf_is_assumed"),
+            [("alice".to_owned(), "raised in review".to_owned())]
+        );
+        assert!(checked(dir.path()).0);
+    }
+
+    /// The source of [`CLAIM`] with the defeater `leaf_is_assumed` written
+    /// on the leaf, as a conversion of bob's hold writes it.
+    const HALF_DONE: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+                             fiat leaf {\n    ```\n    taken as given\n    ```\n    defeaters: leaf_is_assumed\n}\n\n\
+                             fiat leaf_is_assumed {\n    ```\n    nothing shows that it is given\n    ```\n}\n";
+
+    #[test]
+    fn what_a_crash_between_the_source_and_the_records_leaves_is_found_and_mended() {
+        // Arrange: the state a crash leaves after the source of a
+        // conversion is replaced and before its records are — written here
+        // as it is, since a failure that is no crash is put back. The
+        // defeater is in the source with no hold, and the hold it was
+        // written from is not released.
+        let dir = held_leaf();
+        let hold = hold_on(dir.path(), "leaf");
+        fs::write(dir.path().join("argument/arg.inka"), HALF_DONE).expect("the source writes");
         assert_eq!(holders_of(dir.path(), "leaf_is_assumed"), []);
+        assert_eq!(holders_of(dir.path(), "leaf").len(), 1);
+
+        // Assert: the check fails and names the defeater.
         let (passes, said) = checked(dir.path());
         assert!(!passes, "{said}");
         assert!(
@@ -4735,7 +4740,7 @@ fiat leaf {
             "{said}"
         );
 
-        // Act: the next session registers the defeater, and the hold is
+        // Act: the next session, of anyone, registers it; and the hold is
         // released by hand, with a reason.
         let next = walked("carol", dir.path(), "q\n");
         assert!(
@@ -4774,7 +4779,62 @@ fiat leaf {
         );
         assert_eq!(
             fs::read_to_string(clean.path().join("argument/arg.inka")).expect("the source reads"),
-            source
+            HALF_DONE
+        );
+    }
+
+    #[test]
+    fn a_write_that_could_not_be_put_back_tells_the_reviewer_what_may_be_left() {
+        use inka_core::approvals::StoreError;
+
+        let raise = |from_hold: Option<&str>| core_review::Raise {
+            on: "leaf".to_owned(),
+            id: "leaf_is_assumed".to_owned(),
+            description: "text".to_owned(),
+            until: None,
+            from_hold: from_hold.map(|id| id.parse().expect("an identifier")),
+        };
+        let failed = || std::io::Error::other("the disk is full");
+        let left = DecideError::Store(StoreError::WriteLeft {
+            path: "records/alice.jsonl".into(),
+            source: failed(),
+            left: vec!["argument/arg.inka".into()],
+        });
+        let hold = format!("sha256:{}", "a".repeat(64));
+
+        // A write that was put back leaves nothing to say beyond its error.
+        let put_back = DecideError::Store(StoreError::Write {
+            path: "records/alice.jsonl".into(),
+            source: failed(),
+        });
+        assert_eq!(walk::left_by(&put_back, &raise(None)), None);
+        assert!(put_back.to_string().ends_with("; nothing was written"));
+
+        // One that was not names the defeater, and the hold it was written
+        // from when there is one.
+        assert_eq!(
+            walk::left_by(&left, &raise(None)).as_deref(),
+            Some(
+                "note: the defeater `leaf_is_assumed` may be in the source without its records: \
+                 run `inka check`, which names a defeater that is not registered, and the next \
+                 session registers it"
+            )
+        );
+        assert_eq!(
+            walk::left_by(&left, &raise(Some(&hold))),
+            Some(format!(
+                "note: the defeater `leaf_is_assumed` may be in the source without its records: \
+                 run `inka check`, which names a defeater that is not registered, and the next \
+                 session registers it; the hold {hold} it was written from is not released: \
+                 release it with `inka review --release {hold} --comment <why>`"
+            ))
+        );
+        assert!(
+            left.to_string().contains(
+                "what was written before could not all be put back, and these are left as this \
+                 write made them: argument/arg.inka"
+            ),
+            "{left}"
         );
     }
 

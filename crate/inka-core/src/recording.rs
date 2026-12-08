@@ -102,9 +102,11 @@ pub enum Operation {
     /// The source and the records are one conditional step: nothing is
     /// written when the project is not what was read. The files are then
     /// replaced one after another — the source, the stored view, the
-    /// records — and a failure between them leaves the defeater in the
-    /// source without its hold, and a hold it was written from unreleased
-    /// ([`crate::records::record_beside`]).
+    /// records — and a failure between them puts back what was replaced:
+    /// the source and the records are both there, or neither is. After a
+    /// crash, or when the putting back failed too, the defeater can be in
+    /// the source without its hold, and a hold it was written from
+    /// unreleased ([`crate::records::record_beside`]).
     Raise(Raise),
 }
 
@@ -268,8 +270,9 @@ fn in_force_on_the_node(
 /// records the reviewer's hold on it — and, for a defeater written from a
 /// hold, the release of that hold — in one conditional write: when the
 /// project is not what was read, neither the source nor a record is
-/// written. What a write that fails part way leaves is the storage's to
-/// say ([`records::record_beside`]).
+/// written, and a write that fails part way is put back. What is left
+/// after a crash, or when the putting back fails, is said where the write
+/// is made ([`records::record_beside`]).
 ///
 /// The new block is a `fiat`, written directly after the block it argues
 /// against, whose `defeaters:` gains its id; nothing else in the source
