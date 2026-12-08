@@ -228,8 +228,8 @@ pub fn register(
     };
     let written = core_review::apply(
         &reviewer,
-        &argument.view,
-        &argument.evidence,
+        project_dir,
+        &argument,
         None,
         Operation::Register,
         timestamp,
@@ -417,8 +417,8 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             let timestamp = (self.session.now)();
             let outcome = core_review::apply(
                 &self.reading.reviewer(self.request),
-                &self.reading.argument.view,
-                &self.reading.argument.evidence,
+                self.project_dir,
+                &self.reading.argument,
                 expected,
                 operation.clone(),
                 timestamp,
