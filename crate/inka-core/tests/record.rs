@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use inka_core::approvals::{self, StoreError};
 use inka_core::record::{Label, Record, RecordFields, Target};
+use inka_core::storage::WorkingTree;
 use inka_core::view::Mode;
 use serde::Deserialize;
 
@@ -24,23 +25,33 @@ use common::golden_dir;
 
 const VIEW_HASH: &str = "sha256:59481b66866b8ca5f21be852caa2f692a757841d5f58221fa189b2e12a6b42a5";
 
-/// A throwaway approvals directory, removed on drop.
+/// A throwaway project with an approvals directory, removed on drop.
 struct TempApprovals {
+    root: PathBuf,
+    /// The approvals directory, which does not exist until something
+    /// creates it.
     dir: PathBuf,
 }
 
 impl TempApprovals {
     fn new(name: &str) -> Self {
-        let dir =
+        let root =
             std::env::temp_dir().join(format!("inka-approvals-test-{}-{name}", std::process::id()));
-        let _ = fs::remove_dir_all(&dir);
-        Self { dir }
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("the project directory creates");
+        let dir = root.join("approvals");
+        Self { root, dir }
+    }
+
+    /// A fresh reading of the project, to append through.
+    fn storage(&self) -> WorkingTree {
+        WorkingTree::new(&self.root)
     }
 }
 
 impl Drop for TempApprovals {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -70,8 +81,9 @@ fn appends_one_line_per_record_to_the_approvers_file() {
         .expect("a valid record");
 
     // Act
-    approvals::append(&temp.dir, &first).expect("the first append creates the file");
-    approvals::append(&temp.dir, &second).expect("the second append grows it");
+    approvals::append(&temp.storage(), &temp.dir, &first)
+        .expect("the first append creates the file");
+    approvals::append(&temp.storage(), &temp.dir, &second).expect("the second append grows it");
 
     // Assert: append-only growth, in order, one line each.
     let text = fs::read_to_string(temp.dir.join("iwata.jsonl")).expect("the file exists");
@@ -94,7 +106,7 @@ fn appending_after_an_unterminated_record_preserves_both_records() {
     assert_eq!(approvals::load_file(&path).unwrap(), vec![first.clone()]);
 
     // Act
-    approvals::append(&temp.dir, &second).expect("the second record appends");
+    approvals::append(&temp.storage(), &temp.dir, &second).expect("the second record appends");
 
     // Assert: existing bytes stay intact, with a separator before the new record.
     let text = fs::read_to_string(&path).expect("the file exists");
@@ -114,7 +126,7 @@ fn appending_to_an_empty_file_does_not_add_a_blank_line() {
     let record = approval("iwata");
 
     // Act
-    approvals::append(&temp.dir, &record).expect("the record appends");
+    approvals::append(&temp.storage(), &temp.dir, &record).expect("the record appends");
 
     // Assert
     assert_eq!(approvals::load_file(&path).unwrap(), vec![record]);
@@ -148,8 +160,10 @@ fn invalid_utf8_fails_with_the_file_and_record_line() {
 fn loads_every_approvers_file_in_sorted_order() {
     // Arrange
     let temp = TempApprovals::new("load-dir");
-    approvals::append(&temp.dir, &approval("suzuki")).expect("suzuki's record appends");
-    approvals::append(&temp.dir, &approval("iwata")).expect("iwata's record appends");
+    approvals::append(&temp.storage(), &temp.dir, &approval("suzuki"))
+        .expect("suzuki's record appends");
+    approvals::append(&temp.storage(), &temp.dir, &approval("iwata"))
+        .expect("iwata's record appends");
     // A stray non-jsonl entry is not a record file.
     fs::write(temp.dir.join("README.md"), "not a record").expect("the stray file writes");
 
@@ -174,7 +188,8 @@ fn a_project_with_no_approvals_directory_has_no_records() {
 fn a_malformed_line_fails_loudly_with_file_and_line() {
     // Arrange: a valid first line, then a truncated second one.
     let temp = TempApprovals::new("malformed");
-    approvals::append(&temp.dir, &approval("iwata")).expect("the valid record appends");
+    approvals::append(&temp.storage(), &temp.dir, &approval("iwata"))
+        .expect("the valid record appends");
     let path = temp.dir.join("iwata.jsonl");
     let mut text = fs::read_to_string(&path).expect("the file exists");
     text.push_str("{\"v\":1,\"target\":\n");
@@ -194,7 +209,8 @@ fn a_malformed_line_fails_loudly_with_file_and_line() {
 fn an_unknown_field_fails_loudly_with_file_and_line() {
     // Arrange
     let temp = TempApprovals::new("unknown-field");
-    approvals::append(&temp.dir, &approval("iwata")).expect("the valid record appends");
+    approvals::append(&temp.storage(), &temp.dir, &approval("iwata"))
+        .expect("the valid record appends");
     let path = temp.dir.join("iwata.jsonl");
     let text = fs::read_to_string(&path).expect("the file exists");
     let extended = text.replace(",\"sig\":\"\"}", ",\"sig\":\"\",\"mood\":\"ok\"}");
@@ -216,7 +232,8 @@ fn an_unknown_field_fails_loudly_with_file_and_line() {
 fn a_blank_line_is_not_a_record() {
     // Arrange: a blank line slipped between two valid records.
     let temp = TempApprovals::new("blank-line");
-    approvals::append(&temp.dir, &approval("iwata")).expect("the valid record appends");
+    approvals::append(&temp.storage(), &temp.dir, &approval("iwata"))
+        .expect("the valid record appends");
     let path = temp.dir.join("iwata.jsonl");
     let text = fs::read_to_string(&path).expect("the file exists");
     fs::write(&path, format!("{text}\n{text}")).expect("the blank line writes");
@@ -235,7 +252,8 @@ fn a_blank_line_is_not_a_record() {
 fn a_record_in_the_wrong_approvers_file_fails_loudly() {
     // Arrange: suzuki's record hand-copied into iwata's file.
     let temp = TempApprovals::new("wrong-file");
-    approvals::append(&temp.dir, &approval("suzuki")).expect("suzuki's record appends");
+    approvals::append(&temp.storage(), &temp.dir, &approval("suzuki"))
+        .expect("suzuki's record appends");
     let line = fs::read_to_string(temp.dir.join("suzuki.jsonl")).expect("the file exists");
     let path = temp.dir.join("iwata.jsonl");
     fs::write(&path, line).expect("the misfiled record writes");
@@ -260,7 +278,7 @@ fn a_decline_missing_its_comment_fails_loudly_on_load() {
     let temp = TempApprovals::new("decline-comment");
     let record = Record::decline(fields("iwata"), "the margin math is wrong".to_owned())
         .expect("a valid record");
-    approvals::append(&temp.dir, &record).expect("the valid record appends");
+    approvals::append(&temp.storage(), &temp.dir, &record).expect("the valid record appends");
     let path = temp.dir.join("iwata.jsonl");
     let text = fs::read_to_string(&path).expect("the file exists");
     fs::write(&path, text.replace("\"the margin math is wrong\"", "null"))

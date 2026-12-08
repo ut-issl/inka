@@ -35,8 +35,8 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use inka_core::project::{Project, format_project, load_project_with};
-use inka_core::read::ReadText as _;
 use inka_core::source::{FileId, SourceMap, Span};
+use inka_core::storage::ReadText as _;
 
 use crate::state::Overlays;
 use crate::{complete, hints, lens, navigate, position, rename, roots, tokens, uri};

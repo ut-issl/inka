@@ -55,7 +55,7 @@ impl Scratch {
         evidence::load_files(
             &self.dir,
             &[PathBuf::from("evidence.json")],
-            &inka_core::read::DiskText,
+            &inka_core::storage::DiskText,
         )
         .expect("the fixture evidence should load")
     }

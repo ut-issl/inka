@@ -34,8 +34,8 @@ use lsp_types::{
 use inka_core::lexer::{Lexer, Token, TokenKind};
 use inka_core::manifest::{Manifest, parse_manifest, require_running_version};
 use inka_core::normalize;
-use inka_core::read::ReadText;
 use inka_core::source::{FileId, SourceFile, SourceMap};
+use inka_core::storage::ReadText;
 use inka_core::values::load_values;
 
 use crate::position;

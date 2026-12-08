@@ -182,7 +182,7 @@ describe('recording a decision', () => {
     expect(sent(fetcher)).toMatchObject({ decision: { label: 'decline', comment: 'the margin is not shown' } })
   })
 
-  test('content that changed since it was shown is not recorded: the page asks again and says so', async () => {
+  test('a project that changed since the target was shown is not recorded on: the page asks again and says so', async () => {
     const user = userEvent.setup()
     answer({ outcome: 'changed' }, 409)
     const onReload = vi.fn()
@@ -190,7 +190,9 @@ describe('recording a decision', () => {
 
     await user.click(screen.getByRole('button', { name: 'Approve' }))
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('structure:leaf has changed since it was shown')
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The project has changed since structure:leaf was shown, so nothing was recorded. What it says now is on screen.',
+    )
     expect(onReload).toHaveBeenCalledOnce()
     // Still on the same target, to read what it says now.
     expect(screen.getByRole('heading', { name: 'structure:leaf' })).toBeInTheDocument()
@@ -270,8 +272,8 @@ describe('recording a decision', () => {
     settle(Response.json({ outcome: 'changed' }, { status: 409 }))
 
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('structure:leaf has changed since it was shown, so nothing was recorded.')
-    expect(alert).not.toHaveTextContent('now on screen')
+    expect(alert).toHaveTextContent('The project has changed since structure:leaf was shown, so nothing was recorded.')
+    expect(alert).not.toHaveTextContent('on screen')
     expect(screen.getByRole('heading', { name: 'objective:root' })).toBeInTheDocument()
   })
 })

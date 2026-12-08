@@ -31,7 +31,7 @@ pub use inka_evidence::{Execution, InvalidEvidence, Outcome};
 
 use crate::hash::{InterfaceHash, Preimage};
 use crate::normalize;
-use crate::read::ReadText;
+use crate::storage::ReadText;
 
 /// The domain tag framing every test-evidence interface preimage.
 const DOMAIN_TAG: &str = "inka:test-evidence:v1";

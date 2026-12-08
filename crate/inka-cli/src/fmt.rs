@@ -5,31 +5,39 @@
 //! file's outcome. A file that does not parse is reported with the same
 //! snippets as `inka check` and left untouched, while the others are still
 //! formatted, so one broken file never holds the rest back.
+//!
+//! The files are written through the storage interface, like every other
+//! write to a project: see [`run`].
 
-use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use inka_core::project::{FormattedFile, ProjectFormat, format_project};
-use inka_core::read::DiskText;
 use inka_core::source::{Diagnostics, Error, SourceMap};
+use inka_core::storage::{DiskText, FileWrite, Storage, WorkingTree};
 
 use crate::check::Outcome;
 use crate::render::render;
 
 /// Runs `inka fmt` against `project_dir`.
 ///
-/// With `check`, nothing is written: every file that would change is listed
-/// on `out`, and the run fails if there is one. Without it, every such file
-/// is rewritten in place. Either way the run fails when a file does not
-/// parse, or when the project's manifest or values cannot be loaded — then
-/// nothing is formatted at all, since whether a fence may be re-indented
-/// depends on the values.
+/// With `check`, nothing is written and no lock is taken: every file that
+/// would change is listed on `out`, and the run fails if there is one.
+/// Without it, every such file is rewritten in place. Either way the run
+/// fails when a file does not parse, or when the project's manifest or
+/// values cannot be loaded — then nothing is formatted at all, since whether
+/// a fence may be re-indented depends on the values.
+///
+/// The files are rewritten through the storage the project was read
+/// through, in one write: under the project's lock, and only if nothing
+/// that was read has changed since. A file edited in the meantime is not
+/// overwritten — no file is written then — and no decision is recorded
+/// between the reading and the rewriting.
 ///
 /// # Errors
 ///
 /// Propagates any I/O error from writing to `out` or `err`. A failure to
-/// write a formatted file is reported on `err` instead.
+/// write the formatted files is reported on `err` instead.
 pub fn run(
     project_dir: &Path,
     check: bool,
@@ -37,7 +45,33 @@ pub fn run(
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Outcome> {
-    let ProjectFormat { source_map, files } = match format_project(project_dir, &DiskText) {
+    run_through(
+        &WorkingTree::new(project_dir),
+        project_dir,
+        check,
+        out,
+        err,
+        color,
+    )
+}
+
+/// [`run`], reading and writing the project through `storage`.
+fn run_through<S: Storage>(
+    storage: &S,
+    project_dir: &Path,
+    check: bool,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    color: bool,
+) -> io::Result<Outcome> {
+    // A check writes nothing, so it has no state to keep: it reads the
+    // working tree as it is.
+    let format = if check {
+        format_project(project_dir, &DiskText)
+    } else {
+        format_project(project_dir, storage)
+    };
+    let ProjectFormat { source_map, files } = match format {
         Ok(format) => format,
         Err(error) => {
             let diagnostics = Diagnostics {
@@ -51,6 +85,7 @@ pub fn run(
 
     let mut errors = Vec::new();
     let mut unformatted = false;
+    let mut rewritten = Vec::new();
     for FormattedFile { path, result } in files {
         match result {
             Ok(None) => {}
@@ -58,15 +93,21 @@ pub fn run(
                 writeln!(out, "{}", path.display())?;
                 unformatted = true;
             }
-            Ok(Some(formatted)) => {
-                if let Err(error) = replace(&path, &formatted) {
-                    errors.push(Error::unanchored(format!(
-                        "failed to write {}: {error}",
-                        path.display()
-                    )));
-                }
-            }
+            Ok(Some(formatted)) => rewritten.push((path, formatted)),
             Err(file_errors) => errors.extend(file_errors),
+        }
+    }
+    // Nothing to rewrite takes no lock and leaves no lock file.
+    if !rewritten.is_empty() {
+        let writes: Vec<FileWrite<'_>> = rewritten
+            .iter()
+            .map(|(path, formatted)| FileWrite {
+                path,
+                content: formatted.as_bytes(),
+            })
+            .collect();
+        if let Err(error) = storage.write(&storage.state(), &writes) {
+            errors.push(Error::unanchored(error.to_string()));
         }
     }
 
@@ -82,31 +123,143 @@ pub fn run(
     }
 }
 
-/// Replaces the content of `path` with `text` without ever leaving the file
-/// half written: the text goes to a sibling temporary file, which is synced
-/// and then renamed over the original with the original's permissions.
-///
-/// The temporary file does not end in `.inka`, so one left behind by a crash
-/// is never read as part of the argument.
-fn replace(path: &Path, text: &str) -> io::Result<()> {
-    let permissions = fs::metadata(path)?.permissions();
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".inka-fmt.tmp");
-    let temporary = PathBuf::from(temporary);
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    let result = write_synced(&temporary, text)
-        .and_then(|()| fs::set_permissions(&temporary, permissions))
-        .and_then(|()| fs::rename(&temporary, path));
-    if result.is_err() {
-        // Best effort: the original is untouched either way, and the error
-        // that matters is the one being returned.
-        let _ = fs::remove_file(&temporary);
+    use std::path::PathBuf;
+
+    use inka_core::storage::{Entry, InMemory, ReadState, ReadText, WriteError};
+
+    const MANIFEST: &str = "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n";
+    const UNFORMATTED: &str = "fiat   leaf   {\n```\ntaken as given\n```\n}\n\n\n";
+
+    /// A project in memory with one argument file that is not formatted.
+    fn project() -> (InMemory, PathBuf) {
+        let files = InMemory::new();
+        let leaf = Path::new("project").join("argument").join("leaf.inka");
+        files.put(Path::new("project").join("inka.toml"), MANIFEST);
+        files.put(&leaf, UNFORMATTED);
+        (files, leaf)
     }
-    result
-}
 
-fn write_synced(path: &Path, text: &str) -> io::Result<()> {
-    let mut file = File::create(path)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()
+    /// A storage whose file is edited by someone else after `fmt` has read
+    /// the project, before it writes.
+    struct EditedBeforeWrite<'a> {
+        inner: &'a InMemory,
+        path: PathBuf,
+        content: &'static str,
+    }
+
+    impl ReadText for EditedBeforeWrite<'_> {
+        fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+            self.inner.read(path)
+        }
+
+        fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+            self.inner.list(dir)
+        }
+    }
+
+    impl Storage for EditedBeforeWrite<'_> {
+        type State = ReadState;
+
+        fn state(&self) -> ReadState {
+            self.inner.state()
+        }
+
+        fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
+            self.inner.put(&self.path, self.content);
+            self.inner.write(state, files)
+        }
+    }
+
+    #[test]
+    fn a_file_is_rewritten_through_the_storage_the_project_was_read_through() {
+        // Arrange
+        let (files, leaf) = project();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        // Act
+        let outcome = run_through(
+            &files,
+            Path::new("project"),
+            false,
+            &mut out,
+            &mut err,
+            false,
+        )
+        .expect("writing to vecs succeeds");
+
+        // Assert
+        assert!(matches!(outcome, Outcome::Ok));
+        let formatted = files.get(&leaf).expect("the file is there");
+        assert_ne!(formatted, UNFORMATTED.as_bytes());
+        assert!(formatted.starts_with(b"fiat leaf {"));
+    }
+
+    #[test]
+    fn a_file_edited_after_it_was_read_is_left_as_edited_and_the_run_fails() {
+        // Arrange
+        let (files, leaf) = project();
+        let edited = "fiat   leaf   {\n```\nedited meanwhile\n```\n}\n";
+        let storage = EditedBeforeWrite {
+            inner: &files,
+            path: leaf.clone(),
+            content: edited,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        // Act
+        let outcome = run_through(
+            &storage,
+            Path::new("project"),
+            false,
+            &mut out,
+            &mut err,
+            false,
+        )
+        .expect("writing to vecs succeeds");
+
+        // Assert
+        assert!(matches!(outcome, Outcome::Failed));
+        assert_eq!(files.get(&leaf), Some(edited.as_bytes().to_vec()));
+        let message = String::from_utf8(err).expect("UTF-8");
+        assert!(
+            message.contains(&format!(
+                "{} changed after it was read; nothing was written",
+                leaf.display()
+            )),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn a_check_reads_and_writes_nothing_through_the_storage() {
+        // Arrange: a project on disk only, which a storage in memory does
+        // not hold: a check that went through it would find no project.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::write(dir.path().join("inka.toml"), MANIFEST).expect("the manifest writes");
+        std::fs::create_dir(dir.path().join("argument")).expect("the directory creates");
+        let leaf = dir.path().join("argument").join("leaf.inka");
+        std::fs::write(&leaf, UNFORMATTED).expect("the file writes");
+        let storage = InMemory::new();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        // Act
+        let outcome = run_through(&storage, dir.path(), true, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+
+        // Assert
+        assert!(matches!(outcome, Outcome::Failed));
+        assert_eq!(
+            String::from_utf8(out).expect("UTF-8"),
+            format!("{}\n", leaf.display())
+        );
+        assert!(storage.state().is_empty());
+        assert_eq!(
+            std::fs::read(&leaf).expect("the file reads"),
+            UNFORMATTED.as_bytes()
+        );
+    }
 }

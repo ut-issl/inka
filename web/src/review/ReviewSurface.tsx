@@ -105,8 +105,8 @@ export function ReviewSurface({ snapshot, nodes, reviewer = null, onReload }: Pr
         setOutcome({
           kind: 'problem',
           message: stillShown
-            ? `${target} has changed since it was shown, so nothing was recorded. Its current content is now on screen.`
-            : `${target} has changed since it was shown, so nothing was recorded.`,
+            ? `The project has changed since ${target} was shown, so nothing was recorded. What it says now is on screen.`
+            : `The project has changed since ${target} was shown, so nothing was recorded.`,
         })
         onReload?.()
         return

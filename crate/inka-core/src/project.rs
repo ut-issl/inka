@@ -24,8 +24,8 @@ use crate::manifest::{
     Format, Manifest, ManifestError, VersionMismatch, parse_manifest, require_running_version,
 };
 use crate::parser::parse;
-use crate::read::{DiskText, ReadText};
 use crate::source::{Error, SourceMap, Warning};
+use crate::storage::{DiskText, Entry, EntryKind, ReadText};
 use crate::values::{ValuesError, load_values};
 
 /// A fully loaded project: validated manifest, interpolated blocks, and the
@@ -137,8 +137,8 @@ pub fn load_project(project_dir: &Path) -> LoadOutcome {
 ///
 /// This is [`load_project`] with the content source swapped out: an editor
 /// passes a reader that serves its open buffers so analysis sees what is on
-/// screen. Which files make up the project is still decided by the
-/// filesystem — see [`ReadText`].
+/// screen, and a command that will write passes the storage it writes
+/// through, so the write is conditional on these reads — see [`ReadText`].
 #[must_use]
 pub fn load_project_with(project_dir: &Path, reader: &dyn ReadText) -> LoadOutcome {
     let result = load(project_dir, reader);
@@ -208,7 +208,7 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
     let mut source_map = SourceMap::new();
     let mut blocks = Vec::new();
     let mut errors = Vec::new();
-    for path in argument_files(&project_dir.join("argument"))? {
+    for path in argument_files(&project_dir.join("argument"), reader)? {
         let text = read_file(&path, reader)?;
         let (file_blocks, file_errors) = lex_and_parse(&mut source_map, path, text);
         blocks.extend(file_blocks);
@@ -276,7 +276,7 @@ pub fn format_project(
 
     let mut source_map = SourceMap::new();
     let mut files = Vec::new();
-    for path in argument_files(&project_dir.join("argument"))? {
+    for path in argument_files(&project_dir.join("argument"), reader)? {
         let text = read_file(&path, reader)?;
         // The map keeps its own copy so errors can be rendered against it.
         let file_id = source_map.add_file(path.clone(), text.clone());
@@ -288,11 +288,11 @@ pub fn format_project(
 }
 
 /// Every `*.inka` directly under `argument/`, sorted by path.
-fn argument_files(argument_dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
-    // No existence pre-check: reading directly and classifying the error
+fn argument_files(argument_dir: &Path, reader: &dyn ReadText) -> Result<Vec<PathBuf>, LoadError> {
+    // No existence pre-check: listing directly and classifying the error
     // avoids reporting a directory that vanished in between as a plain read
     // failure, and matches how the manifest read is handled.
-    let entries = match std::fs::read_dir(argument_dir) {
+    let mut entries = match reader.list(argument_dir) {
         Ok(entries) => entries,
         Err(source)
             if matches!(
@@ -311,25 +311,13 @@ fn argument_files(argument_dir: &Path) -> Result<Vec<PathBuf>, LoadError> {
             });
         }
     };
-
-    let mut paths = Vec::new();
-    for entry in entries {
-        paths.push(
-            entry
-                .map_err(|source| LoadError::Read {
-                    path: argument_dir.to_path_buf(),
-                    source,
-                })?
-                .path(),
-        );
-    }
     // Sorted before the subdirectory check as well, so which offender an
-    // error names never depends on OS iteration order.
-    paths.sort();
+    // error names never depends on the order the storage lists in.
+    entries.sort();
 
     let mut files = Vec::new();
-    for path in paths {
-        if path.is_dir() {
+    for Entry { path, kind } in entries {
+        if kind == EntryKind::Directory {
             return Err(LoadError::UnsupportedSubdirectory { path });
         }
         if path.extension().is_some_and(|ext| ext == "inka") {
