@@ -482,7 +482,7 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
         signature: None,
     })
     .expect("a valid release");
-    records::append(&store, &release).expect("the release appends");
+    records::append(&WorkingTree::new(temp.path()), &store, &release).expect("the release appends");
 
     // Assert: the approvals of the root count again.
     assert_eq!(titles(4), ["✓ established"; 4]);

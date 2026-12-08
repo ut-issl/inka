@@ -146,6 +146,13 @@ impl Project {
         )
     }
 
+    /// Appends `record` to the store as it stands, through the working
+    /// tree of the project.
+    fn write_record(&self, record: &Record) {
+        let storage = inka_core::storage::WorkingTree::new(self.dir.path());
+        records::append(&storage, &self.store(), record).expect("the record appends");
+    }
+
     /// Appends a record built in the test.
     fn append(&mut self, fields: RecordFields) -> Record {
         let record = Record::new(RecordFields {
@@ -153,8 +160,7 @@ impl Project {
             ..fields
         })
         .expect("a valid record");
-        let storage = inka_core::storage::WorkingTree::new(self.dir.path());
-        records::append(&storage, &self.store(), &record).expect("the record appends");
+        self.write_record(&record);
         record
     }
 
@@ -1337,7 +1343,7 @@ fn a_cycle_entered_by_two_recorded_ways_fails_the_hold_whichever_is_climbed_firs
     assert_eq!(placement.in_force_on, ["root".to_owned()].into());
 
     // Through the evaluation: the hold is listed as failing.
-    records::append(&project.store(), &with_ancestors(&hold, &edges)).expect("the record appends");
+    project.write_record(&with_ancestors(&hold, &edges));
     let evaluation = project.evaluate();
     let failing: Vec<&HoldStanding> = evaluation.holds.iter().filter(|hold| hold.fails).collect();
     assert_eq!(failing.len(), 1, "{:?}", evaluation.holds);
@@ -1365,7 +1371,7 @@ fn the_last_judgement_is_the_last_in_the_file_whatever_the_timestamps_say() {
         ..fields_of(&accept)
     })
     .expect("a valid record");
-    records::append(&project.store(), &abstain).expect("the record appends");
+    project.write_record(&abstain);
 
     // Assert: the abstain is the later line, and so her last judgement.
     // Counting by the newest timestamp would keep the accept.
@@ -2031,6 +2037,95 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
         spelled,
         [CAPITAL, SMALL, "Bob@Example.com", "bob@example.com"]
     );
+}
+
+// --- Read through the storage it is asked to read through --------------------
+
+#[test]
+fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
+    use std::path::Path;
+
+    use inka_core::argument::load_argument_with;
+    use inka_core::review;
+    use inka_core::storage::InMemory;
+
+    // Arrange: a project held in memory, with nothing on disk, in which bob
+    // holds the leaf and alice has approved the root.
+    let storage = InMemory::new();
+    let project = Path::new("project");
+    storage.put(
+        "project/inka.toml",
+        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+    );
+    storage.put(
+        "project/argument/a.inka",
+        [
+            block("objective", "root", "the claim", &["leaf"], &[]),
+            fiat("leaf", "taken as given"),
+        ]
+        .concat(),
+    );
+    let argument = load_argument_with(project, &storage).expect("the project loads");
+    let store = records::store_dir(project, argument.view.format);
+    let record_as = |approver: &str, id: &str, decision: Decision, second: u32| {
+        let reviewer = Reviewer {
+            storage: &storage,
+            approvals_dir: &store,
+            approver,
+            key_id: None,
+            phase: "M1",
+            frontend: Frontend::Serve,
+        };
+        decide(
+            &reviewer,
+            &argument.view,
+            &argument.evidence,
+            id,
+            None,
+            decision,
+            format!("2026-12-07T08:00:{second:02}Z")
+                .parse()
+                .expect("a valid timestamp"),
+        )
+        .expect("the decision is recorded");
+    };
+    record_as("alice", "root", Decision::Approve { comment: None }, 1);
+    record_as(
+        "bob",
+        "leaf",
+        Decision::Decline {
+            comment: "not given".to_owned(),
+        },
+        2,
+    );
+
+    // Act: the page, read through that storage.
+    let page = review::page(&argument, &store, &storage, Some("carol")).expect("the page reads");
+
+    // Assert: the hold and the approval it read are the ones in memory.
+    let state_of = |id: &str| {
+        page.queue
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| item.state.clone())
+    };
+    assert_eq!(
+        state_of("leaf"),
+        Some(QueueState::Declined {
+            by: vec!["bob".to_owned()],
+            ended_by: EndedBy::Release,
+            undecided: true,
+        })
+    );
+    assert_eq!(
+        state_of("root"),
+        Some(QueueState::ApprovedByOthers {
+            approvers: vec!["alice".to_owned()]
+        })
+    );
+    // And the working tree knows nothing of it.
+    assert!(!Path::new("project").exists());
 }
 
 // --- What the review surfaces are handed -----------------------------------
