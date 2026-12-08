@@ -688,9 +688,14 @@ fn record_decision<S: Storage>(
                 // whatever key id the reviewer names.
                 signature: None,
             })?;
-            // The view first: a record never names a view that is not stored.
-            records::store_view(reviewer.approvals_dir, view_hash, &local.stored())?;
-            records::append(reviewer.approvals_dir, &record)?;
+            // The view and the record in one conditional write, the view
+            // first: a record never names a view that is not stored.
+            records::record(
+                reviewer.storage,
+                reviewer.approvals_dir,
+                &[(view_hash, &local.stored())],
+                std::slice::from_ref(&record),
+            )?;
             Ok(records::as_counted(&record).expect("an approval or a hold reads as a v1 record"))
         }
     }

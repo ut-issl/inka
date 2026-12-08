@@ -22,11 +22,58 @@ use inka_core::record::v2::{
     Frontend, Label, Record, RecordError, RecordFields, RecordId, Signature,
 };
 use inka_core::records::{self, RECORDS_DIR, VIEWS_DIR};
+use inka_core::storage::{InMemory, LOCK_FILE, Pinned, WorkingTree};
 use inka_core::view::{Deadline, Mode};
 use serde::Deserialize;
 
 mod common;
 use common::golden_dir;
+
+/// The working tree a store under `records_dir` is written through. These
+/// tests have a records directory and no project around it, so the tree is
+/// rooted at the directory itself, or at the nearest one above it that is
+/// there: the root is where the lock of a write is kept.
+fn tree(records_dir: &Path) -> WorkingTree {
+    let root = records_dir
+        .ancestors()
+        .find(|directory| directory.is_dir())
+        .expect("a temporary directory is there");
+    WorkingTree::new(root)
+}
+
+/// Appends one v2 record to the store on disk, as one operation.
+fn append(records_dir: &Path, record: &Record) -> Result<(), StoreError> {
+    records::append(&tree(records_dir), records_dir, record)
+}
+
+/// Stores one local view in the store on disk, as one operation.
+fn store_view(records_dir: &Path, hash: ViewHash, view: &StoredView) -> Result<(), StoreError> {
+    records::store_view(&tree(records_dir), records_dir, hash, view)
+}
+
+/// Appends one v1 record to a store of format 1 on disk.
+fn append_v1(approvals_dir: &Path, record: &inka_core::record::Record) -> Result<(), StoreError> {
+    approvals::append(&tree(approvals_dir), approvals_dir, record)
+}
+
+/// The names of the entries of `directory` as a reader of the project sees
+/// them: without the lock of the working tree, which is no file of the
+/// project.
+fn entries(directory: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(directory)
+        .expect("lists")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .filter(|name| name != LOCK_FILE)
+        .collect();
+    names.sort();
+    names
+}
 
 const VIEW_HASH: &str = "sha256:59481b66866b8ca5f21be852caa2f692a757841d5f58221fa189b2e12a6b42a5";
 const HOLD_ID: &str = "sha256:831829c5b15d30a4f96006b141ef4c4d3aea614388917a18cd06d84d255008aa";
@@ -118,7 +165,7 @@ fn a_record_of_each_label_is_written_and_read_back_unchanged_signed_and_unsigned
             });
 
             // Act
-            records::append(dir.path(), &original).expect("the record appends");
+            append(dir.path(), &original).expect("the record appends");
             let loaded = records::load_dir(dir.path()).expect("the store loads");
 
             // Assert
@@ -593,7 +640,7 @@ fn a_v1_record_is_rejected_with_an_error_that_names_the_version() {
     assert_eq!(loaded.counted.len(), 1);
     assert_eq!(loaded.uncounted, []);
     let v2_dir = tempfile::tempdir().expect("a temporary directory");
-    records::append(v2_dir.path(), &record(fields("iwata"))).expect("the record appends");
+    append(v2_dir.path(), &record(fields("iwata"))).expect("the record appends");
     assert!(approvals::load_dir(v2_dir.path()).is_err());
 }
 
@@ -690,7 +737,7 @@ fn two_lines_with_the_same_identifier_are_read_as_one_record() {
     });
     let hold = record(fields_of(Label::Hold));
     for record in [&plain, &signed, &plain, &renewed, &hold] {
-        records::append(dir.path(), record).expect("the record appends");
+        append(dir.path(), record).expect("the record appends");
     }
     let text = fs::read_to_string(dir.path().join("iwata.jsonl")).expect("the file");
     assert_eq!(text.lines().count(), 5, "every line is kept in the file");
@@ -702,7 +749,7 @@ fn two_lines_with_the_same_identifier_are_read_as_one_record() {
     assert_eq!(loaded, vec![plain.clone(), signed.clone(), hold.clone()]);
 
     // Act: the first record is written once more, after everything.
-    records::append(dir.path(), &plain).expect("the record appends");
+    append(dir.path(), &plain).expect("the record appends");
 
     // Assert: its line is appended, and it is the same record where it
     // first stood. Writing a record again does not make it the last.
@@ -735,7 +782,7 @@ fn the_counting_rule_of_this_stage_reads_approvals_and_holds_and_names_the_rest(
     // Arrange: one record of each label.
     let dir = tempfile::tempdir().expect("a temporary directory");
     for label in LABELS {
-        records::append(dir.path(), &record(fields_of(label))).expect("the record appends");
+        append(dir.path(), &record(fields_of(label))).expect("the record appends");
     }
 
     // Act
@@ -777,8 +824,8 @@ fn an_email_address_is_an_approver_and_its_records_are_read_back_from_its_file()
     });
 
     // Act
-    records::append(dir.path(), &accept).expect("the record appends");
-    records::append(dir.path(), &hold).expect("the record appends");
+    append(dir.path(), &accept).expect("the record appends");
+    append(dir.path(), &hold).expect("the record appends");
     let loaded = records::load_dir(dir.path()).expect("the store loads");
 
     // Assert: one file, named after the address as it is written.
@@ -936,7 +983,7 @@ fn a_second_spelling_of_a_name_is_appended_to_the_file_the_approver_has() {
     // Arrange: the approver's first record, under one spelling.
     let dir = tempfile::tempdir().expect("a temporary directory");
     let first = record(fields("alice@example.com"));
-    records::append(dir.path(), &first).expect("the record appends");
+    append(dir.path(), &first).expect("the record appends");
 
     // Act: another under a second spelling, and a third under the first.
     let second = record(RecordFields {
@@ -947,22 +994,12 @@ fn a_second_spelling_of_a_name_is_appended_to_the_file_the_approver_has() {
         approver: "alice@example.com".to_owned(),
         ..fields_of(Label::Abstain)
     });
-    records::append(dir.path(), &second).expect("the record appends");
-    records::append(dir.path(), &third).expect("the record appends");
+    append(dir.path(), &second).expect("the record appends");
+    append(dir.path(), &third).expect("the record appends");
 
     // Assert: one file, named as the name was first entered, holding the
     // three in the order they were written, each with its own spelling.
-    let names: Vec<String> = fs::read_dir(dir.path())
-        .expect("lists")
-        .map(|entry| {
-            entry
-                .expect("an entry")
-                .file_name()
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    assert_eq!(names, ["alice@example.com.jsonl"]);
+    assert_eq!(entries(dir.path()), ["alice@example.com.jsonl"]);
     let loaded = records::load_dir(dir.path()).expect("the store loads");
     assert_eq!(loaded, vec![first, second, third]);
     let spelled: Vec<&str> = loaded.iter().map(Record::approver).collect();
@@ -978,10 +1015,10 @@ fn a_second_spelling_of_a_name_is_appended_to_the_file_the_approver_has() {
     // And the other way round: a file named with capitals takes the small
     // letters.
     let other = tempfile::tempdir().expect("a temporary directory");
-    records::append(other.path(), &record(fields("Bob"))).expect("the record appends");
-    records::append(other.path(), &record(fields("bob"))).expect("the record appends");
+    append(other.path(), &record(fields("Bob"))).expect("the record appends");
+    append(other.path(), &record(fields("bob"))).expect("the record appends");
     assert!(other.path().join("Bob.jsonl").is_file());
-    assert_eq!(fs::read_dir(other.path()).expect("lists").count(), 1);
+    assert_eq!(entries(other.path()).len(), 1);
     assert_eq!(records::load_dir(other.path()).expect("loads").len(), 2);
 }
 
@@ -1006,7 +1043,7 @@ fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_f
     // the file that is read first: neither decides the order.
     fs::write(dir.path().join("alice@example.com.jsonl"), line(&small)).expect("writes");
     fs::write(dir.path().join("Alice@Example.com.jsonl"), line(&capital)).expect("writes");
-    if fs::read_dir(dir.path()).expect("lists").count() != 2 {
+    if entries(dir.path()).len() != 2 {
         return;
     }
 
@@ -1028,7 +1065,7 @@ fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_f
         ..fields_of(Label::Abstain)
     });
     assert!(third.timestamp().to_string() < small.timestamp().to_string());
-    records::append(dir.path(), &third).expect("the record appends");
+    append(dir.path(), &third).expect("the record appends");
 
     // Assert: the abstain is the last record read for the approver, after
     // the accept. It went to the last of the two files in that order, the
@@ -1036,7 +1073,7 @@ fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_f
     let loaded = records::load_dir(dir.path()).expect("loads");
     assert_eq!(loaded.last(), Some(&third));
     assert_eq!(loaded, vec![capital.clone(), small.clone(), third.clone()]);
-    assert_eq!(fs::read_dir(dir.path()).expect("lists").count(), 2);
+    assert_eq!(entries(dir.path()).len(), 2);
     let last_file = fs::read_to_string(dir.path().join("alice@example.com.jsonl")).expect("reads");
     assert_eq!(last_file, format!("{}{}", line(&small), line(&third)));
     let first_file = fs::read_to_string(dir.path().join("Alice@Example.com.jsonl")).expect("reads");
@@ -1088,13 +1125,13 @@ fn a_record_in_a_file_of_another_name_is_still_refused_and_format_1_tells_case_a
         StoreError::ApproverMismatch { line: 1, .. }
     ));
     let written = tempfile::tempdir().expect("a temporary directory");
-    approvals::append(written.path(), &v1("alice")).expect("the record appends");
-    approvals::append(written.path(), &v1("Alice")).expect("the record appends");
+    append_v1(written.path(), &v1("alice")).expect("the record appends");
+    append_v1(written.path(), &v1("Alice")).expect("the record appends");
     let alice = fs::read_to_string(written.path().join("alice.jsonl")).expect("reads");
     // Where the file system holds both names there are two files; where it
     // does not, the one file is then refused when it is read. Either way
     // nothing was redirected by name.
-    if fs::read_dir(written.path()).expect("lists").count() == 2 {
+    if entries(written.path()).len() == 2 {
         assert_eq!(alice.lines().count(), 1);
         assert_eq!(approvals::load_dir(written.path()).expect("loads").len(), 2);
     } else {
@@ -1169,7 +1206,7 @@ fn recomputing_the_hash_from_a_stored_file_gives_its_name_for_each_kind() {
         let hash = local.view_hash();
 
         // Act
-        records::store_view(dir.path(), hash, &local.stored()).expect("the view is stored");
+        store_view(dir.path(), hash, &local.stored()).expect("the view is stored");
         let text = fs::read_to_string(view_path(dir.path(), hash)).expect("the file is there");
         let stored: StoredView = serde_json::from_str(&text).expect("a stored view");
 
@@ -1225,7 +1262,7 @@ fn a_stored_view_has_the_shape_the_documents_give() {
     let hash = local.view_hash();
 
     // Act
-    records::store_view(dir.path(), hash, &local.stored()).expect("the view is stored");
+    store_view(dir.path(), hash, &local.stored()).expect("the view is stored");
 
     // Assert: normalized text, each list in the order the hash reads it,
     // anchors under the names the v2 layout hashes.
@@ -1291,9 +1328,9 @@ fn the_same_view_is_stored_once_and_nothing_is_left_beside_it() {
     let path = view_path(dir.path(), hash);
 
     // Act: stored twice.
-    records::store_view(dir.path(), hash, &local.stored()).expect("the view is stored");
+    store_view(dir.path(), hash, &local.stored()).expect("the view is stored");
     let first = fs::read_to_string(&path).expect("the file is there");
-    records::store_view(dir.path(), hash, &local.stored()).expect("storing again is no error");
+    store_view(dir.path(), hash, &local.stored()).expect("storing again is no error");
 
     // Assert: one file, as it was, and no file it was written through.
     assert_eq!(fs::read_to_string(&path).expect("still there"), first);
@@ -1324,8 +1361,8 @@ fn a_file_under_the_name_of_a_view_that_is_not_that_view_is_an_error_and_is_left
     ] {
         fs::write(&path, left_behind).expect("the file writes");
 
-        let error = records::store_view(dir.path(), hash, &local.stored())
-            .expect_err("the file is not the view");
+        let error =
+            store_view(dir.path(), hash, &local.stored()).expect_err("the file is not the view");
 
         assert!(
             matches!(&error, StoreError::BrokenView { path: named, .. } if *named == path),
@@ -1361,8 +1398,7 @@ fn a_view_that_could_not_be_written_leaves_no_file_and_is_stored_on_the_next_try
     }
 
     // Act
-    let error =
-        records::store_view(dir.path(), hash, &local.stored()).expect_err("nothing can be created");
+    let error = store_view(dir.path(), hash, &local.stored()).expect_err("nothing can be created");
 
     // Assert: a write error, and nothing under the name of the view.
     assert!(matches!(error, StoreError::Write { .. }), "{error}");
@@ -1371,7 +1407,7 @@ fn a_view_that_could_not_be_written_leaves_no_file_and_is_stored_on_the_next_try
 
     // Act: the same call once the directory takes files.
     fs::set_permissions(&views, fs::Permissions::from_mode(0o755)).expect("permissions set");
-    records::store_view(dir.path(), hash, &local.stored()).expect("the view is stored");
+    store_view(dir.path(), hash, &local.stored()).expect("the view is stored");
 
     // Assert: the whole view, under its name.
     let stored: StoredView =
@@ -1473,7 +1509,7 @@ fn project_with_a_stored_view() -> (tempfile::TempDir, PathBuf) {
     let records_dir = dir.path().join(RECORDS_DIR);
     let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
     let hash = local.view_hash();
-    records::store_view(&records_dir, hash, &local.stored()).expect("the view is stored");
+    store_view(&records_dir, hash, &local.stored()).expect("the view is stored");
     let path = view_path(&records_dir, hash);
     (dir, path)
 }
@@ -1893,6 +1929,386 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
         ),
         "{state:?}"
     );
+}
+
+// --- Through the storage interface ------------------------------------------
+
+/// The records directory of the projects held in memory. Nothing is on
+/// disk.
+fn in_memory_store() -> &'static Path {
+    Path::new("project/records")
+}
+
+/// The text of the file at `path` in `storage` right now.
+fn held(storage: &InMemory, path: &Path) -> Option<String> {
+    storage
+        .get(path)
+        .map(|content| String::from_utf8(content).expect("text"))
+}
+
+fn line(record: &Record) -> String {
+    format!("{}\n", serde_json::to_string(record).expect("JSON"))
+}
+
+#[test]
+fn a_record_written_between_the_check_and_the_append_stops_the_append() {
+    // Arrange: a store that was checked, and the state held as it was then.
+    let storage = InMemory::new();
+    let dir = in_memory_store();
+    let first = record(fields("iwata"));
+    records::append(&storage, dir, &first).expect("the record appends");
+    records::load_dir_with(dir, &storage).expect("the store is checked");
+    let checked = Pinned::new(&storage);
+
+    // Act: another operation records through the same storage, and then
+    // the one that checked writes.
+    let meanwhile = record(fields("tanaka"));
+    records::append(&storage, dir, &meanwhile).expect("the other record appends");
+    let late = record(fields_of(Label::Hold));
+    let error = records::append(&checked, dir, &late).expect_err("the store has changed");
+
+    // Assert: told what changed, and nothing of it is written.
+    assert!(matches!(error, StoreError::Changed { .. }), "{error}");
+    assert!(
+        error
+            .to_string()
+            .ends_with("changed after it was read; nothing was recorded"),
+        "{error}"
+    );
+    assert_eq!(held(&storage, &dir.join("iwata.jsonl")), Some(line(&first)));
+    assert_eq!(
+        records::load_dir_with(dir, &storage).expect("the store loads"),
+        vec![first, meanwhile]
+    );
+}
+
+#[test]
+fn two_first_records_of_one_approver_under_two_spellings_do_not_make_two_files() {
+    // Arrange: two operations check the same empty store, each for a first
+    // record of the same approver, entered in two ways.
+    let storage = InMemory::new();
+    let dir = in_memory_store();
+    records::load_dir_with(dir, &storage).expect("an empty store is checked");
+    let one = Pinned::new(&storage);
+    let other = Pinned::new(&storage);
+    let small = record(fields("alice@example.com"));
+    let capital = record(RecordFields {
+        approver: "Alice@Example.com".to_owned(),
+        ..fields_of(Label::Hold)
+    });
+
+    // Act: both write.
+    records::append(&one, dir, &small).expect("the first to write makes the file");
+    let error = records::append(&other, dir, &capital)
+        .expect_err("the directory is not what the second chose its file from");
+
+    // Assert: one file. The second found the store changed and wrote
+    // nothing; it did not make a file of its own beside the first.
+    assert!(matches!(error, StoreError::Changed { .. }), "{error}");
+    assert_eq!(
+        held(&storage, &dir.join("alice@example.com.jsonl")),
+        Some(line(&small))
+    );
+    assert_eq!(held(&storage, &dir.join("Alice@Example.com.jsonl")), None);
+
+    // Act: the second tries again, on the store as it is now.
+    records::load_dir_with(dir, &storage).expect("the store is checked");
+    records::append(&Pinned::new(&storage), dir, &capital).expect("the record appends");
+
+    // Assert: appended to the file the approver has, under the name as it
+    // was entered.
+    assert_eq!(
+        held(&storage, &dir.join("alice@example.com.jsonl")),
+        Some(format!("{}{}", line(&small), line(&capital)))
+    );
+    assert_eq!(held(&storage, &dir.join("Alice@Example.com.jsonl")), None);
+    assert_eq!(
+        records::load_dir_with(dir, &storage).expect("the store loads"),
+        vec![small, capital]
+    );
+}
+
+#[test]
+fn a_view_and_its_record_are_written_together_and_a_stored_view_is_never_written_again() {
+    // Arrange
+    let storage = InMemory::new();
+    let dir = in_memory_store();
+    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let hash = local.view_hash();
+    let stored = local.stored();
+    let view_path = view_path(dir, hash);
+    let first = record(fields("iwata"));
+
+    // Act: one operation, a view and the record made on it.
+    records::record(
+        &storage,
+        dir,
+        &[(hash, &stored)],
+        std::slice::from_ref(&first),
+    )
+    .expect("the view and the record are written");
+
+    // Assert: both are there.
+    let written = held(&storage, &view_path).expect("the view is stored");
+    assert_eq!(
+        serde_json::from_str::<StoredView>(&written)
+            .expect("a stored view")
+            .view_hash()
+            .expect("it recomputes"),
+        hash
+    );
+    assert_eq!(held(&storage, &dir.join("iwata.jsonl")), Some(line(&first)));
+
+    // Act: the same view under the same name, spelled another way by hand,
+    // and a second record on it.
+    let by_hand = serde_json::to_string(&stored).expect("JSON");
+    assert_ne!(by_hand, written);
+    storage.put(&view_path, by_hand.clone());
+    let fresh = InMemory::new();
+    for path in [view_path.clone(), dir.join("iwata.jsonl")] {
+        fresh.put(&path, storage.get(&path).expect("the file is there"));
+    }
+    let second = record(fields_of(Label::Hold));
+    records::record(
+        &fresh,
+        dir,
+        &[(hash, &stored)],
+        std::slice::from_ref(&second),
+    )
+    .expect("the view is the one stored");
+
+    // Assert: the record is appended, and the view is as it was, byte for
+    // byte: it holds this view, and a stored view is not written again.
+    assert_eq!(held(&fresh, &view_path), Some(by_hand));
+    assert_eq!(
+        held(&fresh, &dir.join("iwata.jsonl")),
+        Some(format!("{}{}", line(&first), line(&second)))
+    );
+}
+
+#[test]
+fn a_file_under_the_name_of_a_view_that_is_not_that_view_stops_the_record_too() {
+    // Arrange: under the name of the view, another view.
+    let storage = InMemory::new();
+    let dir = in_memory_store();
+    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let hash = local.view_hash();
+    let view_path = view_path(dir, hash);
+    let other = LocalView::fiat("something else", None)
+        .in_format(Format::V2)
+        .stored();
+    let other_text = serde_json::to_string_pretty(&other).expect("JSON");
+    storage.put(&view_path, other_text.clone());
+
+    // Act
+    let error = records::record(
+        &storage,
+        dir,
+        &[(hash, &local.stored())],
+        &[record(fields("iwata"))],
+    )
+    .expect_err("the file is not the view");
+
+    // Assert: said, the file left as it is, and no record written.
+    assert!(
+        matches!(&error, StoreError::BrokenView { path, .. } if *path == view_path),
+        "{error}"
+    );
+    assert_eq!(held(&storage, &view_path), Some(other_text));
+    assert_eq!(held(&storage, &dir.join("iwata.jsonl")), None);
+}
+
+#[test]
+fn a_view_that_appears_between_the_check_and_the_write_stops_the_write() {
+    // Arrange: a store that was checked with no view in it.
+    let storage = InMemory::new();
+    let dir = in_memory_store();
+    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let hash = local.view_hash();
+    let view_path = view_path(dir, hash);
+    records::load_dir_with(dir, &storage).expect("the store is checked");
+    let checked = Pinned::new(&storage);
+
+    // Act: someone else puts a file under the name of the view, and then
+    // the operation that checked writes.
+    storage.put(&view_path, "put there by another writer");
+    let error = records::record(
+        &checked,
+        dir,
+        &[(hash, &local.stored())],
+        &[record(fields("iwata"))],
+    )
+    .expect_err("the file was not there when the store was checked");
+
+    // Assert: the file is not written over — whatever it holds, it is not
+    // this operation's to replace — and no record is written. Here it is
+    // read first and found not to be the view; had it not been read, the
+    // listing of the views the check took would have stopped the write.
+    assert!(
+        matches!(
+            error,
+            StoreError::BrokenView { .. } | StoreError::Changed { .. }
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        held(&storage, &view_path).as_deref(),
+        Some("put there by another writer")
+    );
+    assert_eq!(held(&storage, &dir.join("iwata.jsonl")), None);
+
+    // The same when what appears is another view altogether: the listing
+    // of the views is part of what the write is conditional on.
+    let storage = InMemory::new();
+    records::load_dir_with(dir, &storage).expect("the store is checked");
+    let checked = Pinned::new(&storage);
+    storage.put(dir.join(VIEWS_DIR).join("another.json"), "{}");
+    let error = records::record(
+        &checked,
+        dir,
+        &[(hash, &local.stored())],
+        &[record(fields("iwata"))],
+    )
+    .expect_err("the views are not what was checked");
+    assert!(matches!(error, StoreError::Changed { .. }), "{error}");
+    assert_eq!(held(&storage, &view_path), None);
+    assert_eq!(held(&storage, &dir.join("iwata.jsonl")), None);
+}
+
+/// A project of format 2 held in memory under `project`: `root` rests on
+/// `leaf`.
+fn project_in_memory() -> InMemory {
+    let storage = InMemory::new();
+    storage.put(
+        "project/inka.toml",
+        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+    );
+    storage.put(
+        "project/argument/a.inka",
+        "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
+         fiat leaf {\n    ```\n    given\n    ```\n}\n",
+    );
+    storage
+}
+
+/// Decides on `leaf` in the project of `storage` as `iwata`, after the
+/// project and its store were read through it and `meanwhile` ran.
+fn approve_leaf_after(
+    storage: &InMemory,
+    meanwhile: impl FnOnce(),
+) -> Result<inka_core::record::Record, inka_core::review::DecideError> {
+    use inka_core::argument::load_argument_with;
+    use inka_core::review::{self, Decision, Reviewer};
+
+    let project = Path::new("project");
+    let argument = load_argument_with(project, storage).expect("the project loads");
+    let store = records::store_dir(project, argument.view.format);
+    review::check_store(&store, argument.view.format, storage).expect("the store reads");
+    let reviewer = Reviewer {
+        storage,
+        approvals_dir: &store,
+        approver: "iwata",
+        key_id: None,
+        phase: &argument.manifest.phases.current,
+        frontend: Frontend::Review,
+    };
+    meanwhile();
+    review::decide(
+        &reviewer,
+        &argument.view,
+        &argument.evidence,
+        "leaf",
+        None,
+        Decision::Approve { comment: None },
+        "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
+    )
+}
+
+#[test]
+fn a_decision_of_format_2_is_one_conditional_write_of_its_view_and_its_record() {
+    use inka_core::review::DecideError;
+
+    let store = in_memory_store();
+    let views = |storage: &InMemory| {
+        inka_core::storage::ReadText::list(storage, &store.join(VIEWS_DIR))
+            .map_or(0, |entries| entries.len())
+    };
+
+    // Nothing in between: the view and the record are both written.
+    let storage = project_in_memory();
+    approve_leaf_after(&storage, || {}).expect("the decision is recorded");
+    assert_eq!(views(&storage), 1);
+    let written = held(&storage, &store.join("iwata.jsonl")).expect("the record file");
+    assert_eq!(written.lines().count(), 1);
+
+    // A record by someone else lands after the store was read: nothing is
+    // written, neither the record nor the view it would have named.
+    let storage = project_in_memory();
+    let theirs = line(&record(fields("tanaka")));
+    let error = approve_leaf_after(&storage, || {
+        storage.put(store.join("tanaka.jsonl"), theirs.clone());
+    })
+    .expect_err("the store is not the one the decision was made beside");
+    assert!(
+        matches!(error, DecideError::Store(StoreError::Changed { .. })),
+        "{error}"
+    );
+    assert_eq!(held(&storage, &store.join("iwata.jsonl")), None);
+    assert_eq!(views(&storage), 0);
+    assert_eq!(held(&storage, &store.join("tanaka.jsonl")), Some(theirs));
+
+    // The argument is edited after it was read: the same.
+    let storage = project_in_memory();
+    let error = approve_leaf_after(&storage, || {
+        storage.put(
+            "project/argument/a.inka",
+            "objective root {\n    ```\n    another claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    given\n    ```\n}\n",
+        );
+    })
+    .expect_err("the project is not the one that was read");
+    assert!(
+        matches!(error, DecideError::Store(StoreError::Changed { .. })),
+        "{error}"
+    );
+    assert_eq!(held(&storage, &store.join("iwata.jsonl")), None);
+    assert_eq!(views(&storage), 0);
+}
+
+#[test]
+fn a_write_to_a_working_tree_leaves_only_the_files_of_the_store_and_the_lock() {
+    // Arrange & Act: a view and a record, through a working tree.
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let records_dir = dir.path().join(RECORDS_DIR);
+    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let hash = local.view_hash();
+    records::record(
+        &WorkingTree::new(dir.path()),
+        &records_dir,
+        &[(hash, &local.stored())],
+        &[record(fields("iwata"))],
+    )
+    .expect("the view and the record are written");
+
+    // Assert: the lock in the root of the project, the record file, the
+    // view, and no file a write was staged in.
+    let mut root: Vec<String> = fs::read_dir(dir.path())
+        .expect("lists")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    root.sort();
+    assert_eq!(root, [LOCK_FILE, RECORDS_DIR]);
+    assert_eq!(entries(&records_dir), ["iwata.jsonl", VIEWS_DIR]);
+    assert_eq!(view_files(&records_dir).len(), 1);
+    // A reader of the project sees neither the lock nor anything else that
+    // is not a record.
+    assert_eq!(records::load_dir(&records_dir).expect("loads").len(), 1);
 }
 
 // --- Golden vectors -------------------------------------------------------
