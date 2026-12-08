@@ -520,6 +520,107 @@ fn editing_a_defeaters_list_updates_the_side_hints_of_the_blocks_that_changed_si
     client.shutdown();
 }
 
+/// Every hint of the whole document at `uri`, as `(position, label)` in
+/// document order.
+fn all_hints(client: &Client, id: i32, uri: &Uri) -> Vec<(Position, String)> {
+    client.request::<InlayHintRequest>(
+        id,
+        serde_json::json!({
+            "textDocument": { "uri": uri },
+            "range": {
+                "start": { "line": 0, "character": 0 },
+                "end": { "line": 1000, "character": 0 },
+            },
+        }),
+    );
+    let response = client.receive_response(id);
+    let hints: Vec<InlayHint> =
+        serde_json::from_value(response.response_result.expect("hints are answered"))
+            .expect("valid inlay hints");
+    let mut seen: Vec<(Position, String)> = hints
+        .into_iter()
+        .map(|hint| {
+            let InlayHintLabel::String(label) = hint.label else {
+                panic!("expected a string label, got {:?}", hint.label);
+            };
+            (hint.position, label)
+        })
+        .collect();
+    seen.sort_by_key(|(position, _)| (position.line, position.character));
+    seen
+}
+
+#[test]
+fn a_duplicated_id_leaves_no_side_hint_and_keeps_the_entry_hints() {
+    // Arrange: a project of format 2 that defines `twin` twice, so the graph
+    // does not build.
+    let text = [
+        block("objective", "root", "leaf, twin", ""),
+        block("fiat", "leaf", "", ""),
+        block("fiat", "twin", "", ""),
+        block("fiat", "twin", "", ""),
+    ]
+    .concat();
+    let (_temp, paths) = project_v2(&[("a.inka", &text)]);
+    let client = Client::start();
+
+    // Act
+    let hints = all_hints(&client, 2, &uri_of(&paths[0]));
+
+    // Assert: no block carries a side, and the entry naming the one
+    // definition of `leaf` keeps its hint. The entry naming `twin` has
+    // none, as it had before sides were hinted.
+    assert_eq!(hints, [(Position::new(4, 18), "leaf".to_owned())]);
+
+    client.shutdown();
+}
+
+#[test]
+fn a_reference_to_nothing_leaves_no_side_hint_and_keeps_the_entry_hints() {
+    // Arrange: a project of format 2 whose root lists `ghost`, which no
+    // block defines, so the graph does not build.
+    let text = [
+        block("objective", "root", "leaf, ghost", ""),
+        block("fiat", "leaf", "", ""),
+    ]
+    .concat();
+    let (_temp, paths) = project_v2(&[("a.inka", &text)]);
+    let client = Client::start();
+
+    // Act
+    let hints = all_hints(&client, 2, &uri_of(&paths[0]));
+
+    // Assert: no block carries a side, and the entry naming `leaf` keeps
+    // its hint.
+    assert_eq!(hints, [(Position::new(4, 18), "leaf".to_owned())]);
+
+    client.shutdown();
+}
+
+#[test]
+fn a_project_of_format_1_gets_no_side_hint() {
+    // Arrange: the manifest names no format, which is format 1.
+    let temp = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
+    std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
+    let a = temp.path().join("argument/a.inka");
+    let text = [
+        block("objective", "root", "leaf", ""),
+        block("fiat", "leaf", "", ""),
+    ]
+    .concat();
+    std::fs::write(&a, text).expect("a.inka");
+    let client = Client::start();
+
+    // Act
+    let hints = all_hints(&client, 2, &uri_of(&a));
+
+    // Assert: the entry's hint only; neither block carries a side.
+    assert_eq!(hints, [(Position::new(4, 18), "leaf".to_owned())]);
+
+    client.shutdown();
+}
+
 #[test]
 fn code_lenses_follow_the_approval_state() {
     // Arrange
