@@ -630,8 +630,8 @@ pub fn decide<S: Storage>(
 mod tests {
     use super::*;
 
-    use crate::storage::InMemory;
     use crate::graph::EdgeKind;
+    use crate::storage::InMemory;
     use crate::view::{Deadline, Evidence, NodeComments, ViewEdge};
 
     fn phases(current: &str) -> PhasesSection {
