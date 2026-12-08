@@ -98,6 +98,100 @@
   (`spec.md` の「本人確認」)はまだ実装していない。実装したあとは、有効な証明書を持つ端末は署名し、
   `--as` は、証明書を持たない端末が記録するときの名前になる。
 
+## 対話的なレビュー
+
+判断のフラグを付けない `inka review --as <approver>` は、ターミナルでレビューを順に進める。形式 1 の
+プロジェクトでは、これまでと同じ `[a]pprove  [d]ecline  [s]kip  [q]uit` である。以下は形式 2 のプロジェクトの
+場合である。ここで作ったレコードの `frontend` は `review` になる。
+
+### セッションの開始時
+
+- セッションは、何かを表示する前に、ソースにあって登録されていない defeater(`spec.md` の「立場」)の
+  それぞれに hold を書く。承認者はセッションの承認者、コメントは `registered from source` である。
+  1 つにつき 1 行を出力する。
+  `registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl` である。すべてを 1 回の
+  書き込みで書くか、どれも書かない。もう一度セッションを始めても、何も書き足さない。
+- 登録するのはセッションだけである。`inka review --list` と、コマンドラインで指定した判断は、この hold を
+  書かない。`--as` を付けて起動した `inka serve` はセッションであり、起動時に登録する。read-only で起動した
+  `inka serve` は何も書かず、登録されていない defeater を警告する。
+- `inka check` は、登録されていない defeater をエラーにし、その名前を示す。
+  `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it `` である。
+
+### 全体の結果を不合格にしている hold を最初に表示する
+
+- どの対象よりも前に、全体の結果を不合格にしている hold を 1 つずつ表示する。罫線の見出しは、hold が
+  置かれたノードがなくなっていれば `Hold without a target`、どこかに適用されたまま経路の 1 つを失って
+  いれば `Hold that fails the overall result` である。続けて、識別子、誰がどこに置いたか、理由、適用されて
+  いる場所、不合格にしている理由、置かれたときのテキストを示す。テキストが保存されていなければ、
+  そのことを示す。
+- 選べるのは `re[l]ease hold`、`r[e]attach hold`、`a[b]stain` である。付け直しでは、hold の立場にあって
+  レコードを書けるノードを一覧し、そのうちの 1 つの id だけを受け付ける。
+- レビューする人が abstain した hold については、もう尋ねない。その hold がある限り論証は合格しないので、
+  セッションの最初に毎回一覧する。
+
+### 1 つの対象の 5 つの手順
+
+1. 局所ビューを見出しの下に出力し、判断を尋ねる。
+2. hold と abstain は、その場で記録する。
+3. ノードにすでに適用されている hold を 1 つずつ、誰がどこに置いたか、理由、置かれたときのテキストと
+   ともに表示する。選べるのは `re[l]ease hold` と `a[b]stain` である。
+4. hold について選んだ内容は、次の hold を表示する前に記録する。
+5. accept と resolved は、ノードに適用されている hold が残っていないときに記録する。残っていれば何も
+   記録せず、そのことを示す。`no accept recorded: 1 hold remains on fiat:leaf` である。これは失敗では
+   ない。セッションは続き、終了コードは 0 である。
+
+- 見出しは、何番目か、対象、立場、状態を示す。`── [1/3] fiat:leaf ── pro ── unapproved ──` である。
+  立場は言葉で示し、色はそれを繰り返すだけである。
+- 判断での `[s]kip` は、いまは判断しないことを意味する。ノードの hold は、その場合も 1 つずつ表示し、
+  それぞれも skip できる。`[q]uit` は、どこで尋ねられたときでもセッションを終える。
+- 手順 2 で自分が置いたばかりの hold は、すでにあった hold ではないので、手順 3 では表示しない。自分が
+  abstain した hold も、解除されるまでは、ノードのテキストが変わったあとでも表示しない。
+- レビューする人が以前の版を承認していた対象は、変わったところとともに表示する。局所ビューの下に、
+  承認した description と現在の description を行ごとに並べ、なくなった行には `-`、新しい行には `+` を
+  付ける。description が同じなら、変わったのはノードが並べているものかコメントである、と示す。
+- 判断は、画面に表示されていた局所ビューにだけ記録する。そのあとでプロジェクトが変わっていれば
+  (編集、またはほかの人が書いたレコード)、何も記録せず、そのことを示し、対象を現在の内容でもう一度
+  表示する。これは失敗ではない。
+
+### 言葉とキー
+
+1 つのキーは、どこで表示しても同じ意味を持つ。
+
+| 操作 | 表示 | キー |
+| --- | --- | --- |
+| Accept | `[a]ccept` | `a` |
+| Mark resolved | `mark [r]esolved` | `r` |
+| Not resolved | `[n]ot resolved` | `n` |
+| Place hold | `place [h]old` | `h` |
+| Abstain | `a[b]stain` | `b` |
+| Release hold | `re[l]ease hold` | `l` |
+| Reattach hold | `r[e]attach hold` | `e` |
+| Change decision | `[c]hange decision` | `c` |
+| (次へ進む) | `[s]kip` | `s` |
+| (セッションを終える) | `[q]uit` | `q` |
+
+| 場面 | 表示する操作 |
+| --- | --- |
+| 全体の結果を不合格にしている hold | `re[l]ease hold  r[e]attach hold  a[b]stain  [s]kip  [q]uit` |
+| 賛成の立場のノード | `[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit` |
+| 反対の立場で、何も並べておらず、bind でもないノード | `place [h]old  a[b]stain  [s]kip  [q]uit` |
+| 反対の立場で、supporter か defeater を並べているノード、または bind | `mark [r]esolved  [n]ot resolved  a[b]stain  [s]kip  [q]uit` |
+| ノードに適用されている hold | `re[l]ease hold  a[b]stain  [s]kip  [q]uit` |
+| レビューする人が現在の内容をすでに判断した対象 | `[c]hange decision  [s]kip  [q]uit` |
+
+- Not resolved は hold を記録する。Place hold も同じである。どちらも理由を尋ねる。
+- レビューする人が現在の内容をすでに判断した対象は、その判断とともに表示する。
+  `your judgement: accept` である。選べるのは Change decision で、ノードの場面の言葉を表示し、理由を
+  尋ねる。
+
+### `--all` ですべての対象を辿る
+
+- `--all` がなければ、辿るのは、レビューする人の判断をまだ受け付ける対象である。未承認、stale、ほかの人が
+  承認したもの、そして hold があって、その hold をレビューする人が解除も abstain もしていないものである。
+- `inka review --all` は、レコードを書けるすべてのノードを、レビューの順に辿る。レビューする人がすでに
+  判断したものも含む。レビューする人のキューにない対象は、そのノードのステータスの下に表示する。
+  このフラグを受け取るのは形式 2 のプロジェクトだけである。
+
 ## 不変条件ではないもの
 
 - 色と、使い方の誤りの正確な文面。後者は引数の解析器のものである。

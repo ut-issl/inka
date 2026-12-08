@@ -36,13 +36,13 @@ use crate::hash::{StoredView, ViewHash};
 use crate::local::LocalContent;
 use crate::manifest::Format;
 use crate::record::Timestamp;
-use crate::record::v2::{Frontend, RecordId};
+use crate::record::v2::{Frontend, Label, RecordId};
 use crate::records;
 #[cfg(test)]
 use crate::review::Decision;
 use crate::review::{
-    self, BlockedReason, DecideError, Expected, Operation, QueueState, ReviewQueue, Reviewer,
-    current_hash,
+    self, BlockedReason, DecideError, Expected, Operation, QueueState, ReviewQueue, Reviewed,
+    Reviewer, current_hash,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
 use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
@@ -112,6 +112,26 @@ pub struct FailingHold {
     /// The ids of the recorded nodes at which a path of its climb was lost,
     /// which is the other. Each is gone from the argument.
     pub lost_at: Vec<String>,
+    /// The side it was placed on: a reattachment places it on a node of
+    /// that side.
+    pub side: Side,
+    /// The local view as it was when the hold was placed; `null` when that
+    /// view is not in the store.
+    pub text: Option<StoredView>,
+    /// Whether the page's reviewer has abstained on it: they are not asked
+    /// about it again. `false` on a page read for no reviewer.
+    pub abstained: bool,
+}
+
+/// The judgement the page's reviewer has recorded on a node as it reads
+/// now: the last one, which is the one that stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct OwnJudgement {
+    /// `accept`, `resolved`, `hold` or `abstain`.
+    pub label: Label,
+    /// The comment it carries, when it has one.
+    pub comment: Option<String>,
 }
 
 /// One node with everything any surface shows of it.
@@ -161,6 +181,19 @@ pub struct NodeData {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub holds: Option<Vec<HoldData>>,
+    /// The judgement the page's reviewer has recorded on the node as it
+    /// reads now. Left out when they have recorded none, on a page read for
+    /// no reviewer, and for a project of format 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub own: Option<OwnJudgement>,
+    /// The local view of the node as the page's reviewer last approved it,
+    /// when the node reads differently now and they have not judged it as
+    /// it reads: what a review shows the difference from. Left out
+    /// otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub approved_before: Option<StoredView>,
 }
 
 /// One hold in force on a node.
@@ -180,6 +213,9 @@ pub struct HoldData {
     /// The local view as it was when the hold was placed: the view stored
     /// beside the record. `null` when that view is not in the store.
     pub text: Option<StoredView>,
+    /// Whether the page's reviewer has abstained on it: they are not asked
+    /// about it again. `false` on a page read for no reviewer.
+    pub abstained: bool,
 }
 
 /// The verdict `inka eval` gives a node.
@@ -672,7 +708,7 @@ pub(crate) fn snapshot(
     argument: &Argument,
     evaluation: &Evaluation,
     queue: &ReviewQueue,
-    texts: &HashMap<String, StoredView>,
+    reviewed: &Reviewed,
 ) -> Snapshot {
     let Argument {
         evidence,
@@ -728,7 +764,10 @@ pub(crate) fn snapshot(
                 view_hash: current_hash(view, node, evidence).ok(),
                 local: LocalContent::of(view, node),
                 side: (view.format == Format::V2).then_some(node.side),
-                holds: (view.format == Format::V2).then(|| holds_on(&node.id, evaluation, texts)),
+                holds: (view.format == Format::V2)
+                    .then(|| holds_on(&node.id, evaluation, reviewed)),
+                own: reviewed.own.get(&node.id).cloned(),
+                approved_before: reviewed.approved_before.get(&node.id).cloned(),
             }
         })
         .collect();
@@ -765,6 +804,10 @@ pub(crate) fn snapshot(
                     comment: hold.comment.clone(),
                     in_force_on: hold.in_force_on.clone(),
                     lost_at: hold.lost_at.clone(),
+                    // Every hold of the evaluation is one the store has.
+                    side: reviewed.sides.get(&hold.id).copied().unwrap_or(Side::Pro),
+                    text: reviewed.texts.get(&hold.id).cloned(),
+                    abstained: reviewed.abstained.contains(&hold.id),
                 })
                 .collect::<Vec<_>>(),
         )
@@ -800,11 +843,7 @@ fn status_of(side: Option<Side>, good: bool, reasons: &[BlameReason]) -> Status 
 
 /// The holds in force on the node `id`, in the order they were recorded,
 /// each with the text it was placed on when that is stored.
-fn holds_on(
-    id: &String,
-    evaluation: &Evaluation,
-    texts: &HashMap<String, StoredView>,
-) -> Vec<HoldData> {
+fn holds_on(id: &String, evaluation: &Evaluation, reviewed: &Reviewed) -> Vec<HoldData> {
     evaluation
         .holds
         .iter()
@@ -814,7 +853,8 @@ fn holds_on(
             approver: hold.approver.clone(),
             comment: hold.comment.clone(),
             target: hold.target.clone(),
-            text: texts.get(&hold.id).cloned(),
+            text: reviewed.texts.get(&hold.id).cloned(),
+            abstained: reviewed.abstained.contains(&hold.id),
         })
         .collect()
 }

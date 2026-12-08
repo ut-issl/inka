@@ -1,0 +1,1044 @@
+//! The interactive review of a project of format 2: the holds that fail the
+//! overall result first, then one target at a time, each in a fixed order —
+//! the judgement on the node, then each hold in force on it.
+//!
+//! One target goes through five steps (`web-ui.md`, The order of one
+//! target):
+//!
+//! 1. the local view is shown and the judgement is asked;
+//! 2. a hold or an abstain is recorded at once;
+//! 3. each hold already in force on the node is shown, one at a time;
+//! 4. what is chosen for each hold is recorded;
+//! 5. an accept or a resolved is recorded when no hold is left in force on
+//!    the node, and otherwise is not, which is said and is no failure.
+//!
+//! Every record is made by [`core_review::apply`], on a reading of the
+//! project taken for it: the reading in hand, which is replaced after every
+//! write the session attempts. What is offered follows the words of the
+//! documents; which of them a node takes is the core's to say.
+
+use std::collections::VecDeque;
+use std::io::{self, Write};
+use std::path::Path;
+
+use inka_core::graph::Side;
+use inka_core::hash::{StoredView, ViewHash};
+use inka_core::record::v2::{Frontend, Label, Record, RecordId};
+use inka_core::recording::Refusal;
+use inka_core::records::{self, Records};
+use inka_core::review::{self as core_review, DecideError, Operation, Reviewer};
+use inka_core::storage::WorkingTree;
+use inka_core::view::Mode;
+use inka_core::wire::{FailingHold, HoldData, NodeData, Status};
+
+use super::single::{line_v2, remaining_holds};
+use super::{
+    Frame, Group, Heading, Reading, Request, Screen, Session, fail, frame, has_changed,
+    prompt_comment, read_again, read_answer, sanitize, settled_line, state_detail, status_name,
+    statuses_of, wrap, write_failing_hold, write_failing_holds, write_sections, write_shown,
+};
+use crate::check::Outcome;
+
+/// One answer on offer: the words of the operation, with the key that
+/// chooses it set in brackets inside them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Offer {
+    before: &'static str,
+    key: char,
+    after: &'static str,
+}
+
+const fn offer(before: &'static str, key: char, after: &'static str) -> Offer {
+    Offer { before, key, after }
+}
+
+// The words are those of the documents; a key means one thing wherever it
+// is offered.
+const ACCEPT: Offer = offer("", 'a', "ccept");
+const MARK_RESOLVED: Offer = offer("mark ", 'r', "esolved");
+const NOT_RESOLVED: Offer = offer("", 'n', "ot resolved");
+const PLACE_HOLD: Offer = offer("place ", 'h', "old");
+const ABSTAIN: Offer = offer("a", 'b', "stain");
+const RELEASE_HOLD: Offer = offer("re", 'l', "ease hold");
+const REATTACH_HOLD: Offer = offer("r", 'e', "attach hold");
+const CHANGE_DECISION: Offer = offer("", 'c', "hange decision");
+const SKIP: Offer = offer("", 's', "kip");
+const QUIT: Offer = offer("", 'q', "uit");
+
+/// The judgement chosen on a node in step 1.
+enum Judgement {
+    /// An accept or a resolved, by the side: recorded in step 5.
+    Approve {
+        comment: Option<String>,
+    },
+    /// A hold, with its reason: recorded in step 2.
+    Hold {
+        comment: String,
+    },
+    /// An abstain: recorded in step 2.
+    Abstain {
+        comment: Option<String>,
+    },
+    /// None now: the holds on the node are still gone through.
+    None,
+    Quit,
+}
+
+/// What came of trying to record one operation.
+enum Tried {
+    /// Recorded: these records were written.
+    Recorded(Vec<Record>),
+    /// Not recorded, and no failure: the project is not what was shown, and
+    /// that was said. What was on screen is shown again.
+    Again,
+    /// Not recorded: nothing was given where something was asked for.
+    GivenUp,
+    /// Not recorded, which is a failure of the session: it was said.
+    Failed,
+    /// The project can no longer be read as one to review.
+    Lost,
+}
+
+/// Where the walk goes after a step.
+#[derive(PartialEq, Eq)]
+enum Flow {
+    On,
+    Quit,
+}
+
+/// One interactive session over a project of format 2.
+struct Walk<'a, 's, 'i, O, E> {
+    project_dir: &'a Path,
+    request: &'a Request,
+    session: &'s mut Session<'i>,
+    out: &'a mut O,
+    err: &'a mut E,
+    color: bool,
+    /// The reading the next thing is shown from and recorded on.
+    reading: Reading,
+    recorded: usize,
+    failed: usize,
+    /// Set when the project could not be read again: the session ends.
+    lost: bool,
+}
+
+/// Runs the interactive review of the project of format 2 at `project_dir`.
+/// With `all`, every target is walked, those the reviewer has judged among
+/// them; without it, the targets that still take a decision of theirs.
+pub(super) fn run(
+    project_dir: &Path,
+    request: &Request,
+    all: bool,
+    session: &mut Session<'_>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    color: bool,
+) -> io::Result<Outcome> {
+    if !session.input_is_tty {
+        return fail(
+            "standard input is not a terminal; use --list to see the queue, or the flag of a \
+             decision to record one, such as `<id> --accept` or `<id> --hold --comment \"...\"`",
+            err,
+            color,
+        );
+    }
+    // A session registers, when it starts, every defeater the source has
+    // and the records do not.
+    match register(
+        project_dir,
+        &request.approver,
+        request.key_id.as_deref(),
+        Frontend::Review,
+        (session.now)(),
+    ) {
+        Ok(lines) => {
+            for line in lines {
+                writeln!(out, "{line}")?;
+            }
+        }
+        Err(message) => return fail(&message, err, color),
+    }
+    let Some(reading) = read_again(project_dir, request, err, color)? else {
+        return Ok(Outcome::Failed);
+    };
+    let mut walk = Walk {
+        project_dir,
+        request,
+        session,
+        out,
+        err,
+        color,
+        reading,
+        recorded: 0,
+        failed: 0,
+        lost: false,
+    };
+    let walked = walk.open(all)?;
+    let flow = walk.holds_without_a_target()?;
+    if flow == Flow::On && !walk.lost {
+        walk.targets(&walked, all)?;
+    }
+    let left = walked
+        .iter()
+        .filter(|id| walk.reading.target(id).is_some())
+        .count();
+    if !walked.is_empty() || walk.recorded > 0 || walk.failed > 0 {
+        writeln!(
+            walk.out,
+            "decisions recorded: {}; targets remaining: {left}",
+            walk.recorded
+        )?;
+    }
+    Ok(if walk.failed == 0 {
+        Outcome::Ok
+    } else {
+        Outcome::Failed
+    })
+}
+
+/// Writes the hold a session places on each defeater of the project at
+/// `project_dir` that is not registered, as `approver`, and returns a line
+/// for each. Nothing is written, and nothing returned, when every defeater
+/// is registered, or when the project is of format 1, which has none.
+///
+/// # Errors
+///
+/// Returns what is to be said when the project or its records do not read,
+/// or the holds could not be written.
+pub fn register(
+    project_dir: &Path,
+    approver: &str,
+    key_id: Option<&str>,
+    frontend: Frontend,
+    timestamp: inka_core::record::Timestamp,
+) -> Result<Vec<String>, String> {
+    let storage = WorkingTree::new(project_dir);
+    let argument = inka_core::argument::load_argument_with(project_dir, &storage)
+        .map_err(|_| "the project does not check; run `inka check` to see why".to_owned())?;
+    let format = argument.view.format;
+    let store = records::store_dir(project_dir, format);
+    core_review::check_store(&store, format, &storage).map_err(|error| error.to_string())?;
+    let reviewer = Reviewer {
+        storage: &storage,
+        approvals_dir: &store,
+        approver,
+        key_id,
+        phase: &argument.manifest.phases.current,
+        frontend,
+    };
+    let written = core_review::apply(
+        &reviewer,
+        &argument.view,
+        &argument.evidence,
+        None,
+        Operation::Register,
+        timestamp,
+    )
+    .map_err(|error| error.to_string())?;
+    let Records::V2(written) = written else {
+        return Ok(Vec::new());
+    };
+    let file = format!(
+        "{}/{}.jsonl",
+        records::store_name(format),
+        records::file_stem(&store, format, approver)
+    );
+    Ok(written
+        .iter()
+        .map(|record| {
+            format!(
+                "registered {} from source: recorded a hold on it in {file}",
+                sanitize(&record.target().to_string())
+            )
+        })
+        .collect())
+}
+
+/// The defeaters of the project at `project_dir` that are not registered,
+/// by id: those a session would place a hold on when it starts. None for a
+/// project of format 1, and none when the project or its records do not
+/// read, which `inka check` reports for itself.
+#[must_use]
+pub fn unregistered(project_dir: &Path) -> Vec<String> {
+    let Ok(argument) = inka_core::argument::load_argument(project_dir) else {
+        return Vec::new();
+    };
+    let format = argument.view.format;
+    match records::load(&records::store_dir(project_dir, format), format) {
+        Ok(Records::V2(recorded)) => {
+            core_review::unregistered(&argument.view, &argument.evidence, &recorded)
+        }
+        _ => Vec::new(),
+    }
+}
+
+impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
+    fn screen(&self) -> Screen {
+        self.session.screen
+    }
+
+    /// Opens the session: says what it will not ask about, and returns the
+    /// targets it will walk, in the order of the review.
+    fn open(&mut self, all: bool) -> io::Result<Vec<String>> {
+        let screen = self.screen();
+        let page = &self.reading.page;
+        // The holds that fail the overall result and that the reviewer has
+        // abstained on stay listed, and are not asked about again.
+        let abstained: Vec<FailingHold> = page
+            .snapshot
+            .failing_holds
+            .iter()
+            .flatten()
+            .filter(|hold| hold.abstained)
+            .cloned()
+            .collect();
+        if !abstained.is_empty() {
+            write_failing_holds(&abstained, screen, self.out)?;
+            writeln!(self.out)?;
+        }
+        if !all {
+            write_sections(
+                &page.queue,
+                &[Group::OnHold, Group::Blocked],
+                true,
+                screen,
+                self.out,
+            )?;
+        }
+        let walked: Vec<String> = if all {
+            page.targets.clone()
+        } else {
+            page.queue
+                .items
+                .iter()
+                .filter(|item| item.state.takes_decision())
+                .map(|item| item.id.clone())
+                .collect()
+        };
+        let asked = page
+            .snapshot
+            .failing_holds
+            .iter()
+            .flatten()
+            .any(|hold| !hold.abstained);
+        if walked.is_empty() && !asked {
+            if abstained.is_empty() {
+                writeln!(self.out, "nothing needs a decision")?;
+            } else {
+                writeln!(
+                    self.out,
+                    "no target needs a decision; the argument does not pass while the holds \
+                     above stand"
+                )?;
+            }
+        }
+        Ok(walked)
+    }
+
+    /// Prompts with `offers` until one of them is answered, and returns its
+    /// key; end of input is a quit.
+    fn choose(&mut self, offers: &[Offer]) -> io::Result<char> {
+        let key = self.screen().bold();
+        loop {
+            let shown: Vec<String> = offers
+                .iter()
+                .map(|offer| {
+                    format!(
+                        "{}[{}]{}",
+                        offer.before,
+                        key.apply_to(offer.key),
+                        offer.after
+                    )
+                })
+                .collect();
+            write!(self.out, "{} > ", shown.join("  "))?;
+            self.out.flush()?;
+            let Some(line) = read_answer(self.session)? else {
+                writeln!(self.out)?;
+                return Ok(QUIT.key);
+            };
+            let mut typed = line.chars();
+            if let (Some(typed), None) = (typed.next(), typed.next())
+                && offers.iter().any(|offer| offer.key == typed)
+            {
+                return Ok(typed);
+            }
+            let keys: Vec<String> = offers.iter().map(|offer| offer.key.to_string()).collect();
+            let (last, rest) = keys.split_last().expect("something is on offer");
+            writeln!(self.out, "please answer {} or {last}", rest.join(", "))?;
+        }
+    }
+
+    /// A comment that may be left empty.
+    fn optional_comment(&mut self) -> io::Result<Option<String>> {
+        write!(self.out, "comment (optional) > ")?;
+        self.out.flush()?;
+        Ok(read_answer(self.session)?.filter(|comment| !comment.is_empty()))
+    }
+
+    /// A comment that is required; `None`, which is said, when none is
+    /// given.
+    fn required_comment(&mut self, why: &str) -> io::Result<Option<String>> {
+        let comment = prompt_comment(self.session, why, self.out)?;
+        if comment.is_none() {
+            writeln!(self.out, "no comment given; skipped")?;
+        }
+        Ok(comment)
+    }
+
+    /// Takes a new reading of the project. When it cannot be read as one to
+    /// review, that is said and the session is at its end.
+    fn read(&mut self) -> io::Result<()> {
+        if let Some(reading) = read_again(self.project_dir, self.request, self.err, self.color)? {
+            self.reading = reading;
+        } else {
+            self.failed += 1;
+            self.lost = true;
+        }
+        Ok(())
+    }
+
+    /// Records `operation` on the reading in hand, conditional on
+    /// `expected` when it is on a node, and says what came of it. A record
+    /// the rules take only with a reason is asked for the reason and tried
+    /// again with it.
+    fn record(
+        &mut self,
+        mut operation: Operation,
+        expected: Option<ViewHash>,
+    ) -> io::Result<Tried> {
+        loop {
+            // Where a hold about to be released is in force, read before
+            // it ends.
+            let released_on = match &operation {
+                Operation::Release { hold, .. } => self.in_force_on(&hold.to_string()),
+                _ => Vec::new(),
+            };
+            let timestamp = (self.session.now)();
+            let outcome = core_review::apply(
+                &self.reading.reviewer(self.request),
+                &self.reading.argument.view,
+                &self.reading.argument.evidence,
+                expected,
+                operation.clone(),
+                timestamp,
+            );
+            match outcome {
+                Ok(Records::V2(records)) => {
+                    let screen = self.screen();
+                    for record in &records {
+                        writeln!(self.out, "{}", line_v2(record, screen))?;
+                    }
+                    self.recorded += 1;
+                    self.read()?;
+                    if self.lost {
+                        return Ok(Tried::Lost);
+                    }
+                    for line in
+                        remaining_holds(self.project_dir, &self.request.approver, &released_on)
+                    {
+                        writeln!(self.out, "{line}")?;
+                    }
+                    return Ok(Tried::Recorded(records));
+                }
+                Ok(Records::V1(_)) => unreachable!("the walk is of a project of format 2"),
+                // A further record of this reviewer on the target must say
+                // why. Nothing was written: the reason is asked for, and
+                // the same operation is tried again with it.
+                Err(DecideError::Refused(refusal @ Refusal::CommentRequiredAgain { .. }))
+                    if comment_of(&operation).is_none() =>
+                {
+                    writeln!(self.out, "{}", sanitize(&refusal.to_string()))?;
+                    let Some(reason) = self.required_comment("a further record must say why")?
+                    else {
+                        return Ok(Tried::GivenUp);
+                    };
+                    operation = with_comment(operation, reason);
+                }
+                Err(error) => {
+                    // Whether a refusal is a failure is known once the
+                    // project is read again: the rule may have read a
+                    // record that landed after the target was shown.
+                    let shown = self.reading.page.clone();
+                    let changed = has_changed(&error);
+                    let refused = matches!(error, DecideError::Refused(_));
+                    self.read()?;
+                    if self.lost {
+                        fail(&error.to_string(), self.err, self.color)?;
+                        return Ok(Tried::Lost);
+                    }
+                    if changed || (refused && self.reading.page != shown) {
+                        writeln!(
+                            self.out,
+                            "{}; the project has changed since this was shown: showing it \
+                             again as it reads now",
+                            sanitize(&error.to_string())
+                        )?;
+                        return Ok(Tried::Again);
+                    }
+                    // Said next to the prompt it answers, and the command
+                    // fails: a decision that was taken and not kept must
+                    // not exit zero.
+                    fail(&error.to_string(), self.err, self.color)?;
+                    self.err.flush()?;
+                    self.failed += 1;
+                    return Ok(Tried::Failed);
+                }
+            }
+        }
+    }
+
+    /// The nodes the hold `id` is in force on in the reading in hand.
+    fn in_force_on(&self, id: &str) -> Vec<String> {
+        self.reading
+            .page
+            .snapshot
+            .nodes
+            .iter()
+            .filter(|node| node.holds.iter().flatten().any(|hold| hold.id == id))
+            .map(|node| node.id.clone())
+            .collect()
+    }
+
+    /// The holds that fail the overall result come first: none of them is
+    /// dealt with in the local view of a target. Each is shown with who
+    /// placed it, its comment and the text as it was, and takes a release,
+    /// a reattachment or an abstain. One the reviewer has abstained on is
+    /// not asked about again.
+    fn holds_without_a_target(&mut self) -> io::Result<Flow> {
+        let asked: Vec<String> = self
+            .reading
+            .page
+            .snapshot
+            .failing_holds
+            .iter()
+            .flatten()
+            .filter(|hold| !hold.abstained)
+            .map(|hold| hold.id.clone())
+            .collect();
+        for id in asked {
+            while let Some(hold) = self.failing(&id) {
+                self.show_failing(&hold)?;
+                let Ok(named) = hold.id.parse::<RecordId>() else {
+                    break;
+                };
+                let operation =
+                    match self.choose(&[RELEASE_HOLD, REATTACH_HOLD, ABSTAIN, SKIP, QUIT])? {
+                        'l' => match self.required_comment("a release must say why")? {
+                            Some(comment) => Operation::Release {
+                                hold: named,
+                                comment: Some(comment),
+                            },
+                            None => break,
+                        },
+                        'e' => match self.destination(&hold)? {
+                            Some((to, expected)) => {
+                                let comment = self.optional_comment()?;
+                                let operation = Operation::Reattach {
+                                    hold: named,
+                                    to,
+                                    comment,
+                                };
+                                match self.record(operation, expected)? {
+                                    Tried::Again => continue,
+                                    Tried::Lost => return Ok(Flow::Quit),
+                                    _ => break,
+                                }
+                            }
+                            None => break,
+                        },
+                        'b' => Operation::AbstainOnHold {
+                            hold: named,
+                            comment: None,
+                        },
+                        's' => break,
+                        _ => return Ok(Flow::Quit),
+                    };
+                match self.record(operation, None)? {
+                    Tried::Again => {}
+                    Tried::Lost => return Ok(Flow::Quit),
+                    _ => break,
+                }
+            }
+        }
+        Ok(Flow::On)
+    }
+
+    /// The hold `id` as the reading in hand has it, while it fails the
+    /// overall result and the reviewer has not abstained on it.
+    fn failing(&self, id: &str) -> Option<FailingHold> {
+        self.reading
+            .page
+            .snapshot
+            .failing_holds
+            .iter()
+            .flatten()
+            .find(|hold| hold.id == id && !hold.abstained)
+            .cloned()
+    }
+
+    fn show_failing(&mut self, hold: &FailingHold) -> io::Result<()> {
+        let screen = self.screen();
+        let rule = screen.dim();
+        // A hold whose own node is gone has no target; one that is still in
+        // force somewhere fails for a branch it lost.
+        let gone = !self
+            .reading
+            .page
+            .snapshot
+            .nodes
+            .iter()
+            .any(|node| format!("{}:{}", node.mode.name(), node.id) == hold.target);
+        let name = if gone {
+            "Hold without a target"
+        } else {
+            "Hold that fails the overall result"
+        };
+        let header = format!(
+            "{} {} ",
+            rule.apply_to("──"),
+            screen.group(Group::OnHold).apply_to(name)
+        );
+        let fill = screen
+            .width
+            .saturating_sub(console::measure_text_width(&header));
+        writeln!(self.out, "\n{header}{}", rule.apply_to("─".repeat(fill)))?;
+        write_failing_hold(hold, screen, self.out)?;
+        self.text_as_it_was(hold.text.as_ref())?;
+        writeln!(self.out)
+    }
+
+    /// The local view a hold was placed on, as far as the terminal shows
+    /// it: its description, or that it is not stored.
+    fn text_as_it_was(&mut self, text: Option<&StoredView>) -> io::Result<()> {
+        let screen = self.screen();
+        let Some(text) = text else {
+            return writeln!(self.out, "    the text it was placed on is not stored");
+        };
+        writeln!(self.out, "    the text it was placed on:")?;
+        let lines = wrap(&text.description, screen.width.saturating_sub(4 + 4));
+        for line in frame(&lines, None, &[], Frame::Child, screen) {
+            writeln!(self.out, "    {line}")?;
+        }
+        Ok(())
+    }
+
+    /// Asks which node `hold` is reattached to, among the nodes of its side
+    /// that take a record, and returns it with the hash its local view has:
+    /// `None` when none is named.
+    fn destination(
+        &mut self,
+        hold: &FailingHold,
+    ) -> io::Result<Option<(String, Option<ViewHash>)>> {
+        let offered: Vec<(String, Option<ViewHash>)> = {
+            let page = &self.reading.page;
+            page.targets
+                .iter()
+                .filter_map(|id| page.snapshot.nodes.iter().find(|node| &node.id == id))
+                .filter(|node| node.side == Some(Some(hold.side)))
+                .map(|node| (node.id.clone(), hash_of(node)))
+                .collect()
+        };
+        if offered.is_empty() {
+            writeln!(
+                self.out,
+                "no node of the {} side takes a hold",
+                hold.side.name()
+            )?;
+            return Ok(None);
+        }
+        let ids: Vec<&str> = offered.iter().map(|(id, _)| id.as_str()).collect();
+        writeln!(
+            self.out,
+            "nodes of the {} side: {}",
+            hold.side.name(),
+            sanitize(&ids.join(", "))
+        )?;
+        loop {
+            write!(self.out, "reattach to > ")?;
+            self.out.flush()?;
+            let Some(named) = read_answer(self.session)?.filter(|named| !named.is_empty()) else {
+                writeln!(self.out, "no node given; skipped")?;
+                return Ok(None);
+            };
+            if let Some(found) = offered.iter().find(|(id, _)| *id == named) {
+                return Ok(Some(found.clone()));
+            }
+            writeln!(
+                self.out,
+                "`{}` is not a node of the {} side",
+                sanitize(&named),
+                hold.side.name()
+            )?;
+        }
+    }
+
+    /// Walks `walked`, one target at a time.
+    fn targets(&mut self, walked: &[String], all: bool) -> io::Result<()> {
+        let mut remaining: VecDeque<String> = walked.iter().cloned().collect();
+        let mut shown = 0usize;
+        while let Some(id) = remaining.pop_front() {
+            shown += 1;
+            let total = shown + remaining.len();
+            if self.target(&id, (shown, total), all)? == Flow::Quit || self.lost {
+                break;
+            }
+            // A record can settle more than its own target: an approval
+            // counts for every node with the same kind and local view.
+            if !all {
+                let screen = self.screen();
+                let mut kept = VecDeque::with_capacity(remaining.len());
+                for id in remaining.drain(..) {
+                    if self.reading.target(&id).is_some() {
+                        kept.push_back(id);
+                    } else if let Some(node) = self.reading.argument.view.node(&id) {
+                        writeln!(self.out, "{}", settled_line(node.mode, &id, screen))?;
+                    }
+                }
+                remaining = kept;
+            }
+        }
+        Ok(())
+    }
+
+    /// One target, through the five steps.
+    fn target(&mut self, id: &str, place: (usize, usize), all: bool) -> io::Result<Flow> {
+        loop {
+            // Step 1: the local view, and the judgement.
+            let Some(shown) = self.show(id, place, all)? else {
+                return Ok(Flow::On);
+            };
+            let judgement = self.judgement(&shown)?;
+            let target = || id.to_owned();
+            // Step 2: a hold or an abstain is recorded at once.
+            let mut placed = None;
+            let now = match &judgement {
+                Judgement::Quit => return Ok(Flow::Quit),
+                Judgement::Hold { comment } => Some(Operation::Hold {
+                    target: target(),
+                    comment: Some(comment.clone()),
+                }),
+                Judgement::Abstain { comment } => Some(Operation::Abstain {
+                    target: target(),
+                    comment: comment.clone(),
+                }),
+                Judgement::Approve { .. } | Judgement::None => None,
+            };
+            if let Some(operation) = now {
+                match self.record(operation, shown.hash)? {
+                    Tried::Recorded(records) => placed = records.first().map(Record::id),
+                    Tried::Again => continue,
+                    Tried::GivenUp | Tried::Failed => return Ok(Flow::On),
+                    Tried::Lost => return Ok(Flow::Quit),
+                }
+            }
+            // Steps 3 and 4: each hold already in force on the node.
+            if self.holds_on(id, placed)? == Flow::Quit {
+                return Ok(Flow::Quit);
+            }
+            // Step 5: the accept or the resolved, when no hold is left.
+            let Judgement::Approve { comment } = judgement else {
+                return Ok(Flow::On);
+            };
+            let left = self.holds_in_force(id);
+            if !left.is_empty() {
+                let label = shown.side.map_or(Label::Accept, Label::approval_on);
+                writeln!(
+                    self.out,
+                    "no {} recorded: {} on {}",
+                    label.name(),
+                    match left.len() {
+                        1 => "1 hold remains".to_owned(),
+                        count => format!("{count} holds remain"),
+                    },
+                    self.screen().target(shown.mode, id)
+                )?;
+                return Ok(Flow::On);
+            }
+            let operation = Operation::Approve {
+                target: target(),
+                comment,
+            };
+            match self.record(operation, shown.hash)? {
+                // The local view is not the one the judgement was made on:
+                // it is shown again, and the judgement asked again.
+                Tried::Again => {}
+                Tried::Lost => return Ok(Flow::Quit),
+                _ => return Ok(Flow::On),
+            }
+        }
+    }
+
+    /// The holds in force on the node `id` in the reading in hand.
+    fn holds_in_force(&self, id: &str) -> Vec<HoldData> {
+        self.reading
+            .page
+            .snapshot
+            .nodes
+            .iter()
+            .find(|node| node.id == id)
+            .and_then(|node| node.holds.clone())
+            .unwrap_or_default()
+    }
+
+    /// Steps 3 and 4: each hold in force on the node `id` that the reviewer
+    /// has not abstained on, one at a time, with what is chosen for it
+    /// recorded before the next is shown. `placed` is the hold this session
+    /// has just recorded on the node, which is not one that was already
+    /// there.
+    fn holds_on(&mut self, id: &str, placed: Option<RecordId>) -> io::Result<Flow> {
+        let placed = placed.map(|placed| placed.to_string());
+        let asked: Vec<String> = self
+            .holds_in_force(id)
+            .into_iter()
+            .filter(|hold| !hold.abstained && Some(&hold.id) != placed.as_ref())
+            .map(|hold| hold.id)
+            .collect();
+        for asked in asked {
+            while let Some(hold) = self
+                .holds_in_force(id)
+                .into_iter()
+                .find(|hold| hold.id == asked && !hold.abstained)
+            {
+                let Ok(named) = hold.id.parse::<RecordId>() else {
+                    break;
+                };
+                writeln!(
+                    self.out,
+                    "  hold {} by {} on {}: {}",
+                    sanitize(&hold.id),
+                    sanitize(&hold.approver),
+                    sanitize(&hold.target),
+                    sanitize(&hold.comment)
+                )?;
+                self.text_as_it_was(hold.text.as_ref())?;
+                let operation = match self.choose(&[RELEASE_HOLD, ABSTAIN, SKIP, QUIT])? {
+                    'l' => match self.required_comment("a release must say why")? {
+                        Some(comment) => Operation::Release {
+                            hold: named,
+                            comment: Some(comment),
+                        },
+                        None => break,
+                    },
+                    'b' => Operation::AbstainOnHold {
+                        hold: named,
+                        comment: None,
+                    },
+                    's' => break,
+                    _ => return Ok(Flow::Quit),
+                };
+                match self.record(operation, None)? {
+                    Tried::Again => {}
+                    Tried::Lost => return Ok(Flow::Quit),
+                    _ => break,
+                }
+            }
+        }
+        Ok(Flow::On)
+    }
+
+    /// Step 1, its first half: shows the target `id` as the reading in hand
+    /// has it. `None`, which is said, when it takes no decision any more.
+    fn show(&mut self, id: &str, place: (usize, usize), all: bool) -> io::Result<Option<Shown>> {
+        let screen = self.screen();
+        let reading = &self.reading;
+        let view = &reading.argument.view;
+        let queued = reading.target(id).map(|(item, _)| item);
+        let found = view.node(id).zip(
+            reading
+                .page
+                .snapshot
+                .nodes
+                .iter()
+                .find(|node| node.id == id),
+        );
+        let Some((node, data)) = found.filter(|_| queued.is_some() || all) else {
+            if let Some(node) = view.node(id) {
+                writeln!(self.out, "{}", settled_line(node.mode, id, screen))?;
+            }
+            return Ok(None);
+        };
+        // The state the queue gives the target, or, for one that is not in
+        // the reviewer's queue, the status of the node.
+        let heading = match queued {
+            Some(item) => {
+                let group = Group::of(&item.state);
+                Heading {
+                    side: node.side,
+                    state: group.name(),
+                    group,
+                    detail: state_detail(&item.state),
+                }
+            }
+            None => Heading {
+                side: node.side,
+                state: status_name(&data.status),
+                group: match data.status {
+                    Status::Established | Status::DefeaterResolved => Group::ApprovedByOthers,
+                    _ => Group::Declined,
+                },
+                detail: None,
+            },
+        };
+        let statuses = statuses_of(&reading.page.snapshot.nodes);
+        write_shown(node, &heading, place, view, &statuses, screen, self.out)?;
+        if let Some(own) = &data.own {
+            let comment = own
+                .comment
+                .as_ref()
+                .map_or_else(String::new, |comment| format!(": {}", sanitize(comment)));
+            writeln!(
+                self.out,
+                "  your judgement: {}{comment}\n",
+                own.label.name()
+            )?;
+        }
+        if let Some(before) = &data.approved_before {
+            for line in difference(&before.description, &node.description) {
+                writeln!(self.out, "  {}", sanitize(&line))?;
+            }
+            writeln!(self.out)?;
+        }
+        Ok(Some(Shown {
+            mode: node.mode,
+            side: node.side,
+            hash: hash_of(data),
+            judged: data.own.is_some(),
+            takes_resolved: core_review::takes_resolved(node),
+        }))
+    }
+
+    /// Step 1, its second half: asks for the judgement on the target on
+    /// screen, in the words its situation gives.
+    fn judgement(&mut self, shown: &Shown) -> io::Result<Judgement> {
+        // A target the reviewer has judged takes a change of decision,
+        // which must say why.
+        let mut why = None;
+        if shown.judged {
+            match self.choose(&[CHANGE_DECISION, SKIP, QUIT])? {
+                'c' => why = Some("a change of decision must say why"),
+                's' => return Ok(Judgement::None),
+                _ => return Ok(Judgement::Quit),
+            }
+        }
+        let offers: &[Offer] = match shown.side {
+            Some(Side::Con) if shown.takes_resolved => {
+                &[MARK_RESOLVED, NOT_RESOLVED, ABSTAIN, SKIP, QUIT]
+            }
+            // With nothing listed and no evidence there is no shape to
+            // agree to: a resolved is not offered.
+            Some(Side::Con) => &[PLACE_HOLD, ABSTAIN, SKIP, QUIT],
+            _ => &[ACCEPT, PLACE_HOLD, ABSTAIN, SKIP, QUIT],
+        };
+        let chosen = self.choose(offers)?;
+        let reason = |walk: &mut Self| -> io::Result<Option<Option<String>>> {
+            match why {
+                Some(why) => Ok(walk.required_comment(why)?.map(Some)),
+                None => Ok(Some(None)),
+            }
+        };
+        Ok(match chosen {
+            'a' | 'r' => match reason(self)? {
+                Some(comment) => Judgement::Approve { comment },
+                None => Judgement::None,
+            },
+            'h' | 'n' => match self.required_comment("a hold must say why")? {
+                Some(comment) => Judgement::Hold { comment },
+                None => Judgement::None,
+            },
+            'b' => match reason(self)? {
+                Some(comment) => Judgement::Abstain { comment },
+                None => Judgement::None,
+            },
+            's' => Judgement::None,
+            _ => Judgement::Quit,
+        })
+    }
+}
+
+/// What step 1 showed of a target, for the steps that follow.
+struct Shown {
+    mode: Mode,
+    side: Option<Side>,
+    /// The hash of the local view that was on screen: a judgement is
+    /// recorded only while it is still the target's.
+    hash: Option<ViewHash>,
+    /// Whether the reviewer has a judgement on the target as it reads.
+    judged: bool,
+    /// Whether a resolved is offered on it, when it is on the con side.
+    takes_resolved: bool,
+}
+
+/// The hash of the local view the page shows for `node`.
+fn hash_of(node: &NodeData) -> Option<ViewHash> {
+    node.view_hash
+}
+
+fn comment_of(operation: &Operation) -> Option<&String> {
+    match operation {
+        Operation::Approve { comment, .. }
+        | Operation::Hold { comment, .. }
+        | Operation::Abstain { comment, .. }
+        | Operation::AbstainOnHold { comment, .. }
+        | Operation::Release { comment, .. }
+        | Operation::Reattach { comment, .. } => comment.as_ref(),
+        Operation::Register => None,
+    }
+}
+
+fn with_comment(mut operation: Operation, reason: String) -> Operation {
+    match &mut operation {
+        Operation::Approve { comment, .. }
+        | Operation::Hold { comment, .. }
+        | Operation::Abstain { comment, .. }
+        | Operation::AbstainOnHold { comment, .. }
+        | Operation::Release { comment, .. }
+        | Operation::Reattach { comment, .. } => *comment = Some(reason),
+        Operation::Register => {}
+    }
+    operation
+}
+
+/// The difference between the description the reviewer approved and the one
+/// the node has now, line by line: a line that is gone under `-`, a new one
+/// under `+`, and one that stayed under neither. When the two are the same
+/// text, what changed is elsewhere in the local view, and that is said.
+fn difference(before: &str, now: &str) -> Vec<String> {
+    let old: Vec<&str> = before.lines().collect();
+    let new: Vec<&str> = now.lines().collect();
+    if old == new {
+        return vec![
+            "changed since you approved it: the description is the one you approved; what it \
+             lists, or a comment, has changed"
+                .to_owned(),
+        ];
+    }
+    // The longest common subsequence of the lines, by the table of its
+    // lengths over the suffixes.
+    let mut common = vec![vec![0usize; new.len() + 1]; old.len() + 1];
+    for i in (0..old.len()).rev() {
+        for j in (0..new.len()).rev() {
+            common[i][j] = if old[i] == new[j] {
+                common[i + 1][j + 1] + 1
+            } else {
+                common[i + 1][j].max(common[i][j + 1])
+            };
+        }
+    }
+    let mut lines = vec!["changed since you approved it:".to_owned()];
+    let (mut i, mut j) = (0, 0);
+    while i < old.len() || j < new.len() {
+        if i < old.len() && j < new.len() && old[i] == new[j] {
+            lines.push(format!("  {}", old[i]));
+            i += 1;
+            j += 1;
+        } else if j == new.len() || (i < old.len() && common[i + 1][j] >= common[i][j + 1]) {
+            lines.push(format!("- {}", old[i]));
+            i += 1;
+        } else {
+            lines.push(format!("+ {}", new[j]));
+            j += 1;
+        }
+    }
+    lines
+}

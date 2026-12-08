@@ -1772,9 +1772,11 @@ fn a_signed_judgement_under_the_reviewers_name_is_not_the_reviewers_own() {
         fiat("leaf", "taken as given"),
     ]);
     let hold = project.hold("bob", "leaf", "not given");
+    // An abstain on the hold: "I do not judge whether it should be released".
     let abstain = RecordFields {
         label: Label::Abstain,
         comment: None,
+        re: Some(hold.id()),
         approver: "alice".to_owned(),
         ..fields_of(&hold)
     };
@@ -1790,7 +1792,7 @@ fn a_signed_judgement_under_the_reviewers_name_is_not_the_reviewers_own() {
     };
 
     // Assert: a session that names itself `alice` and signs nothing has not
-    // judged `leaf`, and is asked.
+    // dealt with the hold on `leaf`, and is asked.
     assert_eq!(queued(&project, "alice", "leaf"), declined(true));
 
     // Act & Assert: once it has, it is told and not asked.
@@ -1976,8 +1978,8 @@ fn two_names_are_one_approver_only_when_case_is_all_that_differs_and_both_are_si
 
 #[test]
 fn a_session_under_one_spelling_sees_the_judgement_under_the_other_as_its_own() {
-    // Arrange: `leaf` approved under one spelling; `root` held by bob and
-    // judged under that spelling too.
+    // Arrange: `leaf` approved under one spelling; `root` held by bob, and
+    // the hold abstained on under that spelling too.
     let mut project = Project::new(&[
         block("objective", "root", "the claim", &["leaf"], &[]),
         fiat("leaf", "taken as given"),
@@ -1987,12 +1989,14 @@ fn a_session_under_one_spelling_sees_the_judgement_under_the_other_as_its_own() 
     project.append(RecordFields {
         label: Label::Abstain,
         comment: None,
+        re: Some(hold.id()),
         approver: SMALL.to_owned(),
         ..fields_of(&hold)
     });
 
     // Act & Assert: the session of the other spelling has approved `leaf`,
-    // and has judged `root`: nothing is left for it to be asked.
+    // and has dealt with the hold on `root`: nothing is left for it to be
+    // asked.
     for reviewer in [SMALL, CAPITAL, "ALICE@EXAMPLE.COM"] {
         assert_eq!(queued(&project, reviewer, "leaf"), None, "{reviewer}");
         assert_eq!(
@@ -2232,8 +2236,13 @@ fn the_page_carries_a_hold_that_fails_the_overall_result_when_no_target_shows_it
             "comment": "too strong",
             "in_force_on": [],
             "lost_at": [],
+            "side": "pro",
+            "text": page["failing_holds"][0]["text"].clone(),
+            "abstained": false,
         }])
     );
+    // The text as it was when the hold was placed.
+    assert_eq!(page["failing_holds"][0]["text"]["description"], "the claim");
     assert_eq!(project.queue(Some("alice")).items, []);
 
     // Act: the hold is released.
@@ -2276,8 +2285,12 @@ fn the_page_says_where_the_climb_of_a_failing_hold_was_lost_and_leaves_out_a_sou
             "comment": "D is not shown",
             "in_force_on": ["E"],
             "lost_at": ["A", "P"],
+            "side": "pro",
+            "text": page["failing_holds"][0]["text"].clone(),
+            "abstained": false,
         }])
     );
+    assert_ne!(page["failing_holds"][0]["text"], serde_json::Value::Null);
 }
 
 #[test]

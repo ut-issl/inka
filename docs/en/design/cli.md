@@ -99,6 +99,99 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   certificate on the device (`spec.md`, Identity) is not built yet; when it is, a device that holds a valid
   certificate signs, and `--as` is what a device without one records under.
 
+## The interactive walk
+
+`inka review --as <approver>` with no flag of a decision walks the review on a terminal. In a project of
+format 1 it is the walk it has always been: `[a]pprove  [d]ecline  [s]kip  [q]uit`. What follows is the walk of
+a project of format 2. A record made in it has the `frontend` value `review`.
+
+### When a session starts
+
+- A session writes, before anything is shown, a hold on every defeater of the source that is not registered
+  (`spec.md`, Sides), under the approver of the session, with the comment `registered from source`, and prints
+  a line for each: `registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl`. All of
+  them are written together or not at all. A session started again writes nothing more.
+- Only a session registers: `inka review --list` and a decision given on the command line write no such hold.
+  `inka serve` started with `--as` is a session and registers as it starts; started read-only it writes
+  nothing and warns of the defeaters that are not registered.
+- `inka check` fails on a defeater that is not registered and names it:
+  `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it ``.
+
+### Holds that fail the overall result come first
+
+- Before any target, each hold that fails the overall result is shown under a ruled line that names it —
+  `Hold without a target` when the node it was placed on is gone, `Hold that fails the overall result` when
+  it is still in force somewhere and lost a branch — with its identifier, who placed it, on what, why, where
+  it is in force, why it fails, and the text it was placed on, or the words that this text is not stored.
+- It takes `re[l]ease hold`, `r[e]attach hold` or `a[b]stain`. Reattaching lists the nodes of the hold's
+  side that take a record, and takes the id of one of them only.
+- A hold the reviewer has abstained on is not asked about again. It stays listed at the start of every
+  session, since the argument does not pass while it stands.
+
+### One target, in five steps
+
+1. The local view is printed under its header, and the judgement is asked.
+2. A hold or an abstain is recorded at once.
+3. Each hold already in force on the node is shown, one at a time, with who placed it, on what, why, and the
+   text it was placed on. It takes `re[l]ease hold` or `a[b]stain`.
+4. What is chosen for a hold is recorded before the next is shown.
+5. An accept or a resolved is recorded when no hold is left in force on the node. Otherwise nothing is
+   recorded for it, which is said — `no accept recorded: 1 hold remains on fiat:leaf` — and is not a failure:
+   the session goes on and exits with 0.
+
+- The header names the place in the walk, the target, its side and its state:
+  `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it.
+- `[s]kip` at the judgement gives none now; the holds on the node are still gone through, each of which can be
+  skipped too. `[q]uit` ends the session wherever it is asked.
+- The hold a reviewer has just placed in step 2 is not one that was already there, and is not shown to them
+  in step 3. A hold they have abstained on is not shown either, also after the text of its node has changed,
+  until it is released.
+- A target the reviewer approved in an earlier version is shown with what changed: under the local view, the
+  description they approved and the one it has now, line by line, a line that is gone under `-` and a new one
+  under `+`. When the description is the same, it says that what changed is in what the node lists or in a
+  comment.
+- A decision is recorded only on the local view that was on screen. When the project has changed since —
+  by an edit, or by a record someone else wrote — nothing is recorded, that is said, and the target is shown
+  again as it reads now. That is not a failure.
+
+### Words and keys
+
+A key means one thing wherever it is offered.
+
+| Operation | As it is printed | Key |
+| --- | --- | --- |
+| Accept | `[a]ccept` | `a` |
+| Mark resolved | `mark [r]esolved` | `r` |
+| Not resolved | `[n]ot resolved` | `n` |
+| Place hold | `place [h]old` | `h` |
+| Abstain | `a[b]stain` | `b` |
+| Release hold | `re[l]ease hold` | `l` |
+| Reattach hold | `r[e]attach hold` | `e` |
+| Change decision | `[c]hange decision` | `c` |
+| (go on) | `[s]kip` | `s` |
+| (end the session) | `[q]uit` | `q` |
+
+| Situation | Offered |
+| --- | --- |
+| A hold that fails the overall result | `re[l]ease hold  r[e]attach hold  a[b]stain  [s]kip  [q]uit` |
+| A pro-side node | `[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit` |
+| A con-side node that lists nothing and is not a bind | `place [h]old  a[b]stain  [s]kip  [q]uit` |
+| A con-side node that lists something, or is a bind | `mark [r]esolved  [n]ot resolved  a[b]stain  [s]kip  [q]uit` |
+| A hold in force on the node | `re[l]ease hold  a[b]stain  [s]kip  [q]uit` |
+| A target the reviewer has judged as it reads | `[c]hange decision  [s]kip  [q]uit` |
+
+- Not resolved records a hold, and Place hold does: each asks for the reason.
+- A target the reviewer has judged as it reads now is shown with that judgement — `your judgement: accept` —
+  and takes Change decision, which offers the words of the node's situation and asks for the reason.
+
+### Every target, with `--all`
+
+- Without `--all` the walk is the targets that still take a decision of the reviewer: unapproved, stale,
+  approved by others, and those on hold with a hold the reviewer has neither released nor abstained on.
+- `inka review --all` walks every node a record can be made on, in the order of the review, those the reviewer
+  has judged among them. A target that is not in the reviewer's queue is shown under the status of its node.
+  Only a project of format 2 takes the flag.
+
 ## Not invariant
 
 - Colours, and the exact wording of a usage error, which is the argument parser's.

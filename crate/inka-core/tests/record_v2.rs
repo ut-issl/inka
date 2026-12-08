@@ -1858,6 +1858,21 @@ fn a_node_on_neither_side_is_blocked_in_the_queue_of_format_2_and_offered_in_for
     );
 }
 
+/// The identifier of the first hold the page gives on the node `id`.
+fn first_hold_on(dir: &Path, id: &str) -> String {
+    let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {
+        panic!("the project presents");
+    };
+    page.nodes
+        .iter()
+        .find(|node| node.id == id)
+        .and_then(|node| node.holds.as_ref())
+        .and_then(|holds| holds.first())
+        .expect("the hold is on the page")
+        .id
+        .clone()
+}
+
 #[test]
 fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_its_own() {
     use inka_core::argument::load_argument;
@@ -1894,6 +1909,25 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
         "2026-12-07T08:31:00Z".parse().expect("a valid timestamp"),
     );
     assert_eq!(declined, DecisionResponse::Recorded);
+    // And abstains on the hold, under the other spelling: the hold is dealt
+    // with for that session.
+    let hold = first_hold_on(dir.path(), "other");
+    let abstained = wire::decide(
+        dir.path(),
+        "Alice@Example.com",
+        None,
+        DecisionRequest {
+            target: None,
+            view_hash: None,
+            // A further record on the text they hold: it must say why.
+            decision: DecisionData::Abstain {
+                comment: Some("it stays until the text changes".to_owned()),
+                hold: Some(hold),
+            },
+        },
+        "2026-12-07T08:32:00Z".parse().expect("a valid timestamp"),
+    );
+    assert_eq!(abstained, DecisionResponse::Recorded);
     let review_of = |reviewer: &str, id: &str| {
         let wire::Page::Argument(snapshot) = wire::page(dir.path(), Some(reviewer)) else {
             panic!("the project presents");
@@ -1908,7 +1942,8 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
     };
 
     // Assert: the session of either spelling has approved `leaf` and has
-    // judged `other`; it is told of the one and not asked about the other.
+    // dealt with the hold on `other`; it is told of the one and not asked
+    // about the other.
     for reviewer in [
         "alice@example.com",
         "Alice@Example.com",

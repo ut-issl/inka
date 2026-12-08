@@ -229,6 +229,13 @@ pub(crate) trait Rule {
     /// approver a review session names itself as, which is an unsigned name.
     fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool;
 
+    /// Whether a hold is in force on `node` that `reviewer` has yet to deal
+    /// with: one they have not abstained on. A hold that was released is in
+    /// force nowhere. Only the rule of format 2 has holds.
+    fn holds_to_deal_with(&self, _node: &ViewNode, _reviewer: &str) -> bool {
+        false
+    }
+
     /// Whether two approver names are the name of one approver, as the
     /// records of this rule have it: exactly equal under format 1, equal the
     /// case of letters apart under format 2.

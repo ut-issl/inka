@@ -399,7 +399,11 @@ fn held(node: &NodeData) -> impl Iterator<Item = &str> {
 ///
 /// The project is read again for it, as it is after the release. Nothing is
 /// said when that reading has no page: the release is recorded all the same.
-fn remaining_holds(project_dir: &Path, approver: &str, released_on: &[String]) -> Vec<String> {
+pub(super) fn remaining_holds(
+    project_dir: &Path,
+    approver: &str,
+    released_on: &[String],
+) -> Vec<String> {
     if released_on.is_empty() {
         return Vec::new();
     }
@@ -457,7 +461,7 @@ fn line_v1(record: &RecordV1, screen: Screen) -> String {
 /// The confirmation of one record of format 2: the label and what it is on.
 /// A record about a hold — a release, an abstain on a hold — names the hold,
 /// and in brackets what the hold was placed on.
-fn line_v2(record: &Record, screen: Screen) -> String {
+pub(super) fn line_v2(record: &Record, screen: Screen) -> String {
     let style = screen.styled(match record.label() {
         Label::Accept | Label::Resolved | Label::Release => console::Style::new().green(),
         Label::Hold => console::Style::new().red(),

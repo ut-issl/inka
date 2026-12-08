@@ -138,6 +138,43 @@ pub struct Options {
     pub reviewer: Option<ReviewerOptions>,
 }
 
+/// What a server says of the defeaters of the source when it starts. One
+/// that records places the hold a session places on each that is not
+/// registered, and says so; a read-only one writes nothing and warns of
+/// them.
+fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) -> Vec<String> {
+    let Some(reviewer) = reviewer else {
+        let missing = crate::review::unregistered(project_dir);
+        if missing.is_empty() {
+            return Vec::new();
+        }
+        let count = match missing.len() {
+            1 => "1 defeater is".to_owned(),
+            count => format!("{count} defeaters are"),
+        };
+        return vec![format!(
+            "warning: {count} not registered: {}; a read-only server writes nothing: start \
+             `inka review`, or `inka serve` with --as, to register them",
+            missing.join(", ")
+        )];
+    };
+    match crate::review::register(
+        project_dir,
+        &reviewer.approver,
+        reviewer.key_id.as_deref(),
+        inka_core::record::v2::Frontend::Serve,
+        crate::review::now(),
+    ) {
+        Ok(lines) => lines
+            .into_iter()
+            .map(|line| format!("inka serve: {line}"))
+            .collect(),
+        Err(message) => vec![format!(
+            "warning: the defeaters of the source are not registered: {message}"
+        )],
+    }
+}
+
 /// The identity `--as` and `--key-id` give a recording server.
 #[derive(Debug, Clone)]
 pub struct ReviewerOptions {
@@ -287,6 +324,15 @@ pub fn run(
             options.host
         )?;
         return Ok(Outcome::Failed);
+    }
+
+    // A session registers, when it starts, every defeater the source has
+    // and the records do not. A read-only server writes nothing, and says
+    // which are missing.
+    if store.is_some() {
+        for line in defeaters_at_start(project_dir, options.reviewer.as_ref()) {
+            writeln!(err, "{line}")?;
+        }
     }
 
     let address = SocketAddr::new(options.host, options.port);
@@ -1040,6 +1086,53 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).expect("a record is JSON"))
             .collect()
+    }
+
+    #[test]
+    fn a_recording_server_registers_the_defeaters_at_start_and_a_read_only_one_warns() {
+        // Arrange: two defeaters in the source, and no record.
+        let dir = project_of_format_2();
+
+        // Act & Assert: a read-only server writes nothing, and says which
+        // are missing.
+        assert_eq!(
+            defeaters_at_start(dir.path(), None),
+            [
+                "warning: 2 defeaters are not registered: answer, doubt; a read-only server \
+                 writes nothing: start `inka review`, or `inka serve` with --as, to register \
+                 them"
+            ]
+        );
+        assert!(!dir.path().join("records").exists());
+
+        // Act: a server that records starts.
+        let reviewer = ReviewerOptions {
+            approver: "iwata".to_owned(),
+            key_id: None,
+        };
+        let said = defeaters_at_start(dir.path(), Some(&reviewer));
+
+        // Assert: one hold on each, with the fixed comment, as the server.
+        assert_eq!(
+            said,
+            ["answer", "doubt"].map(|id| format!(
+                "inka serve: registered fiat:{id} from source: recorded a hold on it in \
+                 records/iwata.jsonl"
+            ))
+        );
+        let written = records_of(dir.path(), "iwata");
+        assert_eq!(written.len(), 2);
+        for record in &written {
+            assert_eq!(record["label"], "hold");
+            assert_eq!(record["comment"], "registered from source");
+            assert_eq!(record["frontend"], "serve");
+        }
+
+        // Started again, with or without a reviewer, it has nothing to
+        // write and nothing to say.
+        assert_eq!(defeaters_at_start(dir.path(), Some(&reviewer)), [""; 0]);
+        assert_eq!(defeaters_at_start(dir.path(), None), [""; 0]);
+        assert_eq!(records_of(dir.path(), "iwata"), written);
     }
 
     #[tokio::test]

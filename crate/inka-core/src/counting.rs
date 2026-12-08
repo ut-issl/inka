@@ -336,6 +336,58 @@ fn of_a_session(record: &Record) -> bool {
     record.signature().is_none()
 }
 
+/// Whether a session under the name `reviewer` has abstained on the hold
+/// `hold`: said that it does not judge whether the hold should be released.
+/// The review does not ask it about that hold again.
+#[must_use]
+pub fn abstained_on(records: &[Record], hold: RecordId, reviewer: &str) -> bool {
+    records.iter().any(|record| {
+        record.label() == Label::Abstain
+            && record.re() == Some(hold)
+            && of_a_session(record)
+            && same_name(record.approver(), reviewer)
+    })
+}
+
+/// The last judgement a session under the name `reviewer` has recorded on
+/// the text of `kind` that hashes to `hash`, in the order of `records`.
+#[must_use]
+pub fn own_judgement<'r>(
+    records: &'r [Record],
+    kind: Mode,
+    hash: ViewHash,
+    reviewer: &str,
+) -> Option<&'r Record> {
+    records.iter().rev().find(|record| {
+        is_judgement(record)
+            && of_a_session(record)
+            && same_name(record.approver(), reviewer)
+            && record.target().kind() == kind
+            && record.view_hash() == hash
+    })
+}
+
+/// The last approval — an accept or a resolved — a session under the name
+/// `reviewer` has recorded on the node `id` of `kind` when its text was not
+/// the one that hashes to `hash`: what they agreed to before it changed.
+#[must_use]
+pub fn approved_before<'r>(
+    records: &'r [Record],
+    kind: Mode,
+    id: &str,
+    hash: ViewHash,
+    reviewer: &str,
+) -> Option<&'r Record> {
+    records.iter().rev().find(|record| {
+        matches!(record.label(), Label::Accept | Label::Resolved)
+            && of_a_session(record)
+            && same_name(record.approver(), reviewer)
+            && record.target().kind() == kind
+            && record.target().id() == id
+            && record.view_hash() != hash
+    })
+}
+
 /// Whether a record is a judgement on a node: an accept, a resolved, a hold,
 /// or an abstain that refers to no hold.
 fn is_judgement(record: &Record) -> bool {
@@ -543,6 +595,11 @@ impl Rule for Counting<'_> {
                 && record.target().kind() == node.mode
                 && record.view_hash() == hash
         })
+    }
+
+    fn holds_to_deal_with(&self, node: &ViewNode, reviewer: &str) -> bool {
+        self.holds_on(node)
+            .any(|hold| !abstained_on(self.records, hold.id(), reviewer))
     }
 
     fn holds(&self) -> Vec<HoldStanding> {

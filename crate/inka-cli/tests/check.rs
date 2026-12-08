@@ -266,21 +266,37 @@ fn defeaters_in_a_project_of_format_1_fails_the_check_naming_the_format() {
 }
 
 #[test]
-fn defeaters_on_a_block_of_every_mode_pass_the_check() {
+fn defeaters_on_a_block_of_every_mode_are_taken_and_are_to_be_registered() {
     // Assert: the fixture hangs a counterclaim from an objective, a
     // structure, a bind and a fiat, and lists one block as a supporter in
     // one place and as a defeater in another, on the pro side both times.
-    // Only the note on the format is printed.
+    // The argument itself has no finding. The fixture has no records, so
+    // each of its defeaters is named as one no hold registers, and nothing
+    // else is printed but the note on the format.
+    let unregistered = [
+        "drag_model_valid",
+        "drag_underestimated",
+        "leak_rate_unknown",
+        "test_at_room_temperature",
+        "valve_sticks",
+    ]
+    .map(|id| {
+        format!(
+            "error: defeater `{id}` is not registered: no hold names it; start `inka review` \
+             to register it\n"
+        )
+    })
+    .concat();
     inka()
         .current_dir(local_fixture("defeaters"))
         .args(["check", "."])
         .assert()
-        .success()
+        .code(1)
         .stdout("")
-        .stderr(
-            "warning: project format 2 is experimental: what inka does under it changes \
-             between releases until the format is complete\n",
-        );
+        .stderr(format!(
+            "{unregistered}warning: project format 2 is experimental: what inka does under it \
+             changes between releases until the format is complete\n"
+        ));
 }
 
 #[test]

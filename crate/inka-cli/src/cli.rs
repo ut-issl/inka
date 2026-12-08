@@ -78,6 +78,10 @@ pub enum Command {
         /// Show the review queue and exit.
         #[arg(long, conflicts_with_all = ["target", "decision", "on", "to", "comment", "key_id"])]
         list: bool,
+        /// Format 2: walk every target, those already judged among them,
+        /// instead of only those that still take a decision.
+        #[arg(long, conflicts_with_all = ["list", "target", "decision", "on", "to", "comment"])]
+        all: bool,
         #[command(flatten)]
         decision: ReviewFlags,
     },

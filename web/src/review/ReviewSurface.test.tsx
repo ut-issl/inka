@@ -119,6 +119,9 @@ describe('ReviewSurface', () => {
         comment: 'too strong',
         in_force_on: [],
         lost_at: [],
+        side: 'pro',
+        text: null,
+        abstained: false,
       },
       {
         id: 'sha256:bb22',
@@ -127,6 +130,9 @@ describe('ReviewSurface', () => {
         comment: 'not shown',
         in_force_on: ['leaf'],
         lost_at: ['first', 'second'],
+        side: 'pro',
+        text: null,
+        abstained: false,
       },
     ]
 
@@ -175,6 +181,9 @@ describe('ReviewSurface', () => {
         comment: payload,
         in_force_on: [payload],
         lost_at: [payload],
+        side: 'pro',
+        text: null,
+        abstained: false,
       },
     ]
     const empty = snapshot([node('root', { mode: 'objective', root: true })])

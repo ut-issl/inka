@@ -84,6 +84,60 @@ pub enum Operation {
         to: String,
         comment: Option<String>,
     },
+    /// Places a hold, with the comment [`REGISTERED_FROM_SOURCE`], on every
+    /// defeater of the source that is not registered ([`unregistered`]):
+    /// what a review session does when it starts. All of them are written
+    /// together or not at all, and nothing is written when every defeater
+    /// is registered.
+    Register,
+}
+
+/// The comment of the hold a session places on a defeater that the source
+/// has and the records do not.
+pub const REGISTERED_FROM_SOURCE: &str = "registered from source";
+
+/// The defeaters of the source that are not registered, by id, in the order
+/// of the view.
+///
+/// A defeater is a node some node lists under `defeaters:`. It is registered
+/// when some hold in `records`, released or not, either is addressed to its
+/// id or holds a text whose kind and view hash are the defeater's: a rename
+/// that leaves the text alone keeps the registration, and a released hold
+/// stays one.
+///
+/// A defeater that takes no record as the argument stands is not asked for
+/// one: a node no objective reaches, which is on neither side, and a bind
+/// whose evidence is not there to hash.
+#[must_use]
+pub fn unregistered(
+    view: &ArgumentView,
+    evidence: &EvidenceSet,
+    records: &[Record],
+) -> Vec<String> {
+    let listed: HashSet<&str> = view
+        .nodes
+        .iter()
+        .flat_map(|node| node.defeaters.iter().map(|entry| entry.id.as_str()))
+        .collect();
+    let holds: Vec<&Record> = records
+        .iter()
+        .filter(|record| record.label() == Label::Hold)
+        .collect();
+    view.nodes
+        .iter()
+        .filter(|node| listed.contains(node.id.as_str()) && node.side.is_some())
+        .filter(|node| {
+            let Ok(local) = current_local(view, node, evidence) else {
+                return false;
+            };
+            let hash = local.view_hash();
+            !holds.iter().any(|hold| {
+                hold.target().id() == node.id
+                    || (hold.target().kind() == node.mode && hold.view_hash() == hash)
+            })
+        })
+        .map(|node| node.id.clone())
+        .collect()
 }
 
 /// What was on screen when an operation on a node was chosen: the
@@ -431,6 +485,35 @@ impl<S> State<'_, S> {
         }
     }
 
+    /// The hold a session places on each defeater that is not registered,
+    /// with the local view it is placed on.
+    #[allow(clippy::type_complexity)]
+    fn registrations(
+        &self,
+    ) -> Result<(Vec<(ViewHash, crate::hash::StoredView)>, Vec<Record>), DecideError> {
+        let mut views = Vec::new();
+        let mut written: Vec<Record> = Vec::new();
+        for id in unregistered(self.view, self.evidence, &self.existing) {
+            let (record, stored) = self.judgement(
+                &id,
+                Some(Label::Hold),
+                Some(REGISTERED_FROM_SOURCE.to_owned()),
+                None,
+            )?;
+            // One hold registers every defeater with its kind and text.
+            let registers = |hold: &Record| {
+                hold.target().kind() == record.target().kind()
+                    && hold.view_hash() == record.view_hash()
+            };
+            if written.iter().any(registers) {
+                continue;
+            }
+            views.push((record.view_hash(), stored));
+            written.push(record);
+        }
+        Ok((views, written))
+    }
+
     /// A judgement of `label` on the node named `target`, with the local
     /// view it is made on: the record, the view's hash, and the view to
     /// store. `label` of `None` is an approval, whose label is the side's.
@@ -692,6 +775,13 @@ pub fn apply<S: Storage>(
             let view_hash = written[0].view_hash();
             written.push(release);
             (vec![(view_hash, stored)], written)
+        }
+        Operation::Register => {
+            let (views, written) = state.registrations()?;
+            if written.is_empty() {
+                return Ok(written);
+            }
+            (views, written)
         }
     };
 

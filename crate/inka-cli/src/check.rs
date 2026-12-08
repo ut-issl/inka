@@ -46,8 +46,20 @@ pub fn run(project_dir: &Path, out: &mut impl Write, color: bool) -> io::Result<
             // The record store is checked without reading a record: what a
             // project of format 2 keeps beside its records must be intact.
             let store = records::check(project_dir, project.format());
+            // A defeater lives in the source, where it can be removed
+            // without a trace: each one is mirrored by a hold, which a
+            // review session writes when it starts.
+            let unregistered: Vec<Error> = crate::review::unregistered(project_dir)
+                .iter()
+                .map(|id| {
+                    Error::unanchored(format!(
+                        "defeater `{id}` is not registered: no hold names it; start `inka \
+                         review` to register it"
+                    ))
+                })
+                .collect();
             let diagnostics = Diagnostics {
-                errors: [findings.errors, store.errors].concat(),
+                errors: [findings.errors, store.errors, unregistered].concat(),
                 warnings: [warnings, findings.warnings, store.warnings].concat(),
             };
             render(&project.source_map, &diagnostics, out, color)?;
