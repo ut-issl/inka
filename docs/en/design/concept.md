@@ -47,8 +47,8 @@ inka makes the argument, its approvals, its objections, and their invalidation
    discharged in the same three modes — asserted as a fiat, shown by evidence
    as a bind, or decomposed as a structure — and it may carry defeaters of its
    own, which answer it. Which way a node points is decided by the list it is
-   named in, so every node belongs to exactly one side: the *claim* side, which
-   the project wants to hold, or the *defeater* side, which it wants not to
+   named in, so every node belongs to exactly one side: the *pro* side, which
+   the project wants to hold, or the *con* side, which it wants not to
    hold. A defeater stops the node it hangs from until it is *defeated*.
 
 5. **Judgement semantics.** Four labels state a judgement. `accept` and
@@ -56,9 +56,9 @@ inka makes the argument, its approvals, its objections, and their invalidation
    say nothing of whether the nodes it lists are in a good state yet, so a
    node can be judged alone. The shape is the same for every proposition: it
    fails to stand if any one of its defeaters stands, and if any one of its
-   supporters is missing. `accept`, on a claim-side node, agrees that the
+   supporters is missing. `accept`, on a pro-side node, agrees that the
    claim follows from its supporters taken together. `resolved`, on a
-   defeater-side node, agrees that every ground listed is one the counterclaim
+   con-side node, agrees that every ground listed is one the counterclaim
    cannot do without and that every answer listed, once established, answers
    it. The two differ in which way the judgement counts: a claim does not
    stand without an `accept`, while a counterclaim stands with no judgement at
@@ -67,12 +67,12 @@ inka makes the argument, its approvals, its objections, and their invalidation
    to one version of the text: it stays in force until a `release` record ends
    it with a reason, across edits, renames and the removal of the node it was
    raised on. No quorum overrides a hold, and nothing but a release ends one.
-   The good state of a node — `established` on the claim side, *defeated* on
-   the defeater side — is a fixpoint over the DAG, decided by one rule: the
+   The good state of a node — `established` on the pro side, *defeated* on
+   the con side — is a fixpoint over the DAG, decided by one rule: the
    judgement on the node itself (an approval, and no hold in force on it) ∧
    the condition on the nodes it lists. That condition is an **and** on the
-   claim side — every supporter and every defeater it lists is in a good
-   state, and a bind's evidence passes — and an **or** on the defeater side:
+   pro side — every supporter and every defeater it lists is in a good
+   state, and a bind's evidence passes — and an **or** on the con side:
    one ground of the counterclaim defeated, or one answer to it established,
    is enough. The evidence of a bind counts like a supporter on both sides,
    so for a counterclaim that is a bind, evidence that does not pass is
@@ -84,12 +84,12 @@ inka makes the argument, its approvals, its objections, and their invalidation
    identically.
 
    There is deliberately no "any one of these supporters is enough" on the
-   claim side. Alternatives of which one is expected to hold are variants of a
+   pro side. Alternatives of which one is expected to hold are variants of a
    design, and are managed outside inka — on git branches, say, with the
    variant whose binds pass first being merged. A claim that one of several
    things holds however the design changes is a claim of its own, and deserves
    a stricter bind of its own; an "or" also carries little meaning between
-   propositions written in natural language. On the defeater side the same
+   propositions written in natural language. On the con side the same
    need is met without a new rule: grounds either of which is enough against a
    claim are written as separate defeaters of it, and since nodes are referred
    to by id, the structure they share is written once.

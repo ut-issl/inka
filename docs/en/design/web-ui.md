@@ -83,18 +83,18 @@ The local view is the unit both surfaces present a node in. It is what an approv
   no contract content is reachable only through an interaction. The one exception is the exact spacing of a
   description — the whitespace and line breaks that rendering it as Markdown folds — which is read in the
   description's source (see [Contract text](#contract-text)).
-- The header names the target (`<mode>:<id>`), its side — claim or defeater — and its
+- The header names the target (`<mode>:<id>`), its side — pro or con — and its
   [status](#node-status), and, for a queued target, its review state.
 - The side of the node under judgement cannot be missed: besides the word in the header, the local view of a
-  defeater-side node has a different background from that of a claim-side node. What Accept, Mark resolved and a
+  con-side node has a different background from that of a pro-side node. What Accept, Mark resolved and a
   hold mean depends on the side, so a reviewer must not have to work it out. The word carries it; the colour
   repeats it and never carries it alone. `inka review` does the same on the command line: the side is printed in
   the header, and coloured when the output is coloured.
 
 ## Node status
 
-- Every node carries the verdict `inka eval` gives it. A claim-side node is Established or Not established. A
-  defeater-side node is Defeater standing or Defeater resolved: whether it still stops the node it hangs from.
+- Every node carries the verdict `inka eval` gives it. A pro-side node is Established or Not established. A
+  con-side node is Defeater standing or Defeater resolved: whether it still stops the node it hangs from.
 - A node that is not established is one of two things, and the two are told apart: *blamed* — it fails through a
   cause of its own, named as `inka eval` names it (no approval, Changed since accepted, On hold, Defeater
   standing, `until:` expired, evidence missing, evidence failed) — or unestablished only because something
@@ -184,11 +184,11 @@ The words say what an operation means in the place it is offered.
 
 | Situation | Offered |
 | --- | --- |
-| A claim-side node | Accept, Place hold, Abstain |
-| A defeater-side node that lists nothing yet and is not a bind | Place hold, Abstain, Answer defeater |
-| A defeater-side node that lists a supporter or a defeater, or is a bind | Mark resolved, Not resolved, Abstain |
+| A pro-side node | Accept, Place hold, Abstain |
+| A con-side node that lists nothing yet and is not a bind | Place hold, Abstain, Answer defeater |
+| A con-side node that lists a supporter or a defeater, or is a bind | Mark resolved, Not resolved, Abstain |
 
-- Mark resolved is not offered on a defeater-side node that lists nothing and is not a bind: with nothing hung
+- Mark resolved is not offered on a con-side node that lists nothing and is not a bind: with nothing hung
   from it and no evidence to fail, it cannot be defeated. Otherwise Mark resolved records the judgement. The
   node is defeated when that judgement stands with no hold in force on the node, and one thing it rests on or
   is answered by is settled against it: a ground of it defeated, an answer to it established, or, for a bind,
