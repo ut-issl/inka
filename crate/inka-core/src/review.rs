@@ -62,7 +62,10 @@ use crate::storage::{ReadText, Storage, WorkingTree};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 use crate::wire::{self, Snapshot};
 
-pub use crate::recording::{Expected, Operation, REGISTERED_FROM_SOURCE, Refusal, unregistered};
+pub use crate::recording::{
+    Expected, Operation, RAISED_IN_REVIEW, REGISTERED_FROM_SOURCE, Raise, RaiseError, Refusal,
+    raise, unregistered,
+};
 
 /// Why a target needs a decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -834,6 +837,9 @@ impl<S> Copy for Reviewer<'_, S> {}
 pub enum DecideError {
     #[error("no block named `{target}` in the argument")]
     UnknownTarget { target: String },
+    /// A defeater could not be written into the source as asked.
+    #[error(transparent)]
+    Raise(#[from] RaiseError),
     /// The target has no current view hash a decision could name.
     #[error("{}", unhashable(.id, .reason))]
     Unhashable { id: String, reason: BlockedReason },

@@ -151,16 +151,21 @@ a project of format 2. A record made in it has the `frontend` value `review`.
 
 ### One target, in five steps
 
-1. The local view is printed under its header, and the judgement is asked.
+1. The local view is printed under its header, and the judgement is asked. A defeater can be written on the
+   node here, any number of times: each changes the local view, which is printed again with the defeater in
+   it, and the judgement is asked again.
 2. A hold or an abstain is recorded at once.
 3. Each hold already in force on the node is shown, one at a time, with who placed it, on what, why, and the
-   text it was placed on. It takes `re[l]ease hold` or `a[b]stain`.
+   text it was placed on. It takes `re[l]ease hold`, `a[b]stain` or `[t]urn into defeater`.
 4. What is chosen for a hold is recorded before the next is shown.
 5. An accept or a resolved is recorded when no hold is left in force on the node. Otherwise nothing is
    recorded for it, which is said — `no accept recorded: 1 hold remains on fiat:leaf` — and is not a failure:
    the session goes on and exits with 0. Nothing is written on that way out, so the project is read once more
    before it is taken: when the holds on the target are no longer the ones that were shown — another
    reviewer released one — the target is shown again.
+   When step 3 turned a hold into a defeater, the local view is no
+   longer the one the judgement was made on: it is printed again with the defeater in it and the judgement is
+   asked again first, and what is chosen then is recorded on the view printed then.
 
 - The header names the place in the walk, the target, its side and its state:
   `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it.
@@ -211,21 +216,46 @@ A key means one thing wherever it is offered.
 | Release hold | `re[l]ease hold` | `l` |
 | Reattach hold | `r[e]attach hold` | `e` |
 | Change decision | `[c]hange decision` | `c` |
+| Raise defeater | `raise [d]efeater` | `d` |
+| Answer defeater | `answer [d]efeater` | `d` |
+| Turn into defeater | `[t]urn into defeater` | `t` |
 | (go on) | `[s]kip` | `s` |
 | (end the session) | `[q]uit` | `q` |
 
 | Situation | Offered |
 | --- | --- |
 | A hold that fails the overall result | `re[l]ease hold  r[e]attach hold  a[b]stain  [s]kip  [q]uit` |
-| A pro-side node | `[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit` |
-| A con-side node that lists nothing and is not a bind | `place [h]old  a[b]stain  [s]kip  [q]uit` |
-| A con-side node that lists something, or is a bind | `mark [r]esolved  [n]ot resolved  a[b]stain  [s]kip  [q]uit` |
-| A hold in force on the node | `re[l]ease hold  a[b]stain  [s]kip  [q]uit` |
-| A target the reviewer has judged as it reads | `[c]hange decision  [s]kip  [q]uit` |
+| A pro-side node | `[a]ccept`, `place [h]old`, `a[b]stain`, `raise [d]efeater` |
+| A con-side node that lists nothing and is not a bind | `place [h]old`, `a[b]stain`, `answer [d]efeater` |
+| A con-side node that lists a node, or a bind | `mark [r]esolved`, `[n]ot resolved`, `a[b]stain`, `answer [d]efeater` |
+| A hold in force on the node | `re[l]ease hold`, `a[b]stain`, `[t]urn into defeater` |
+| A target the reviewer has judged as it reads | `[c]hange decision`, and `raise [d]efeater` or `answer [d]efeater` |
+
+`[s]kip` and `[q]uit` follow on every prompt, as in
+`[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >`.
 
 - Not resolved records a hold, and Place hold does: each asks for the reason.
 - A target the reviewer has judged as it reads now is shown with that judgement — `your judgement: accept` —
   and takes Change decision, which offers the words of the node's situation and asks for the reason.
+
+### Writing a defeater
+
+- Raise defeater, on a node of the pro side, and Answer defeater, on a node of the con side, are one
+  operation under the word of its place. It asks for the id of the new block, its text — lines, ended by an
+  empty one — and, optionally, the phase of an `until:`. Nothing else is asked: the block is a `fiat`.
+- Turn into defeater, on a hold, asks the same. The comment of the hold is the text unless another is typed.
+- The new block is written directly after the block it argues against, and its id is added to that block's
+  `defeaters:`. Only the new block and that property are laid out as `inka fmt` lays them out; nothing else in
+  the file changes, so a file that was in the canonical layout still is.
+- The reviewer's hold on the new defeater, with the comment `raised in review`, is recorded in the same step.
+  For a defeater written from a hold, that hold is released in the same step, and the release's comment is
+  `turned into defeater <id>`.
+- The source and the records are one conditional write: both are there, or neither is. It is conditional on
+  the argument files and the records as they were read for it, and on the local view of the block being
+  written next to.
+- What is printed is `wrote defeater fiat:<id> on <kind>:<id>`, then a line for each record.
+- A defeater that cannot be written as it was typed — an id that is taken or is no identifier, an `until:`
+  that names no phase — writes nothing, is said, and is not a failure: the target is shown again.
 
 ### Every target, with `--all`
 

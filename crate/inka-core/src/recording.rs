@@ -31,7 +31,9 @@
 //! Which records count once they are written is [`crate::counting`]'s.
 
 use std::collections::HashSet;
+use std::path::Path;
 
+use crate::argument::Argument;
 use crate::counting::{Current, place, same_approver};
 use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
@@ -90,6 +92,219 @@ pub enum Operation {
     /// together or not at all, and nothing is written when every defeater
     /// is registered.
     Register,
+}
+
+/// The comment of the hold a reviewer receives on a defeater they write
+/// through the review.
+pub const RAISED_IN_REVIEW: &str = "raised in review";
+
+/// A defeater a reviewer writes without leaving the review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Raise {
+    /// The id of the node it argues against.
+    pub on: String,
+    /// The id of the new defeater.
+    pub id: String,
+    /// Its description.
+    pub description: String,
+    /// The phase of its `until:`, when it has one.
+    pub until: Option<String>,
+    /// The hold it is written from, which is released in the same step
+    /// with a comment that names the defeater: Turn into defeater.
+    pub from_hold: Option<RecordId>,
+}
+
+/// Why a defeater was not written. Nothing was written.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RaiseError {
+    /// The block to write next to is in no argument file that was read.
+    #[error("the source of `{on}` was not found among the argument files")]
+    NoSource { on: String },
+    /// The new block, or the argument with it, has findings: the first.
+    #[error("the defeater is not written: {message}")]
+    Invalid { message: String },
+}
+
+/// A reader over `inner` in which the file at `path` reads as `text`: the
+/// project as it will be once the file is written.
+struct With<'a> {
+    inner: &'a dyn crate::storage::ReadText,
+    path: &'a Path,
+    text: &'a str,
+}
+
+impl crate::storage::ReadText for With<'_> {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        if path == self.path {
+            Ok(self.text.as_bytes().to_vec())
+        } else {
+            self.inner.read(path)
+        }
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<crate::storage::Entry>> {
+        self.inner.list(dir)
+    }
+}
+
+/// The argument file of the block `raise` argues against, by path, as it
+/// reads with the defeater written into it.
+fn source_with(
+    project_dir: &Path,
+    argument: &Argument,
+    raise: &Raise,
+    storage: &dyn crate::storage::ReadText,
+) -> Result<(std::path::PathBuf, String), DecideError> {
+    // The source with the defeater in it.
+    let invalid = |message: String| DecideError::Raise(RaiseError::Invalid { message });
+    // A deadline names a phase of the project: `inka check` holds the
+    // source to that, and what the review writes passes the check.
+    let phases = &argument.manifest.phases.order;
+    if let Some(until) = &raise.until
+        && !phases.contains(until)
+    {
+        return Err(invalid(format!(
+            "`until: {until}` names no phase of the project, which has {}",
+            phases.join(", ")
+        )));
+    }
+    let values = crate::values::load_values(project_dir, &argument.manifest.values.files, storage)
+        .map_err(|error| invalid(error.to_string()))?;
+    let new = crate::format::NewDefeater {
+        id: &raise.id,
+        description: &raise.description,
+        until: raise.until.as_deref(),
+    };
+    let mut written = None;
+    for (file_id, file) in argument.source_map.files() {
+        match crate::format::with_defeater(file_id, &file.text, &raise.on, &new, &values) {
+            Ok(Some(text)) => {
+                written = Some((file.path.clone(), text));
+                break;
+            }
+            Ok(None) => {}
+            Err(errors) => {
+                let first = errors
+                    .first()
+                    .map_or_else(String::new, |error| error.message.clone());
+                return Err(invalid(first));
+            }
+        }
+    }
+    written.ok_or_else(|| {
+        DecideError::Raise(RaiseError::NoSource {
+            on: raise.on.clone(),
+        })
+    })
+}
+
+/// Writes the defeater `raise` describes into the source of the project at
+/// `project_dir`, read as `argument` through the reviewer's storage, and
+/// records the reviewer's hold on it — and, for a defeater written from a
+/// hold, the release of that hold — in one write: the source and the
+/// records are there together or not at all.
+///
+/// The new block is a `fiat`, written directly after the block it argues
+/// against, whose `defeaters:` gains its id; nothing else in the source
+/// changes ([`crate::format::with_defeater`]). The hold carries the comment
+/// [`RAISED_IN_REVIEW`], and is on the defeater as the argument reads with
+/// it. The release carries `turned into defeater <id>`.
+///
+/// With `expected`, it is written only if that is still the current hash of
+/// the node it argues against. The write is conditional on everything that
+/// was read through the storage, the argument files among them.
+///
+/// # Errors
+///
+/// Returns [`DecideError::Raise`] when the defeater cannot be written as
+/// asked — its id is taken or is no identifier, its `until:` names no phase
+/// — and otherwise as [`apply`].
+pub fn raise<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
+    project_dir: &Path,
+    argument: &Argument,
+    expected: Option<ViewHash>,
+    raise: &Raise,
+    timestamp: Timestamp,
+) -> Result<Vec<Record>, DecideError> {
+    let view = &argument.view;
+    if view.format != Format::V2 {
+        return Err(Refusal::Format1.into());
+    }
+    let store = reviewer.approvals_dir;
+    // As in `apply`: the store is read into the state, which is then held.
+    records::load_dir_with(store, reviewer.storage)?;
+    let storage = &Pinned::new(reviewer.storage);
+    let existing = records::load_dir_with(store, storage)?;
+
+    // The node it argues against, as it was shown.
+    let attacked = view
+        .node(&raise.on)
+        .ok_or_else(|| DecideError::UnknownTarget {
+            target: raise.on.clone(),
+        })?;
+    let current = current_local(view, attacked, &argument.evidence)?.view_hash();
+    if let Some(expected) = expected
+        && expected != current
+    {
+        return Err(DecideError::Changed {
+            id: attacked.id.clone(),
+            expected,
+            current,
+        });
+    }
+
+    let invalid = |message: String| DecideError::Raise(RaiseError::Invalid { message });
+    let (path, text) = source_with(project_dir, argument, raise, storage)?;
+
+    // The argument as it reads with the defeater: what the hold is on.
+    let with = With {
+        inner: storage,
+        path: &path,
+        text: &text,
+    };
+    let after = crate::argument::load_argument_with(project_dir, &with).map_err(|rejected| {
+        let first = rejected
+            .diagnostics
+            .errors
+            .first()
+            .map_or_else(String::new, |error| error.message.clone());
+        invalid(first)
+    })?;
+    let state = State {
+        reviewer,
+        view: &after.view,
+        evidence: &after.evidence,
+        existing,
+        current: Current::of(&after.view, &after.evidence).map_err(|error| match error {
+            EvalError::LocalView(error) => DecideError::LocalView(error),
+            other => unreachable!("reading the argument for holds only hashes it: {other}"),
+        })?,
+        timestamp,
+    };
+    let (hold, stored) = state.judgement(
+        &raise.id,
+        Some(Label::Hold),
+        Some(RAISED_IN_REVIEW.to_owned()),
+        None,
+    )?;
+    let mut records = vec![hold];
+    if let Some(from) = raise.from_hold {
+        let old = state.hold(from)?;
+        records.push(state.about(
+            old,
+            Label::Release,
+            Some(format!("turned into defeater {}", raise.id)),
+        )?);
+    }
+    records::record_beside(
+        storage,
+        store,
+        &[(records[0].view_hash(), &stored)],
+        &records,
+        &[(path, text.into_bytes())],
+    )?;
+    Ok(records)
 }
 
 /// The comment of the hold a session places on a defeater that the source

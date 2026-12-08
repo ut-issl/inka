@@ -289,6 +289,28 @@ pub fn record<S: Storage>(
     views: &[(ViewHash, &StoredView)],
     records: &[v2::Record],
 ) -> Result<(), StoreError> {
+    record_beside(storage, records_dir, views, records, &[])
+}
+
+/// As [`record`], with the files of `beside` — each a path and its new
+/// content — written in the same conditional write, before the views: the
+/// source a review writes a defeater into and the records that go with it
+/// are there together or not at all.
+///
+/// # Errors
+///
+/// As [`record`].
+///
+/// # Panics
+///
+/// As [`record`].
+pub fn record_beside<S: Storage>(
+    storage: &S,
+    records_dir: &Path,
+    views: &[(ViewHash, &StoredView)],
+    records: &[v2::Record],
+    beside: &[(PathBuf, Vec<u8>)],
+) -> Result<(), StoreError> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     // Held from the reads to the write, as in `approvals::append`: a storage
     // keeps one state for everything read through it, and two writes
@@ -311,7 +333,7 @@ pub fn record<S: Storage>(
 
     // (path, content) of every file the write creates or replaces: the
     // views first, then the approver's file.
-    let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    let mut files: Vec<(PathBuf, Vec<u8>)> = beside.to_vec();
     for (hash, view) in views {
         let path = view_file(records_dir, *hash);
         if files.iter().any(|(written, _)| *written == path) {

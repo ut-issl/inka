@@ -157,16 +157,20 @@
 
 ### 1 つの対象の 5 つの手順
 
-1. 局所ビューを見出しの下に出力し、判断を尋ねる。
+1. 局所ビューを見出しの下に出力し、判断を尋ねる。ここで、ノードに defeater を何個でも書ける。書くたびに
+   局所ビューが変わるので、新しい defeater を含めてもう一度出力し、判断をもう一度尋ねる。
 2. hold と abstain は、その場で記録する。
 3. ノードにすでに適用されている hold を 1 つずつ、誰がどこに置いたか、理由、置かれたときのテキストと
-   ともに表示する。選べるのは `re[l]ease hold` と `a[b]stain` である。
+   ともに表示する。選べるのは `re[l]ease hold`、`a[b]stain`、`[t]urn into defeater` である。
 4. hold について選んだ内容は、次の hold を表示する前に記録する。
 5. accept と resolved は、ノードに適用されている hold が残っていないときに記録する。残っていれば何も
    記録せず、そのことを示す。`no accept recorded: 1 hold remains on fiat:leaf` である。これは失敗では
    ない。セッションは続き、終了コードは 0 である。このときは何も書かないので、そう判断する前に
    プロジェクトをもう一度読む。対象の hold が表示したものと変わっていれば(ほかの人が解除した場合
    など)、対象をもう一度表示する。
+   手順 3 で hold を defeater に変えた場合、局所ビューは
+   判断したときのものではなくなっている。新しい defeater を含めてもう一度出力し、まず判断をもう一度
+   尋ねる。そのとき選んだ判断を、そのとき出力したビューに記録する。
 
 - 見出しは、何番目か、対象、立場、状態を示す。`── [1/3] fiat:leaf ── pro ── unapproved ──` である。
   立場は言葉で示し、色はそれを繰り返すだけである。
@@ -216,22 +220,48 @@
 | Release hold | `re[l]ease hold` | `l` |
 | Reattach hold | `r[e]attach hold` | `e` |
 | Change decision | `[c]hange decision` | `c` |
+| Raise defeater | `raise [d]efeater` | `d` |
+| Answer defeater | `answer [d]efeater` | `d` |
+| Turn into defeater | `[t]urn into defeater` | `t` |
 | (次へ進む) | `[s]kip` | `s` |
 | (セッションを終える) | `[q]uit` | `q` |
 
 | 場面 | 表示する操作 |
 | --- | --- |
 | 全体の結果を不合格にしている hold | `re[l]ease hold  r[e]attach hold  a[b]stain  [s]kip  [q]uit` |
-| 賛成の立場のノード | `[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit` |
-| 反対の立場で、何も並べておらず、bind でもないノード | `place [h]old  a[b]stain  [s]kip  [q]uit` |
-| 反対の立場で、supporter か defeater を並べているノード、または bind | `mark [r]esolved  [n]ot resolved  a[b]stain  [s]kip  [q]uit` |
-| ノードに適用されている hold | `re[l]ease hold  a[b]stain  [s]kip  [q]uit` |
-| レビューする人が現在の内容をすでに判断した対象 | `[c]hange decision  [s]kip  [q]uit` |
+| 賛成の立場のノード | `[a]ccept`、`place [h]old`、`a[b]stain`、`raise [d]efeater` |
+| 反対の立場で、何も並べておらず、bind でもないノード | `place [h]old`、`a[b]stain`、`answer [d]efeater` |
+| 反対の立場で、何かを並べているノード、または bind | `mark [r]esolved`、`[n]ot resolved`、`a[b]stain`、`answer [d]efeater` |
+| ノードに適用されている hold | `re[l]ease hold`、`a[b]stain`、`[t]urn into defeater` |
+| レビューする人が現在の内容をすでに判断した対象 | `[c]hange decision` と、`raise [d]efeater` か `answer [d]efeater` |
+
+どのプロンプトでも、最後に `[s]kip` と `[q]uit` が続く。たとえば
+`[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >` である。
 
 - Not resolved は hold を記録する。Place hold も同じである。どちらも理由を尋ねる。
 - レビューする人が現在の内容をすでに判断した対象は、その判断とともに表示する。
   `your judgement: accept` である。選べるのは Change decision で、ノードの場面の言葉を表示し、理由を
   尋ねる。
+
+### defeater を書く
+
+- 賛成の立場のノードでの Raise defeater と、反対の立場のノードでの Answer defeater は、場面ごとの言葉で
+  呼ぶ 1 つの操作である。新しいブロックの id、テキスト(複数行で、空行で終わる)、任意で `until:` の
+  フェーズを尋ねる。それ以外は尋ねない。ブロックは `fiat` である。
+- hold での Turn into defeater も同じことを尋ねる。別のテキストを入力しなければ、hold のコメントが
+  テキストになる。
+- 新しいブロックは、反論する相手のブロックの直後に書き、その id を相手のブロックの `defeaters:` に
+  加える。`inka fmt` の形に整えるのは、新しいブロックとそのプロパティだけである。ファイルのほかの部分は
+  変えないので、正規の形だったファイルは正規の形のままである。
+- 新しい defeater へのレビューする人の hold を、コメント `raised in review` で、同じ手順の中で記録する。
+  hold から書いた defeater では、その hold も同じ手順の中で解除する。release のコメントは
+  `turned into defeater <id>` である。
+- ソースとレコードは、条件付きの 1 回の書き込みである。両方を書くか、どちらも書かない。条件は、
+  そのために読んだ論証のファイルとレコードが変わっていないこと、そして書き込む先の隣のブロックの
+  局所ビューが変わっていないことである。
+- 出力は `wrote defeater fiat:<id> on <kind>:<id>` と、レコードごとの 1 行である。
+- 入力したとおりには書けない defeater(id がすでに使われている、識別子でない、`until:` がフェーズの
+  名前でない)は、何も書かず、そのことを示す。これは失敗ではなく、対象をもう一度表示する。
 
 ### `--all` ですべての対象を辿る
 
