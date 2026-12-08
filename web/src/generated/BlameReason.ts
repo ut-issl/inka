@@ -3,4 +3,4 @@
 /**
  * A cause a node fails on its own, as blame reports it.
  */
-export type BlameReason = { "cause": "missing_approval" } | { "cause": "stale_approval", approvers: Array<string>, } | { "cause": "declined", by: string, comment: string, } | { "cause": "until_expired", until: string, } | { "cause": "missing_evidence", target: string, } | { "cause": "evidence_failed", cases: Array<string>, } | { "cause": "evidence_incomplete", cases: Array<string>, } | { "cause": "veriq_not_evaluated" };
+export type BlameReason = { "cause": "missing_approval" } | { "cause": "stale_approval", approvers: Array<string>, } | { "cause": "declined", by: string, comment: string, } | { "cause": "until_expired", until: string, } | { "cause": "defeater_standing" } | { "cause": "missing_evidence", target: string, } | { "cause": "evidence_failed", cases: Array<string>, } | { "cause": "evidence_incomplete", cases: Array<string>, } | { "cause": "veriq_not_evaluated" };

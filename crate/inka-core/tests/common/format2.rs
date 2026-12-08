@@ -1,0 +1,311 @@
+//! A project of format 2 in a temporary directory, for the tests that record
+//! on an argument, edit it, and evaluate.
+
+use std::fs;
+use std::path::PathBuf;
+
+use inka_core::argument::{Argument, load_argument};
+use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate_records};
+use inka_core::record::Timestamp;
+use inka_core::record::v2::{Frontend, Record, RecordFields};
+use inka_core::recording::{self, Operation};
+use inka_core::records::{self, RECORDS_DIR};
+use inka_core::review::{DecideError, Reviewer};
+
+/// One block in source form: its lists, then any further lines of its body.
+pub fn block(kind: &str, id: &str, text: &str, supporters: &[&str], defeaters: &[&str]) -> String {
+    block_with(kind, id, text, supporters, defeaters, &[])
+}
+
+pub fn block_with(
+    kind: &str,
+    id: &str,
+    text: &str,
+    supporters: &[&str],
+    defeaters: &[&str],
+    more: &[&str],
+) -> String {
+    let list = |name: &str, ids: &[&str]| {
+        if ids.is_empty() {
+            String::new()
+        } else {
+            format!("    {name}: {}\n", ids.join(", "))
+        }
+    };
+    let more = more.join("\n    ");
+    let more = if more.is_empty() {
+        more
+    } else {
+        format!("    {more}\n")
+    };
+    format!(
+        "{kind} {id} {{\n    ```\n    {text}\n    ```\n{}{}{more}}}\n\n",
+        list("supporters", supporters),
+        list("defeaters", defeaters),
+    )
+}
+
+/// A fiat that lists nothing.
+pub fn fiat(id: &str, text: &str) -> String {
+    block("fiat", id, text, &[], &[])
+}
+
+/// A bind on the test evidence `evidence`, with its defeaters.
+pub fn bind(id: &str, text: &str, evidence: &str, defeaters: &[&str]) -> String {
+    let source = format!("test: \"{evidence}\"");
+    let list = if defeaters.is_empty() {
+        String::new()
+    } else {
+        format!("    defeaters: {}\n", defeaters.join(", "))
+    };
+    format!("bind {id} {{\n    ```\n    {text}\n    ```\n    {source}\n{list}}}\n\n")
+}
+
+/// The evidence every project here imports: one test that fails, one that
+/// passes, and one that was skipped.
+const EVIDENCE: &str = r#"{
+  "v": 1,
+  "tests": [
+    { "id": "t::fails", "body": "fn fails() {}", "executions": [{ "case": "default", "outcome": "fail" }] },
+    { "id": "t::passes", "body": "fn passes() {}", "executions": [{ "case": "default", "outcome": "pass" }] },
+    { "id": "t::skipped", "body": "fn skipped() {}", "executions": [{ "case": "default", "outcome": "skip" }] }
+  ]
+}
+"#;
+
+pub struct Project {
+    pub dir: tempfile::TempDir,
+    /// A second for each record written, so that no two are the same record.
+    clock: u32,
+}
+
+impl Project {
+    /// A project of format 2 whose current phase is the first of `M1`, `M2`.
+    pub fn new(argument: &[String]) -> Self {
+        Self::in_phase("M1", argument)
+    }
+
+    pub fn in_phase(current: &str, argument: &[String]) -> Self {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        fs::write(dir.path().join("evidence.json"), EVIDENCE).expect("the evidence writes");
+        fs::create_dir(dir.path().join("argument")).expect("the directory creates");
+        let project = Self { dir, clock: 0 };
+        project.phase(current);
+        project.write(argument);
+        project
+    }
+
+    /// Sets the current phase.
+    pub fn phase(&self, current: &str) {
+        fs::write(
+            self.dir.path().join("inka.toml"),
+            format!(
+                "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\", \"M2\"]\n\
+                 current = \"{current}\"\n\n[values]\nfiles = []\n\n[evidence]\n\
+                 files = [\"evidence.json\"]\n"
+            ),
+        )
+        .expect("the manifest writes");
+    }
+
+    /// Replaces the whole argument.
+    pub fn write(&self, argument: &[String]) {
+        fs::write(self.dir.path().join("argument/a.inka"), argument.concat())
+            .expect("the argument writes");
+    }
+
+    pub fn store(&self) -> PathBuf {
+        self.dir.path().join(RECORDS_DIR)
+    }
+
+    pub fn argument(&self) -> Argument {
+        load_argument(self.dir.path())
+            .unwrap_or_else(|rejected| panic!("the project loads: {:?}", rejected.diagnostics))
+    }
+
+    fn now(&mut self) -> Timestamp {
+        self.clock += 1;
+        format!(
+            "2026-12-07T08:{:02}:{:02}Z",
+            self.clock / 60,
+            self.clock % 60
+        )
+        .parse()
+        .expect("a valid timestamp")
+    }
+
+    /// Applies `operation` for `approver`, through the rules every front end
+    /// records through.
+    pub fn apply(
+        &mut self,
+        approver: &str,
+        operation: Operation,
+    ) -> Result<Vec<Record>, DecideError> {
+        let timestamp = self.now();
+        self.apply_at(approver, operation, timestamp)
+    }
+
+    /// As [`Project::apply`], at an instant the test names: the same one
+    /// twice, to say the same thing at the same time.
+    pub fn apply_at(
+        &mut self,
+        approver: &str,
+        operation: Operation,
+        timestamp: Timestamp,
+    ) -> Result<Vec<Record>, DecideError> {
+        let argument = self.argument();
+        let store = self.store();
+        let storage = inka_core::storage::WorkingTree::new(self.dir.path());
+        let reviewer = Reviewer {
+            storage: &storage,
+            approvals_dir: &store,
+            approver,
+            key_id: None,
+            phase: &argument.manifest.phases.current,
+            frontend: Frontend::Review,
+        };
+        recording::apply(
+            &reviewer,
+            &argument.view,
+            &argument.evidence,
+            None,
+            operation,
+            timestamp,
+        )
+    }
+
+    /// The one record an operation that must be taken writes.
+    pub fn record(&mut self, approver: &str, operation: Operation) -> Record {
+        let shown = format!("{operation:?}");
+        let mut written = self
+            .apply(approver, operation)
+            .unwrap_or_else(|error| panic!("{shown} is recorded: {error}"));
+        assert_eq!(written.len(), 1, "{shown}");
+        written.remove(0)
+    }
+
+    /// An accept or a resolved, by the side of the node.
+    pub fn approve(&mut self, approver: &str, id: &str) -> Record {
+        self.record(
+            approver,
+            Operation::Approve {
+                target: id.to_owned(),
+                comment: None,
+            },
+        )
+    }
+
+    /// Approves every node `approver` has no approval of as it reads now.
+    pub fn approve_all(&mut self, approver: &str) {
+        let ids: Vec<String> = self
+            .argument()
+            .view
+            .nodes
+            .iter()
+            .map(|node| node.id.clone())
+            .collect();
+        for id in ids {
+            self.approve(approver, &id);
+        }
+    }
+
+    pub fn hold(&mut self, approver: &str, id: &str, comment: &str) -> Record {
+        self.record(
+            approver,
+            Operation::Hold {
+                target: id.to_owned(),
+                comment: Some(comment.to_owned()),
+            },
+        )
+    }
+
+    pub fn release(&mut self, approver: &str, hold: &Record) -> Record {
+        self.record(
+            approver,
+            Operation::Release {
+                hold: hold.id(),
+                comment: Some("no longer an objection".to_owned()),
+            },
+        )
+    }
+
+    /// Appends a record built in the test, past the rules.
+    pub fn append(&mut self, fields: RecordFields) -> Record {
+        let record = Record::new(RecordFields {
+            timestamp: self.now(),
+            ..fields
+        })
+        .expect("a valid record");
+        let storage = inka_core::storage::WorkingTree::new(self.dir.path());
+        records::append(&storage, &self.store(), &record).expect("the record appends");
+        record
+    }
+
+    pub fn records(&self) -> Vec<Record> {
+        records::load_dir(&self.store()).expect("the store loads")
+    }
+
+    pub fn evaluate(&self) -> Evaluation {
+        let argument = self.argument();
+        let records = records::load(&self.store(), argument.view.format).expect("the store loads");
+        evaluate_records(
+            &argument.view,
+            &argument.manifest.phases,
+            &records,
+            &argument.evidence,
+        )
+        .expect("the argument evaluates")
+    }
+}
+
+/// The ids of the nodes in a good state, sorted.
+pub fn good(evaluation: &Evaluation) -> Vec<&str> {
+    evaluation
+        .nodes
+        .iter()
+        .filter(|node| node.established)
+        .map(|node| node.id.as_str())
+        .collect()
+}
+
+/// What blame says of the node named `id`; nothing when it is not blamed.
+pub fn reasons(evaluation: &Evaluation, id: &str) -> Vec<BlameReason> {
+    evaluation
+        .blame
+        .iter()
+        .find(|blame| blame.node == id)
+        .map(|blame| blame.reasons.clone())
+        .unwrap_or_default()
+}
+
+/// The ids of the blamed nodes, sorted.
+pub fn blamed(evaluation: &Evaluation) -> Vec<&str> {
+    evaluation
+        .blame
+        .iter()
+        .map(|blame| blame.node.as_str())
+        .collect()
+}
+
+/// The ids of the nodes blame says are on hold, sorted.
+pub fn on_hold(evaluation: &Evaluation) -> Vec<&str> {
+    evaluation
+        .blame
+        .iter()
+        .filter(|blame| {
+            blame
+                .reasons
+                .iter()
+                .any(|reason| matches!(reason, BlameReason::OnHold { .. }))
+        })
+        .map(|blame| blame.node.as_str())
+        .collect()
+}
+
+/// The one unreleased hold of an evaluation.
+pub fn the_hold(evaluation: &Evaluation) -> &HoldStanding {
+    match evaluation.holds.as_slice() {
+        [hold] => hold,
+        holds => panic!("expected one unreleased hold, got {holds:?}"),
+    }
+}

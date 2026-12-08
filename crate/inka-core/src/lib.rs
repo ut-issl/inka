@@ -18,6 +18,7 @@ pub mod normalize;
 pub mod parser;
 pub mod project;
 pub mod record;
+pub mod recording;
 pub mod records;
 pub mod review;
 pub mod source;

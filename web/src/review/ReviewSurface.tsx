@@ -30,7 +30,7 @@ import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Snapshot } from '../generated/Snapshot'
 import { recordDecision } from '../model/session'
 import type { FailingHold } from '../generated/FailingHold'
-import { failingHold, takesDecision, whyAHoldFails } from '../model/wording'
+import { failingHold, offersApproval, takesDecision, whyAHoldFails } from '../model/wording'
 import { graphPath, reviewPath } from '../paths'
 import { neutralize } from '../text/neutralize'
 import { DecisionBar } from './DecisionBar'
@@ -153,7 +153,14 @@ export function ReviewSurface({ snapshot, nodes, reviewer = null, onReload }: Pr
                 </Link>
               }
             />
-            {decidable ? <DecisionBar key={`${current.id}@${hash}`} reviewer={reviewer} onDecide={decide} /> : null}
+            {decidable ? (
+              <DecisionBar
+                key={`${current.id}@${hash}`}
+                reviewer={reviewer}
+                approval={offersApproval(current.review)}
+                onDecide={decide}
+              />
+            ) : null}
           </>
         ) : (
           <Empty requested={params.id} queued={walk.length} failing={failing.length} />

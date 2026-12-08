@@ -41,7 +41,7 @@
 //! the claims under it. The status is not part of the local view and no
 //! approval binds to it.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -53,6 +53,7 @@ use inka_core::eval::BlameReason;
 use inka_core::local::{ChildrenContent, LocalContent};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::Frontend;
+use inka_core::recording::Refusal;
 use inka_core::records;
 use inka_core::review::{
     self as core_review, BlockedReason, DecideError, EndedBy, PageData, QueueItem, QueueState,
@@ -352,6 +353,32 @@ impl Reading {
         })
     }
 
+    /// The target named `id` as this reading has it — its place in the
+    /// queue and its node — or `None` when it takes no decision in it.
+    fn target(&self, id: &str) -> Option<(&QueueItem, &ViewNode)> {
+        let item = self
+            .page
+            .queue
+            .items
+            .iter()
+            .find(|item| item.id == id && item.state.takes_decision())?;
+        Some((item, self.argument.view.node(id)?))
+    }
+
+    /// Records the answer of the reviewer of `request` on `item`, a target
+    /// of this reading, through this reading.
+    fn record(
+        &self,
+        request: &Request,
+        item: &QueueItem,
+        label: ReviewLabel,
+        comment: Option<String>,
+        session: &mut Session<'_>,
+    ) -> Result<(), DecideError> {
+        let context = self.reviewer(request);
+        write_record(&context, &self.argument, item, label, comment, session)
+    }
+
     /// The reviewer of `request`, recording through this reading.
     fn reviewer<'a>(&'a self, request: &'a Request) -> Reviewer<'a> {
         Reviewer {
@@ -440,18 +467,28 @@ fn statuses_of(nodes: &[NodeData]) -> Statuses<'_> {
 
 /// Walks the actionable queue one target at a time, reading `a`/`d`/`s`/`q`.
 ///
-/// The targets walked are the queue of `first`, the reading the session was
-/// loaded with. Each is shown from, and its decision is conditional on, a
-/// reading of the project taken for it: the one in hand, which is replaced
-/// after every write the session attempts, so the statuses shown on a
-/// target's children are the current ones and a child approved a moment ago
-/// is not still shown as lacking an approval.
+/// The walk starts as the queue of `first`, the reading the session was
+/// loaded with. Each target is shown from, and its decision is conditional
+/// on, a reading of the project taken for it: the one in hand, which is
+/// replaced after every write the session attempts. The statuses shown on a
+/// target's children are therefore the current ones, and a target that a
+/// decision settled — another node with the same local view, in a project
+/// of format 2 — leaves the walk instead of being asked about again.
 ///
 /// A decision that finds the project changed — by an edit, or by a record
 /// someone else wrote while the target was on screen — is not recorded.
 /// The project is read again and the target shown as it reads now, to be
-/// decided again; that is no failure. A target that no longer takes a
-/// decision in the reading it would be shown from is said to, and passed.
+/// decided again; that is no failure. The same holds for a decision a rule
+/// refuses on a record the reviewer was not shown: a hold placed while the
+/// target was on screen refuses the approval, and when the target reads
+/// differently in the new reading, that is what is said and the target is
+/// shown again. A rule that refuses a decision on the project as it was
+/// shown is a failure.
+///
+/// On a target the rules take no approval of, none is offered (see
+/// [`QueueState::offers_approval`]). Where they take a record only with a
+/// reason — a further record of the reviewer on the same target — the reason
+/// is asked for and the same decision is tried again.
 fn interactive(
     project_dir: &Path,
     request: &Request,
@@ -473,103 +510,170 @@ fn interactive(
     let screen = session.screen;
     // What no target shows comes first: a hold that fails the overall
     // result is said before anything is asked.
-    let failing = first
-        .page
-        .snapshot
-        .failing_holds
-        .clone()
-        .unwrap_or_default();
-    let walk = open_walk(&first.page.queue, &failing, screen, out)?;
-    if walk.is_empty() {
+    let failing = first.page.snapshot.failing_holds.as_deref();
+    // The targets still to walk, and those of the walk that still take a
+    // decision, shown or not: a target that was skipped is one of them
+    // until something settles it.
+    let mut remaining: VecDeque<(Mode, String)> =
+        open_walk(&first.page.queue, failing.unwrap_or_default(), screen, out)?.into();
+    if remaining.is_empty() {
         return Ok(Outcome::Ok);
     }
+    let mut open: HashSet<String> = remaining.iter().map(|(_, id)| id.clone()).collect();
 
-    let total = walk.len();
+    let mut shown = 0usize;
     let mut recorded = 0usize;
     let mut failed = 0usize;
     let mut reading = first;
-    'walk: for (index, (mode, id)) in walk.iter().enumerate() {
+    'walk: while let Some((mode, id)) = remaining.pop_front() {
+        shown += 1;
+        // A decision to try again as it was given, with the reason it lacked.
+        let mut again_with: Option<(ReviewLabel, Option<String>)> = None;
         // One target, until its decision is recorded, given up or fails.
         loop {
             let view = &reading.argument.view;
-            let current = reading
-                .page
-                .queue
-                .items
-                .iter()
-                .find(|item| item.id == *id && item.state.takes_decision());
-            let (Some(item), Some(node)) = (current, view.node(id)) else {
-                writeln!(
-                    out,
-                    "{} needs no decision any more",
-                    screen.target(*mode, id)
-                )?;
+            let Some((item, node)) = reading.target(&id) else {
+                writeln!(out, "{}", settled_line(mode, &id, screen))?;
+                open.remove(&id);
                 break;
             };
-            let statuses = statuses_of(&reading.page.snapshot.nodes);
-            write_target(node, item, index + 1, total, view, &statuses, screen, out)?;
-            let (label, comment) = match ask(session, out)? {
-                Asked::Decision(label, comment) => (label, comment),
-                Asked::Skip => break,
-                Asked::Quit => break 'walk,
+            let (label, comment) = if let Some(decision) = again_with.take() {
+                decision
+            } else {
+                let statuses = statuses_of(&reading.page.snapshot.nodes);
+                let total = shown + remaining.len();
+                write_target(node, item, shown, total, view, &statuses, screen, out)?;
+                // What the rules refuse on this target is not offered on it.
+                match ask(session, item.state.offers_approval(), out)? {
+                    Asked::Decision(label, comment) => (label, comment),
+                    Asked::Skip => break,
+                    Asked::Quit => break 'walk,
+                }
             };
-            let context = reading.reviewer(request);
-            let outcome = write_record(&context, &reading.argument, item, label, comment, session);
-            let again = match &outcome {
+            // What was on screen, to hold the next reading against.
+            let shown = item.clone();
+            let outcome = reading.record(request, item, label, comment.clone(), session);
+            let came = match &outcome {
                 Ok(()) => {
                     let word = label_word(view, &node.id, label);
-                    writeln!(
-                        out,
-                        "{}",
-                        recorded_line(label, word, node.mode, &node.id, screen)
-                    )?;
+                    let line = recorded_line(label, word, node.mode, &node.id, screen);
+                    writeln!(out, "{line}")?;
                     recorded += 1;
-                    false
+                    Came::Recorded
                 }
-                Err(error) if has_changed(error) => {
-                    // Not a failure: nothing was recorded on what is no
-                    // longer there, and the target is shown again as it is.
-                    writeln!(
-                        out,
-                        "{}; showing {} again as it reads now",
-                        sanitize(&error.to_string()),
-                        screen.target(node.mode, &node.id)
-                    )?;
-                    true
+                // A further record of this reviewer on the target must say
+                // why. That is not a failure, and nothing was written: the
+                // reason is asked for here, and the same decision is tried
+                // again with it, on the same reading.
+                Err(DecideError::Refused(refusal @ Refusal::CommentRequiredAgain { .. }))
+                    if comment.is_none() =>
+                {
+                    let Some(reason) = ask_reason(refusal, session, out)? else {
+                        break;
+                    };
+                    again_with = Some((label, Some(reason)));
+                    continue;
                 }
-                Err(error) => {
-                    // Surface the failure next to the prompt it answers, not
-                    // after the whole session, and fail the command: a
-                    // decision the reviewer took but the store did not keep
-                    // must not exit zero.
-                    fail(&error.to_string(), err, color)?;
-                    err.flush()?;
-                    failed += 1;
-                    false
-                }
+                Err(error) if has_changed(error) => Came::Changed(error.to_string()),
+                // A rule refused it. Whether that is a failure is known once
+                // the project is read again: the rule may have read a record
+                // that landed after the target was shown.
+                Err(DecideError::Refused(refusal)) => Came::Refused(refusal.to_string()),
+                Err(error) => Came::Failed(error.to_string()),
             };
             // A write was attempted: whatever came of it, the next decision
-            // is made on a reading of its own.
+            // is made on a reading of its own, and the walk is brought up to
+            // it.
             let Some(next) = read_again(project_dir, request, err, color)? else {
+                if let Came::Refused(said) | Came::Failed(said) = &came {
+                    fail(said, err, color)?;
+                }
                 failed += 1;
                 break 'walk;
             };
             reading = next;
-            if !again {
-                break;
+            settle(&mut remaining, &mut open, &reading.page.queue, screen, out)?;
+            let reads_as_shown = reading.target(&id).map(|(item, _)| item) == Some(&shown);
+            let target = screen.target(shown.mode, &shown.id);
+            match conclude(came, reads_as_shown, &target, out, err, color)? {
+                Concluded::Done => break,
+                // The target on screen is still to decide, whatever the new
+                // reading says of the others.
+                Concluded::ShownAgain => {}
+                Concluded::Failed => {
+                    failed += 1;
+                    break;
+                }
             }
         }
     }
+    let left = open.len();
     writeln!(
         out,
-        "decisions recorded: {recorded}; targets remaining: {}",
-        total - recorded
+        "decisions recorded: {recorded}; targets remaining: {left}"
     )?;
     Ok(if failed == 0 {
         Outcome::Ok
     } else {
         Outcome::Failed
     })
+}
+
+/// Says that a record was refused for want of a reason, and asks for the
+/// reason: `None`, said too, when none is given.
+fn ask_reason(
+    refusal: &Refusal,
+    session: &mut Session<'_>,
+    out: &mut impl Write,
+) -> io::Result<Option<String>> {
+    writeln!(out, "{}", sanitize(&refusal.to_string()))?;
+    let reason = prompt_comment(session, "a further record must say why", out)?;
+    if reason.is_none() {
+        writeln!(out, "no comment given; skipped")?;
+    }
+    Ok(reason)
+}
+
+/// What is said of a target that no longer takes a decision.
+fn settled_line(mode: Mode, id: &str, screen: Screen) -> String {
+    format!("{} needs no decision any more", screen.target(mode, id))
+}
+
+/// Brings the targets still to walk up to `queue`, the queue as the project
+/// reads after a write of the session: a target that no longer takes a
+/// decision leaves the walk, and is said to. A decision can settle more
+/// than its own target: in a project of format 2 an approval counts for
+/// every node with the same kind and local view.
+///
+/// `open` is every target of the walk that still took a decision, the ones
+/// already shown among them: those `queue` no longer offers leave it too,
+/// without a word — a target that was shown and skipped is not walked again,
+/// and is not counted as remaining once something else has settled it.
+fn settle(
+    remaining: &mut VecDeque<(Mode, String)>,
+    open: &mut HashSet<String>,
+    queue: &ReviewQueue,
+    screen: Screen,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    // By id, once: the walk is then gone through in its own order.
+    let actionable: HashSet<&str> = queue
+        .items
+        .iter()
+        .filter(|item| item.state.takes_decision())
+        .map(|item| item.id.as_str())
+        .collect();
+    open.retain(|id| actionable.contains(id.as_str()));
+    let mut kept = VecDeque::with_capacity(remaining.len());
+    for (mode, id) in remaining.drain(..) {
+        if actionable.contains(id.as_str()) {
+            kept.push_back((mode, id));
+        } else {
+            writeln!(out, "{}", settled_line(mode, &id, screen))?;
+        }
+    }
+    *remaining = kept;
+    Ok(())
 }
 
 /// Opens an interactive session: says what the walk will not ask about —
@@ -607,6 +711,70 @@ fn open_walk(
     Ok(walk)
 }
 
+/// What came of trying to record one decision.
+enum Came {
+    Recorded,
+    /// Not recorded: the project is no longer what was read for it.
+    Changed(String),
+    /// Not recorded: a rule refuses it, in these words.
+    Refused(String),
+    /// Not recorded, for any other reason.
+    Failed(String),
+}
+
+/// What is to be done about a target after an attempt to record on it.
+enum Concluded {
+    /// Recorded: the walk goes on.
+    Done,
+    /// Not recorded, and no failure: the target is shown again.
+    ShownAgain,
+    /// Not recorded, and that is a failure of the session: the walk goes on.
+    Failed,
+}
+
+/// Says what came of an attempt to record on `target`, now that the project
+/// has been read again, and what follows. `reads_as_shown` is whether the
+/// target reads in the new reading as it did when it was shown.
+fn conclude(
+    came: Came,
+    reads_as_shown: bool,
+    target: &str,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    color: bool,
+) -> io::Result<Concluded> {
+    match came {
+        Came::Recorded => Ok(Concluded::Done),
+        // Not a failure: nothing was recorded on what is no longer there,
+        // and the target is shown again as it is.
+        Came::Changed(said) => {
+            let said = sanitize(&said);
+            writeln!(out, "{said}; showing {target} again as it reads now")?;
+            Ok(Concluded::ShownAgain)
+        }
+        // Nor is this: the rule spoke of a project the reviewer was not
+        // shown. What it said is passed on, and the target is shown as it
+        // reads now — without what the rule refuses.
+        Came::Refused(said) if !reads_as_shown => {
+            let said = sanitize(&said);
+            writeln!(
+                out,
+                "{said}; the project has changed since {target} was shown: showing it again as \
+                 it reads now"
+            )?;
+            Ok(Concluded::ShownAgain)
+        }
+        Came::Refused(said) | Came::Failed(said) => {
+            // Surface the failure next to the prompt it answers, not after
+            // the whole session, and fail the command: a decision the
+            // reviewer took but the store did not keep must not exit zero.
+            fail(&said, err, color)?;
+            err.flush()?;
+            Ok(Concluded::Failed)
+        }
+    }
+}
+
 /// What the reviewer answered on one target.
 enum Asked {
     /// A decision to record: an approval, or a decline with its comment.
@@ -616,12 +784,13 @@ enum Asked {
 }
 
 /// Prompts for a decision on the target on screen, and for the comment a
-/// decline must carry. A decline with no comment given is a skip.
-fn ask(session: &mut Session<'_>, out: &mut impl Write) -> io::Result<Asked> {
-    Ok(match prompt_decision(session, out)? {
+/// decline must carry. A decline with no comment given is a skip. With
+/// `approval` false an approval is not among the answers.
+fn ask(session: &mut Session<'_>, approval: bool, out: &mut impl Write) -> io::Result<Asked> {
+    Ok(match prompt_decision(session, approval, out)? {
         Answer::Approve => Asked::Decision(ReviewLabel::Approve, None),
         Answer::Decline => {
-            if let Some(comment) = prompt_comment(session, out)? {
+            if let Some(comment) = prompt_comment(session, "a decline must say why", out)? {
                 Asked::Decision(ReviewLabel::Decline, Some(comment))
             } else {
                 writeln!(out, "no comment given; skipped")?;
@@ -711,17 +880,25 @@ fn read_answer(session: &mut Session<'_>) -> io::Result<Option<String>> {
     Ok(Some(String::from_utf8_lossy(&bytes).trim().to_owned()))
 }
 
-/// Prompts until one of `a`/`d`/`s`/`q` is read; end of input quits.
-fn prompt_decision(session: &mut Session<'_>, out: &mut impl Write) -> io::Result<Answer> {
+/// Prompts until one of the answers on offer is read; end of input quits.
+/// With `approval` they are `a`/`d`/`s`/`q`. Without it — on a target the
+/// rules take no approval of — `a` is neither shown nor taken.
+fn prompt_decision(
+    session: &mut Session<'_>,
+    approval: bool,
+    out: &mut impl Write,
+) -> io::Result<Answer> {
     loop {
         let screen = session.screen;
         let approve = screen.label(ReviewLabel::Approve).bold();
         let decline = screen.label(ReviewLabel::Decline).bold();
         let key = screen.bold();
+        if approval {
+            write!(out, "[{}]pprove  ", approve.apply_to('a'))?;
+        }
         write!(
             out,
-            "[{}]pprove  [{}]ecline  [{}]kip  [{}]uit > ",
-            approve.apply_to('a'),
+            "[{}]ecline  [{}]kip  [{}]uit > ",
             decline.apply_to('d'),
             key.apply_to('s'),
             key.apply_to('q')
@@ -732,17 +909,23 @@ fn prompt_decision(session: &mut Session<'_>, out: &mut impl Write) -> io::Resul
             return Ok(Answer::Quit);
         };
         match line.as_str() {
-            "a" => return Ok(Answer::Approve),
+            "a" if approval => return Ok(Answer::Approve),
             "d" => return Ok(Answer::Decline),
             "s" => return Ok(Answer::Skip),
             "q" => return Ok(Answer::Quit),
-            _ => writeln!(out, "please answer a, d, s or q")?,
+            _ if approval => writeln!(out, "please answer a, d, s or q")?,
+            _ => writeln!(out, "please answer d, s or q")?,
         }
     }
 }
 
-/// Prompts for the mandatory decline comment; `None` when input ended.
-fn prompt_comment(session: &mut Session<'_>, out: &mut impl Write) -> io::Result<Option<String>> {
+/// Prompts for a comment that is required, saying `why` when it is left
+/// empty; `None` when input ended.
+fn prompt_comment(
+    session: &mut Session<'_>,
+    why: &str,
+    out: &mut impl Write,
+) -> io::Result<Option<String>> {
     loop {
         write!(out, "comment (required) > ")?;
         out.flush()?;
@@ -753,7 +936,7 @@ fn prompt_comment(session: &mut Session<'_>, out: &mut impl Write) -> io::Result
         if !comment.is_empty() {
             return Ok(Some(comment));
         }
-        writeln!(out, "a decline must say why")?;
+        writeln!(out, "{why}")?;
     }
 }
 
@@ -1676,6 +1859,324 @@ mod tests {
         }
     }
 
+    /// A one-file project of format 2 holding `argument`.
+    fn project_of_format_2(argument: &str) -> tempfile::TempDir {
+        let dir = project_with(argument);
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            text.replace(
+                "name = \"review-scenario\"",
+                "name = \"review-scenario\"\nformat = 2",
+            ),
+        )
+        .expect("the manifest writes");
+        dir
+    }
+
+    /// The v2 records of `approver` in `dir`, each parsed.
+    fn records_of(dir: &Path, approver: &str) -> Vec<serde_json::Value> {
+        fs::read_to_string(dir.join(format!("records/{approver}.jsonl")))
+            .map(|text| {
+                text.lines()
+                    .map(|line| serde_json::from_str(line).expect("a record is JSON"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn a_target_a_hold_is_in_force_on_is_not_offered_an_approval() {
+        // Arrange: a project of format 2 in which alice holds the leaf.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+        );
+        run_interactive(dir.path(), "d\nnot given\nq\n");
+
+        // Act: bob, who has judged nothing, walks the queue and answers `a`
+        // on the leaf, then skips it, and quits on the root.
+        let (outcome, bob) = run_interactive_as("bob", dir.path(), b"a\ns\nq\n");
+
+        // Assert: on the held leaf an approval is not among the choices, and
+        // `a` is not an answer; the row still says what ends the hold. On
+        // the root, which no hold is in force on, it is offered as ever.
+        assert!(matches!(outcome, Outcome::Ok), "{bob}");
+        let (leaf, root) = bob
+            .split_once("[2/2] objective:root")
+            .expect("the root follows the leaf");
+        assert!(leaf.contains("[1/2] fiat:leaf ── declined"), "{bob}");
+        assert!(
+            leaf.contains(
+                "   by alice (on hold until a release of the hold; neither an approval nor an \
+                 edit ends it)\n"
+            ),
+            "{bob}"
+        );
+        assert!(
+            leaf.contains("\n[d]ecline  [s]kip  [q]uit > please answer d, s or q\n"),
+            "{bob}"
+        );
+        assert!(!leaf.contains("pprove"), "{bob}");
+        assert!(
+            root.contains("[a]pprove  [d]ecline  [s]kip  [q]uit > "),
+            "{bob}"
+        );
+        assert!(
+            bob.ends_with("decisions recorded: 0; targets remaining: 2\n"),
+            "{bob}"
+        );
+        assert_eq!(records_of(dir.path(), "bob"), [] as [serde_json::Value; 0]);
+
+        // Asked for directly all the same, the approval is refused, naming
+        // the hold, and nothing is written.
+        let argument = inka_core::argument::load_argument(dir.path()).expect("the project loads");
+        let store = dir.path().join("records");
+        let storage = WorkingTree::new(dir.path());
+        let reviewer = Reviewer {
+            storage: &storage,
+            approvals_dir: &store,
+            approver: "bob",
+            key_id: None,
+            phase: "M0",
+            frontend: Frontend::Review,
+        };
+        let error = core_review::decide(
+            &reviewer,
+            &argument.view,
+            &argument.evidence,
+            "leaf",
+            None,
+            core_review::Decision::Approve { comment: None },
+            "2026-11-02T00:00:00Z".parse().expect("the instant parses"),
+        )
+        .expect_err("an approval of a held node is refused");
+        assert_eq!(
+            error.to_string(),
+            "`leaf` is on hold, and an accept is not recorded on it until every hold on it is \
+             released: by alice on fiat:leaf (not given)"
+        );
+        assert_eq!(records_of(dir.path(), "bob"), [] as [serde_json::Value; 0]);
+
+        // What the rules take there is offered and taken: a hold of bob's
+        // own.
+        let (outcome, declining) = run_interactive_as("bob", dir.path(), b"d\nnor to me\nq\n");
+        assert!(matches!(outcome, Outcome::Ok), "{declining}");
+        assert!(
+            declining.contains("recorded hold of fiat:leaf"),
+            "{declining}"
+        );
+        assert_eq!(records_of(dir.path(), "bob").len(), 1);
+    }
+
+    #[test]
+    fn a_target_an_approval_has_already_settled_leaves_the_walk() {
+        // Arrange: `leaf` and `twin` say the same thing, so an approval of
+        // one counts for the other.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf, twin\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat twin {\n    ```\n    taken as given\n    ```\n}\n",
+        );
+
+        // Act: approve whatever comes up.
+        let (outcome, transcript) = run_interactive_as("alice", dir.path(), b"a\na\na\n");
+
+        // Assert: three targets to begin with. The approval of the leaf
+        // settles the twin, which leaves the walk and is said to; the root
+        // is the second of two, and nothing is refused.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(transcript.contains("[1/3] fiat:leaf"), "{transcript}");
+        assert!(
+            transcript
+                .contains("recorded accept of fiat:leaf\nfiat:twin needs no decision any more\n"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("] fiat:twin"), "{transcript}");
+        assert!(transcript.contains("[2/2] objective:root"), "{transcript}");
+        assert!(
+            transcript.contains("recorded accept of objective:root"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("already has a record"), "{transcript}");
+        assert!(
+            transcript.ends_with("decisions recorded: 2; targets remaining: 0\n"),
+            "{transcript}"
+        );
+        let written: Vec<String> = records_of(dir.path(), "alice")
+            .iter()
+            .map(|record| record["target"].as_str().expect("a target").to_owned())
+            .collect();
+        assert_eq!(written, ["fiat:leaf", "objective:root"]);
+    }
+
+    #[test]
+    fn a_skipped_target_that_a_later_approval_settles_is_not_counted_as_remaining() {
+        // Arrange: `leaf` and `twin` say the same thing.
+        let argument = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf, twin\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat twin {\n    ```\n    taken as given\n    ```\n}\n";
+        let dir = project_of_format_2(argument);
+
+        // Act: skip the leaf, approve the twin and the root.
+        let (outcome, transcript) = run_interactive_as("alice", dir.path(), b"s\na\na\n");
+
+        // Assert: the approval of the twin settles the leaf, which was
+        // shown and skipped: it is not walked again, nothing is said of it,
+        // and nothing remains.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(transcript.contains("[1/3] fiat:leaf"), "{transcript}");
+        assert!(transcript.contains("[2/3] fiat:twin"), "{transcript}");
+        assert!(transcript.contains("[3/3] objective:root"), "{transcript}");
+        assert!(
+            !transcript.contains("needs no decision any more"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.ends_with("decisions recorded: 2; targets remaining: 0\n"),
+            "{transcript}"
+        );
+
+        // A skipped target that nothing settles is still counted: here the
+        // root, skipped, with the leaf approved and the twin settled by it.
+        let other = project_of_format_2(argument);
+        let (_, transcript) = run_interactive_as("alice", other.path(), b"a\ns\n");
+        assert!(
+            transcript.contains("fiat:twin needs no decision any more"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.ends_with("decisions recorded: 1; targets remaining: 1\n"),
+            "{transcript}"
+        );
+        // And skipping everything leaves everything.
+        let untouched = project_of_format_2(argument);
+        let (_, transcript) = run_interactive_as("alice", untouched.path(), b"s\ns\ns\n");
+        assert!(
+            transcript.ends_with("decisions recorded: 0; targets remaining: 3\n"),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn an_approval_that_must_say_why_asks_for_the_reason_and_is_recorded_with_it() {
+        // Arrange: alice approved the leaf and then abstained on it, so it
+        // is hers to judge again, and a further record of hers must say
+        // why.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+        );
+        let argument = inka_core::argument::load_argument(dir.path()).expect("the project loads");
+        let store = dir.path().join("records");
+        // Each through a working tree of its own: one is one reading of the
+        // project, and the sessions below write in between.
+        let record_as_alice = |operation: inka_core::recording::Operation, instant: &str| {
+            let storage = WorkingTree::new(dir.path());
+            let reviewer = Reviewer {
+                storage: &storage,
+                approvals_dir: &store,
+                approver: "alice",
+                key_id: None,
+                phase: "M0",
+                frontend: Frontend::Review,
+            };
+            inka_core::recording::apply(
+                &reviewer,
+                &argument.view,
+                &argument.evidence,
+                None,
+                operation,
+                instant.parse().expect("the instant parses"),
+            )
+            .expect("the operation is recorded");
+        };
+        // The first approval is of another day than the session below, whose
+        // clock stands still: said at the same instant, the approval asked
+        // for there would be this very record, and not a further one.
+        record_as_alice(
+            inka_core::recording::Operation::Approve {
+                target: "leaf".to_owned(),
+                comment: None,
+            },
+            "2026-10-31T00:00:00Z",
+        );
+        record_as_alice(
+            inka_core::recording::Operation::Abstain {
+                target: "leaf".to_owned(),
+                comment: Some("I looked too quickly".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+
+        // Act: approve the leaf; leave the reason empty once, then give it.
+        let (outcome, transcript) =
+            run_interactive_as("alice", dir.path(), b"a\n\nlooked again, properly\nq\n");
+
+        // Assert: the rule is said, the reason is asked for until it is
+        // given, and the same target is recorded with it — the walk does
+        // not move on with nothing recorded.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(
+            transcript.contains(
+                "`alice` already has a record on `leaf` as it reads now: a further record must \
+                 say why, a comment is required\n\
+                 comment (required) > a further record must say why\n\
+                 comment (required) > recorded accept of fiat:leaf\n"
+            ),
+            "{transcript}"
+        );
+        assert!(transcript.contains("[2/2] objective:root"), "{transcript}");
+        let records = records_of(dir.path(), "alice");
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[2]["label"], "accept");
+        assert_eq!(records[2]["comment"], "looked again, properly");
+
+        // With no reason given at all, nothing is recorded and nothing has
+        // failed.
+        record_as_alice(
+            inka_core::recording::Operation::Abstain {
+                target: "leaf".to_owned(),
+                comment: Some("and again".to_owned()),
+            },
+            "2026-11-03T00:00:00Z",
+        );
+        let (outcome, transcript) = run_interactive_as("alice", dir.path(), b"a\n");
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(
+            transcript.contains("no comment given; skipped"),
+            "{transcript}"
+        );
+        assert_eq!(records_of(dir.path(), "alice").len(), 4);
+    }
+
+    #[test]
+    fn a_counterclaim_that_stands_says_why_where_the_node_it_hangs_from_is_shown() {
+        // Arrange: a counterclaim that lists nothing, approved with the
+        // rest. Nothing can defeat it, so it stands and stops the root.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    too strong\n    ```\n}\n",
+        );
+        run_interactive(dir.path(), "a\na\na\n");
+
+        // Act: bob walks to the root, whose local view lists the
+        // counterclaim.
+        let (_, bob) = run_interactive_as("bob", dir.path(), b"s\ns\nq\n");
+
+        // Assert: the counterclaim is shown blamed, with its reason, and
+        // not as failing through nodes below it, of which it has none.
+        let root = bob
+            .split_once("] objective:root")
+            .expect("the root comes up")
+            .1;
+        assert!(root.contains("blamed"), "{bob}");
+        assert!(root.contains("the counterclaim stands"), "{bob}");
+        assert!(!bob.contains("0 nodes below it are blamed"), "{bob}");
+    }
+
     #[test]
     fn a_hold_that_fails_the_overall_result_is_said_at_the_start_of_a_session() {
         // Arrange: a project of format 2 whose root bob holds.
@@ -2003,6 +2504,171 @@ mod tests {
             assert_eq!(lines("alice"), 3, "format {format}");
             assert_eq!(lines("bob"), 1, "format {format}");
         }
+    }
+
+    /// Records `operation` as `approver` the way another interactive
+    /// session would: on a reading of the project of its own, at `instant`.
+    fn record_from_elsewhere(
+        dir: &Path,
+        approver: &str,
+        operation: inka_core::recording::Operation,
+        instant: &str,
+    ) {
+        let storage = WorkingTree::new(dir);
+        let argument = load_argument_with(dir, &storage).expect("the project loads");
+        let store = records::store_dir(dir, argument.view.format);
+        let reviewer = Reviewer {
+            storage: &storage,
+            approvals_dir: &store,
+            approver,
+            key_id: None,
+            phase: &argument.manifest.phases.current,
+            frontend: Frontend::Review,
+        };
+        inka_core::recording::apply(
+            &reviewer,
+            &argument.view,
+            &argument.evidence,
+            None,
+            operation,
+            instant.parse().expect("the instant parses"),
+        )
+        .expect("the other reviewer's record is written");
+    }
+
+    #[test]
+    fn a_hold_placed_while_a_target_is_on_screen_is_said_and_the_target_shown_again() {
+        // Arrange: a project of format 2. While alice has the leaf on
+        // screen, with an approval on offer, bob holds it as another
+        // process.
+        let dir = scenario_project();
+        in_format_2(dir.path());
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 1 {
+                record_from_elsewhere(
+                    dir.path(),
+                    "bob",
+                    inka_core::recording::Operation::Hold {
+                        target: "leaf".to_owned(),
+                        comment: Some("not given".to_owned()),
+                    },
+                    "2026-11-02T00:00:00Z",
+                );
+            }
+            instant()
+        };
+
+        // Act: approve the leaf; then, shown it again, skip it, and approve
+        // the two after it.
+        let (outcome, transcript, err) =
+            run_session("alice", dir.path(), b"a\ns\na\na\n", &mut now);
+
+        // Assert: the approval is refused by the rule, for a hold alice was
+        // not shown. That is no failure of the session: what the rule said
+        // is passed on, the project is read again, and the leaf is shown as
+        // it reads now — held, and with no approval on offer.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(!err.contains("error:"), "{err}");
+        assert!(
+            transcript.contains(
+                "`leaf` is on hold, and an accept is not recorded on it until every hold on it \
+                 is released: by bob on fiat:leaf (not given); the project has changed since \
+                 fiat:leaf was shown: showing it again as it reads now\n"
+            ),
+            "{transcript}"
+        );
+        let (before, after) = transcript
+            .split_once("showing it again as it reads now\n")
+            .expect("the leaf is shown again");
+        assert!(
+            before.contains("[1/3] fiat:leaf ── unapproved"),
+            "{transcript}"
+        );
+        assert!(
+            before.contains("[a]pprove  [d]ecline  [s]kip  [q]uit > "),
+            "{transcript}"
+        );
+        let again = after
+            .split_once("[2/3]")
+            .expect("the branch follows the leaf")
+            .0;
+        assert!(
+            again.contains("[1/3] fiat:leaf ── declined"),
+            "{transcript}"
+        );
+        assert!(
+            again.contains("   by bob (on hold until a release"),
+            "{transcript}"
+        );
+        assert!(
+            again.contains("\n[d]ecline  [s]kip  [q]uit > "),
+            "{transcript}"
+        );
+        assert!(!again.contains("pprove"), "{transcript}");
+        // The walk goes on: the two targets after it are recorded, and the
+        // leaf, skipped, remains.
+        assert_eq!(
+            transcript.matches("recorded accept of").count(),
+            2,
+            "{transcript}"
+        );
+        assert!(
+            transcript.ends_with("decisions recorded: 2; targets remaining: 1\n"),
+            "{transcript}"
+        );
+        let alices = fs::read_to_string(dir.path().join("records/alice.jsonl")).expect("records");
+        assert!(!alices.contains("fiat:leaf"), "{alices}");
+    }
+
+    #[test]
+    fn a_rule_that_refuses_a_decision_on_the_project_as_it_was_shown_is_a_failure() {
+        // Arrange: alice approved the leaf at the instant the clock of the
+        // session below stands at, and then abstained, so the leaf is hers
+        // to judge again, and an approval at that instant with no comment
+        // is the record that is already there.
+        let dir = scenario_project();
+        in_format_2(dir.path());
+        record_from_elsewhere(
+            dir.path(),
+            "alice",
+            inka_core::recording::Operation::Approve {
+                target: "leaf".to_owned(),
+                comment: None,
+            },
+            "2026-11-01T00:00:00Z",
+        );
+        record_from_elsewhere(
+            dir.path(),
+            "alice",
+            inka_core::recording::Operation::Abstain {
+                target: "leaf".to_owned(),
+                comment: Some("I looked too quickly".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+
+        // Act: approve the leaf, then quit.
+        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\nq\n", &mut instant);
+
+        // Assert: the rule refuses it, and the leaf reads as it was shown:
+        // nothing changed under the reviewer, so that is a failure, said
+        // once, and the walk goes on to the next target.
+        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
+        assert_eq!(err.matches("error: ").count(), 1, "{err}");
+        assert!(err.contains("error: the accept "), "{err}");
+        assert!(err.contains("is already recorded"), "{err}");
+        assert!(!transcript.contains("showing it again"), "{transcript}");
+        assert_eq!(transcript.matches("] fiat:leaf").count(), 1, "{transcript}");
+        assert!(
+            transcript.contains("[2/3] structure:branch"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.ends_with("decisions recorded: 0; targets remaining: 3\n"),
+            "{transcript}"
+        );
     }
 
     #[cfg(unix)]

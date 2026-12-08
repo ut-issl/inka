@@ -20,7 +20,7 @@
 //! removing or renaming nodes does not shake it off.
 //!
 //! What a node needs of the nodes it lists is not decided here: that is
-//! evaluation's, and the same for both formats at this stage.
+//! evaluation's one rule for the good state of a node.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 

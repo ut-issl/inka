@@ -175,6 +175,30 @@ pub fn store_view<S: Storage>(
     record(storage, records_dir, &[(hash, view)], &[])
 }
 
+/// Appends the records one operation stands for, all by one approver, to
+/// that approver's file under `records_dir`, through `storage`, in the order
+/// given and in one write: [`record`] with those records and no view.
+///
+/// An operation that writes two records — a hold placed elsewhere and the
+/// release of the one it replaces — must not be left half written: a hold
+/// without the release that goes with it is a second hold, and a later try
+/// cannot take it back.
+///
+/// # Errors
+///
+/// As [`record`].
+///
+/// # Panics
+///
+/// As [`record`].
+pub fn append_together<S: Storage>(
+    storage: &S,
+    records_dir: &Path,
+    records: &[v2::Record],
+) -> Result<(), StoreError> {
+    record(storage, records_dir, &[], records)
+}
+
 /// Writes what one operation records under `records_dir`, through
 /// `storage`, in one conditional write: the local views in `views` that are
 /// not stored yet, and `records`, all by one approver, appended to that

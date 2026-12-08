@@ -20,3 +20,5 @@ pub fn fixture_dir(name: &str) -> PathBuf {
 pub fn golden_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/golden")
 }
+
+pub mod format2;

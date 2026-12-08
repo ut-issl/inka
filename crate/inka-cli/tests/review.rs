@@ -559,8 +559,8 @@ fn format_2_project(dir: &Path, leaf_is_doubted: bool) {
 
 #[test]
 fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no_other() {
-    // Arrange: approve everything, the defeater included. Every block is a
-    // target, and for now a counterclaim is approved like any other block.
+    // Arrange: approve everything, the defeater included: a counterclaim is
+    // a target like any other block.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     format_2_project(dir.path(), false);
     for id in ["root", "leaf", "doubt"] {
@@ -576,14 +576,18 @@ fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no
             .success()
             .stdout(predicate::str::contains("in records/alice.jsonl"));
     }
-    // Evaluation does not read defeaters yet: the root is established over
-    // its supporter although a counterclaim hangs from it.
+    // The counterclaim lists nothing, so nothing can defeat it: it stops
+    // the root it hangs from, approved as it is.
     inka()
         .arg("eval")
         .arg(dir.path())
         .assert()
-        .success()
-        .stdout(predicate::str::starts_with("established 3/3"));
+        .failure()
+        .code(1)
+        .stdout(predicate::str::starts_with("established 1/3"))
+        .stdout(predicate::str::contains(
+            "fiat:doubt: the counterclaim stands",
+        ));
 
     // Act: hang the same counterclaim from the leaf as well.
     format_2_project(dir.path(), true);

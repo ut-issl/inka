@@ -296,7 +296,14 @@ fn writing_a_record_stores_its_local_view_and_two_records_of_one_view_share_the_
 
     // Act: `leaf` and `twin` have the same local view; two approvers judge.
     approve(dir.path(), "alice", "leaf").success();
-    approve(dir.path(), "alice", "twin").success();
+    // A second record of alice on the same kind and hash must say why.
+    approve(dir.path(), "alice", "twin")
+        .failure()
+        .stderr(predicate::str::contains("a comment is required"));
+    review(dir.path(), "alice")
+        .args(["twin", "--approve", "--comment", "the same text as leaf"])
+        .assert()
+        .success();
     approve(dir.path(), "bob", "leaf").success();
 
     // Assert: three records, one stored view, named after the hash they
@@ -349,7 +356,7 @@ fn writing_a_record_stores_its_local_view_and_two_records_of_one_view_share_the_
 fn approving_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_text() {
     // Arrange
     let dir = project();
-    for id in ["root", "leaf", "twin", "doubt", "answer"] {
+    for id in ["root", "leaf", "doubt", "answer"] {
         approve(dir.path(), "alice", id).success();
     }
 
@@ -397,7 +404,7 @@ fn check_reports_an_edited_stored_view_naming_the_file_and_eval_does_not_read_it
     // Arrange: a recorded approval, then one word of the stored text edited
     // and a file that is not a view put beside it.
     let dir = project();
-    for id in ["root", "leaf", "twin", "doubt", "answer"] {
+    for id in ["root", "leaf", "doubt", "answer"] {
         approve(dir.path(), "alice", id).success();
     }
     let stored = views(dir.path());
@@ -505,7 +512,7 @@ fn a_v1_record_under_records_is_rejected_naming_the_version() {
 fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
     // Arrange: everything approved, and `answer` held.
     let dir = project();
-    for id in ["root", "leaf", "twin", "doubt", "answer"] {
+    for id in ["root", "leaf", "doubt", "answer"] {
         approve(dir.path(), "alice", id).success();
     }
     review(dir.path(), "bob")
@@ -544,9 +551,15 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
     );
     assert!(!removed.contains("answer"));
     fs::write(&path, removed).expect("writes");
-    approve(dir.path(), "alice", "doubt").success();
 
-    // Assert: the node that listed it carries the hold.
+    // Assert: the node that listed it carries the hold, and an approval of
+    // it as it reads now is refused, naming the hold and who placed it.
+    approve(dir.path(), "alice", "doubt")
+        .failure()
+        .stderr(predicate::str::contains(
+            "`doubt` is on hold, and a resolved is not recorded on it until every hold on it \
+             is released: by bob on fiat:answer (it answers nothing)",
+        ));
     inka()
         .arg("eval")
         .arg(dir.path())
@@ -573,13 +586,22 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
     )
     .expect("writes");
 
-    // Assert: nothing is on hold any more.
+    // Assert: nothing is on hold any more, and the approval is taken. The
+    // counterclaim now lists nothing, so it stands whatever is recorded on
+    // it, and stops the root: removing an answer does not remove the doubt.
+    approve(dir.path(), "alice", "doubt").success();
     inka()
         .arg("eval")
         .arg(dir.path())
         .assert()
-        .success()
-        .stdout("established 4/4\n");
+        .failure()
+        .code(1)
+        .stdout(
+            "established 2/4\n\
+             blame:\n  \
+             fiat:doubt: the counterclaim stands: it lists nothing that could defeat it, so it \
+             stops the node it hangs from\n",
+        );
 }
 
 #[test]

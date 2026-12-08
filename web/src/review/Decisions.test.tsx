@@ -144,6 +144,34 @@ describe('recording a decision', () => {
     expect(sent(fetcher)).toMatchObject({ target: 'vetoed', decision: { label: 'approve' } })
   })
 
+  test('a target a hold is in force on is offered a decline and no approval', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer({ outcome: 'recorded' })
+    const page = queued()
+    page.nodes.find((candidate) => candidate.id === 'vetoed')!.review = {
+      state: 'declined',
+      by: ['sato'],
+      ended_by: 'release',
+      undecided: true,
+    }
+    page.queue.walk = ['leaf', 'vetoed', 'root']
+    renderAt('/review/vetoed', { page })
+
+    // What the server would refuse is not there to press, and why is said.
+    expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
+    expect(
+      screen.getByText(
+        'A decline must say why. An approval is not recorded while a hold is in force on this target.',
+      ),
+    ).toBeInTheDocument()
+
+    // What it takes is: a hold of the reviewer's own.
+    await user.type(screen.getByLabelText('Comment'), 'nor to me')
+    await user.click(screen.getByRole('button', { name: 'Decline' }))
+
+    expect(sent(fetcher)).toMatchObject({ target: 'vetoed', decision: { label: 'decline', comment: 'nor to me' } })
+  })
+
   test('approving records against the hash on screen and moves on to the next target', async () => {
     const user = userEvent.setup()
     const fetcher = answer({ outcome: 'recorded' })

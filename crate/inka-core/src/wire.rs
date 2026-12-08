@@ -470,16 +470,21 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
     }
 }
 
-/// A blame reason as the page knows it. The page has no cause for a hold
-/// yet, so one is sent as the decline it reads like: who, and why.
-fn as_the_page_reads(reason: &BlameReason) -> BlameReason {
-    match reason {
-        BlameReason::OnHold { by, comment, .. } => BlameReason::Declined {
-            by: by.clone(),
-            comment: comment.clone(),
-        },
-        other => other.clone(),
-    }
+/// Blame reasons as the page knows them. The page has no cause for a hold
+/// yet, so one is sent as the decline it reads like: who, and why. Every
+/// other cause is sent as it is — the terminal review reads this page too,
+/// and a cause left out of it is a node shown failing for no reason.
+fn as_the_page_reads(reasons: &[BlameReason]) -> Vec<BlameReason> {
+    reasons
+        .iter()
+        .map(|reason| match reason {
+            BlameReason::OnHold { by, comment, .. } => BlameReason::Declined {
+                by: by.clone(),
+                comment: comment.clone(),
+            },
+            other => other.clone(),
+        })
+        .collect()
 }
 
 /// The rejection of a project that loaded but cannot be evaluated: the one
@@ -529,11 +534,13 @@ pub(crate) fn snapshot(
             let status = if verdict.established {
                 Status::Established
             } else {
-                match blame.get(node.id.as_str()) {
-                    Some(reasons) => Status::Blamed {
-                        reasons: reasons.iter().map(as_the_page_reads).collect(),
-                    },
-                    None => Status::Unestablished,
+                // Blamed with its causes, or failing through what it lists.
+                match blame
+                    .get(node.id.as_str())
+                    .map(|reasons| as_the_page_reads(reasons))
+                {
+                    Some(reasons) if !reasons.is_empty() => Status::Blamed { reasons },
+                    _ => Status::Unestablished,
                 }
             };
             let below = relations.below(index);

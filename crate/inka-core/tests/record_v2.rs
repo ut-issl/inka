@@ -717,6 +717,45 @@ fn a_record_must_sit_in_the_file_of_its_approver() {
 }
 
 #[test]
+fn the_records_of_one_operation_are_appended_as_one_piece_in_the_order_given() {
+    // Arrange: a file that already holds a record, and does not end in a
+    // newline.
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let first = record(fields("iwata"));
+    fs::write(
+        dir.path().join("iwata.jsonl"),
+        serde_json::to_string(&first).expect("JSON"),
+    )
+    .expect("the file writes");
+    let hold = record(RecordFields {
+        approver: "Iwata".to_owned(),
+        ..fields_of(Label::Hold)
+    });
+    let release = record(fields_of(Label::Release));
+
+    // Act
+    records::append_together(
+        &tree(dir.path()),
+        dir.path(),
+        &[hold.clone(), release.clone()],
+    )
+    .expect("the records append");
+
+    // Assert: one record to a line, in the order given, after what was
+    // there, in the file the approver has.
+    let line = |record: &Record| serde_json::to_string(record).expect("JSON");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("iwata.jsonl")).expect("the file"),
+        format!("{}\n{}\n{}\n", line(&first), line(&hold), line(&release))
+    );
+    assert_eq!(entries(dir.path()), ["iwata.jsonl"]);
+    assert_eq!(
+        records::load_dir(dir.path()).expect("the store loads"),
+        vec![first, hold, release]
+    );
+}
+
+#[test]
 fn two_lines_with_the_same_identifier_are_read_as_one_record() {
     // Arrange: a record, the same line again, and the same record signed
     // under two certificates — three identifiers on five lines.

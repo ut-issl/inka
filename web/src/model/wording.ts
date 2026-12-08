@@ -86,6 +86,8 @@ export function blameReason(reason: BlameReason): string {
       return `required executions were skipped, cancelled or missing: ${reason.cases.join(', ')}`
     case 'veriq_not_evaluated':
       return 'veriq evidence is not evaluated yet'
+    case 'defeater_standing':
+      return 'the counterclaim stands: it lists nothing that could defeat it, so it stops the node it hangs from'
   }
 }
 
@@ -175,6 +177,17 @@ function blockedReason(reason: BlockedReason): string {
  * have said of a node does not settle it for the reviewer: one the approvals
  * of others establish, or one others declined, is still theirs to judge.
  */
+/**
+ * Whether an approval is offered on a node that takes a decision. It is not
+ * while a hold is in force on the node: the server refuses an approval there
+ * until every hold on it is released, and what it refuses is not offered. A
+ * decline — a hold of the reviewer's own — is still taken. This is
+ * `QueueState::offers_approval` of the core, read off the same state.
+ */
+export function offersApproval(state: ReviewState | null): boolean {
+  return !(state !== null && state.state === 'declined' && state.ended_by === 'release')
+}
+
 export function takesDecision(state: ReviewState | null): boolean {
   if (state === null) return false
   switch (state.state) {

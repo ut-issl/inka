@@ -123,6 +123,17 @@ impl Project {
         self.decide(approver, id, Decision::Approve { comment: None })
     }
 
+    /// An approval that says why, which a second record on a target must.
+    fn approve_again(&mut self, approver: &str, id: &str) -> Record {
+        self.decide(
+            approver,
+            id,
+            Decision::Approve {
+                comment: Some("on reflection".to_owned()),
+            },
+        )
+    }
+
     fn approve_all(&mut self, approver: &str) {
         let ids: Vec<String> = self
             .argument()
@@ -314,6 +325,16 @@ fn on_hold(evaluation: &Evaluation) -> Vec<&str> {
         .collect()
 }
 
+/// What blame says of the node named `id`; nothing when it is not blamed.
+fn reasons(evaluation: &Evaluation, id: &str) -> Vec<BlameReason> {
+    evaluation
+        .blame
+        .iter()
+        .find(|blame| blame.node == id)
+        .map(|blame| blame.reasons.clone())
+        .unwrap_or_default()
+}
+
 /// The one unreleased hold of an evaluation.
 fn the_hold(evaluation: &Evaluation) -> &HoldStanding {
     match evaluation.holds.as_slice() {
@@ -408,7 +429,7 @@ fn of_an_approvers_judgements_on_a_target_the_last_one_in_the_file_counts() {
         label: Label::Abstain,
         ..fields_of(&accept)
     });
-    project.approve("alice", "twin");
+    project.approve_again("alice", "twin");
 
     // Assert: the accept addressed to `twin` is on the same target — the
     // same kind and hash — and is the later judgement.
@@ -458,7 +479,14 @@ fn an_accept_does_not_count_on_the_con_side_nor_a_resolved_on_the_pro_side() {
     assert_eq!(accept.label(), Label::Accept);
 
     // Assert: the same hash on the con side is not approved by it.
-    assert_eq!(established(&project.evaluate()), ["leaf"]);
+    // (The counterclaim lists nothing, so it stands whatever is recorded;
+    // what is asked here is whether an approval of it counts.)
+    let evaluation = project.evaluate();
+    assert_eq!(established(&evaluation), ["leaf"]);
+    assert_eq!(
+        reasons(&evaluation, "doubt"),
+        [BlameReason::MissingApproval, BlameReason::DefeaterStanding]
+    );
 
     // Act: bob approves the con-side one, which is a resolved.
     let mut project = Project::new(&mirrored());
@@ -467,11 +495,21 @@ fn an_accept_does_not_count_on_the_con_side_nor_a_resolved_on_the_pro_side() {
     assert_eq!(resolved.view_hash(), accept.view_hash());
 
     // Assert: nor the other way round.
-    assert_eq!(established(&project.evaluate()), ["doubt"]);
+    let evaluation = project.evaluate();
+    assert_eq!(
+        reasons(&evaluation, "doubt"),
+        [BlameReason::DefeaterStanding]
+    );
+    assert_eq!(reasons(&evaluation, "leaf"), [BlameReason::MissingApproval]);
 
     // Each by its own approver, both count.
     project.approve("alice", "leaf");
-    assert_eq!(established(&project.evaluate()), ["doubt", "leaf"]);
+    let evaluation = project.evaluate();
+    assert_eq!(established(&evaluation), ["leaf"]);
+    assert_eq!(
+        reasons(&evaluation, "doubt"),
+        [BlameReason::DefeaterStanding]
+    );
 }
 
 #[test]
@@ -481,12 +519,17 @@ fn one_approver_has_one_judgement_on_a_kind_and_hash_whichever_side_it_was_given
     let mut project = Project::new(&mirrored());
     project.approve("alice", "leaf");
 
-    // Act
-    project.approve("alice", "doubt");
+    // Act: a second record of hers on that target, which must say why.
+    project.approve_again("alice", "doubt");
 
     // Assert: the resolved is her last judgement on that target, and the
     // accept before it no longer counts.
-    assert_eq!(established(&project.evaluate()), ["doubt"]);
+    let evaluation = project.evaluate();
+    assert_eq!(reasons(&evaluation, "leaf"), [BlameReason::MissingApproval]);
+    assert_eq!(
+        reasons(&evaluation, "doubt"),
+        [BlameReason::DefeaterStanding]
+    );
 }
 
 fn signature(key_id: &str) -> Signature {
@@ -936,13 +979,14 @@ fn a_release_ends_the_hold_everywhere_it_was_in_force() {
         fiat("x", "beside D under A"),
         fiat("y", "beside B under P"),
     ]);
-    project.approve("alice", "A");
-    project.approve("alice", "P");
     assert_eq!(on_hold(&project.evaluate()), ["A", "P"]);
 
-    // Act: anyone may release.
+    // Act: anyone may release. Then A and P, whose lists changed, can be
+    // approved as they read now.
     let release = project.release("carol", &hold);
     assert_eq!(release.re(), Some(hold.id()));
+    project.approve("alice", "A");
+    project.approve("alice", "P");
 
     // Assert
     let evaluation = project.evaluate();
@@ -958,17 +1002,26 @@ fn an_accept_a_resolved_an_abstain_and_a_new_hold_leave_a_hold_in_force() {
         fiat("leaf", "the margin is ten percent"),
         fiat("doubt", "the margin was never measured"),
     ]);
-    project.approve_all("alice");
+    let accept = project.approve("alice", "leaf");
+    let resolved = project.approve("alice", "doubt");
+    project.approve("alice", "root");
     let on_leaf = project.hold("bob", "leaf", "the margin is not shown");
     let on_doubt = project.hold("carol", "doubt", "the doubt is not grounded");
 
     // Act: the holders themselves, and others, record everything but a
     // release: an accept, a resolved, abstains on the node and on the hold,
-    // and a second hold.
-    project.approve("bob", "leaf");
-    project.approve("carol", "doubt");
-    project.approve("dave", "leaf");
-    project.approve("dave", "doubt");
+    // and a second hold. A review refuses an approval of a node on hold, so
+    // the approvals are records written past it: what is asked here is what
+    // evaluation makes of them.
+    for (approval, approvers) in [(&accept, ["bob", "dave"]), (&resolved, ["carol", "dave"])] {
+        for approver in approvers {
+            project.append(RecordFields {
+                approver: approver.to_owned(),
+                comment: Some("all the same".to_owned()),
+                ..fields_of(approval)
+            });
+        }
+    }
     // Assert: the approvals lift nothing, the holder's own included. Both
     // holds are in force as soon as the approvals are written — looked at
     // here, before an abstain could put back what an approval had hidden.

@@ -2,7 +2,7 @@
 //!
 //! `inka review` walks every approval target — objective, structure, fiat and
 //! bind nodes alike — and asks the same question evaluation asks: does a valid
-//! approval cover the current content? The judgement is [`approval_status`],
+//! approval cover the current content? The judgement is [`approval_status`](crate::eval::approval_status),
 //! the validity function shared with `inka eval`, so the queue and the
 //! evaluation can never disagree about which approvals are live.
 //!
@@ -54,6 +54,7 @@ use crate::hash::{InterfaceHash, LocalView, LocalViewError, ViewHash};
 use crate::manifest::{Format, PhasesSection};
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Label, Record, RecordError, RecordFields, Target, Timestamp};
+use crate::recording::{self, Operation, Refusal};
 use crate::records::{self, Records};
 use crate::storage::{ReadText, Storage, WorkingTree};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
@@ -102,6 +103,28 @@ impl QueueState {
             self,
             QueueState::Declined {
                 undecided: false,
+                ..
+            }
+        )
+    }
+
+    /// Whether an approval of the target is offered where the target is
+    /// offered for a decision. It is not while a hold is in force on the
+    /// target: the rules refuse an accept or a resolved there until every
+    /// hold on it is released ([`recording::Refusal::OnHold`]), and a front
+    /// end does not offer what the rules refuse. What they take on such a
+    /// target is still offered: a hold of the reviewer's own.
+    ///
+    /// This is read off the state the queue already gives: a target declined
+    /// with [`EndedBy::Release`] is one a hold is in force on, placed by the
+    /// same [`crate::counting::place`] the rule asks. A decline of format 1
+    /// refuses nothing, and an approval beside it is offered as it was.
+    #[must_use]
+    pub const fn offers_approval(&self) -> bool {
+        !matches!(
+            self,
+            QueueState::Declined {
+                ended_by: EndedBy::Release,
                 ..
             }
         )
@@ -589,6 +612,9 @@ pub enum DecideError {
     Record(#[from] RecordError),
     #[error(transparent)]
     RecordV2(#[from] v2::RecordError),
+    /// A rule for what may be recorded refuses the operation.
+    #[error(transparent)]
+    Refused(#[from] Refusal),
     /// No objective reaches the target, so it is on neither side, and a v2
     /// record says which side its target is on.
     #[error("`{id}` is on neither side: no objective reaches it, so nothing can be recorded on it")]
@@ -634,7 +660,7 @@ pub(crate) fn current_hash(
 /// Returns [`DecideError::Unhashable`] for a bind whose evidence has not been
 /// delivered or is not evaluated, and [`DecideError::LocalView`] when a
 /// hand-built view cannot be hashed.
-fn current_local<'a>(
+pub(crate) fn current_local<'a>(
     view: &'a ArgumentView,
     node: &'a ViewNode,
     evidence: &EvidenceSet,
@@ -659,92 +685,42 @@ fn local_view_error(error: EvalError) -> DecideError {
     }
 }
 
-/// Builds the record of `decision` on `node`, whose local view is `local`,
-/// and appends it to the reviewer's file: the one write path a decision has,
-/// reached only through [`decide`]. Nothing existing is rewritten or removed,
-/// and nothing is written if what was read through the reviewer's storage
-/// has changed since (see [`approvals::append`]).
-///
-/// Which record is written follows the format of the view's project: a v1
-/// record for format 1; for format 2 a v2 record, after the local view it
-/// refers to has been stored beside the records.
+/// Builds the v1 record of `decision` on `node` at `view_hash` and appends
+/// it to the reviewer's file: the write path of a project of format 1.
+/// Nothing existing is rewritten or removed, and nothing is written if what
+/// was read through the reviewer's storage has changed since (see
+/// [`approvals::append`]).
 ///
 /// The instant is passed in rather than read here, so the core stays free of
 /// a clock.
 ///
 /// # Errors
 ///
-/// Returns [`DecideError::Record`] or [`DecideError::RecordV2`] when the
-/// fields do not make a valid record, [`DecideError::NoSide`] when a v2
-/// record is asked for on a node no objective reaches, and
-/// [`DecideError::Store`] when a write fails.
+/// Returns [`DecideError::Record`] when the fields do not make a valid record
+/// and [`DecideError::Store`] when the append fails.
 fn record_decision<S: Storage>(
     reviewer: &Reviewer<'_, S>,
-    view: &ArgumentView,
     node: &ViewNode,
-    local: &LocalView<'_>,
+    view_hash: ViewHash,
     decision: Decision,
     timestamp: Timestamp,
 ) -> Result<Record, DecideError> {
-    let target = Target::new(node.mode, &node.id)?;
-    let view_hash = local.view_hash();
-    match view.format {
-        Format::V1 => {
-            let fields = RecordFields {
-                target,
-                view_hash,
-                approver: reviewer.approver.to_owned(),
-                key_id: reviewer.key_id.unwrap_or(reviewer.approver).to_owned(),
-                timestamp,
-                phase: reviewer.phase.to_owned(),
-                until: None,
-                policy_hash: None,
-            };
-            let record = match decision {
-                Decision::Approve { comment } => Record::approve(fields, comment),
-                Decision::Decline { comment } => Record::decline(fields, comment),
-            }?;
-            approvals::append(reviewer.storage, reviewer.approvals_dir, &record)?;
-            Ok(record)
-        }
-        Format::V2 => {
-            let side = node.side.ok_or_else(|| DecideError::NoSide {
-                id: node.id.clone(),
-            })?;
-            let (label, comment) = match decision {
-                Decision::Approve { comment } => (v2::Label::approval_on(side), comment),
-                Decision::Decline { comment } => (v2::Label::Hold, Some(comment)),
-            };
-            let record = v2::Record::new(v2::RecordFields {
-                target,
-                view_hash,
-                side,
-                label,
-                comment,
-                re: None,
-                ancestors: ancestors(view, &node.id),
-                tags: node.tags.clone(),
-                approver: reviewer.approver.to_owned(),
-                timestamp,
-                phase: reviewer.phase.to_owned(),
-                until: None,
-                policy_hash: None,
-                frontend: reviewer.frontend,
-                // Signing is not done yet: every record written is unsigned,
-                // whatever key id the reviewer names.
-                signature: None,
-            })?;
-            // The view and the record in one conditional write, the view
-            // first: a record never names a view that is not stored.
-            records::record(
-                reviewer.storage,
-                reviewer.approvals_dir,
-                &[(view_hash, &local.stored())],
-                std::slice::from_ref(&record),
-            )?;
-            Ok(records::as_counted(&record).expect("an approval or a hold reads as a v1 record"))
-        }
-    }
+    let fields = RecordFields {
+        target: Target::new(node.mode, &node.id)?,
+        view_hash,
+        approver: reviewer.approver.to_owned(),
+        key_id: reviewer.key_id.unwrap_or(reviewer.approver).to_owned(),
+        timestamp,
+        phase: reviewer.phase.to_owned(),
+        until: None,
+        policy_hash: None,
+    };
+    let record = match decision {
+        Decision::Approve { comment } => Record::approve(fields, comment),
+        Decision::Decline { comment } => Record::decline(fields, comment),
+    }?;
+    approvals::append(reviewer.storage, reviewer.approvals_dir, &record)?;
+    Ok(record)
 }
 
 /// The word for the record a `decision` on `node` is written as: `approve`
@@ -769,7 +745,7 @@ pub fn written_label(view: &ArgumentView, node: &ViewNode, decision: &Decision) 
 /// Nearest first: the edges into `id`, then the edges into the nodes that
 /// list it, and so on, each edge once, and the edges of one step sorted by
 /// lister and then listed. Edges of both lists are edges above a node.
-fn ancestors(view: &ArgumentView, id: &str) -> Vec<[String; 2]> {
+pub(crate) fn ancestors(view: &ArgumentView, id: &str) -> Vec<[String; 2]> {
     let mut found: Vec<[String; 2]> = Vec::new();
     let mut reached: HashSet<&str> = HashSet::from([id]);
     let mut step: Vec<&str> = vec![id];
@@ -798,6 +774,11 @@ fn ancestors(view: &ArgumentView, id: &str) -> Vec<[String; 2]> {
 /// and counting is eval's job. The one place a record is written; [`page`] is
 /// its counterpart for reading.
 ///
+/// In a project of format 2 the decision is an [`Operation`] like any other
+/// — an approval, or a hold for a decline — and passes through the rules of
+/// [`recording::apply`], which may refuse it: an approval of a node a hold is
+/// in force on, say.
+///
 /// With `expected`, the decision is recorded only if that is still the
 /// target's current hash — the guard a caller needs when the content was
 /// shown at one moment and judged at a later one.
@@ -806,7 +787,13 @@ fn ancestors(view: &ArgumentView, id: &str) -> Vec<[String; 2]> {
 ///
 /// Returns [`DecideError::UnknownTarget`] when the view has no such node,
 /// [`DecideError::Changed`] when `expected` is not the current hash, and
-/// otherwise whatever [`current_hash`] or [`record_decision`] return.
+/// otherwise whatever [`current_hash`] or [`record_decision`] return. In a
+/// project of format 2, also [`DecideError::Refused`] with the rule that
+/// refuses the decision.
+///
+/// # Panics
+///
+/// Never in practice: an approval or a hold that was recorded is one record.
 pub fn decide<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     view: &ArgumentView,
@@ -816,6 +803,23 @@ pub fn decide<S: Storage>(
     decision: Decision,
     timestamp: Timestamp,
 ) -> Result<Record, DecideError> {
+    if view.format == Format::V2 {
+        let target = target.to_owned();
+        let operation = match decision {
+            Decision::Approve { comment } => Operation::Approve { target, comment },
+            Decision::Decline { comment } => Operation::Hold {
+                target,
+                comment: Some(comment),
+            },
+        };
+        let written = recording::apply(reviewer, view, evidence, expected, operation, timestamp)?;
+        // What the callers of this function read of a record is what the
+        // two versions share.
+        return Ok(written
+            .first()
+            .and_then(records::as_counted)
+            .expect("an approval or a hold is one record, with the shape of a v1 one"));
+    }
     let Some(node) = view.node(target) else {
         return Err(DecideError::UnknownTarget {
             target: target.to_owned(),
@@ -832,7 +836,7 @@ pub fn decide<S: Storage>(
             current,
         });
     }
-    record_decision(reviewer, view, node, &local, decision, timestamp)
+    record_decision(reviewer, node, current, decision, timestamp)
 }
 
 #[cfg(test)]
