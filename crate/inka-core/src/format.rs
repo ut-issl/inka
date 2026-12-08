@@ -20,9 +20,9 @@ use crate::ast::{
     Block, BlockCommon, Comment, Deadline, FiatPromoteTarget, ListEntry, ObjectivePromoteTarget,
     SourceRef,
 };
-use crate::lexer::Lexer;
+use crate::lexer::{Lexer, Token, TokenKind};
 use crate::parser::{Parse, parse};
-use crate::source::{Error, FileId};
+use crate::source::{Error, FileId, Span, Spanned};
 
 /// One level of indentation.
 const INDENT: &str = "    ";
@@ -282,6 +282,21 @@ impl Printer {
     }
 }
 
+/// Whether an `until:` can be written with the phase name `phase`: whether
+/// the grammar of an argument reads it back as that name. The manifest
+/// takes names it does not, such as one with a space.
+#[must_use]
+pub fn names_a_deadline(phase: &str) -> bool {
+    let file_id = crate::source::SourceMap::new().add_file("phase.inka".into(), String::new());
+    let block = format!("fiat x {{\n```\nx\n```\nuntil: {phase}\n}}\n");
+    lex_and_parse(file_id, &block).is_ok_and(|parsed| {
+        matches!(
+            parsed.blocks.as_slice(),
+            [only] if only.deadline().is_some_and(|deadline| deadline.until.value == phase)
+        )
+    })
+}
+
 /// A defeater a review writes into the source.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewDefeater<'a> {
@@ -297,9 +312,14 @@ pub struct NewDefeater<'a> {
 /// named `on`, and its id added to that block's `defeaters:`; `None` when
 /// `text` has no block of that name.
 ///
-/// Nothing else in the text changes. The new block and the `defeaters:`
-/// property are in the canonical layout, so a file that was in it still is;
-/// a file that was not is left as it was everywhere else.
+/// The text changes in two places, found by the spans of the parser and the
+/// tokens of the lexer, and nowhere else: the `defeaters:` property of the
+/// block, which is replaced by what the formatter prints for it — every
+/// comment attached to it or to an entry once, above what it is attached to
+/// — and the end of the block, after which the new block is written as the
+/// formatter prints it. A file that was in the canonical layout still is;
+/// one that was not is left as it was everywhere else. The line endings
+/// are those the text is written with.
 ///
 /// # Errors
 ///
@@ -342,22 +362,49 @@ pub fn with_defeater<S: BuildHasher>(
         values,
     )?;
 
-    let common = block.common();
+    // The two places the text changes, by where the parser and the lexer
+    // found things: the `defeaters:` property of the block, and the end of
+    // the block, after which the new one is written.
+    let tokens = Lexer::new(file_id, text)
+        .lex()
+        .map_err(|error| vec![error])?;
+    let line = Lines { text };
+    let ending = line.ending();
+    let (from, to, property) = defeaters_with(&line, &tokens, block, new.id);
+    let end = line.end_of_block(&tokens, block.common().span.end);
+
     let mut out = String::with_capacity(text.len() + written.len() + 32);
-    let (from, to, property) = defeaters_with(text, block, new.id);
     out.push_str(&text[..from]);
-    out.push_str(&property);
-    // The new block, a blank line after the block it argues against.
-    let end = text[common.span.end..]
-        .find('\n')
-        .map_or(text.len(), |newline| common.span.end + newline + 1);
+    out.push_str(&property.replace('\n', ending));
     out.push_str(&text[to..end]);
-    if !out.ends_with('\n') {
-        out.push('\n');
+    // The new block, a blank line after the block it argues against and a
+    // blank line before what follows it.
+    out.push_str(ending);
+    out.push_str(ending);
+    out.push_str(
+        written
+            .trim_end_matches('\n')
+            .replace('\n', ending)
+            .as_str(),
+    );
+    out.push_str(ending);
+    let rest = &text[end..];
+    match Lines::after_ending(rest) {
+        // The block ended its line: what follows is as it was.
+        Some(following) => {
+            if !following.is_empty() && Lines::after_ending(following).is_none() {
+                out.push_str(ending);
+            }
+            out.push_str(following);
+        }
+        // Something follows on the line of the closing brace: it goes on a
+        // line of its own, after a blank one.
+        None if rest.trim().is_empty() => {}
+        None => {
+            out.push_str(ending);
+            out.push_str(rest.trim_start_matches([' ', '\t']));
+        }
     }
-    out.push('\n');
-    out.push_str(&written);
-    out.push_str(&text[end..]);
 
     if lex_and_parse(file_id, &out).is_err() {
         return Err(vec![Error::unanchored(
@@ -368,67 +415,217 @@ pub fn with_defeater<S: BuildHasher>(
     Ok(Some(out))
 }
 
-/// The edit that adds `id` to the `defeaters:` of `block` in `text`: the
-/// bytes it replaces, from and to, and what it puts there. A property the
-/// block has is printed again with the id last; one it has not is written
-/// where the layout has it, before the deadline or last in the block.
-fn defeaters_with(text: &str, block: &Block, id: &str) -> (usize, usize, String) {
+/// A source text as lines, by the line endings the lexer reads: `\n`,
+/// `\r\n` and a lone `\r`.
+struct Lines<'t> {
+    text: &'t str,
+}
+
+impl Lines<'_> {
+    /// The line ending the text is written with: the first it has.
+    fn ending(&self) -> &'static str {
+        match self.text.find(['\r', '\n']) {
+            Some(at) if self.text[at..].starts_with("\r\n") => "\r\n",
+            Some(at) if self.text[at..].starts_with('\r') => "\r",
+            _ => "\n",
+        }
+    }
+
+    /// Where the line that holds the byte `at` starts.
+    fn start(&self, at: usize) -> usize {
+        self.text[..at].rfind(['\r', '\n']).map_or(0, |end| end + 1)
+    }
+
+    /// Where the line that holds the byte `at` ends, its ending excluded.
+    fn end(&self, at: usize) -> usize {
+        self.text[at..]
+            .find(['\r', '\n'])
+            .map_or(self.text.len(), |end| at + end)
+    }
+
+    /// Whether only blanks precede the byte `at` on its line.
+    fn blank_before(&self, at: usize) -> bool {
+        self.text[self.start(at)..at].trim().is_empty()
+    }
+
+    /// Whether only blanks follow the byte `at` on its line.
+    fn blank_after(&self, at: usize) -> bool {
+        self.text[at..self.end(at)].trim().is_empty()
+    }
+
+    /// `rest` without the blanks and the one line ending it starts with;
+    /// `None` when something else comes before a line ending.
+    fn after_ending(rest: &str) -> Option<&str> {
+        let rest = rest.trim_start_matches([' ', '\t']);
+        if rest.is_empty() {
+            return Some(rest);
+        }
+        ["\r\n", "\n", "\r"]
+            .into_iter()
+            .find_map(|ending| rest.strip_prefix(ending))
+    }
+
+    /// Where a block whose closing brace ends at `brace` is over: after the
+    /// brace, and after the comment that trails it on its line, which is the
+    /// block's.
+    fn end_of_block(&self, tokens: &[Token], brace: usize) -> usize {
+        tokens
+            .iter()
+            .find(|token| {
+                matches!(token.value, TokenKind::Comment { trailing: true, .. })
+                    && token.span.start >= brace
+                    && self.text[brace..token.span.start].trim().is_empty()
+                    && !self.text[brace..token.span.start].contains(['\r', '\n'])
+            })
+            .map_or(brace, |comment| comment.span.end)
+    }
+}
+
+/// The edit that adds `id` to the `defeaters:` of `block`: the bytes it
+/// replaces, from and to, and what it puts there, in the printer's lines.
+///
+/// A property the block has is replaced whole — its name, its entries, and
+/// every comment attached to it or to an entry, wherever in the text they
+/// stand — by what the formatter prints for it with the id last: each
+/// comment once, above what it is attached to. A property it has not is
+/// written where the layout has it: before the deadline and its comments,
+/// or last in the block, above the comments that close it.
+fn defeaters_with(
+    line: &Lines<'_>,
+    tokens: &[Token],
+    block: &Block,
+    id: &str,
+) -> (usize, usize, String) {
     let common = block.common();
-    let line_start = |at: usize| text[..at].rfind('\n').map_or(0, |newline| newline + 1);
-    let blank_before = |at: usize| text[line_start(at)..at].trim().is_empty();
+    let within =
+        |token: &&Token| token.span.start >= common.span.start && token.span.end <= common.span.end;
+    // The whole of a comment a line of the tree was read from: the lexer's
+    // token, from its `//`.
+    let comment_at = |span: Span| {
+        tokens
+            .iter()
+            .find(|token| {
+                matches!(token.value, TokenKind::Comment { .. })
+                    && token.span.start <= span.start
+                    && span.start <= token.span.end
+            })
+            .map_or(span, |token| token.span)
+    };
+    let comments = |comment: Option<&Comment>| -> Vec<Span> {
+        comment
+            .into_iter()
+            .flat_map(Comment::lines)
+            .map(|text| comment_at(text.span))
+            .collect()
+    };
+
     if let Some(defeaters) = &common.defeaters {
-        let at = defeaters.keyword;
+        let mut parts = vec![defeaters.keyword];
+        parts.extend(comments(defeaters.comment.as_ref()));
+        for entry in &defeaters.entries {
+            parts.push(entry.id.span);
+            parts.extend(comments(entry.comment.as_ref()));
+        }
+        // The comma that closes the last entry, when it has one.
+        let last = defeaters
+            .entries
+            .last()
+            .map_or(defeaters.keyword.end, |entry| entry.id.span.end);
+        let next = tokens
+            .iter()
+            .filter(within)
+            .filter(|token| !matches!(token.value, TokenKind::Comment { .. }))
+            .find(|token| token.span.start >= last);
+        if let Some(comma) = next.filter(|token| token.value == TokenKind::Comma) {
+            parts.push(comma.span);
+        }
+        let first = parts.iter().map(|part| part.start).min().unwrap_or(last);
+        let to = parts.iter().map(|part| part.end).max().unwrap_or(last);
+
         let mut entries = defeaters.entries.clone();
         entries.push(ListEntry {
-            id: crate::source::Spanned {
-                span: at,
+            id: Spanned {
+                span: defeaters.keyword,
                 value: id.to_owned(),
             },
             comment: None,
         });
-        let mut list = Printer::default();
-        list.list(
+        let mut printer = Printer::default();
+        printer.list(
             "defeaters",
             &List {
                 entries: &entries,
-                comment: None,
+                comment: defeaters.comment.as_ref(),
             },
         );
-        let to = defeaters
-            .entries
-            .last()
-            .map_or(at.end, |entry| entry.id.span.end);
-        let lines = list.text.trim_end_matches('\n').to_owned();
-        return if blank_before(at.start) {
-            (line_start(at.start), to, lines)
+        let mut lines = printer.text.trim_end_matches('\n').to_owned();
+        // What shares the first or the last line of the property with it
+        // keeps a line of its own.
+        let from = if line.blank_before(first) {
+            line.start(first)
         } else {
-            (at.start, to, format!("\n{lines}"))
+            lines.insert(0, '\n');
+            first
         };
+        if !line.blank_after(to) {
+            lines.push('\n');
+        }
+        return (from, to, lines);
     }
-    let line = format!("{INDENT}defeaters: {id}\n");
-    let before = block.deadline().map_or(common.span.end - 1, |deadline| {
-        deadline
-            .comment
-            .as_ref()
-            .and_then(|comment| comment.lines().first())
-            .map_or_else(
-                || {
-                    // The property starts at its name, which is on the
-                    // line of its value.
-                    let value = deadline.until.span.start;
-                    let line = line_start(value);
-                    text[line..value]
-                        .rfind("until")
-                        .map_or(value, |name| line + name)
-                },
-                |first| first.span.start,
-            )
+
+    defeaters_added(line, tokens, block, id, &comments)
+}
+
+/// The edit that gives `block` a `defeaters:` it has not, with `id` as its
+/// one entry: before the deadline and the comments attached to it, or last
+/// in the block, above the own-line comments that close it.
+fn defeaters_added(
+    line: &Lines<'_>,
+    tokens: &[Token],
+    block: &Block,
+    id: &str,
+    comments: &dyn Fn(Option<&Comment>) -> Vec<Span>,
+) -> (usize, usize, String) {
+    let common = block.common();
+    let within =
+        |token: &&Token| token.span.start >= common.span.start && token.span.end <= common.span.end;
+    let written = format!("{INDENT}defeaters: {id}\n");
+    // Before the deadline: its name, or the first comment attached to it.
+    let before_deadline = block.deadline().map(|deadline| {
+        let name = tokens
+            .iter()
+            .filter(within)
+            .filter(|token| token.span.start < deadline.until.span.start)
+            .rfind(|token| token.value == TokenKind::Ident("until".to_owned()))
+            .map_or(deadline.until.span.start, |token| token.span.start);
+        comments(deadline.comment.as_ref())
+            .into_iter()
+            .map(|comment| comment.start)
+            .chain([name])
+            .min()
+            .unwrap_or(name)
     });
-    if blank_before(before) {
-        let at = line_start(before);
-        (at, at, line)
+    // Or last in the block: before the closing brace, and before the
+    // own-line comments that stand directly above it, which are the
+    // block's and stay where a comment of the block is read.
+    let before = before_deadline.unwrap_or_else(|| {
+        let inside: Vec<&Token> = tokens.iter().filter(within).collect();
+        let mut at = common.span.end - 1;
+        for token in inside.iter().rev().skip(1) {
+            match token.value {
+                TokenKind::Comment {
+                    trailing: false, ..
+                } => at = token.span.start,
+                _ => break,
+            }
+        }
+        at
+    });
+    if line.blank_before(before) {
+        let at = line.start(before);
+        (at, at, written)
     } else {
-        (before, before, format!("\n{line}"))
+        (before, before, format!("\n{written}"))
     }
 }
 

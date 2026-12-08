@@ -293,9 +293,18 @@ pub fn record<S: Storage>(
 }
 
 /// As [`record`], with the files of `beside` — each a path and its new
-/// content — written in the same conditional write, before the views: the
-/// source a review writes a defeater into and the records that go with it
-/// are there together or not at all.
+/// content — handed to the storage in the same conditional write, before
+/// the views: the source a review writes a defeater into goes with the
+/// records that belong to it.
+///
+/// The condition is one for all of them: when anything that was read has
+/// changed, none of the files is written. Past that check, what "together"
+/// means is the storage's. A working tree replaces the files one after
+/// another, each atomically, in the order given, and stops at the first
+/// that fails without undoing those before it: a failure or a crash part
+/// way leaves the files of `beside` written and the records not. For a
+/// defeater that is a block in the source with no hold on it, which `inka
+/// check` reports as not registered.
 ///
 /// # Errors
 ///

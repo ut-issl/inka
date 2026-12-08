@@ -164,8 +164,9 @@ a project of format 2. A record made in it has the `frontend` value `review`.
    before it is taken: when the holds on the target are no longer the ones that were shown — another
    reviewer released one — the target is shown again.
    When step 3 turned a hold into a defeater, the local view is no
-   longer the one the judgement was made on: it is printed again with the defeater in it and the judgement is
-   asked again first, and what is chosen then is recorded on the view printed then.
+   longer the one that was on screen: it is printed again with the defeater in it and the judgement is asked
+   again first — whatever it was, and also when none was given — and what is chosen then is recorded on the
+   view printed then. The holds that are left on the node follow.
 
 - The header names the place in the walk, the target, its side and its state:
   `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it.
@@ -245,10 +246,16 @@ A key means one thing wherever it is offered.
   empty one — and the phase of an `until:`. Nothing else is asked: the block is a `fiat`.
 - The phase is chosen, not typed. The phases of the project are listed in their order, with none first, each
   under a number — `until: [0] none  [1] BBM  [2] EM  [3] FM` — and the prompt
-  `until (a number; none when empty) >` takes one of the numbers. An empty answer is none. Anything else is
-  not taken and is asked again, so a phase the project does not have cannot be given. A project without
-  phases is not asked.
+  `until (a number; none when empty) >` takes one of the numbers. An empty line is none. Anything else is
+  not taken and is asked again, so a phase the project does not have cannot be given. A phase whose name an
+  `until:` cannot be written with — the manifest takes names the grammar of an argument does not, such as
+  one with a space — is not offered, and is named in a line before the list. A project with no phase to
+  offer is not asked.
+- The end of the input while a defeater is being typed — at the id, in the text, at the phase — is not an
+  answer: no defeater is written, which is said.
 - Turn into defeater, on a hold, asks the same. The comment of the hold is the text unless another is typed.
+  The defeater is written on the node the hold is shown on, as the reviewer was shown it; a hold is turned
+  into a defeater only on a node it is in force on.
 - The new block is written directly after the block it argues against, and its id is added to that block's
   `defeaters:`. Only the new block and that property are laid out as `inka fmt` lays them out; nothing else in
   the file changes, so a file that was in the canonical layout still is.
@@ -260,8 +267,11 @@ A key means one thing wherever it is offered.
   written next to.
 - What is printed is `wrote defeater fiat:<id> on <kind>:<id>`, then a line for each record.
 - A defeater that cannot be written as it was typed — an id that is taken or is no identifier — writes
-  nothing, is said, and is not a failure: the target is shown again. The core refuses an `until:` that names
-  no phase of the project all the same, for a request that is not made in this walk.
+  nothing, is said, and is not a failure: the target is shown again. When it was to be written from a hold,
+  the target is shown again as well, the judgement is asked again, and the hold and its choices follow: so
+  it is after every conversion that was not recorded, a project that changed meanwhile among them. The core
+  refuses an `until:` that names no phase of the project, or cannot be written, all the same, for a request
+  that is not made in this walk.
 
 ### Every target, with `--all`
 

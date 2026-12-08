@@ -557,3 +557,111 @@ fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on()
     )
     .expect("the node is as it was shown");
 }
+
+#[test]
+fn a_hold_is_turned_into_a_defeater_only_on_a_node_it_is_in_force_on() {
+    // Arrange: bob holds the root, and nothing holds the leaf.
+    let storage = project(2, ARGUMENT);
+    let held = hold(&storage, "bob", "root", "too strong", 1);
+    let before = everything(&storage);
+    let from_the_hold = |on: &str| Raise {
+        from_hold: Some(held.id()),
+        ..defeater(on, "written_from_it", "the claim is too strong")
+    };
+
+    // Act: the hold is to be turned into a defeater on the leaf.
+    let error = raise(&storage, "carol", None, &from_the_hold("leaf"), 2)
+        .expect_err("the hold is not in force on the leaf");
+
+    // Assert: refused, with where the hold is; the defeater is not written
+    // on the leaf and the hold on the root is not released.
+    assert!(
+        matches!(
+            &error,
+            DecideError::Refused(Refusal::NotInForceOn { on, in_force_on, .. })
+                if on == "leaf" && in_force_on == &["root"]
+        ),
+        "{error}"
+    );
+    assert_eq!(
+        error.to_string(),
+        format!(
+            "the hold {} is not in force on `leaf`, it is in force on root: a hold is turned \
+             into a defeater on a node it is in force on",
+            held.id()
+        )
+    );
+    assert_eq!(everything(&storage), before);
+
+    // Act: the root is renamed, its text left alone. The hold is in force
+    // on the node of the new name, though it is addressed to the old one.
+    storage.put(
+        source(),
+        ARGUMENT.replace("objective root {", "objective top {"),
+    );
+    let written = raise(&storage, "carol", None, &from_the_hold("top"), 3)
+        .expect("the hold is in force on the renamed node");
+
+    // Assert: it converts there.
+    assert_eq!(written.len(), 2);
+    assert_eq!(written[1].label(), Label::Release);
+    assert_eq!(written[1].re(), Some(held.id()));
+    assert!(text(&storage).contains("    defeaters:\n        doubt,\n        written_from_it\n"));
+
+    // A released hold is not turned into anything.
+    let error = raise(
+        &storage,
+        "carol",
+        None,
+        &Raise {
+            from_hold: Some(held.id()),
+            ..defeater("top", "again", "text")
+        },
+        4,
+    )
+    .expect_err("the hold is released");
+    assert!(
+        matches!(error, DecideError::Refused(Refusal::AlreadyReleased { .. })),
+        "{error}"
+    );
+}
+
+#[test]
+fn a_deadline_is_not_written_with_a_phase_name_the_grammar_does_not_take() {
+    // Arrange: a phase the manifest takes and an `until:` cannot name.
+    let storage = project(2, ARGUMENT);
+    let manifest = Path::new(PROJECT).join("inka.toml");
+    let text = String::from_utf8(storage.get(&manifest).expect("held")).expect("text");
+    storage.put(
+        &manifest,
+        text.replace(
+            "order = [\"M1\", \"M2\"]",
+            "order = [\"M1\", \"M2\", \"phase three\"]",
+        ),
+    );
+    assert!(inka_core::format::names_a_deadline("M2"));
+    assert!(!inka_core::format::names_a_deadline("phase three"));
+    assert!(!inka_core::format::names_a_deadline("M2 // later"));
+    assert!(!inka_core::format::names_a_deadline(""));
+    let before = everything(&storage);
+
+    // Act
+    let error = raise(
+        &storage,
+        "alice",
+        None,
+        &Raise {
+            until: Some("phase three".to_owned()),
+            ..defeater("leaf", "late", "text")
+        },
+        1,
+    )
+    .expect_err("the source could not be written");
+
+    // Assert
+    assert_eq!(
+        error.to_string(),
+        "the defeater is not written: `until:` cannot be written with the phase name `phase three`"
+    );
+    assert_eq!(everything(&storage), before);
+}

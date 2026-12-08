@@ -179,6 +179,15 @@ fn source_with(
             phases.join(", ")
         )));
     }
+    // The manifest takes phase names the grammar of an argument does not,
+    // such as one with a space: a deadline cannot be written with those.
+    if let Some(until) = &raise.until
+        && !crate::format::names_a_deadline(until)
+    {
+        return Err(invalid(format!(
+            "`until:` cannot be written with the phase name `{until}`"
+        )));
+    }
     let values = crate::values::load_values(project_dir, &argument.manifest.values.files, storage)
         .map_err(|error| invalid(error.to_string()))?;
     let new = crate::format::NewDefeater {
@@ -209,11 +218,51 @@ fn source_with(
     })
 }
 
+/// Checks that the hold `from` can be turned into a defeater on the node
+/// `on`: that it is there, not released, and in force on that node as the
+/// argument reads now — where the hold is, not where it was addressed, so
+/// that one that followed a renamed node converts. It is checked before
+/// anything is edited: the release that goes with the defeater would
+/// otherwise end a hold that stands on another node.
+fn in_force_on_the_node(
+    existing: &[Record],
+    argument: &Argument,
+    from: RecordId,
+    on: &str,
+) -> Result<(), DecideError> {
+    let hold = existing
+        .iter()
+        .find(|record| record.label() == Label::Hold && record.id() == from)
+        .ok_or(Refusal::NoSuchHold { id: from })?;
+    let released = existing
+        .iter()
+        .any(|record| record.label() == Label::Release && record.re() == Some(from));
+    if released {
+        return Err(Refusal::AlreadyReleased { id: from }.into());
+    }
+    let current = Current::of(&argument.view, &argument.evidence).map_err(|error| match error {
+        EvalError::LocalView(error) => DecideError::LocalView(error),
+        other => unreachable!("reading the argument for holds only hashes it: {other}"),
+    })?;
+    let in_force_on = place(hold, &current).in_force_on;
+    if !in_force_on.contains(on) {
+        return Err(Refusal::NotInForceOn {
+            id: from,
+            on: on.to_owned(),
+            in_force_on: in_force_on.into_iter().collect(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
 /// Writes the defeater `raise` describes into the source of the project at
 /// `project_dir`, read as `argument` through the reviewer's storage, and
 /// records the reviewer's hold on it — and, for a defeater written from a
-/// hold, the release of that hold — in one write: the source and the
-/// records are there together or not at all.
+/// hold, the release of that hold — in one conditional write: when the
+/// project is not what was read, neither the source nor a record is
+/// written. What a write that fails part way leaves is the storage's to
+/// say ([`records::record_beside`]).
 ///
 /// The new block is a `fiat`, written directly after the block it argues
 /// against, whose `defeaters:` gains its id; nothing else in the source
@@ -247,6 +296,10 @@ pub(crate) fn raise<S: Storage>(
     records::load_dir_with(store, reviewer.storage)?;
     let storage = &Pinned::new(reviewer.storage);
     let existing = records::load_dir_with(store, storage)?;
+
+    if let Some(from) = raise.from_hold {
+        in_force_on_the_node(&existing, argument, from, &raise.on)?;
+    }
 
     // The node it argues against, as it was shown.
     let attacked = view
@@ -481,6 +534,22 @@ pub enum Refusal {
     NoSuchHold { id: RecordId },
     #[error("the hold {id} is already released")]
     AlreadyReleased { id: RecordId },
+    /// A hold was to be turned into a defeater on a node it is not in
+    /// force on.
+    #[error(
+        "the hold {id} is not in force on `{on}`{}: a hold is turned into a defeater on a \
+         node it is in force on",
+        if .in_force_on.is_empty() {
+            String::new()
+        } else {
+            format!(", it is in force on {}", .in_force_on.join(", "))
+        }
+    )]
+    NotInForceOn {
+        id: RecordId,
+        on: String,
+        in_force_on: Vec<String>,
+    },
     #[error(
         "the hold {id} is in force on {}: only a hold that fails the overall result is \
          reattached; release it to end it", .in_force_on.join(", ")

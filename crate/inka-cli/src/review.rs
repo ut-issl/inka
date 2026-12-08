@@ -4355,6 +4355,231 @@ fiat leaf {
         assert!(!transcript.contains("] fiat:old ──"), "{transcript}");
     }
 
+    // --- Findings of the review of the defeater operations --------------------
+
+    /// A project of format 2 holding [`CLAIM`], in which bob holds the leaf.
+    fn held_leaf() -> tempfile::TempDir {
+        let dir = project_of_format_2(CLAIM);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("nothing shows that it is given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        dir
+    }
+
+    #[test]
+    fn a_hold_turned_into_a_defeater_after_a_skipped_judgement_shows_the_target_again() {
+        // Arrange
+        let dir = held_leaf();
+
+        // Act: alice gives no judgement, turns the hold into a defeater,
+        // and, shown the leaf again, abstains.
+        let transcript = walked("alice", dir.path(), "s\nt\nleaf_is_assumed\n\n\nb\nq\n");
+
+        // Assert: the leaf is printed again with the defeater in it, and
+        // the judgement is asked on that view.
+        let (_, again) = transcript
+            .split_once("recorded release of ")
+            .expect("the hold is released");
+        assert!(again.contains("[1/2] fiat:leaf ── pro"), "{transcript}");
+        assert!(
+            again.contains("╭─ leaf_is_assumed ── defeater standing"),
+            "{transcript}"
+        );
+        assert!(again.contains(LEAF_PROMPT), "{transcript}");
+        assert_eq!(
+            labels_of(dir.path(), "alice"),
+            ["hold", "release", "abstain"]
+        );
+        assert_eq!(
+            records_of(dir.path(), "alice")[2]["view_hash"],
+            hash_on_page(dir.path(), "leaf").as_str()
+        );
+    }
+
+    #[test]
+    fn a_conversion_that_is_not_recorded_goes_back_to_the_target_before_the_hold() {
+        // Arrange: while alice types the defeater, the leaf is reworded.
+        let dir = held_leaf();
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(
+                    dir.path().join("argument/arg.inka"),
+                    CLAIM.replace("taken as given", "taken as given, more or less"),
+                )
+                .expect("the argument writes");
+            }
+            tick()
+        };
+
+        // Act: she skips the judgement and turns the hold into a defeater;
+        // told that the project changed, she is shown the leaf as it reads
+        // now, skips the judgement again, and turns the hold again.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"s\nt\nleaf_is_assumed\n\n\ns\nt\nleaf_is_assumed\n\n\nq\n",
+            &mut now,
+        );
+
+        // Assert: nothing is written on a view she has not seen. After the
+        // conversion that was not recorded comes the target, and then the
+        // hold; the second conversion is on the view shown then.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        let (before, after) = transcript
+            .split_once("showing it again as it reads now\n")
+            .expect("the project is said to have changed");
+        assert!(!before.contains("wrote defeater"), "{transcript}");
+        let target = after
+            .find("[1/2] fiat:leaf ── pro")
+            .expect("the leaf is shown again");
+        let hold = after
+            .find("  hold sha256:")
+            .expect("the hold is shown again");
+        assert!(target < hold, "{transcript}");
+        assert!(
+            after[..hold].contains("taken as given, more or less"),
+            "{transcript}"
+        );
+        assert!(
+            after.contains("wrote defeater fiat:leaf_is_assumed on fiat:leaf\n"),
+            "{transcript}"
+        );
+        assert_eq!(labels_of(dir.path(), "alice"), ["hold", "release"]);
+        assert!(checked(dir.path()).0);
+    }
+
+    #[test]
+    fn a_defeater_refused_as_typed_from_a_hold_goes_back_to_the_target_and_the_hold() {
+        // Arrange
+        let dir = held_leaf();
+
+        // Act: an id that is no identifier; then, shown the leaf and the
+        // hold again, she leaves the hold.
+        let transcript = walked("alice", dir.path(), "s\nt\nnot an id\n\n\ns\ns\nq\n");
+
+        // Assert
+        let (_, after) = transcript
+            .split_once("the defeater is not written: ")
+            .expect("the id is refused");
+        let target = after
+            .find("[1/2] fiat:leaf ── pro")
+            .expect("the leaf again");
+        let hold = after.find("  hold sha256:").expect("the hold again");
+        assert!(target < hold, "{transcript}");
+        assert_eq!(labels_of(dir.path(), "alice"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_end_of_the_input_while_a_defeater_is_typed_writes_none() {
+        let source = |dir: &Path| {
+            fs::read_to_string(dir.join("argument/arg.inka")).expect("the source reads")
+        };
+        // The input ends at the id, in the text, and at the deadline; from
+        // a hold, at the text, where an empty line would keep its comment.
+        for input in [
+            "d\n",
+            "d\nleaf_is_assumed\n",
+            "d\nleaf_is_assumed\nnothing shows it\n",
+            "d\nleaf_is_assumed\nnothing shows it\n\n",
+            "s\nt\nleaf_is_assumed\n",
+            "s\nt\nleaf_is_assumed\n\n",
+        ] {
+            let dir = held_leaf();
+
+            let (outcome, transcript, err) = session("alice", dir.path(), false, input);
+
+            assert!(
+                matches!(outcome, Outcome::Ok),
+                "{input:?}: {transcript}{err}"
+            );
+            assert_eq!(source(dir.path()), CLAIM, "{input:?}: {transcript}");
+            assert_eq!(
+                labels_of(dir.path(), "alice"),
+                Vec::<String>::new(),
+                "{input:?}"
+            );
+            assert!(
+                !transcript.contains("wrote defeater"),
+                "{input:?}: {transcript}"
+            );
+        }
+        // Where the text or the deadline was cut off, that is said.
+        let dir = held_leaf();
+        let (_, transcript, _) = session(
+            "alice",
+            dir.path(),
+            false,
+            "d\nleaf_is_assumed\nnothing shows it\n\n",
+        );
+        assert!(
+            transcript.contains("the input ended; no defeater is written\n"),
+            "{transcript}"
+        );
+
+        // An empty line at the deadline is an answer: none.
+        let dir = held_leaf();
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            "d\nleaf_is_assumed\nnothing shows it\n\n\nq\n",
+        );
+        assert!(
+            transcript.contains("wrote defeater fiat:leaf_is_assumed"),
+            "{transcript}"
+        );
+        assert!(!source(dir.path()).contains("until:"));
+    }
+
+    #[test]
+    fn a_phase_an_until_cannot_be_written_with_is_not_offered_and_is_named() {
+        // Arrange: a phase whose name has a space.
+        let dir = held_leaf();
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            text.replace(
+                "order = [\"M0\"]",
+                "order = [\"M0\", \"phase two\", \"M2\"]",
+            ),
+        )
+        .expect("the manifest writes");
+
+        // Act: she raises a defeater, and picks the second phase on offer.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            "d\nleaf_is_assumed\nnothing shows it\n\n3\n2\nq\n",
+        );
+
+        // Assert: the phase is left out, which is said, and the numbers are
+        // those of the phases that are offered.
+        assert!(
+            transcript.contains(
+                "not offered, since an `until:` cannot be written with the name: `phase two`\n\
+                 until: [0] none  [1] M0  [2] M2\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("please answer a number from 0 to 2\n"),
+            "{transcript}"
+        );
+        let source =
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
+        assert!(source.contains("    until: M2\n"), "{source}");
+        assert!(checked(dir.path()).0);
+        assert!(formatted(dir.path()));
+    }
+
     // --- What the reading in hand says before a record is made --------------------
 
     /// As [`run_session`], with `--all` when `all`.

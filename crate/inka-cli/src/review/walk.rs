@@ -31,7 +31,7 @@ use inka_core::review::{
     self as core_review, BlockedReason, DecideError, Expected, Operation, Reviewer,
 };
 use inka_core::storage::WorkingTree;
-use inka_core::view::{Deadline, Mode};
+use inka_core::view::Mode;
 use inka_core::wire::{FailingHold, HoldData, NodeData, Status, ViewDifference};
 
 use super::single::{line_v2, remaining_holds};
@@ -115,6 +115,25 @@ enum Tried {
     Failed,
     /// The project can no longer be read as one to review.
     Lost,
+}
+
+/// What was answered about the deadline of a new defeater.
+enum Deadline {
+    /// The phase its `until:` names.
+    Phase(String),
+    /// None: it has no `until:`.
+    None,
+    /// The input ended before an answer.
+    InputEnded,
+}
+
+/// Where the walk goes after the holds on a node.
+enum Holds {
+    /// Every hold was gone through.
+    Done,
+    Quit,
+    /// The node is to be shown again before anything else.
+    Again,
 }
 
 /// What opening a session found to say.
@@ -593,7 +612,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             self.out.flush()?;
             match read_answer(self.session)? {
                 Some(line) if !line.is_empty() => lines.push(line),
-                _ => break,
+                // An empty line ends the text.
+                Some(_) => break,
+                // The end of the input ends nothing: no defeater is written
+                // from a text that was cut off.
+                None => return self.cut_off(),
             }
         }
         let description = match (lines.is_empty(), initial) {
@@ -604,7 +627,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 return Ok(None);
             }
         };
-        let until = self.deadline()?;
+        let until = match self.deadline()? {
+            Deadline::Phase(phase) => Some(phase),
+            Deadline::None => None,
+            Deadline::InputEnded => return self.cut_off(),
+        };
         Ok(Some(Written {
             id,
             description,
@@ -612,14 +639,45 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         }))
     }
 
+    /// Says that the input ended while a defeater was being typed, and
+    /// that none is written.
+    fn cut_off(&mut self) -> io::Result<Option<Written>> {
+        writeln!(self.out, "\nthe input ended; no defeater is written")?;
+        Ok(None)
+    }
+
     /// Asks which phase the `until:` of a new defeater names: one of the
-    /// project's phases, in their order, or none, which an empty answer is.
+    /// project's phases, in their order, or none, which an empty line is.
     /// The phase is chosen by its number, so one the project does not have
-    /// cannot be given. A project without phases is not asked.
-    fn deadline(&mut self) -> io::Result<Option<String>> {
-        let phases = self.reading.argument.manifest.phases.order.clone();
+    /// cannot be given. A phase whose name an `until:` cannot be written
+    /// with is not offered, and is named as left out. A project with no
+    /// phase to offer is not asked.
+    ///
+    /// The end of the input before an answer is no answer, and not the
+    /// empty one.
+    fn deadline(&mut self) -> io::Result<Deadline> {
+        let (phases, left_out): (Vec<String>, Vec<String>) = self
+            .reading
+            .argument
+            .manifest
+            .phases
+            .order
+            .iter()
+            .cloned()
+            .partition(|phase| inka_core::format::names_a_deadline(phase));
+        if !left_out.is_empty() {
+            let named: Vec<String> = left_out
+                .iter()
+                .map(|phase| format!("`{}`", sanitize(phase)))
+                .collect();
+            writeln!(
+                self.out,
+                "not offered, since an `until:` cannot be written with the name: {}",
+                named.join(", ")
+            )?;
+        }
         if phases.is_empty() {
-            return Ok(None);
+            return Ok(Deadline::None);
         }
         let choices: Vec<String> = std::iter::once("[0] none".to_owned())
             .chain(
@@ -633,14 +691,16 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         loop {
             write!(self.out, "until (a number; none when empty) > ")?;
             self.out.flush()?;
-            let Some(answer) = read_answer(self.session)?.filter(|answer| !answer.is_empty())
-            else {
-                return Ok(None);
+            let Some(answer) = read_answer(self.session)? else {
+                return Ok(Deadline::InputEnded);
             };
+            if answer.is_empty() {
+                return Ok(Deadline::None);
+            }
             match answer.parse::<usize>() {
-                Ok(0) => return Ok(None),
+                Ok(0) => return Ok(Deadline::None),
                 Ok(chosen) if chosen <= phases.len() => {
-                    return Ok(Some(phases[chosen - 1].clone()));
+                    return Ok(Deadline::Phase(phases[chosen - 1].clone()));
                 }
                 _ => writeln!(
                     self.out,
@@ -979,20 +1039,20 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 }
             }
             // Steps 3 and 4: each hold already in force on the node.
-            let (flow, turned) = self.holds_on(id, placed, &mut passed)?;
-            if flow == Flow::Quit {
-                return Ok(Flow::Quit);
+            match self.holds_on(id, placed, &mut passed, shown.expected())? {
+                Holds::Quit => return Ok(Flow::Quit),
+                // A hold was turned into a defeater, or was to be: the
+                // local view is not, or may not be, the one on screen. It
+                // is shown again, with the defeater in it when one was
+                // written, and the judgement is asked again first —
+                // whatever it was before, and also when there was none.
+                Holds::Again => continue,
+                Holds::Done => {}
             }
             // Step 5: the accept or the resolved, when no hold is left.
             let Judgement::Approve { comment } = judgement else {
                 return Ok(Flow::On);
             };
-            // A hold was turned into a defeater: the local view is not the
-            // one the judgement was made on. It is shown again with the
-            // defeater in it, and the judgement asked again first.
-            if turned {
-                continue;
-            }
             let label = shown.side.map_or(Label::Accept, Label::approval_on);
             // The holds were gone through on readings taken after the
             // target was shown. What was recorded there stays; the approval
@@ -1090,14 +1150,17 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// the session started and is not asked about here; left in force, it
     /// still keeps an approval from being recorded.
     ///
-    /// Returns, with where the walk goes, whether a hold was turned into a
-    /// defeater, which changes the local view of the node.
+    /// `shown` is what the reviewer was shown of the node: a defeater a
+    /// hold is turned into is written on the node as that, and on nothing
+    /// they have not seen. After a conversion, recorded or not, the node
+    /// is to be shown again.
     fn holds_on(
         &mut self,
         id: &str,
         placed: Option<RecordId>,
         passed: &mut HashSet<String>,
-    ) -> io::Result<(Flow, bool)> {
+        shown: Expected,
+    ) -> io::Result<Holds> {
         let placed = placed.map(|placed| placed.to_string());
         let asked: Vec<String> = self
             .holds_in_force(id)
@@ -1107,7 +1170,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .filter(|hold| !passed.contains(&hold.id))
             .map(|hold| hold.id)
             .collect();
-        let mut turned = false;
         for asked in asked {
             passed.insert(asked.clone());
             while let Some(hold) = self
@@ -1147,39 +1209,28 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                         let Some(written) = self.new_defeater(Some(&hold.comment))? else {
                             break;
                         };
-                        // The node as the reading in hand has it: its hash,
-                        // and its side.
-                        let shown = self
-                            .reading
-                            .page
-                            .snapshot
-                            .nodes
-                            .iter()
-                            .find(|node| node.id == id);
-                        let expected = Expected {
-                            view_hash: shown.and_then(hash_of),
-                            side: shown.and_then(|node| node.side).flatten(),
-                        };
-                        match self.raise(id, written, expected, Some(named))? {
-                            Tried::Recorded(_) => {
-                                turned = true;
-                                break;
+                        match self.raise(id, written, shown, Some(named))? {
+                            Tried::Lost => return Ok(Holds::Quit),
+                            Tried::Recorded(_) => return Ok(Holds::Again),
+                            // Not recorded: the node is shown again, and
+                            // this hold after it.
+                            _ => {
+                                passed.remove(&asked);
+                                return Ok(Holds::Again);
                             }
-                            Tried::Lost => return Ok((Flow::Quit, turned)),
-                            _ => continue,
                         }
                     }
                     's' => break,
-                    _ => return Ok((Flow::Quit, turned)),
+                    _ => return Ok(Holds::Quit),
                 };
                 match self.record(operation, None)? {
                     Tried::Again => {}
-                    Tried::Lost => return Ok((Flow::Quit, turned)),
+                    Tried::Lost => return Ok(Holds::Quit),
                     _ => break,
                 }
             }
         }
-        Ok((Flow::On, turned))
+        Ok(Holds::Done)
     }
 
     /// Step 1, its first half: shows the target `id` as the reading in hand
@@ -1395,12 +1446,12 @@ fn difference(changed: &ViewDifference) -> Vec<String> {
         lines.extend(line_by_line(&description.before, &description.now));
     }
     if let Some(deadline) = &changed.deadline {
-        let until = |deadline: &Option<Deadline>| {
+        let until = |deadline: &Option<inka_core::view::Deadline>| {
             deadline
                 .as_ref()
                 .map_or_else(|| "none".to_owned(), |deadline| deadline.until.clone())
         };
-        let promote = |deadline: &Option<Deadline>| {
+        let promote = |deadline: &Option<inka_core::view::Deadline>| {
             deadline
                 .as_ref()
                 .and_then(|deadline| deadline.promote)
