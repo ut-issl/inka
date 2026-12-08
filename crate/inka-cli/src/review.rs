@@ -353,6 +353,32 @@ impl Reading {
         })
     }
 
+    /// The target named `id` as this reading has it — its place in the
+    /// queue and its node — or `None` when it takes no decision in it.
+    fn target(&self, id: &str) -> Option<(&QueueItem, &ViewNode)> {
+        let item = self
+            .page
+            .queue
+            .items
+            .iter()
+            .find(|item| item.id == id && item.state.takes_decision())?;
+        Some((item, self.argument.view.node(id)?))
+    }
+
+    /// Records the answer of the reviewer of `request` on `item`, a target
+    /// of this reading, through this reading.
+    fn record(
+        &self,
+        request: &Request,
+        item: &QueueItem,
+        label: ReviewLabel,
+        comment: Option<String>,
+        session: &mut Session<'_>,
+    ) -> Result<(), DecideError> {
+        let context = self.reviewer(request);
+        write_record(&context, &self.argument, item, label, comment, session)
+    }
+
     /// The reviewer of `request`, recording through this reading.
     fn reviewer<'a>(&'a self, request: &'a Request) -> Reviewer<'a> {
         Reviewer {
@@ -479,17 +505,12 @@ fn interactive(
     let screen = session.screen;
     // What no target shows comes first: a hold that fails the overall
     // result is said before anything is asked.
-    let failing = first
-        .page
-        .snapshot
-        .failing_holds
-        .clone()
-        .unwrap_or_default();
+    let failing = first.page.snapshot.failing_holds.as_deref();
     // The targets still to walk, and those of the walk that still take a
     // decision, shown or not: a target that was skipped is one of them
     // until something settles it.
     let mut remaining: VecDeque<(Mode, String)> =
-        open_walk(&first.page.queue, &failing, screen, out)?.into();
+        open_walk(&first.page.queue, failing.unwrap_or_default(), screen, out)?.into();
     if remaining.is_empty() {
         return Ok(Outcome::Ok);
     }
@@ -506,18 +527,8 @@ fn interactive(
         // One target, until its decision is recorded, given up or fails.
         loop {
             let view = &reading.argument.view;
-            let current = reading
-                .page
-                .queue
-                .items
-                .iter()
-                .find(|item| item.id == id && item.state.takes_decision());
-            let (Some(item), Some(node)) = (current, view.node(&id)) else {
-                writeln!(
-                    out,
-                    "{} needs no decision any more",
-                    screen.target(mode, &id)
-                )?;
+            let Some((item, node)) = reading.target(&id) else {
+                writeln!(out, "{}", settled_line(mode, &id, screen))?;
                 open.remove(&id);
                 break;
             };
@@ -534,23 +545,12 @@ fn interactive(
                     Asked::Quit => break 'walk,
                 }
             };
-            let context = reading.reviewer(request);
-            let outcome = write_record(
-                &context,
-                &reading.argument,
-                item,
-                label,
-                comment.clone(),
-                session,
-            );
+            let outcome = reading.record(request, item, label, comment.clone(), session);
             let again = match &outcome {
                 Ok(()) => {
                     let word = label_word(view, &node.id, label);
-                    writeln!(
-                        out,
-                        "{}",
-                        recorded_line(label, word, node.mode, &node.id, screen)
-                    )?;
+                    let line = recorded_line(label, word, node.mode, &node.id, screen);
+                    writeln!(out, "{line}")?;
                     recorded += 1;
                     false
                 }
@@ -561,24 +561,18 @@ fn interactive(
                 Err(DecideError::Refused(refusal @ Refusal::CommentRequiredAgain { .. }))
                     if comment.is_none() =>
                 {
-                    writeln!(out, "{}", sanitize(&refusal.to_string()))?;
-                    let reason = prompt_comment(session, "a further record must say why", out)?;
-                    if reason.is_none() {
-                        writeln!(out, "no comment given; skipped")?;
+                    let Some(reason) = ask_reason(refusal, session, out)? else {
                         break;
-                    }
-                    again_with = Some((label, reason));
+                    };
+                    again_with = Some((label, Some(reason)));
                     continue;
                 }
                 Err(error) if has_changed(error) => {
                     // Not a failure: nothing was recorded on what is no
                     // longer there, and the target is shown again as it is.
-                    writeln!(
-                        out,
-                        "{}; showing {} again as it reads now",
-                        sanitize(&error.to_string()),
-                        screen.target(node.mode, &node.id)
-                    )?;
+                    let target = screen.target(node.mode, &node.id);
+                    let said = sanitize(&error.to_string());
+                    writeln!(out, "{said}; showing {target} again as it reads now")?;
                     true
                 }
                 Err(error) => {
@@ -609,16 +603,36 @@ fn interactive(
             break;
         }
     }
+    let left = open.len();
     writeln!(
         out,
-        "decisions recorded: {recorded}; targets remaining: {}",
-        open.len()
+        "decisions recorded: {recorded}; targets remaining: {left}"
     )?;
     Ok(if failed == 0 {
         Outcome::Ok
     } else {
         Outcome::Failed
     })
+}
+
+/// Says that a record was refused for want of a reason, and asks for the
+/// reason: `None`, said too, when none is given.
+fn ask_reason(
+    refusal: &Refusal,
+    session: &mut Session<'_>,
+    out: &mut impl Write,
+) -> io::Result<Option<String>> {
+    writeln!(out, "{}", sanitize(&refusal.to_string()))?;
+    let reason = prompt_comment(session, "a further record must say why", out)?;
+    if reason.is_none() {
+        writeln!(out, "no comment given; skipped")?;
+    }
+    Ok(reason)
+}
+
+/// What is said of a target that no longer takes a decision.
+fn settled_line(mode: Mode, id: &str, screen: Screen) -> String {
+    format!("{} needs no decision any more", screen.target(mode, id))
 }
 
 /// Brings the targets still to walk up to `queue`, the queue as the project
@@ -651,11 +665,7 @@ fn settle(
         if actionable.contains(id.as_str()) {
             kept.push_back((mode, id));
         } else {
-            writeln!(
-                out,
-                "{} needs no decision any more",
-                screen.target(mode, &id)
-            )?;
+            writeln!(out, "{}", settled_line(mode, &id, screen))?;
         }
     }
     *remaining = kept;
