@@ -96,8 +96,9 @@ pub enum Operation {
 /// An operation given whole on the command line was chosen on nothing that
 /// was shown, and names neither. What was shown is the two together: in a
 /// project of format 2 a hash without the side it was shown on is refused,
-/// since half of what was judged would go unchecked. A project of format 1
-/// has no sides: there the hash stands alone, and a side is refused.
+/// and so is a side without the hash, since half of what was judged would
+/// go unchecked. A project of format 1 has no sides: there the hash stands
+/// alone, and a side is refused.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Expected {
     /// The hash of the local view that was shown.
@@ -182,6 +183,14 @@ pub enum Refusal {
          node states the side with the view hash that was shown"
     )]
     SideMissing { id: String },
+    /// A side was stated for a node with no view hash: the other half of
+    /// what was shown is missing, and the text that was judged is not
+    /// identified.
+    #[error(
+        "the view hash `{id}` was shown with is missing: in a project of format 2 a decision on \
+         a node states the view hash with the side that was shown"
+    )]
+    HashMissing { id: String },
     /// A side was stated in a project of format 1, which has none.
     #[error("a project of format 1 has no sides: `side` does not belong in a decision on it")]
     SideInFormat1,
@@ -340,6 +349,15 @@ impl<S> State<'_, S> {
         expected: Expected,
     ) -> Result<(Record, crate::hash::StoredView), DecideError> {
         let node = self.node(target)?;
+        // What was shown is the hash and the side, both or neither. A side
+        // alone says nothing of the text that was judged, and is not taken
+        // as if the hash had been checked.
+        if expected.side.is_some() && expected.view_hash.is_none() {
+            return Err(Refusal::HashMissing {
+                id: node.id.clone(),
+            }
+            .into());
+        }
         // Checked where the hash is, and answered the same way: the node on
         // the other side is not the one that was shown, and the label an
         // approval would take there is not the one that was chosen.

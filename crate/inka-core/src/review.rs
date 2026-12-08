@@ -525,16 +525,26 @@ fn held_texts(
     let Records::V2(records) = records else {
         return HashMap::new();
     };
+    let held = holds_by_id(records);
     evaluation
         .holds
         .iter()
         .filter_map(|hold| {
-            let record = records
-                .iter()
-                .find(|record| record.id().to_string() == hold.id)?;
+            let record = held.get(&hold.id)?;
             let view = records::load_view_with(records_dir, record.view_hash(), reader).ok()??;
             Some((hold.id.clone(), view))
         })
+        .collect()
+}
+
+/// The hold records of `records` by their identifier, as a page spells it.
+/// The identifier of a record is a hash over the whole of it: it is worked
+/// out once for each hold here, and not again for every hold looked up.
+fn holds_by_id(records: &[v2::Record]) -> HashMap<String, &v2::Record> {
+    records
+        .iter()
+        .filter(|record| record.label() == v2::Label::Hold)
+        .map(|record| (record.id().to_string(), record))
         .collect()
 }
 

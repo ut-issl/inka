@@ -1223,7 +1223,8 @@ fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_
     };
 
     // Act: the accept that was chosen on the pro side.
-    let error = try_with(&reading_of(&storage), on(Some(Side::Pro)))
+    let reading = reading_of(&storage);
+    let error = try_with(&reading, on(Some(Side::Pro)))
         .expect_err("the node is not on the side it was shown on");
 
     // Assert: it is answered as a node that changed, and nothing is
@@ -1240,7 +1241,8 @@ fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_
         error.to_string(),
         "`leaf` has changed since it was shown: it was on the pro side and is now on the con side"
     );
-    assert_eq!(every_content(&storage), before);
+    // What the operation was given holds what the project held.
+    assert_eq!(every_content(&reading), before);
 
     // A hash with no side is half of what was shown: it is refused, and
     // nothing is written, whatever side the node is on.
@@ -1262,6 +1264,35 @@ fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_
         assert_eq!(every_content(&reading), every_content(storage));
     }
 
+    // A side with no hash is the other half alone: it is refused too, and
+    // nothing is written — also when the side is the one the node is on,
+    // where the side would be found right and the text left unchecked.
+    for (storage, side) in [
+        (&storage, Side::Con),
+        (&storage, Side::Pro),
+        (&shown, Side::Pro),
+    ] {
+        let reading = reading_of(storage);
+        let alone = Expected {
+            view_hash: None,
+            side: Some(side),
+        };
+        let error = try_with(&reading, alone).expect_err("the hash is not stated");
+        assert!(
+            matches!(
+                &error,
+                DecideError::Refused(Refusal::HashMissing { id }) if id == "leaf"
+            ),
+            "{error}"
+        );
+        assert_eq!(
+            error.to_string(),
+            "the view hash `leaf` was shown with is missing: in a project of format 2 a decision \
+             on a node states the view hash with the side that was shown"
+        );
+        assert_eq!(every_content(&reading), every_content(storage));
+    }
+
     // The side it is on now is taken; and an operation chosen on nothing
     // that was shown — given whole on the command line — names neither.
     let reading = reading_of(&storage);
@@ -1269,6 +1300,37 @@ fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_
     assert!(matches!(written, Records::V2(records) if records[0].label() == Label::Resolved));
     let written = try_with(&reading_of(&shown), Expected::default()).expect("nothing was shown");
     assert!(matches!(written, Records::V2(records) if records[0].label() == Label::Accept));
+}
+
+#[test]
+fn a_request_that_states_a_side_and_no_view_hash_is_refused_and_writes_nothing() {
+    // Arrange: a node on the con side, and a request that names it with
+    // the side it is on and no hash.
+    let storage = project(2, AS_DEFEATER);
+    let before = every_content(&storage);
+    let reading = reading_of(&storage);
+    let request = r#"{"target":"leaf","view_hash":null,"side":"con","decision":{"label":"approve","comment":null}}"#;
+
+    // Act
+    let answer = wire::decide_with(
+        &reading,
+        Path::new(PROJECT),
+        "alice",
+        None,
+        serde_json::from_str(request).expect("a request"),
+        instant(1),
+    );
+
+    // Assert: the side would be found right, and the text was not
+    // identified: nothing is recorded on it.
+    assert_eq!(
+        answer,
+        DecisionResponse::Refused {
+            message: "a decision on a node names the node and the view hash that was shown"
+                .to_owned()
+        }
+    );
+    assert_eq!(every_content(&reading), before);
 }
 
 #[test]
