@@ -319,6 +319,12 @@ pub(crate) fn raise<S: Storage>(
         })?;
     // What was shown is the hash and the side, here as for a judgement:
     // one without the other is refused.
+    if expected.side.is_some() && expected.view_hash.is_none() {
+        return Err(Refusal::HashMissing {
+            id: attacked.id.clone(),
+        }
+        .into());
+    }
     if expected.view_hash.is_some() && expected.side.is_none() {
         return Err(Refusal::SideMissing {
             id: attacked.id.clone(),

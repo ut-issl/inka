@@ -404,6 +404,20 @@ fn a_defeater_that_cannot_be_written_as_asked_writes_nothing() {
         ),
         Err(DecideError::Refused(Refusal::SideMissing { .. }))
     ));
+    // And so is the side without the hash, also when it is the node's.
+    assert!(matches!(
+        raise(
+            &storage,
+            "alice",
+            Expected {
+                view_hash: None,
+                side: Some(Side::Pro),
+            },
+            &defeater("leaf", "x", "text"),
+            2
+        ),
+        Err(DecideError::Refused(Refusal::HashMissing { .. }))
+    ));
     assert_eq!(everything(&storage), before);
 
     // A project of format 1 has no defeaters.
@@ -510,8 +524,13 @@ fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on()
         frontend: Frontend::Review,
     };
     let before = everything(&storage);
+    // What was shown is the hash and the side together.
+    let node = argument.view.node("doubt").expect("the node");
+    let hash = inka_core::hash::LocalView::of_node(&argument.view, node, None)
+        .expect("a local view")
+        .view_hash();
     let on = |side: Side| Expected {
-        view_hash: None,
+        view_hash: Some(hash),
         side: Some(side),
     };
     let raised = || {
