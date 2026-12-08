@@ -817,6 +817,12 @@ pub(crate) fn ancestors(view: &ArgumentView, id: &str) -> Vec<[String; 2]> {
 ///
 /// A refused operation writes nothing.
 ///
+/// The function is given the project it applies the operation to: where it
+/// is, `project_dir`, and `argument`, as it was read through the reviewer's
+/// storage. An operation that records a judgement reads the argument only;
+/// one that writes to the argument itself needs its files, and there is one
+/// function for both.
+///
 /// With `expected`, an operation on a node is recorded only if that is still
 /// the node's current hash — the guard a caller needs when the content was
 /// shown at one moment and judged at a later one.
@@ -829,6 +835,29 @@ pub(crate) fn ancestors(view: &ArgumentView, id: &str) -> Vec<[String; 2]> {
 /// current hash, and otherwise whatever [`current_hash`],
 /// [`record_decision`] or [`recording::apply`] return.
 pub fn apply<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
+    project_dir: &Path,
+    argument: &Argument,
+    expected: Option<ViewHash>,
+    operation: Operation,
+    timestamp: Timestamp,
+) -> Result<Records, DecideError> {
+    // No operation writes to the argument yet: every one of them is
+    // decided on the argument as it was read.
+    let _ = project_dir;
+    judge(
+        reviewer,
+        &argument.view,
+        &argument.evidence,
+        expected,
+        operation,
+        timestamp,
+    )
+}
+
+/// [`apply`] for an operation that records a judgement and leaves the
+/// argument as it is: it is decided on the view and the evidence alone.
+fn judge<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     view: &ArgumentView,
     evidence: &EvidenceSet,
@@ -906,7 +935,7 @@ pub fn decide<S: Storage>(
             comment: Some(comment),
         },
     };
-    let written = apply(reviewer, view, evidence, expected, operation, timestamp)?;
+    let written = judge(reviewer, view, evidence, expected, operation, timestamp)?;
     // What the callers of this function read of a record is what the two
     // versions share.
     let record = match written {

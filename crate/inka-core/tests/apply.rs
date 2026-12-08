@@ -86,8 +86,8 @@ fn apply(
     };
     review::apply(
         &reviewer,
-        &argument.view,
-        &argument.evidence,
+        Path::new(PROJECT),
+        &argument,
         expected,
         operation,
         instant(second),
@@ -453,8 +453,8 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
     storage.put(store.join("note.txt"), "left by someone else\n");
     let error = review::apply(
         &reviewer,
-        &loaded.view,
-        &loaded.evidence,
+        Path::new(PROJECT),
+        &loaded,
         None,
         approve("leaf"),
         instant(1),

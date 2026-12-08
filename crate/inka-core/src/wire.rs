@@ -508,8 +508,8 @@ pub fn decide_with<S: Storage>(
     };
     match review::apply(
         &reviewer,
-        &argument.view,
-        &argument.evidence,
+        project_dir,
+        &argument,
         expected,
         operation,
         timestamp,
