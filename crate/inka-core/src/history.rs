@@ -17,15 +17,21 @@
 //! nothing else: a carriage return is part of the line. What no commit holds
 //! is not looked at, and neither is the index.
 //!
+//! That is one step, the last. [`check_since`] makes the comparison of a
+//! commit with its parents for every commit of a range, so that a line
+//! removed several commits ago is seen: what a shared branch runs on the
+//! commits of a pull request.
+//!
 //! The history is read through the storage interface
-//! ([`ReadText::committed`]); this module only compares.
+//! ([`ReadText::committed`], [`ReadText::committed_since`]); this module only
+//! compares.
 
 use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::records::{RECORDS_DIR, VIEWS_DIR, without_carriage_returns};
-use crate::storage::{ReadText, Unread};
+use crate::storage::{RangeError, ReadText, Unread};
 
 /// One thing a commit holds that is not as it was in what follows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -346,6 +352,128 @@ fn lost_to_both(
         .collect()
 }
 
+/// One thing a parent of a commit of a range holds that the commit does
+/// not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Removed {
+    /// The short id of the commit that lacks it.
+    pub commit: String,
+    /// The file, by the path the core forms for it.
+    pub path: PathBuf,
+    /// What of the file it is, a line by its number in the parent's file.
+    pub what: What,
+    /// The short id of the parent commit that holds it.
+    pub parent: String,
+}
+
+impl fmt::Display for Removed {
+    /// As a [`Missing`] of a parent commit, with the commit where that one
+    /// has `HEAD`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (path, parent, commit) = (self.path.display(), &self.parent, &self.commit);
+        match self.what {
+            What::Line(line) => write!(
+                f,
+                "{path}: line {line} of parent commit {parent} is missing from commit {commit}"
+            ),
+            What::View => write!(
+                f,
+                "{path}: the stored view of parent commit {parent} is removed or changed in \
+                 commit {commit}"
+            ),
+            What::Link => write!(
+                f,
+                "{path}: a symbolic link in commit {commit}: a record file committed as a \
+                 symbolic link cannot be checked against the history; commit the file itself"
+            ),
+            What::LinkedDirectory => write!(
+                f,
+                "{path}: a symbolic link in commit {commit}: a directory of records committed \
+                 as a symbolic link cannot be checked against the history; commit the directory \
+                 itself"
+            ),
+            // Of the working tree alone, which a range does not look at.
+            What::LineEndings => write!(f, "{path}: CRLF line endings"),
+        }
+    }
+}
+
+/// A range of the history that was read, and what its commits removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Checked {
+    /// The short id of the commit the range starts after.
+    pub since: String,
+    /// The short id of the commit the range ends with: `HEAD`.
+    pub head: String,
+    /// Everything a commit of the range lacks of what a parent of it holds:
+    /// the commits oldest first, and for each the files, then the lines,
+    /// then the parents. Empty when the check holds.
+    pub removed: Vec<Removed>,
+}
+
+/// Holds every commit after `since` up to `HEAD` against its parents, as
+/// [`check`] holds `HEAD` against its own, for what they have under
+/// the records directory of the project of format 2 at `project_dir`.
+/// `since` itself is not checked, and neither is the working tree.
+///
+/// # Errors
+///
+/// Returns the reason the range cannot be read: `since` names no commit or
+/// is no ancestor of `HEAD`, or a commit of the range or a parent of one
+/// cannot be read. The check is then not made.
+pub fn check_since(
+    project_dir: &Path,
+    reader: &dyn ReadText,
+    since: &str,
+) -> Result<Checked, RangeError> {
+    let records_dir = project_dir.join(RECORDS_DIR);
+    let range = reader.committed_since(project_dir, Path::new(RECORDS_DIR), since)?;
+    let mut removed = Vec::new();
+    for step in &range.steps {
+        let mut of_step = Vec::new();
+        for (order, parent) in step.committed.parents.iter().enumerate() {
+            for (path, before) in &parent.files {
+                let Some(kind) = kind_of(&records_dir, path) else {
+                    continue;
+                };
+                let after = step.committed.head.get(path).map(Vec::as_slice);
+                let found: Vec<What> = match kind {
+                    Kind::View if after == Some(before) => Vec::new(),
+                    Kind::View => vec![What::View],
+                    Kind::Records => {
+                        let before = lines(before);
+                        let lost = lost(&before, &lines(after.unwrap_or_default()));
+                        (0..before.len())
+                            .filter(|index| lost[*index])
+                            .map(|index| What::Line(index + 1))
+                            .collect()
+                    }
+                };
+                of_step.extend(found.into_iter().map(|what| {
+                    (
+                        order,
+                        Removed {
+                            commit: step.id.clone(),
+                            path: path.clone(),
+                            what,
+                            parent: parent.id.clone(),
+                        },
+                    )
+                }));
+            }
+        }
+        of_step.sort_by(|(left_order, left), (right_order, right)| {
+            (&left.path, left.what, left_order).cmp(&(&right.path, right.what, right_order))
+        });
+        removed.extend(of_step.into_iter().map(|(_, removed)| removed));
+    }
+    Ok(Checked {
+        since: range.since,
+        head: range.head,
+        removed,
+    })
+}
+
 /// What a file under the records directory is to the check.
 enum Kind {
     /// One approver's records: a file directly in the directory, named
@@ -522,7 +650,7 @@ mod tests {
 
     use std::collections::{BTreeMap, BTreeSet};
 
-    use crate::storage::{Committed, InMemory, Parent};
+    use crate::storage::{Committed, InMemory, Parent, Range, Step};
 
     const ALICE: &str = "project/records/alice.jsonl";
     const VIEW: &str = "project/records/views/ab.json";
@@ -1215,5 +1343,135 @@ mod tests {
         assert_eq!(check(Path::new("project"), &storage), Err(Unread::NotKept));
         storage.set_history(Err(Unread::Parent));
         assert_eq!(check(Path::new("project"), &storage), Err(Unread::Parent));
+    }
+
+    fn step(id: &str, parents: Vec<Parent>, held: &[(&str, &str)]) -> Step {
+        Step {
+            id: id.to_owned(),
+            committed: Committed {
+                head: files(held),
+                links: BTreeSet::new(),
+                parents,
+            },
+        }
+    }
+
+    fn checked_since(steps: Vec<Step>) -> Vec<String> {
+        let storage = InMemory::new();
+        storage.set_range(Ok(Range {
+            since: "0000000".to_owned(),
+            head: "9999999".to_owned(),
+            steps,
+        }));
+        let checked =
+            check_since(Path::new("project"), &storage, "base").expect("the range is read");
+        assert_eq!(checked.since, "0000000");
+        assert_eq!(checked.head, "9999999");
+        checked
+            .removed
+            .iter()
+            .map(|removed| removed.to_string().replace('\\', "/"))
+            .collect()
+    }
+
+    #[test]
+    fn a_range_whose_commits_only_append_holds() {
+        let steps = vec![
+            step(
+                "aaaaaaa",
+                vec![parent("0000000", &[(ALICE, "one\n")])],
+                &[(ALICE, "one\ntwo\n")],
+            ),
+            step(
+                "bbbbbbb",
+                vec![parent("aaaaaaa", &[(ALICE, "one\ntwo\n"), (VIEW, "{}\n")])],
+                &[(ALICE, "one\ntwo\nthree\n"), (VIEW, "{}\n")],
+            ),
+        ];
+
+        assert_eq!(checked_since(steps), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_commit_in_the_middle_of_a_range_that_removes_a_line_is_named() {
+        // Arrange: the second commit removes a line and a view; the third
+        // puts neither back, and is not at fault.
+        let steps = vec![
+            step(
+                "aaaaaaa",
+                vec![parent("0000000", &[(ALICE, "one\n")])],
+                &[(ALICE, "one\ntwo\n")],
+            ),
+            step(
+                "bbbbbbb",
+                vec![parent("aaaaaaa", &[(ALICE, "one\ntwo\n"), (VIEW, "{}\n")])],
+                &[(ALICE, "two\n")],
+            ),
+            step(
+                "ccccccc",
+                vec![parent("bbbbbbb", &[(ALICE, "two\n")])],
+                &[(ALICE, "two\nthree\n")],
+            ),
+        ];
+
+        // Act / Assert
+        assert_eq!(
+            checked_since(steps),
+            [
+                "project/records/alice.jsonl: line 1 of parent commit aaaaaaa is missing from \
+                 commit bbbbbbb",
+                "project/records/views/ab.json: the stored view of parent commit aaaaaaa is removed \
+                 or changed in commit bbbbbbb",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_commit_with_something_removed_is_reported_oldest_first_with_every_parent() {
+        // Arrange: a commit that removes a line, and a later merge that
+        // drops what its second parent added.
+        let steps = vec![
+            step(
+                "bbbbbbb",
+                vec![parent("aaaaaaa", &[(ALICE, "one\ntwo\n")])],
+                &[(ALICE, "one\n")],
+            ),
+            step(
+                "ddddddd",
+                vec![
+                    parent("bbbbbbb", &[(ALICE, "one\n")]),
+                    parent("ccccccc", &[(ALICE, "one\nthree\n")]),
+                ],
+                &[(ALICE, "one\n")],
+            ),
+        ];
+
+        // Act / Assert
+        assert_eq!(
+            checked_since(steps),
+            [
+                "project/records/alice.jsonl: line 2 of parent commit aaaaaaa is missing from \
+                 commit bbbbbbb",
+                "project/records/alice.jsonl: line 2 of parent commit ccccccc is missing from \
+                 commit ddddddd",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_range_that_cannot_be_read_is_an_error_with_its_reason() {
+        // Arrange
+        let storage = InMemory::new();
+        let check = || check_since(Path::new("project"), &storage, "base");
+
+        // Act / Assert
+        assert_eq!(check(), Err(RangeError::Unread(Unread::NotKept)));
+        storage.set_range(Err(RangeError::NotAnAncestor));
+        assert_eq!(check(), Err(RangeError::NotAnAncestor));
+        storage.set_range(Err(RangeError::Commit("aaaaaaa".to_owned())));
+        assert_eq!(
+            check().expect_err("the range is not read").to_string(),
+            "commit aaaaaaa or a parent of it cannot be read"
+        );
     }
 }

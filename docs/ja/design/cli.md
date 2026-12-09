@@ -450,6 +450,40 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 - `inka eval --json` は、どちらだったかを `total` のあとの `history_check` に出力する。値は `"made"` か
   `"not made"` である。フォーマット 1 のプロジェクトでは、このキーを出力しない。
 
+### `--since` でコミットの範囲を検査する
+
+上の検査が比べるのは 1 段だけである。HEAD の親より前のコミットで消された行は検出できない。
+`inka eval --since <commit>` は、まず `<commit>` より後から HEAD までのコミットのそれぞれを、その親と
+比べる。`<commit>` そのものは検査しない。そのあと、このフラグがないときと同じように評価する。CI では、
+履歴をすべて取得した clone の上で、プルリクエストのコミットに対してこれを実行する。
+`inka eval --since <プルリクエストのベースのコミット>` である。
+
+- `<commit>` は git がコミットを指定する書き方で指定する。id、ブランチ、`HEAD~3` などである。HEAD の
+  祖先でなければならない。
+- 範囲のコミットのうち、親が持っているものを欠いているコミットをすべて、古い順に報告する。欠けている
+  もの 1 つにつき `error:` の 1 行で、形は 1 段の検査と同じだが、HEAD の位置にそのコミットが入る。
+  `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from commit 3c4d5e6` と
+  `error: records/views/<hash>.json: the stored view of parent commit 1a2b3c4 is removed or changed in commit
+  3c4d5e6` である。マージの親はすべて比べる。標準出力には何も出力せず、コマンドは 1 で終了する。
+- 範囲を読めないこともエラーであり、1 で終了してレポートを出力しない。1 段の検査が警告にとどめるのとは
+  異なる。
+  - ``error: the records cannot be checked since `main`: it names no commit in the repository``
+  - ``error: the records cannot be checked since `main`: it is not an ancestor of HEAD``
+  - ``error: the records cannot be checked since `main`: commit 3c4d5e6 or a parent of it cannot be read``。
+    範囲の手前まで届いていない浅い clone がこれにあたる
+  - ``error: the records cannot be checked since `main`: the project is not in a git repository``
+  - ``error: the records cannot be checked since `main`: `git` cannot be run``
+- 範囲に問題がなければ、範囲については何も出力せず、評価が続く。HEAD と作業ツリーの検査もそこで行う。
+  出力と終了コードは、フラグのない `inka eval` と同じである。
+- `--since` は `--json` とも `--tag` とも併用できる。このとき `inka eval --json` は、`history_check` の
+  あとに `history_range` を出力する。範囲の起点のコミットと終点のコミットの短い id である。
+  `{"since": "1a2b3c4", "head": "9f8e7d6"}`。`--since` がなければ、このキーを出力しない。
+- フォーマット 1 のプロジェクトでは、このフラグを拒否する。``error: a project of format 1 has no records
+  to check against the history: `--since` is for a project of format 2`` である。
+- 範囲の検査が比べるのは、いまあるコミットである。rebase や force push で書き換えられたブランチには、
+  それまであったコミットがもうないので、それらが持っていたものは何とも比べない。これはホスティング
+  サービスのブランチ保護に任せる。
+
 ## タグで絞り込む
 
 `inka eval` と `inka review`(一覧と対話的なレビュー)の `--tag <tag>` は、一覧する対象と辿る対象を絞り込む。

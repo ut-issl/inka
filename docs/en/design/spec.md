@@ -847,7 +847,28 @@ record can be written.
   `inka eval --since <commit>` makes the same check for every commit from the
   given one to HEAD, and a shared branch is protected by running it in CI over
   the commits of every pull request: each step onto the branch is then checked
-  once, when it is made.
+  once, when it is made. In detail:
+  - The range. Every commit after the given one up to HEAD is compared with
+    its parents, every parent of a merge; the given commit itself is not
+    checked. It must be an ancestor of HEAD. Only the commits that change
+    something under `records/` are read, since no other can have removed
+    anything.
+  - What is reported. Every commit of the range that lacks what a parent of
+    it holds, oldest first, with what is missing as the check of one step
+    names it. The evaluation stops there. When the range is clean, the
+    ordinary evaluation follows, with its own check of HEAD and the working
+    tree.
+  - Not made. Under `--since` a range that cannot be read is an error, not a
+    warning, since a check asked for and not made would pass unseen in CI: a
+    commit that is not in the repository, one that is no ancestor of HEAD, a
+    shallow clone that lacks a commit of the range or a parent of one, no
+    repository, no `git`.
+  - What it does not see. The check compares the commits that are there. A
+    branch rewritten by a rebase or a force push no longer has the commits
+    that were there before, and nothing is compared with them: keeping a
+    shared branch from being rewritten is left to the branch protection of
+    the hosting service.
+  - Format 1. `--since` is refused on a project of format 1.
 - A shared record is a line in a commit on a shared branch. Its finality rests
   on git and on the branch protection of the hosting service.
 

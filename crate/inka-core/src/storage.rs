@@ -30,7 +30,8 @@
 //! under a directory, next to the reads of the files, so that every caller
 //! that already holds a reader can reach it. The two implementations over
 //! the working tree answer it by running `git`; the one in memory answers
-//! with the history a test gave it. What is done with the answer — the check
+//! with the history a test gave it. [`ReadText::committed_since`] gives the
+//! same for each commit of a range, in the same way. What is done with the answer — the check
 //! of record lines against the history — is the core's ([`crate::history`]).
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -137,6 +138,70 @@ pub trait ReadText {
         let _ = (project, dir);
         Err(Unread::NotKept)
     }
+
+    /// What the history of the project at `project` holds under `dir`, a
+    /// directory named by its path inside the project, in the commits after
+    /// `since` up to `HEAD`: each commit of that range that changes
+    /// something under the directory, oldest first, with its parents, as
+    /// [`ReadText::committed`] gives `HEAD` with its own. `since` is a
+    /// commit as the history names one, and is itself not part of the
+    /// range.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the range cannot be read ([`RangeError`]). An
+    /// implementation that keeps no history returns [`Unread::NotKept`] in
+    /// it, which is what this default does.
+    fn committed_since(
+        &self,
+        project: &Path,
+        dir: &Path,
+        since: &str,
+    ) -> Result<Range, RangeError> {
+        let _ = (project, dir, since);
+        Err(Unread::NotKept.into())
+    }
+}
+
+/// The commits of a range that change something under one directory
+/// ([`ReadText::committed_since`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Range {
+    /// The short id of the commit the range starts after.
+    pub since: String,
+    /// The short id of the commit the range ends with: `HEAD`.
+    pub head: String,
+    /// The commits of the range that change something under the directory,
+    /// oldest first.
+    pub steps: Vec<Step>,
+}
+
+/// One commit of a range, with its parents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Step {
+    /// The commit's short id.
+    pub id: String,
+    /// What the commit holds under the directory, as [`Committed::head`],
+    /// and what each of its parents holds.
+    pub committed: Committed,
+}
+
+/// A reason a range of the history cannot be read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RangeError {
+    /// The history cannot be read at all.
+    #[error(transparent)]
+    Unread(#[from] Unread),
+    /// What was given to start from names no commit of the repository.
+    #[error("it names no commit in the repository")]
+    NoCommit,
+    /// The commit to start from is not an ancestor of `HEAD`.
+    #[error("it is not an ancestor of HEAD")]
+    NotAnAncestor,
+    /// A commit of the range, by its short id, or one of its parents is not
+    /// in the repository — a shallow clone — or cannot be read.
+    #[error("commit {0} or a parent of it cannot be read")]
+    Commit(String),
 }
 
 /// What the history holds under one directory ([`ReadText::committed`]).
@@ -307,6 +372,15 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
 
     fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
         self.storage.committed(project, dir)
+    }
+
+    fn committed_since(
+        &self,
+        project: &Path,
+        dir: &Path,
+        since: &str,
+    ) -> Result<Range, RangeError> {
+        self.storage.committed_since(project, dir, since)
     }
 }
 
@@ -660,6 +734,15 @@ impl ReadText for DiskText {
     fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
         git::committed(project, dir)
     }
+
+    fn committed_since(
+        &self,
+        project: &Path,
+        dir: &Path,
+        since: &str,
+    ) -> Result<Range, RangeError> {
+        git::committed_since(project, dir, since)
+    }
 }
 
 /// The name of the lock file a [`WorkingTree`] keeps in its root.
@@ -840,6 +923,15 @@ impl ReadText for WorkingTree {
 
     fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
         git::committed(project, dir)
+    }
+
+    fn committed_since(
+        &self,
+        project: &Path,
+        dir: &Path,
+        since: &str,
+    ) -> Result<Range, RangeError> {
+        git::committed_since(project, dir, since)
     }
 }
 
@@ -1489,6 +1581,8 @@ pub struct InMemory {
     /// The history a test gave it, or the reason it cannot be read; none
     /// until one is given.
     history: Mutex<Option<Result<Committed, Unread>>>,
+    /// The range a test gave it, or the reason it cannot be read.
+    range: Mutex<Option<Result<Range, RangeError>>>,
 }
 
 #[derive(Debug, Default)]
@@ -1525,6 +1619,13 @@ impl InMemory {
     /// ([`Unread::NotKept`]).
     pub fn set_history(&self, history: Result<Committed, Unread>) {
         *self.history.lock().unwrap_or_else(PoisonError::into_inner) = Some(history);
+    }
+
+    /// Gives the project the commits of a range: what
+    /// [`ReadText::committed_since`] answers from then on, whatever commit
+    /// it is asked to start from, or the reason the range cannot be read.
+    pub fn set_range(&self, range: Result<Range, RangeError>) {
+        *self.range.lock().unwrap_or_else(PoisonError::into_inner) = Some(range);
     }
 
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -1589,6 +1690,35 @@ impl ReadText for InMemory {
             .clone()
             .unwrap_or(Err(Unread::NotKept))?;
         Ok(under(dir, history))
+    }
+
+    /// The commits of the given range, with their files that are under
+    /// `dir` in `project`.
+    fn committed_since(
+        &self,
+        project: &Path,
+        dir: &Path,
+        since: &str,
+    ) -> Result<Range, RangeError> {
+        let _ = since;
+        let dir = &project.join(dir);
+        let range = self
+            .range
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or(Err(Unread::NotKept.into()))?;
+        Ok(Range {
+            steps: range
+                .steps
+                .into_iter()
+                .map(|step| Step {
+                    id: step.id,
+                    committed: under(dir, step.committed),
+                })
+                .collect(),
+            ..range
+        })
     }
 }
 

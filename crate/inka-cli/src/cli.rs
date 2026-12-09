@@ -58,6 +58,12 @@ pub enum Command {
         /// and the exit code stay those of the whole argument.
         #[arg(long = "tag", value_name = "TAG", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         tags: Vec<String>,
+        /// Check the records of every commit after this one up to HEAD
+        /// against its parents first, and stop when one of them removed a
+        /// record line. The commit is an ancestor of HEAD, named as git
+        /// names one; for a project of format 2.
+        #[arg(long, value_name = "COMMIT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        since: Option<String>,
     },
     /// Review approval targets: list the queue, walk it interactively, or
     /// record one decision on one target.

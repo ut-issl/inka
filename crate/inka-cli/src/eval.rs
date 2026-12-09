@@ -50,12 +50,12 @@ use crate::render::render;
 /// Propagates any I/O error from writing to `out` or `err`.
 pub fn run(
     project_dir: &Path,
-    json: bool,
-    tags: &[String],
+    shape: &Shape<'_>,
     out: &mut impl Write,
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Outcome> {
+    let Shape { json, tags, since } = *shape;
     let Some(Argument {
         manifest,
         evidence,
@@ -68,6 +68,10 @@ pub fn run(
     let format = view.format;
     // Before the records are read: a line that was rewritten is reported as
     // the line the history has, not as whatever is wrong with the new one.
+    let range = match over_the_range(project_dir, format, since, err, color)? {
+        Ok(range) => range,
+        Err(outcome) => return Ok(outcome),
+    };
     let history = match against_the_history(project_dir, format, err, color)? {
         Ok(history) => history,
         Err(outcome) => return Ok(outcome),
@@ -97,7 +101,7 @@ pub fn run(
         records::load_view(&store, hold.view_hash).ok().flatten()
     });
     if json {
-        write_json(&evaluation, &shown, history, out)?;
+        write_json(&evaluation, &shown, (history, range), out)?;
     } else {
         write_human(&evaluation, &shown, out)?;
     }
@@ -106,6 +110,71 @@ pub fn run(
     } else {
         Outcome::Failed
     })
+}
+
+/// What `inka eval` was asked for besides the project.
+#[derive(Debug, Clone, Copy)]
+pub struct Shape<'a> {
+    /// The report as JSON instead of the human summary.
+    pub json: bool,
+    /// The tags that narrow what is listed.
+    pub tags: &'a [String],
+    /// The commit after which every commit up to HEAD is checked against
+    /// its parents first: `--since`.
+    pub since: Option<&'a str>,
+}
+
+/// The range of commits `--since` had checked, as `--json` says it: the
+/// short ids of the commit it starts after and of the one it ends with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+struct HistoryRange {
+    since: String,
+    head: String,
+}
+
+/// Checks the records of every commit after `since` up to HEAD against its
+/// parents (`inka_core::history::check_since`), when `since` is given.
+///
+/// Everything a commit of the range removed is an error on `err`, and so is
+/// a range that cannot be read or a project of format 1, whose records are
+/// not checked: the evaluation stops, and the outcome to return is the
+/// `Err`.
+fn over_the_range(
+    project_dir: &Path,
+    format: Format,
+    since: Option<&str>,
+    err: &mut impl Write,
+    color: bool,
+) -> io::Result<Result<Option<HistoryRange>, Outcome>> {
+    let Some(since) = since else {
+        return Ok(Ok(None));
+    };
+    let errors = if format == Format::V1 {
+        vec![
+            "a project of format 1 has no records to check against the history: `--since` is for \
+             a project of format 2"
+                .to_owned(),
+        ]
+    } else {
+        match history::check_since(project_dir, &DiskText, since) {
+            Ok(checked) if checked.removed.is_empty() => {
+                return Ok(Ok(Some(HistoryRange {
+                    since: checked.since,
+                    head: checked.head,
+                })));
+            }
+            Ok(checked) => checked.removed.iter().map(ToString::to_string).collect(),
+            Err(reason) => vec![format!(
+                "the records cannot be checked since `{since}`: {reason}"
+            )],
+        }
+    };
+    let diagnostics = Diagnostics {
+        errors: errors.into_iter().map(Error::unanchored).collect(),
+        warnings: Vec::new(),
+    };
+    render(&SourceMap::new(), &diagnostics, err, color)?;
+    Ok(Err(Outcome::Failed))
 }
 
 /// Whether the records of a project of format 2 were checked against the
@@ -466,6 +535,9 @@ struct JsonReport<'e> {
     /// project of format 1, whose records are not.
     #[serde(skip_serializing_if = "Option::is_none")]
     history_check: Option<HistoryCheck>,
+    /// The range `--since` had checked before that. Left out without it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_range: Option<HistoryRange>,
     /// The tags the lists below are narrowed by; left out when there are
     /// none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -486,13 +558,14 @@ struct JsonFilter<'e> {
 fn write_json(
     evaluation: &Evaluation,
     shown: &Shown<'_>,
-    history_check: Option<HistoryCheck>,
+    (history_check, history_range): (Option<HistoryCheck>, Option<HistoryRange>),
     out: &mut impl Write,
 ) -> io::Result<()> {
     let report = JsonReport {
         established: evaluation.established_count(),
         total: evaluation.total(),
         history_check,
+        history_range,
         filter: (!shown.tags.is_empty()).then(|| JsonFilter {
             tags: shown.tags.iter().map(|tag| tag_named(tag)).collect(),
         }),
@@ -649,7 +722,7 @@ mod tests {
         let mut out = Vec::new();
 
         // Act
-        write_json(&evaluation(), &whole(&evaluation()), None, &mut out)
+        write_json(&evaluation(), &whole(&evaluation()), (None, None), &mut out)
             .expect("writing to a vec succeeds");
 
         // Assert

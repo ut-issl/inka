@@ -22,7 +22,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 
-use super::{Committed, Parent, Unread};
+use super::{Committed, Parent, Range, RangeError, Step, Unread};
 
 /// The variables that select a repository, or a part of one, whatever
 /// directory git runs in: those `git rev-parse --local-env-vars` lists, but
@@ -65,6 +65,79 @@ pub(super) fn committed(project: &Path, dir: &Path) -> Result<Committed, Unread>
     }
 }
 
+/// The commits after `since` up to `HEAD` that change something under
+/// `dir`, a directory inside the project at `project`, oldest first, each
+/// with its parents: what [`super::ReadText::committed_since`] returns for a
+/// working tree.
+pub(super) fn committed_since(
+    project: &Path,
+    dir: &Path,
+    since: &str,
+) -> Result<Range, RangeError> {
+    let place = Place::of(project, dir)?;
+    let head = place.head()?.ok_or(RangeError::NoCommit)?;
+    // What follows `--end-of-options` is a revision, whatever it starts
+    // with.
+    let from = format!("{since}^{{commit}}");
+    let named = place.git(&[
+        OsStr::new("rev-parse"),
+        OsStr::new("--verify"),
+        OsStr::new("--quiet"),
+        OsStr::new("--end-of-options"),
+        OsStr::new(&from),
+    ])?;
+    if !named.status.success() {
+        return Err(RangeError::NoCommit);
+    }
+    let since = text(&named.stdout);
+    let ancestor = place.git(&[
+        OsStr::new("merge-base"),
+        OsStr::new("--is-ancestor"),
+        OsStr::new(&since),
+        OsStr::new(&head),
+    ])?;
+    match ancestor.status.code() {
+        Some(0) => {}
+        Some(1) => return Err(RangeError::NotAnAncestor),
+        // `since` is a commit that can be read: it is `HEAD` that is not.
+        _ => return Err(Unread::Head.into()),
+    }
+
+    // Every commit of the range that differs from one of its parents under
+    // the directory: a merge that drops what one side added is the same as
+    // its other parent, and must be seen.
+    let range = format!("{since}..{head}");
+    let listed = place.git(&[
+        OsStr::new("rev-list"),
+        OsStr::new("--topo-order"),
+        OsStr::new("--reverse"),
+        OsStr::new("--full-history"),
+        OsStr::new(&range),
+        OsStr::new("--"),
+        // From the project directory, where git runs.
+        place.inside.as_os_str(),
+    ])?;
+    if !listed.status.success() {
+        return Err(Unread::Head.into());
+    }
+    let mut steps = Vec::new();
+    for commit in String::from_utf8_lossy(&listed.stdout).lines() {
+        let id = place.short(commit)?;
+        let committed = place
+            .step(commit, Unread::Parent)
+            .map_err(|error| match error {
+                Unread::Parent | Unread::Head => RangeError::Commit(id.clone()),
+                other => other.into(),
+            })?;
+        steps.push(Step { id, committed });
+    }
+    Ok(Range {
+        since: place.short(&since)?,
+        head: place.short(&head)?,
+        steps,
+    })
+}
+
 /// Where a directory of a project is in the project's repository.
 struct Place {
     /// The project directory, where git runs.
@@ -75,6 +148,8 @@ struct Place {
     /// The directory from the top of the repository, as git writes a path:
     /// with `/`, and a final `/`.
     tree: Vec<u8>,
+    /// The directory from the project directory.
+    inside: PathBuf,
 }
 
 impl Place {
@@ -108,6 +183,7 @@ impl Place {
         }
         Ok(Self {
             dir: project.join(dir),
+            inside: dir.to_owned(),
             project,
             tree,
         })
