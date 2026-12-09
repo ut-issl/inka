@@ -5,6 +5,96 @@ Each `## v<version>` section becomes the body of its GitHub Release, and `CHANGE
 GitHub Releases keep line breaks, so write one sentence per line.
 See [RELEASING.md](RELEASING.md) for how a release is cut.
 
+## v0.0.10
+
+This release brings format 2 to the command line, as an opt-in.
+Format 2 adds counterclaims (`defeaters:`), sides, and holds that stay in force until they are released.
+Its records follow a node by its text.
+A project uses it by setting `[project] format = 2` in `inka.toml`.
+It is experimental, and inka says so on every load.
+A project without the key is of format 1.
+Its hashes, its approval records and the page `inka serve` sends are unchanged, byte for byte.
+The switch to format 2 as the only format comes in a later release.
+
+### Breaking changes
+
+- `inka init` writes `[project] inka-version` with the version that made the project.
+  A project that names a version is refused by any other version of inka, before anything is computed.
+  The key is optional: remove it to let any version read the project.
+- A command that writes to a project leaves an empty file, `.inka.lock`, in the project root and never removes it.
+  Add `.inka.lock` to the project's `.gitignore`.
+- `inka fmt` writes under that lock and through the same checks as a decision.
+  It rewrites nothing when a file it read has changed since.
+  It no longer replaces a file it has no permission to write.
+- In `inka-core`, a front end reaches a review through `review::page` and `review::apply`.
+  Reading and writing go through the `storage` module (`Storage`, `WorkingTree`, `InMemory`).
+  `review::decide` and `review::check_store` take a storage or a reader.
+  The request of a page (`DecisionRequest`) can carry `side`, and its `target` and `view_hash` can be `null`.
+
+### The argument language
+
+- `supporters:` is the name of the list that was `children:`.
+  `children:` is still read, with a warning, and `inka fmt` rewrites it.
+  The hashes are the same under either name.
+- `defeaters:` lists the nodes that argue against a block, on a block of every mode.
+  Every node is on the pro side or the con side, by the lists that reach it from an objective.
+  A node reachable on both sides is an error of `inka check`.
+- The language server shows each block's side as an inlay hint, `(pro)` or `(con)`, in a project of format 2.
+  It keeps the hints that a duplicated id or a reference to nothing leaves certain.
+- The language server works on Windows.
+
+### Format 2 (opt-in, experimental)
+
+- The view hash of a node includes its direct defeaters.
+  Records are written to `records/`, each with the local view it was made on under `records/views/`.
+- A record is an `accept`, a `resolved`, a `hold`, an `abstain` or a `release`.
+  An approval is matched by the kind and the text of a node, so renaming a node keeps its approvals.
+- A hold stays in force until a release names it; an approval or an edit does not end it.
+  A hold whose node is removed moves to the node that listed it.
+  A hold that has lost its place fails the overall result until it is released or reattached.
+- A defeater stops the node it argues against until it is defeated.
+  It is defeated by an answer that is established, or, for a bind, by evidence that fails.
+- Every defeater carries a hold from the moment it exists.
+  A session of `inka review` or `inka serve --as` registers the defeaters of the source that have none.
+  `inka check` fails on a defeater that is not registered.
+- A bind without imported test evidence cannot be a counterclaim or be listed under `defeaters:`.
+  `inka check` says to deliver the evidence or to write the block as a `fiat`.
+- Approver names that differ only in the case of their letters are one approver.
+
+### Review of format 2 on the command line
+
+- `inka review <node>` takes `--accept`, `--resolved`, `--hold` and `--abstain`.
+  `--abstain --on <hold>`, `--release <hold>` and `--reattach <hold> --to <node>` act on a hold.
+  A hold is named by its identifier or by its first eight digits or more.
+- The interactive review shows the side of each target and takes each hold on it in turn.
+  It shows what changed since the version you approved, item by item.
+  `--all` walks every target, those you have judged among them.
+- Raise defeater and Answer defeater write a counterclaim into the source from within the review.
+  Turn into defeater makes one from a hold.
+- `inka review --list` lists every hold in force.
+  `inka eval --json` gives each hold with the text it was placed on.
+- `--tag <tag>` on `inka eval` and `inka review` narrows what is listed and walked.
+  The overall result and the exit code stay those of the whole argument.
+- `docs/en/design/cli.md` describes the commands, the prompts and the output.
+
+### Writing to a project
+
+- One inka at a time writes to a project, and a write is refused when the project is no longer what was read.
+- A write of several files that fails is put back.
+  The error says `nothing was written` or names what could not be put back.
+- A write that succeeded is durable: the files and their directories are synced.
+- An interactive `inka review` reads the project again for every decision.
+  A record made by someone else, or an edit, during a session affects the one decision it meets.
+  It no longer ends the session.
+- `docs/en/design/spec.md`, Project layout, states what a write guarantees and where that stops.
+
+### Fixes
+
+- `inka serve` sends a Content-Security-Policy, and the Web UI never runs text that comes from the argument.
+- The Web UI no longer opens a preview nobody is pointing at after a click on a node reference.
+- `inka eval` and the review page are read whatever is wrong with `records/views`.
+- The Rust tests run on Windows and macOS as well as Linux.
+
 ## v0.0.9
 
 This release gives every reviewer a review queue of their own.
