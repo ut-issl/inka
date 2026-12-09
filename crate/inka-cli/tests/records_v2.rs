@@ -275,6 +275,53 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
 }
 
 #[test]
+fn a_hold_on_a_text_that_stands_under_two_parents_is_recorded_as_two_and_says_so() {
+    // Arrange: `first` and `second` say the same thing, under two roots.
+    let dir = project_with(
+        "objective p {\n    ```\n    the first claim\n    ```\n    supporters: first\n}\n\n\
+         objective q {\n    ```\n    the second claim\n    ```\n    supporters: second\n}\n\n\
+         fiat first {\n    ```\n    taken as given\n    ```\n}\n\n\
+         fiat second {\n    ```\n    taken as given\n    ```\n}\n",
+    );
+
+    // Act & Assert: a line for each record, and one that says why there
+    // are two.
+    review(dir.path(), "bob")
+        .args(["first", "--hold", "--comment", "not given"])
+        .assert()
+        .success()
+        .stdout(
+            "recorded hold of fiat:first in records/bob.jsonl\n\
+             recorded hold of fiat:second in records/bob.jsonl\n\
+             recorded 2 holds, one for each place this text stands\n",
+        );
+    let records = lines(dir.path(), "bob");
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["ancestors"], serde_json::json!([["p", "first"]]));
+    assert_eq!(
+        records[1]["ancestors"],
+        serde_json::json!([["q", "second"]])
+    );
+
+    // Each is a hold of its own: releasing one leaves the other in force.
+    let written = fs::read_to_string(dir.path().join("records/bob.jsonl")).expect("reads");
+    let first = inka_core::record::v2::Record::from_line(written.lines().next().expect("a line"))
+        .expect("a record")
+        .id()
+        .to_string();
+    review(dir.path(), "bob")
+        .args(["--release", &first, "--comment", "given after all"])
+        .assert()
+        .success();
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .stdout(predicate::str::contains("(in force on first, second)"))
+        .stdout(predicate::str::contains("holds:\n").count(1));
+}
+
+#[test]
 fn a_decline_is_written_as_a_hold_with_its_comment_and_the_edges_up_to_the_root() {
     // Arrange
     let dir = project();

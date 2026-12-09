@@ -172,6 +172,7 @@ pub(super) fn run(
         Records::V2(records) => records
             .iter()
             .map(|record| format!("{} in {file}", line_v2(record, session.screen)))
+            .chain(places_line(records))
             .collect(),
     };
     lines.extend(remaining_holds(project_dir, context.approver, &released_on));
@@ -372,6 +373,17 @@ fn in_force_on(context: &Reviewer<'_>, argument: &Argument, id: RecordId) -> Vec
             .collect()
     })
     .unwrap_or_default()
+}
+
+/// What is said after the lines of the records when one hold was recorded
+/// as several: the text of the node stands in more than one place, and each
+/// place has its own hold, to be released on its own.
+pub(super) fn places_line(records: &[Record]) -> Option<String> {
+    let holds = records
+        .iter()
+        .filter(|record| record.label() == Label::Hold)
+        .count();
+    (holds > 1).then(|| format!("recorded {holds} holds, one for each place this text stands"))
 }
 
 /// The identifiers of the holds in force on `node`.

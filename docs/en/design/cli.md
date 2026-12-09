@@ -44,6 +44,11 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   other format.
 - `--hold` only ever places a hold. A hold that already exists is named by the flag of what is done with it:
   `--release <hold>`, `--abstain --on <hold>`, `--reattach <hold>`. A decision about a hold names no node.
+- A hold on a node whose text stands in other places — nodes of the same kind and view hash under other
+  nodes — is recorded as a hold for each place (`spec.md`, Recording). A line is printed for each record,
+  and one more says why there are several:
+  `recorded 2 holds, one for each place this text stands`. Each is in force on every node of the text, so
+  each of those nodes shows them all, and each is released on its own.
 - The label is not chosen apart from the side of the node. `--accept` on a node of the con side, and
   `--resolved` on a node of the pro side, are refused; the message says which side the node is on and which
   flag a node of that side takes.
