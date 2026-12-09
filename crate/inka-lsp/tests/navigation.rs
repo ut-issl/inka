@@ -431,3 +431,232 @@ fn byte_offset(text: &str, position: Position) -> usize {
         .sum::<usize>();
     line_start + position.character as usize
 }
+
+/// `root` rests on `mid`, which rests on `leaf`: a hold on `leaf` has two
+/// nodes above it, of which `mid` is the nearest.
+const CHAIN: &str = concat!(
+    "objective root {\n  ```\n  ok\n  ```\n  supporters: mid\n}\n\n",
+    "structure mid {\n  ```\n  by parts\n  ```\n  supporters: leaf\n}\n\n",
+    "fiat leaf {\n  ```\n  accepted\n  ```\n}\n",
+);
+
+/// The line of `fiat leaf {` in [`CHAIN`].
+const LEAF_LINE: u32 = 14;
+
+/// A project of format 2 with [`CHAIN`] in one file.
+fn chain_project() -> (tempfile::TempDir, PathBuf) {
+    let temp = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+    )
+    .expect("manifest");
+    let file = temp.path().join("argument/a.inka");
+    std::fs::write(&file, CHAIN).expect("a.inka");
+    (temp, file)
+}
+
+/// Records `decision` of `approver` on the node `id`, as the served page
+/// does: on the local view the node has now.
+fn decide(root: &Path, approver: &str, id: &str, decision: inka_core::wire::DecisionData) {
+    let argument = inka_core::argument::load_argument(root).expect("the project loads");
+    let node = argument
+        .view
+        .nodes
+        .iter()
+        .find(|node| node.id == id)
+        .expect("the node is there");
+    let hash = LocalView::of_node(&argument.view, node, None)
+        .expect("nodes here carry no evidence")
+        .view_hash();
+    let response = inka_core::wire::decide(
+        root,
+        approver,
+        None,
+        inka_core::wire::DecisionRequest {
+            target: Some(id.to_owned()),
+            view_hash: Some(hash.to_string()),
+            side: node.side,
+            decision,
+        },
+        "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+    );
+    assert_eq!(
+        response,
+        inka_core::wire::DecisionResponse::Recorded,
+        "{id}"
+    );
+}
+
+fn approve(root: &Path, approver: &str, id: &str) {
+    let decision = inka_core::wire::DecisionData::Approve { comment: None };
+    decide(root, approver, id, decision);
+}
+
+fn hold(root: &Path, approver: &str, id: &str) {
+    let decision = inka_core::wire::DecisionData::Decline {
+        comment: "not as it stands".to_owned(),
+    };
+    decide(root, approver, id, decision);
+}
+
+/// The evaluation of the project of format 2 on disk, straight through the
+/// core.
+fn evaluation(root: &Path) -> inka_core::eval::Evaluation {
+    let argument = inka_core::argument::load_argument(root).expect("the project loads");
+    let format = argument.view.format;
+    let records = inka_core::records::load(&inka_core::records::store_dir(root, format), format)
+        .expect("the records load");
+    inka_core::eval::evaluate_records(
+        &argument.view,
+        &argument.manifest.phases,
+        &records,
+        &argument.evidence,
+    )
+    .expect("eval runs")
+}
+
+/// The ids of the established nodes, sorted.
+fn established_ids(root: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = evaluation(root)
+        .nodes
+        .into_iter()
+        .filter(|node| node.established)
+        .map(|node| node.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Every file under `records/`, by its path from there, with its bytes.
+fn records_tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    fn walk(dir: &Path, top: &Path, files: &mut std::collections::BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(dir).expect("the directory lists") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                walk(&path, top, files);
+            } else {
+                let below = path.strip_prefix(top).expect("under the top").to_owned();
+                files.insert(below, std::fs::read(&path).expect("the file reads"));
+            }
+        }
+    }
+    let top = root.join("records");
+    let mut files = std::collections::BTreeMap::new();
+    walk(&top, &top, &mut files);
+    files
+}
+
+/// Renames `leaf` in [`CHAIN`] to `new` through the language server, from
+/// its definition, and applies the edit as an editor would.
+fn rename_leaf(file: &Path, new: &str) {
+    let client = Client::start();
+    client.request::<Rename>(
+        2,
+        serde_json::json!({
+            "textDocument": { "uri": uri_of(file) },
+            "position": { "line": LEAF_LINE, "character": 6 },
+            "newName": new,
+        }),
+    );
+    let edit: WorkspaceEdit =
+        serde_json::from_value(result_of(&client, 2)).expect("a workspace edit comes back");
+    client.shutdown();
+    apply(&edit);
+    let text = std::fs::read_to_string(file).expect("a.inka");
+    assert!(text.contains(&format!("fiat {new} {{")), "{text}");
+    assert!(text.contains(&format!("supporters: {new}\n")), "{text}");
+    assert!(!text.contains("leaf"), "{text}");
+}
+
+#[test]
+fn after_a_rename_no_file_under_records_differs_and_the_approvals_still_count() {
+    // Arrange: every node approved, by two approvers, with the views stored.
+    let (temp, file) = chain_project();
+    for approver in ["alice", "bob"] {
+        for id in ["leaf", "mid", "root"] {
+            approve(temp.path(), approver, id);
+        }
+    }
+    assert_eq!(established_ids(temp.path()), ["leaf", "mid", "root"]);
+    let before = records_tree(temp.path());
+    assert!(
+        before.len() > 2,
+        "records and stored views: {:?}",
+        before.keys()
+    );
+
+    // Act
+    rename_leaf(&file, "sheet");
+
+    // Assert: no file under `records/` is changed, added or removed...
+    assert_eq!(records_tree(temp.path()), before);
+    // ...and the approvals addressed to `leaf` count for `sheet`, as those
+    // of the node that lists it count still.
+    assert_eq!(established_ids(temp.path()), ["mid", "root", "sheet"]);
+}
+
+#[test]
+fn after_a_rename_that_leaves_the_text_alone_the_holds_still_block() {
+    // Arrange: every node approved, and a hold on `leaf`.
+    let (temp, file) = chain_project();
+    for id in ["leaf", "mid", "root"] {
+        approve(temp.path(), "alice", id);
+    }
+    assert_eq!(established_ids(temp.path()), ["leaf", "mid", "root"]);
+    hold(temp.path(), "bob", "leaf");
+    let held = evaluation(temp.path());
+    assert_eq!(held.holds.len(), 1);
+    assert_eq!(held.holds[0].in_force_on, ["leaf"]);
+    assert_eq!(established_ids(temp.path()), [] as [&str; 0]);
+    let before = records_tree(temp.path());
+
+    // Act
+    rename_leaf(&file, "sheet");
+
+    // Assert: the records are as they were...
+    assert_eq!(records_tree(temp.path()), before);
+    // ...and the hold, which is addressed to `leaf`, is in force on `sheet`
+    // and stops what it stopped.
+    let after = evaluation(temp.path());
+    assert_eq!(after.holds.len(), 1);
+    assert_eq!(after.holds[0].id, held.holds[0].id);
+    assert_eq!(after.holds[0].target, "fiat:leaf");
+    assert_eq!(after.holds[0].in_force_on, ["sheet"]);
+    assert!(!after.holds[0].fails);
+    assert_eq!(established_ids(temp.path()), [] as [&str; 0]);
+}
+
+#[test]
+fn a_hold_on_a_node_whose_text_and_id_both_changed_moves_to_its_nearest_recorded_ancestor() {
+    // Arrange: every node approved, and a hold on `leaf`.
+    let (temp, file) = chain_project();
+    for id in ["leaf", "mid", "root"] {
+        approve(temp.path(), "alice", id);
+    }
+    hold(temp.path(), "bob", "leaf");
+    let held = evaluation(temp.path());
+    assert_eq!(held.holds[0].in_force_on, ["leaf"]);
+    let before = records_tree(temp.path());
+
+    // Act: the node is renamed, and its text is changed as well, so nothing
+    // tells it from a new node.
+    rename_leaf(&file, "sheet");
+    let text = std::fs::read_to_string(&file).expect("a.inka");
+    assert_eq!(text.matches("  accepted\n").count(), 1);
+    std::fs::write(&file, text.replace("  accepted\n", "  accepted in part\n")).expect("a.inka");
+
+    // Assert: the records are as they were...
+    assert_eq!(records_tree(temp.path()), before);
+    // ...and the hold is in force on the node that listed `leaf` when it
+    // was placed, the nearest above it, and not on the one above that.
+    let after = evaluation(temp.path());
+    assert_eq!(after.holds.len(), 1);
+    assert_eq!(after.holds[0].id, held.holds[0].id);
+    assert_eq!(after.holds[0].in_force_on, ["mid"]);
+    assert_eq!(after.holds[0].lost_at, [] as [&str; 0]);
+    assert!(!after.holds[0].fails);
+    let established = established_ids(temp.path());
+    assert!(!established.iter().any(|id| id == "mid"), "{established:?}");
+}
