@@ -572,6 +572,9 @@ record can be written.
   including approvals granted after the deadline. An `until:` is a
   jointly-approved hold placed toward the future; lifting it requires editing
   the annotation, which changes the contract and demands fresh approval.
+  An approval of a bind is of its interface as well: while the bind's evidence
+  is not imported it has no view hash and no approval counts for it, and the
+  approval counts again when evidence of the same interface is imported.
 - A hold is in force from the record that places it until a release that
   refers to it, regardless of quorum. The nodes it is in force on are the
   following, taken together:
@@ -619,8 +622,11 @@ record can be written.
     a con-side node needs **at least one** node it lists to be in a good
     state (or). The evidence of a bind counts as one more thing the bind
     lists, on the side of a supporter: a pro-side bind needs its evidence to
-    match as well, and for a con-side bind evidence that does not match
-    is one of the things of which one is enough.
+    match as well — every required execution passed — and for a con-side
+    bind evidence that fails — a required execution reported a failure — is
+    one of the things of which one is enough. Evidence that was skipped or
+    cancelled, has no result, or is not imported neither matches nor fails:
+    it establishes no pro-side bind and defeats no con-side one.
 
   A claim stands only when all that supports it stands and nothing against it
   does; a counterclaim falls as soon as one ground it rests on falls or one
@@ -633,8 +639,8 @@ record can be written.
     from the moment it is written, with or without an approval of its own,
     until something is hung from it and that something is in a good state.
     A bind is the one exception to "lists nothing": its evidence is a ground
-    it rests on, so a con-side bind whose evidence does not match can be
-    defeated by a `resolved` alone. That evidence is imported: a con-side
+    it rests on, so a con-side bind whose evidence fails is defeated by a
+    `resolved` alone. That evidence is imported: a con-side
     bind with none is a `check` error (see [Sides](#sides)).
   - One established answer defeats a counterclaim; so does one defeated
     ground, and so does the failing evidence of a counterclaim that is a

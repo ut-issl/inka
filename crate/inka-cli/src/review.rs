@@ -4635,4 +4635,46 @@ fiat leaf {
             "{transcript}"
         );
     }
+
+    #[test]
+    fn a_hold_placed_on_a_text_that_stands_in_two_places_is_two_holds_and_neither_is_asked_about() {
+        // Arrange: `first` and `second` say the same thing, under two
+        // roots.
+        let dir = project_of_format_2(
+            "objective p {\n    ```\n    the first claim\n    ```\n    supporters: first\n}\n\n\
+             objective q {\n    ```\n    the second claim\n    ```\n    supporters: second\n}\n\n\
+             fiat first {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat second {\n    ```\n    taken as given\n    ```\n}\n",
+        );
+
+        // Act: alice places a hold on `first`, and skips what follows.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            &format!("h\nnot given\n{}", "s\n".repeat(6)),
+        );
+
+        // Assert: a hold for each place, which is said; both are hers and
+        // just placed, so neither is shown to her as one that was there —
+        // on `first`, or on `second` when the walk comes to it.
+        assert!(
+            transcript.contains(
+                "recorded hold of fiat:first\nrecorded hold of fiat:second\nrecorded 2 holds, \
+                 one for each place this text stands\n"
+            ),
+            "{transcript}"
+        );
+        assert_eq!(labels_of(dir.path(), "alice"), ["hold", "hold"]);
+        assert!(!transcript.contains(HOLD_PROMPT), "{transcript}");
+
+        // Another reviewer is shown the two on either node, and each takes
+        // its own release.
+        let bob = walked(
+            "bob",
+            dir.path(),
+            "s\nl\ngiven after all\nl\ngiven after all\nq\n",
+        );
+        assert_eq!(bob.matches("  hold sha256:").count(), 2, "{bob}");
+        assert_eq!(labels_of(dir.path(), "bob"), ["release", "release"]);
+    }
 }
