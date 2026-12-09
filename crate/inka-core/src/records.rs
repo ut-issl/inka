@@ -289,6 +289,55 @@ pub fn record<S: Storage>(
     views: &[(ViewHash, &StoredView)],
     records: &[v2::Record],
 ) -> Result<(), StoreError> {
+    record_beside(storage, records_dir, views, records, &[])
+}
+
+/// As [`record`], with the files of `beside` — each a path and its new
+/// content — handed to the storage in the same conditional write, before
+/// the views: the source a review writes a defeater into goes with the
+/// records that belong to it.
+///
+/// The condition is one for all of them: when anything that was read has
+/// changed, none of the files is written. Past that check, what "together"
+/// means is the storage's. A working tree replaces the files one after
+/// another, each atomically, in the order given, and when one of them
+/// fails it puts back those before it: the files of `beside` and the
+/// records are then both there, or neither is.
+///
+/// Three things that does not cover. A crash between two replacements
+/// leaves the earlier ones written. So does a putting back that fails
+/// itself. And a file that something else changed after it was replaced is
+/// not put back over that change. The error names what was left in the
+/// last two, and how: as the write made it, changed by something else, or
+/// not readable ([`StoreError::WriteLeft`]).
+///
+/// For a defeater, the file of `beside` left as it was written is a block
+/// in the source with no hold on it, and, for one written from a hold,
+/// that hold unreleased. `inka check` fails on a defeater that is not
+/// registered and the next session registers it — unless a hold of its
+/// kind and view hash already names the node that lists it, in which case
+/// neither happens. So the hold it was written from is to be released only
+/// once a hold is seen to be in force on the defeater, placed by hand if
+/// need be. When only files of the store were left, the source was put
+/// back: there is no defeater, and the hold stands.
+///
+/// A path of `beside` under `records_dir` is refused: the files of the
+/// store are written by this function alone.
+///
+/// # Errors
+///
+/// As [`record`].
+///
+/// # Panics
+///
+/// As [`record`].
+pub fn record_beside<S: Storage>(
+    storage: &S,
+    records_dir: &Path,
+    views: &[(ViewHash, &StoredView)],
+    records: &[v2::Record],
+    beside: &[(PathBuf, Vec<u8>)],
+) -> Result<(), StoreError> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
     // Held from the reads to the write, as in `approvals::append`: a storage
     // keeps one state for everything read through it, and two writes
@@ -296,7 +345,17 @@ pub fn record<S: Storage>(
     // what it had read.
     let _one_at_a_time = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
 
-    // Before anything else: a view is stored under the hash it has.
+    // Before anything else: what is written beside the records is not of
+    // the store. A file of the store handed over here would stand in for
+    // what this function writes there — a view it then does not check, a
+    // record file it then does not append to.
+    if let Some((path, _)) = beside
+        .iter()
+        .find(|(path, _)| path.starts_with(records_dir))
+    {
+        return Err(StoreError::InTheStore { path: path.clone() });
+    }
+    // A view is stored under the hash it has.
     for (hash, view) in views {
         let mismatched = |message: String| StoreError::MismatchedView {
             path: view_file(records_dir, *hash),
@@ -311,7 +370,7 @@ pub fn record<S: Storage>(
 
     // (path, content) of every file the write creates or replaces: the
     // views first, then the approver's file.
-    let mut files: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    let mut files: Vec<(PathBuf, Vec<u8>)> = beside.to_vec();
     for (hash, view) in views {
         let path = view_file(records_dir, *hash);
         if files.iter().any(|(written, _)| *written == path) {
@@ -365,6 +424,19 @@ pub fn record<S: Storage>(
             WriteError::Changed { path } => StoreError::Changed { path },
             WriteError::Locked { path } => StoreError::Locked { path },
             WriteError::Io { path, source } => StoreError::Write { path, source },
+            WriteError::Left {
+                path,
+                source,
+                left,
+                changed,
+                unread,
+            } => StoreError::WriteLeft {
+                path,
+                source,
+                left,
+                changed,
+                unread,
+            },
         })
 }
 

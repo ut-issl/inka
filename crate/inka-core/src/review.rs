@@ -62,7 +62,10 @@ use crate::storage::{ReadText, Storage, WorkingTree};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 use crate::wire::{self, Snapshot};
 
-pub use crate::recording::{Expected, Operation, REGISTERED_FROM_SOURCE, Refusal, unregistered};
+pub use crate::recording::{
+    Expected, Operation, RAISED_IN_REVIEW, REGISTERED_FROM_SOURCE, Raise, RaiseError, Refusal,
+    unregistered,
+};
 
 /// Why a target needs a decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -834,6 +837,9 @@ impl<S> Copy for Reviewer<'_, S> {}
 pub enum DecideError {
     #[error("no block named `{target}` in the argument")]
     UnknownTarget { target: String },
+    /// A defeater could not be written into the source as asked.
+    #[error(transparent)]
+    Raise(#[from] RaiseError),
     /// The target has no current view hash a decision could name.
     #[error("{}", unhashable(.id, .reason))]
     Unhashable { id: String, reason: BlockedReason },
@@ -1076,9 +1082,19 @@ pub fn apply<S: Storage>(
     operation: Operation,
     timestamp: Timestamp,
 ) -> Result<Records, DecideError> {
-    // No operation writes to the argument yet: every one of them is
-    // decided on the argument as it was read.
-    let _ = project_dir;
+    // The one operation that writes to the argument: the source and the
+    // records it stands for are one conditional write, or nothing.
+    if let Operation::Raise(raise) = &operation {
+        return recording::raise(
+            reviewer,
+            project_dir,
+            argument,
+            expected.into(),
+            raise,
+            timestamp,
+        )
+        .map(Records::V2);
+    }
     judge(
         reviewer,
         &argument.view,
@@ -1090,7 +1106,8 @@ pub fn apply<S: Storage>(
 }
 
 /// [`apply`] for an operation that records a judgement and leaves the
-/// argument as it is: it is decided on the view and the evidence alone.
+/// argument as it is: it is decided on the view and the evidence alone. A
+/// defeater cannot be written through it, and is refused.
 fn judge<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     view: &ArgumentView,
@@ -1118,7 +1135,8 @@ fn judge<S: Storage>(
         Operation::Abstain { .. }
         | Operation::AbstainOnHold { .. }
         | Operation::Release { .. }
-        | Operation::Reattach { .. } => return Err(Refusal::Format1.into()),
+        | Operation::Reattach { .. }
+        | Operation::Raise(_) => return Err(Refusal::Format1.into()),
         // A project of format 1 has no defeaters to register.
         Operation::Register => return Ok(Records::V1(Vec::new())),
     };

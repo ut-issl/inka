@@ -151,21 +151,27 @@ a project of format 2. A record made in it has the `frontend` value `review`.
 
 ### One target, in five steps
 
-1. The local view is printed under its header, and the judgement is asked.
+1. The local view is printed under its header, and the judgement is asked. A defeater can be written on the
+   node here, any number of times: each changes the local view, which is printed again with the defeater in
+   it, and the judgement is asked again.
 2. A hold or an abstain is recorded at once.
 3. Each hold already in force on the node is shown, one at a time, with who placed it, on what, why, and the
-   text it was placed on. It takes `re[l]ease hold` or `a[b]stain`.
+   text it was placed on. It takes `re[l]ease hold`, `a[b]stain` or `[t]urn into defeater`.
 4. What is chosen for a hold is recorded before the next is shown.
 5. An accept or a resolved is recorded when no hold is left in force on the node. Otherwise nothing is
    recorded for it, which is said — `no accept recorded: 1 hold remains on fiat:leaf` — and is not a failure:
    the session goes on and exits with 0. Nothing is written on that way out, so the project is read once more
    before it is taken: when the holds on the target are no longer the ones that were shown — another
    reviewer released one — the target is shown again.
+   When step 3 turned a hold into a defeater, the local view is no
+   longer the one that was on screen: it is printed again with the defeater in it and the judgement is asked
+   again first — whatever it was, and also when none was given — and what is chosen then is recorded on the
+   view printed then. The holds that are left on the node follow.
 
 - The header names the place in the walk, the target, its side and its state:
   `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it.
 - `[s]kip` at the judgement gives none now; the holds on the node are still gone through, each of which can be
-  skipped too. `[q]uit` ends the session wherever it is asked.
+  skipped too. `[q]uit` ends the session at any prompt that offers it.
 - Step 5 is for the target as the project reads after the holds: one that is gone from the argument by then,
   or blocked — its `until:` has passed — gets no approval, which is said, as in
   `no accept recorded: fiat:leaf is no longer in the argument`, and is not a failure. What was recorded for
@@ -211,21 +217,109 @@ A key means one thing wherever it is offered.
 | Release hold | `re[l]ease hold` | `l` |
 | Reattach hold | `r[e]attach hold` | `e` |
 | Change decision | `[c]hange decision` | `c` |
+| Raise defeater | `raise [d]efeater` | `d` |
+| Answer defeater | `answer [d]efeater` | `d` |
+| Turn into defeater | `[t]urn into defeater` | `t` |
 | (go on) | `[s]kip` | `s` |
 | (end the session) | `[q]uit` | `q` |
 
 | Situation | Offered |
 | --- | --- |
 | A hold that fails the overall result | `re[l]ease hold  r[e]attach hold  a[b]stain  [s]kip  [q]uit` |
-| A pro-side node | `[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit` |
-| A con-side node that lists nothing and is not a bind | `place [h]old  a[b]stain  [s]kip  [q]uit` |
-| A con-side node that lists something, or is a bind | `mark [r]esolved  [n]ot resolved  a[b]stain  [s]kip  [q]uit` |
-| A hold in force on the node | `re[l]ease hold  a[b]stain  [s]kip  [q]uit` |
-| A target the reviewer has judged as it reads | `[c]hange decision  [s]kip  [q]uit` |
+| A pro-side node | `[a]ccept`, `place [h]old`, `a[b]stain`, `raise [d]efeater` |
+| A con-side node that lists nothing and is not a bind | `place [h]old`, `a[b]stain`, `answer [d]efeater` |
+| A con-side node that lists a node, or a bind | `mark [r]esolved`, `[n]ot resolved`, `a[b]stain`, `answer [d]efeater` |
+| A hold in force on the node | `re[l]ease hold`, `a[b]stain`, `[t]urn into defeater` |
+| A target the reviewer has judged as it reads | `[c]hange decision`, and `raise [d]efeater` or `answer [d]efeater` |
+
+`[s]kip` and `[q]uit` follow on every prompt that offers choices, as in
+`[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >`.
+
+- A prompt that asks for something to be typed — a comment, the node of a reattachment, the id, the text and
+  the phase of a defeater — offers no keys: `q` there is what was typed. What an empty line does depends
+  on the prompt:
+  - a comment that is required is asked for again, with the reason it is required, as in
+    `a release must say why`. Only the end of the input ends that prompt, with `no comment given; skipped`;
+  - the node of a reattachment and the id of a defeater are cancelled by it, which is said:
+    `no node given; skipped`, `no id given; skipped`;
+  - the text of a defeater is ended by it, and the phase is none with it.
+
+  Nothing is recorded for a prompt that ends without an answer.
 
 - Not resolved records a hold, and Place hold does: each asks for the reason.
 - A target the reviewer has judged as it reads now is shown with that judgement — `your judgement: accept` —
   and takes Change decision, which offers the words of the node's situation and asks for the reason.
+
+### Writing a defeater
+
+- Raise defeater, on a node of the pro side, and Answer defeater, on a node of the con side, are one
+  operation under the word of its place. It asks for the id of the new block, its text — lines, ended by an
+  empty one — and the phase of an `until:`. Nothing else is asked: the block is a `fiat`.
+- The phase is chosen, not typed. A deadline that has passed is none, so the phases the project is past are
+  not offered, and are named in a line before the list:
+  `` not offered, since the project is past them: `M0` ``. The phases from the current one on are listed in
+  their order, with none first, each under a number — `until: [0] none  [1] BBM  [2] EM  [3] FM` — and the prompt
+  `until (a number; none when empty) >` takes one of the numbers. An empty line is none. Anything else is
+  not taken and is asked again, so a phase the project does not have cannot be given. A phase whose name an
+  `until:` cannot be written with — the manifest takes names the grammar of an argument does not, such as
+  one with a space — is not offered, and is named in a line before the list. A project with no phase to
+  offer is not asked.
+- The end of the input while a defeater is being typed — at the id, in the text, at the phase — is not an
+  answer: no defeater is written, which is said. An empty id cancels it the same way. A defeater that was
+  cancelled on a node is no judgement: the holds on the node follow, as after a skip. One that was cancelled
+  on a hold leaves the hold as it is, and the walk moves on from that hold, as after a skip of it.
+- Turn into defeater, on a hold, asks the same. The comment of the hold is the text unless another is typed.
+  A comment that has `{$` in it is not taken as the text: a comment is plain, and the text of a block reads
+  `{$name}` as the name of a value, so the defeater would not say what the hold said. The walk says so, and
+  the text is typed.
+  The defeater is written on the node the hold is shown on, as the reviewer was shown it; a hold is turned
+  into a defeater only on a node it is in force on.
+- The new block is written directly after the block it argues against, and its id is added to that block's
+  `defeaters:`. Only the new block and that property are laid out as `inka fmt` lays them out; nothing else in
+  the file changes, so a file that was in the canonical layout still is.
+- The reviewer's hold on the new defeater, with the comment `raised in review`, is recorded in the same step.
+  For a defeater written from a hold, that hold is released in the same step, and the release's comment is
+  `turned into defeater <id>`.
+- The source and the records are written in one conditional write: the source, the stored view, the
+  records. What such a write guarantees — it is conditional on what was read, it is put back when it fails
+  part way, it is durable when it succeeds — and where that stops is in `spec.md`, Project layout, Writes
+  to a working tree. After a failure that was put back, the source and the records are both as they were,
+  and the walk says that nothing was written.
+- When not all of a failed write was put back, the error names each file that was left and how: left as
+  this write made it, changed by something else meanwhile, or unreadable. The walk adds a note, which claims
+  of the source only what the error establishes:
+  - when no file outside the record store was left, the source was put back and the defeater is not in it.
+    When the files left are stored views alone, a hold it was to be written from stands, and the
+    conversion, or the raising, can be tried again; of those views the note claims nothing, since a record
+    may name one, and `inka check` says whether the store is sound. When a record file is among them, the
+    records of the operation may be in the store — the release of the hold among them — so the note does
+    not say that the hold stands: it says to see with `inka review --list` whether the hold is still in
+    force before trying again, and, if it was released, to place a hold on the node again with its reason,
+    since the defeater that was to take its place is not there. For a defeater that was raised, the record
+    that may be there is its hold, which would show as a hold without a target and is to be released;
+  - when the source was left as the write made it, the defeater is in it — without its records, unless a
+    record file was left too, in which case the note says that they may or may not be in the store;
+  - when the source was changed by something else, or could not be read, the note says that it is not
+    known whether the defeater is in it, and that the source is to be looked at: is the defeater there,
+    and is it listed under `defeaters:` of the node it was to argue against.
+- Whenever the defeater may be in the source, what follows is conditional and in one order, and the note
+  gives each command with the project of the session and its reviewer, `--path <project> --as <name>`, so
+  that none of them falls on another project: run `inka check`; start `inka review`, which registers a defeater
+  that is not registered; see with `inka review --list` that a hold is in force on the new defeater, and
+  place one by hand when none is; and release the hold the defeater was to be written from only then, with
+  a reason. The release is never the first step: a defeater of the same kind and view hash under the same
+  node counts as registered already — also by a hold that was released — so a session does not always
+  place a hold on the new one, and `inka check` does not always name it. Releasing the old hold before a
+  hold is in force on the defeater would leave the objection held by nothing. A crash leaves the same
+  state, with nothing said.
+- What is printed is `wrote defeater fiat:<id> on <kind>:<id>`, then a line for each record.
+- A defeater that cannot be written as it was typed — an id that is taken or is no identifier — writes
+  nothing, is said, and is not a failure: the target is shown again. When it was to be written from a hold,
+  the target is shown again as well, the judgement is asked again, and the hold and its choices follow: so
+  it is after every conversion that was submitted and not recorded, a project that changed meanwhile among
+  them. A conversion that was cancelled before it was submitted is not one of these. The core
+  refuses an `until:` that names no phase of the project, or cannot be written, all the same, for a request
+  that is not made in this walk.
 
 ### Every target, with `--all`
 
@@ -235,6 +329,10 @@ A key means one thing wherever it is offered.
   has judged among them. A blocked target — one whose evidence is not there, or whose deadline has passed —
   is not among them, and one that becomes blocked during the session is not offered. A target that is not
   in the reviewer's queue is shown under the status of its node. Only a project of format 2 takes the flag.
+- A defeater raised during a walk with `--all` is a target that was not there when the walk started: it is
+  walked next, before the targets that were to follow. The walk writes no defeater that is blocked from the
+  start, since it offers no deadline that has passed. The core takes such a deadline when it is asked
+  for one — the phase is one of the project's — and that defeater is then blocked and is no target.
 
 ## Not invariant
 

@@ -508,3 +508,404 @@ fn defeaters_follow_supporters_or_the_source_and_precede_the_deadline() {
 
     assert_formats(input, expected);
 }
+
+// --- A defeater written into a source ---------------------------------------
+
+mod defeater {
+    use std::collections::HashMap;
+    use std::fmt::Write as _;
+
+    use proptest::prelude::*;
+
+    use super::super::{List, NewDefeater, Printer, format_source, lex_and_parse, with_defeater};
+    use crate::source::{FileId, SourceMap};
+
+    fn file() -> FileId {
+        SourceMap::new().add_file("test.inka".into(), String::new())
+    }
+
+    fn no_values() -> HashMap<String, String> {
+        HashMap::new()
+    }
+
+    const NEW: NewDefeater<'static> = NewDefeater {
+        id: "raised",
+        description: "it does not hold\nin eclipse",
+        until: Some("FM"),
+    };
+
+    /// `text` with [`NEW`] written on the block `on`.
+    fn edited(text: &str, on: &str) -> String {
+        with_defeater(file(), text, on, &NEW, &no_values())
+            .expect("the edit parses")
+            .expect("the block is in the text")
+    }
+
+    fn formatted(text: &str) -> String {
+        format_source(file(), text, &no_values()).expect("the text parses")
+    }
+
+    /// The new block as the formatter prints it.
+    fn new_block() -> String {
+        "fiat raised {\n    ```\n    it does not hold\n    in eclipse\n    ```\n    until: FM\n}\n"
+            .to_owned()
+    }
+
+    #[test]
+    fn a_block_in_the_canonical_layout_gains_the_entry_and_the_new_block_follows_it() {
+        let text = "bind checked {\n    ```\n    checked in CI\n    ```\n    test: \"t::y\"\n    until: M3\n}\n\n\
+                    fiat leaf {\n    ```\n    given\n    ```\n    defeaters: doubt\n}\n";
+
+        // A block with no `defeaters:` gets one before its deadline.
+        assert_eq!(
+            edited(text, "checked"),
+            format!(
+                "bind checked {{\n    ```\n    checked in CI\n    ```\n    test: \"t::y\"\n    defeaters: raised\n    until: M3\n}}\n\n\
+                 {}\nfiat leaf {{\n    ```\n    given\n    ```\n    defeaters: doubt\n}}\n",
+                new_block()
+            )
+        );
+        // One that has it gets the entry last; the last block of a file is
+        // followed by the new one.
+        assert_eq!(
+            edited(text, "leaf"),
+            format!(
+                "bind checked {{\n    ```\n    checked in CI\n    ```\n    test: \"t::y\"\n    until: M3\n}}\n\n\
+                 fiat leaf {{\n    ```\n    given\n    ```\n    defeaters:\n        doubt,\n        raised\n}}\n\n{}",
+                new_block()
+            )
+        );
+        assert_eq!(formatted(&edited(text, "leaf")), edited(text, "leaf"));
+        assert_eq!(formatted(&edited(text, "checked")), edited(text, "checked"));
+    }
+
+    #[test]
+    fn a_block_that_follows_on_the_line_of_the_closing_brace_goes_on_a_line_of_its_own() {
+        let text = "fiat leaf {\n```\ngiven\n```\n} // closes leaf\nfiat a {\n```\nx\n```\n} fiat b {\n```\ny\n```\n}";
+
+        // The comment that trails the brace is the block's, and stays on
+        // its line; the next block is as it was.
+        let after_leaf = edited(text, "leaf");
+        assert!(
+            after_leaf.contains(&format!(
+                "    defeaters: raised\n}} // closes leaf\n\n{}\nfiat a {{",
+                new_block()
+            )),
+            "{after_leaf}"
+        );
+        // A block that starts on the line of the brace moves to its own.
+        let after_a = edited(text, "a");
+        assert!(
+            after_a.contains(&format!(
+                "    defeaters: raised\n}}\n\n{}\nfiat b {{",
+                new_block()
+            )),
+            "{after_a}"
+        );
+        // The last block of a file that does not end its last line.
+        let after_b = edited(text, "b");
+        assert!(
+            after_b.ends_with(&format!("    defeaters: raised\n}}\n\n{}", new_block())),
+            "{after_b}"
+        );
+        for text in [after_leaf, after_a, after_b] {
+            lex_and_parse(file(), &text).expect("the edit parses");
+        }
+    }
+
+    #[test]
+    fn a_file_with_lone_carriage_returns_keeps_its_line_endings() {
+        let text =
+            "fiat leaf {\r```\rgiven\r```\rdefeaters: doubt\r}\r\rfiat doubt {\r```\rx\r```\r}\r";
+
+        let result = edited(text, "leaf");
+
+        assert!(!result.contains('\n'), "{result:?}");
+        assert!(
+            result.starts_with(
+                "fiat leaf {\r```\rgiven\r```\r    defeaters:\r        doubt,\r        raised\r}\r\rfiat raised {\r"
+            ),
+            "{result:?}"
+        );
+        assert!(
+            result.ends_with("until: FM\r}\r\rfiat doubt {\r```\rx\r```\r}\r"),
+            "{result:?}"
+        );
+        // And one with both.
+        let crlf = text.replace('\r', "\r\n");
+        let result = edited(&crlf, "doubt");
+        assert!(
+            !result.replace("\r\n", "").contains(['\r', '\n']),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    fn the_comments_of_the_property_and_of_its_entries_are_kept_once_where_they_belong() {
+        // A comment on the property, one above an entry, one that trails
+        // an entry, and one that trails the comma after the last entry.
+        let text = "fiat leaf {\n  ```\n  given\n  ```\n  // why it is doubted\n  defeaters: // still the property\n    // the first\n    doubt, other // trails other\n  until: M3 // why until\n}\n";
+
+        let result = edited(text, "leaf");
+
+        assert_eq!(
+            result,
+            format!(
+                "fiat leaf {{\n  ```\n  given\n  ```\n    // why it is doubted\n    // still the property\n    defeaters:\n        // the first\n        doubt,\n        // trails other\n        other,\n        raised\n  until: M3 // why until\n}}\n\n{}",
+                new_block()
+            )
+        );
+        for comment in [
+            "why it is doubted",
+            "still the property",
+            "the first",
+            "trails other",
+            "why until",
+        ] {
+            assert_eq!(result.matches(comment).count(), 1, "{comment}: {result}");
+        }
+        assert_eq!(
+            formatted(&result),
+            formatted(&edited(&formatted(text), "leaf"))
+        );
+    }
+
+    #[test]
+    fn a_new_property_goes_before_a_deadline_however_the_deadline_is_written() {
+        // A deadline with a trailing comment, one split over two lines, one
+        // with a comment between its name and its value, and one with a
+        // comment above it.
+        for deadline in [
+            "  until: M3 // why until\n",
+            "  until:\n    M3\n",
+            "  until: // until when\n    M3\n",
+            "  // above\n  until: M3\n  promote: bind // later\n",
+        ] {
+            let text = format!("fiat leaf {{\n  ```\n  given\n  ```\n{deadline}}}\n");
+
+            let result = edited(&text, "leaf");
+
+            assert_eq!(
+                result,
+                format!(
+                    "fiat leaf {{\n  ```\n  given\n  ```\n    defeaters: raised\n{deadline}}}\n\n{}",
+                    new_block()
+                ),
+                "{deadline:?}"
+            );
+        }
+        // With no deadline, it goes last, above the comments that close
+        // the block, which stay the block's.
+        let text = "bind checked {\n  ```\n  x\n  ```\n  test: \"t::y\" // the test\n  // closing remark\n}\n";
+        assert_eq!(
+            edited(text, "checked"),
+            format!(
+                "bind checked {{\n  ```\n  x\n  ```\n  test: \"t::y\" // the test\n    defeaters: raised\n  // closing remark\n}}\n\n{}",
+                new_block()
+            )
+        );
+        assert_eq!(
+            formatted(&edited(text, "checked")),
+            formatted(&edited(&formatted(text), "checked"))
+        );
+    }
+
+    /// An argument that exercises every anchor, in a layout that is not the
+    /// canonical one: lists that start on the line of their name, a list
+    /// under its earlier name, the full deadline group, a block that closes
+    /// on the line the next one opens on.
+    const ARGUMENT: &str = "\
+objective root #mission {
+  ```
+  the satellite survives
+  ```
+  supporters: branch,
+    leaf
+  defeaters: doubt,
+    leaf
+  until: M3
+  promote: structure
+}
+
+structure branch {
+  ```
+  power holds // not a comment: this is description text
+  ```
+  children: leaf, checked
+}
+
+bind checked {
+  ```
+  checked in CI
+  ```
+  test: \"tests/x.rs::y\"
+  defeaters: doubt
+}
+fiat doubt {
+  ```
+  the test does not cover eclipse
+  ```
+  defeaters:
+    leaf
+}
+
+fiat leaf {
+  ```
+  taken as given
+  ```
+  until:
+    FM
+  promote: bind
+}
+";
+
+    const BLOCKS: [&str; 5] = ["root", "branch", "checked", "doubt", "leaf"];
+
+    /// Where a generated comment goes: before a line, or at the end of it.
+    #[derive(Debug, Clone, Copy)]
+    enum Placement {
+        OwnLineBefore(usize),
+        TrailingAfter(usize),
+    }
+
+    /// The lines of [`ARGUMENT`] outside every fence, where `//` starts a
+    /// comment.
+    fn lines_outside_fences() -> Vec<usize> {
+        let mut inside = false;
+        let mut outside = Vec::new();
+        for (index, line) in ARGUMENT.lines().enumerate() {
+            if line.trim_start().starts_with("```") {
+                inside = !inside;
+            } else if !inside {
+                outside.push(index);
+            }
+        }
+        outside
+    }
+
+    fn placements() -> impl Strategy<Value = Vec<Placement>> {
+        let placement = (prop::sample::select(lines_outside_fences()), any::<bool>()).prop_map(
+            |(line, own_line)| {
+                if own_line {
+                    Placement::OwnLineBefore(line)
+                } else {
+                    Placement::TrailingAfter(line)
+                }
+            },
+        );
+        prop::collection::vec(placement, 0..10)
+    }
+
+    /// [`ARGUMENT`] with a numbered comment at each placement. A line takes
+    /// at most one trailing comment.
+    fn with_comments(placements: &[Placement]) -> String {
+        let mut out = String::new();
+        for (index, line) in ARGUMENT.lines().enumerate() {
+            for (number, placement) in placements.iter().enumerate() {
+                if matches!(placement, Placement::OwnLineBefore(at) if *at == index) {
+                    writeln!(out, "// note {number}").expect("writing to a String");
+                }
+            }
+            out.push_str(line);
+            let trailing = placements.iter().position(
+                |placement| matches!(placement, Placement::TrailingAfter(at) if *at == index),
+            );
+            if let Some(number) = trailing {
+                write!(out, " // trailing {number}").expect("writing to a String");
+            }
+            out.push('\n');
+        }
+        out
+    }
+
+    proptest! {
+        /// A defeater written on any block of an argument commented in any
+        /// place the grammar allows: the result parses; the new block and
+        /// the property are as the formatter prints them; every comment is
+        /// there once, attached to what it was attached to; and nothing
+        /// outside the two places has changed.
+        #[test]
+        fn a_defeater_is_written_without_losing_moving_or_doubling_a_comment(
+            placements in placements(),
+            on in prop::sample::select(BLOCKS.to_vec()),
+        ) {
+            let text = with_comments(&placements);
+
+            let result = edited(&text, on);
+
+            // It parses, and the new block is in it as the formatter
+            // prints it.
+            let parsed = lex_and_parse(file(), &result)
+                .map_err(|errors| TestCaseError::fail(format!("{errors:?}\n{result}")))?;
+            prop_assert!(result.contains(&new_block()), "{}", result);
+
+            // The property of the block is in it as the formatter prints
+            // it, with the new entry last.
+            let block = parsed
+                .blocks
+                .iter()
+                .find(|block| block.common().id.value == on)
+                .expect("the block is still there");
+            let defeaters = block.common().defeaters.as_ref().expect("it lists a defeater now");
+            prop_assert_eq!(
+                defeaters.entries.last().map(|entry| entry.id.value.as_str()),
+                Some("raised")
+            );
+            let mut printer = Printer::default();
+            printer.list(
+                "defeaters",
+                &List { entries: &defeaters.entries, comment: defeaters.comment.as_ref() },
+            );
+            prop_assert!(result.contains(printer.text.as_str()), "{}\n---\n{}", printer.text, result);
+
+            // Every comment once, and attached to what it was attached to:
+            // the formatter writes each comment above its anchor, so the
+            // edit and the formatter can be applied in either order.
+            prop_assert_eq!(formatted(&result), edited(&formatted(&text), on));
+            for (number, _) in placements.iter().enumerate() {
+                for kind in ["note", "trailing"] {
+                    let comment = format!("// {kind} {number}\n");
+                    prop_assert_eq!(
+                        result.matches(&comment).count(),
+                        text.matches(&comment).count(),
+                        "{}", comment
+                    );
+                }
+            }
+
+            // Nothing outside the two places has changed: every line of
+            // the text is still there, in its order, but those of the
+            // property — its name, an entry of it, a comment the property
+            // is printed with.
+            let before = lex_and_parse(file(), &text).expect("the generated text parses");
+            let span = before
+                .blocks
+                .iter()
+                .find(|block| block.common().id.value == on)
+                .expect("the block is in the text")
+                .common()
+                .span;
+            let mut rest = result.as_str();
+            let mut offset = 0;
+            for line in text.lines() {
+                let inside = span.start <= offset && offset < span.end;
+                offset += line.len() + 1;
+                let entry = line.trim().trim_end_matches(',');
+                let of_the_property = inside
+                    && (line.contains("defeaters")
+                        || line.contains("//")
+                        || defeaters.entries.iter().any(|listed| listed.id.value == entry));
+                if of_the_property {
+                    continue;
+                }
+                let wanted = format!("{line}\n");
+                let found = rest
+                    .match_indices(&wanted)
+                    .map(|(at, _)| at)
+                    .find(|&at| at == 0 || rest[..at].ends_with('\n'));
+                prop_assert!(found.is_some(), "`{}` changed in\n{}", line, result);
+                rest = &rest[found.unwrap_or_default() + wanted.len()..];
+            }
+        }
+    }
+}

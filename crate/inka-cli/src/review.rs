@@ -2978,8 +2978,9 @@ fiat leaf {
         files
     }
 
-    const LEAF_PROMPT: &str = "[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit > ";
-    const HOLD_PROMPT: &str = "re[l]ease hold  a[b]stain  [s]kip  [q]uit > ";
+    const LEAF_PROMPT: &str =
+        "[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit > ";
+    const HOLD_PROMPT: &str = "re[l]ease hold  a[b]stain  [t]urn into defeater  [s]kip  [q]uit > ";
 
     #[test]
     fn a_defeater_of_the_source_is_registered_when_a_session_starts_and_only_then() {
@@ -3419,7 +3420,7 @@ fiat leaf {
                 prompt.split(" > ").next().expect("a prompt").to_owned(),
             )
         };
-        let judged = "[c]hange decision  [s]kip  [q]uit";
+        let judged = "[c]hange decision  answer [d]efeater  [s]kip  [q]uit";
         // The session has registered the three counterclaims and the
         // answer under alice, so each reads as judged by her: the words of
         // the situation follow a change of decision.
@@ -3427,13 +3428,19 @@ fiat leaf {
             prompt("root"),
             (
                 "pro".to_owned(),
-                "[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit".to_owned()
+                "[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit".to_owned()
             )
         );
         for id in ["bare", "answered", "tested"] {
             assert_eq!(prompt(id), ("con".to_owned(), judged.to_owned()), "{id}");
         }
-        assert_eq!(prompt("answer"), ("pro".to_owned(), judged.to_owned()));
+        assert_eq!(
+            prompt("answer"),
+            (
+                "pro".to_owned(),
+                "[c]hange decision  raise [d]efeater  [s]kip  [q]uit".to_owned()
+            )
+        );
 
         // Act: bob, who has judged none of them, changes nothing and is
         // offered the words of each situation.
@@ -3450,17 +3457,20 @@ fiat leaf {
                 .expect("a prompt")
                 .to_owned()
         };
-        assert_eq!(words("bare"), "place [h]old  a[b]stain  [s]kip  [q]uit");
+        assert_eq!(
+            words("bare"),
+            "place [h]old  a[b]stain  answer [d]efeater  [s]kip  [q]uit"
+        );
         for id in ["answered", "tested"] {
             assert_eq!(
                 words(id),
-                "mark [r]esolved  [n]ot resolved  a[b]stain  [s]kip  [q]uit",
+                "mark [r]esolved  [n]ot resolved  a[b]stain  answer [d]efeater  [s]kip  [q]uit",
                 "{id}"
             );
         }
         assert_eq!(
             words("answer"),
-            "[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit"
+            "[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit"
         );
         // A key that is not on offer is not taken.
         let transcript = walked("carol", dir.path(), "r\nq\n");
@@ -3573,7 +3583,7 @@ fiat leaf {
         );
         assert_eq!(
             transcript
-                .matches("[c]hange decision  [s]kip  [q]uit > ")
+                .matches("[c]hange decision  raise [d]efeater  [s]kip  [q]uit > ")
                 .count(),
             2,
             "{transcript}"
@@ -3812,6 +3822,265 @@ fiat leaf {
                 "until: was M0, is now none",
             ]
         );
+    }
+
+    // --- Raise defeater, Answer defeater, Turn into defeater ----------------
+
+    /// Whether the argument files of `dir` are in the canonical layout.
+    fn formatted(dir: &Path) -> bool {
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome =
+            crate::fmt::run(dir, true, &mut out, &mut err, false).expect("writing to vecs");
+        matches!(outcome, Outcome::Ok)
+    }
+
+    /// The hash the page gives the local view of the node `id`.
+    fn hash_on_page(dir: &Path, id: &str) -> String {
+        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {
+            panic!("the project presents");
+        };
+        page.nodes
+            .iter()
+            .find(|node| node.id == id)
+            .and_then(|node| node.view_hash)
+            .unwrap_or_else(|| panic!("`{id}` has a hash"))
+            .to_string()
+    }
+
+    #[test]
+    fn a_defeater_raised_on_a_target_shows_it_again_and_the_judgement_names_that_view() {
+        // Arrange
+        let dir = project_of_format_2(CLAIM);
+        let before = hash_on_page(dir.path(), "leaf");
+
+        // Act: alice raises a defeater on the leaf; shown the leaf again,
+        // she accepts it.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            "d\nleaf_is_assumed\nnothing shows\nthat it is given\n\n\na\nq\n",
+        );
+
+        // Assert: the block is written after the leaf, whose `defeaters:`
+        // names it; the source checks and is in the canonical layout.
+        assert_eq!(
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads"),
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n    defeaters: leaf_is_assumed\n}\n\n\
+             fiat leaf_is_assumed {\n    ```\n    nothing shows\n    that it is given\n    ```\n}\n"
+        );
+        let (passes, said) = checked(dir.path());
+        assert!(passes, "{said}");
+        assert!(formatted(dir.path()));
+        // The defeater carries one hold, the reviewer's.
+        let written = records_of(dir.path(), "alice");
+        assert_eq!(labels_of(dir.path(), "alice"), ["hold", "accept"]);
+        assert_eq!(written[0]["target"], "fiat:leaf_is_assumed");
+        assert_eq!(written[0]["comment"], "raised in review");
+        assert_eq!(written[0]["frontend"], "review");
+        // The leaf is printed again with the defeater in it, and the
+        // judgement asked again: the accept names the view printed last.
+        let wrote = transcript
+            .find("wrote defeater fiat:leaf_is_assumed on fiat:leaf\nrecorded hold of fiat:leaf_is_assumed\n")
+            .expect("the defeater is said to be written");
+        let again = &transcript[wrote..];
+        assert_eq!(
+            transcript.matches("[1/2] fiat:leaf ── pro").count(),
+            2,
+            "{transcript}"
+        );
+        assert!(again.contains("[1/2] fiat:leaf ── pro"), "{transcript}");
+        assert!(
+            again.contains("╭─ leaf_is_assumed ── defeater standing"),
+            "{transcript}"
+        );
+        assert!(again.contains(LEAF_PROMPT), "{transcript}");
+        let after = hash_on_page(dir.path(), "leaf");
+        assert_ne!(after, before);
+        assert_eq!(written[1]["target"], "fiat:leaf");
+        assert_eq!(written[1]["view_hash"], after.as_str());
+
+        // A defeater that cannot be written as typed is said, and is no
+        // failure: the target is shown again.
+        let (outcome, transcript, err) = session(
+            "bob",
+            dir.path(),
+            false,
+            "d\nleaf_is_assumed\nagain\n\n\nd\nnot an id\ntext\n\n\nq\n",
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert_eq!(
+            transcript.matches("the defeater is not written: ").count(),
+            2,
+            "{transcript}"
+        );
+        assert_eq!(
+            records_of(dir.path(), "bob"),
+            Vec::<serde_json::Value>::new()
+        );
+        assert!(formatted(dir.path()));
+    }
+
+    #[test]
+    fn a_defeater_written_on_a_node_of_the_con_side_answers_it() {
+        // Arrange: a counterclaim that lists nothing.
+        let dir = project_of_format_2(ARGUED);
+
+        // Act: alice skips the leaf, and answers the doubt, which comes
+        // before the root it argues against, with a deadline; then she
+        // leaves.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            "s\nd\nanswer\nit is as strong as the evidence\n\nM0\n7\n1\nq\n",
+        );
+
+        // Assert: the phase of its deadline is chosen among the phases of
+        // the project, by number; a name, and a number that is none of
+        // them, are not taken.
+        assert!(
+            transcript.contains(
+                "until: [0] none  [1] M0\nuntil (a number; none when empty) > please answer a \
+                 number from 0 to 1\nuntil (a number; none when empty) > please answer a number \
+                 from 0 to 1\nuntil (a number; none when empty) > wrote defeater"
+            ),
+            "{transcript}"
+        );
+        // The answer is written after the doubt, on the pro side, and holds
+        // the reviewer's hold.
+        assert!(
+            transcript.contains("wrote defeater fiat:answer on fiat:doubt\n"),
+            "{transcript}"
+        );
+        let source =
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
+        assert!(
+            source.ends_with(
+                "fiat doubt {\n    ```\n    the claim is too strong\n    ```\n    defeaters: answer\n}\n\n\
+                 fiat answer {\n    ```\n    it is as strong as the evidence\n    ```\n    until: M0\n}\n"
+            ),
+            "{source}"
+        );
+        assert!(checked(dir.path()).0);
+        assert!(formatted(dir.path()));
+        // Shown again, the doubt now lists something: a resolved is on
+        // offer.
+        let again = transcript
+            .rsplit_once("fiat:doubt ── con")
+            .expect("the doubt is shown again")
+            .1;
+        assert!(again.contains("╭─ answer ── "), "{transcript}");
+    }
+
+    #[test]
+    fn a_hold_turned_into_a_defeater_is_released_and_the_judgement_is_asked_again() {
+        // Arrange: bob holds the leaf.
+        let dir = project_of_format_2(CLAIM);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("nothing shows that it is given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let hold = hold_on(dir.path(), "leaf");
+
+        // Act: alice accepts the leaf, turns bob's hold into a defeater
+        // with the text of its comment, and, asked again, places a hold.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            "a\nt\nleaf_is_assumed\n\n\nh\nnot before this is answered\nq\n",
+        );
+
+        // Assert: the defeater, the reviewer's hold on it, and the release
+        // of the old hold, whose comment names the defeater.
+        let written = records_of(dir.path(), "alice");
+        assert_eq!(labels_of(dir.path(), "alice"), ["hold", "release", "hold"]);
+        assert_eq!(written[0]["target"], "fiat:leaf_is_assumed");
+        assert_eq!(written[0]["comment"], "raised in review");
+        assert_eq!(written[1]["re"], hold.as_str());
+        assert_eq!(
+            written[1]["comment"],
+            "turned into defeater leaf_is_assumed"
+        );
+        let source =
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
+        assert!(
+            source.ends_with(
+                "fiat leaf_is_assumed {\n    ```\n    nothing shows that it is given\n    ```\n}\n"
+            ),
+            "{source}"
+        );
+        assert!(checked(dir.path()).0);
+        assert!(formatted(dir.path()));
+        // The leaf is stopped by the defeater, and no longer by the hold.
+        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir.path(), None) else {
+            panic!("the project presents");
+        };
+        let leaf = page
+            .nodes
+            .iter()
+            .find(|node| node.id == "leaf")
+            .expect("the leaf");
+        let holders: Vec<&str> = leaf
+            .holds
+            .iter()
+            .flatten()
+            .map(|hold| hold.approver.as_str())
+            .collect();
+        assert_eq!(holders, ["alice"]);
+        // No accept was recorded on the view she was first shown: the leaf
+        // is printed again with the defeater, and the judgement asked
+        // again; the hold chosen then is on the view printed then.
+        let turned = transcript
+            .find(&format!("recorded release of {hold} (on fiat:leaf)\n"))
+            .expect("the release is said");
+        let again = &transcript[turned..];
+        assert!(again.contains("[1/2] fiat:leaf ── pro"), "{transcript}");
+        assert!(
+            again.contains("╭─ leaf_is_assumed ── defeater standing"),
+            "{transcript}"
+        );
+        assert!(again.contains(LEAF_PROMPT), "{transcript}");
+        assert!(!transcript.contains("recorded accept"), "{transcript}");
+        assert_eq!(written[2]["target"], "fiat:leaf");
+        assert_eq!(written[2]["comment"], "not before this is answered");
+        assert_eq!(
+            written[2]["view_hash"],
+            hash_on_page(dir.path(), "leaf").as_str()
+        );
+
+        // Asked again, an accept is recorded when no hold is left, and an
+        // abstain is an abstain.
+        for (answer, label) in [("a", "accept"), ("b", "abstain")] {
+            let dir = project_of_format_2(CLAIM);
+            record_from_elsewhere(
+                dir.path(),
+                "bob",
+                inka_core::recording::Operation::Hold {
+                    target: "leaf".to_owned(),
+                    comment: Some("nothing shows that it is given".to_owned()),
+                },
+                "2026-11-02T00:00:00Z",
+            );
+            walked(
+                "alice",
+                dir.path(),
+                &format!("a\nt\nleaf_is_assumed\nanother text\n\n\n{answer}\nq\n"),
+            );
+            assert_eq!(
+                labels_of(dir.path(), "alice"),
+                ["hold", "release", label],
+                "{answer}"
+            );
+            assert_eq!(
+                records_of(dir.path(), "alice")[2]["view_hash"],
+                hash_on_page(dir.path(), "leaf").as_str()
+            );
+        }
     }
 
     #[test]
@@ -4087,6 +4356,671 @@ fiat leaf {
         assert!(!transcript.contains("] fiat:old ──"), "{transcript}");
     }
 
+    // --- Findings of the review of the defeater operations --------------------
+
+    /// A project of format 2 holding [`CLAIM`], in which bob holds the leaf.
+    fn held_leaf() -> tempfile::TempDir {
+        let dir = project_of_format_2(CLAIM);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("nothing shows that it is given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        dir
+    }
+
+    #[test]
+    fn a_hold_turned_into_a_defeater_after_a_skipped_judgement_shows_the_target_again() {
+        // Arrange
+        let dir = held_leaf();
+
+        // Act: alice gives no judgement, turns the hold into a defeater,
+        // and, shown the leaf again, abstains.
+        let transcript = walked("alice", dir.path(), "s\nt\nleaf_is_assumed\n\n\nb\nq\n");
+
+        // Assert: the leaf is printed again with the defeater in it, and
+        // the judgement is asked on that view.
+        let (_, again) = transcript
+            .split_once("recorded release of ")
+            .expect("the hold is released");
+        assert!(again.contains("[1/2] fiat:leaf ── pro"), "{transcript}");
+        assert!(
+            again.contains("╭─ leaf_is_assumed ── defeater standing"),
+            "{transcript}"
+        );
+        assert!(again.contains(LEAF_PROMPT), "{transcript}");
+        assert_eq!(
+            labels_of(dir.path(), "alice"),
+            ["hold", "release", "abstain"]
+        );
+        assert_eq!(
+            records_of(dir.path(), "alice")[2]["view_hash"],
+            hash_on_page(dir.path(), "leaf").as_str()
+        );
+    }
+
+    #[test]
+    fn a_conversion_that_is_not_recorded_goes_back_to_the_target_before_the_hold() {
+        // Arrange: while alice types the defeater, the leaf is reworded.
+        let dir = held_leaf();
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(
+                    dir.path().join("argument/arg.inka"),
+                    CLAIM.replace("taken as given", "taken as given, more or less"),
+                )
+                .expect("the argument writes");
+            }
+            tick()
+        };
+
+        // Act: she skips the judgement and turns the hold into a defeater;
+        // told that the project changed, she is shown the leaf as it reads
+        // now, skips the judgement again, and turns the hold again.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"s\nt\nleaf_is_assumed\n\n\ns\nt\nleaf_is_assumed\n\n\nq\n",
+            &mut now,
+        );
+
+        // Assert: nothing is written on a view she has not seen. After the
+        // conversion that was not recorded comes the target, and then the
+        // hold; the second conversion is on the view shown then.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        let (before, after) = transcript
+            .split_once("showing it again as it reads now\n")
+            .expect("the project is said to have changed");
+        assert!(!before.contains("wrote defeater"), "{transcript}");
+        let target = after
+            .find("[1/2] fiat:leaf ── pro")
+            .expect("the leaf is shown again");
+        let hold = after
+            .find("  hold sha256:")
+            .expect("the hold is shown again");
+        assert!(target < hold, "{transcript}");
+        assert!(
+            after[..hold].contains("taken as given, more or less"),
+            "{transcript}"
+        );
+        assert!(
+            after.contains("wrote defeater fiat:leaf_is_assumed on fiat:leaf\n"),
+            "{transcript}"
+        );
+        assert_eq!(labels_of(dir.path(), "alice"), ["hold", "release"]);
+        assert!(checked(dir.path()).0);
+    }
+
+    #[test]
+    fn a_defeater_refused_as_typed_from_a_hold_goes_back_to_the_target_and_the_hold() {
+        // Arrange
+        let dir = held_leaf();
+
+        // Act: an id that is no identifier; then, shown the leaf and the
+        // hold again, she leaves the hold.
+        let transcript = walked("alice", dir.path(), "s\nt\nnot an id\n\n\ns\ns\nq\n");
+
+        // Assert
+        let (_, after) = transcript
+            .split_once("the defeater is not written: ")
+            .expect("the id is refused");
+        let target = after
+            .find("[1/2] fiat:leaf ── pro")
+            .expect("the leaf again");
+        let hold = after.find("  hold sha256:").expect("the hold again");
+        assert!(target < hold, "{transcript}");
+        assert_eq!(labels_of(dir.path(), "alice"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn the_end_of_the_input_while_a_defeater_is_typed_writes_none() {
+        let source = |dir: &Path| {
+            fs::read_to_string(dir.join("argument/arg.inka")).expect("the source reads")
+        };
+        // The input ends at the id, in the text, and at the deadline; from
+        // a hold, at the text, where an empty line would keep its comment.
+        for input in [
+            "d\n",
+            "d\nleaf_is_assumed\n",
+            "d\nleaf_is_assumed\nnothing shows it\n",
+            "d\nleaf_is_assumed\nnothing shows it\n\n",
+            "s\nt\nleaf_is_assumed\n",
+            "s\nt\nleaf_is_assumed\n\n",
+        ] {
+            let dir = held_leaf();
+
+            let (outcome, transcript, err) = session("alice", dir.path(), false, input);
+
+            assert!(
+                matches!(outcome, Outcome::Ok),
+                "{input:?}: {transcript}{err}"
+            );
+            assert_eq!(source(dir.path()), CLAIM, "{input:?}: {transcript}");
+            assert_eq!(
+                labels_of(dir.path(), "alice"),
+                Vec::<String>::new(),
+                "{input:?}"
+            );
+            assert!(
+                !transcript.contains("wrote defeater"),
+                "{input:?}: {transcript}"
+            );
+        }
+        // Where the text or the deadline was cut off, that is said.
+        let dir = held_leaf();
+        let (_, transcript, _) = session(
+            "alice",
+            dir.path(),
+            false,
+            "d\nleaf_is_assumed\nnothing shows it\n\n",
+        );
+        assert!(
+            transcript.contains("the input ended; no defeater is written\n"),
+            "{transcript}"
+        );
+
+        // An empty line at the deadline is an answer: none.
+        let dir = held_leaf();
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            "d\nleaf_is_assumed\nnothing shows it\n\n\nq\n",
+        );
+        assert!(
+            transcript.contains("wrote defeater fiat:leaf_is_assumed"),
+            "{transcript}"
+        );
+        assert!(!source(dir.path()).contains("until:"));
+    }
+
+    #[test]
+    fn a_phase_an_until_cannot_be_written_with_is_not_offered_and_is_named() {
+        // Arrange: a phase whose name has a space.
+        let dir = held_leaf();
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            text.replace(
+                "order = [\"M0\"]",
+                "order = [\"M0\", \"phase two\", \"M2\"]",
+            ),
+        )
+        .expect("the manifest writes");
+
+        // Act: she raises a defeater, and picks the second phase on offer.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            "d\nleaf_is_assumed\nnothing shows it\n\n3\n2\nq\n",
+        );
+
+        // Assert: the phase is left out, which is said, and the numbers are
+        // those of the phases that are offered.
+        assert!(
+            transcript.contains(
+                "not offered, since an `until:` cannot be written with the name: `phase two`\n\
+                 until: [0] none  [1] M0  [2] M2\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("please answer a number from 0 to 2\n"),
+            "{transcript}"
+        );
+        let source =
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
+        assert!(source.contains("    until: M2\n"), "{source}");
+        assert!(checked(dir.path()).0);
+        assert!(formatted(dir.path()));
+    }
+
+    // --- A write of a defeater that fails part way ------------------------------
+
+    /// Makes the directory of stored views of `dir` one nothing can be
+    /// created in, so that a write of a defeater replaces the source and
+    /// then fails on the view. `false` when the permission does not bind
+    /// this process, as it does not bind a superuser: there is then no
+    /// failure to arrange.
+    #[cfg(unix)]
+    fn views_locked(dir: &Path, locked: bool) -> bool {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let views = dir.join("records").join("views");
+        let mode = if locked { 0o555 } else { 0o755 };
+        fs::set_permissions(&views, fs::Permissions::from_mode(mode))
+            .expect("the permissions are set");
+        if !locked {
+            return true;
+        }
+        let probe = views.join("probe");
+        if fs::write(&probe, "").is_ok() {
+            fs::remove_file(&probe).expect("the probe is removed");
+            fs::set_permissions(&views, fs::Permissions::from_mode(0o755))
+                .expect("the permissions are set");
+            return false;
+        }
+        true
+    }
+
+    /// The approvers of the holds the page gives on the node `id`, with the
+    /// comment of each.
+    fn holders_of(dir: &Path, id: &str) -> Vec<(String, String)> {
+        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {
+            panic!("the project presents");
+        };
+        page.nodes
+            .iter()
+            .find(|node| node.id == id)
+            .unwrap_or_else(|| panic!("`{id}` is on the page"))
+            .holds
+            .iter()
+            .flatten()
+            .map(|hold| (hold.approver.clone(), hold.comment.clone()))
+            .collect()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_raise_that_fails_part_way_writes_nothing_and_succeeds_once_the_fault_is_gone() {
+        // Arrange: the store exists, and no view can be added to it: the
+        // source is replaced, and the view after it cannot be.
+        let dir = held_leaf();
+        let before = store_of(dir.path());
+        if !views_locked(dir.path(), true) {
+            return;
+        }
+        let input = "s\ns\nd\nroot_is_wide\nthe root claims too much\n\n\nq\n";
+
+        // Act: alice raises a defeater on the root.
+        let (outcome, transcript, err) = session("alice", dir.path(), false, input);
+        views_locked(dir.path(), false);
+
+        // Assert: the write failed, which is a failure of the session, and
+        // nothing of it remains: the source is byte for byte what it was,
+        // and there is no record. The reviewer is told that, and nothing of
+        // a defeater left behind.
+        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
+        assert!(err.contains("error: failed to write "), "{err}");
+        assert!(err.contains("; nothing was written\n"), "{err}");
+        assert!(!err.contains("note:"), "{err}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads"),
+            CLAIM
+        );
+        assert_eq!(store_of(dir.path()), before);
+        assert!(checked(dir.path()).0);
+
+        // Act & Assert: with the fault gone, the same answers write it.
+        let transcript = walked("alice", dir.path(), input);
+        assert!(
+            transcript.contains("wrote defeater fiat:root_is_wide on objective:root\n"),
+            "{transcript}"
+        );
+        assert_eq!(
+            holders_of(dir.path(), "root_is_wide"),
+            [("alice".to_owned(), "raised in review".to_owned())]
+        );
+        assert!(checked(dir.path()).0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_conversion_that_fails_part_way_writes_nothing_and_succeeds_once_the_fault_is_gone() {
+        // Arrange: bob holds the leaf, and no view can be added to the
+        // store.
+        let dir = held_leaf();
+        let before = store_of(dir.path());
+        if !views_locked(dir.path(), true) {
+            return;
+        }
+        let input = "s\nt\nleaf_is_assumed\n\n\nq\n";
+
+        // Act: alice turns the hold into a defeater.
+        let (outcome, transcript, err) = session("alice", dir.path(), false, input);
+        views_locked(dir.path(), false);
+
+        // Assert: nothing of the write remains. The source is as it was,
+        // the hold is in force and not released, and no record was added.
+        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
+        assert!(err.contains("; nothing was written\n"), "{err}");
+        assert!(!err.contains("note:"), "{err}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads"),
+            CLAIM
+        );
+        assert_eq!(store_of(dir.path()), before);
+        assert_eq!(
+            holders_of(dir.path(), "leaf"),
+            [(
+                "bob".to_owned(),
+                "nothing shows that it is given".to_owned()
+            )]
+        );
+
+        // Act & Assert: with the fault gone, the same answers convert it.
+        walked("alice", dir.path(), input);
+        assert_eq!(holders_of(dir.path(), "leaf"), []);
+        assert_eq!(
+            holders_of(dir.path(), "leaf_is_assumed"),
+            [("alice".to_owned(), "raised in review".to_owned())]
+        );
+        assert!(checked(dir.path()).0);
+    }
+
+    /// The source of [`CLAIM`] with the defeater `leaf_is_assumed` written
+    /// on the leaf, as a conversion of bob's hold writes it.
+    const HALF_DONE: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+                             fiat leaf {\n    ```\n    taken as given\n    ```\n    defeaters: leaf_is_assumed\n}\n\n\
+                             fiat leaf_is_assumed {\n    ```\n    nothing shows that it is given\n    ```\n}\n";
+
+    #[test]
+    fn what_a_crash_between_the_source_and_the_records_leaves_is_found_and_mended() {
+        // Arrange: the state a crash leaves after the source of a
+        // conversion is replaced and before its records are — written here
+        // as it is, since a failure that is no crash is put back. The
+        // defeater is in the source with no hold, and the hold it was
+        // written from is not released.
+        let dir = held_leaf();
+        let hold = hold_on(dir.path(), "leaf");
+        fs::write(dir.path().join("argument/arg.inka"), HALF_DONE).expect("the source writes");
+        assert_eq!(holders_of(dir.path(), "leaf_is_assumed"), []);
+        assert_eq!(holders_of(dir.path(), "leaf").len(), 1);
+
+        // Assert: the check fails and names the defeater.
+        let (passes, said) = checked(dir.path());
+        assert!(!passes, "{said}");
+        assert!(
+            said.contains("defeater `leaf_is_assumed` is not registered"),
+            "{said}"
+        );
+
+        // Act: the next session, of anyone, registers it; and the hold is
+        // released by hand, with a reason.
+        let next = walked("carol", dir.path(), "q\n");
+        assert!(
+            next.starts_with("registered fiat:leaf_is_assumed from source"),
+            "{next}"
+        );
+        record_from_elsewhere(
+            dir.path(),
+            "carol",
+            inka_core::recording::Operation::Release {
+                hold: hold.parse().expect("an identifier"),
+                comment: Some("turned into defeater leaf_is_assumed by hand".to_owned()),
+            },
+            "2026-11-03T00:00:00Z",
+        );
+
+        // Assert: the state is the one a conversion that succeeds gives —
+        // the leaf is held by nothing and stopped by the defeater, which
+        // carries one hold — apart from whose that hold is and what it
+        // says: the session's, `registered from source`.
+        assert_eq!(holders_of(dir.path(), "leaf"), []);
+        assert_eq!(
+            holders_of(dir.path(), "leaf_is_assumed"),
+            [("carol".to_owned(), "registered from source".to_owned())]
+        );
+        let (passes, said) = checked(dir.path());
+        assert!(passes, "{said}");
+        // What it is compared with: the same conversion, with nothing in
+        // its way.
+        let clean = held_leaf();
+        walked("alice", clean.path(), "s\nt\nleaf_is_assumed\n\n\nq\n");
+        assert_eq!(holders_of(clean.path(), "leaf"), []);
+        assert_eq!(
+            holders_of(clean.path(), "leaf_is_assumed"),
+            [("alice".to_owned(), "raised in review".to_owned())]
+        );
+        assert_eq!(
+            fs::read_to_string(clean.path().join("argument/arg.inka")).expect("the source reads"),
+            HALF_DONE
+        );
+    }
+
+    #[test]
+    fn a_write_that_was_not_all_put_back_tells_the_reviewer_only_what_is_known() {
+        use inka_core::approvals::StoreError;
+
+        let raise = |from_hold: Option<&str>| core_review::Raise {
+            on: "leaf".to_owned(),
+            id: "leaf_is_assumed".to_owned(),
+            description: "text".to_owned(),
+            until: None,
+            from_hold: from_hold.map(|id| id.parse().expect("an identifier")),
+        };
+        let store = Path::new("project/records");
+        let failed = |left: &[&str], changed: &[&str], unread: &[&str]| {
+            let paths = |named: &[&str]| named.iter().map(PathBuf::from).collect();
+            DecideError::Store(StoreError::WriteLeft {
+                path: "project/records/alice.jsonl".into(),
+                source: std::io::Error::other("the disk is full"),
+                left: paths(left),
+                changed: paths(changed),
+                unread: paths(unread),
+            })
+        };
+        let hold = format!("sha256:{}", "a".repeat(64));
+        let said = |error: &DecideError, from_hold: bool| {
+            walk::left_by(
+                error,
+                &raise(from_hold.then_some(hold.as_str())),
+                store,
+                Path::new("project"),
+                "alice",
+            )
+            .expect("something was left")
+        };
+        let source = "project/argument/arg.inka";
+        let view = "project/records/views/abc.json";
+        // What to do while the defeater may be in the source: always in
+        // this order, and always conditional.
+        let steps = "If it is there: run `inka check project`; start `inka review --path \
+                     project --as alice`, which registers a defeater that is not registered; \
+                     see with `inka review --path project --as alice --list` that a hold is in \
+                     force on `leaf_is_assumed`, and if none is, place one with `inka review \
+                     --path project --as alice leaf_is_assumed --hold --comment <why>`";
+        let release = format!(
+            "; release the hold {hold} it was to be written from only once a hold is in force \
+             on `leaf_is_assumed`, with `inka review --path project --as alice --release \
+             {hold} --comment <why>`"
+        );
+
+        // A write that was put back leaves nothing to say beyond its error.
+        let put_back = DecideError::Store(StoreError::Write {
+            path: "project/records/alice.jsonl".into(),
+            source: std::io::Error::other("the disk is full"),
+        });
+        assert_eq!(
+            walk::left_by(
+                &put_back,
+                &raise(None),
+                store,
+                Path::new("project"),
+                "alice"
+            ),
+            None
+        );
+        assert!(put_back.to_string().ends_with("; nothing was written"));
+
+        // The source left as the write made it, which was read and
+        // compared: the defeater is in it. The release is conditional.
+        let known = failed(&[source], &[], &[]);
+        assert_eq!(
+            said(&known, false),
+            format!(
+                "note: the source was left as this write made it, with the defeater \
+                 `leaf_is_assumed` in it and without its records. {steps}"
+            )
+        );
+        assert_eq!(
+            said(&known, true),
+            format!(
+                "note: the source was left as this write made it, with the defeater \
+                 `leaf_is_assumed` in it and without its records. {steps}{release}"
+            )
+        );
+
+        // The source changed by something else, or not read back: what is
+        // in it is not claimed, and the reviewer is told to look.
+        for unknown in [
+            failed(&[], &[source], &[]),
+            failed(&[], &[], &[source]),
+            failed(&[view], &[], &[source]),
+        ] {
+            assert_eq!(
+                said(&unknown, true),
+                format!(
+                    "note: whether the defeater `leaf_is_assumed` is in the source is not \
+                     known: look at it, and see that the defeater is there and is listed under \
+                     `defeaters:` of `leaf`. {steps}{release}"
+                )
+            );
+        }
+
+        // Only files of the store left: the source was put back, and no
+        // defeater is in it. Nothing tells the reviewer to release a hold.
+        for stored in [failed(&[view], &[], &[]), failed(&[], &[], &[view])] {
+            assert_eq!(
+                said(&stored, true),
+                format!(
+                    "note: the source was put back, and the defeater `leaf_is_assumed` is not \
+                     in it: the files named above are of the record store, and records may name \
+                     them — `inka check project` says whether the store is sound; the hold \
+                     {hold} it was to be written from stands, and the conversion can be tried \
+                     again"
+                )
+            );
+            assert!(!said(&stored, true).contains("--release"));
+            assert!(said(&stored, false).ends_with("; it can be raised again"));
+        }
+    }
+
+    #[test]
+    fn a_record_file_left_behind_makes_the_note_say_that_the_records_may_be_there() {
+        use inka_core::approvals::StoreError;
+
+        let hold = format!("sha256:{}", "a".repeat(64));
+        let raise = |from_hold: bool| core_review::Raise {
+            on: "leaf".to_owned(),
+            id: "leaf_is_assumed".to_owned(),
+            description: "text".to_owned(),
+            until: None,
+            from_hold: from_hold.then(|| hold.parse().expect("an identifier")),
+        };
+        let said = |left: &[&str], unread: &[&str], from_hold: bool| {
+            let paths = |named: &[&str]| named.iter().map(PathBuf::from).collect();
+            let error = DecideError::Store(StoreError::WriteLeft {
+                path: "project/records/alice.jsonl".into(),
+                source: std::io::Error::other("the disk is full"),
+                left: paths(left),
+                changed: Vec::new(),
+                unread: paths(unread),
+            });
+            walk::left_by(
+                &error,
+                &raise(from_hold),
+                Path::new("project/records"),
+                Path::new("project"),
+                "alice",
+            )
+            .expect("something was left")
+        };
+        let log = "project/records/alice.jsonl";
+        let review = "inka review --path project --as alice";
+
+        // The source was put back and the record file was left, as written
+        // or unread: the release may be in it. The hold is not said to
+        // stand, and a retry is not offered before a look.
+        for told in [said(&[log], &[], true), said(&[], &[log], true)] {
+            assert_eq!(
+                told,
+                format!(
+                    "note: the source was put back, and the defeater `leaf_is_assumed` is not \
+                     in it; a record file is among the files named above, so the records of \
+                     this operation may be in the store: see with `{review} --list` whether the \
+                     hold {hold} it was to be written from is still in force before trying \
+                     again; if it was released, place a hold on `leaf` again with its reason, \
+                     `{review} leaf --hold --comment <why>`, since the defeater that was to \
+                     take its place is not there"
+                )
+            );
+            assert!(!told.contains("stands"), "{told}");
+        }
+        // For a defeater that was raised, the record that may be there is
+        // its hold, on a node that is not.
+        assert!(
+            said(&[log], &[], false).ends_with(
+                "whether a hold was recorded for `leaf_is_assumed`: it would be a hold without \
+                 a target, to be released, before the defeater is raised again"
+            ),
+            "{}",
+            said(&[log], &[], false)
+        );
+        // The source left too: nothing is said of where its records are.
+        let both = said(&["project/argument/arg.inka", log], &[], true);
+        assert!(
+            both.starts_with(
+                "note: the source was left as this write made it, with the defeater \
+                 `leaf_is_assumed` in it and its records may or may not be in the store. "
+            ),
+            "{both}"
+        );
+    }
+
+    #[test]
+    fn the_commands_of_the_note_name_the_project_and_never_release_first() {
+        use inka_core::approvals::StoreError;
+
+        let hold = format!("sha256:{}", "a".repeat(64));
+        let raise = core_review::Raise {
+            on: "leaf".to_owned(),
+            id: "leaf_is_assumed".to_owned(),
+            description: "text".to_owned(),
+            until: None,
+            from_hold: Some(hold.parse().expect("an identifier")),
+        };
+        let store = Path::new("my project/records");
+        let said = |left: &[&str], unread: &[&str]| {
+            let paths = |named: &[&str]| named.iter().map(PathBuf::from).collect();
+            let error = DecideError::Store(StoreError::WriteLeft {
+                path: "my project/records/alice.jsonl".into(),
+                source: std::io::Error::other("the disk is full"),
+                left: paths(left),
+                changed: Vec::new(),
+                unread: paths(unread),
+            });
+            walk::left_by(&error, &raise, store, Path::new("my project"), "alice")
+                .expect("something was left")
+        };
+        let source = "my project/argument/arg.inka";
+
+        for told in [said(&[source], &[]), said(&[], &[source])] {
+            // A project whose path has a space in it is named in quotes,
+            // in every command.
+            assert!(
+                told.contains("`inka review --path 'my project' --as alice --list`"),
+                "{told}"
+            );
+            assert!(told.contains("`inka check 'my project'`"), "{told}");
+            assert_eq!(
+                told.matches("inka review").count(),
+                told.matches("inka review --path 'my project' --as alice")
+                    .count(),
+                "{told}"
+            );
+            // A release is never told without its condition before it.
+            let (before, _) = told.split_once("--release").expect("the command");
+            assert!(before.contains("only once a hold is in force"), "{told}");
+        }
+    }
+
     // --- What the reading in hand says before a record is made --------------------
 
     /// As [`run_session`], with `--all` when `all`.
@@ -4201,12 +5135,14 @@ fiat leaf {
         assert_eq!(records.lines().count(), 2);
         assert!(!records.contains("fiat:leaf"), "{records}");
         // The view of the decision that failed is written before its
-        // record, and a write that fails part way is not undone: the view
-        // is left in the store, a valid one that no record names.
+        // record, and a write that fails part way is put back: the view is
+        // not left in the store, and the error says that nothing was
+        // written.
         let views = || fs::read_dir(store.join("views")).expect("lists").count();
-        assert_eq!(views(), 3, "the view of the failed decision is there too");
-        // What is left is harmless: the store checks, and the leaf is
-        // recorded by the next session.
+        assert_eq!(views(), 2, "the view of the failed decision is put back");
+        assert!(err.contains("; nothing was written\n"), "{err}");
+        // The store checks, and the leaf is recorded by the next session,
+        // which stores its view.
         let checked = records::check(dir.path(), inka_core::manifest::Format::V2);
         assert_eq!(checked.errors.len(), 0, "{checked:?}");
         let transcript = walked("alice", dir.path(), "a\n");
@@ -4713,6 +5649,97 @@ fiat leaf {
         );
     }
 
+    #[test]
+    fn a_defeater_raised_in_a_walk_of_every_target_is_walked_next() {
+        // Arrange
+        let dir = project_of_format_2(CLAIM);
+
+        // Act: with `--all`, alice raises a defeater on the leaf; the leaf
+        // is shown again, and she skips it and what follows.
+        let (outcome, transcript, err) = session(
+            "alice",
+            dir.path(),
+            true,
+            &format!(
+                "d\nleaf_is_assumed\nnothing shows it\n\n\n{}",
+                "s\n".repeat(8)
+            ),
+        );
+
+        // Assert: the new defeater, which was no target when the walk
+        // started, is walked after the leaf and before the root.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        let at = |target: &str| {
+            transcript
+                .rfind(&format!("] {target} ──"))
+                .unwrap_or_else(|| panic!("{target} is walked in:\n{transcript}"))
+        };
+        assert!(at("fiat:leaf") < at("fiat:leaf_is_assumed"), "{transcript}");
+        assert!(
+            at("fiat:leaf_is_assumed") < at("objective:root"),
+            "{transcript}"
+        );
+        assert_eq!(
+            transcript.matches("] fiat:leaf_is_assumed ──").count(),
+            1,
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_hold_whose_comment_has_the_marker_of_a_value_is_not_turned_into_a_defeater_by_default() {
+        // Arrange: bob holds the leaf with a comment that an argument would
+        // read as naming a value.
+        let dir = project_of_format_2(CLAIM);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("the {$mass} is not shown".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+
+        // Act: alice turns the hold into a defeater and types no text.
+        let transcript = walked("alice", dir.path(), "s\nt\nleaf_is_assumed\n\nq\n");
+
+        // Assert: the comment is not offered as the text, which is said;
+        // with none typed, no defeater is written, and the hold stands.
+        assert!(
+            transcript.contains(
+                "the comment of the hold has `{$`, which the text of a block reads as the name \
+                 of a value: it is not taken as the text of the defeater; type the text\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("text (an empty line ends it)\n"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("no text given; skipped\n"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("wrote defeater"), "{transcript}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads"),
+            CLAIM
+        );
+        assert_eq!(holders_of(dir.path(), "leaf").len(), 1);
+
+        // Typed, the text is written as typed.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            "s\nt\nleaf_is_assumed\nthe mass is not shown\n\n\nq\n",
+        );
+        assert!(
+            transcript.contains("wrote defeater fiat:leaf_is_assumed on fiat:leaf\n"),
+            "{transcript}"
+        );
+    }
+
     /// Answers read a line at a time, with something done when the line of
     /// a given number, counted from the first, is about to be read: what
     /// another process does while a prompt is on screen.
@@ -4926,5 +5953,125 @@ fiat leaf {
             changed_on("alice", dir.path(), "leaf"),
             ["until: was none, is now `none`"]
         );
+    }
+
+    #[test]
+    fn a_node_a_defeater_was_written_on_is_shown_again_though_nothing_is_left_to_decide_on_it() {
+        // Arrange: `one` is argued against by a defeater, and `two` says
+        // the same as `one` and is not. Alice has accepted `one`.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        one,\n        two\n}\n\n\
+             fiat one {\n    ```\n    taken as given\n    ```\n    defeaters: doubt\n}\n\n\
+             fiat doubt {\n    ```\n    nothing shows it\n    ```\n}\n\n\
+             fiat two {\n    ```\n    taken as given\n    ```\n}\n",
+        );
+        record_from_elsewhere(
+            dir.path(),
+            "alice",
+            inka_core::recording::Operation::Approve {
+                target: "one".to_owned(),
+                comment: None,
+            },
+            "2026-11-02T00:00:00Z",
+        );
+
+        // Act: she passes the doubt and its hold; on `two` she raises a
+        // defeater that says what the doubt says. `two` then reads as
+        // `one` does, which she has accepted.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            &format!(
+                "s\ns\nd\nsecond_doubt\nnothing shows it\n\n\n{}",
+                "s\n".repeat(6)
+            ),
+        );
+
+        // Assert: nothing is left to decide on `two`; it is shown once
+        // more all the same, with the defeater in it and her judgement.
+        assert!(
+            transcript.contains("wrote defeater fiat:second_doubt on fiat:two\n"),
+            "{transcript}"
+        );
+        let (_, after) = transcript
+            .split_once("wrote defeater fiat:second_doubt on fiat:two\n")
+            .expect("the defeater is written");
+        let (_, again) = after
+            .split_once("] fiat:two ──")
+            .unwrap_or_else(|| panic!("`two` is shown again in:\n{transcript}"));
+        assert!(again.contains("second_doubt"), "{transcript}");
+        assert!(again.contains("your judgement: accept"), "{transcript}");
+        assert!(
+            !after.contains("fiat:two needs no decision any more"),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn the_hold_a_raise_records_is_not_shown_to_its_reviewer_as_one_that_was_there() {
+        // Arrange
+        let dir = project_of_format_2(CLAIM);
+
+        // Act: with `--all`, alice raises a defeater on the leaf; the walk
+        // then comes to the new defeater, which carries the hold the raise
+        // recorded. She skips whatever is asked.
+        let (outcome, transcript, err) = session(
+            "alice",
+            dir.path(),
+            true,
+            &format!(
+                "d\nleaf_is_assumed\nnothing shows it\n\n\n{}",
+                "s\n".repeat(8)
+            ),
+        );
+
+        // Assert: the defeater is walked, and her own hold on it, placed a
+        // moment ago, is not offered to her for a release or an abstain.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains("] fiat:leaf_is_assumed ──"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("\n  hold sha256:"), "{transcript}");
+        assert!(!transcript.contains(HOLD_PROMPT), "{transcript}");
+        assert_eq!(
+            holders_of(dir.path(), "leaf_is_assumed"),
+            [("alice".to_owned(), "raised in review".to_owned())]
+        );
+    }
+
+    #[test]
+    fn a_phase_the_project_is_past_is_not_offered_for_the_deadline_of_a_new_defeater() {
+        // Arrange: a project of two phases that is in the second.
+        let dir = project_of_format_2(CLAIM);
+        in_phase(dir.path(), "M1");
+
+        // Act: alice raises a defeater on the leaf and takes the one phase
+        // that is offered.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            "d\nleaf_is_assumed\nnothing shows it\n\n2\n1\nq\n",
+        );
+
+        // Assert: the phase that has passed is named as left out, with the
+        // reason, and takes no number; the current one is offered.
+        assert!(
+            transcript.contains(
+                "not offered, since the project is past them: `M0`\nuntil: [0] none  [1] M1\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("please answer a number from 0 to 1\n"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("wrote defeater fiat:leaf_is_assumed on fiat:leaf\n"),
+            "{transcript}"
+        );
+        let source =
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
+        assert!(source.contains("    until: M1\n"), "{source}");
     }
 }

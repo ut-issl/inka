@@ -31,7 +31,9 @@
 //! Which records count once they are written is [`crate::counting`]'s.
 
 use std::collections::HashSet;
+use std::path::Path;
 
+use crate::argument::Argument;
 use crate::counting::{Current, place, same_approver};
 use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
@@ -90,6 +92,318 @@ pub enum Operation {
     /// together or not at all, and nothing is written when every defeater
     /// is registered.
     Register,
+    /// Writes a defeater into the source of the argument, with the
+    /// reviewer's hold on it and, for one written from a hold, the release
+    /// of that hold: Raise defeater, Answer defeater and Turn into
+    /// defeater. It is the one operation that writes to the argument, so
+    /// it is applied by [`crate::review::apply`], which is given the
+    /// project.
+    ///
+    /// The source and the records are one conditional step: nothing is
+    /// written when the project is not what was read. The files are then
+    /// replaced one after another — the source, the stored view, the
+    /// records — and a failure between them puts back what was replaced:
+    /// the source and the records are both there, or neither is. After a
+    /// crash, or when the putting back failed too, the defeater can be in
+    /// the source without its hold, and a hold it was written from
+    /// unreleased ([`crate::records::record_beside`]).
+    Raise(Raise),
+}
+
+/// The comment of the hold a reviewer receives on a defeater they write
+/// through the review.
+pub const RAISED_IN_REVIEW: &str = "raised in review";
+
+/// A defeater a reviewer writes without leaving the review.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Raise {
+    /// The id of the node it argues against.
+    pub on: String,
+    /// The id of the new defeater.
+    pub id: String,
+    /// Its description.
+    pub description: String,
+    /// The phase of its `until:`, when it has one.
+    pub until: Option<String>,
+    /// The hold it is written from, which is released in the same step
+    /// with a comment that names the defeater: Turn into defeater.
+    pub from_hold: Option<RecordId>,
+}
+
+/// Why a defeater was not written. Nothing was written.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RaiseError {
+    /// The block to write next to is in no argument file that was read.
+    #[error("the source of `{on}` was not found among the argument files")]
+    NoSource { on: String },
+    /// The operation was handed to the rules without the project it writes
+    /// to.
+    #[error("a defeater is written to the project: it is applied through `review::apply`")]
+    NeedsProject,
+    /// The new block, or the argument with it, has findings: the first.
+    #[error("the defeater is not written: {message}")]
+    Invalid { message: String },
+}
+
+/// A reader over `inner` in which the file at `path` reads as `text`: the
+/// project as it will be once the file is written.
+struct With<'a> {
+    inner: &'a dyn crate::storage::ReadText,
+    path: &'a Path,
+    text: &'a str,
+}
+
+impl crate::storage::ReadText for With<'_> {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        if path == self.path {
+            Ok(self.text.as_bytes().to_vec())
+        } else {
+            self.inner.read(path)
+        }
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<crate::storage::Entry>> {
+        self.inner.list(dir)
+    }
+}
+
+/// The argument file of the block `raise` argues against, by path, as it
+/// reads with the defeater written into it.
+fn source_with(
+    project_dir: &Path,
+    argument: &Argument,
+    raise: &Raise,
+    storage: &dyn crate::storage::ReadText,
+) -> Result<(std::path::PathBuf, String), DecideError> {
+    // The source with the defeater in it.
+    let invalid = |message: String| DecideError::Raise(RaiseError::Invalid { message });
+    // A deadline names a phase of the project: `inka check` holds the
+    // source to that, and what the review writes passes the check.
+    let phases = &argument.manifest.phases.order;
+    if let Some(until) = &raise.until
+        && !phases.contains(until)
+    {
+        return Err(invalid(format!(
+            "`until: {until}` names no phase of the project, which has {}",
+            phases.join(", ")
+        )));
+    }
+    // The manifest takes phase names the grammar of an argument does not,
+    // such as one with a space: a deadline cannot be written with those.
+    if let Some(until) = &raise.until
+        && !crate::format::names_a_deadline(until)
+    {
+        return Err(invalid(format!(
+            "`until:` cannot be written with the phase name `{until}`"
+        )));
+    }
+    let values = crate::values::load_values(project_dir, &argument.manifest.values.files, storage)
+        .map_err(|error| invalid(error.to_string()))?;
+    let new = crate::format::NewDefeater {
+        id: &raise.id,
+        description: &raise.description,
+        until: raise.until.as_deref(),
+    };
+    let mut written = None;
+    for (file_id, file) in argument.source_map.files() {
+        match crate::format::with_defeater(file_id, &file.text, &raise.on, &new, &values) {
+            Ok(Some(text)) => {
+                written = Some((file.path.clone(), text));
+                break;
+            }
+            Ok(None) => {}
+            Err(errors) => {
+                let first = errors
+                    .first()
+                    .map_or_else(String::new, |error| error.message.clone());
+                return Err(invalid(first));
+            }
+        }
+    }
+    written.ok_or_else(|| {
+        DecideError::Raise(RaiseError::NoSource {
+            on: raise.on.clone(),
+        })
+    })
+}
+
+/// Checks that the hold `from` can be turned into a defeater on the node
+/// `on`: that it is there, not released, and in force on that node as the
+/// argument reads now — where the hold is, not where it was addressed, so
+/// that one that followed a renamed node converts. It is checked before
+/// anything is edited: the release that goes with the defeater would
+/// otherwise end a hold that stands on another node.
+fn in_force_on_the_node(
+    existing: &[Record],
+    argument: &Argument,
+    from: RecordId,
+    on: &str,
+) -> Result<(), DecideError> {
+    let hold = existing
+        .iter()
+        .find(|record| record.label() == Label::Hold && record.id() == from)
+        .ok_or(Refusal::NoSuchHold { id: from })?;
+    let released = existing
+        .iter()
+        .any(|record| record.label() == Label::Release && record.re() == Some(from));
+    if released {
+        return Err(Refusal::AlreadyReleased { id: from }.into());
+    }
+    let current = Current::of(&argument.view, &argument.evidence).map_err(|error| match error {
+        EvalError::LocalView(error) => DecideError::LocalView(error),
+        other => unreachable!("reading the argument for holds only hashes it: {other}"),
+    })?;
+    let in_force_on = place(hold, &current).in_force_on;
+    if !in_force_on.contains(on) {
+        return Err(Refusal::NotInForceOn {
+            id: from,
+            on: on.to_owned(),
+            in_force_on: in_force_on.into_iter().collect(),
+        }
+        .into());
+    }
+    Ok(())
+}
+
+/// Writes the defeater `raise` describes into the source of the project at
+/// `project_dir`, read as `argument` through the reviewer's storage, and
+/// records the reviewer's hold on it — and, for a defeater written from a
+/// hold, the release of that hold — in one conditional write: when the
+/// project is not what was read, neither the source nor a record is
+/// written, and a write that fails part way is put back. What is left
+/// after a crash, or when the putting back fails, is said where the write
+/// is made ([`records::record_beside`]).
+///
+/// The new block is a `fiat`, written directly after the block it argues
+/// against, whose `defeaters:` gains its id; nothing else in the source
+/// changes ([`crate::format::with_defeater`]). The hold carries the comment
+/// [`RAISED_IN_REVIEW`], and is on the defeater as the argument reads with
+/// it. The release carries `turned into defeater <id>`.
+///
+/// With `expected`, it is written only if that is still the current hash of
+/// the node it argues against. The write is conditional on everything that
+/// was read through the storage, the argument files among them.
+///
+/// # Errors
+///
+/// Returns [`DecideError::Raise`] when the defeater cannot be written as
+/// asked — its id is taken or is no identifier, its `until:` names no phase
+/// — and otherwise as [`apply`].
+pub(crate) fn raise<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
+    project_dir: &Path,
+    argument: &Argument,
+    expected: Expected,
+    raise: &Raise,
+    timestamp: Timestamp,
+) -> Result<Vec<Record>, DecideError> {
+    let view = &argument.view;
+    if view.format != Format::V2 {
+        return Err(Refusal::Format1.into());
+    }
+    let store = reviewer.approvals_dir;
+    // As in `apply`: the store is read into the state, which is then held.
+    records::load_dir_with(store, reviewer.storage)?;
+    let storage = &Pinned::new(reviewer.storage);
+    let existing = records::load_dir_with(store, storage)?;
+
+    if let Some(from) = raise.from_hold {
+        in_force_on_the_node(&existing, argument, from, &raise.on)?;
+    }
+
+    // The node it argues against, as it was shown.
+    let attacked = view
+        .node(&raise.on)
+        .ok_or_else(|| DecideError::UnknownTarget {
+            target: raise.on.clone(),
+        })?;
+    // What was shown is the hash and the side, here as for a judgement:
+    // one without the other is refused.
+    if expected.side.is_some() && expected.view_hash.is_none() {
+        return Err(Refusal::HashMissing {
+            id: attacked.id.clone(),
+        }
+        .into());
+    }
+    if expected.view_hash.is_some() && expected.side.is_none() {
+        return Err(Refusal::SideMissing {
+            id: attacked.id.clone(),
+        }
+        .into());
+    }
+    let current = current_local(view, attacked, &argument.evidence)?.view_hash();
+    if let Some(expected) = expected.view_hash
+        && expected != current
+    {
+        return Err(DecideError::Changed {
+            id: attacked.id.clone(),
+            expected,
+            current,
+        });
+    }
+    // The side of the node decides the side of what argues against it: a
+    // node that changed sides is not the one the defeater was written on.
+    if let Some(shown) = expected.side
+        && attacked.side != Some(shown)
+    {
+        return Err(DecideError::SideChanged {
+            id: attacked.id.clone(),
+            shown,
+            current: attacked.side,
+        });
+    }
+
+    let invalid = |message: String| DecideError::Raise(RaiseError::Invalid { message });
+    let (path, text) = source_with(project_dir, argument, raise, storage)?;
+
+    // The argument as it reads with the defeater: what the hold is on.
+    let with = With {
+        inner: storage,
+        path: &path,
+        text: &text,
+    };
+    let after = crate::argument::load_argument_with(project_dir, &with).map_err(|rejected| {
+        let first = rejected
+            .diagnostics
+            .errors
+            .first()
+            .map_or_else(String::new, |error| error.message.clone());
+        invalid(first)
+    })?;
+    let state = State {
+        reviewer,
+        view: &after.view,
+        evidence: &after.evidence,
+        existing,
+        current: Current::of(&after.view, &after.evidence).map_err(|error| match error {
+            EvalError::LocalView(error) => DecideError::LocalView(error),
+            other => unreachable!("reading the argument for holds only hashes it: {other}"),
+        })?,
+        timestamp,
+    };
+    let (hold, stored) = state.judgement(
+        &raise.id,
+        Some(Label::Hold),
+        Some(RAISED_IN_REVIEW.to_owned()),
+        Expected::default(),
+    )?;
+    let mut records = vec![hold];
+    if let Some(from) = raise.from_hold {
+        let old = state.hold(from)?;
+        records.push(state.about(
+            old,
+            Label::Release,
+            Some(format!("turned into defeater {}", raise.id)),
+        )?);
+    }
+    records::record_beside(
+        storage,
+        store,
+        &[(records[0].view_hash(), &stored)],
+        &records,
+        &[(path, text.into_bytes())],
+    )?;
+    Ok(records)
 }
 
 /// The comment of the hold a session places on a defeater that the source
@@ -236,6 +550,22 @@ pub enum Refusal {
     NoSuchHold { id: RecordId },
     #[error("the hold {id} is already released")]
     AlreadyReleased { id: RecordId },
+    /// A hold was to be turned into a defeater on a node it is not in
+    /// force on.
+    #[error(
+        "the hold {id} is not in force on `{on}`{}: a hold is turned into a defeater on a \
+         node it is in force on",
+        if .in_force_on.is_empty() {
+            String::new()
+        } else {
+            format!(", it is in force on {}", .in_force_on.join(", "))
+        }
+    )]
+    NotInForceOn {
+        id: RecordId,
+        on: String,
+        in_force_on: Vec<String>,
+    },
     #[error(
         "the hold {id} is in force on {}: only a hold that fails the overall result is \
          reattached; release it to end it", .in_force_on.join(", ")
@@ -816,6 +1146,7 @@ pub fn apply<S: Storage>(
         Operation::Reattach { hold, to, comment } => {
             state.reattachment(hold, to, comment, expected)?
         }
+        Operation::Raise(_) => return Err(DecideError::Raise(RaiseError::NeedsProject)),
         Operation::Register => {
             let (views, written) = state.registrations()?;
             if written.is_empty() {

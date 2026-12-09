@@ -108,6 +108,19 @@ pub fn append<S: Storage>(
             WriteError::Changed { path } => StoreError::Changed { path },
             WriteError::Locked { path } => StoreError::Locked { path },
             WriteError::Io { path, source } => StoreError::Write { path, source },
+            WriteError::Left {
+                path,
+                source,
+                left,
+                changed,
+                unread,
+            } => StoreError::WriteLeft {
+                path,
+                source,
+                left,
+                changed,
+                unread,
+            },
         })
 }
 
@@ -246,8 +259,33 @@ fn parse_line(
 pub enum StoreError {
     #[error("failed to read {}: {source}", path.display())]
     Read { path: PathBuf, source: io::Error },
-    #[error("failed to write {}: {source}", path.display())]
+    /// Nothing of the write remains.
+    #[error("failed to write {}: {source}; nothing was written", path.display())]
     Write { path: PathBuf, source: io::Error },
+    /// The write failed, and not everything written before the failure
+    /// was put back: the files of `left` hold what it gave them, which was
+    /// read and compared; those of `changed` hold what something else gave
+    /// them after it did; those of `unread` could not be read, and what
+    /// they hold is not known.
+    #[error(
+        "failed to write {}: {source}; {}",
+        path.display(),
+        crate::storage::not_put_back(left, changed, unread)
+    )]
+    WriteLeft {
+        path: PathBuf,
+        source: io::Error,
+        left: Vec<PathBuf>,
+        changed: Vec<PathBuf>,
+        unread: Vec<PathBuf>,
+    },
+    /// A file handed over to be written beside the records is one of the
+    /// record store, which the records alone write. Nothing was written.
+    #[error(
+        "{} is a file of the record store, which only the records write; nothing was written",
+        path.display()
+    )]
+    InTheStore { path: PathBuf },
     /// What the record was computed from is no longer what the storage
     /// holds. Nothing was written.
     #[error(

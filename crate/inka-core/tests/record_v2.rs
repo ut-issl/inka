@@ -2042,6 +2042,32 @@ fn an_approval_made_on_the_other_side_is_not_shown_as_the_judgement_on_the_node(
     assert_eq!(review, Some(wire::ReviewState::Unapproved));
 }
 
+#[test]
+fn a_file_of_the_record_store_is_not_written_beside_the_records() {
+    // Arrange: a record, and a file handed over to be written beside it
+    // that is a file of the store: where a view would go.
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let hold = record(fields_of(Label::Hold));
+    let inside = dir.path().join("views").join("anything.json");
+
+    // Act
+    let error = records::record_beside(
+        &tree(dir.path()),
+        dir.path(),
+        &[],
+        &[hold],
+        &[(inside.clone(), b"not a view".to_vec())],
+    )
+    .expect_err("the store is written by the records alone");
+
+    // Assert: refused before anything is written.
+    assert!(
+        matches!(&error, StoreError::InTheStore { path } if *path == inside),
+        "{error}"
+    );
+    assert_eq!(fs::read_dir(dir.path()).expect("lists").count(), 0);
+}
+
 // --- Through the storage interface ------------------------------------------
 
 /// The records directory of the projects held in memory. Nothing is on
