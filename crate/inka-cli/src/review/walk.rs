@@ -34,7 +34,7 @@ use inka_core::storage::WorkingTree;
 use inka_core::view::Mode;
 use inka_core::wire::{FailingHold, HoldData, NodeData, Status, ViewDifference};
 
-use super::single::{line_v2, remaining_on};
+use super::single::{line_v2, places_line, remaining_on};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, fail, frame,
     has_changed, prompt_comment, read_again, read_answer, sanitize, settled_line, state_detail,
@@ -167,6 +167,9 @@ struct Walk<'a, 's, 'i, O, E> {
     failed: usize,
     /// Set when the project could not be read again: the session ends.
     lost: bool,
+    /// The holds this session has placed on a node, by identifier: none of
+    /// them is shown to the reviewer as a hold that was already there.
+    placed: HashSet<String>,
 }
 
 /// Runs the interactive review of the project of format 2 at `project_dir`.
@@ -224,6 +227,7 @@ pub(super) fn run(
         recorded: 0,
         failed: 0,
         lost: false,
+        placed: HashSet::new(),
     };
     let opened = walk.open(all)?;
     // The targets are those of the project as it reads after the holds
@@ -529,6 +533,16 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     let screen = self.screen();
                     for record in &records {
                         writeln!(self.out, "{}", line_v2(record, screen))?;
+                    }
+                    // A hold on a text that stands in several places is a
+                    // hold for each: that is said, and they are the
+                    // reviewer's own, not ones that were already there.
+                    if let Some(line) = places_line(&records) {
+                        writeln!(self.out, "{line}")?;
+                    }
+                    if matches!(operation, Operation::Hold { .. }) {
+                        self.placed
+                            .extend(records.iter().map(|record| record.id().to_string()));
                     }
                     self.recorded += 1;
                     self.read()?;
@@ -1182,6 +1196,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         while let Some(hold) = self.holds_in_force(id).into_iter().find(|hold| {
             !hold.abstained
                 && Some(&hold.id) != placed.as_ref()
+                && !self.placed.contains(&hold.id)
                 && !self.fails_the_result(&hold.id)
                 && !passed.contains(&hold.id)
         }) {
