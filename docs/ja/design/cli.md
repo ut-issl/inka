@@ -470,7 +470,9 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   - ``error: the records cannot be checked since `main`: it names no commit in the repository``
   - ``error: the records cannot be checked since `main`: it is not an ancestor of HEAD``
   - ``error: the records cannot be checked since `main`: commit 3c4d5e6 or a parent of it cannot be read``。
-    範囲の手前まで届いていない浅い clone がこれにあたる
+    範囲の手前まで届いていない浅い clone がこれにあたる。範囲のコミットは、レコードを変更していない
+    ものも含めて、すべて親がリポジトリになければならない。リポジトリにないコミットが消したものは
+    見えないからである
   - ``error: the records cannot be checked since `main`: the commit at HEAD cannot be read``
   - ``error: the records cannot be checked since `main`: the project is not in a git repository``
   - ``error: the records cannot be checked since `main`: `git` cannot be run``

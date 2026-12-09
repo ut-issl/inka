@@ -852,7 +852,8 @@ record can be written.
     its parents, every parent of a merge; the given commit itself is not
     checked. It must be an ancestor of HEAD. Only the commits that change
     something under `records/` are read, since no other can have removed
-    anything.
+    anything; but every commit of the range must have its parents in the
+    repository, since one that is not there may have.
   - What is reported. Every commit of the range that lacks what a parent of
     it holds, oldest first, with what is missing as the check of one step
     names it, and every commit that holds a symbolic link where the check

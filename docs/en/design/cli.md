@@ -465,7 +465,9 @@ This is what CI runs over the commits of a pull request, on a full clone:
   - ``error: the records cannot be checked since `main`: it names no commit in the repository``
   - ``error: the records cannot be checked since `main`: it is not an ancestor of HEAD``
   - ``error: the records cannot be checked since `main`: commit 3c4d5e6 or a parent of it cannot be read``,
-    as in a shallow clone that does not reach back over the range
+    as in a shallow clone that does not reach back over the range. Every commit of the range must have its
+    parents in the repository, also one that changes no record: what a commit that is not there removed
+    cannot be seen
   - ``error: the records cannot be checked since `main`: the commit at HEAD cannot be read``
   - ``error: the records cannot be checked since `main`: the project is not in a git repository``
   - ``error: the records cannot be checked since `main`: `git` cannot be run``

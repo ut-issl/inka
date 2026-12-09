@@ -2070,3 +2070,80 @@ fn since_names_a_commit_of_the_range_that_has_a_record_file_as_a_symbolic_link()
         &format!("./records/bob.jsonl: a symbolic link in commit {linking}: {LINKED_FILE}"),
     );
 }
+
+#[test]
+fn since_is_an_error_in_a_shallow_clone_cut_at_a_commit_that_changes_no_record() {
+    for deleted_at_the_edge in [false, true] {
+        // Arrange: a branch that removes every record, and then, or not, a
+        // commit that changes no record; merged with the records of the
+        // first branch alone.
+        let sandbox = committed();
+        let repo = sandbox.repo();
+        sandbox.git(&repo, &["branch", "side"]);
+        sandbox.accept(&sandbox.project(), "alice", "root");
+        sandbox.commit("a record on the first branch");
+        let first = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+        sandbox.git(&repo, &["checkout", "--quiet", "side"]);
+        fs::remove_dir_all(sandbox.project().join("records")).expect("the records remove");
+        let deleting = sandbox.commit("every record removed");
+        let edge = if deleted_at_the_edge {
+            deleting.clone()
+        } else {
+            fs::write(repo.join("notes.txt"), "nothing of the records\n").expect("writes");
+            sandbox.commit("no record")
+        };
+        sandbox.git(&repo, &["checkout", "--quiet", "-"]);
+        sandbox.git(
+            &repo,
+            &[
+                "merge",
+                "--quiet",
+                "--strategy=ours",
+                "-m",
+                "merged",
+                "side",
+            ],
+        );
+
+        // Act / Assert: with the whole history, the commit that removed
+        // the records is named.
+        let full = sandbox.evaluated_with(&sandbox.project(), &["--since", &first]);
+        assert_eq!(full.code, Some(1));
+        assert!(
+            full.stderr
+                .contains(&format!("is missing from commit {deleting}\n")),
+            "{}",
+            full.stderr
+        );
+
+        // Act: a clone with the merge and its two parents. The commit at
+        // its edge on the second branch has no record, so nothing of it is
+        // read for the records.
+        let template = format!("--template={}", sandbox.root().join("template").display());
+        sandbox.git(
+            &sandbox.root(),
+            &[
+                "clone",
+                "--quiet",
+                "--no-local",
+                &template,
+                "--depth",
+                "2",
+                "repo",
+                "shallow",
+            ],
+        );
+        let shallow = sandbox.root().join("shallow").join("argued");
+
+        // Assert: the range is not reported clean. The parent the edge
+        // names is not there, and that is an error.
+        sandbox.refused_since(
+            &shallow,
+            &first,
+            &format!(
+                "the records cannot be checked since `{first}`: commit {edge} or a parent of it \
+                 cannot be read"
+            ),
+        );
+    }
+}

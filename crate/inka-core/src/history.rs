@@ -31,7 +31,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use crate::records::{RECORDS_DIR, VIEWS_DIR, without_carriage_returns};
-use crate::storage::{RangeError, ReadText, Unread};
+use crate::storage::{RangeError, ReadText, Step, Unread};
 
 /// One thing a commit holds that is not as it was in what follows it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -428,9 +428,11 @@ pub fn check_since(
     since: &str,
 ) -> Result<Checked, RangeError> {
     let records_dir = project_dir.join(RECORDS_DIR);
-    let range = reader.committed_since(project_dir, Path::new(RECORDS_DIR), since)?;
     let mut removed = Vec::new();
-    for step in &range.steps {
+    // Each commit is compared as it is read, and only what it removed is
+    // kept: the files of the range are never all in memory.
+    let mut compare = |step: Step| {
+        let step = &step;
         let mut of_step = Vec::new();
         // What the commit itself holds as a symbolic link, where the check
         // looks: after every parent, as `HEAD` is in the check of one step.
@@ -482,10 +484,13 @@ pub fn check_since(
             (&left.path, left.what, left_order).cmp(&(&right.path, right.what, right_order))
         });
         removed.extend(of_step.into_iter().map(|(_, removed)| removed));
-    }
+    };
+    // An error on the way leaves what was found so far unsaid: a range that
+    // cannot be read is reported as that, and as nothing else.
+    let ends = reader.committed_since(project_dir, Path::new(RECORDS_DIR), since, &mut compare)?;
     Ok(Checked {
-        since: range.since,
-        head: range.head,
+        since: ends.since,
+        head: ends.head,
         removed,
     })
 }

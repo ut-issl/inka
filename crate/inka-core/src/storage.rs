@@ -147,6 +147,13 @@ pub trait ReadText {
     /// commit as the history names one, and is itself not part of the
     /// range.
     ///
+    /// The commits are handed to `each` one at a time, as they are read, so
+    /// that a caller that keeps nothing of a commit holds one at a time.
+    /// What is returned is the two ends of the range. Every commit of the
+    /// range must have its parents in the history, whether it changes
+    /// something under the directory or not: a range with a commit whose
+    /// parent is missing is not a range that can be read.
+    ///
     /// # Errors
     ///
     /// Returns the reason the range cannot be read ([`RangeError`]). An
@@ -157,14 +164,24 @@ pub trait ReadText {
         project: &Path,
         dir: &Path,
         since: &str,
-    ) -> Result<Range, RangeError> {
-        let _ = (project, dir, since);
+        each: &mut dyn FnMut(Step),
+    ) -> Result<Ends, RangeError> {
+        let _ = (project, dir, since, each);
         Err(Unread::NotKept.into())
     }
 }
 
-/// The commits of a range that change something under one directory
-/// ([`ReadText::committed_since`]).
+/// The two ends of a range that was read ([`ReadText::committed_since`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ends {
+    /// The short id of the commit the range starts after.
+    pub since: String,
+    /// The short id of the commit the range ends with: `HEAD`.
+    pub head: String,
+}
+
+/// A range as a test gives it to an [`InMemory`]: its ends, and the commits
+/// of it that change something.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Range {
     /// The short id of the commit the range starts after.
@@ -379,8 +396,9 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
         project: &Path,
         dir: &Path,
         since: &str,
-    ) -> Result<Range, RangeError> {
-        self.storage.committed_since(project, dir, since)
+        each: &mut dyn FnMut(Step),
+    ) -> Result<Ends, RangeError> {
+        self.storage.committed_since(project, dir, since, each)
     }
 }
 
@@ -740,8 +758,9 @@ impl ReadText for DiskText {
         project: &Path,
         dir: &Path,
         since: &str,
-    ) -> Result<Range, RangeError> {
-        git::committed_since(project, dir, since)
+        each: &mut dyn FnMut(Step),
+    ) -> Result<Ends, RangeError> {
+        git::committed_since(project, dir, since, each)
     }
 }
 
@@ -930,8 +949,9 @@ impl ReadText for WorkingTree {
         project: &Path,
         dir: &Path,
         since: &str,
-    ) -> Result<Range, RangeError> {
-        git::committed_since(project, dir, since)
+        each: &mut dyn FnMut(Step),
+    ) -> Result<Ends, RangeError> {
+        git::committed_since(project, dir, since, each)
     }
 }
 
@@ -1699,7 +1719,8 @@ impl ReadText for InMemory {
         project: &Path,
         dir: &Path,
         since: &str,
-    ) -> Result<Range, RangeError> {
+        each: &mut dyn FnMut(Step),
+    ) -> Result<Ends, RangeError> {
         let _ = since;
         let dir = &project.join(dir);
         let range = self
@@ -1708,16 +1729,15 @@ impl ReadText for InMemory {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .unwrap_or(Err(Unread::NotKept.into()))?;
-        Ok(Range {
-            steps: range
-                .steps
-                .into_iter()
-                .map(|step| Step {
-                    id: step.id,
-                    committed: under(dir, step.committed),
-                })
-                .collect(),
-            ..range
+        for step in range.steps {
+            each(Step {
+                id: step.id,
+                committed: under(dir, step.committed),
+            });
+        }
+        Ok(Ends {
+            since: range.since,
+            head: range.head,
         })
     }
 }
@@ -3591,5 +3611,221 @@ mod tests {
             .expect("both are replaced");
         fs::write(&one, "edited\n").expect("the file writes");
         assert_eq!(fs::read_to_string(&other).expect("reads"), "formatted\n");
+    }
+
+    /// A commit's files and links, inside the records of two projects and
+    /// beside them.
+    fn held(mark: &str) -> (BTreeMap<PathBuf, Vec<u8>>, BTreeSet<PathBuf>) {
+        let files = [
+            "one/records/alice.jsonl",
+            "one/records/views/ab.json",
+            "one/recordsbeside/alice.jsonl",
+            "one/argument/a.inka",
+            "two/records/alice.jsonl",
+        ];
+        let links = [
+            "one/records",
+            "one/records/bob.jsonl",
+            "one/notes",
+            "two/records/bob.jsonl",
+        ];
+        (
+            files
+                .iter()
+                .map(|path| (PathBuf::from(path), mark.as_bytes().to_vec()))
+                .collect(),
+            links.iter().map(PathBuf::from).collect(),
+        )
+    }
+
+    fn commit_with_a_parent(mark: &str) -> Committed {
+        let (head, links) = held(mark);
+        let (files, parent_links) = held("parent");
+        Committed {
+            head,
+            links,
+            parents: vec![Parent {
+                id: "1111111".to_owned(),
+                files,
+                links: parent_links,
+            }],
+        }
+    }
+
+    /// The paths of what `committed` holds, with `/`: of the commit and of
+    /// its one parent, the files and then the links of each.
+    fn paths_of(committed: &Committed) -> [Vec<String>; 4] {
+        fn names<'p>(paths: impl Iterator<Item = &'p PathBuf>) -> Vec<String> {
+            paths
+                .map(|path| path.to_string_lossy().replace('\\', "/"))
+                .collect()
+        }
+        let parent = &committed.parents[0];
+        [
+            names(committed.head.keys()),
+            names(committed.links.iter()),
+            names(parent.files.keys()),
+            names(parent.links.iter()),
+        ]
+    }
+
+    const FILES_OF_ONE: [&str; 2] = ["one/records/alice.jsonl", "one/records/views/ab.json"];
+    const LINKS_OF_ONE: [&str; 2] = ["one/records", "one/records/bob.jsonl"];
+
+    #[test]
+    fn the_history_in_memory_is_given_for_one_directory_of_one_project() {
+        // Arrange
+        let storage = InMemory::new();
+        storage.set_history(Ok(commit_with_a_parent("head")));
+
+        // Act
+        let committed = storage
+            .committed(Path::new("one"), Path::new("records"))
+            .expect("the history is read");
+
+        // Assert: the files and the links at the directory or under it, of
+        // the commit and of its parent, and none of another project or of a
+        // directory whose name only starts the same.
+        assert_eq!(
+            paths_of(&committed),
+            [
+                FILES_OF_ONE.map(str::to_owned).to_vec(),
+                LINKS_OF_ONE.map(str::to_owned).to_vec(),
+                FILES_OF_ONE.map(str::to_owned).to_vec(),
+                LINKS_OF_ONE.map(str::to_owned).to_vec(),
+            ]
+        );
+        assert_eq!(
+            committed.head[Path::new("one/records/alice.jsonl")],
+            b"head"
+        );
+        assert_eq!(committed.parents[0].id, "1111111");
+    }
+
+    #[test]
+    fn the_range_in_memory_is_given_commit_by_commit_for_one_directory_of_one_project() {
+        // Arrange: two commits of a range.
+        let storage = InMemory::new();
+        storage.set_range(Ok(Range {
+            since: "0000000".to_owned(),
+            head: "bbbbbbb".to_owned(),
+            steps: vec![
+                Step {
+                    id: "aaaaaaa".to_owned(),
+                    committed: commit_with_a_parent("first"),
+                },
+                Step {
+                    id: "bbbbbbb".to_owned(),
+                    committed: commit_with_a_parent("second"),
+                },
+            ],
+        }));
+
+        // Act
+        let mut given = Vec::new();
+        let ends = storage
+            .committed_since(
+                Path::new("one"),
+                Path::new("records"),
+                "base",
+                &mut |step| {
+                    given.push(step);
+                },
+            )
+            .expect("the range is read");
+
+        // Assert: the ends, and each commit in its order with what is at
+        // the directory or under it and nothing else.
+        assert_eq!(
+            ends,
+            Ends {
+                since: "0000000".to_owned(),
+                head: "bbbbbbb".to_owned(),
+            }
+        );
+        let ids: Vec<&str> = given.iter().map(|step| step.id.as_str()).collect();
+        assert_eq!(ids, ["aaaaaaa", "bbbbbbb"]);
+        for (step, mark) in given.iter().zip(["first", "second"]) {
+            assert_eq!(
+                paths_of(&step.committed),
+                [
+                    FILES_OF_ONE.map(str::to_owned).to_vec(),
+                    LINKS_OF_ONE.map(str::to_owned).to_vec(),
+                    FILES_OF_ONE.map(str::to_owned).to_vec(),
+                    LINKS_OF_ONE.map(str::to_owned).to_vec(),
+                ]
+            );
+            assert_eq!(
+                step.committed.head[Path::new("one/records/alice.jsonl")],
+                mark.as_bytes()
+            );
+        }
+    }
+
+    #[test]
+    fn a_pinned_storage_gives_the_history_and_the_range_of_the_storage_it_holds() {
+        // Arrange
+        let storage = InMemory::new();
+        storage.set_history(Ok(commit_with_a_parent("head")));
+        storage.set_range(Ok(Range {
+            since: "0000000".to_owned(),
+            head: "aaaaaaa".to_owned(),
+            steps: vec![Step {
+                id: "aaaaaaa".to_owned(),
+                committed: commit_with_a_parent("first"),
+            }],
+        }));
+        let pinned = Pinned::new(&storage);
+        let (project, dir) = (Path::new("one"), Path::new("records"));
+
+        // Act / Assert: the same answers as the storage gives.
+        assert_eq!(
+            pinned.committed(project, dir),
+            storage.committed(project, dir)
+        );
+        let mut through = Vec::new();
+        let mut direct = Vec::new();
+        let ends = pinned.committed_since(project, dir, "base", &mut |step| through.push(step));
+        assert_eq!(
+            ends,
+            storage.committed_since(project, dir, "base", &mut |step| direct.push(step))
+        );
+        assert_eq!(through.len(), 1);
+        assert_eq!(through, direct);
+
+        // Act / Assert: and the same reasons when they cannot be read.
+        storage.set_history(Err(Unread::Parent));
+        storage.set_range(Err(RangeError::NotAnAncestor));
+        assert_eq!(pinned.committed(project, dir), Err(Unread::Parent));
+        let mut given = Vec::new();
+        assert_eq!(
+            pinned.committed_since(project, dir, "base", &mut |step| given.push(step)),
+            Err(RangeError::NotAnAncestor)
+        );
+        assert_eq!(given, []);
+    }
+
+    #[test]
+    fn a_storage_that_keeps_no_history_says_so_for_a_range_and_gives_no_commit() {
+        // Arrange: a reader with the default of the interface.
+        struct NoHistory;
+        impl ReadText for NoHistory {
+            fn read(&self, _: &Path) -> io::Result<Vec<u8>> {
+                Err(io::Error::new(io::ErrorKind::NotFound, "no such file"))
+            }
+            fn list(&self, _: &Path) -> io::Result<Vec<Entry>> {
+                Err(io::Error::new(io::ErrorKind::NotFound, "no such directory"))
+            }
+        }
+        let (project, dir) = (Path::new("one"), Path::new("records"));
+
+        // Act / Assert
+        let mut given = Vec::new();
+        assert_eq!(NoHistory.committed(project, dir), Err(Unread::NotKept));
+        assert_eq!(
+            NoHistory.committed_since(project, dir, "base", &mut |step| given.push(step)),
+            Err(RangeError::Unread(Unread::NotKept))
+        );
+        assert_eq!(given, []);
     }
 }
