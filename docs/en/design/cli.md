@@ -278,26 +278,14 @@ A key means one thing wherever it is offered.
 - The reviewer's hold on the new defeater, with the comment `raised in review`, is recorded in the same step.
   For a defeater written from a hold, that hold is released in the same step, and the release's comment is
   `turned into defeater <id>`.
-- The source and the records are written in one conditional step: when the project is not what was read for
-  it — the argument files, the records, the local view of the block being written next to — nothing is
-  written. Past that check the files are replaced one after another, each whole: the source, the stored
-  view, the records. When one of them cannot be replaced, those replaced before it are put back as they
-  were, so the source and the records are both there or neither is, and the walk says that nothing was
-  written.
-- A file is put back only while it still holds what the write gave it, which is read and compared first. A
-  change the comparison finds — an editor that saved the source meanwhile — is kept: the file is left as it
-  was found, and the error names it as changed meanwhile. A save that lands after the comparison and before
-  the rename that puts the file back is not seen, and is lost; so is one that lands between the read just
-  before a file is replaced and its rename.
-- A file is written at one destination, resolved once when it is about to be replaced: a symbolic link is
-  written through, and what it leads to is named by its real path. That destination is what is read,
-  compared, replaced and put back; a link pointed elsewhere while the write runs changes none of it, and two
-  paths to one file are one destination.
-- So three things are not covered. A crash or a loss of power between two replacements leaves the earlier
-  ones written. The putting back can itself fail. And a file can have been changed meanwhile. In the last
-  two the error names each file that was left and how: left as this write made it, which was read and
-  compared; changed by something else meanwhile and left as found; or not readable, so that what it holds is
-  not known. The walk adds a note, which claims of the source only what the error establishes:
+- The source and the records are written in one conditional write: the source, the stored view, the
+  records. What such a write guarantees — it is conditional on what was read, it is put back when it fails
+  part way, it is durable when it succeeds — and where that stops is in `spec.md`, Project layout, Writes
+  to a working tree. After a failure that was put back, the source and the records are both as they were,
+  and the walk says that nothing was written.
+- When not all of a failed write was put back, the error names each file that was left and how: left as
+  this write made it, changed by something else meanwhile, or unreadable. The walk adds a note, which claims
+  of the source only what the error establishes:
   - when no file outside the record store was left, the source was put back and the defeater is not in it.
     A hold it was to be written from stands, and the conversion, or the raising, can be tried again. Of the
     files left in the store the note claims nothing: a record may name a view among them, and `inka check`

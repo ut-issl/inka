@@ -212,7 +212,8 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   writes no ignore rule into a project, so a project that does not want git to
   show the file adds `.inka.lock` to its `.gitignore`. While a file is being
   written, a staging file named `.inka-….inka-tmp` may appear beside it; it is
-  gone when the write ends.
+  gone when the write ends. What a write guarantees is under
+  [Writes to a working tree](#writes-to-a-working-tree).
 - Values files are TOML maps; top-level keys match the identifier grammar, so
   every key is referenceable as `{$key}`. A string value is taken verbatim; any
   other TOML value — numbers, booleans, arrays, tables (e.g. a vector
@@ -226,6 +227,73 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   indexed. Collisions are checked at the top-level key only: one file owns a
   whole subtree. Paths are addressing, not computation, and interpolation runs
   before normalization, so the hash never sees a path.
+
+### Writes to a working tree
+
+What inka guarantees of a write to a project in a working tree, and where that
+stops. This is the one place it is stated.
+
+Guarantees:
+
+- One inka at a time writes to a project. Every write takes the lock on
+  `.inka.lock`; a writer that finds it held waits a few seconds, then gives up
+  and writes nothing.
+- A write is conditional on what was read. Under the lock, everything the
+  operation read is read again, and nothing is written when any of it differs.
+- Each file is replaced whole: it is written to a staging file beside it and
+  renamed over it, so a reader sees the old content or the new and never a part
+  of either.
+- A file about to be replaced is held once more to what was read, just before
+  it is replaced.
+- A write of several files that fails is put back: the files replaced so far
+  get their content back, last first, and one that did not exist is removed.
+  What could not be put back is named, each file as one of three: left as this
+  write made it, which was read and compared; changed by something else
+  meanwhile and left as found; or unreadable, so that what it holds is not
+  known.
+- A destination is resolved once, when its file is about to be replaced: a
+  symbolic link is written through, and what it leads to is named by its real
+  path. The write reads, compares, replaces and puts back that destination and
+  follows no link again. Two paths to one file are one destination.
+- The directories a write created are removed when it is put back, while they
+  are empty.
+- A write that succeeds is durable: the content of each file is synced before
+  it is renamed into place, and each directory in which the write changed an
+  entry is synced before the write answers. Windows offers no sync of a
+  directory; there a rename is as durable as the file system's journal makes
+  it.
+
+Limits:
+
+- A program that takes no lock — an editor, `git checkout` — can change a file
+  between inka's last comparison of it and the rename that follows, when the
+  file is replaced and when it is put back. That change is lost.
+- Files a write only depends on — values files, other argument files, the
+  listings of directories — are compared when the write starts, and not again.
+- After an error that names files left behind, the project is read again
+  before anything is written: what was read no longer matches the disk, and a
+  write through the same reading is refused.
+- A crash or a loss of power in the middle of a write, or of the putting back,
+  leaves the files replaced so far as they are. Staging files may remain: they
+  are named `.inka-<process>-<number>.inka-tmp`, readers ignore them, and they
+  can be deleted while no inka is running.
+- Two names for one file through a hard link are two destinations: a write of
+  both fails as changed, and replacing one leaves the other with the old
+  content.
+- A file that is put back is a new file with the old content and mode. Its
+  owner, group, extended attributes and times are not restored.
+- A directory on the way to a file that is replaced by a link while a write
+  runs leads the write elsewhere.
+- A link through a path that does not exist and has `..` in it may not be
+  recognised as the same destination as another spelling of it.
+- A file read under one path and written under another is not held to what was
+  read.
+- The lock is as good as the file system's: where advisory locks are not
+  supported the write fails, and a network file system excludes only as far as
+  it honours them. The lock is one project's: two project roots that reach the
+  same file do not exclude each other.
+- On Windows a file that another program holds open in a way that forbids
+  replacing it is not replaced: the write fails with that file as it was.
 
 ## Hashing (v2)
 
