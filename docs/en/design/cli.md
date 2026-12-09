@@ -146,6 +146,8 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   session, since the argument does not pass while it stands.
 - A hold that fails the overall result and is still in force on a node is asked about here and not again on
   that node. Left in force, it keeps an accept or a resolved from being recorded there, as any hold does.
+  A hold that comes to fail the overall result during the session — the argument was edited under it — was
+  not asked about at the start: it is asked about on its node, with the choices a hold takes there.
 
 ### One target, in five steps
 
@@ -156,7 +158,9 @@ a project of format 2. A record made in it has the `frontend` value `review`.
 4. What is chosen for a hold is recorded before the next is shown.
 5. An accept or a resolved is recorded when no hold is left in force on the node. Otherwise nothing is
    recorded for it, which is said — `no accept recorded: 1 hold remains on fiat:leaf` — and is not a failure:
-   the session goes on and exits with 0.
+   the session goes on and exits with 0. Nothing is written on that way out, so the project is read once more
+   before it is taken: when the holds on the target are no longer the ones that were shown — another
+   reviewer released one — the target is shown again.
 
 - The header names the place in the walk, the target, its side and its state:
   `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it.
@@ -176,7 +180,8 @@ a project of format 2. A record made in it has the `frontend` value `review`.
     gone under `-`, a new one under `+`, one that stayed under neither. Two texts that differ over too many
     lines to compare are not compared: one line says so, with the number of lines of each.
   - `until:` and `promote:` — what was there and what is there now, `none` for an annotation that is not
-    there: `until: was M0, is now M1`.
+    there: `until: was M0, is now M1`. A phase that is itself named `none` is set in quotes, so that
+    a deadline at it is told from no deadline: ``until: was none, is now `none` ``.
   - `` comment on the block: `` and `` comment on `supporters:`: `` — the comment at each anchor, line by
     line as the description is.
   - `supporters:` and `defeaters:` — the entries that are gone under `-` and those that are new under `+`.
