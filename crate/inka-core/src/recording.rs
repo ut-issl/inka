@@ -84,6 +84,89 @@ pub enum Operation {
         to: String,
         comment: Option<String>,
     },
+    /// Places a hold, with the comment [`REGISTERED_FROM_SOURCE`], on every
+    /// defeater of the source that is not registered ([`unregistered`]):
+    /// what a review session does when it starts. All of them are written
+    /// together or not at all, and nothing is written when every defeater
+    /// is registered.
+    Register,
+}
+
+/// The comment of the hold a session places on a defeater that the source
+/// has and the records do not.
+pub const REGISTERED_FROM_SOURCE: &str = "registered from source";
+
+/// The defeaters of the source that are not registered, by id, in the order
+/// of the view.
+///
+/// A defeater is a node some node lists under `defeaters:`. A hold in
+/// `records`, released or not, is *of* a defeater when it either is
+/// addressed to its id or holds a text whose kind and view hash are the
+/// defeater's. The defeater is registered when, for each node that lists it
+/// now, some hold of it records the edge from that node to the node the
+/// hold is addressed to: the first step of the hold's recorded ancestry.
+///
+/// A rename of the defeater that leaves its text alone therefore keeps the
+/// registration, an edit of its text under the same id keeps it too, and a
+/// released hold stays one. A node that lists it and that no hold of it
+/// names — the defeater was listed somewhere new, the lister was renamed,
+/// or a defeater of the same kind and text was registered under another
+/// node — leaves it unregistered. The hold must reach each lister by its
+/// own record: a hold is placed on what lists a node that is taken away by
+/// climbing what was recorded above the node it was addressed to, so a
+/// hold addressed to a twin under another parent would let this defeater
+/// be removed from its own parent without a trace.
+///
+/// A node no objective reaches is on neither side, takes no record, and is
+/// not asked for one. A bind whose evidence is not imported has no view
+/// hash, and no hold can be of it by its text or be written on it: it is
+/// left out here, as a guard, and is not thereby taken to be registered.
+/// `inka check` fails on such a bind before it comes to this
+/// ([`crate::graph::check`]), so a project that checks has none.
+#[must_use]
+pub fn unregistered(
+    view: &ArgumentView,
+    evidence: &EvidenceSet,
+    records: &[Record],
+) -> Vec<String> {
+    let listed: HashSet<&str> = view
+        .nodes
+        .iter()
+        .flat_map(|node| node.defeaters.iter().map(|entry| entry.id.as_str()))
+        .collect();
+    let holds: Vec<&Record> = records
+        .iter()
+        .filter(|record| record.label() == Label::Hold)
+        .collect();
+    view.nodes
+        .iter()
+        .filter(|node| listed.contains(node.id.as_str()) && node.side.is_some())
+        .filter(|node| {
+            let Ok(local) = current_local(view, node, evidence) else {
+                return false;
+            };
+            let hash = local.view_hash();
+            let of_it: Vec<&&Record> = holds
+                .iter()
+                .filter(|hold| {
+                    hold.target().id() == node.id
+                        || (hold.target().kind() == node.mode && hold.view_hash() == hash)
+                })
+                .collect();
+            let names = |lister: &str| {
+                of_it.iter().any(|hold| {
+                    hold.ancestors()
+                        .iter()
+                        .any(|[from, to]| from == lister && to == hold.target().id())
+                })
+            };
+            view.edges
+                .iter()
+                .filter(|edge| edge.child == node.id)
+                .any(|edge| !names(&edge.parent))
+        })
+        .map(|node| node.id.clone())
+        .collect()
 }
 
 /// What was on screen when an operation on a node was chosen: the
@@ -401,6 +484,67 @@ impl<S> State<'_, S> {
         Ok(())
     }
 
+    /// A reattachment of the hold `hold` to the node `to`: the new hold,
+    /// for each place the text of the destination stands, and the release
+    /// of the old one, with the view to store.
+    #[allow(clippy::type_complexity)]
+    fn reattachment(
+        &self,
+        hold: RecordId,
+        to: String,
+        comment: Option<String>,
+        expected: Expected,
+    ) -> Result<(Vec<(ViewHash, crate::hash::StoredView)>, Vec<Record>), DecideError> {
+        let old = self.hold(hold)?;
+        let placement = place(old, &self.current);
+        if !placement.fails() {
+            return Err(Refusal::NotFailing {
+                id: old.id(),
+                in_force_on: placement.in_force_on.into_iter().collect(),
+            }
+            .into());
+        }
+        let destination = self.node(&to)?;
+        // The destination as it was shown comes first: one that has
+        // changed since is answered as changed, and not as a node of
+        // the other side, which it was not when it was chosen.
+        self.as_shown(destination, expected)?;
+        if let Some(to_side) = destination.side
+            && to_side != old.side()
+        {
+            return Err(Refusal::OtherSide {
+                to,
+                to_side,
+                hold_side: old.side(),
+            }
+            .into());
+        }
+        // The new hold quotes the old one: whose it was, and why.
+        let quoted = format!(
+            "reattached from the hold of {} on {}: {}",
+            old.approver(),
+            old.target(),
+            old.comment().unwrap_or_default()
+        );
+        let quoted = match comment {
+            Some(added) => format!("{quoted}\n{added}"),
+            None => quoted,
+        };
+        let (new, stored) =
+            self.judgement(&to, Some(Label::Hold), Some(quoted.clone()), expected)?;
+        let release = self.about(
+            old,
+            Label::Release,
+            Some(format!("reattached to {} as {}", new.target(), new.id())),
+        )?;
+        // The new hold is placed as any hold is: for each place the
+        // text of the destination stands. The release comes last.
+        let mut written = self.for_each_place(new, Some(&quoted))?;
+        let view_hash = written[0].view_hash();
+        written.push(release);
+        Ok((vec![(view_hash, stored)], written))
+    }
+
     /// Holds `node` to what was shown of it, `expected`: the hash and the
     /// side, both or neither, as [`State::judgement`] does before it makes
     /// a record. For an operation that has something else to refuse about
@@ -429,6 +573,32 @@ impl<S> State<'_, S> {
                 }
             }
         }
+    }
+
+    /// The hold a session places on each defeater that is not registered,
+    /// with the local view it is placed on.
+    #[allow(clippy::type_complexity)]
+    fn registrations(
+        &self,
+    ) -> Result<(Vec<(ViewHash, crate::hash::StoredView)>, Vec<Record>), DecideError> {
+        let mut views = Vec::new();
+        let mut written: Vec<Record> = Vec::new();
+        for id in unregistered(self.view, self.evidence, &self.existing) {
+            let (record, stored) = self.judgement(
+                &id,
+                Some(Label::Hold),
+                Some(REGISTERED_FROM_SOURCE.to_owned()),
+                Expected::default(),
+            )?;
+            // A hold for each: two defeaters of one kind and text are under
+            // their own listers, and each hold records its own. The view
+            // they share is stored once.
+            if !views.iter().any(|(hash, _)| *hash == record.view_hash()) {
+                views.push((record.view_hash(), stored));
+            }
+            written.push(record);
+        }
+        Ok((views, written))
     }
 
     /// A judgement of `label` on the node named `target`, with the local
@@ -644,54 +814,14 @@ pub fn apply<S: Storage>(
             )
         }
         Operation::Reattach { hold, to, comment } => {
-            let old = state.hold(hold)?;
-            let placement = place(old, &state.current);
-            if !placement.fails() {
-                return Err(Refusal::NotFailing {
-                    id: old.id(),
-                    in_force_on: placement.in_force_on.into_iter().collect(),
-                }
-                .into());
+            state.reattachment(hold, to, comment, expected)?
+        }
+        Operation::Register => {
+            let (views, written) = state.registrations()?;
+            if written.is_empty() {
+                return Ok(written);
             }
-            let destination = state.node(&to)?;
-            // The destination as it was shown comes first: one that has
-            // changed since is answered as changed, and not as a node of
-            // the other side, which it was not when it was chosen.
-            state.as_shown(destination, expected)?;
-            if let Some(to_side) = destination.side
-                && to_side != old.side()
-            {
-                return Err(Refusal::OtherSide {
-                    to,
-                    to_side,
-                    hold_side: old.side(),
-                }
-                .into());
-            }
-            // The new hold quotes the old one: whose it was, and why.
-            let quoted = format!(
-                "reattached from the hold of {} on {}: {}",
-                old.approver(),
-                old.target(),
-                old.comment().unwrap_or_default()
-            );
-            let quoted = match comment {
-                Some(added) => format!("{quoted}\n{added}"),
-                None => quoted,
-            };
-            let (new, stored) =
-                state.judgement(&to, Some(Label::Hold), Some(quoted.clone()), expected)?;
-            let release = state.about(
-                old,
-                Label::Release,
-                Some(format!("reattached to {} as {}", new.target(), new.id())),
-            )?;
-            // The new hold is placed as any hold is: for each place the
-            // text of the destination stands. The release comes last.
-            let mut written = state.for_each_place(new, Some(&quoted))?;
-            let view_hash = written[0].view_hash();
-            written.push(release);
-            (vec![(view_hash, stored)], written)
+            (views, written)
         }
     };
 

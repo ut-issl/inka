@@ -27,4 +27,9 @@ target: string,
  * The local view as it was when the hold was placed: the view stored
  * beside the record. `null` when that view is not in the store.
  */
-text: StoredView | null, };
+text: StoredView | null,
+/**
+ * Whether the page's reviewer has abstained on it: they are not asked
+ * about it again. `false` on a page read for no reviewer.
+ */
+abstained: boolean, };

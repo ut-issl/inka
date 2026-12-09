@@ -399,13 +399,18 @@ fn writing_a_record_stores_its_local_view_and_two_records_of_one_view_share_the_
         root["defeaters"][0]["description"],
         "the claim is too strong"
     );
-    // The store checks clean.
+    // The store checks clean: the check has nothing to say of a stored
+    // view. It names the defeaters no session has registered yet, which
+    // only an interactive session or a server does.
     inka()
         .arg("check")
         .arg(dir.path())
         .assert()
-        .success()
-        .stderr(predicate::str::contains("stored").not());
+        .stderr(predicate::str::contains("stored").not())
+        .stderr(predicate::str::contains(
+            "defeater `answer` is not registered: no hold names it; start `inka review` to \
+             register it",
+        ));
 }
 
 #[test]
@@ -516,12 +521,7 @@ fn a_project_with_an_approvals_directory_is_told_the_new_name_and_its_v1_records
         predicate::str::contains("`approvals/` is not read in a project of format 2")
             .and(predicate::str::contains("`records/`"))
     };
-    inka()
-        .arg("check")
-        .arg(dir.path())
-        .assert()
-        .success()
-        .stderr(told());
+    inka().arg("check").arg(dir.path()).assert().stderr(told());
     inka()
         .arg("eval")
         .arg(dir.path())

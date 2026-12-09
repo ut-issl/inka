@@ -2,9 +2,12 @@
 import type { HoldData } from "./HoldData";
 import type { LocalContent } from "./LocalContent";
 import type { Mode } from "./Mode";
+import type { OwnJudgement } from "./OwnJudgement";
 import type { ReviewState } from "./ReviewState";
 import type { Side } from "./Side";
 import type { Status } from "./Status";
+import type { StoredView } from "./StoredView";
+import type { ViewDifference } from "./ViewDifference";
 
 /**
  * One node with everything any surface shows of it.
@@ -68,4 +71,22 @@ side?: Side | null,
  * gone. Left out of the JSON for a project of format 1, which has no
  * holds.
  */
-holds?: Array<HoldData>, };
+holds?: Array<HoldData>,
+/**
+ * The judgement the page's reviewer has recorded on the node as it
+ * reads now. Left out when they have recorded none, on a page read for
+ * no reviewer, and for a project of format 1.
+ */
+own?: OwnJudgement,
+/**
+ * The local view of the node as the page's reviewer last approved it,
+ * when the node reads differently now and they have not judged it as
+ * it reads: what a review shows the difference from. Left out
+ * otherwise.
+ */
+approved_before?: StoredView,
+/**
+ * What differs between `approved_before` and the local view the node
+ * has now, item by item. Left out when `approved_before` is.
+ */
+changed_since_approved?: ViewDifference, };

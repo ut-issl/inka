@@ -99,6 +99,143 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   certificate on the device (`spec.md`, Identity) is not built yet; when it is, a device that holds a valid
   certificate signs, and `--as` is what a device without one records under.
 
+## The interactive walk
+
+`inka review --as <approver>` with no flag of a decision walks the review on a terminal. In a project of
+format 1 it is the walk it has always been: `[a]pprove  [d]ecline  [s]kip  [q]uit`. What follows is the walk of
+a project of format 2. A record made in it has the `frontend` value `review`.
+
+### When a session starts
+
+- A session writes, before anything is shown, a hold on every defeater of the source that is not registered
+  (`spec.md`, Sides), under the approver of the session, with the comment `registered from source`, and prints
+  a line for each: `registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl`. All of
+  them are written together or not at all. A session started again writes nothing more.
+- Each defeater that is not registered gets a hold of its own, also when two of them have the same kind and
+  view hash: two holds are written and two lines printed. While both exist, each of the two holds is in
+  force on both, so the walk shows two holds on either node, and each takes its own release or abstain.
+- Two defeaters have the same view hash only when everything the hash covers is equal. The same description
+  with another `until:` is another hash: the hold of each is then in force on its own node alone.
+- A defeater is registered already when a hold of its kind and view hash names the node that lists it
+  (`spec.md`, Sides). One that is added later under the same node as a registered defeater of the same kind
+  and view hash is therefore registered by the hold that is there: the next session writes no second hold
+  and prints no line for it. Added under another node, it gets a hold.
+- Only a session registers: `inka review --list` and a decision given on the command line write no such hold.
+  `inka serve` started with `--as` is a session and registers as it starts, once it has its address: a
+  server that cannot listen registers nothing. Started read-only it writes nothing and warns of the
+  defeaters that are not registered.
+- `inka check` fails on a defeater that is not registered and names it:
+  `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it ``. When the
+  records do not read, which defeaters they register is not known: the check fails with what is wrong with
+  the store instead.
+- `inka check` fails on a bind that has no imported test evidence and is on the con side or is listed under
+  `defeaters:` (`spec.md`, Sides), at its block: no record can be made on it, so it is not named as a
+  defeater to register. The error names the bind and the test, and says to deliver the evidence or to write
+  the block as a `fiat`. `inka eval` and `inka review` are not stopped by it, as they are not by a defeater
+  that is not registered: the bind is reported as not established and listed as blocked.
+
+### Holds that fail the overall result come first
+
+- Before any target, each hold that fails the overall result is shown under a ruled line that names it —
+  `Hold without a target` when the node it was placed on is gone, `Hold that fails the overall result` when
+  it is still in force somewhere and lost a branch — with its identifier, who placed it, on what, why, where
+  it is in force, why it fails, and the text it was placed on, or the words that this text is not stored.
+- It takes `re[l]ease hold`, `r[e]attach hold` or `a[b]stain`. Reattaching lists the nodes of the hold's
+  side that take a record, and takes the id of one of them only.
+- A hold the reviewer has abstained on is not asked about again. It stays listed at the start of every
+  session, since the argument does not pass while it stands.
+- A hold that fails the overall result and is still in force on a node is asked about here and not again on
+  that node. Left in force, it keeps an accept or a resolved from being recorded there, as any hold does.
+  A hold that comes to fail the overall result during the session — the argument was edited under it — was
+  not asked about at the start: it is asked about on its node, with the choices a hold takes there.
+
+### One target, in five steps
+
+1. The local view is printed under its header, and the judgement is asked.
+2. A hold or an abstain is recorded at once.
+3. Each hold already in force on the node is shown, one at a time, with who placed it, on what, why, and the
+   text it was placed on. It takes `re[l]ease hold` or `a[b]stain`.
+4. What is chosen for a hold is recorded before the next is shown.
+5. An accept or a resolved is recorded when no hold is left in force on the node. Otherwise nothing is
+   recorded for it, which is said — `no accept recorded: 1 hold remains on fiat:leaf` — and is not a failure:
+   the session goes on and exits with 0. Nothing is written on that way out, so the project is read once more
+   before it is taken: when the holds on the target are no longer the ones that were shown — another
+   reviewer released one — the target is shown again.
+
+- The header names the place in the walk, the target, its side and its state:
+  `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it.
+- `[s]kip` at the judgement gives none now; the holds on the node are still gone through, each of which can be
+  skipped too. `[q]uit` ends the session wherever it is asked.
+- Step 5 is for the target as the project reads after the holds: one that is gone from the argument by then,
+  or blocked — its `until:` has passed — gets no approval, which is said, as in
+  `no accept recorded: fiat:leaf is no longer in the argument`, and is not a failure. What was recorded for
+  its holds stays.
+- The hold a reviewer has just placed in step 2 is not one that was already there, and is not shown to them
+  in step 3. A hold they have abstained on is not shown either, also after the text of its node has changed,
+  until it is released.
+- A target the reviewer approved in an earlier version is shown with what changed, under the local view,
+  item by item over everything the view hash covers. Each item that changed has its own label, and one that
+  did not is left out:
+  - `description:` — the description they approved and the one it has now, line by line: a line that is
+    gone under `-`, a new one under `+`, one that stayed under neither. Two texts that differ over too many
+    lines to compare are not compared: one line says so, with the number of lines of each.
+  - `until:` and `promote:` — what was there and what is there now, `none` for an annotation that is not
+    there: `until: was M0, is now M1`. A phase that is itself named `none` is set in quotes, so that
+    a deadline at it is told from no deadline: ``until: was none, is now `none` ``.
+  - `` comment on the block: `` and `` comment on `supporters:`: `` — the comment at each anchor, line by
+    line as the description is.
+  - `supporters:` and `defeaters:` — the entries that are gone under `-` and those that are new under `+`.
+    A new entry is shown with its kind and id and the start of its text, and its comment when it has one:
+    `+ fiat:extra "the extra is given" (comment: new)`. An entry that is gone is shown by its text alone:
+    the stored view holds the text of what was listed and not its id. An entry whose text or comment was
+    edited is one entry gone and one new.
+  - `interface hash:` — for a bind, the hash that was there and the one that is there now.
+- A decision is recorded only on the local view that was on screen, and on the side the target was shown on:
+  the view hash does not cover the side, and the side decides whether an approval is an accept or a resolved.
+  When the project has changed since — by an edit, or by a record someone else wrote — nothing is recorded,
+  that is said, and the target is shown again as it reads now. That is not a failure.
+- A session is of a project of format 2. When the project turns out to be of another format at any reading,
+  the session ends there with an error, and nothing more is recorded.
+
+### Words and keys
+
+A key means one thing wherever it is offered.
+
+| Operation | As it is printed | Key |
+| --- | --- | --- |
+| Accept | `[a]ccept` | `a` |
+| Mark resolved | `mark [r]esolved` | `r` |
+| Not resolved | `[n]ot resolved` | `n` |
+| Place hold | `place [h]old` | `h` |
+| Abstain | `a[b]stain` | `b` |
+| Release hold | `re[l]ease hold` | `l` |
+| Reattach hold | `r[e]attach hold` | `e` |
+| Change decision | `[c]hange decision` | `c` |
+| (go on) | `[s]kip` | `s` |
+| (end the session) | `[q]uit` | `q` |
+
+| Situation | Offered |
+| --- | --- |
+| A hold that fails the overall result | `re[l]ease hold  r[e]attach hold  a[b]stain  [s]kip  [q]uit` |
+| A pro-side node | `[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit` |
+| A con-side node that lists nothing and is not a bind | `place [h]old  a[b]stain  [s]kip  [q]uit` |
+| A con-side node that lists something, or is a bind | `mark [r]esolved  [n]ot resolved  a[b]stain  [s]kip  [q]uit` |
+| A hold in force on the node | `re[l]ease hold  a[b]stain  [s]kip  [q]uit` |
+| A target the reviewer has judged as it reads | `[c]hange decision  [s]kip  [q]uit` |
+
+- Not resolved records a hold, and Place hold does: each asks for the reason.
+- A target the reviewer has judged as it reads now is shown with that judgement — `your judgement: accept` —
+  and takes Change decision, which offers the words of the node's situation and asks for the reason.
+
+### Every target, with `--all`
+
+- Without `--all` the walk is the targets that still take a decision of the reviewer: unapproved, stale,
+  approved by others, and those on hold with a hold the reviewer has neither released nor abstained on.
+- `inka review --all` walks every node a record can be made on, in the order of the review, those the reviewer
+  has judged among them. A blocked target — one whose evidence is not there, or whose deadline has passed —
+  is not among them, and one that becomes blocked during the session is not offered. A target that is not
+  in the reviewer's queue is shown under the status of its node. Only a project of format 2 takes the flag.
+
 ## Not invariant
 
 - Colours, and the exact wording of a usage error, which is the argument parser's.

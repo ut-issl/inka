@@ -909,6 +909,7 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
             "comment": "not given at all",
             "target": "fiat:leaf",
             "text": serde_json::to_value(&view).expect("JSON"),
+            "abstained": false,
         }])
     );
     assert_eq!(view.description, "taken as given");

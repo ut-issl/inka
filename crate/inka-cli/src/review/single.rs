@@ -411,8 +411,14 @@ fn remaining_holds(project_dir: &Path, approver: &str, released_on: &[String]) -
     let Ok(page) = core_review::page(&argument, &store, &storage, Some(approver)) else {
         return Vec::new();
     };
-    page.snapshot
-        .nodes
+    remaining_on(&page.snapshot.nodes, released_on)
+}
+
+/// As [`remaining_holds`], of the nodes of a page that was read already:
+/// the reading a session goes on with, so that what is said here is what
+/// its next prompt shows.
+pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<String> {
+    nodes
         .iter()
         .filter(|node| released_on.contains(&node.id))
         .filter(|node| matches!(node.status, Status::DefeaterStanding { .. }))
@@ -457,7 +463,7 @@ fn line_v1(record: &RecordV1, screen: Screen) -> String {
 /// The confirmation of one record of format 2: the label and what it is on.
 /// A record about a hold — a release, an abstain on a hold — names the hold,
 /// and in brackets what the hold was placed on.
-fn line_v2(record: &Record, screen: Screen) -> String {
+pub(super) fn line_v2(record: &Record, screen: Screen) -> String {
     let style = screen.styled(match record.label() {
         Label::Accept | Label::Resolved | Label::Release => console::Style::new().green(),
         Label::Hold => console::Style::new().red(),

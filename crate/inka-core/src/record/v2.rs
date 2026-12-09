@@ -43,6 +43,7 @@ pub const RECORD_VERSION: u64 = 2;
 
 /// What a record states.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Label {
     /// On a node of the pro side: the claim follows from its supporters

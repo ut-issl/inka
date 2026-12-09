@@ -156,13 +156,37 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   reachable on both sides — gets no hint; the `check` error on it says why.
 - A defeater in the source that is not *registered* is a `check` error (see
   [Recording](#recording)): a defeater lives in the source, where it can be
-  removed without a trace, so each one is mirrored by a record. A defeater is
-  registered when some hold record that counts (see [Identity](#identity)),
-  released or not, either is addressed to its
-  id or holds a text whose kind and hash equal the defeater's. A rename that
+  removed without a trace, so each one is mirrored by a record. A hold record
+  that counts (see [Identity](#identity)), released or not, is a hold *of* a
+  defeater when it either is addressed to its id or holds a text whose kind
+  and hash equal the defeater's. A defeater is registered when, for each node
+  that lists it now, some hold of it records the edge from that node to the
+  node the hold is addressed to. A rename that
   leaves the text alone therefore keeps the registration, and a released hold
   stays released. A defeater whose id and text have both changed is a new
   defeater as far as the records can tell, and is registered again.
+  - The hold must name each lister because a hold reaches what listed a
+    removed node only through the ancestry it recorded. Two defeaters of the
+    same kind and text under different nodes are therefore registered by a
+    hold each, and each hold is in force on both of them while both exist:
+    such a node shows two holds. When one of the two is taken away, its own
+    hold lands on the node that listed it.
+  - A defeater that a further node comes to list, and one whose lister is
+    renamed, is listed by a node no hold names: it is registered again, with
+    a further hold.
+- An unfinished counterclaim cannot exist. A bind for which no test evidence
+  is imported has no view hash (see [Hashing](#hashing-v2)), so no record can
+  be made on it: no hold, and no `resolved`. Such a bind is a `check` error
+  when it is on the con side, where it would stop what it hangs from with
+  nothing that could be recorded against it, and when a `defeaters:` list
+  names it, on either side, since every node listed there carries a hold from
+  the moment it exists. A counterclaim, a ground of one or an answer to one
+  that rests on a test that has not been delivered is written as a `fiat`
+  until it has: a fiat is hashed by its text, and can say with `until:` and
+  `promote: bind` that it becomes a bind. A bind whose evidence is imported
+  has a hash whatever its executions say, and is no error. A pro-side bind
+  that no `defeaters:` list names is not an error either: eval says it is not
+  established.
 
 ## Project layout
 
@@ -369,7 +393,9 @@ UI alike.
   is chosen is the reattacher's call; the tool does not judge the choice.
 - No operation makes a judgement not to have happened. A correction is a
   further record with a reason.
-- Each defeater carries a hold from the moment it exists. A defeater written
+- Each defeater carries a hold from the moment it exists. A hold needs a view
+  hash, which is why a bind listed under `defeaters:` must have its evidence
+  imported (see [Sides](#sides)). A defeater written
   through the review receives the reviewer's hold with the comment
   `raised in review`. A review session, in every front end, writes when it
   starts a hold on every defeater in the source that is not registered (see
@@ -546,6 +572,9 @@ record can be written.
   including approvals granted after the deadline. An `until:` is a
   jointly-approved hold placed toward the future; lifting it requires editing
   the annotation, which changes the contract and demands fresh approval.
+  An approval of a bind is of its interface as well: while the bind's evidence
+  is not imported it has no view hash and no approval counts for it, and the
+  approval counts again when evidence of the same interface is imported.
 - A hold is in force from the record that places it until a release that
   refers to it, regardless of quorum. The nodes it is in force on are the
   following, taken together:
@@ -593,8 +622,11 @@ record can be written.
     a con-side node needs **at least one** node it lists to be in a good
     state (or). The evidence of a bind counts as one more thing the bind
     lists, on the side of a supporter: a pro-side bind needs its evidence to
-    match as well, and for a con-side bind evidence that does not match
-    is one of the things of which one is enough.
+    match as well — every required execution passed — and for a con-side
+    bind evidence that fails — a required execution reported a failure — is
+    one of the things of which one is enough. Evidence that was skipped or
+    cancelled, has no result, or is not imported neither matches nor fails:
+    it establishes no pro-side bind and defeats no con-side one.
 
   A claim stands only when all that supports it stands and nothing against it
   does; a counterclaim falls as soon as one ground it rests on falls or one
@@ -607,8 +639,9 @@ record can be written.
     from the moment it is written, with or without an approval of its own,
     until something is hung from it and that something is in a good state.
     A bind is the one exception to "lists nothing": its evidence is a ground
-    it rests on, so a con-side bind whose evidence does not match can be
-    defeated by a `resolved` alone.
+    it rests on, so a con-side bind whose evidence fails is defeated by a
+    `resolved` alone. That evidence is imported: a con-side
+    bind with none is a `check` error (see [Sides](#sides)).
   - One established answer defeats a counterclaim; so does one defeated
     ground, and so does the failing evidence of a counterclaim that is a
     bind. The other nodes it lists need not be in a good state.

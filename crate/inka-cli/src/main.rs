@@ -85,13 +85,14 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             approver,
             key_id,
             list,
+            all,
             decision,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let action = match decision.decision() {
                 Some(decision) => review::Action::Single { decision },
                 None if list => review::Action::List,
-                None => review::Action::Interactive,
+                None => review::Action::Interactive { all },
             };
             let request = review::Request {
                 approver,

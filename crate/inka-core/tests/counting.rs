@@ -1772,9 +1772,11 @@ fn a_signed_judgement_under_the_reviewers_name_is_not_the_reviewers_own() {
         fiat("leaf", "taken as given"),
     ]);
     let hold = project.hold("bob", "leaf", "not given");
+    // An abstain on the hold: "I do not judge whether it should be released".
     let abstain = RecordFields {
         label: Label::Abstain,
         comment: None,
+        re: Some(hold.id()),
         approver: "alice".to_owned(),
         ..fields_of(&hold)
     };
@@ -1790,12 +1792,89 @@ fn a_signed_judgement_under_the_reviewers_name_is_not_the_reviewers_own() {
     };
 
     // Assert: a session that names itself `alice` and signs nothing has not
-    // judged `leaf`, and is asked.
+    // dealt with the hold on `leaf`, and is asked.
     assert_eq!(queued(&project, "alice", "leaf"), declined(true));
 
     // Act & Assert: once it has, it is told and not asked.
     project.append(abstain);
     assert_eq!(queued(&project, "alice", "leaf"), declined(false));
+}
+
+/// The node `id` as the page of `reviewer` gives it.
+fn on_the_page(project: &Project, reviewer: &str, id: &str) -> inka_core::wire::NodeData {
+    let storage = inka_core::storage::WorkingTree::new(project.dir.path());
+    let page = inka_core::review::page(
+        &project.argument(),
+        &project.store(),
+        &storage,
+        Some(reviewer),
+    )
+    .expect("the page reads");
+    page.snapshot
+        .nodes
+        .into_iter()
+        .find(|node| node.id == id)
+        .unwrap_or_else(|| panic!("`{id}` is on the page"))
+}
+
+#[test]
+fn a_signed_approval_under_the_reviewers_name_is_not_shown_as_the_sessions_own() {
+    for signed in [true, false] {
+        // Arrange: `leaf` is accepted under the name `alice` — by a signed
+        // record, written here from an accept of the same content, or, as
+        // the control, by an unsigned one of that content.
+        let mut project = Project::new(&[
+            block("objective", "root", "the claim", &["leaf"], &[]),
+            fiat("leaf", "taken as given"),
+        ]);
+        if signed {
+            let accept = project.approve("zed", "leaf");
+            fs::remove_file(project.store().join("zed.jsonl")).expect("the file is removed");
+            project.append(RecordFields {
+                approver: "alice".to_owned(),
+                signature: Some(signature("SHA256:a-key")),
+                ..fields_of(&accept)
+            });
+        } else {
+            project.approve("alice", "leaf");
+        }
+        let own = |project: &Project, id: &str| {
+            on_the_page(project, "alice", id).own.map(|own| own.label)
+        };
+
+        // Assert: the session that names itself `alice` signs nothing. The
+        // unsigned accept is its own judgement; the signed one is not.
+        let expected = (!signed).then_some(Label::Accept);
+        assert_eq!(own(&project, "leaf"), expected, "signed: {signed}");
+
+        // Act & Assert: the node is renamed, its text kept. The judgement
+        // follows the text, for the session whose it is.
+        project.write(&[
+            block("objective", "root", "the claim", &["sheet"], &[]),
+            fiat("sheet", "taken as given"),
+        ]);
+        assert_eq!(own(&project, "sheet"), expected, "signed: {signed}");
+
+        // Act & Assert: under the id it was approved under, its text is
+        // edited. What the session approved before is shown to the session
+        // that approved it, with what changed, and to no other.
+        project.write(&[
+            block("objective", "root", "the claim", &["leaf"], &[]),
+            fiat("leaf", "taken as given, more or less"),
+        ]);
+        let edited = on_the_page(&project, "alice", "leaf");
+        assert_eq!(edited.own, None, "signed: {signed}");
+        assert_eq!(
+            edited.approved_before.is_some(),
+            !signed,
+            "signed: {signed}"
+        );
+        assert_eq!(
+            edited.changed_since_approved.is_some(),
+            !signed,
+            "signed: {signed}"
+        );
+    }
 }
 
 #[test]
@@ -1976,8 +2055,8 @@ fn two_names_are_one_approver_only_when_case_is_all_that_differs_and_both_are_si
 
 #[test]
 fn a_session_under_one_spelling_sees_the_judgement_under_the_other_as_its_own() {
-    // Arrange: `leaf` approved under one spelling; `root` held by bob and
-    // judged under that spelling too.
+    // Arrange: `leaf` approved under one spelling; `root` held by bob, and
+    // the hold abstained on under that spelling too.
     let mut project = Project::new(&[
         block("objective", "root", "the claim", &["leaf"], &[]),
         fiat("leaf", "taken as given"),
@@ -1987,12 +2066,14 @@ fn a_session_under_one_spelling_sees_the_judgement_under_the_other_as_its_own() 
     project.append(RecordFields {
         label: Label::Abstain,
         comment: None,
+        re: Some(hold.id()),
         approver: SMALL.to_owned(),
         ..fields_of(&hold)
     });
 
     // Act & Assert: the session of the other spelling has approved `leaf`,
-    // and has judged `root`: nothing is left for it to be asked.
+    // and has dealt with the hold on `root`: nothing is left for it to be
+    // asked.
     for reviewer in [SMALL, CAPITAL, "ALICE@EXAMPLE.COM"] {
         assert_eq!(queued(&project, reviewer, "leaf"), None, "{reviewer}");
         assert_eq!(
@@ -2232,8 +2313,13 @@ fn the_page_carries_a_hold_that_fails_the_overall_result_when_no_target_shows_it
             "comment": "too strong",
             "in_force_on": [],
             "lost_at": [],
+            "side": "pro",
+            "text": page["failing_holds"][0]["text"].clone(),
+            "abstained": false,
         }])
     );
+    // The text as it was when the hold was placed.
+    assert_eq!(page["failing_holds"][0]["text"]["description"], "the claim");
     assert_eq!(project.queue(Some("alice")).items, []);
 
     // Act: the hold is released.
@@ -2276,8 +2362,12 @@ fn the_page_says_where_the_climb_of_a_failing_hold_was_lost_and_leaves_out_a_sou
             "comment": "D is not shown",
             "in_force_on": ["E"],
             "lost_at": ["A", "P"],
+            "side": "pro",
+            "text": page["failing_holds"][0]["text"].clone(),
+            "abstained": false,
         }])
     );
+    assert_ne!(page["failing_holds"][0]["text"], serde_json::Value::Null);
 }
 
 #[test]

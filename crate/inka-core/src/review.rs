@@ -48,6 +48,7 @@ use serde::Serialize;
 
 use crate::approvals::{self, StoreError};
 use crate::argument::Argument;
+use crate::counting;
 use crate::eval::{EvalError, Evaluation, PhaseOrder, Rule, Standing, evaluate_records, rule_of};
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
@@ -61,7 +62,7 @@ use crate::storage::{ReadText, Storage, WorkingTree};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 use crate::wire::{self, Snapshot};
 
-pub use crate::recording::{Expected, Operation, Refusal};
+pub use crate::recording::{Expected, Operation, REGISTERED_FROM_SOURCE, Refusal, unregistered};
 
 /// Why a target needs a decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -334,11 +335,22 @@ fn derive_queue_by(
                         held_by: by,
                     }),
                     Standing::Stopped { by, ended_by, .. } => {
-                        let undecided = reviewer
-                            .is_some_and(|reviewer| !rule.judged(node, current_hash, reviewer));
                         let state = match ended_by {
-                            EndedBy::EditOrRetraction => QueueState::Declined { by, undecided },
-                            EndedBy::Release => QueueState::OnHold { by, undecided },
+                            EndedBy::EditOrRetraction => QueueState::Declined {
+                                by,
+                                undecided: reviewer.is_some_and(|reviewer| {
+                                    !rule.judged(node, current_hash, reviewer)
+                                }),
+                            },
+                            // A target on hold stays with a reviewer who
+                            // has neither released nor abstained on each
+                            // hold in force on it.
+                            EndedBy::Release => QueueState::OnHold {
+                                by,
+                                undecided: reviewer.is_some_and(|reviewer| {
+                                    rule.holds_to_deal_with(node, reviewer)
+                                }),
+                            },
                         };
                         queue.push_item(node, current_hash, state);
                     }
@@ -367,12 +379,15 @@ impl ReviewQueue {
 }
 
 /// Every node of the view in the order review visits it: depth first from
-/// each root, a node after all of its children, so a whole subtree precedes
-/// the node it supports.
+/// each root, a node after everything it lists, so a whole subtree precedes
+/// the node that rests on it.
 ///
-/// Roots are taken in the view's order and children in the order their block
-/// declares them. A node several parents share is placed where the first of
-/// them reaches it. Nodes no root reaches follow, walked the same way in the
+/// What a node lists is its supporters and then its defeaters, each in the
+/// order their block declares them: a counterclaim is visited before the
+/// node it argues against, as a supporter is before the node it supports. A
+/// project of format 1 has no defeaters, and its order is that of the
+/// supporters alone. Roots are taken in the view's order. A node several
+/// parents share is placed where the first of them reaches it. Nodes no root reaches follow, walked the same way in the
 /// view's node order, so nothing is left out. A child the view does not
 /// define is skipped, and a cycle in a hand-built view is cut where the walk
 /// meets a node it has already entered.
@@ -394,16 +409,16 @@ fn leaves_first(view: &ArgumentView) -> Vec<&ViewNode> {
         if !entered.insert(start.id.as_str()) {
             continue;
         }
-        // Each frame is a node and its children still to walk; the node is
+        // Each frame is a node and what it lists still to walk; the node is
         // emitted when the frame runs dry. A loop rather than recursion, so a
         // deep argument cannot overflow the stack.
-        let mut stack = vec![(start, start.children.iter())];
-        while let Some((node, children)) = stack.last_mut() {
-            if let Some(child) = children.next() {
-                if let Some(&child) = by_id.get(child.as_str())
+        let mut stack = vec![(start, listed_by(start))];
+        while let Some((node, listed)) = stack.last_mut() {
+            if let Some(child) = listed.next() {
+                if let Some(&child) = by_id.get(child)
                     && entered.insert(child.id.as_str())
                 {
-                    stack.push((child, child.children.iter()));
+                    stack.push((child, listed_by(child)));
                 }
             } else {
                 ordered.push(*node);
@@ -412,6 +427,14 @@ fn leaves_first(view: &ArgumentView) -> Vec<&ViewNode> {
         }
     }
     ordered
+}
+
+/// The ids `node` lists: its supporters, then its defeaters.
+fn listed_by(node: &ViewNode) -> impl Iterator<Item = &str> {
+    node.children
+        .iter()
+        .map(String::as_str)
+        .chain(node.defeaters.iter().map(|entry| entry.id.as_str()))
 }
 
 /// Whether a node's current hash can be computed, and with which interface.
@@ -458,6 +481,20 @@ pub struct PageData {
     pub queue: ReviewQueue,
     /// The argument, evaluated and arranged for presentation.
     pub snapshot: Snapshot,
+    /// Every node a record can be made on as the argument stands, by id, in
+    /// the order a review visits them: the targets of the queue are among
+    /// them, in this order, and so are those the reviewer has judged. A
+    /// node that is blocked is not.
+    pub targets: Vec<String>,
+}
+
+/// Whether a resolved is offered on `node`, a node of the con side: it is
+/// when the node lists a supporter or a defeater, or is a bind. With nothing
+/// listed and no evidence there is no shape to agree to, and nothing that
+/// could defeat the node.
+#[must_use]
+pub fn takes_resolved(node: &ViewNode) -> bool {
+    node.mode == Mode::Bind || !node.children.is_empty() || !node.defeaters.is_empty()
 }
 
 /// Why no page could be generated for a loaded argument.
@@ -505,36 +542,203 @@ pub fn page(
     let records = records::load_with(approvals_dir, view.format, reader)?;
     let evaluation = evaluate_records(view, &manifest.phases, &records, evidence)?;
     let queue = derive_queue_records(view, &manifest.phases, &records, evidence, reviewer)?;
-    let texts = held_texts(&records, &evaluation, approvals_dir, reader);
-    let snapshot = wire::snapshot(argument, &evaluation, &queue, &texts);
-    Ok(PageData { queue, snapshot })
+    let recorded = reviewed(
+        argument,
+        &records,
+        &evaluation,
+        approvals_dir,
+        reader,
+        reviewer,
+    );
+    let snapshot = wire::snapshot(argument, &evaluation, &queue, &recorded);
+    // A blocked node takes no record as the argument stands, whatever
+    // blocks it: evidence that is not there, a deadline that has passed.
+    let blocked: HashSet<&str> = queue.blocked.iter().map(|item| item.id.as_str()).collect();
+    let targets = leaves_first(view)
+        .into_iter()
+        .filter(|node| view.format == Format::V1 || node.side.is_some())
+        .filter(|node| current_hash(view, node, evidence).is_ok())
+        .filter(|node| !blocked.contains(node.id.as_str()))
+        .map(|node| node.id.clone())
+        .collect();
+    Ok(PageData {
+        queue,
+        snapshot,
+        targets,
+    })
 }
 
-/// The local view each unreleased hold was placed on, by the identifier of
-/// the hold: the view stored beside the records when the hold was written.
-/// A hold whose view is not stored, or is stored and cannot be read as the
-/// view its record names — the file does not read, is not a stored view, or
-/// holds one that hashes to something else — has no entry: the page then
-/// says so, and `inka check` says what is wrong with the store.
-fn held_texts(
+/// What a page says of the records beyond the evaluation: read from the
+/// store for the holds in force and for the page's reviewer. Empty for a
+/// project of format 1.
+#[derive(Debug, Default)]
+pub(crate) struct Reviewed {
+    /// The local view each unreleased hold was placed on, by the identifier
+    /// of the hold: the view stored beside the records when the hold was
+    /// written. A hold whose view is not stored, or is stored and cannot be
+    /// read as the view its record names — the file does not read, is not a
+    /// stored view, or holds one that hashes to something else — has no
+    /// entry: the page then says so, and `inka check` says what is wrong
+    /// with the store.
+    pub texts: HashMap<String, StoredView>,
+    /// The side each unreleased hold was placed on, by its identifier.
+    pub sides: HashMap<String, Side>,
+    /// The unreleased holds the reviewer has abstained on, by identifier.
+    pub abstained: HashSet<String>,
+    /// The reviewer's last judgement on each node as it reads now, by id.
+    pub own: HashMap<String, wire::OwnJudgement>,
+    /// The local view of each node as the reviewer last approved it, by id,
+    /// when that is not the one it has now and they have not judged it as
+    /// it reads now.
+    pub approved_before: HashMap<String, StoredView>,
+    /// What differs between that view and the one the node has now, by id.
+    pub differences: HashMap<String, wire::ViewDifference>,
+}
+
+/// What differs between `before`, a local view as it was stored, and the
+/// local view `node` has now: item by item, over everything the view hash
+/// covers. `None` when the node has no local view to compare.
+fn difference(
+    before: &StoredView,
+    view: &ArgumentView,
+    node: &ViewNode,
+    evidence: &EvidenceSet,
+) -> Option<wire::ViewDifference> {
+    let now = current_local(view, node, evidence).ok()?.stored();
+    // The entries a list has now, each with the node it lists.
+    let listed = |entries: Vec<(&String, Option<&String>)>| -> Vec<wire::ListedNow> {
+        entries
+            .into_iter()
+            .filter_map(|(id, comment)| {
+                let listed = view.node(id)?;
+                Some(wire::ListedNow {
+                    kind: listed.mode,
+                    id: listed.id.clone(),
+                    description: crate::normalize::description(&listed.description),
+                    comment: comment.filter(|comment| !comment.is_empty()).cloned(),
+                })
+            })
+            .collect()
+    };
+    // What is on one side of a list and not on the other, an entry being
+    // its text and its comment, counted as often as it is there.
+    let list = |before: &[crate::hash::StoredEntry], now: Vec<wire::ListedNow>| {
+        let mut removed: Vec<crate::hash::StoredEntry> = before.to_vec();
+        let mut added = Vec::new();
+        for entry in now {
+            match removed.iter().position(|old| {
+                old.description == entry.description && old.comment == entry.comment
+            }) {
+                Some(same) => {
+                    removed.remove(same);
+                }
+                None => added.push(entry),
+            }
+        }
+        wire::ListChange { removed, added }
+    };
+    let anchors: std::collections::BTreeSet<&String> =
+        before.comments.keys().chain(now.comments.keys()).collect();
+    Some(wire::ViewDifference {
+        description: (before.description != now.description).then(|| wire::TextChange {
+            before: before.description.clone(),
+            now: now.description.clone(),
+        }),
+        deadline: (before.deadline != now.deadline).then(|| wire::DeadlineChange {
+            before: before.deadline.clone(),
+            now: now.deadline.clone(),
+        }),
+        comments: anchors
+            .into_iter()
+            .filter(|anchor| before.comments.get(*anchor) != now.comments.get(*anchor))
+            .map(|anchor| wire::CommentChange {
+                anchor: anchor.clone(),
+                before: before.comments.get(anchor).cloned(),
+                now: now.comments.get(anchor).cloned(),
+            })
+            .collect(),
+        supporters: list(
+            &before.supporters,
+            listed(
+                node.children
+                    .iter()
+                    .map(|id| (id, node.comments.children.get(id)))
+                    .collect(),
+            ),
+        ),
+        defeaters: list(
+            &before.defeaters,
+            listed(
+                node.defeaters
+                    .iter()
+                    .map(|entry| (&entry.id, entry.comment.as_ref()))
+                    .collect(),
+            ),
+        ),
+        interface_hash: (before.interface_hash != now.interface_hash).then(|| wire::HashChange {
+            before: before.interface_hash.clone(),
+            now: now.interface_hash.clone(),
+        }),
+    })
+}
+
+fn reviewed(
+    argument: &Argument,
     records: &Records,
     evaluation: &Evaluation,
     records_dir: &Path,
     reader: &dyn ReadText,
-) -> HashMap<String, StoredView> {
+    reviewer: Option<&str>,
+) -> Reviewed {
     let Records::V2(records) = records else {
-        return HashMap::new();
+        return Reviewed::default();
     };
+    let stored = |hash: ViewHash| {
+        records::load_view_with(records_dir, hash, reader)
+            .ok()
+            .flatten()
+    };
+    let mut found = Reviewed::default();
     let held = holds_by_id(records);
-    evaluation
-        .holds
-        .iter()
-        .filter_map(|hold| {
-            let record = held.get(&hold.id)?;
-            let view = records::load_view_with(records_dir, record.view_hash(), reader).ok()??;
-            Some((hold.id.clone(), view))
-        })
-        .collect()
+    for hold in &evaluation.holds {
+        let Some(record) = held.get(&hold.id) else {
+            continue;
+        };
+        found.sides.insert(hold.id.clone(), record.side());
+        if let Some(view) = stored(record.view_hash()) {
+            found.texts.insert(hold.id.clone(), view);
+        }
+        if reviewer.is_some_and(|reviewer| counting::abstained_on(records, record.id(), reviewer)) {
+            found.abstained.insert(hold.id.clone());
+        }
+    }
+    let Some(reviewer) = reviewer else {
+        return found;
+    };
+    for node in &argument.view.nodes {
+        let Ok(hash) = current_hash(&argument.view, node, &argument.evidence) else {
+            continue;
+        };
+        if let Some(record) = counting::own_judgement(records, node.mode, hash, node.side, reviewer)
+        {
+            found.own.insert(
+                node.id.clone(),
+                wire::OwnJudgement {
+                    label: record.label(),
+                    comment: record.comment().map(str::to_owned),
+                },
+            );
+        } else if let Some(view) =
+            counting::approved_before(records, node.mode, &node.id, hash, reviewer)
+                .and_then(|record| stored(record.view_hash()))
+        {
+            if let Some(changed) = difference(&view, &argument.view, node, &argument.evidence) {
+                found.differences.insert(node.id.clone(), changed);
+            }
+            found.approved_before.insert(node.id.clone(), view);
+        }
+    }
+    found
 }
 
 /// The hold records of `records` by their identifier, as a page spells it.
@@ -915,6 +1119,8 @@ fn judge<S: Storage>(
         | Operation::AbstainOnHold { .. }
         | Operation::Release { .. }
         | Operation::Reattach { .. } => return Err(Refusal::Format1.into()),
+        // A project of format 1 has no defeaters to register.
+        Operation::Register => return Ok(Records::V1(Vec::new())),
     };
     // A project of format 1 has no sides: one that is stated belongs to
     // nothing, and is not taken as if it had been read.

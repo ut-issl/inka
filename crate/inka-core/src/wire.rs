@@ -32,17 +32,17 @@ use crate::approvals::StoreError;
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
-use crate::hash::{StoredView, ViewHash};
+use crate::hash::{StoredEntry, StoredView, ViewHash};
 use crate::local::LocalContent;
 use crate::manifest::Format;
 use crate::record::Timestamp;
-use crate::record::v2::{Frontend, RecordId};
+use crate::record::v2::{Frontend, Label, RecordId};
 use crate::records;
 #[cfg(test)]
 use crate::review::Decision;
 use crate::review::{
-    self, BlockedReason, DecideError, Expected, Operation, QueueState, ReviewQueue, Reviewer,
-    current_hash,
+    self, BlockedReason, DecideError, Expected, Operation, QueueState, ReviewQueue, Reviewed,
+    Reviewer, current_hash,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
 use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
@@ -112,6 +112,26 @@ pub struct FailingHold {
     /// The ids of the recorded nodes at which a path of its climb was lost,
     /// which is the other. Each is gone from the argument.
     pub lost_at: Vec<String>,
+    /// The side it was placed on: a reattachment places it on a node of
+    /// that side.
+    pub side: Side,
+    /// The local view as it was when the hold was placed; `null` when that
+    /// view is not in the store.
+    pub text: Option<StoredView>,
+    /// Whether the page's reviewer has abstained on it: they are not asked
+    /// about it again. `false` on a page read for no reviewer.
+    pub abstained: bool,
+}
+
+/// The judgement the page's reviewer has recorded on a node as it reads
+/// now: the last one, which is the one that stands.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct OwnJudgement {
+    /// `accept`, `resolved`, `hold` or `abstain`.
+    pub label: Label,
+    /// The comment it carries, when it has one.
+    pub comment: Option<String>,
 }
 
 /// One node with everything any surface shows of it.
@@ -161,6 +181,113 @@ pub struct NodeData {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub holds: Option<Vec<HoldData>>,
+    /// The judgement the page's reviewer has recorded on the node as it
+    /// reads now. Left out when they have recorded none, on a page read for
+    /// no reviewer, and for a project of format 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub own: Option<OwnJudgement>,
+    /// The local view of the node as the page's reviewer last approved it,
+    /// when the node reads differently now and they have not judged it as
+    /// it reads: what a review shows the difference from. Left out
+    /// otherwise.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub approved_before: Option<StoredView>,
+    /// What differs between `approved_before` and the local view the node
+    /// has now, item by item. Left out when `approved_before` is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub changed_since_approved: Option<ViewDifference>,
+}
+
+/// What differs between a local view a reviewer approved and the one the
+/// node has now: every item the view hash covers, each `null` or empty when
+/// it did not change. The kind is not among them: an approval of a node of
+/// another kind is not one of this node.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ViewDifference {
+    /// The node's own description.
+    pub description: Option<TextChange>,
+    /// The deadline annotations: `until:` and `promote:`.
+    pub deadline: Option<DeadlineChange>,
+    /// The comments on the node and on its properties, by anchor, in the
+    /// order of the anchors.
+    pub comments: Vec<CommentChange>,
+    /// The entries of `supporters:`.
+    pub supporters: ListChange,
+    /// The entries of `defeaters:`.
+    pub defeaters: ListChange,
+    /// A bind's evidence interface hash.
+    pub interface_hash: Option<HashChange>,
+}
+
+/// A text as it was and as it is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct TextChange {
+    pub before: String,
+    pub now: String,
+}
+
+/// The deadline annotations as they were and as they are; `null` for none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct DeadlineChange {
+    pub before: Option<crate::view::Deadline>,
+    pub now: Option<crate::view::Deadline>,
+}
+
+/// An interface hash as it was and as it is; `null` for none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct HashChange {
+    pub before: Option<String>,
+    pub now: Option<String>,
+}
+
+/// The comment at one anchor — `block`, or the name of a property — as it
+/// was and as it is; `null` where there was or is none.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct CommentChange {
+    pub anchor: String,
+    pub before: Option<String>,
+    pub now: Option<String>,
+}
+
+/// The entries of a list that are no longer there and those that are new.
+/// An entry is the description of the listed node and the comment on the
+/// entry: one whose text or comment was edited is a removed entry and an
+/// added one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ListChange {
+    /// As the stored view has them: the text, and no kind or id, which the
+    /// view hash does not cover and the store does not keep.
+    pub removed: Vec<StoredEntry>,
+    pub added: Vec<ListedNow>,
+}
+
+impl ListChange {
+    /// Whether the list is as it was.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.removed.is_empty() && self.added.is_empty()
+    }
+}
+
+/// An entry a list has now, with the node it lists.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct ListedNow {
+    pub kind: Mode,
+    pub id: String,
+    /// The listed node's description, normalized.
+    pub description: String,
+    /// The comment on the entry; `null` when it has none.
+    pub comment: Option<String>,
 }
 
 /// One hold in force on a node.
@@ -180,6 +307,9 @@ pub struct HoldData {
     /// The local view as it was when the hold was placed: the view stored
     /// beside the record. `null` when that view is not in the store.
     pub text: Option<StoredView>,
+    /// Whether the page's reviewer has abstained on it: they are not asked
+    /// about it again. `false` on a page read for no reviewer.
+    pub abstained: bool,
 }
 
 /// The verdict `inka eval` gives a node.
@@ -672,7 +802,7 @@ pub(crate) fn snapshot(
     argument: &Argument,
     evaluation: &Evaluation,
     queue: &ReviewQueue,
-    texts: &HashMap<String, StoredView>,
+    reviewed: &Reviewed,
 ) -> Snapshot {
     let Argument {
         evidence,
@@ -728,7 +858,11 @@ pub(crate) fn snapshot(
                 view_hash: current_hash(view, node, evidence).ok(),
                 local: LocalContent::of(view, node),
                 side: (view.format == Format::V2).then_some(node.side),
-                holds: (view.format == Format::V2).then(|| holds_on(&node.id, evaluation, texts)),
+                holds: (view.format == Format::V2)
+                    .then(|| holds_on(&node.id, evaluation, reviewed)),
+                own: reviewed.own.get(&node.id).cloned(),
+                approved_before: reviewed.approved_before.get(&node.id).cloned(),
+                changed_since_approved: reviewed.differences.get(&node.id).cloned(),
             }
         })
         .collect();
@@ -739,15 +873,7 @@ pub(crate) fn snapshot(
         total: count(evaluation.total()),
         nodes,
         roots: view.roots.clone(),
-        unreachable_roots: view
-            .nodes
-            .iter()
-            .enumerate()
-            .filter(|(index, node)| {
-                relations.parents[*index].is_empty() && !roots.contains(node.id.as_str())
-            })
-            .map(|(_, node)| node.id.clone())
-            .collect(),
+        unreachable_roots: unreachable_roots(view, &relations, &roots),
         order: order
             .iter()
             .map(|&index| view.nodes[index].id.clone())
@@ -765,6 +891,10 @@ pub(crate) fn snapshot(
                     comment: hold.comment.clone(),
                     in_force_on: hold.in_force_on.clone(),
                     lost_at: hold.lost_at.clone(),
+                    // Every hold of the evaluation is one the store has.
+                    side: reviewed.sides.get(&hold.id).copied().unwrap_or(Side::Pro),
+                    text: reviewed.texts.get(&hold.id).cloned(),
+                    abstained: reviewed.abstained.contains(&hold.id),
                 })
                 .collect::<Vec<_>>(),
         )
@@ -777,6 +907,22 @@ pub(crate) fn snapshot(
 /// nodes; one that were would saturate rather than wrap.
 fn count(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// The nodes nothing lists that are no root of the argument, by id.
+fn unreachable_roots(
+    view: &ArgumentView,
+    relations: &Relations,
+    roots: &HashSet<&str>,
+) -> Vec<String> {
+    view.nodes
+        .iter()
+        .enumerate()
+        .filter(|(index, node)| {
+            relations.parents[*index].is_empty() && !roots.contains(node.id.as_str())
+        })
+        .map(|(_, node)| node.id.clone())
+        .collect()
 }
 
 /// The status of a node on `side` that is or is not in a good state, with
@@ -800,11 +946,7 @@ fn status_of(side: Option<Side>, good: bool, reasons: &[BlameReason]) -> Status 
 
 /// The holds in force on the node `id`, in the order they were recorded,
 /// each with the text it was placed on when that is stored.
-fn holds_on(
-    id: &String,
-    evaluation: &Evaluation,
-    texts: &HashMap<String, StoredView>,
-) -> Vec<HoldData> {
+fn holds_on(id: &String, evaluation: &Evaluation, reviewed: &Reviewed) -> Vec<HoldData> {
     evaluation
         .holds
         .iter()
@@ -814,7 +956,8 @@ fn holds_on(
             approver: hold.approver.clone(),
             comment: hold.comment.clone(),
             target: hold.target.clone(),
-            text: texts.get(&hold.id).cloned(),
+            text: reviewed.texts.get(&hold.id).cloned(),
+            abstained: reviewed.abstained.contains(&hold.id),
         })
         .collect()
 }

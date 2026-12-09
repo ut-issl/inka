@@ -28,6 +28,7 @@ use crate::eval::{
     BlameReason, EvalError, HoldStanding, PhaseOrder, Rule, Standing, expired_deadline,
 };
 use crate::evidence::EvidenceSet;
+use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
 use crate::record::v2::{Label, Record, RecordId, same_name};
 use crate::review::EndedBy;
@@ -336,6 +337,69 @@ fn of_a_session(record: &Record) -> bool {
     record.signature().is_none()
 }
 
+/// Whether a session under the name `reviewer` has abstained on the hold
+/// `hold`: said that it does not judge whether the hold should be released.
+/// The review does not ask it about that hold again.
+#[must_use]
+pub fn abstained_on(records: &[Record], hold: RecordId, reviewer: &str) -> bool {
+    records.iter().any(|record| {
+        record.label() == Label::Abstain
+            && record.re() == Some(hold)
+            && of_a_session(record)
+            && same_name(record.approver(), reviewer)
+    })
+}
+
+/// The judgement a session under the name `reviewer` has on the text of
+/// `kind` that hashes to `hash`, on a node that is on `side`: the last one
+/// it recorded on that text, in the order of `records`.
+///
+/// An approval is one for a side — an accept on the pro side, a resolved on
+/// the con side — and the last judgement is none when it is an approval for
+/// the other side: the node has changed side under the same text, and that
+/// approval does not count for it ([`Rule::standing`]). An earlier
+/// judgement is not brought back in its place: the later record superseded
+/// it. A hold or an abstain is a judgement on either side.
+#[must_use]
+pub fn own_judgement<'r>(
+    records: &'r [Record],
+    kind: Mode,
+    hash: ViewHash,
+    side: Option<Side>,
+    reviewer: &str,
+) -> Option<&'r Record> {
+    let last = records.iter().rev().find(|record| {
+        is_judgement(record)
+            && of_a_session(record)
+            && same_name(record.approver(), reviewer)
+            && record.target().kind() == kind
+            && record.view_hash() == hash
+    })?;
+    let approval = matches!(last.label(), Label::Accept | Label::Resolved);
+    (!approval || Some(last.label()) == side.map(Label::approval_on)).then_some(last)
+}
+
+/// The last approval — an accept or a resolved — a session under the name
+/// `reviewer` has recorded on the node `id` of `kind` when its text was not
+/// the one that hashes to `hash`: what they agreed to before it changed.
+#[must_use]
+pub fn approved_before<'r>(
+    records: &'r [Record],
+    kind: Mode,
+    id: &str,
+    hash: ViewHash,
+    reviewer: &str,
+) -> Option<&'r Record> {
+    records.iter().rev().find(|record| {
+        matches!(record.label(), Label::Accept | Label::Resolved)
+            && of_a_session(record)
+            && same_name(record.approver(), reviewer)
+            && record.target().kind() == kind
+            && record.target().id() == id
+            && record.view_hash() != hash
+    })
+}
+
 /// Whether a record is a judgement on a node: an accept, a resolved, a hold,
 /// or an abstain that refers to no hold.
 fn is_judgement(record: &Record) -> bool {
@@ -543,6 +607,11 @@ impl Rule for Counting<'_> {
                 && record.target().kind() == node.mode
                 && record.view_hash() == hash
         })
+    }
+
+    fn holds_to_deal_with(&self, node: &ViewNode, reviewer: &str) -> bool {
+        self.holds_on(node)
+            .any(|hold| !abstained_on(self.records, hold.id(), reviewer))
     }
 
     fn holds(&self) -> Vec<HoldStanding> {

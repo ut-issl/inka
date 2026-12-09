@@ -50,7 +50,9 @@ use console::{Alignment, Style, measure_text_width, pad_str};
 use inka_core::approvals::StoreError;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::eval::BlameReason;
+use inka_core::graph::Side;
 use inka_core::local::{ChildrenContent, LocalContent};
+use inka_core::manifest::Format;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::Frontend;
 use inka_core::recording::Refusal;
@@ -70,8 +72,10 @@ use crate::load::load_project_view_with;
 use crate::render::render;
 
 mod single;
+mod walk;
 
 pub use single::Decision;
+pub use walk::{register, unregistered};
 
 /// What one `inka review` invocation was asked to do.
 #[derive(Debug)]
@@ -95,7 +99,11 @@ pub enum Action {
         decision: Decision,
     },
     /// Walk the queue one target at a time.
-    Interactive,
+    Interactive {
+        /// Walk every target, those the reviewer has judged among them:
+        /// `--all`, which only a project of format 2 takes.
+        all: bool,
+    },
 }
 
 /// The command's connection to the terminal, injected so tests can drive the
@@ -167,6 +175,15 @@ impl Screen {
             Status::Established | Status::DefeaterResolved => Style::new().green(),
             Status::Blamed { .. } | Status::DefeaterStanding { .. } => Style::new().red(),
             Status::Unestablished => Style::new().dim(),
+        })
+    }
+
+    /// The hue of a side: the pro side that of what is established, the con
+    /// side that of what stands against it.
+    fn side(self, side: Side) -> Style {
+        self.styled(match side {
+            Side::Pro => Style::new().green(),
+            Side::Con => Style::new().red(),
         })
     }
 
@@ -267,7 +284,7 @@ pub fn run(
         // A decision given on the command line is one no page was shown for.
         frontend: match request.action {
             Action::Single { .. } => Frontend::ReviewArgs,
-            Action::List | Action::Interactive => Frontend::Review,
+            Action::List | Action::Interactive { .. } => Frontend::Review,
         },
     };
 
@@ -281,6 +298,22 @@ pub fn run(
             }
             Err(message) => fail(&message, err, color),
         };
+    }
+
+    // The walk of a project of format 2 is its own: the words, the order
+    // of one target and what a session writes when it starts differ.
+    if let Action::Interactive { all } = request.action {
+        if format == Format::V2 {
+            drop(storage);
+            return walk::run(project_dir, request, all, &mut session, out, err, color);
+        }
+        if all {
+            return fail(
+                "`--all` is a flag of format 2; this project is of format 1",
+                err,
+                color,
+            );
+        }
     }
 
     // The page is this reviewer's: what only others approved is theirs to
@@ -987,6 +1020,16 @@ fn write_failing_holds(
         screen.group(Group::Declined).bold().apply_to(heading)
     )?;
     for hold in failing {
+        write_failing_hold(hold, screen, out)?;
+    }
+    Ok(())
+}
+
+/// One hold that fails the overall result: the identifier a release names
+/// it by, who placed it, on what and why, where it is in force, and why it
+/// fails.
+fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) -> io::Result<()> {
+    {
         let place = if hold.in_force_on.is_empty() {
             "in force on no node".to_owned()
         } else {
@@ -1119,17 +1162,66 @@ fn write_target(
     out: &mut impl Write,
 ) -> io::Result<()> {
     let group = Group::of(&item.state);
+    let heading = Heading {
+        side: None,
+        state: group.name(),
+        group,
+        detail: state_detail(&item.state),
+    };
+    write_shown(
+        node,
+        &heading,
+        (position, total),
+        view,
+        statuses,
+        screen,
+        out,
+    )
+}
+
+/// What the header of a target says beside its place and its name.
+struct Heading {
+    /// The side of the node, which a project of format 2 names: what an
+    /// accept, a resolved and a hold mean depends on it.
+    side: Option<Side>,
+    /// The state, in words.
+    state: &'static str,
+    /// The group whose hue the state and the frame take.
+    group: Group,
+    /// What the state says beyond its name.
+    detail: Option<String>,
+}
+
+/// [`write_target`] under the heading given.
+fn write_shown(
+    node: &ViewNode,
+    heading: &Heading,
+    (position, total): (usize, usize),
+    view: &ArgumentView,
+    statuses: &Statuses<'_>,
+    screen: Screen,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let group = heading.group;
     let rule = screen.dim();
+    // The side is spelled out; its colour only repeats it.
+    let side = heading.side.map_or_else(String::new, |side| {
+        format!(
+            "{} {} ",
+            screen.side(side).apply_to(side.name()),
+            rule.apply_to("──")
+        )
+    });
     let header = format!(
-        "{} [{position}/{total}] {} {} {} ",
+        "{} [{position}/{total}] {} {} {side}{} ",
         rule.apply_to("──"),
         screen.target(node.mode, &node.id),
         rule.apply_to("──"),
-        screen.group(group).apply_to(group.name())
+        screen.group(group).apply_to(heading.state)
     );
     let fill = screen.width.saturating_sub(measure_text_width(&header));
     writeln!(out, "\n{header}{}", rule.apply_to("─".repeat(fill)))?;
-    if let Some(detail) = state_detail(&item.state) {
+    if let Some(detail) = &heading.detail {
         writeln!(out, "   {}", screen.group(group).apply_to(detail))?;
     }
     writeln!(out)?;
@@ -1643,7 +1735,7 @@ mod tests {
         let request = Request {
             approver: approver.to_owned(),
             key_id: None,
-            action: Action::Interactive,
+            action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.to_owned());
         let mut now = || -> Timestamp {
@@ -1683,121 +1775,6 @@ mod tests {
             .unwrap_or_default()
     }
 
-    #[test]
-    fn in_a_project_of_format_2_the_walk_writes_v2_records_that_name_the_interactive_mode() {
-        // Arrange: an objective over a fiat, argued against by a fiat.
-        let dir = project_with(
-            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
-             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
-             fiat doubt {\n    ```\n    too strong\n    ```\n}\n",
-        );
-        let manifest = dir.path().join("inka.toml");
-        let text = fs::read_to_string(&manifest).expect("the manifest reads");
-        fs::write(
-            &manifest,
-            text.replace(
-                "name = \"review-scenario\"",
-                "name = \"review-scenario\"\nformat = 2",
-            ),
-        )
-        .expect("the manifest writes");
-
-        // Act: hold the leaf, approve the root, approve the counterclaim.
-        let transcript = run_interactive(dir.path(), "d\nnot given\na\na\n");
-
-        // Assert: each answer under the word its record carries.
-        assert!(
-            transcript.contains("recorded resolved of fiat:doubt"),
-            "{transcript}"
-        );
-        assert!(
-            transcript.contains("recorded hold of fiat:leaf"),
-            "{transcript}"
-        );
-        assert!(
-            transcript.contains("recorded accept of objective:root"),
-            "{transcript}"
-        );
-        let lines: Vec<serde_json::Value> =
-            fs::read_to_string(dir.path().join("records/alice.jsonl"))
-                .expect("the records are under `records/`")
-                .lines()
-                .map(|line| serde_json::from_str(line).expect("a line is JSON"))
-                .collect();
-        let written: Vec<(&str, &str, &str)> = lines
-            .iter()
-            .map(|line| {
-                (
-                    line["target"].as_str().expect("a target"),
-                    line["label"].as_str().expect("a label"),
-                    line["frontend"].as_str().expect("a front end"),
-                )
-            })
-            .collect();
-        assert_eq!(
-            written,
-            [
-                ("fiat:leaf", "hold", "review"),
-                ("objective:root", "accept", "review"),
-                ("fiat:doubt", "resolved", "review"),
-            ]
-        );
-        assert!(!dir.path().join("approvals").exists());
-    }
-
-    #[test]
-    fn in_a_project_of_format_2_a_hold_is_said_to_end_with_a_release_and_not_with_an_edit() {
-        // Arrange: a project of format 2 in which alice holds the leaf.
-        let argument = |leaf: &str| {
-            format!(
-                "objective root {{\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}}\n\n\
-                 fiat leaf {{\n    ```\n    {leaf}\n    ```\n}}\n"
-            )
-        };
-        let dir = project_with(&argument("taken as given"));
-        let manifest = dir.path().join("inka.toml");
-        let text = fs::read_to_string(&manifest).expect("the manifest reads");
-        fs::write(
-            &manifest,
-            text.replace(
-                "name = \"review-scenario\"",
-                "name = \"review-scenario\"\nformat = 2",
-            ),
-        )
-        .expect("the manifest writes");
-        run_interactive(dir.path(), "d\nnot given\nq\n");
-        let ends = "(until a release of the hold; neither an approval nor an edit ends it)";
-        let row = format!("On hold (1)\n  fiat:leaf  by alice {ends}\n");
-
-        // Act: alice looks again; then the leaf is reworded and bob, who has
-        // judged nothing, walks the queue.
-        let (_, alice) = run_interactive_as("alice", dir.path(), b"q\n");
-        fs::write(
-            dir.path().join("argument/arg.inka"),
-            argument("taken as given, and said otherwise"),
-        )
-        .expect("the argument writes");
-        let (_, after_the_edit) = run_interactive_as("alice", dir.path(), b"q\n");
-        let (_, bob) = run_interactive_as("bob", dir.path(), b"q\n");
-
-        // Assert: what the row says is true of a hold, before the edit and
-        // after it, and it does not send the reader to an edit.
-        assert!(alice.starts_with(&row), "{alice}");
-        assert!(!alice.contains("edit or retract"), "{alice}");
-        // The hold is on the reworded leaf still. Alice has not judged the
-        // new text, and neither has bob: they are asked, not told.
-        for transcript in [&after_the_edit, &bob] {
-            assert!(!transcript.contains("edit or retract"), "{transcript}");
-            assert!(transcript.contains("fiat:leaf ── on hold"), "{transcript}");
-            // Where the target is offered, the same is said: what would
-            // be recorded here does not end the hold.
-            assert!(
-                transcript.contains(&format!("   by alice {ends}\n")),
-                "{transcript}"
-            );
-        }
-    }
-
     /// A one-file project of format 2 holding `argument`.
     fn project_of_format_2(argument: &str) -> tempfile::TempDir {
         let dir = project_with(argument);
@@ -1823,90 +1800,6 @@ mod tests {
                     .collect()
             })
             .unwrap_or_default()
-    }
-
-    #[test]
-    fn a_target_a_hold_is_in_force_on_is_not_offered_an_approval() {
-        // Arrange: a project of format 2 in which alice holds the leaf.
-        let dir = project_of_format_2(
-            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
-             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-        );
-        run_interactive(dir.path(), "d\nnot given\nq\n");
-
-        // Act: bob, who has judged nothing, walks the queue and answers `a`
-        // on the leaf, then skips it, and quits on the root.
-        let (outcome, bob) = run_interactive_as("bob", dir.path(), b"a\ns\nq\n");
-
-        // Assert: on the held leaf an approval is not among the choices, and
-        // `a` is not an answer; the row still says what ends the hold. On
-        // the root, which no hold is in force on, it is offered as ever.
-        assert!(matches!(outcome, Outcome::Ok), "{bob}");
-        let (leaf, root) = bob
-            .split_once("[2/2] objective:root")
-            .expect("the root follows the leaf");
-        assert!(leaf.contains("[1/2] fiat:leaf ── on hold"), "{bob}");
-        assert!(
-            leaf.contains(
-                "   by alice (until a release of the hold; neither an approval nor an \
-                 edit ends it)\n"
-            ),
-            "{bob}"
-        );
-        assert!(
-            leaf.contains("\n[d]ecline  [s]kip  [q]uit > please answer d, s or q\n"),
-            "{bob}"
-        );
-        assert!(!leaf.contains("pprove"), "{bob}");
-        assert!(
-            root.contains("[a]pprove  [d]ecline  [s]kip  [q]uit > "),
-            "{bob}"
-        );
-        assert!(
-            bob.ends_with("decisions recorded: 0; targets remaining: 2\n"),
-            "{bob}"
-        );
-        assert_eq!(records_of(dir.path(), "bob"), [] as [serde_json::Value; 0]);
-
-        // Asked for directly all the same, the approval is refused, naming
-        // the hold, and nothing is written.
-        let argument = inka_core::argument::load_argument(dir.path()).expect("the project loads");
-        let store = dir.path().join("records");
-        let storage = WorkingTree::new(dir.path());
-        let reviewer = Reviewer {
-            storage: &storage,
-            approvals_dir: &store,
-            approver: "bob",
-            key_id: None,
-            phase: "M0",
-            frontend: Frontend::Review,
-        };
-        let error = core_review::decide(
-            &reviewer,
-            &argument.view,
-            &argument.evidence,
-            "leaf",
-            None,
-            core_review::Decision::Approve { comment: None },
-            "2026-11-02T00:00:00Z".parse().expect("the instant parses"),
-        )
-        .expect_err("an approval of a held node is refused");
-        assert_eq!(
-            error.to_string(),
-            "`leaf` is on hold, and an accept is not recorded on it until every hold on it is \
-             released: by alice on fiat:leaf (not given)"
-        );
-        assert_eq!(records_of(dir.path(), "bob"), [] as [serde_json::Value; 0]);
-
-        // What the rules take there is offered and taken: a hold of bob's
-        // own.
-        let (outcome, declining) = run_interactive_as("bob", dir.path(), b"d\nnor to me\nq\n");
-        assert!(matches!(outcome, Outcome::Ok), "{declining}");
-        assert!(
-            declining.contains("recorded hold of fiat:leaf"),
-            "{declining}"
-        );
-        assert_eq!(records_of(dir.path(), "bob").len(), 1);
     }
 
     #[test]
@@ -1999,98 +1892,6 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_that_must_say_why_asks_for_the_reason_and_is_recorded_with_it() {
-        // Arrange: alice approved the leaf and then abstained on it, so it
-        // is hers to judge again, and a further record of hers must say
-        // why.
-        let dir = project_of_format_2(
-            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
-             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-        );
-        let argument = inka_core::argument::load_argument(dir.path()).expect("the project loads");
-        let store = dir.path().join("records");
-        // Each through a working tree of its own: one is one reading of the
-        // project, and the sessions below write in between.
-        let record_as_alice = |operation: inka_core::recording::Operation, instant: &str| {
-            let storage = WorkingTree::new(dir.path());
-            let reviewer = Reviewer {
-                storage: &storage,
-                approvals_dir: &store,
-                approver: "alice",
-                key_id: None,
-                phase: "M0",
-                frontend: Frontend::Review,
-            };
-            inka_core::recording::apply(
-                &reviewer,
-                &argument.view,
-                &argument.evidence,
-                None,
-                operation,
-                instant.parse().expect("the instant parses"),
-            )
-            .expect("the operation is recorded");
-        };
-        // The first approval is of another day than the session below, whose
-        // clock stands still: said at the same instant, the approval asked
-        // for there would be this very record, and not a further one.
-        record_as_alice(
-            inka_core::recording::Operation::Approve {
-                target: "leaf".to_owned(),
-                comment: None,
-            },
-            "2026-10-31T00:00:00Z",
-        );
-        record_as_alice(
-            inka_core::recording::Operation::Abstain {
-                target: "leaf".to_owned(),
-                comment: Some("I looked too quickly".to_owned()),
-            },
-            "2026-11-02T00:00:00Z",
-        );
-
-        // Act: approve the leaf; leave the reason empty once, then give it.
-        let (outcome, transcript) =
-            run_interactive_as("alice", dir.path(), b"a\n\nlooked again, properly\nq\n");
-
-        // Assert: the rule is said, the reason is asked for until it is
-        // given, and the same target is recorded with it — the walk does
-        // not move on with nothing recorded.
-        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
-        assert!(
-            transcript.contains(
-                "`alice` already has a record on `leaf` as it reads now: a further record must \
-                 say why, a comment is required\n\
-                 comment (required) > a further record must say why\n\
-                 comment (required) > recorded accept of fiat:leaf\n"
-            ),
-            "{transcript}"
-        );
-        assert!(transcript.contains("[2/2] objective:root"), "{transcript}");
-        let records = records_of(dir.path(), "alice");
-        assert_eq!(records.len(), 3);
-        assert_eq!(records[2]["label"], "accept");
-        assert_eq!(records[2]["comment"], "looked again, properly");
-
-        // With no reason given at all, nothing is recorded and nothing has
-        // failed.
-        record_as_alice(
-            inka_core::recording::Operation::Abstain {
-                target: "leaf".to_owned(),
-                comment: Some("and again".to_owned()),
-            },
-            "2026-11-03T00:00:00Z",
-        );
-        let (outcome, transcript) = run_interactive_as("alice", dir.path(), b"a\n");
-        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
-        assert!(
-            transcript.contains("no comment given; skipped"),
-            "{transcript}"
-        );
-        assert_eq!(records_of(dir.path(), "alice").len(), 4);
-    }
-
-    #[test]
     fn a_counterclaim_that_stands_says_why_where_the_node_it_hangs_from_is_shown() {
         // Arrange: a counterclaim that lists nothing, approved with the
         // rest. Nothing can defeat it, so it stands and stops the root.
@@ -2103,7 +1904,7 @@ mod tests {
 
         // Act: bob walks to the root, whose local view lists the
         // counterclaim.
-        let (_, bob) = run_interactive_as("bob", dir.path(), b"s\ns\nq\n");
+        let (_, bob) = run_interactive_as("bob", dir.path(), b"s\ns\ns\nq\n");
 
         // Assert: the counterclaim is shown standing, with its reason, and
         // not as failing through nodes below it, of which it has none.
@@ -2115,61 +1916,6 @@ mod tests {
         assert!(!root.contains("blamed"), "{bob}");
         assert!(root.contains("the counterclaim stands"), "{bob}");
         assert!(!bob.contains("0 nodes below it are blamed"), "{bob}");
-    }
-
-    #[test]
-    fn a_hold_that_fails_the_overall_result_is_said_at_the_start_of_a_session() {
-        // Arrange: a project of format 2 whose root bob holds.
-        let dir = project_with(
-            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
-             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-        );
-        let manifest = dir.path().join("inka.toml");
-        let text = fs::read_to_string(&manifest).expect("the manifest reads");
-        fs::write(
-            &manifest,
-            text.replace(
-                "name = \"review-scenario\"",
-                "name = \"review-scenario\"\nformat = 2",
-            ),
-        )
-        .expect("the manifest writes");
-        // The leaf is skipped, the root declined.
-        let (_, bob) = run_interactive_as("bob", dir.path(), b"s\nd\ntoo strong\n");
-        assert!(bob.contains("recorded hold of objective:root"), "{bob}");
-
-        // Act: the root is replaced by another, of another name and text,
-        // and alice approves everything there is.
-        fs::write(
-            dir.path().join("argument/arg.inka"),
-            "objective other {\n    ```\n    another claim\n    ```\n    supporters: leaf\n}\n\n\
-             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-        )
-        .expect("the argument writes");
-        let (_, approving) = run_interactive_as("alice", dir.path(), b"a\na\n");
-        let (_, alice) = run_interactive_as("alice", dir.path(), b"");
-        let (_, carol) = run_interactive_as("carol", dir.path(), b"q\n");
-
-        // Assert: the hold is said first, before anything is asked, in a
-        // session with targets and in one without. A session with nothing
-        // to decide does not say that nothing needs a decision and stop
-        // there: the argument does not pass.
-        let heading = "Holds that fail the overall result (1)\n  sha256:";
-        let hold = " by bob on objective:root: too strong (in force on no node)\n    \
-                    no node is left for it to be in force on\n";
-        for transcript in [&approving, &alice, &carol] {
-            assert!(transcript.starts_with(heading), "{transcript}");
-            assert!(transcript.contains(hold), "{transcript}");
-        }
-        assert!(
-            alice.ends_with(
-                "\nno target needs a decision; the argument does not pass while the holds above \
-                 stand\n"
-            ),
-            "{alice}"
-        );
-        assert!(!alice.contains("nothing needs a decision"), "{alice}");
-        assert!(carol.contains("[1/2] fiat:leaf"), "{carol}");
     }
 
     #[test]
@@ -2273,7 +2019,7 @@ mod tests {
         let request = Request {
             approver: approver.to_owned(),
             key_id: None,
-            action: Action::Interactive,
+            action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.to_owned());
         let session = Session {
@@ -2296,46 +2042,6 @@ mod tests {
         "2026-11-01T00:00:00Z"
             .parse()
             .expect("the fixed instant parses")
-    }
-
-    /// Makes the project at `dir` one of format 2.
-    fn in_format_2(dir: &Path) {
-        let manifest = dir.join("inka.toml");
-        let text = fs::read_to_string(&manifest).expect("the manifest reads");
-        fs::write(
-            &manifest,
-            text.replace(
-                "name = \"review-scenario\"",
-                "name = \"review-scenario\"\nformat = 2",
-            ),
-        )
-        .expect("the manifest writes");
-    }
-
-    /// Approves `target` as `approver` the way another process would: on a
-    /// reading of the project of its own.
-    fn approve_from_elsewhere(dir: &Path, approver: &str, target: &str) {
-        let storage = WorkingTree::new(dir);
-        let argument = load_argument_with(dir, &storage).expect("the project loads");
-        let store = records::store_dir(dir, argument.view.format);
-        let reviewer = Reviewer {
-            storage: &storage,
-            approvals_dir: &store,
-            approver,
-            key_id: None,
-            phase: &argument.manifest.phases.current,
-            frontend: Frontend::ReviewArgs,
-        };
-        core_review::decide(
-            &reviewer,
-            &argument.view,
-            &argument.evidence,
-            target,
-            None,
-            core_review::Decision::Approve { comment: None },
-            "2026-11-02T00:00:00Z".parse().expect("the instant parses"),
-        )
-        .expect("the other reviewer's approval is recorded");
     }
 
     #[test]
@@ -2387,67 +2093,6 @@ mod tests {
         assert_eq!(record_lines(dir.path()).len(), 3);
     }
 
-    #[test]
-    fn a_record_another_reviewer_writes_during_a_session_stops_one_decision_at_most() {
-        for format in [1, 2] {
-            // Arrange: while alice has the second target on screen, bob
-            // approves the leaf, as another process.
-            let dir = scenario_project();
-            if format == 2 {
-                in_format_2(dir.path());
-            }
-            let mut asked = 0;
-            let mut now = || -> Timestamp {
-                asked += 1;
-                if asked == 2 {
-                    approve_from_elsewhere(dir.path(), "bob", "leaf");
-                }
-                instant()
-            };
-
-            // Act: approve whatever is shown.
-            let (outcome, transcript, err) =
-                run_session("alice", dir.path(), b"a\na\na\na\n", &mut now);
-
-            // Assert: the decision that was on screen when bob's record
-            // landed is not recorded on a store it was not taken beside, and
-            // that is the end of it: the target is shown again, and it and
-            // the one after it are recorded.
-            assert!(
-                matches!(outcome, Outcome::Ok),
-                "format {format}: {transcript}{err}"
-            );
-            assert_eq!(
-                transcript
-                    .matches("changed after it was read; nothing was recorded; showing")
-                    .count(),
-                1,
-                "format {format}: {transcript}"
-            );
-            assert_eq!(
-                transcript.matches("[2/3] structure:branch").count(),
-                2,
-                "format {format}: {transcript}"
-            );
-            assert!(
-                transcript.ends_with("decisions recorded: 3; targets remaining: 0\n"),
-                "format {format}: {transcript}"
-            );
-            // Both reviewers' records are in the store.
-            let store = dir
-                .path()
-                .join(if format == 1 { "approvals" } else { "records" });
-            let lines = |approver: &str| {
-                fs::read_to_string(store.join(format!("{approver}.jsonl")))
-                    .expect("the record file")
-                    .lines()
-                    .count()
-            };
-            assert_eq!(lines("alice"), 3, "format {format}");
-            assert_eq!(lines("bob"), 1, "format {format}");
-        }
-    }
-
     /// Records `operation` as `approver` the way another interactive
     /// session would: on a reading of the project of its own, at `instant`.
     fn record_from_elsewhere(
@@ -2476,205 +2121,6 @@ mod tests {
             instant.parse().expect("the instant parses"),
         )
         .expect("the other reviewer's record is written");
-    }
-
-    #[test]
-    fn a_hold_placed_while_a_target_is_on_screen_is_said_and_the_target_shown_again() {
-        // Arrange: a project of format 2. While alice has the leaf on
-        // screen, with an approval on offer, bob holds it as another
-        // process.
-        let dir = scenario_project();
-        in_format_2(dir.path());
-        let mut asked = 0;
-        let mut now = || -> Timestamp {
-            asked += 1;
-            if asked == 1 {
-                record_from_elsewhere(
-                    dir.path(),
-                    "bob",
-                    inka_core::recording::Operation::Hold {
-                        target: "leaf".to_owned(),
-                        comment: Some("not given".to_owned()),
-                    },
-                    "2026-11-02T00:00:00Z",
-                );
-            }
-            instant()
-        };
-
-        // Act: approve the leaf; then, shown it again, skip it, and approve
-        // the two after it.
-        let (outcome, transcript, err) =
-            run_session("alice", dir.path(), b"a\ns\na\na\n", &mut now);
-
-        // Assert: the approval is refused by the rule, for a hold alice was
-        // not shown. That is no failure of the session: what the rule said
-        // is passed on, the project is read again, and the leaf is shown as
-        // it reads now — held, and with no approval on offer.
-        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
-        assert!(!err.contains("error:"), "{err}");
-        assert!(
-            transcript.contains(
-                "`leaf` is on hold, and an accept is not recorded on it until every hold on it \
-                 is released: by bob on fiat:leaf (not given); the project has changed since \
-                 fiat:leaf was shown: showing it again as it reads now\n"
-            ),
-            "{transcript}"
-        );
-        let (before, after) = transcript
-            .split_once("showing it again as it reads now\n")
-            .expect("the leaf is shown again");
-        assert!(
-            before.contains("[1/3] fiat:leaf ── unapproved"),
-            "{transcript}"
-        );
-        assert!(
-            before.contains("[a]pprove  [d]ecline  [s]kip  [q]uit > "),
-            "{transcript}"
-        );
-        let again = after
-            .split_once("[2/3]")
-            .expect("the branch follows the leaf")
-            .0;
-        assert!(again.contains("[1/3] fiat:leaf ── on hold"), "{transcript}");
-        assert!(again.contains("   by bob (until a release"), "{transcript}");
-        assert!(
-            again.contains("\n[d]ecline  [s]kip  [q]uit > "),
-            "{transcript}"
-        );
-        assert!(!again.contains("pprove"), "{transcript}");
-        // The walk goes on: the two targets after it are recorded, and the
-        // leaf, skipped, remains.
-        assert_eq!(
-            transcript.matches("recorded accept of").count(),
-            2,
-            "{transcript}"
-        );
-        assert!(
-            transcript.ends_with("decisions recorded: 2; targets remaining: 1\n"),
-            "{transcript}"
-        );
-        let alices = fs::read_to_string(dir.path().join("records/alice.jsonl")).expect("records");
-        assert!(!alices.contains("fiat:leaf"), "{alices}");
-    }
-
-    #[test]
-    fn a_rule_that_refuses_a_decision_on_the_project_as_it_was_shown_is_a_failure() {
-        // Arrange: alice approved the leaf at the instant the clock of the
-        // session below stands at, and then abstained, so the leaf is hers
-        // to judge again, and an approval at that instant with no comment
-        // is the record that is already there.
-        let dir = scenario_project();
-        in_format_2(dir.path());
-        record_from_elsewhere(
-            dir.path(),
-            "alice",
-            inka_core::recording::Operation::Approve {
-                target: "leaf".to_owned(),
-                comment: None,
-            },
-            "2026-11-01T00:00:00Z",
-        );
-        record_from_elsewhere(
-            dir.path(),
-            "alice",
-            inka_core::recording::Operation::Abstain {
-                target: "leaf".to_owned(),
-                comment: Some("I looked too quickly".to_owned()),
-            },
-            "2026-11-02T00:00:00Z",
-        );
-
-        // Act: approve the leaf, then quit.
-        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\nq\n", &mut instant);
-
-        // Assert: the rule refuses it, and the leaf reads as it was shown:
-        // nothing changed under the reviewer, so that is a failure, said
-        // once, and the walk goes on to the next target.
-        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
-        assert_eq!(err.matches("error: ").count(), 1, "{err}");
-        assert!(err.contains("error: the accept "), "{err}");
-        assert!(err.contains("is already recorded"), "{err}");
-        assert!(!transcript.contains("showing it again"), "{transcript}");
-        assert_eq!(transcript.matches("] fiat:leaf").count(), 1, "{transcript}");
-        assert!(
-            transcript.contains("[2/3] structure:branch"),
-            "{transcript}"
-        );
-        assert!(
-            transcript.ends_with("decisions recorded: 0; targets remaining: 3\n"),
-            "{transcript}"
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn a_write_that_fails_part_way_fails_that_decision_and_no_later_one() {
-        use std::os::unix::fs::PermissionsExt;
-
-        // Arrange: a project of format 2 whose views can be stored and
-        // whose records cannot be written, until the second decision.
-        let dir = scenario_project();
-        in_format_2(dir.path());
-        let store = dir.path().join("records");
-        fs::create_dir_all(store.join("views")).expect("the directories create");
-        let lock = |locked: bool| {
-            let mode = if locked { 0o555 } else { 0o755 };
-            fs::set_permissions(&store, fs::Permissions::from_mode(mode)).expect("permissions set");
-        };
-        lock(true);
-        if fs::write(store.join("probe"), "").is_ok() {
-            // Whoever runs this may write anywhere, so the write cannot be
-            // made to fail this way.
-            fs::remove_file(store.join("probe")).expect("the probe is removed");
-            lock(false);
-            return;
-        }
-        let mut asked = 0;
-        let mut now = || -> Timestamp {
-            asked += 1;
-            if asked == 2 {
-                lock(false);
-            }
-            instant()
-        };
-
-        // Act: approve the leaf, then the branch, then the root.
-        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\na\na\n", &mut now);
-        lock(false);
-
-        // Assert: the first decision fails, and says so; its view was
-        // stored and no record names it. The session goes on: the next two
-        // decisions are recorded, on readings of their own.
-        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
-        assert_eq!(err.matches("error: failed to write").count(), 1, "{err}");
-        assert!(!err.contains("changed after it was read"), "{err}");
-        assert_eq!(
-            transcript.matches("recorded accept of").count(),
-            2,
-            "{transcript}"
-        );
-        assert!(
-            transcript.ends_with("decisions recorded: 2; targets remaining: 1\n"),
-            "{transcript}"
-        );
-        let views = fs::read_dir(store.join("views")).expect("lists").count();
-        assert_eq!(views, 3, "the view of the failed decision is there too");
-        let records = fs::read_to_string(store.join("alice.jsonl")).expect("the records");
-        assert_eq!(records.lines().count(), 2);
-        assert!(!records.contains("fiat:leaf"), "{records}");
-        // The view left behind is a valid one, and harmless: the store
-        // checks, and the leaf is recorded by the next session, which finds
-        // its view stored.
-        let checked = records::check(dir.path(), inka_core::manifest::Format::V2);
-        assert_eq!(checked.errors.len(), 0, "{checked:?}");
-        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\n", &mut instant);
-        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
-        assert!(
-            transcript.contains("recorded accept of fiat:leaf"),
-            "{transcript}"
-        );
-        assert_eq!(fs::read_dir(store.join("views")).expect("lists").count(), 3);
     }
 
     #[test]
@@ -3014,7 +2460,7 @@ fiat leaf {
             let request = Request {
                 approver: "alice".to_owned(),
                 key_id: None,
-                action: Action::Interactive,
+                action: Action::Interactive { all: false },
             };
             let mut input = Cursor::new(b"a\nq\n".to_vec());
             let mut now = || -> Timestamp {
@@ -3266,7 +2712,7 @@ fiat leaf {
         let request = Request {
             approver: "alice".to_owned(),
             key_id: None,
-            action: Action::Interactive,
+            action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(b"a\ns\ns\n".to_vec());
         let mut now = || -> Timestamp {
@@ -3405,6 +2851,969 @@ fiat leaf {
         assert_eq!(record_lines(dir.path()).len(), 1);
     }
 
+    // --- The walk of a project of format 2 -------------------------------
+
+    /// A clock that never gives the same instant twice, in any session of
+    /// the test run: two records that say the same thing are two records.
+    fn tick() -> Timestamp {
+        static SECONDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let seconds = SECONDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!(
+            "2026-11-01T{:02}:{:02}:{:02}Z",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+        .parse()
+        .expect("an instant")
+    }
+
+    /// Runs an interactive session of `approver` over `dir`, with `--all`
+    /// when `all`, and returns the outcome, what was printed and what was
+    /// reported.
+    fn session(approver: &str, dir: &Path, all: bool, answers: &str) -> (Outcome, String, String) {
+        session_on(PLAIN, approver, dir, all, answers)
+    }
+
+    /// As [`session`], on `screen`.
+    fn session_on(
+        screen: Screen,
+        approver: &str,
+        dir: &Path,
+        all: bool,
+        answers: &str,
+    ) -> (Outcome, String, String) {
+        let request = Request {
+            approver: approver.to_owned(),
+            key_id: None,
+            action: Action::Interactive { all },
+        };
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        (
+            outcome,
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        )
+    }
+
+    /// A session that must end well; returns what it printed.
+    fn walked(approver: &str, dir: &Path, answers: &str) -> String {
+        let (outcome, transcript, err) = session(approver, dir, false, answers);
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        // Only the warning that the format is experimental is reported.
+        assert!(!err.contains("error"), "{transcript}{err}");
+        transcript
+    }
+
+    /// The labels of the records of `approver`, in the order written.
+    fn labels_of(dir: &Path, approver: &str) -> Vec<String> {
+        records_of(dir, approver)
+            .iter()
+            .map(|record| record["label"].as_str().expect("a label").to_owned())
+            .collect()
+    }
+
+    /// The identifier of the first hold the page gives on the node `id`.
+    fn hold_on(dir: &Path, id: &str) -> String {
+        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {
+            panic!("the project presents");
+        };
+        page.nodes
+            .iter()
+            .find(|node| node.id == id)
+            .and_then(|node| node.holds.as_ref())
+            .and_then(|holds| holds.first())
+            .unwrap_or_else(|| panic!("a hold is in force on `{id}`"))
+            .id
+            .clone()
+    }
+
+    const CLAIM: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+                         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
+
+    const ARGUED: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
+                          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+                          fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n";
+
+    /// What `inka check` says of `dir`, and whether it passes.
+    fn checked(dir: &Path) -> (bool, String) {
+        let mut out = Vec::new();
+        let outcome = crate::check::run(dir, &mut out, false).expect("writing to a vec succeeds");
+        (
+            matches!(outcome, Outcome::Ok),
+            String::from_utf8(out).expect("UTF-8"),
+        )
+    }
+
+    /// Every file of the record store of `dir`, with its content, sorted.
+    fn store_of(dir: &Path) -> Vec<(String, String)> {
+        let mut files: Vec<(String, String)> = fs::read_dir(dir.join("records"))
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.expect("an entry").path())
+                    .filter(|path| path.is_file())
+                    .map(|path| {
+                        (
+                            path.file_name()
+                                .expect("a name")
+                                .to_string_lossy()
+                                .into_owned(),
+                            fs::read_to_string(&path).expect("the file reads"),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        files.sort();
+        files
+    }
+
+    const LEAF_PROMPT: &str = "[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit > ";
+    const HOLD_PROMPT: &str = "re[l]ease hold  a[b]stain  [s]kip  [q]uit > ";
+
+    #[test]
+    fn a_defeater_of_the_source_is_registered_when_a_session_starts_and_only_then() {
+        // Arrange: a defeater written by hand, and no record.
+        let dir = project_of_format_2(ARGUED);
+        let unregistered = "defeater `doubt` is not registered: no hold names it; start `inka \
+                            review` to register it";
+
+        // Assert: the check fails and names it.
+        let (passes, said) = checked(dir.path());
+        assert!(!passes, "{said}");
+        assert!(said.contains(unregistered), "{said}");
+
+        // Act & Assert: the list and a decision given on the command line
+        // register nothing.
+        let list = Request {
+            approver: "alice".to_owned(),
+            key_id: None,
+            action: Action::List,
+        };
+        let single = Request {
+            approver: "alice".to_owned(),
+            key_id: None,
+            action: Action::Single {
+                decision: Decision::Accept {
+                    target: "leaf".to_owned(),
+                    comment: None,
+                },
+            },
+        };
+        for request in [&list, &single] {
+            let mut input = Cursor::new(Vec::new());
+            let mut now = tick;
+            let session = Session {
+                input: &mut input,
+                input_is_tty: true,
+                now: &mut now,
+                screen: PLAIN,
+            };
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            run(dir.path(), request, session, &mut out, &mut err, false).expect("it runs");
+        }
+        assert_eq!(labels_of(dir.path(), "alice"), ["accept"]);
+        assert!(!checked(dir.path()).0);
+
+        // Act: a session starts, and is left at once.
+        let transcript = walked("bob", dir.path(), "q\n");
+
+        // Assert: exactly one hold, on the defeater, with the fixed comment
+        // and under the approver of the session; and the check passes.
+        assert!(
+            transcript.starts_with(
+                "registered fiat:doubt from source: recorded a hold on it in records/bob.jsonl\n"
+            ),
+            "{transcript}"
+        );
+        let written = records_of(dir.path(), "bob");
+        assert_eq!(written.len(), 1, "{written:?}");
+        assert_eq!(written[0]["label"], "hold");
+        assert_eq!(written[0]["target"], "fiat:doubt");
+        assert_eq!(written[0]["comment"], "registered from source");
+        assert_eq!(written[0]["frontend"], "review");
+        let (passes, said) = checked(dir.path());
+        assert!(passes, "{said}");
+
+        // Act & Assert: a session started again, by anyone, writes nothing
+        // more.
+        let before = store_of(dir.path());
+        for approver in ["bob", "carol"] {
+            let transcript = walked(approver, dir.path(), "q\n");
+            assert!(!transcript.contains("registered"), "{transcript}");
+        }
+        assert_eq!(store_of(dir.path()), before);
+    }
+
+    #[test]
+    fn a_renamed_defeater_keeps_its_registration_also_when_its_hold_was_released() {
+        // Arrange: the defeater is registered, and its hold released.
+        let dir = project_of_format_2(ARGUED);
+        walked("bob", dir.path(), "q\n");
+        let hold = hold_on(dir.path(), "doubt");
+        record_from_elsewhere(
+            dir.path(),
+            "carol",
+            inka_core::recording::Operation::Release {
+                hold: hold.parse().expect("an identifier"),
+                comment: Some("argued elsewhere".to_owned()),
+            },
+            "2026-11-03T00:00:00Z",
+        );
+
+        // Act: it is renamed, its text left alone.
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            ARGUED.replace("doubt", "objection"),
+        )
+        .expect("the argument writes");
+
+        // Assert: the check passes, and a session writes no new hold.
+        let (passes, said) = checked(dir.path());
+        assert!(passes, "{said}");
+        let before = store_of(dir.path());
+        let transcript = walked("dave", dir.path(), "q\n");
+        assert!(!transcript.contains("registered"), "{transcript}");
+        assert_eq!(store_of(dir.path()), before);
+
+        // A defeater whose id and text have both changed is a new one.
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            ARGUED
+                .replace("doubt", "objection")
+                .replace("the claim is too strong", "the claim is far too strong"),
+        )
+        .expect("the argument writes");
+        assert!(!checked(dir.path()).0);
+        let transcript = walked("dave", dir.path(), "q\n");
+        assert!(
+            transcript.contains("registered fiat:objection from source"),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn one_target_goes_through_its_five_steps_in_order() {
+        // Arrange: bob holds the leaf.
+        let dir = project_of_format_2(CLAIM);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let hold = hold_on(dir.path(), "leaf");
+
+        // Act: alice accepts the leaf, is shown the hold, and releases it;
+        // then she leaves.
+        let transcript = walked("alice", dir.path(), "a\nl\nit is given\nq\n");
+
+        // Assert: the local view and the judgement; then the hold, with who
+        // placed it, why, and the text as it was; then the release; then
+        // the accept, which waited for it.
+        let order = [
+            "── [1/2] fiat:leaf ── pro ── on hold ─",
+            LEAF_PROMPT,
+            &format!("  hold {hold} by bob on fiat:leaf: not given at all\n"),
+            "    the text it was placed on:\n",
+            "│ taken as given │",
+            HOLD_PROMPT,
+            "comment (required) > ",
+            &format!("recorded release of {hold} (on fiat:leaf)\n"),
+            "recorded accept of fiat:leaf\n",
+            "── [2/2] objective:root ── pro ── unapproved ─",
+        ];
+        let mut rest = transcript.as_str();
+        for step in order {
+            let (_, after) = rest
+                .split_once(step)
+                .unwrap_or_else(|| panic!("`{step}` comes next in:\n{transcript}"));
+            rest = after;
+        }
+        assert_eq!(labels_of(dir.path(), "alice"), ["release", "accept"]);
+        let written = records_of(dir.path(), "alice");
+        assert_eq!(written[0]["comment"], "it is given");
+        assert_eq!(written[0]["frontend"], "review");
+        assert!(
+            transcript.ends_with("decisions recorded: 2; targets remaining: 1\n"),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn an_accept_chosen_while_a_hold_is_left_in_place_is_not_recorded_and_that_is_said() {
+        // Arrange: bob and carol hold the leaf.
+        let dir = project_of_format_2(CLAIM);
+        for (approver, instant) in [
+            ("bob", "2026-11-02T00:00:00Z"),
+            ("carol", "2026-11-02T00:00:01Z"),
+        ] {
+            record_from_elsewhere(
+                dir.path(),
+                approver,
+                inka_core::recording::Operation::Hold {
+                    target: "leaf".to_owned(),
+                    comment: Some("not given".to_owned()),
+                },
+                instant,
+            );
+        }
+
+        // Act: alice accepts, releases bob's hold and skips carol's.
+        let (outcome, transcript, err) =
+            session("alice", dir.path(), false, "a\nl\nit is given\ns\nq\n");
+
+        // Assert: no accept, which is said and is no failure.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(!err.contains("error"), "{err}");
+        assert!(
+            transcript.contains("no accept recorded: 1 hold remains on fiat:leaf\n"),
+            "{transcript}"
+        );
+        assert_eq!(labels_of(dir.path(), "alice"), ["release"]);
+
+        // With both left in place, both remain.
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("still not given".to_owned()),
+            },
+            "2026-11-02T00:00:02Z",
+        );
+        let (outcome, transcript, _) = session("dave", dir.path(), false, "a\ns\ns\nq\n");
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(
+            transcript.contains("no accept recorded: 2 holds remain on fiat:leaf\n"),
+            "{transcript}"
+        );
+        assert_eq!(labels_of(dir.path(), "dave"), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_hold_or_an_abstain_is_recorded_before_the_holds_are_gone_through() {
+        // Arrange: bob holds the leaf.
+        let dir = project_of_format_2(CLAIM);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let hold = hold_on(dir.path(), "leaf");
+
+        // Act: alice places a hold of her own, and abstains on bob's; carol
+        // abstains on the node, and on bob's hold.
+        let alice = walked("alice", dir.path(), "h\nnor to me\nb\nq\n");
+        let carol = walked("carol", dir.path(), "b\nb\ns\nq\n");
+
+        // Assert: the judgement is written first; the hold alice has just
+        // placed is not one that was already there, and is not shown to
+        // her.
+        let recorded = alice
+            .find("recorded hold of fiat:leaf\n")
+            .expect("the hold");
+        let shown = alice
+            .find(&format!("  hold {hold} by bob"))
+            .expect("bob's hold");
+        assert!(recorded < shown, "{alice}");
+        assert_eq!(alice.matches("\n  hold sha256:").count(), 1, "{alice}");
+        assert_eq!(labels_of(dir.path(), "alice"), ["hold", "abstain"]);
+        let written = records_of(dir.path(), "alice");
+        assert_eq!(written[0]["comment"], "nor to me");
+        assert_eq!(written[1]["re"], hold.as_str());
+        assert!(carol.contains("recorded abstain of fiat:leaf\n"), "{carol}");
+        assert_eq!(labels_of(dir.path(), "carol")[..2], ["abstain", "abstain"]);
+    }
+
+    #[test]
+    fn a_hold_the_reviewer_abstained_on_is_not_asked_about_again_until_it_is_released() {
+        // Arrange: bob holds the leaf, and alice abstains on the hold.
+        let dir = project_of_format_2(CLAIM);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let first = walked("alice", dir.path(), "s\nb\nq\n");
+        assert!(first.contains(HOLD_PROMPT), "{first}");
+
+        // Act & Assert: the leaf is listed for her, and not walked.
+        let again = walked("alice", dir.path(), "q\n");
+        assert!(
+            again.contains("On hold (1)\n  fiat:leaf  by bob"),
+            "{again}"
+        );
+        assert!(!again.contains("fiat:leaf ── pro"), "{again}");
+        assert!(!again.contains(HOLD_PROMPT), "{again}");
+
+        // Nor after the text of the node changes: the leaf is walked, as
+        // changed text is, and the hold is not shown.
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            CLAIM.replace("taken as given", "taken as given, more or less"),
+        )
+        .expect("the argument writes");
+        // With `--all` the edited leaf is shown; she gives no judgement,
+        // and the walk goes on to the root without asking about the hold.
+        let (outcome, changed, err) = session("alice", dir.path(), true, "s\ns\nq\n");
+        assert!(matches!(outcome, Outcome::Ok), "{changed}{err}");
+        let (_, leaf) = changed
+            .split_once("] fiat:leaf ──")
+            .unwrap_or_else(|| panic!("the edited leaf is shown in:\n{changed}"));
+        assert!(leaf.contains("taken as given, more or less"), "{changed}");
+        assert!(leaf.contains("] objective:root ──"), "{changed}");
+        assert!(!changed.contains(HOLD_PROMPT), "{changed}");
+        assert!(!changed.contains("\n  hold sha256:"), "{changed}");
+
+        // Another reviewer is asked.
+        let carol = walked("carol", dir.path(), "s\ns\nq\n");
+        assert!(carol.contains(HOLD_PROMPT), "{carol}");
+    }
+
+    #[test]
+    fn a_hold_without_a_target_comes_before_the_queue_with_its_three_operations() {
+        // Arrange: bob holds `leaf`, which is then taken out of the
+        // argument with everything that listed it.
+        let dir = project_of_format_2(ARGUED);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let hold = hold_on(dir.path(), "leaf");
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            "objective other {\n    ```\n    another claim\n    ```\n    supporters: kept\n    defeaters: doubt\n}\n\n\
+             fiat kept {\n    ```\n    something else\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n",
+        )
+        .expect("the argument writes");
+        let prompt = "re[l]ease hold  r[e]attach hold  a[b]stain  [s]kip  [q]uit > ";
+
+        // Act: alice abstains on it, and goes on to the queue.
+        let alice = walked("alice", dir.path(), "b\ns\nq\n");
+
+        // Assert: it is shown first, with who placed it, why and the text
+        // as it was; after the abstain the queue follows.
+        let (before, after) = alice.split_once(prompt).expect("the hold is asked about");
+        assert!(before.contains("── Hold without a target ─"), "{alice}");
+        assert!(
+            before.contains(&format!("{hold} by bob on fiat:leaf: not given at all")),
+            "{alice}"
+        );
+        assert!(before.contains("│ taken as given │"), "{alice}");
+        assert!(!before.contains("[1/"), "{alice}");
+        assert!(
+            after.starts_with(&format!("recorded abstain of {hold} (on fiat:leaf)\n")),
+            "{alice}"
+        );
+        assert!(
+            after.contains("── [1/3] fiat:kept ── pro ── unapproved ─"),
+            "{alice}"
+        );
+        // She is not asked about it again; it stays listed.
+        let again = walked("alice", dir.path(), "q\n");
+        assert!(!again.contains(prompt), "{again}");
+        assert!(
+            again.contains("Holds that fail the overall result (1)"),
+            "{again}"
+        );
+
+        // Act: carol reattaches it. Only nodes of its side are offered, and
+        // one of the other side is not taken.
+        let carol = walked("carol", dir.path(), "e\ndoubt\nkept\n\nq\n");
+
+        // Assert
+        assert!(
+            carol.contains("nodes of the pro side: kept, other\n"),
+            "{carol}"
+        );
+        assert!(
+            carol.contains("`doubt` is not a node of the pro side\n"),
+            "{carol}"
+        );
+        assert!(carol.contains("recorded hold of fiat:kept\n"), "{carol}");
+        assert!(
+            carol.contains(&format!("recorded release of {hold} (on fiat:leaf)\n")),
+            "{carol}"
+        );
+        assert_eq!(labels_of(dir.path(), "carol")[..2], ["hold", "release"]);
+
+        // Act: dave releases the new one from the node it is on now.
+        let dave = walked("dave", dir.path(), "s\nl\nit is given\nq\n");
+        assert!(!dave.contains(prompt), "{dave}");
+        assert!(dave.contains("recorded release of"), "{dave}");
+    }
+
+    #[test]
+    fn the_words_offered_follow_the_side_of_the_node_and_what_it_lists() {
+        // Arrange: a counterclaim that lists nothing, one that lists an
+        // answer, and one that is a bind.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters:\n        bare,\n        answered,\n        tested\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat bare {\n    ```\n    too strong\n    ```\n}\n\n\
+             fiat answered {\n    ```\n    too wide\n    ```\n    defeaters: answer\n}\n\n\
+             fiat answer {\n    ```\n    as wide as the evidence\n    ```\n}\n\n\
+             bind tested {\n    ```\n    it fails in the cold\n    ```\n    test: \"cold::fails\"\n}\n",
+        );
+        fs::write(
+            dir.path().join("evidence.json"),
+            r#"{"v": 1, "tests": [{"id": "cold::fails", "body": "fn fails() {}", "executions": [{"case": "default", "outcome": "pass"}]}]}"#,
+        )
+        .expect("the evidence writes");
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            format!("{text}\n[evidence]\nfiles = [\"evidence.json\"]\n"),
+        )
+        .expect("the manifest writes");
+
+        // Act: every target is skipped, and so is every hold on it.
+        let transcript = walked("alice", dir.path(), &"s\n".repeat(12));
+
+        // Assert: each target under its side, with the words of its
+        // situation.
+        let offered = |id: &str| -> String {
+            let (_, from) = transcript
+                .split_once(&format!(":{id} ── "))
+                .unwrap_or_else(|| panic!("`{id}` is walked in:\n{transcript}"));
+            let line = from
+                .lines()
+                .find(|line| line.ends_with(" > ") || line.contains("[s]kip"))
+                .expect("a prompt");
+            format!("{} | {}", from.lines().next().expect("a header"), line)
+        };
+        let prompt = |id: &str| {
+            let said = offered(id);
+            let (header, prompt) = said.split_once(" | ").expect("two halves");
+            (
+                header.split(' ').next().expect("a side").to_owned(),
+                prompt.split(" > ").next().expect("a prompt").to_owned(),
+            )
+        };
+        let judged = "[c]hange decision  [s]kip  [q]uit";
+        // The session has registered the three counterclaims and the
+        // answer under alice, so each reads as judged by her: the words of
+        // the situation follow a change of decision.
+        assert_eq!(
+            prompt("root"),
+            (
+                "pro".to_owned(),
+                "[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit".to_owned()
+            )
+        );
+        for id in ["bare", "answered", "tested"] {
+            assert_eq!(prompt(id), ("con".to_owned(), judged.to_owned()), "{id}");
+        }
+        assert_eq!(prompt("answer"), ("pro".to_owned(), judged.to_owned()));
+
+        // Act: bob, who has judged none of them, changes nothing and is
+        // offered the words of each situation.
+        let transcript = walked("bob", dir.path(), &"s\n".repeat(12));
+        let words = |id: &str| -> String {
+            let (_, from) = transcript
+                .split_once(&format!(":{id} ── "))
+                .unwrap_or_else(|| panic!("`{id}` is walked in:\n{transcript}"));
+            from.lines()
+                .find(|line| line.contains("[s]kip"))
+                .expect("a prompt")
+                .split(" > ")
+                .next()
+                .expect("a prompt")
+                .to_owned()
+        };
+        assert_eq!(words("bare"), "place [h]old  a[b]stain  [s]kip  [q]uit");
+        for id in ["answered", "tested"] {
+            assert_eq!(
+                words(id),
+                "mark [r]esolved  [n]ot resolved  a[b]stain  [s]kip  [q]uit",
+                "{id}"
+            );
+        }
+        assert_eq!(
+            words("answer"),
+            "[a]ccept  place [h]old  a[b]stain  [s]kip  [q]uit"
+        );
+        // A key that is not on offer is not taken.
+        let transcript = walked("carol", dir.path(), "r\nq\n");
+        assert!(transcript.contains("please answer "), "{transcript}");
+    }
+
+    #[test]
+    fn mark_resolved_and_not_resolved_record_a_resolved_and_a_hold() {
+        // Arrange: a counterclaim with an answer; its registration is
+        // released.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    too wide\n    ```\n    defeaters: answer\n}\n\n\
+             fiat answer {\n    ```\n    as wide as the evidence\n    ```\n}\n",
+        );
+        walked("zoe", dir.path(), "q\n");
+        for id in ["doubt", "answer"] {
+            record_from_elsewhere(
+                dir.path(),
+                "zoe",
+                inka_core::recording::Operation::Release {
+                    hold: hold_on(dir.path(), id).parse().expect("an identifier"),
+                    comment: Some("registered only".to_owned()),
+                },
+                if id == "doubt" {
+                    "2026-11-03T00:00:00Z"
+                } else {
+                    "2026-11-03T00:00:01Z"
+                },
+            );
+        }
+
+        // Act: alice marks the counterclaim resolved; bob says it is not.
+        let alice = walked("alice", dir.path(), "s\ns\nr\nq\n");
+        let bob = walked("bob", dir.path(), "s\ns\nn\nthe answer misses it\nq\n");
+
+        // Assert
+        assert!(alice.contains("── con ── "), "{alice}");
+        assert!(
+            alice.contains("recorded resolved of fiat:doubt\n"),
+            "{alice}"
+        );
+        assert_eq!(labels_of(dir.path(), "alice"), ["resolved"]);
+        assert!(bob.contains("recorded hold of fiat:doubt\n"), "{bob}");
+        assert_eq!(labels_of(dir.path(), "bob"), ["hold"]);
+        assert_eq!(
+            records_of(dir.path(), "bob")[0]["comment"],
+            "the answer misses it"
+        );
+    }
+
+    #[test]
+    fn the_header_names_the_side_with_and_without_colour() {
+        let dir = project_of_format_2(ARGUED);
+        let coloured = Screen {
+            color: true,
+            width: 60,
+        };
+
+        let (_, plain, _) = session("alice", dir.path(), false, "s\ns\ns\ns\n");
+        let (_, colour, _) = session_on(coloured, "bob", dir.path(), false, "s\ns\ns\ns\n");
+
+        // The word carries it; the colour only repeats it.
+        assert!(
+            plain.contains("fiat:leaf ── pro ── unapproved ─"),
+            "{plain}"
+        );
+        assert!(plain.contains("fiat:doubt ── con ── on hold ─"), "{plain}");
+        assert!(!plain.contains('\u{1b}'), "{plain}");
+        assert!(colour.contains("\u{1b}[32mpro\u{1b}[0m"), "{colour:?}");
+        assert!(colour.contains("\u{1b}[31mcon\u{1b}[0m"), "{colour:?}");
+    }
+
+    #[test]
+    fn with_all_a_judged_target_is_walked_with_its_judgement_and_a_change_of_decision() {
+        // Arrange: alice has accepted both targets.
+        let dir = project_of_format_2(CLAIM);
+        let first = walked("alice", dir.path(), "a\na\n");
+        assert!(
+            first.ends_with("decisions recorded: 2; targets remaining: 0\n"),
+            "{first}"
+        );
+
+        // Act & Assert: nothing is left to walk without `--all`.
+        assert_eq!(
+            walked("alice", dir.path(), ""),
+            "nothing needs a decision\n"
+        );
+
+        // Act: with it, she goes on from the leaf and changes her decision
+        // on the root to a hold.
+        let (outcome, transcript, err) = session(
+            "alice",
+            dir.path(),
+            true,
+            "s\nc\nh\nthe leaf does not carry it\n",
+        );
+
+        // Assert: both are shown, each with the judgement she has on it.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains("── [1/2] fiat:leaf ── pro ── established ─"),
+            "{transcript}"
+        );
+        assert_eq!(
+            transcript.matches("  your judgement: accept\n").count(),
+            2,
+            "{transcript}"
+        );
+        assert_eq!(
+            transcript
+                .matches("[c]hange decision  [s]kip  [q]uit > ")
+                .count(),
+            2,
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded hold of objective:root\n"),
+            "{transcript}"
+        );
+        assert_eq!(labels_of(dir.path(), "alice"), ["accept", "accept", "hold"]);
+
+        // A change of decision to an accept must say why, and is asked.
+        let dir = project_of_format_2(CLAIM);
+        walked("alice", dir.path(), "b\nq\n");
+        let (_, transcript, _) =
+            session("alice", dir.path(), true, "c\na\nI have read it now\nq\n");
+        assert!(
+            transcript.contains("  your judgement: abstain\n"),
+            "{transcript}"
+        );
+        assert!(transcript.contains("comment (required) > "), "{transcript}");
+        let written = records_of(dir.path(), "alice");
+        assert_eq!(written[1]["label"], "accept");
+        assert_eq!(written[1]["comment"], "I have read it now");
+
+        // A project of format 1 does not take the flag.
+        let old = scenario_project();
+        let (outcome, _, err) = session("alice", old.path(), true, "");
+        assert!(matches!(outcome, Outcome::Failed));
+        assert!(
+            err.contains("`--all` is a flag of format 2; this project is of format 1"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn a_target_approved_in_an_earlier_version_is_shown_with_what_changed() {
+        // Arrange: alice accepts the leaf; its description then changes.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    first line\n    second line\n    third line\n    ```\n}\n",
+        );
+        walked("alice", dir.path(), "a\nq\n");
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    first line\n    another second line\n    third line\n    a fourth\n    ```\n}\n",
+        )
+        .expect("the argument writes");
+
+        // Act
+        let alice = walked("alice", dir.path(), "q\n");
+        let bob = walked("bob", dir.path(), "q\n");
+
+        // Assert: line by line, under the local view, for her and not for
+        // one who approved nothing.
+        assert!(alice.contains("fiat:leaf ── pro ── stale ─"), "{alice}");
+        assert!(
+            alice.contains(
+                "  changed since you approved it:\n  description:\n    first line\n  - second \
+                 line\n  + another second line\n    third line\n  + a fourth\n\n"
+            ),
+            "{alice}"
+        );
+        assert!(!bob.contains("changed since you approved it"), "{bob}");
+    }
+
+    #[test]
+    fn a_record_written_elsewhere_while_a_target_is_on_screen_shows_it_again() {
+        // Arrange: while alice has the leaf on screen, its text is edited.
+        let dir = project_of_format_2(CLAIM);
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(
+                    dir.path().join("argument/arg.inka"),
+                    CLAIM.replace("taken as given", "taken as given, more or less"),
+                )
+                .expect("the argument writes");
+            }
+            tick()
+        };
+
+        // Act: she accepts what was shown; shown the leaf again, she
+        // accepts that.
+        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\na\nq\n", &mut now);
+
+        // Assert: nothing is recorded on text she was not shown, and that
+        // is no failure.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains(
+                "the project has changed since this was shown: showing it again as it reads now\n"
+            ),
+            "{transcript}"
+        );
+        assert_eq!(
+            transcript.matches("[1/2] fiat:leaf").count(),
+            2,
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("taken as given, more or less"),
+            "{transcript}"
+        );
+        let written = records_of(dir.path(), "alice");
+        assert_eq!(written.len(), 1);
+    }
+
+    /// What a session of `approver` says has changed on the target `id`
+    /// since they approved it: the lines under the heading, without their
+    /// indent.
+    fn changed_on(approver: &str, dir: &Path, id: &str) -> Vec<String> {
+        let (_, transcript, _) = session(approver, dir, false, &"s\n".repeat(12));
+        let (_, from) = transcript
+            .split_once(&format!(":{id} ── "))
+            .unwrap_or_else(|| panic!("`{id}` is walked in:\n{transcript}"));
+        let (_, from) = from
+            .split_once("  changed since you approved it:\n")
+            .unwrap_or_else(|| panic!("`{id}` is shown with what changed in:\n{transcript}"));
+        from.lines()
+            .take_while(|line| !line.is_empty())
+            .map(|line| line.strip_prefix("  ").unwrap_or(line).to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn what_changed_since_an_approval_is_shown_item_by_item() {
+        // Arrange: alice accepts every target; then each item the view hash
+        // covers changes on one of them.
+        let before = "// why the root is claimed\n\
+             objective root {\n    ```\n    the root claim\n    ```\n    \
+             // the grounds\n    supporters:\n        // the main one\n        leaf,\n        twin\n}\n\n\
+             fiat leaf {\n    ```\n    the leaf is given\n    ```\n    until: M0\n}\n\n\
+             fiat twin {\n    ```\n    the twin is given\n    it has two lines\n    ```\n}\n\n\
+             fiat extra {\n    ```\n    the extra is given\n    ```\n}\n\n\
+             objective tests {\n    ```\n    it is tested\n    ```\n    supporters:\n        tested,\n        extra\n}\n\n\
+             bind tested {\n    ```\n    the margin holds\n    ```\n    test: \"margin::holds\"\n}\n";
+        let dir = project_of_format_2(before);
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            format!(
+                "{}\n[evidence]\nfiles = [\"evidence.json\"]\n",
+                text.replace("order = [\"M0\"]", "order = [\"M0\", \"M1\"]")
+            ),
+        )
+        .expect("the manifest writes");
+        let evidence = |body: &str| {
+            fs::write(
+                dir.path().join("evidence.json"),
+                format!(
+                    r#"{{"v": 1, "tests": [{{"id": "margin::holds", "body": "{body}", "executions": [{{"case": "default", "outcome": "pass"}}]}}]}}"#
+                ),
+            )
+            .expect("the evidence writes");
+        };
+        evidence("fn holds() {}");
+        let (_, first, _) = session("alice", dir.path(), false, &"a\n".repeat(10));
+        assert!(
+            first.contains("recorded accept of objective:root"),
+            "{first}"
+        );
+        assert!(first.contains("recorded accept of bind:tested"), "{first}");
+
+        // Act: the root loses a supporter and gains one, its comments
+        // change, and a defeater is added; the leaf's deadline changes; the
+        // evidence of the bind changes.
+        let after = before
+            .replace(
+                "// why the root is claimed",
+                "// why the root is claimed at all",
+            )
+            .replace("// the grounds\n", "")
+            .replace(
+                "        // the main one\n        leaf,\n        twin\n",
+                "        // still the main one\n        leaf,\n        extra\n",
+            )
+            .replace(
+                "        extra\n}\n\nfiat leaf",
+                "        extra\n    defeaters:\n        // new\n        other_doubt\n}\n\nfiat leaf",
+            )
+            .replace("    until: M0\n", "    until: M1\n    promote: bind\n")
+            + "\nfiat other_doubt {\n    ```\n    nothing shows the root\n    ```\n}\n";
+        fs::write(dir.path().join("argument/arg.inka"), after).expect("the argument writes");
+        evidence("fn holds() { assert!(true) }");
+
+        // Assert: each item under its own label, with what was there and
+        // what is there now; an item that did not change is not named.
+        let root = changed_on("alice", dir.path(), "root");
+        assert_eq!(
+            root,
+            [
+                "comment on the block:",
+                "- why the root is claimed",
+                "+ why the root is claimed at all",
+                "comment on `supporters:`:",
+                "- the grounds",
+                "supporters:",
+                "- \"the leaf is given\" (comment: the main one)",
+                "- \"the twin is given…\"",
+                "+ fiat:leaf \"the leaf is given\" (comment: still the main one)",
+                "+ fiat:extra \"the extra is given\"",
+                "defeaters:",
+                "+ fiat:other_doubt \"nothing shows the root\" (comment: new)",
+            ],
+            "{root:#?}"
+        );
+        assert_eq!(
+            changed_on("alice", dir.path(), "leaf"),
+            ["until: was M0, is now M1", "promote: was none, is now bind"]
+        );
+        let tested = changed_on("alice", dir.path(), "tested");
+        assert_eq!(tested.len(), 1, "{tested:#?}");
+        let (was, now) = tested[0]
+            .strip_prefix("interface hash: was ")
+            .expect("the label")
+            .split_once(", is now ")
+            .expect("two hashes");
+        // Both as they are printed, so that the same hash twice is seen.
+        assert!(was.starts_with("sha256:") && now.starts_with("sha256:"));
+        assert_ne!(was, now);
+        // A deadline that is taken away, and a description beside it.
+        let gone = fs::read_to_string(dir.path().join("argument/arg.inka"))
+            .expect("the argument reads")
+            .replace("    until: M1\n    promote: bind\n", "")
+            .replace("the leaf is given\n", "the leaf is given, more or less\n");
+        fs::write(dir.path().join("argument/arg.inka"), gone).expect("the argument writes");
+        assert_eq!(
+            changed_on("alice", dir.path(), "leaf"),
+            [
+                "description:",
+                "- the leaf is given",
+                "+ the leaf is given, more or less",
+                "until: was M0, is now none",
+            ]
+        );
+    }
+
     #[test]
     fn a_listed_node_of_the_con_side_and_a_held_structure_are_named_as_the_page_gives_them() {
         // Arrange: the root lists a structure that bob holds, a counterclaim
@@ -3485,5 +3894,1037 @@ fiat leaf {
         assert!(shown.contains("│ on hold by bob"), "{shown}");
         assert!(!shown.contains("the split is wrong"), "{shown}");
         assert!(!shown.contains("placed on structure:part"), "{shown}");
+    }
+
+    // --- Findings of the review of the walk ----------------------------------
+
+    #[test]
+    fn records_that_do_not_read_fail_the_check_instead_of_hiding_a_defeater() {
+        // Arrange: a defeater no hold registers, and a record file with a
+        // line that is no record.
+        let dir = project_of_format_2(ARGUED);
+        fs::create_dir(dir.path().join("records")).expect("the store creates");
+        fs::write(
+            dir.path().join("records/alice.jsonl"),
+            "this is not a record\n",
+        )
+        .expect("the file writes");
+
+        // Act
+        let (passes, said) = checked(dir.path());
+
+        // Assert: the check fails, and says what is wrong with the store.
+        assert!(!passes, "{said}");
+        assert!(said.contains("records"), "{said}");
+        assert!(said.contains("alice.jsonl"), "{said}");
+
+        // A project of format 1 has no defeaters, and nothing to say here.
+        let old = scenario_project();
+        assert!(checked(old.path()).0);
+        assert_eq!(unregistered(old.path()), Ok(Vec::new()));
+    }
+
+    #[test]
+    fn a_hold_reattached_at_the_start_puts_its_new_node_among_the_targets() {
+        // Arrange: alice has accepted `kept`; bob's hold lost its node.
+        let after = "objective other {\n    ```\n    another claim\n    ```\n    supporters: kept\n}\n\n\
+                     fiat kept {\n    ```\n    something else\n    ```\n}\n";
+        let dir = project_of_format_2(&format!("{CLAIM}\n{after}"));
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        fs::write(dir.path().join("argument/arg.inka"), after).expect("the argument writes");
+        let first = walked("alice", dir.path(), "s\na\na\n");
+        assert!(first.contains("recorded accept of fiat:kept"), "{first}");
+        assert!(
+            first.contains("recorded accept of objective:other"),
+            "{first}"
+        );
+
+        // Act: with nothing left in her queue, she reattaches the hold to
+        // `kept`, and then deals with it there.
+        let transcript = walked("alice", dir.path(), "e\nkept\n\ns\ns\n");
+
+        // Assert: `kept` is on hold now and is walked, though it was not a
+        // target when the session started.
+        let (_, after_the_hold) = transcript
+            .split_once("recorded hold of fiat:kept\n")
+            .expect("the hold is reattached");
+        assert!(
+            after_the_hold.contains("── [1/1] fiat:kept ── pro ── on hold ─"),
+            "{transcript}"
+        );
+        assert!(
+            !transcript.contains("nothing needs a decision"),
+            "{transcript}"
+        );
+
+        // Quitting at the hold walks nothing; and with nothing to ask and
+        // nothing to walk, that is said once.
+        let dir = project_of_format_2(CLAIM);
+        walked("alice", dir.path(), "a\na\n");
+        let done = walked("alice", dir.path(), "");
+        assert_eq!(
+            done.matches("nothing needs a decision").count(),
+            1,
+            "{done}"
+        );
+    }
+
+    #[test]
+    fn a_project_that_becomes_one_of_format_1_under_a_session_ends_the_session() {
+        // Arrange: while the leaf is on screen, the manifest stops naming
+        // format 2. The argument is a valid one of format 1 too.
+        let dir = project_of_format_2(CLAIM);
+        let manifest = dir.path().join("inka.toml");
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                let text = fs::read_to_string(&manifest).expect("the manifest reads");
+                fs::write(&manifest, text.replace("\nformat = 2", ""))
+                    .expect("the manifest writes");
+            }
+            tick()
+        };
+
+        // Act: she accepts the leaf, and would go on.
+        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\na\na\n", &mut now);
+
+        // Assert: nothing is recorded on a project the walk is not of, and
+        // the session ends with what happened, without a panic.
+        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
+        assert!(
+            err.contains("the project is no longer of format 2: the session ends here"),
+            "{err}"
+        );
+        assert!(!dir.path().join("records").join("alice.jsonl").exists());
+        assert!(!dir.path().join("approvals").exists());
+        assert_eq!(
+            transcript.matches("fiat:leaf ── pro").count(),
+            1,
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_target_that_changed_sides_while_it_was_on_screen_is_shown_again() {
+        // Arrange: while alice has the leaf on screen as a supporter, the
+        // root lists it as a defeater instead. Its own text is untouched.
+        let supporter = "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        base,\n        leaf\n}\n\n\
+                         fiat base {\n    ```\n    the base\n    ```\n}\n\n\
+                         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
+        let defeater = supporter.replace(
+            "    supporters:\n        base,\n        leaf\n",
+            "    supporters: base\n    defeaters: leaf\n",
+        );
+        let dir = project_of_format_2(supporter);
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(dir.path().join("argument/arg.inka"), &defeater)
+                    .expect("the argument writes");
+            }
+            tick()
+        };
+
+        // Act: she skips the base and accepts the leaf as it was shown;
+        // shown it again, she leaves.
+        let (outcome, transcript, err) = run_session("alice", dir.path(), b"s\na\nq\n", &mut now);
+
+        // Assert: no accept, and no resolved in its place; the leaf is
+        // shown again, on the side it is on now.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains("showing it again as it reads now"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("fiat:leaf ── pro ── unapproved"),
+            "{transcript}"
+        );
+        assert!(transcript.contains("fiat:leaf ── con ── "), "{transcript}");
+        assert!(!transcript.contains("recorded accept"), "{transcript}");
+        assert!(!transcript.contains("recorded resolved"), "{transcript}");
+        assert!(
+            transcript.ends_with("decisions recorded: 0; targets remaining: 3\n"),
+            "{transcript}"
+        );
+        assert!(!dir.path().join("records").join("alice.jsonl").exists());
+    }
+
+    #[test]
+    fn with_all_a_blocked_target_is_not_offered_a_decision() {
+        // Arrange: a fiat whose deadline has passed.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        leaf,\n        old\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat old {\n    ```\n    given until the first phase\n    ```\n    until: M0\n}\n",
+        );
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            text.replace("order = [\"M0\"]", "order = [\"M0\", \"M1\"]")
+                .replace("current = \"M0\"", "current = \"M1\""),
+        )
+        .expect("the manifest writes");
+
+        // Act
+        let (outcome, transcript, err) = session("alice", dir.path(), true, &"s\n".repeat(6));
+
+        // Assert: the two others are walked, and the expired one is not.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(transcript.contains("[1/2] fiat:leaf"), "{transcript}");
+        assert!(transcript.contains("[2/2] objective:root"), "{transcript}");
+        assert!(!transcript.contains("] fiat:old ──"), "{transcript}");
+    }
+
+    // --- What the reading in hand says before a record is made --------------------
+
+    /// As [`run_session`], with `--all` when `all`.
+    fn session_at(
+        approver: &str,
+        dir: &Path,
+        all: bool,
+        answers: &str,
+        now: &mut dyn FnMut() -> Timestamp,
+    ) -> (Outcome, String, String) {
+        let request = Request {
+            approver: approver.to_owned(),
+            key_id: None,
+            action: Action::Interactive { all },
+        };
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        (
+            outcome,
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        )
+    }
+
+    /// Sets the current phase of the project at `dir`, whose phases become
+    /// `M0` and `M1`.
+    fn in_phase(dir: &Path, current: &str) {
+        let manifest = dir.join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        let phases = text
+            .lines()
+            .map(|line| {
+                if line.starts_with("order = ") {
+                    "order = [\"M0\", \"M1\"]".to_owned()
+                } else if line.starts_with("current = ") {
+                    format!("current = \"{current}\"")
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        fs::write(&manifest, phases + "\n").expect("the manifest writes");
+    }
+
+    const THREE: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: branch\n}\n\n\
+                         structure branch {\n    ```\n    the branch claim\n    ```\n    supporters: leaf\n}\n\n\
+                         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_that_fails_part_way_fails_that_decision_and_no_later_one() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // Arrange: a project of format 2 whose views can be stored and
+        // whose records cannot be written, until the second decision.
+        let dir = project_of_format_2(THREE);
+        let store = dir.path().join("records");
+        fs::create_dir_all(store.join("views")).expect("the directories create");
+        let lock = |locked: bool| {
+            let mode = if locked { 0o555 } else { 0o755 };
+            fs::set_permissions(&store, fs::Permissions::from_mode(mode)).expect("permissions set");
+        };
+        lock(true);
+        if fs::write(store.join("probe"), "").is_ok() {
+            // Whoever runs this may write anywhere, so the write cannot be
+            // made to fail this way.
+            fs::remove_file(store.join("probe")).expect("the probe is removed");
+            lock(false);
+            return;
+        }
+        // The clock is asked once when the session starts, and once for
+        // every record it is about to make.
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 3 {
+                lock(false);
+            }
+            tick()
+        };
+
+        // Act: accept the leaf, then the branch, then the root.
+        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\na\na\n", &mut now);
+        lock(false);
+
+        // Assert: the first decision fails, and says so, and no record
+        // names its target. The session goes on, on a reading of its own
+        // for each decision: the next two are recorded, and the session
+        // still ends as failed.
+        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
+        assert_eq!(err.matches("error: failed to write").count(), 1, "{err}");
+        assert!(!err.contains("changed after it was read"), "{err}");
+        assert_eq!(
+            transcript.matches("recorded accept of").count(),
+            2,
+            "{transcript}"
+        );
+        assert!(
+            transcript.ends_with("decisions recorded: 2; targets remaining: 1\n"),
+            "{transcript}"
+        );
+        let records = fs::read_to_string(store.join("alice.jsonl")).expect("the records");
+        assert_eq!(records.lines().count(), 2);
+        assert!(!records.contains("fiat:leaf"), "{records}");
+        // The view of the decision that failed is written before its
+        // record, and a write that fails part way is not undone: the view
+        // is left in the store, a valid one that no record names.
+        let views = || fs::read_dir(store.join("views")).expect("lists").count();
+        assert_eq!(views(), 3, "the view of the failed decision is there too");
+        // What is left is harmless: the store checks, and the leaf is
+        // recorded by the next session.
+        let checked = records::check(dir.path(), inka_core::manifest::Format::V2);
+        assert_eq!(checked.errors.len(), 0, "{checked:?}");
+        let transcript = walked("alice", dir.path(), "a\n");
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf"),
+            "{transcript}"
+        );
+        assert_eq!(views(), 3);
+    }
+
+    #[test]
+    fn a_hold_another_reviewer_places_while_a_target_is_on_screen_is_shown_before_any_accept() {
+        // Arrange: while alice has the leaf on screen, with an accept
+        // chosen, bob holds it as another process.
+        let dir = project_of_format_2(CLAIM);
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                record_from_elsewhere(
+                    dir.path(),
+                    "bob",
+                    inka_core::recording::Operation::Hold {
+                        target: "leaf".to_owned(),
+                        comment: Some("not given".to_owned()),
+                    },
+                    "2026-11-02T00:00:00Z",
+                );
+            }
+            tick()
+        };
+
+        // Act: she accepts the leaf as it was shown; shown it again, she
+        // gives no judgement, skips the hold, and leaves.
+        let (outcome, transcript, err) =
+            run_session("alice", dir.path(), b"a\ns\ns\nq\n", &mut now);
+
+        // Assert: no accept is recorded on a leaf she was not shown as
+        // held, and that is no failure. The leaf is shown again, on hold,
+        // with bob's hold.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(!err.contains("error:"), "{err}");
+        let (before, after) = transcript
+            .split_once("showing it again as it reads now\n")
+            .unwrap_or_else(|| panic!("the leaf is shown again in:\n{transcript}"));
+        assert!(
+            before.contains("[1/2] fiat:leaf ── pro ── unapproved"),
+            "{transcript}"
+        );
+        assert!(
+            after.contains("[1/2] fiat:leaf ── pro ── on hold"),
+            "{transcript}"
+        );
+        assert!(
+            after.contains(" by bob on fiat:leaf: not given\n"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("recorded accept"), "{transcript}");
+        assert!(!dir.path().join("records").join("alice.jsonl").exists());
+    }
+
+    #[test]
+    fn a_hold_that_fails_the_result_is_asked_about_at_the_start_and_not_again_on_its_node() {
+        // Arrange: bob holds the leaf under a root and a branch that are
+        // then taken away: the hold is still in force on the leaf, and
+        // fails the overall result for the path it lost.
+        let dir = project_of_format_2(THREE);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            "objective top {\n    ```\n    another claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+        )
+        .expect("the argument writes");
+
+        // Act: alice skips the hold at the start, accepts the leaf, and
+        // skips the root.
+        let transcript = walked("alice", dir.path(), "s\na\ns\nq\n");
+
+        // Assert: the hold was asked about once, at the start, with the
+        // operations of a hold that fails the result, and not on the leaf.
+        // Left in force, it keeps the accept from being recorded.
+        assert!(
+            transcript.contains("Hold that fails the overall result"),
+            "{transcript}"
+        );
+        assert_eq!(
+            transcript.matches("re[l]ease hold").count(),
+            1,
+            "{transcript}"
+        );
+        assert!(!transcript.contains(HOLD_PROMPT), "{transcript}");
+        assert!(
+            transcript.contains("no accept recorded: 1 hold remains on fiat:leaf\n"),
+            "{transcript}"
+        );
+        assert!(!dir.path().join("records").join("alice.jsonl").exists());
+    }
+
+    #[test]
+    fn a_target_removed_while_its_holds_are_gone_through_gets_no_accept_and_no_failure() {
+        // Arrange: bob holds the leaf. While alice, who chose to accept
+        // it, is releasing the hold, the leaf is taken out of the argument.
+        let dir = project_of_format_2(CLAIM);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(
+                    dir.path().join("argument/arg.inka"),
+                    CLAIM
+                        .replace("fiat leaf {", "fiat other {")
+                        .replace("supporters: leaf", "supporters: other"),
+                )
+                .expect("the argument writes");
+            }
+            tick()
+        };
+
+        // Act: accept the leaf, release its hold with a reason; then leave.
+        let (outcome, transcript, err) =
+            run_session("alice", dir.path(), b"a\nl\nit is given\nq\n", &mut now);
+
+        // Assert: the project is read again, the leaf is found gone, and
+        // the accept is not submitted for a target that is not there:
+        // nothing failed, and that is said.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(!err.contains("error:"), "{err}");
+        assert!(
+            transcript.contains("no accept recorded: fiat:leaf is no longer in the argument\n"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("recorded accept"), "{transcript}");
+    }
+
+    #[test]
+    fn a_target_blocked_while_its_holds_are_gone_through_keeps_the_release_and_gets_no_accept() {
+        // Arrange: the leaf is given until M0, the current phase, and bob
+        // holds it. While alice, who chose to accept it, is releasing the
+        // hold, the project moves on to M1.
+        let dir = project_of_format_2(&CLAIM.replace(
+            "    taken as given\n    ```\n",
+            "    taken as given\n    ```\n    until: M0\n",
+        ));
+        in_phase(dir.path(), "M0");
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                in_phase(dir.path(), "M1");
+            }
+            tick()
+        };
+
+        // Act: accept the leaf and release its hold with a reason — again
+        // when the project is shown to have changed under the first try.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"a\nl\nit is given\nl\nit is given\nq\n",
+            &mut now,
+        );
+
+        // Assert: the release is recorded and stays. The accept is not
+        // submitted for a target whose deadline has passed, which is said
+        // and is no failure.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(!err.contains("error:"), "{err}");
+        assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
+        assert!(
+            transcript.contains(
+                "no accept recorded: fiat:leaf takes no decision now: approvals no longer \
+                 count: the current phase is past until:M0\n"
+            ),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn with_all_a_target_that_becomes_blocked_during_the_session_is_not_offered() {
+        // Arrange: a fiat given until M0, the current phase. While alice
+        // accepts the leaf before it, the project moves on to M1.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        leaf,\n        old\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat old {\n    ```\n    given until the first phase\n    ```\n    until: M0\n}\n",
+        );
+        in_phase(dir.path(), "M0");
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                in_phase(dir.path(), "M1");
+            }
+            tick()
+        };
+
+        // Act: accept the leaf, and again as it is shown again; skip
+        // whatever follows.
+        let (outcome, transcript, err) =
+            session_at("alice", dir.path(), true, "a\na\ns\ns\ns\n", &mut now);
+
+        // Assert: the expired fiat, which was a target when the walk
+        // started, is settled and not shown for a judgement.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("] fiat:old ──"), "{transcript}");
+        assert!(
+            transcript.contains("fiat:old needs no decision any more\n"),
+            "{transcript}"
+        );
+        assert!(transcript.contains("] objective:root ──"), "{transcript}");
+    }
+
+    #[test]
+    fn the_summary_counts_the_targets_the_last_reading_leaves_to_decide() {
+        // Arrange: alice has accepted `kept`. In her next session, while
+        // she accepts `leaf`, the text of `kept` is edited: it is stale,
+        // and was not a target of this walk.
+        let argued = "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        kept,\n        leaf\n}\n\n\
+                      fiat kept {\n    ```\n    kept as given\n    ```\n}\n\n\
+                      fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
+        let dir = project_of_format_2(argued);
+        let first = walked("alice", dir.path(), "a\nq\n");
+        assert!(first.contains("recorded accept of fiat:kept"), "{first}");
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(
+                    dir.path().join("argument/arg.inka"),
+                    argued.replace("kept as given", "kept as given, more or less"),
+                )
+                .expect("the argument writes");
+            }
+            tick()
+        };
+
+        // Act: accept the leaf, and again as it is shown again; skip the
+        // root.
+        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\na\ns\n", &mut now);
+
+        // Assert: two targets are left to decide — the root, which was
+        // walked, and `kept`, which was not.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(!transcript.contains("] fiat:kept ──"), "{transcript}");
+        assert!(
+            transcript.ends_with("decisions recorded: 1; targets remaining: 2\n"),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_long_text_is_compared_line_by_line_within_a_bound() {
+        let numbered = |count: usize, changed: Option<usize>| -> String {
+            (0..count)
+                .map(|line| {
+                    if Some(line) == changed {
+                        format!("line {line}, edited\n")
+                    } else {
+                        format!("line {line}\n")
+                    }
+                })
+                .collect()
+        };
+
+        // An ordinary text is printed as it always was.
+        assert_eq!(
+            walk::line_by_line("one\ntwo\nthree\n", "one\n2\nthree\nfour\n"),
+            ["  one", "- two", "+ 2", "  three", "+ four"]
+        );
+
+        // A long text with a short edit is compared: what the two share at
+        // the start and at the end takes no table.
+        let lines = walk::line_by_line(&numbered(20_000, None), &numbered(20_000, Some(9_000)));
+        assert_eq!(lines.len(), 20_001);
+        assert_eq!(lines[8_999], "  line 8999");
+        assert_eq!(lines[9_000], "- line 9000");
+        assert_eq!(lines[9_001], "+ line 9000, edited");
+        assert_eq!(lines[20_000], "  line 19999");
+
+        // Two long texts that share nothing are not: one line says so.
+        let other = (0..3_000)
+            .map(|line| format!("other {line}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_eq!(
+            walk::line_by_line(&numbered(2_000, None), &other),
+            ["  (too long to compare line by line: 2000 lines before, 3000 now)"]
+        );
+    }
+
+    #[test]
+    fn a_counterclaim_is_walked_before_the_node_it_argues_against() {
+        // Arrange: the root lists a supporter and a counterclaim.
+        let dir = project_of_format_2(ARGUED);
+        let before = |transcript: &str, first: &str, second: &str| {
+            let at = |target: &str| {
+                transcript
+                    .find(&format!("] {target} ──"))
+                    .unwrap_or_else(|| panic!("{target} is walked in:\n{transcript}"))
+            };
+            at(first) < at(second)
+        };
+
+        // Act: the queue as it is listed and as it is walked, and every
+        // target with `--all`.
+        let list = review_list(dir.path());
+        let (_, walk, _) = session("alice", dir.path(), false, &"s\n".repeat(8));
+        let (_, all, _) = session("alice", dir.path(), true, &"s\n".repeat(8));
+
+        // Assert: leaves first over both lists — the supporter, then the
+        // counterclaim, then the root that lists them.
+        let listed: Vec<&str> = list
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains(':') && !line.contains(' '))
+            .collect();
+        assert_eq!(
+            listed,
+            ["fiat:leaf", "fiat:doubt", "objective:root"],
+            "{list}"
+        );
+        for transcript in [&walk, &all] {
+            assert!(
+                before(transcript, "fiat:leaf", "fiat:doubt"),
+                "{transcript}"
+            );
+            assert!(
+                before(transcript, "fiat:doubt", "objective:root"),
+                "{transcript}"
+            );
+        }
+        assert!(walk.contains("[2/3] fiat:doubt"), "{walk}");
+        assert!(all.contains("[2/3] fiat:doubt"), "{all}");
+    }
+
+    /// What `inka review --list` prints for `dir`.
+    fn review_list(dir: &Path) -> String {
+        let request = Request {
+            approver: "alice".to_owned(),
+            key_id: None,
+            action: Action::List,
+        };
+        let mut input = Cursor::new(Vec::new());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: false,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        run(dir, &request, session, &mut out, &mut err, false).expect("writing to vecs succeeds");
+        String::from_utf8(out).expect("UTF-8")
+    }
+
+    #[test]
+    fn a_hold_that_arrives_while_the_holds_of_a_node_are_gone_through_is_asked_about_too() {
+        // Arrange: bob holds the leaf. While alice, who chose to accept it,
+        // releases his hold, carol places one of her own.
+        let dir = project_of_format_2(CLAIM);
+        let hold = |approver: &str, comment: &str, instant: &str| {
+            record_from_elsewhere(
+                dir.path(),
+                approver,
+                inka_core::recording::Operation::Hold {
+                    target: "leaf".to_owned(),
+                    comment: Some(comment.to_owned()),
+                },
+                instant,
+            );
+        };
+        hold("bob", "not given", "2026-11-02T00:00:00Z");
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                hold("carol", "not shown either", "2026-11-02T00:00:01Z");
+            }
+            tick()
+        };
+
+        // Act: accept the leaf; release bob's hold, and again on the
+        // project as it reads now; skip what follows, and leave.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"a\nl\nit is given\nl\nit is given\ns\nq\n",
+            &mut now,
+        );
+
+        // Assert: carol's hold, which was not there when the holds of the
+        // leaf were first listed, is shown and takes its choices; left in
+        // force, it keeps the accept from being recorded.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
+        assert!(
+            transcript.contains(" by carol on fiat:leaf: not shown either\n"),
+            "{transcript}"
+        );
+        assert_eq!(transcript.matches(HOLD_PROMPT).count(), 3, "{transcript}");
+        assert!(
+            transcript.contains("no accept recorded: 1 hold remains on fiat:leaf\n"),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_hold_placed_on_a_text_that_stands_in_two_places_is_two_holds_and_neither_is_asked_about() {
+        // Arrange: `first` and `second` say the same thing, under two
+        // roots.
+        let dir = project_of_format_2(
+            "objective p {\n    ```\n    the first claim\n    ```\n    supporters: first\n}\n\n\
+             objective q {\n    ```\n    the second claim\n    ```\n    supporters: second\n}\n\n\
+             fiat first {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat second {\n    ```\n    taken as given\n    ```\n}\n",
+        );
+
+        // Act: alice places a hold on `first`, and skips what follows.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            &format!("h\nnot given\n{}", "s\n".repeat(6)),
+        );
+
+        // Assert: a hold for each place, which is said; both are hers and
+        // just placed, so neither is shown to her as one that was there —
+        // on `first`, or on `second` when the walk comes to it.
+        assert!(
+            transcript.contains(
+                "recorded hold of fiat:first\nrecorded hold of fiat:second\nrecorded 2 holds, \
+                 one for each place this text stands\n"
+            ),
+            "{transcript}"
+        );
+        assert_eq!(labels_of(dir.path(), "alice"), ["hold", "hold"]);
+        assert!(!transcript.contains(HOLD_PROMPT), "{transcript}");
+
+        // Another reviewer is shown the two on either node, and each takes
+        // its own release.
+        let bob = walked(
+            "bob",
+            dir.path(),
+            "s\nl\ngiven after all\nl\ngiven after all\nq\n",
+        );
+        assert_eq!(bob.matches("  hold sha256:").count(), 2, "{bob}");
+        assert_eq!(labels_of(dir.path(), "bob"), ["release", "release"]);
+    }
+
+    #[test]
+    fn the_whole_subtree_of_a_counterclaim_comes_before_the_node_it_argues_against() {
+        // Arrange: the root lists a supporter and a counterclaim, and the
+        // counterclaim an answer.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    too wide\n    ```\n    defeaters: answer\n}\n\n\
+             fiat answer {\n    ```\n    as wide as the evidence\n    ```\n}\n",
+        );
+
+        // Act
+        let list = review_list(dir.path());
+
+        // Assert: leaves first over both lists.
+        let listed: Vec<&str> = list
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains(':') && !line.contains(' '))
+            .collect();
+        assert_eq!(
+            listed,
+            ["fiat:leaf", "fiat:answer", "fiat:doubt", "objective:root"],
+            "{list}"
+        );
+    }
+
+    /// Answers read a line at a time, with something done when the line of
+    /// a given number, counted from the first, is about to be read: what
+    /// another process does while a prompt is on screen.
+    struct Stepped<'h> {
+        lines: VecDeque<Vec<u8>>,
+        line: Vec<u8>,
+        read: usize,
+        at: usize,
+        then: Option<Box<dyn FnOnce() + 'h>>,
+    }
+
+    impl<'h> Stepped<'h> {
+        fn new(answers: &str, at: usize, then: impl FnOnce() + 'h) -> Self {
+            Self {
+                lines: answers
+                    .split_inclusive('\n')
+                    .map(|line| line.as_bytes().to_owned())
+                    .collect(),
+                line: Vec::new(),
+                read: 0,
+                at,
+                then: Some(Box::new(then)),
+            }
+        }
+    }
+
+    impl io::Read for Stepped<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let available = io::BufRead::fill_buf(self)?;
+            let count = available.len().min(buffer.len());
+            buffer[..count].copy_from_slice(&available[..count]);
+            io::BufRead::consume(self, count);
+            Ok(count)
+        }
+    }
+
+    impl io::BufRead for Stepped<'_> {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            if self.line.is_empty()
+                && let Some(next) = self.lines.pop_front()
+            {
+                self.read += 1;
+                if self.read == self.at
+                    && let Some(then) = self.then.take()
+                {
+                    then();
+                }
+                self.line = next;
+            }
+            Ok(&self.line)
+        }
+
+        fn consume(&mut self, count: usize) {
+            self.line.drain(..count);
+        }
+    }
+
+    #[test]
+    fn a_hold_released_elsewhere_while_it_is_skipped_does_not_cost_the_accept() {
+        // Arrange: bob holds the leaf. While alice, who chose to accept
+        // it, has the hold on screen, carol releases it; alice skips it.
+        let dir = project_of_format_2(CLAIM);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let hold = hold_on(dir.path(), "leaf");
+        let request = Request {
+            approver: "alice".to_owned(),
+            key_id: None,
+            action: Action::Interactive { all: false },
+        };
+        // The second answer is the skip of the hold.
+        let mut input = Stepped::new("a\ns\na\nq\n", 2, || {
+            record_from_elsewhere(
+                dir.path(),
+                "carol",
+                inka_core::recording::Operation::Release {
+                    hold: hold.parse().expect("an identifier"),
+                    comment: Some("it is given".to_owned()),
+                },
+                "2026-11-03T00:00:00Z",
+            );
+        });
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        // Act
+        let outcome = run(dir.path(), &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        let transcript = String::from_utf8(out).expect("UTF-8");
+
+        // Assert: nothing was written on the way out, so the project is
+        // read once more: the hold is gone, which is said, the leaf is
+        // shown again, and her accept is recorded.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(
+            transcript.contains(
+                "the holds on fiat:leaf have changed since they were shown: showing it again as \
+                 it reads now\n"
+            ),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("no accept recorded"), "{transcript}");
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf\n"),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_hold_that_comes_to_fail_the_result_during_the_session_is_asked_about_on_its_node() {
+        // Arrange: bob and carol hold the leaf, under a branch under the
+        // root. While alice releases the first hold, the branch and the
+        // root are taken away: both holds lose the path they recorded, and
+        // fail the overall result though they are in force on the leaf.
+        let dir = project_of_format_2(THREE);
+        for (approver, instant) in [
+            ("bob", "2026-11-02T00:00:00Z"),
+            ("carol", "2026-11-02T00:00:01Z"),
+        ] {
+            record_from_elsewhere(
+                dir.path(),
+                approver,
+                inka_core::recording::Operation::Hold {
+                    target: "leaf".to_owned(),
+                    comment: Some(format!("not given, says {approver}")),
+                },
+                instant,
+            );
+        }
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(
+                    dir.path().join("argument/arg.inka"),
+                    "objective top {\n    ```\n    another claim\n    ```\n    supporters: leaf\n}\n\n\
+                     fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+                )
+                .expect("the argument writes");
+            }
+            tick()
+        };
+
+        // Act: accept the leaf; release the first hold, and again on the
+        // project as it reads now; skip the second; then leave.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"a\nl\nit is given\nl\nit is given\ns\nq\n",
+            &mut now,
+        );
+
+        // Assert: neither hold was asked about when the session started,
+        // when it failed nothing. Both are asked about on the leaf after
+        // the change: one is released, and the other, skipped, keeps the
+        // accept from being recorded.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            !transcript.contains("Hold that fails the overall result"),
+            "{transcript}"
+        );
+        assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
+        assert!(
+            transcript.contains(" by carol on fiat:leaf: not given, says carol\n"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("no accept recorded: 1 hold remains on fiat:leaf\n"),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_deadline_at_a_phase_named_none_is_told_from_no_deadline() {
+        // Arrange: a project with a phase named `none`. Alice accepts the
+        // leaf, which has no deadline; then it is given one at that phase.
+        let dir = project_of_format_2(CLAIM);
+        let manifest = dir.path().join("inka.toml");
+        let text = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            text.replace("order = [\"M0\"]", "order = [\"M0\", \"none\"]"),
+        )
+        .expect("the manifest writes");
+        walked("alice", dir.path(), "a\nq\n");
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            CLAIM.replace(
+                "    taken as given\n    ```\n",
+                "    taken as given\n    ```\n    until: none\n",
+            ),
+        )
+        .expect("the argument writes");
+
+        // Act & Assert: the change is shown; the phase is set in quotes,
+        // and the deadline that was not there is not.
+        assert_eq!(
+            changed_on("alice", dir.path(), "leaf"),
+            ["until: was none, is now `none`"]
+        );
     }
 }
