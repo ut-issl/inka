@@ -25,11 +25,21 @@ fn init_creates_a_project_that_checks_and_is_formatted() {
         .assert()
         .success()
         .stdout(common::with_native_separators(
-            "demo\ndemo/argument\ndemo/inka.toml\ndemo/values.toml\ndemo/argument/objective.inka\n",
+            "demo\ndemo/argument\ndemo/inka.toml\ndemo/values.toml\ndemo/argument/objective.inka\n\
+             demo/.gitattributes\n",
         ))
         .stderr("");
 
     let project = dir.path().join("demo");
+    // The one git rule inka writes: no conversion of the records' line
+    // endings.
+    assert_eq!(
+        fs::read_to_string(project.join(".gitattributes")).expect(".gitattributes is written"),
+        "# Written by inka init. The records are compared with the git history byte\n\
+         # for byte, so git must not convert their line endings.\n\
+         records/*.jsonl -text\n\
+         records/views/** -text\n"
+    );
     // The new project names the running version, so the commands below, run
     // by the same binary, compute it.
     let manifest =
@@ -67,7 +77,7 @@ fn the_name_defaults_to_the_directory_and_phases_are_taken_in_order() {
         .assert()
         .success()
         .stdout(common::with_native_separators(
-            "./argument\n./inka.toml\n./values.toml\n./argument/objective.inka\n",
+            "./argument\n./inka.toml\n./values.toml\n./argument/objective.inka\n./.gitattributes\n",
         ));
 
     // Assert
@@ -160,4 +170,51 @@ fn invalid_phases_are_rejected_before_anything_is_written() {
             "--phases {phases} wrote something"
         );
     }
+}
+
+#[test]
+fn git_attributes_that_are_there_are_left_and_the_lines_to_add_are_said() {
+    // Arrange: a directory that has attributes of its own, as the top of a
+    // repository does.
+    let dir = TempDir::new().expect("create a temp dir");
+    fs::write(dir.path().join(".gitattributes"), "*.png binary\n").expect("write the attributes");
+
+    // Act & Assert: the project is made, and the file is not touched.
+    inka()
+        .current_dir(dir.path())
+        .arg("init")
+        .assert()
+        .success()
+        .stdout(common::with_native_separators(
+            "./argument\n./inka.toml\n./values.toml\n./argument/objective.inka\n",
+        ))
+        .stderr(common::with_native_separators(
+            "warning: ./.gitattributes already exists and is left as it is; add \
+             `records/*.jsonl -text` and `records/views/** -text` to it, so that git does not \
+             convert the line endings of the records\n",
+        ));
+    assert_eq!(
+        fs::read_to_string(dir.path().join(".gitattributes")).expect("read back"),
+        "*.png binary\n"
+    );
+}
+
+#[test]
+fn git_attributes_that_have_the_lines_already_are_left_without_a_word() {
+    // Arrange
+    let dir = TempDir::new().expect("create a temp dir");
+    let attributes = "*.png binary\nrecords/*.jsonl -text\nrecords/views/** -text\n";
+    fs::write(dir.path().join(".gitattributes"), attributes).expect("write the attributes");
+
+    // Act & Assert
+    inka()
+        .current_dir(dir.path())
+        .arg("init")
+        .assert()
+        .success()
+        .stderr("");
+    assert_eq!(
+        fs::read_to_string(dir.path().join(".gitattributes")).expect("read back"),
+        attributes
+    );
 }

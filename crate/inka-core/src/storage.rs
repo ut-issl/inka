@@ -114,19 +114,27 @@ pub struct Committed {
     /// The files `HEAD` holds under the directory, each by the path the core
     /// forms for it, with its content. Empty when there is no commit.
     pub head: BTreeMap<PathBuf, Vec<u8>>,
+    /// The paths at the directory and under it that `HEAD` holds as
+    /// symbolic links, the directory itself among them when it is one. A
+    /// link is not among the files: a commit holds where it leads, and not
+    /// the content read through it.
+    pub links: BTreeSet<PathBuf>,
     /// One entry for each parent of `HEAD`, in the order `HEAD` names them:
     /// two or more for a merge, none for a commit without parents.
     pub parents: Vec<Parent>,
 }
 
 /// One parent commit of `HEAD`, as far as one directory goes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Parent {
     /// The commit's id as it is shown to a person: the short one.
     pub id: String,
     /// The files the commit holds under the directory, as
     /// [`Committed::head`].
     pub files: BTreeMap<PathBuf, Vec<u8>>,
+    /// The paths the commit holds as symbolic links, as
+    /// [`Committed::links`].
+    pub links: BTreeSet<PathBuf>,
 }
 
 /// A reason the history cannot be read.
@@ -1515,23 +1523,37 @@ impl ReadText for InMemory {
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
             .unwrap_or(Err(Unread::NotKept))?;
-        let under = |files: BTreeMap<PathBuf, Vec<u8>>| {
-            files
-                .into_iter()
-                .filter(|(path, _)| path.starts_with(dir))
-                .collect()
-        };
-        Ok(Committed {
-            head: under(history.head),
-            parents: history
-                .parents
-                .into_iter()
-                .map(|parent| Parent {
-                    id: parent.id,
-                    files: under(parent.files),
-                })
-                .collect(),
-        })
+        Ok(under(dir, history))
+    }
+}
+
+/// `committed`, with the files and the links that are at `dir` or under it
+/// and no others.
+fn under(dir: &Path, committed: Committed) -> Committed {
+    let files = |files: BTreeMap<PathBuf, Vec<u8>>| {
+        files
+            .into_iter()
+            .filter(|(path, _)| path.starts_with(dir))
+            .collect()
+    };
+    let links = |links: BTreeSet<PathBuf>| {
+        links
+            .into_iter()
+            .filter(|path| path.starts_with(dir))
+            .collect()
+    };
+    Committed {
+        head: files(committed.head),
+        links: links(committed.links),
+        parents: committed
+            .parents
+            .into_iter()
+            .map(|parent| Parent {
+                id: parent.id,
+                files: files(parent.files),
+                links: links(parent.links),
+            })
+            .collect(),
     }
 }
 

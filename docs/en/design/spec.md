@@ -210,7 +210,12 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   creates the file, and it stays there: it is empty, holds no data, and inka
   never removes it. Deleting it while no inka is running is harmless. inka
   writes no ignore rule into a project, so a project that does not want git to
-  show the file adds `.inka.lock` to its `.gitignore`. While a file is being
+  show the file adds `.inka.lock` to its `.gitignore`. The one git rule inka
+  writes is the `.gitattributes` `inka init` puts in a new project, with
+  `records/*.jsonl -text` and `records/views/** -text`: records are compared
+  with the git history byte for byte, so git must not convert their line
+  endings on checkout. A `.gitattributes` that is there already is left as it
+  is, and `inka init` says which lines to add. While a file is being
   written, a staging file named `.inka-….inka-tmp` may appear beside it; it is
   gone when the write ends. What a write guarantees is under
   [Writes to a working tree](#writes-to-a-working-tree).
@@ -254,7 +259,10 @@ Guarantees:
 - A destination is resolved once, when its file is about to be replaced: a
   symbolic link is written through, and what it leads to is named by its real
   path. The write reads, compares, replaces and puts back that destination and
-  follows no link again. Two paths to one file are one destination.
+  follows no link again. Two paths to one file are one destination. A record
+  file that is a link in the working tree alone is read, written and compared
+  with the history through the link; one that is committed as a link is not
+  accepted (see [Evaluation semantics](#evaluation-semantics)).
 - The directories a write created are removed when it is put back, while they
   are empty.
 - A write that has answered that it succeeded is durable: the content of each
@@ -791,6 +799,22 @@ record can be written.
     HEAD, with whether the working tree lacks it too. The text of a line is
     never printed. A line that a commit removed is missing from HEAD until a
     commit has it again.
+  - Line endings. A file of the working tree that has CRLF line endings
+    where HEAD has LF does not hold what HEAD has, and stops the evaluation;
+    the bytes are compared, and no carriage return is dropped. Such a file is
+    what git's line-ending conversion writes, and every line of it differs,
+    so it is reported once: when what HEAD has is all there once a carriage
+    return at the end of each line of the working tree is dropped — for a
+    stored view, before each line feed — the file is named with its line
+    endings, and the way out is given. A line that is missing even then is
+    listed as a line. The `.gitattributes` of a new project keeps git from
+    converting these files.
+  - Symbolic links. A commit that holds a symbolic link where the check
+    looks — at a record file, at a stored view, at `records/` or at
+    `records/views/` — holds where the link leads and not the records, so
+    there is nothing to compare. It stops the evaluation, naming the path
+    and the commit: the file itself is to be committed. A link that is in
+    the working tree alone is compared by what it leads to.
   - Not made. The check is not made, in either part, outside a git
     repository, when the commit at HEAD or a parent of it cannot be read,
     and when `git` cannot be run. A shallow clone that holds the parents of

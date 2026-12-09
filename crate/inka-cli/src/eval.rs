@@ -121,6 +121,18 @@ enum HistoryCheck {
     NotMade,
 }
 
+/// What to do about record files the working tree has with CRLF line
+/// endings, said once after the errors that name them. The order matters:
+/// with the attributes in place, git would commit the lines as they are.
+const LINE_ENDINGS_HELP: &str = "\
+help: git wrote these files with CRLF line endings (`core.autocrlf`). To keep it from converting the records, in the project directory:
+  1. Commit the records that are not committed yet, before anything else: `git add records`, then `git commit`. git stores them with LF.
+  2. Put these two lines in `.gitattributes`, and commit it:
+       records/*.jsonl -text
+       records/views/** -text
+  3. Delete `records/` from the working tree, and get it back with `git checkout -- records`.
+";
+
 /// Checks the records of a project of format 2 against the history
 /// (`inka_core::history`). A project of format 1 is not checked, and nothing
 /// is said of it.
@@ -141,8 +153,12 @@ fn against_the_history(
         errors: Vec::new(),
         warnings: Vec::new(),
     };
+    let mut line_endings = false;
     let check = match history::check(project_dir, &DiskText) {
         Ok(missing) => {
+            line_endings = missing
+                .iter()
+                .any(|missing| missing.what == history::What::LineEndings);
             diagnostics.errors = missing
                 .iter()
                 .map(|missing| Error::unanchored(missing.to_string()))
@@ -157,6 +173,9 @@ fn against_the_history(
         }
     };
     render(&SourceMap::new(), &diagnostics, err, color)?;
+    if line_endings {
+        err.write_all(LINE_ENDINGS_HELP.as_bytes())?;
+    }
     Ok(if diagnostics.errors.is_empty() {
         Ok(Some(check))
     } else {

@@ -85,6 +85,18 @@ impl Sandbox {
 
     /// Runs git in `dir` and returns what it printed. Panics when it fails.
     fn git(&self, dir: &Path, arguments: &[&str]) -> String {
+        self.git_converting(dir, "false", arguments)
+    }
+
+    /// As [`Sandbox::git`], with git's conversion of line endings switched
+    /// on as a machine with `core.autocrlf=true` has it: LF in the
+    /// repository, CRLF in the working tree.
+    fn git_crlf(&self, dir: &Path, arguments: &[&str]) -> String {
+        self.git_converting(dir, "true", arguments)
+    }
+
+    fn git_converting(&self, dir: &Path, autocrlf: &str, arguments: &[&str]) -> String {
+        let autocrlf = format!("core.autocrlf={autocrlf}");
         let hooks = format!("core.hooksPath={}", self.root().join("hooks").display());
         let mut command = Process::new("git");
         command.current_dir(dir);
@@ -103,7 +115,7 @@ impl Sandbox {
             .args(["-c", "user.email=reviewer@example.invalid"])
             .args(["-c", "commit.gpgsign=false"])
             .args(["-c", "tag.gpgsign=false"])
-            .args(["-c", "core.autocrlf=false"])
+            .args(["-c", &autocrlf])
             .args(["-c", "core.safecrlf=false"])
             .args(["-c", "core.fsmonitor=false"])
             .args(["-c", &hooks])
@@ -1005,4 +1017,310 @@ fn a_project_under_a_directory_whose_name_is_not_utf8_is_checked() {
     sandbox
         .evaluated_with(&project, &[])
         .stopped_on(&[of_head("alice.jsonl", 1)]);
+}
+
+/// What `inka eval` says once after the files it names for their line
+/// endings.
+const LINE_ENDINGS_HELP: &str = "\
+help: git wrote these files with CRLF line endings (`core.autocrlf`). To keep it from converting the records, in the project directory:
+  1. Commit the records that are not committed yet, before anything else: `git add records`, then `git commit`. git stores them with LF.
+  2. Put these two lines in `.gitattributes`, and commit it:
+       records/*.jsonl -text
+       records/views/** -text
+  3. Delete `records/` from the working tree, and get it back with `git checkout -- records`.
+";
+
+const CRLF: &str = "the working tree has CRLF line endings where HEAD has LF: git's line-ending \
+                    conversion wrote the file so, and a record is compared byte for byte";
+
+/// The `.gitattributes` `inka init` writes into a new project.
+fn attributes_of_a_new_project(sandbox: &Sandbox) -> String {
+    sandbox
+        .inka(&sandbox.root())
+        .args(["init", "fresh"])
+        .assert()
+        .success();
+    let fresh = sandbox.root().join("fresh");
+    let attributes = fs::read_to_string(fresh.join(".gitattributes")).expect("the file is there");
+    fs::remove_dir_all(fresh).expect("the directory removes");
+    attributes
+}
+
+/// A clone of the sandbox's repository made as on a machine that converts
+/// line endings; returns the project in it.
+fn clone_converting(sandbox: &Sandbox, name: &str) -> PathBuf {
+    let template = format!("--template={}", sandbox.root().join("template").display());
+    sandbox.git_crlf(
+        &sandbox.root(),
+        &["clone", "--quiet", "--no-local", &template, "repo", name],
+    );
+    sandbox.root().join(name).join("argued")
+}
+
+#[test]
+fn the_attributes_of_a_new_project_keep_the_records_from_conversion_wherever_the_project_is() {
+    for at_the_top in [false, true] {
+        // Arrange: a project with the attributes `inka init` writes, below
+        // the top of its repository and at it.
+        let sandbox = Sandbox::new();
+        let project = if at_the_top {
+            sandbox.repo()
+        } else {
+            sandbox.project()
+        };
+        write_project(&project);
+        fs::write(
+            project.join(".gitattributes"),
+            attributes_of_a_new_project(&sandbox),
+        )
+        .expect("the attributes write");
+        sandbox.accept(&project, "alice", "leaf");
+        sandbox.commit("the project");
+        let view = views(&project).remove(0);
+        let view = view
+            .file_name()
+            .expect("a name")
+            .to_string_lossy()
+            .into_owned();
+
+        // Act: what git says of a record file and of a stored view.
+        let attributes = sandbox.git(
+            &project,
+            &[
+                "check-attr",
+                "text",
+                "--",
+                "records/alice.jsonl",
+                &format!("records/views/{view}"),
+                "inka.toml",
+            ],
+        );
+
+        // Assert: no conversion for the two, and nothing said of the rest.
+        assert_eq!(
+            attributes.lines().collect::<Vec<_>>(),
+            [
+                "records/alice.jsonl: text: unset".to_owned(),
+                format!("records/views/{view}: text: unset"),
+                "inka.toml: text: unspecified".to_owned(),
+            ]
+        );
+    }
+}
+
+#[test]
+fn a_converting_clone_of_a_project_with_the_attributes_evaluates() {
+    // Arrange
+    let sandbox = Sandbox::new();
+    write_project(&sandbox.project());
+    fs::write(
+        sandbox.project().join(".gitattributes"),
+        attributes_of_a_new_project(&sandbox),
+    )
+    .expect("the attributes write");
+    sandbox.accept(&sandbox.project(), "alice", "leaf");
+    sandbox.accept(&sandbox.project(), "alice", "other");
+    sandbox.commit("the project");
+    let original = sandbox.evaluated();
+
+    // Act
+    let clone = clone_converting(&sandbox, "converted");
+
+    // Assert: the conversion is on, and the records are as committed.
+    let manifest = fs::read(clone.join("inka.toml")).expect("the manifest reads");
+    assert!(
+        manifest.windows(2).any(|pair| pair == b"\r\n"),
+        "the clone converts"
+    );
+    for file in views(&clone)
+        .into_iter()
+        .chain([clone.join("records").join("alice.jsonl")])
+    {
+        let content = fs::read(&file).expect("the file reads");
+        assert!(!content.contains(&b'\r'), "{}", file.display());
+    }
+    assert_eq!(sandbox.evaluated_with(&clone, &[]), original);
+}
+
+#[test]
+fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_the_way_out() {
+    // Arrange: a project without the attributes, cloned with the conversion
+    // on, and one more record written in the clone and not committed.
+    let sandbox = committed();
+    let committed_views: Vec<String> = views(&sandbox.project())
+        .iter()
+        .map(|view| {
+            view.file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    let clone = clone_converting(&sandbox, "converted");
+    let records = clone.join("records").join("alice.jsonl");
+    let converted = fs::read(&records).expect("the records read");
+    assert!(
+        converted.windows(2).any(|pair| pair == b"\r\n"),
+        "the clone converts"
+    );
+    sandbox.accept(&clone, "alice", "root");
+    let lines = lines_of(&records);
+    assert_eq!(lines.len(), 3);
+
+    // Act
+    let evaluated = sandbox.evaluated_with(&clone, &[]);
+
+    // Assert: one error for each file, no line, and what to do, once.
+    let mut errors = vec![format!("./records/alice.jsonl: {CRLF}")];
+    errors.extend(
+        committed_views
+            .iter()
+            .map(|view| format!("./records/views/{view}: {CRLF}")),
+    );
+    let errors: Vec<String> = errors
+        .iter()
+        .map(|error| format!("error: {}\n", with_native_separators(error)))
+        .collect();
+    assert_eq!(
+        evaluated.stderr,
+        format!("{EXPERIMENTAL}{}{LINE_ENDINGS_HELP}", errors.concat())
+    );
+    assert_eq!(evaluated.stdout, "");
+    assert_eq!(evaluated.code, Some(1));
+
+    // Act: the three steps, as they are printed.
+    sandbox.git_crlf(&clone, &["add", "records"]);
+    sandbox.git_crlf(&clone, &["commit", "--quiet", "-m", "the record of today"]);
+    fs::write(
+        clone.join(".gitattributes"),
+        "records/*.jsonl -text\nrecords/views/** -text\n",
+    )
+    .expect("the attributes write");
+    sandbox.git_crlf(&clone, &["add", ".gitattributes"]);
+    sandbox.git_crlf(
+        &clone,
+        &["commit", "--quiet", "-m", "no conversion of the records"],
+    );
+    fs::remove_dir_all(clone.join("records")).expect("the directory removes");
+    sandbox.git_crlf(&clone, &["checkout", "--", "records"]);
+
+    // Assert: the evaluation runs, the record that was not committed is
+    // there, and every line is as the commit has it.
+    let evaluated = sandbox.evaluated_with(&clone, &[]);
+    assert!(evaluated.completed(), "{evaluated:?}");
+    assert_eq!(evaluated.stderr, EXPERIMENTAL);
+    let content = fs::read(&records).expect("the records read");
+    assert!(!content.contains(&b'\r'));
+    let restored: Vec<String> = lines_of(&records);
+    assert_eq!(restored.len(), 3);
+    assert_eq!(restored[2], lines[2].trim_end_matches('\r'));
+    // And the commits made on the way removed nothing.
+    let since = sandbox.git(&clone, &["rev-parse", "HEAD~2"]);
+    assert_eq!(
+        sandbox
+            .git(&clone, &["rev-list", "--count", &format!("{since}..HEAD")])
+            .as_str(),
+        "2"
+    );
+}
+
+/// Commits, in the sandbox's repository, a symbolic link at `path` from the
+/// top, by building the entry: no link is made in the file system, so this
+/// runs where there are none.
+fn commit_a_link_at(sandbox: &Sandbox, path: &str) -> String {
+    let repo = sandbox.repo();
+    let target = sandbox.root().join("target.txt");
+    fs::write(&target, "../shared/elsewhere").expect("the target writes");
+    let target = target.display().to_string();
+    let blob = sandbox.git(&repo, &["hash-object", "-w", "--no-filters", &target]);
+    let entry = format!("120000,{blob},{path}");
+    sandbox.git(&repo, &["update-index", "--add", "--cacheinfo", &entry]);
+    sandbox.git(&repo, &["commit", "--quiet", "-m", "a link"]);
+    sandbox.head_id()
+}
+
+impl Sandbox {
+    fn head_id(&self) -> String {
+        self.git(&self.repo(), &["rev-parse", "--short", "HEAD"])
+    }
+}
+
+const LINKED_FILE: &str = "a record file committed as a symbolic link cannot be checked against \
+                           the history; commit the file itself";
+
+#[test]
+fn a_record_file_committed_as_a_symbolic_link_stops_the_evaluation() {
+    // Arrange: a commit that has a link where a record file goes.
+    let sandbox = committed();
+    let linking = commit_a_link_at(&sandbox, "argued/records/bob.jsonl");
+
+    // Act / Assert: the path and the commit are named.
+    sandbox.evaluated().stopped_on(&[format!(
+        "./records/bob.jsonl: a symbolic link in HEAD: {LINKED_FILE}"
+    )]);
+
+    // Act / Assert: a commit later, it is the parent that has the link.
+    sandbox.git(
+        &sandbox.repo(),
+        &["rm", "--quiet", "--cached", "argued/records/bob.jsonl"],
+    );
+    sandbox.git(&sandbox.repo(), &["commit", "--quiet", "-m", "no link"]);
+    sandbox.evaluated().stopped_on(&[format!(
+        "./records/bob.jsonl: a symbolic link in parent commit {linking}: {LINKED_FILE}"
+    )]);
+
+    // Act / Assert: and one more, no commit that is compared has it.
+    sandbox.commit("nothing new");
+    let evaluated = sandbox.evaluated();
+    assert!(evaluated.completed(), "{evaluated:?}");
+    assert_eq!(evaluated.stderr, EXPERIMENTAL);
+}
+
+#[test]
+fn a_records_directory_committed_as_a_symbolic_link_stops_the_evaluation() {
+    // Arrange: a project without records, and a commit that has a link
+    // where their directory goes.
+    let sandbox = Sandbox::new();
+    write_project(&sandbox.project());
+    sandbox.commit("the project");
+    commit_a_link_at(&sandbox, "argued/records");
+
+    // Act / Assert
+    sandbox.evaluated().stopped_on(&[
+        "./records: a symbolic link in HEAD: a directory of records committed as a symbolic link \
+         cannot be checked against the history; commit the directory itself"
+            .to_owned(),
+    ]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_file_that_is_a_link_in_the_working_tree_alone_is_compared_by_what_it_leads_to() {
+    // Arrange: the committed record file is moved, and a link put in its
+    // place, which is not committed.
+    let sandbox = committed();
+    let before = sandbox.evaluated();
+    let records = sandbox.records("alice");
+    let moved = sandbox.root().join("alice.txt");
+    fs::rename(&records, &moved).expect("the file moves");
+    std::os::unix::fs::symlink(&moved, &records).expect("the link creates");
+
+    // Act / Assert: the same lines are read through the link.
+    assert_eq!(sandbox.evaluated(), before);
+
+    // Act / Assert: and a line deleted behind it is missed.
+    let lines = lines_of(&moved);
+    write_lines(&moved, &lines[..1]);
+    sandbox.evaluated().stopped_on(&[of_head("alice.jsonl", 2)]);
+
+    // Act / Assert: once the link is committed, it is the link that stops
+    // the evaluation.
+    write_lines(&moved, &lines);
+    let parent = sandbox.head_id();
+    sandbox.commit("the record file as a link");
+    sandbox.evaluated().stopped_on(&[
+        of_parent("alice.jsonl", 1, &parent, FROM_HEAD),
+        of_parent("alice.jsonl", 2, &parent, FROM_HEAD),
+        format!("./records/alice.jsonl: a symbolic link in HEAD: {LINKED_FILE}"),
+    ]);
 }

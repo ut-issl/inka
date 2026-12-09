@@ -72,6 +72,16 @@ pub enum What {
     Line(usize),
     /// A stored view: the file is gone, or its bytes differ.
     View,
+    /// The whole file, which the working tree has with CRLF line endings
+    /// where `HEAD` has LF: what `HEAD` has is all there once the carriage
+    /// returns are dropped. Said once for the file, in place of every line.
+    LineEndings,
+    /// The path, which the commit holds as a symbolic link where a record
+    /// file or a stored view goes: the commit has where the link leads, and
+    /// not the records, so there is nothing to compare.
+    Link,
+    /// The same for the directory of the records or of the stored views.
+    LinkedDirectory,
 }
 
 impl fmt::Display for Missing {
@@ -79,13 +89,40 @@ impl fmt::Display for Missing {
     /// text of the line.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}: ", self.path.display())?;
+        let commit = match &self.held_by {
+            Holder::Head => "HEAD".to_owned(),
+            Holder::Parent(parent) => format!("parent commit {parent}"),
+        };
         match self.what {
             What::Line(line) => write!(f, "line {line} of ")?,
             What::View => write!(f, "the stored view of ")?,
+            What::LineEndings => {
+                return write!(
+                    f,
+                    "the working tree has CRLF line endings where HEAD has LF: git's \
+                     line-ending conversion wrote the file so, and a record is compared byte \
+                     for byte"
+                );
+            }
+            What::Link => {
+                return write!(
+                    f,
+                    "a symbolic link in {commit}: a record file committed as a symbolic link \
+                     cannot be checked against the history; commit the file itself"
+                );
+            }
+            What::LinkedDirectory => {
+                return write!(
+                    f,
+                    "a symbolic link in {commit}: a directory of records committed as a \
+                     symbolic link cannot be checked against the history; commit the directory \
+                     itself"
+                );
+            }
         }
         let (missing, place) = match self.what {
-            What::Line(_) => ("is missing", "from"),
             What::View => ("is removed or changed", "in"),
+            _ => ("is missing", "from"),
         };
         match &self.held_by {
             Holder::Head => write!(f, "HEAD {missing} {place} the working tree"),
@@ -124,6 +161,27 @@ pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
     let records_dir = project_dir.join(RECORDS_DIR);
     let committed = reader.committed(project_dir, Path::new(RECORDS_DIR))?;
     let mut missing = Vec::new();
+    // What a commit holds as a symbolic link, where the check looks.
+    let holders = committed
+        .parents
+        .iter()
+        .map(|parent| (Holder::Parent(parent.id.clone()), &parent.links))
+        .chain([(Holder::Head, &committed.links)]);
+    for (order, (held_by, links)) in holders.enumerate() {
+        for path in links {
+            if let Some(what) = link_of(&records_dir, path) {
+                missing.push((
+                    order,
+                    Missing {
+                        path: path.clone(),
+                        what,
+                        held_by: held_by.clone(),
+                        from_working_tree: FromWorkingTree::No,
+                    },
+                ));
+            }
+        }
+    }
     for (order, parent) in committed.parents.iter().enumerate() {
         for (path, before) in &parent.files {
             // Before anything of the working tree is read.
@@ -166,16 +224,17 @@ pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
             continue;
         };
         let tree = reader.read(path).ok();
+        let tree = tree.as_deref();
         let found: Vec<What> = match kind {
-            Kind::View if tree.as_deref() == Some(before) => Vec::new(),
+            Kind::View if tree == Some(before) => Vec::new(),
+            // The same bytes but for a carriage return before each line
+            // feed.
+            Kind::View if tree.map(without_carriage_returns).as_deref() == Some(before) => {
+                vec![What::LineEndings]
+            }
             Kind::View => vec![What::View],
             Kind::Records => {
-                let before = lines(before);
-                let from_tree = lost(&before, &lines(tree.as_deref().unwrap_or_default()));
-                (0..before.len())
-                    .filter(|index| from_tree[*index])
-                    .map(|index| What::Line(index + 1))
-                    .collect()
+                lost_to_the_working_tree(&lines(before), &lines(tree.unwrap_or_default()))
             }
         };
         missing.extend(found.into_iter().map(|what| {
@@ -194,6 +253,61 @@ pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
         (&left.path, left.what, left_order).cmp(&(&right.path, right.what, right_order))
     });
     Ok(missing.into_iter().map(|(_, missing)| missing).collect())
+}
+
+/// What of `before`, the lines `HEAD` has in a record file, the working
+/// tree lacks, `now` being its lines.
+///
+/// A line the working tree has with a carriage return at its end is another
+/// line, and missing. But a file git wrote with CRLF has every line so, and
+/// a line each would say nothing of why: when dropping that carriage return
+/// brings lines back, the line endings are named once for the file, and only
+/// the lines that are missing even then are listed.
+fn lost_to_the_working_tree(before: &[&[u8]], now: &[&[u8]]) -> Vec<What> {
+    let listed = |lost: &[bool]| -> Vec<What> {
+        (0..before.len())
+            .filter(|index| lost[*index])
+            .map(|index| What::Line(index + 1))
+            .collect()
+    };
+    let lost_as_it_is = lost(before, now);
+    if !lost_as_it_is.contains(&true) {
+        return Vec::new();
+    }
+    let without: Vec<&[u8]> = now
+        .iter()
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .collect();
+    let lost_without = lost(before, &without);
+    let count = |lost: &[bool]| lost.iter().filter(|lost| **lost).count();
+    if count(&lost_without) < count(&lost_as_it_is) {
+        let mut found = listed(&lost_without);
+        found.push(What::LineEndings);
+        found
+    } else {
+        listed(&lost_as_it_is)
+    }
+}
+
+/// `content` with each CRLF as the LF git would store for it.
+fn without_carriage_returns(content: &[u8]) -> Vec<u8> {
+    let mut without = Vec::with_capacity(content.len());
+    for (index, &byte) in content.iter().enumerate() {
+        if byte != b'\r' || content.get(index + 1) != Some(&b'\n') {
+            without.push(byte);
+        }
+    }
+    without
+}
+
+/// What a symbolic link at `path` stands in the place of, for a path the
+/// check covers: a record file, a stored view, or one of their directories.
+fn link_of(records_dir: &Path, path: &Path) -> Option<What> {
+    if path == records_dir || path == records_dir.join(VIEWS_DIR) {
+        Some(What::LinkedDirectory)
+    } else {
+        kind_of(records_dir, path).map(|_| What::Link)
+    }
 }
 
 const fn from_working_tree(lacking: bool) -> FromWorkingTree {
@@ -410,7 +524,7 @@ fn middle_snake(before: &[&[u8]], now: &[&[u8]]) -> ((usize, usize), (usize, usi
 mod tests {
     use super::*;
 
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
 
     use crate::storage::{Committed, InMemory, Parent};
 
@@ -428,6 +542,7 @@ mod tests {
         Parent {
             id: id.to_owned(),
             files: files(held),
+            links: BTreeSet::new(),
         }
     }
 
@@ -440,6 +555,7 @@ mod tests {
         }
         storage.set_history(Ok(Committed {
             head: files(head),
+            links: BTreeSet::new(),
             parents,
         }));
         storage
@@ -660,6 +776,109 @@ mod tests {
         assert_eq!(missing, []);
     }
 
+    const CRLF: &str = "the working tree has CRLF line endings where HEAD has LF: git's \
+                        line-ending conversion wrote the file so, and a record is compared byte for \
+                        byte";
+
+    #[test]
+    fn a_file_that_differs_by_its_line_endings_alone_is_named_once() {
+        // Arrange: the working tree has every line of HEAD with CR LF, a
+        // line HEAD does not have yet with LF, and the view with CR LF.
+        let storage = project(
+            Vec::new(),
+            &[(ALICE, "one\ntwo\n"), (VIEW, "{\n  \"a\": 1\n}\n")],
+            &[
+                (ALICE, "one\r\ntwo\r\nthree\n"),
+                (VIEW, "{\r\n  \"a\": 1\r\n}\r\n"),
+            ],
+        );
+
+        // Act / Assert: one finding for each file, and no line.
+        assert_eq!(
+            checked(&storage),
+            [
+                format!("project/records/alice.jsonl: {CRLF}"),
+                format!("project/records/views/ab.json: {CRLF}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_really_missing_is_listed_in_a_file_with_crlf_too() {
+        // Arrange: of the three lines of HEAD the working tree has two, with
+        // CR LF.
+        let storage = project(
+            Vec::new(),
+            &[(ALICE, "one\ntwo\nthree\n")],
+            &[(ALICE, "one\r\nthree\r\n")],
+        );
+
+        // Act / Assert
+        assert_eq!(
+            checked(&storage),
+            [
+                format!("project/records/alice.jsonl: line 2 {OF_HEAD}"),
+                format!("project/records/alice.jsonl: {CRLF}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_carriage_return_that_is_not_a_line_ending_of_the_file_is_no_excuse() {
+        // Arrange: a view with a carriage return that no line feed follows,
+        // and a record file where dropping carriage returns brings nothing
+        // back.
+        let storage = project(
+            Vec::new(),
+            &[(ALICE, "one\ntwo\n"), (VIEW, "{}\n")],
+            &[(ALICE, "one\nother\r\n"), (VIEW, "{}\r")],
+        );
+
+        // Act / Assert
+        assert_eq!(
+            checked(&storage),
+            [
+                format!("project/records/alice.jsonl: line 2 {OF_HEAD}"),
+                "project/records/views/ab.json: the stored view of HEAD is removed or changed in \
+                 the working tree"
+                    .to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_symbolic_link_a_commit_has_where_the_check_looks_is_named_with_the_commit() {
+        // Arrange: HEAD has a record file and a view as links, a parent the
+        // directory of the views, and both a link the check does not cover.
+        let links =
+            |paths: &[&str]| -> BTreeSet<PathBuf> { paths.iter().map(PathBuf::from).collect() };
+        let storage = InMemory::new();
+        storage.set_history(Ok(Committed {
+            head: BTreeMap::new(),
+            links: links(&[ALICE, VIEW, "project/records/notes.txt"]),
+            parents: vec![Parent {
+                id: "1111111".to_owned(),
+                files: BTreeMap::new(),
+                links: links(&["project/records/views", "project/records/notes.txt"]),
+            }],
+        }));
+
+        // Act / Assert
+        let file = "a record file committed as a symbolic link cannot be checked against the \
+                    history; commit the file itself";
+        assert_eq!(
+            checked(&storage),
+            [
+                format!("project/records/alice.jsonl: a symbolic link in HEAD: {file}"),
+                "project/records/views: a symbolic link in parent commit 1111111: a directory of \
+                 records committed as a symbolic link cannot be checked against the history; \
+                 commit the directory itself"
+                    .to_owned(),
+                format!("project/records/views/ab.json: a symbolic link in HEAD: {file}"),
+            ]
+        );
+    }
+
     const OF_HEAD: &str = "of HEAD is missing from the working tree";
 
     #[test]
@@ -671,13 +890,10 @@ mod tests {
             &[(ALICE, "one\r\ntwo\r\n")],
         );
 
-        // Act / Assert
+        // Act / Assert: the check does not hold, though no line is named.
         assert_eq!(
             checked(&storage),
-            [
-                format!("project/records/alice.jsonl: line 1 {OF_HEAD}"),
-                format!("project/records/alice.jsonl: line 2 {OF_HEAD}"),
-            ]
+            [format!("project/records/alice.jsonl: {CRLF}")]
         );
     }
 

@@ -396,6 +396,25 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     the working tree`、または `the stored view of parent commit 1a2b3c4 is removed or changed in HEAD`。
     後者には `and in the working tree` が続くことがある。
   - パスは、プロジェクトを指定したパスに `records/` 以下を続けたものである。行の文面は出力しない。
+- HEAD では LF なのに作業ツリーでは CRLF になっているファイルは、1 件のエラーにする。CR を落としても
+  欠けている行だけを、行として列挙する。
+  `error: records/alice.jsonl: the working tree has CRLF line endings where HEAD has LF: git's line-ending
+  conversion wrote the file so, and a record is compared byte for byte` である。エラーのあとに、直し方を
+  `help:` として 1 度だけ出力する。3 つの手順で、順序に意味がある。
+  1. まだコミットしていないレコードを、ほかの何よりも先にコミットする。`git add records` のあと
+     `git commit` である。git はそれらを LF で保存する。次の手順の属性を先に置くと、git は CRLF の行を
+     そのまま保存し、それらは以前にコミットされた行とは別の行になってしまう。
+  2. プロジェクトのディレクトリの `.gitattributes` に `records/*.jsonl -text` と
+     `records/views/** -text` を書き、コミットする。
+  3. 作業ツリーから `records/` を削除し、`git checkout -- records` で取り戻す。git はファイルを
+     コミットされたとおりに書く。手順 1 でコミットしてあるので、何も失われない。
+- 検査が見る場所にシンボリックリンクを持っているコミットは、パスとコミットを示すエラーにする。
+  `error: records/alice.jsonl: a symbolic link in HEAD: a record file committed as a symbolic link cannot be
+  checked against the history; commit the file itself` である。親コミットのときは
+  `in parent commit 1a2b3c4` になり、`records/` や `records/views/` そのものがリンクのときは
+  `a directory of records committed as a symbolic link cannot be checked against the history; commit the
+  directory itself` になる。作業ツリーでだけリンクになっているものはエラーではなく、リンクの先の内容で
+  比べる。
 - 履歴は、プロジェクトのディレクトリが属するリポジトリのものである。作業ツリーの `records/` が
   ディレクトリでも、別の場所へのリンクでも、なくなっていても変わらない。`GIT_DIR` やそれに類する変数が
   何を指していても変わらない。

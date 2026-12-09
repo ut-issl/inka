@@ -187,7 +187,7 @@ impl Place {
         let blobs: BTreeSet<&str> = parent_files
             .iter()
             .chain([&head_files])
-            .flat_map(|files| files.values().map(String::as_str))
+            .flat_map(|listed| listed.files.values().map(String::as_str))
             .collect();
         let contents = self.contents(&blobs)?;
         let mut ids = Vec::new();
@@ -195,8 +195,9 @@ impl Place {
             ids.push(self.short(parent)?);
         }
 
-        let files = |listed: &BTreeMap<PathBuf, String>| -> BTreeMap<PathBuf, Vec<u8>> {
+        let files = |listed: &Listed| -> BTreeMap<PathBuf, Vec<u8>> {
             listed
+                .files
                 .iter()
                 .filter_map(|(path, blob)| {
                     Some((path.clone(), contents.get(blob.as_str())?.clone()))
@@ -205,24 +206,30 @@ impl Place {
         };
         Ok(Committed {
             head: files(&head_files),
+            links: head_files.links.clone(),
             parents: ids
                 .into_iter()
                 .zip(&parent_files)
                 .map(|(id, listed)| Parent {
                     id,
                     files: files(listed),
+                    links: listed.links.clone(),
                 })
                 .collect(),
         })
     }
 
-    /// The files `commit` holds under the directory: each by the path the
-    /// core forms for it, with the id of its content.
+    /// What `commit` holds at the directory and under it: each file by the
+    /// path the core forms for it, with the id of its content, and the paths
+    /// that are symbolic links.
     ///
-    /// A symbolic link is left out: what a commit holds of it is where it
-    /// leads, not the content read through it.
-    fn listed(&self, commit: &str) -> Result<BTreeMap<PathBuf, String>, Unread> {
-        let tree = os_of(&self.tree)?;
+    /// A link is not among the files: what a commit holds of it is where it
+    /// leads, not the content read through it. The directory itself may be
+    /// one.
+    fn listed(&self, commit: &str) -> Result<Listed, Unread> {
+        // Without the final `/`, the path names the directory and what is
+        // under it, or whatever else the commit has there.
+        let at = &self.tree[..self.tree.len() - 1];
         let output = self.git(&[
             OsStr::new("ls-tree"),
             OsStr::new("-r"),
@@ -230,12 +237,12 @@ impl Place {
             OsStr::new("--full-tree"),
             OsStr::new(commit),
             OsStr::new("--"),
-            &tree,
+            &os_of(at)?,
         ])?;
         if !output.status.success() {
             return Err(Unread::Parent);
         }
-        let mut files = BTreeMap::new();
+        let mut listed = Listed::default();
         for entry in output.stdout.split(|&byte| byte == 0) {
             if entry.is_empty() {
                 continue;
@@ -252,19 +259,26 @@ impl Place {
             else {
                 return Err(Unread::Parent);
             };
-            if kind != "blob" || mode == "120000" {
+            if kind != "blob" {
                 continue;
             }
-            let below = entry[tab + 1..]
-                .strip_prefix(self.tree.as_slice())
-                .ok_or(Unread::Parent)?;
+            let named = &entry[tab + 1..];
             let mut path = self.dir.clone();
-            for name in below.split(|&byte| byte == b'/') {
-                path.push(os_of(name)?);
+            if named != at {
+                let below = named
+                    .strip_prefix(self.tree.as_slice())
+                    .ok_or(Unread::Parent)?;
+                for name in below.split(|&byte| byte == b'/') {
+                    path.push(os_of(name)?);
+                }
             }
-            files.insert(path, blob.to_owned());
+            if mode == "120000" {
+                listed.links.insert(path);
+            } else if named != at {
+                listed.files.insert(path, blob.to_owned());
+            }
         }
-        Ok(files)
+        Ok(listed)
     }
 
     /// The content of each of `blobs`, read by one command.
@@ -318,6 +332,15 @@ impl Place {
         }
         Ok(contents)
     }
+}
+
+/// What a commit holds at a directory and under it.
+#[derive(Default)]
+struct Listed {
+    /// Each file, with the id of its content.
+    files: BTreeMap<PathBuf, String>,
+    /// The paths that are symbolic links.
+    links: BTreeSet<PathBuf>,
 }
 
 /// Runs git in `directory` and waits for it.

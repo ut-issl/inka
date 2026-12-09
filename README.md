@@ -140,6 +140,20 @@ overrides it), and the first of `--phases` becomes the current phase (`M0` alone
 `init` only ever adds files: it fails without writing anything when any file it would create already
 exists.
 
+`init` also writes a `.gitattributes` with two lines, `records/*.jsonl -text` and
+`records/views/** -text`. Records are compared with the git history byte for byte, so git must not
+convert their line endings on checkout, which it does on a machine with `core.autocrlf` set. A
+`.gitattributes` that is already there is left as it is, and `init` says which lines to add. It is
+the one git rule inka writes: `.inka.lock` is not ignored for you.
+
+A project that was made without these lines and is checked out with CRLF stops at `inka eval`, which
+names the files and says what to do. In the project directory, in this order:
+
+1. Commit the records that are not committed yet: `git add records`, then `git commit`. git stores
+   them with LF. Do this before the next step, or git stores the CRLF lines as they are.
+2. Put the two lines in `.gitattributes`, and commit it.
+3. Delete `records/` from the working tree and get it back with `git checkout -- records`.
+
 ### 6. Evaluate and approve
 
 `check` asks whether the argument is well-formed; `eval` asks whether it currently holds. It

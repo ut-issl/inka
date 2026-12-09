@@ -392,6 +392,24 @@ is not checked: nothing below is printed for one.
     `and in the working tree`.
   - The path is the one the project was given by, with `records/` and what follows. The text of a line is
     never printed.
+- A file the working tree has with CRLF line endings where HEAD has LF is one error, and no line of it is
+  listed unless it is missing even with the carriage returns dropped:
+  `error: records/alice.jsonl: the working tree has CRLF line endings where HEAD has LF: git's line-ending
+  conversion wrote the file so, and a record is compared byte for byte`. After the errors, what to do is
+  said once, under `help:`, in three steps whose order matters:
+  1. Commit the records that are not committed yet, before anything else: `git add records`, then
+     `git commit`. git stores them with LF. With the attributes of the next step in place first, it would
+     store the CRLF lines as they are, and they would be other lines than the ones committed before.
+  2. Put `records/*.jsonl -text` and `records/views/** -text` in `.gitattributes` in the project directory,
+     and commit it.
+  3. Delete `records/` from the working tree, and get it back with `git checkout -- records`: git writes
+     the files as they are committed. Nothing is lost, since step 1 committed what was not.
+- A commit that holds a symbolic link where the check looks is an error that names the path and the commit:
+  `error: records/alice.jsonl: a symbolic link in HEAD: a record file committed as a symbolic link cannot be
+  checked against the history; commit the file itself`, with `in parent commit 1a2b3c4` for a parent, and
+  for `records/` or `records/views/` themselves `a directory of records committed as a symbolic link cannot
+  be checked against the history; commit the directory itself`. A link that is in the working tree alone
+  is not an error: the file is compared by what the link leads to.
 - The history is that of the repository the project directory is in, whatever `records/` is in the working
   tree — a directory, a link to somewhere else, or gone — and whatever `GIT_DIR` and the variables like it
   name.

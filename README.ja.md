@@ -138,6 +138,21 @@ inka init my-argument --phases BBM,EM,FM
 `--phases` の先頭が現在のフェーズになります(既定は `M0` のみ)。`init` はファイルを追加するだけで，
 作成するファイルのどれかが既にあれば何も書かずに失敗します。
 
+`init` は `.gitattributes` も書きます。中身は `records/*.jsonl -text` と `records/views/** -text` の
+2 行です。レコードは git の履歴とバイト単位で比べるので，checkout のときに git が改行を変換しては
+いけません。`core.autocrlf` を設定したマシンでは，git はこの変換をします。すでに `.gitattributes` が
+ある場合は手を加えず，追加すべき行を表示します。inka が書く git のルールはこれだけです。`.inka.lock` を
+無視する設定は書きません。
+
+この 2 行なしで作られ，CRLF で checkout されたプロジェクトでは，`inka eval` が止まり，該当する
+ファイルと直し方を表示します。プロジェクトのディレクトリで，次の順に行ってください。
+
+1. まだコミットしていないレコードをコミットします。`git add records` のあと `git commit` です。git は
+   それらを LF で保存します。これを次の手順より先に行ってください。先に属性を置くと，git は CRLF の行を
+   そのまま保存してしまいます。
+2. `.gitattributes` に上の 2 行を書き，コミットします。
+3. 作業ツリーから `records/` を削除し，`git checkout -- records` で取り戻します。
+
 ### 6. 評価して承認する
 
 `check` が問うのは論証が正しい形をしているかで，`eval` が問うのはそれが今成り立っているかです。
