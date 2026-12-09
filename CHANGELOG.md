@@ -37,7 +37,8 @@ The switch to format 2 as the only format comes in a later release.
   `children:` is still read, with a warning, and `inka fmt` rewrites it.
   The hashes are the same under either name.
 - `defeaters:` lists the nodes that argue against a block, on a block of every mode.
-  Every node is on the pro side or the con side, by the lists that reach it from an objective.
+  Every node an objective reaches is on the pro side or the con side, by the lists that reach it.
+  A node that no objective reaches has no side.
   A node reachable on both sides is an error of `inka check`.
 - The language server shows each block's side as an inlay hint, `(pro)` or `(con)`, in a project of format 2.
   It keeps the hints that a duplicated id or a reference to nothing leaves certain.
@@ -72,9 +73,9 @@ The switch to format 2 as the only format comes in a later release.
 - Raise defeater and Answer defeater write a counterclaim into the source from within the review.
   Turn into defeater makes one from a hold.
 - `inka review --list` lists every hold in force.
-  `inka eval --json` gives each hold with the text it was placed on.
+  `inka eval --json` gives each hold with the text it was placed on, or `null` when that text is not stored.
 - `--tag <tag>` on `inka eval` and `inka review` narrows what is listed and walked.
-  The overall result and the exit code stay those of the whole argument.
+  The overall result, and the exit code of `inka eval`, stay those of the whole argument.
 - `docs/en/design/cli.md` describes the commands, the prompts and the output.
 
 ### Writing to a project
@@ -85,7 +86,7 @@ The switch to format 2 as the only format comes in a later release.
 - A write that succeeded is durable: the files and their directories are synced.
 - An interactive `inka review` reads the project again for every decision.
   A record made by someone else, or an edit, during a session affects the one decision it meets.
-  It no longer ends the session.
+  It no longer ends the session, unless the edit changes the format of the project.
 - `docs/en/design/spec.md`, Project layout, states what a write guarantees and where that stops.
 
 ### Fixes
