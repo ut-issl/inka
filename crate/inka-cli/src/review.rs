@@ -3926,12 +3926,13 @@ fiat leaf {
         // Arrange: a counterclaim that lists nothing.
         let dir = project_of_format_2(ARGUED);
 
-        // Act: alice skips the leaf and the root, and answers the doubt
-        // with a deadline; then she leaves.
+        // Act: alice skips the leaf, and answers the doubt, which comes
+        // before the root it argues against, with a deadline; then she
+        // leaves.
         let transcript = walked(
             "alice",
             dir.path(),
-            "s\ns\nd\nanswer\nit is as strong as the evidence\n\nM0\n7\n1\nq\n",
+            "s\nd\nanswer\nit is as strong as the evidence\n\nM0\n7\n1\nq\n",
         );
 
         // Assert: the phase of its deadline is chosen among the phases of

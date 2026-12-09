@@ -34,7 +34,7 @@ use inka_core::storage::WorkingTree;
 use inka_core::view::Mode;
 use inka_core::wire::{FailingHold, HoldData, NodeData, Status, ViewDifference};
 
-use super::single::{line_v2, remaining_holds};
+use super::single::{line_v2, remaining_on};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, fail, frame,
     has_changed, prompt_comment, read_again, read_answer, sanitize, settled_line, state_detail,
@@ -332,6 +332,11 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     };
     let format = argument.view.format;
+    // A project of format 1 has no defeaters: its store is not read for
+    // them, and what is wrong with it is not this check's to find.
+    if format == Format::V1 {
+        return Ok(Vec::new());
+    }
     match records::load(&records::store_dir(project_dir, format), format) {
         Ok(Records::V2(recorded)) => Ok(core_review::unregistered(
             &argument.view,
@@ -530,9 +535,9 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     if self.lost {
                         return Ok(Tried::Lost);
                     }
-                    for line in
-                        remaining_holds(self.project_dir, &self.request.approver, &released_on)
-                    {
+                    // Said from the reading the next prompt is made on, so
+                    // that the two agree.
+                    for line in remaining_on(&self.reading.page.snapshot.nodes, &released_on) {
                         writeln!(self.out, "{line}")?;
                     }
                     return Ok(Tried::Recorded(records));
@@ -1170,71 +1175,71 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         shown: Expected,
     ) -> io::Result<Holds> {
         let placed = placed.map(|placed| placed.to_string());
-        let asked: Vec<String> = self
-            .holds_in_force(id)
-            .into_iter()
-            .filter(|hold| !hold.abstained && Some(&hold.id) != placed.as_ref())
-            .filter(|hold| !self.fails_the_result(&hold.id))
-            .filter(|hold| !passed.contains(&hold.id))
-            .map(|hold| hold.id)
-            .collect();
-        for asked in asked {
-            passed.insert(asked.clone());
-            while let Some(hold) = self
-                .holds_in_force(id)
-                .into_iter()
-                .find(|hold| hold.id == asked && !hold.abstained)
-            {
-                let Ok(named) = hold.id.parse::<RecordId>() else {
-                    break;
-                };
-                writeln!(
-                    self.out,
-                    "  hold {} by {} on {}: {}",
-                    sanitize(&hold.id),
-                    sanitize(&hold.approver),
-                    sanitize(&hold.target),
-                    sanitize(&hold.comment)
-                )?;
-                self.text_as_it_was(hold.text.as_ref())?;
-                let offers = [RELEASE_HOLD, ABSTAIN, TURN_INTO_DEFEATER, SKIP, QUIT];
-                let operation = match self.choose(&offers)? {
-                    'l' => match self.required_comment("a release must say why")? {
-                        Some(comment) => Operation::Release {
-                            hold: named,
-                            comment: Some(comment),
-                        },
-                        None => break,
-                    },
-                    'b' => Operation::AbstainOnHold {
+        // The next hold is taken from the reading in hand each time, which
+        // is a new one after every record that was tried: a hold another
+        // reviewer placed meanwhile is asked about too. One that was gone
+        // through in this visit is not asked about again in it.
+        while let Some(hold) = self.holds_in_force(id).into_iter().find(|hold| {
+            !hold.abstained
+                && Some(&hold.id) != placed.as_ref()
+                && !self.fails_the_result(&hold.id)
+                && !passed.contains(&hold.id)
+        }) {
+            let Ok(named) = hold.id.parse::<RecordId>() else {
+                passed.insert(hold.id);
+                continue;
+            };
+            writeln!(
+                self.out,
+                "  hold {} by {} on {}: {}",
+                sanitize(&hold.id),
+                sanitize(&hold.approver),
+                sanitize(&hold.target),
+                sanitize(&hold.comment)
+            )?;
+            self.text_as_it_was(hold.text.as_ref())?;
+            let offers = [RELEASE_HOLD, ABSTAIN, TURN_INTO_DEFEATER, SKIP, QUIT];
+            let operation = match self.choose(&offers)? {
+                'l' => self
+                    .required_comment("a release must say why")?
+                    .map(|comment| Operation::Release {
                         hold: named,
-                        comment: None,
-                    },
-                    // The defeater is written from the hold, whose comment
-                    // is its text unless another is typed, and the hold is
-                    // released in the same write.
-                    't' => {
-                        let Some(written) = self.new_defeater(Some(&hold.comment))? else {
-                            break;
-                        };
-                        match self.raise(id, written, shown, Some(named))? {
-                            Tried::Lost => return Ok(Holds::Quit),
-                            Tried::Recorded(_) => return Ok(Holds::Again),
-                            // Not recorded: the node is shown again, and
-                            // this hold after it.
-                            _ => {
-                                passed.remove(&asked);
-                                return Ok(Holds::Again);
-                            }
-                        }
-                    }
-                    's' => break,
-                    _ => return Ok(Holds::Quit),
-                };
-                match self.record(operation, None)? {
-                    Tried::Again => {}
-                    Tried::Lost => return Ok(Holds::Quit),
-                    _ => break,
+                        comment: Some(comment),
+                    }),
+                'b' => Some(Operation::AbstainOnHold {
+                    hold: named,
+                    comment: None,
+                }),
+                // The defeater is written from the hold, whose comment is
+                // its text unless another is typed, and the hold is
+                // released in the same write.
+                't' => {
+                    let Some(written) = self.new_defeater(Some(&hold.comment))? else {
+                        passed.insert(hold.id);
+                        continue;
+                    };
+                    return Ok(match self.raise(id, written, shown, Some(named))? {
+                        Tried::Lost => Holds::Quit,
+                        // Recorded, the hold is released. Not recorded, the
+                        // node is shown again, and this hold after it: it
+                        // was not gone through.
+                        _ => Holds::Again,
+                    });
+                }
+                's' => None,
+                _ => return Ok(Holds::Quit),
+            };
+            let Some(operation) = operation else {
+                passed.insert(hold.id);
+                continue;
+            };
+            match self.record(operation, None)? {
+                // Not recorded on a project that changed: the hold is asked
+                // about again, as the reading in hand has it.
+                Tried::Again => {}
+                Tried::Lost => return Ok(Holds::Quit),
+                _ => {
+                    passed.insert(hold.id);
                 }
             }
         }
