@@ -188,10 +188,13 @@ fn git_attributes_that_are_there_are_left_and_the_lines_to_add_are_said() {
         .stdout(common::with_native_separators(
             "./argument\n./inka.toml\n./values.toml\n./argument/objective.inka\n",
         ))
-        .stderr(common::with_native_separators(
-            "warning: ./.gitattributes already exists and is left as it is; add \
-             `records/*.jsonl -text` and `records/views/** -text` to it, so that git does not \
-             convert the line endings of the records\n",
+        // The path is written as the machine writes one; the two patterns are
+        // git's, which have `/` everywhere.
+        .stderr(format!(
+            "warning: {} already exists and is left as it is; add `records/*.jsonl -text` and \
+             `records/views/** -text` to it, so that git does not convert the line endings of \
+             the records\n",
+            common::with_native_separators("./.gitattributes")
         ));
     assert_eq!(
         fs::read_to_string(dir.path().join(".gitattributes")).expect("read back"),
