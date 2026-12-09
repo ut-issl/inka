@@ -960,9 +960,11 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
     assert_eq!(held["id"], placed.id().to_string());
     assert_eq!(held["text"], serde_json::Value::Null);
 
-    // Once released, it is on no node.
+    // Once released, it is on no node: the page of the project the release
+    // was written to carries it nowhere.
+    let released = reading_of(&storage);
     taken(
-        &reading_of(&storage),
+        &released,
         "dave",
         Operation::Release {
             hold: placed.id(),
@@ -970,6 +972,13 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
         },
         2,
     );
+    let sent = page(&released, "carol");
+    for shown in sent["nodes"].as_array().expect("the page lists its nodes") {
+        assert_eq!(shown["holds"], serde_json::json!([]), "{}", shown["id"]);
+    }
+    // Nor is it among the holds that fail the overall result: the page
+    // has none, and leaves the key out.
+    assert_eq!(sent.get("failing_holds"), None);
 }
 
 #[test]
@@ -1269,6 +1278,121 @@ fn a_hold_on_a_node_whose_text_stands_nowhere_else_is_the_one_record_it_always_w
     );
     let written = taken(&together, "bob", hold("first", "not given"), 1);
     assert_eq!(written.len(), 1, "{written:?}");
+}
+
+/// A hold of bob on a root that is no longer there, carried into `storage`:
+/// in force on no node, and so one that can be reattached.
+fn lost_hold(storage: &InMemory) -> Record {
+    let before = project(
+        2,
+        "objective gone {\n    ```\n    a claim that was\n    ```\n    supporters: leaf\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+    );
+    let old = taken(&before, "bob", hold("gone", "too strong"), 1).remove(0);
+    for (path, text) in every_content(&before) {
+        if path.starts_with(Path::new(PROJECT).join("records")) {
+            storage.put(path, text);
+        }
+    }
+    old
+}
+
+#[test]
+fn a_reattached_hold_is_recorded_for_each_place_the_text_of_its_destination_stands() {
+    // Arrange: a hold with no node, and a destination whose text also
+    // stands under another parent.
+    let storage = project(2, TWINS);
+    let old = lost_hold(&storage);
+
+    // Act: it is reattached to `first`.
+    let written = taken(
+        &storage,
+        "carol",
+        Operation::Reattach {
+            hold: old.id(),
+            to: "first".to_owned(),
+            comment: None,
+        },
+        2,
+    );
+
+    // Assert: a new hold for each of the two places, then the release of
+    // the old one, in one write.
+    let said: Vec<(Label, String)> = written
+        .iter()
+        .map(|record| (record.label(), record.target().to_string()))
+        .collect();
+    assert_eq!(
+        said,
+        [
+            (Label::Hold, "fiat:first".to_owned()),
+            (Label::Hold, "fiat:second".to_owned()),
+            (Label::Release, "objective:gone".to_owned()),
+        ]
+    );
+    assert_eq!(written[0].comment(), written[1].comment());
+    assert_eq!(written[2].re(), Some(old.id()));
+
+    // Act: `q` is given another ground, and `second` is taken out.
+    storage.put(
+        Path::new(PROJECT).join("argument").join("a.inka"),
+        TWINS
+            .replace("    supporters: second\n", "    supporters: alone\n")
+            .replace(
+                "fiat second {\n    ```\n    taken as given\n    ```\n}\n\n",
+                "",
+            ),
+    );
+
+    // Assert: the hold addressed to `second` lands on `q`.
+    assert_eq!(holds_on(&storage, "q"), [written[1].id().to_string()]);
+}
+
+#[test]
+fn a_reattachment_to_a_node_that_changed_side_since_it_was_shown_is_answered_as_changed() {
+    // Arrange: a hold of the pro side with no node. The destination was
+    // shown on the pro side, and is now listed as a defeater.
+    let hash = hash_of(&project(2, AS_SUPPORTER), "leaf");
+    let storage = project(2, AS_DEFEATER);
+    let old = lost_hold(&storage);
+    let before = every_content(&storage);
+    let reattach = || Operation::Reattach {
+        hold: old.id(),
+        to: "leaf".to_owned(),
+        comment: None,
+    };
+    let shown_on = |side: Side| Expected {
+        view_hash: Some(hash),
+        side: Some(side),
+    };
+
+    // Act & Assert: as it was shown, the node is not what it is: that is
+    // said, and not that it is on the other side than the hold.
+    let reading = reading_of(&storage);
+    let error = apply(&reading, "carol", shown_on(Side::Pro), reattach(), 2)
+        .expect_err("the destination changed side");
+    assert!(
+        matches!(
+            &error,
+            DecideError::SideChanged { id, shown: Side::Pro, current: Some(Side::Con) }
+                if id == "leaf"
+        ),
+        "{error}"
+    );
+    assert_eq!(every_content(&reading), before);
+
+    // Shown as it is, on the con side, it is refused as a node of the
+    // other side than the hold; so it is with nothing shown.
+    for expected in [shown_on(Side::Con), Expected::default()] {
+        let reading = reading_of(&storage);
+        let error = apply(&reading, "carol", expected, reattach(), 2)
+            .expect_err("the hold is of the pro side");
+        assert!(
+            matches!(&error, DecideError::Refused(Refusal::OtherSide { .. })),
+            "{error}"
+        );
+        assert_eq!(every_content(&reading), before);
+    }
 }
 
 // --- The side that was shown ---------------------------------------------------

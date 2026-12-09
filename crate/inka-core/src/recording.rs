@@ -401,6 +401,36 @@ impl<S> State<'_, S> {
         Ok(())
     }
 
+    /// Holds `node` to what was shown of it, `expected`: the hash and the
+    /// side, both or neither, as [`State::judgement`] does before it makes
+    /// a record. For an operation that has something else to refuse about
+    /// the node, so that a node that changed is answered as changed first.
+    fn as_shown(&self, node: &ViewNode, expected: Expected) -> Result<(), DecideError> {
+        let id = || node.id.clone();
+        match (expected.view_hash, expected.side) {
+            (None, None) => Ok(()),
+            (None, Some(_)) => Err(Refusal::HashMissing { id: id() }.into()),
+            (Some(_), None) => Err(Refusal::SideMissing { id: id() }.into()),
+            (Some(_), Some(shown)) if node.side != Some(shown) => Err(DecideError::SideChanged {
+                id: id(),
+                shown,
+                current: node.side,
+            }),
+            (Some(hash), Some(_)) => {
+                let current = current_local(self.view, node, self.evidence)?.view_hash();
+                if hash == current {
+                    Ok(())
+                } else {
+                    Err(DecideError::Changed {
+                        id: id(),
+                        expected: hash,
+                        current,
+                    })
+                }
+            }
+        }
+    }
+
     /// A judgement of `label` on the node named `target`, with the local
     /// view it is made on: the record, the view's hash, and the view to
     /// store. `label` of `None` is an approval, whose label is the side's.
@@ -624,6 +654,10 @@ pub fn apply<S: Storage>(
                 .into());
             }
             let destination = state.node(&to)?;
+            // The destination as it was shown comes first: one that has
+            // changed since is answered as changed, and not as a node of
+            // the other side, which it was not when it was chosen.
+            state.as_shown(destination, expected)?;
             if let Some(to_side) = destination.side
                 && to_side != old.side()
             {
@@ -645,13 +679,19 @@ pub fn apply<S: Storage>(
                 Some(added) => format!("{quoted}\n{added}"),
                 None => quoted,
             };
-            let (new, stored) = state.judgement(&to, Some(Label::Hold), Some(quoted), expected)?;
+            let (new, stored) =
+                state.judgement(&to, Some(Label::Hold), Some(quoted.clone()), expected)?;
             let release = state.about(
                 old,
                 Label::Release,
                 Some(format!("reattached to {} as {}", new.target(), new.id())),
             )?;
-            (vec![(new.view_hash(), stored)], vec![new, release])
+            // The new hold is placed as any hold is: for each place the
+            // text of the destination stands. The release comes last.
+            let mut written = state.for_each_place(new, Some(&quoted))?;
+            let view_hash = written[0].view_hash();
+            written.push(release);
+            (vec![(view_hash, stored)], written)
         }
     };
 

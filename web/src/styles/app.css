@@ -469,7 +469,8 @@ a.reference:hover {
   --state: var(--state-established);
 }
 
-.local--declined {
+.local--declined,
+.local--on_hold {
   --state: var(--state-declined);
 }
 
