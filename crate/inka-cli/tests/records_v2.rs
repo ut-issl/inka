@@ -322,6 +322,70 @@ fn a_hold_on_a_text_that_stands_under_two_parents_is_recorded_as_two_and_says_so
 }
 
 #[test]
+fn records_are_read_whatever_is_wrong_with_the_stored_views_and_not_written() {
+    // Arrange: sound records, written with their views; then the views
+    // are taken away.
+    let dir = project();
+    approve(dir.path(), "alice", "leaf").success();
+    let views_dir = dir.path().join("records/views");
+    fs::remove_dir_all(&views_dir).expect("the views are removed");
+    let read = |arguments: &[&str]| {
+        let output = inka()
+            .args(arguments)
+            .arg(dir.path())
+            .output()
+            .expect("inka runs");
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).expect("UTF-8"),
+        )
+    };
+    let listed = || {
+        let output = review(dir.path(), "bob")
+            .arg("--list")
+            .output()
+            .expect("inka runs");
+        (
+            output.status.code(),
+            String::from_utf8(output.stdout).expect("UTF-8"),
+        )
+    };
+    let evaluated = read(&["eval"]);
+    let queue = listed();
+    assert!(evaluated.1.starts_with("established "), "{}", evaluated.1);
+    let before = fs::read_to_string(dir.path().join("records/alice.jsonl")).expect("reads");
+
+    // Act: where the directory of the views was, there is a file, which
+    // cannot be listed.
+    fs::write(&views_dir, "not a directory\n").expect("the file writes");
+
+    // Assert: the evaluation and the queue of the page read the records
+    // as they do with no views at all.
+    assert_eq!(read(&["eval"]), evaluated);
+    assert_eq!(listed(), queue);
+
+    // A record is not written to such a store: nothing is added.
+    review(dir.path(), "bob")
+        .args(["leaf", "--hold", "--comment", "not given"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("views"));
+    assert!(!dir.path().join("records/bob.jsonl").exists());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("records/alice.jsonl")).expect("reads"),
+        before
+    );
+
+    // And the check says what is wrong with the store.
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("views"));
+}
+
+#[test]
 fn a_decline_is_written_as_a_hold_with_its_comment_and_the_edges_up_to_the_root() {
     // Arrange
     let dir = project();

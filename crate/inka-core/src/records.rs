@@ -96,6 +96,25 @@ pub fn load_with(
     })
 }
 
+/// As [`load_with`], for a caller that goes on to record through `reader`:
+/// under format 2 the stored views must be there to list
+/// ([`load_dir_to_record_with`]).
+///
+/// # Errors
+///
+/// As [`load_with`], and [`StoreError::Read`] when the directory of the
+/// stored views cannot be listed.
+pub fn load_to_record_with(
+    store: &Path,
+    format: Format,
+    reader: &dyn ReadText,
+) -> Result<Records, StoreError> {
+    Ok(match format {
+        Format::V1 => Records::V1(approvals::load_dir_with(store, reader)?),
+        Format::V2 => Records::V2(load_dir_to_record_with(store, reader)?),
+    })
+}
+
 /// A v2 record in the shape of a v1 one, for a caller that was handed a v1
 /// record when it recorded a decision and reads only what the two share:
 /// an accept or a resolved as an approval, a hold as a decline; `None` for
@@ -173,30 +192,6 @@ pub fn store_view<S: Storage>(
     view: &StoredView,
 ) -> Result<(), StoreError> {
     record(storage, records_dir, &[(hash, view)], &[])
-}
-
-/// Appends the records one operation stands for, all by one approver, to
-/// that approver's file under `records_dir`, through `storage`, in the order
-/// given and in one write: [`record`] with those records and no view.
-///
-/// An operation that writes two records — a hold placed elsewhere and the
-/// release of the one it replaces — must not be left half written: a hold
-/// without the release that goes with it is a second hold, and a later try
-/// cannot take it back.
-///
-/// # Errors
-///
-/// As [`record`].
-///
-/// # Panics
-///
-/// As [`record`].
-pub fn append_together<S: Storage>(
-    storage: &S,
-    records_dir: &Path,
-    records: &[v2::Record],
-) -> Result<(), StoreError> {
-    record(storage, records_dir, &[], records)
 }
 
 /// Writes what one operation records under `records_dir`, through
@@ -514,9 +509,11 @@ pub fn load_dir(records_dir: &Path) -> Result<Vec<v2::Record>, StoreError> {
 
 /// As [`load_dir`], read through `reader`.
 ///
-/// The directory of the stored views is listed too, for the state alone: a
-/// storage that goes on to record is then conditional on which views are
-/// stored, so one that appears afterwards stops its write.
+/// The records do not depend on the stored views, and neither does a read
+/// of them: an evaluation, a page and the language server read the records
+/// whatever is wrong with the directory of the views, which `inka check`
+/// reports ([`check`]). A caller that goes on to record reads through
+/// [`load_dir_to_record_with`] instead.
 ///
 /// # Errors
 ///
@@ -534,6 +531,24 @@ pub fn load_dir_with(
             }
         }
     }
+    Ok(records)
+}
+
+/// As [`load_dir_with`], for a caller that goes on to record through
+/// `reader`: the directory of the stored views is listed too, for the state
+/// alone. The write is then conditional on which views are stored, so one
+/// that appears afterwards stops it; and a store whose views cannot be
+/// listed is not written to.
+///
+/// # Errors
+///
+/// As [`load_dir`], and [`StoreError::Read`] when the directory of the
+/// stored views is there and cannot be listed.
+pub fn load_dir_to_record_with(
+    records_dir: &Path,
+    reader: &dyn ReadText,
+) -> Result<Vec<v2::Record>, StoreError> {
+    let records = load_dir_with(records_dir, reader)?;
     // Not read: only what is there, and that it may not be.
     let views = records_dir.join(VIEWS_DIR);
     match reader.list(&views) {

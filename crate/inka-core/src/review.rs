@@ -784,7 +784,7 @@ pub fn check_store(
     format: Format,
     reader: &dyn ReadText,
 ) -> Result<(), StoreError> {
-    records::load_with(approvals_dir, format, reader).map(|_| ())
+    records::load_to_record_with(approvals_dir, format, reader).map(|_| ())
 }
 
 /// A judgement on one target.

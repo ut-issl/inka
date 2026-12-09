@@ -734,9 +734,10 @@ fn the_records_of_one_operation_are_appended_as_one_piece_in_the_order_given() {
     let release = record(fields_of(Label::Release));
 
     // Act
-    records::append_together(
+    records::record(
         &tree(dir.path()),
         dir.path(),
+        &[],
         &[hold.clone(), release.clone()],
     )
     .expect("the records append");
