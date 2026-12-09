@@ -1949,3 +1949,98 @@ fn since_is_refused_on_a_project_of_format_1() {
     assert_eq!(evaluated.stdout, "");
     assert_eq!(evaluated.code, Some(1));
 }
+
+#[test]
+fn since_reads_the_projects_repository_whatever_the_environment_names() {
+    // Arrange: a line removed in a middle commit, and another repository,
+    // without a commit, which the environment names.
+    let sandbox = committed();
+    let base = sandbox.head();
+    let records = sandbox.records("alice");
+    let lines = lines_of(&records);
+    write_lines(&records, &lines[1..]);
+    let removing = sandbox.commit("a record removed");
+    sandbox.accept(&sandbox.project(), "bob", "leaf");
+    sandbox.commit("a record of bob");
+    let other = sandbox.root().join("other");
+    fs::create_dir(&other).expect("the directory creates");
+    let template = format!("--template={}", sandbox.root().join("template").display());
+    sandbox.git(&other, &["init", "--quiet", &template, "."]);
+
+    // Act
+    let output = sandbox
+        .inka(&sandbox.project())
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_WORK_TREE", &other)
+        .args(["eval", ".", "--since", &base])
+        .output()
+        .expect("inka runs");
+
+    // Assert: the range is the project's, and the commit is named.
+    Evaluated {
+        code: output.status.code(),
+        stdout: String::from_utf8(output.stdout).expect("the report is UTF-8"),
+        stderr: String::from_utf8(output.stderr).expect("the findings are UTF-8"),
+    }
+    .stopped_on(&[removed_by("alice.jsonl", 1, &base, &removing)]);
+}
+
+#[test]
+fn since_is_an_error_when_the_commit_at_head_cannot_be_read() {
+    // Arrange: two commits, and the second taken out of the repository.
+    let sandbox = committed();
+    let base = sandbox.git(&sandbox.repo(), &["rev-parse", "HEAD"]);
+    sandbox.accept(&sandbox.project(), "alice", "root");
+    sandbox.commit("one more record");
+    let head = sandbox.git(&sandbox.repo(), &["rev-parse", "HEAD"]);
+    let object = sandbox
+        .repo()
+        .join(".git")
+        .join("objects")
+        .join(&head[..2])
+        .join(&head[2..]);
+    let mut permissions = fs::metadata(&object)
+        .expect("the object is there")
+        .permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    fs::set_permissions(&object, permissions).expect("the permissions set");
+    fs::remove_file(&object).expect("the object removes");
+
+    // Act / Assert: an error, where the check of one step warns.
+    sandbox.refused_since(
+        &sandbox.project(),
+        &base,
+        &format!("the records cannot be checked since `{base}`: the commit at HEAD cannot be read"),
+    );
+}
+
+// A name that is not UTF-8 is one a file system of Linux takes; those of
+// macOS and Windows do not.
+#[cfg(target_os = "linux")]
+#[test]
+fn since_checks_a_project_under_a_directory_whose_name_is_not_utf8() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    // Arrange: a commit that removes a record line.
+    let sandbox = Sandbox::new();
+    let project = sandbox
+        .repo()
+        .join(OsString::from_vec(b"argu\xffed".to_vec()));
+    write_project(&project);
+    sandbox.accept(&project, "alice", "leaf");
+    sandbox.accept(&project, "alice", "other");
+    let base = sandbox.commit("the project");
+    let records = project.join("records").join("alice.jsonl");
+    let lines = lines_of(&records);
+    write_lines(&records, &lines[1..]);
+    let removing = sandbox.commit("a record removed");
+
+    // Act / Assert
+    sandbox.refused_since(
+        &project,
+        &base,
+        &removed_by("alice.jsonl", 1, &base, &removing),
+    );
+}

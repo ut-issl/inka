@@ -471,8 +471,11 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   - ``error: the records cannot be checked since `main`: it is not an ancestor of HEAD``
   - ``error: the records cannot be checked since `main`: commit 3c4d5e6 or a parent of it cannot be read``。
     範囲の手前まで届いていない浅い clone がこれにあたる
+  - ``error: the records cannot be checked since `main`: the commit at HEAD cannot be read``
   - ``error: the records cannot be checked since `main`: the project is not in a git repository``
   - ``error: the records cannot be checked since `main`: `git` cannot be run``
+- 範囲は、1 段の検査と同じように読む。プロジェクトのディレクトリが属するリポジトリから読み、作業ツリーの
+  `records/` が何になっていても、`GIT_DIR` やそれに類する変数が何を指していても変わらない。
 - 範囲に問題がなければ、範囲については何も出力せず、評価が続く。HEAD と作業ツリーの検査もそこで行う。
   出力と終了コードは、フラグのない `inka eval` と同じである。
 - `--since` は `--json` とも `--tag` とも併用できる。このとき `inka eval --json` は、`history_check` の

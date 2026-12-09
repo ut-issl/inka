@@ -466,8 +466,11 @@ This is what CI runs over the commits of a pull request, on a full clone:
   - ``error: the records cannot be checked since `main`: it is not an ancestor of HEAD``
   - ``error: the records cannot be checked since `main`: commit 3c4d5e6 or a parent of it cannot be read``,
     as in a shallow clone that does not reach back over the range
+  - ``error: the records cannot be checked since `main`: the commit at HEAD cannot be read``
   - ``error: the records cannot be checked since `main`: the project is not in a git repository``
   - ``error: the records cannot be checked since `main`: `git` cannot be run``
+- The range is read as the one step is: in the repository the project directory is in, whatever
+  `records/` is in the working tree and whatever `GIT_DIR` and the variables like it name.
 - When the range is clean nothing is printed for it, and the evaluation follows with its own check of HEAD
   and the working tree: the output and the exit code are those of `inka eval` without the flag.
 - `--since` goes with `--json` and with `--tag`. `inka eval --json` then has `history_range`, after
