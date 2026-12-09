@@ -236,10 +236,15 @@ A key means one thing wherever it is offered.
 `[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >`.
 
 - A prompt that asks for something to be typed — a comment, the node of a reattachment, the id, the text and
-  the phase of a defeater — offers no keys: `q` there is what was typed. What ends such a prompt without
-  an answer is an empty line where something is required — a comment that must be given, the node, the id of
-  a defeater — which is said, as in `no id given; skipped`, and the end of the input. Nothing is recorded
-  for it.
+  the phase of a defeater — offers no keys: `q` there is what was typed. What an empty line does depends
+  on the prompt:
+  - a comment that is required is asked for again, with the reason it is required, as in
+    `a release must say why`. Only the end of the input ends that prompt, with `no comment given; skipped`;
+  - the node of a reattachment and the id of a defeater are cancelled by it, which is said:
+    `no node given; skipped`, `no id given; skipped`;
+  - the text of a defeater is ended by it, and the phase is none with it.
+
+  Nothing is recorded for a prompt that ends without an answer.
 
 - Not resolved records a hold, and Place hold does: each asks for the reason.
 - A target the reviewer has judged as it reads now is shown with that judgement — `your judgement: accept` —
@@ -284,19 +289,24 @@ A key means one thing wherever it is offered.
   error names it as changed meanwhile.
 - So three things are not covered. A crash or a loss of power between two replacements leaves the earlier
   ones written. The putting back can itself fail. And a file can have been changed meanwhile. In the last
-  two the error names each file that was left and which of the two it is, and the walk adds what that means
-  for the defeater:
-  - the source was left as the write made it: the defeater is in the source without its hold, and, for one
-    written from a hold, that hold is unreleased. `inka check` fails on the defeater as one that is not
-    registered, and names it; the next session registers it, with a hold that is that session's and carries
-    the comment `registered from source`. The hold left unreleased is released by hand, with a reason:
-    `inka review --release <hold> --comment <text>`. A crash leaves this state too, with nothing said.
-  - only files of the record store were left — a stored view that no record names: the source was put back
-    and the defeater is not in it. A hold it was to be written from stands and is not to be released for
-    it: the conversion, or the raising, can be tried again.
-  - the source was changed by something else and left as found: whether the defeater is in it is what
-    `inka check` says. If the check names it as not registered, it is, and the first case applies; if not,
-    the second does.
+  two the error names each file that was left and how: left as this write made it, which was read and
+  compared; changed by something else meanwhile and left as found; or not readable, so that what it holds is
+  not known. The walk adds a note, which claims of the source only what the error establishes:
+  - when no file outside the record store was left, the source was put back and the defeater is not in it.
+    A hold it was to be written from stands, and the conversion, or the raising, can be tried again;
+  - when the source was left as the write made it, the defeater is in it, without its records;
+  - when the source was changed by something else, or could not be read, the note says that it is not
+    known whether the defeater is in it, and that the source is to be looked at: is the defeater there,
+    and is it listed under `defeaters:` of the node it was to argue against.
+- Whenever the defeater may be in the source, what follows is conditional and in one order, and the note
+  gives each command with `--as <name>`: run `inka check`; start `inka review`, which registers a defeater
+  that is not registered; see with `inka review --list` that a hold is in force on the new defeater, and
+  place one by hand when none is; and release the hold the defeater was to be written from only then, with
+  a reason. The release is never the first step: a defeater of the same kind and view hash under the same
+  node counts as registered already — also by a hold that was released — so a session does not always
+  place a hold on the new one, and `inka check` does not always name it. Releasing the old hold before a
+  hold is in force on the defeater would leave the objection held by nothing. A crash leaves the same
+  state, with nothing said.
 - What is printed is `wrote defeater fiat:<id> on <kind>:<id>`, then a line for each record.
 - A defeater that cannot be written as it was typed — an id that is taken or is no identifier — writes
   nothing, is said, and is not a failure: the target is shown again. When it was to be written from a hold,

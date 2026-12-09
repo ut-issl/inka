@@ -167,6 +167,9 @@ struct Walk<'a, 's, 'i, O, E> {
     failed: usize,
     /// Set when the project could not be read again: the session ends.
     lost: bool,
+    /// Set when a defeater was written on the target on screen, until the
+    /// target is shown again.
+    edited: bool,
     /// The holds that failed the overall result when the session started
     /// and were asked about then, by identifier.
     asked_at_start: HashSet<String>,
@@ -233,6 +236,7 @@ pub(super) fn run(
         recorded: 0,
         failed: 0,
         lost: false,
+        edited: false,
         asked_at_start: HashSet::new(),
         readings: 0,
         placed: HashSet::new(),
@@ -786,6 +790,10 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     writeln!(self.out, "{}", line_v2(record, screen))?;
                 }
                 self.recorded += 1;
+                // The node it was written on reads differently now: it is
+                // shown once more, also when nothing is left to decide on
+                // it as it reads.
+                self.edited = true;
                 self.read()?;
                 Ok(if self.lost {
                     Tried::Lost
@@ -798,7 +806,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 Ok(Tried::GivenUp)
             }
             Err(error) => {
-                let left = left_by(&error, &raise, &self.reading.store);
+                let left = left_by(&error, &raise, &self.reading.store, &self.request.approver);
                 let tried = self.not_recorded(&error)?;
                 if let Some(left) = left {
                     writeln!(self.err, "{left}")?;
@@ -1373,7 +1381,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         );
         // With `--all` a target the reviewer has judged is shown too, and
         // one the reading lists as blocked is not: no record is taken on it.
-        let offered = queued.is_some() || (all && self.blocked(id).is_none());
+        // So is, once, a target a defeater was just written on: its view
+        // is another, and may be one the reviewer's judgement on an
+        // identical node elsewhere already covers.
+        let edited = std::mem::take(&mut self.edited);
+        let offered = queued.is_some() || ((all || edited) && self.blocked(id).is_none());
         let Some((node, data)) = found.filter(|_| offered) else {
             if let Some(node) = view.node(id) {
                 writeln!(self.out, "{}", settled_line(node.mode, id, screen))?;
@@ -1509,73 +1521,77 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
 /// A write that fails puts back the files it had replaced, and then nothing
 /// of it remains: the error says that nothing was written, and there is
 /// nothing to add. When not all of it was put back, the error names the
-/// files that were left, and what follows depends on whether the source is
-/// among them — the one file of the write that is not in the record store
-/// `store`:
+/// files that were left, and says of each how it was left. The note adds
+/// what to do, and claims of the source only what the error establishes:
 ///
-/// - left as the write made it, the source holds the defeater, without its
-///   records, which were to follow it. A hold it was written from is then
-///   to be released by hand;
-/// - changed by something else meanwhile and left as found, the source may
-///   or may not hold it, which `inka check` tells;
-/// - put back, the source does not hold it: only files of the record store
-///   were left, a stored view that no record names. A hold it was to be
-///   written from stands, and is not to be released for a defeater that is
-///   not there.
+/// - no file outside the record store `store` was left: the source was put
+///   back, and the defeater is not in it;
+/// - the source was left as the write made it, which was read and compared:
+///   the defeater is in it;
+/// - the source was changed by something else, or could not be read: what
+///   is in it is not known, and the reviewer is told to look.
+///
+/// Whenever the source may hold the defeater, the steps are conditional and
+/// in one order: look at the source, run the check, start a session, and
+/// release the hold the defeater was to be written from only once a hold is
+/// in force on the new defeater. A defeater of the same kind and view hash
+/// under the same node may count as registered already, so a session does
+/// not always place one, and the check does not always name it.
 pub(super) fn left_by(
     error: &DecideError,
     raise: &core_review::Raise,
     store: &Path,
+    approver: &str,
 ) -> Option<String> {
-    let DecideError::Store(inka_core::approvals::StoreError::WriteLeft { left, changed, .. }) =
-        error
+    let DecideError::Store(inka_core::approvals::StoreError::WriteLeft {
+        left,
+        changed,
+        unread,
+        ..
+    }) = error
     else {
         return None;
     };
     let id = sanitize(&raise.id);
+    let on = sanitize(&raise.on);
+    let name = sanitize(approver);
     let of_the_source = |paths: &[PathBuf]| paths.iter().any(|path| !path.starts_with(store));
-    let release = |hold: RecordId| format!("`inka review --release {hold} --comment <why>`");
-    Some(if of_the_source(left) {
-        let unreleased = raise.from_hold.map_or_else(String::new, |hold| {
-            format!(
-                "; the hold {hold} it was written from is not released: release it with {}",
-                release(hold)
-            )
-        });
+    if !of_the_source(left) && !of_the_source(changed) && !of_the_source(unread) {
+        let next = match raise.from_hold {
+            Some(hold) => format!(
+                "the hold {hold} it was to be written from stands, and the conversion can be \
+                 tried again"
+            ),
+            None => "it can be raised again".to_owned(),
+        };
+        return Some(format!(
+            "note: the source was put back, and the defeater `{id}` is not in it: the files \
+             named above are of the record store, and no record names them; {next}"
+        ));
+    }
+    let source = if of_the_source(left) {
         format!(
-            "note: the defeater `{id}` is in the source without its records: `inka check` names \
-             it as not registered, and the next session registers it{unreleased}"
-        )
-    } else if of_the_source(changed) {
-        let (then, otherwise) = raise.from_hold.map_or_else(
-            || (String::new(), ", and it can be raised again".to_owned()),
-            |hold| {
-                (
-                    format!(
-                        ", and the hold {hold} it was written from is then released with {}",
-                        release(hold)
-                    ),
-                    ": the hold stands, and the conversion can be tried again".to_owned(),
-                )
-            },
-        );
-        format!(
-            "note: the source was changed by something else while the defeater `{id}` was \
-             written, and was left as found: run `inka check`; if it names the defeater as not \
-             registered, the next session registers it{then}; if it does not, the defeater is \
-             not in the source{otherwise}"
+            "the source was left as this write made it, with the defeater `{id}` in it and \
+             without its records"
         )
     } else {
-        let next = if raise.from_hold.is_some() {
-            "the hold it was to be written from stands, and the conversion can be tried again"
-        } else {
-            "it can be raised again"
-        };
         format!(
-            "note: the defeater `{id}` is not in the source: what was left is in the record \
-             store, and no record names it; {next}"
+            "whether the defeater `{id}` is in the source is not known: look at it, and see \
+             that the defeater is there and is listed under `defeaters:` of `{on}`"
         )
-    })
+    };
+    let released = raise.from_hold.map_or_else(String::new, |hold| {
+        format!(
+            "; release the hold {hold} it was to be written from only once a hold is in force \
+             on `{id}`, with `inka review --as {name} --release {hold} --comment <why>`"
+        )
+    });
+    Some(format!(
+        "note: {source}. If it is there: run `inka check`; start `inka review --as {name}`, \
+         which registers a defeater that is not registered; see with `inka review --as {name} \
+         --list` that a hold is in force on `{id}`, and if none is, place one with `inka \
+         review --as {name} {id} --hold --comment <why>`{released}"
+    ))
 }
 
 /// What step 1 showed of a target, for the steps that follow.

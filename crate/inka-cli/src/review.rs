@@ -4785,7 +4785,7 @@ fiat leaf {
     }
 
     #[test]
-    fn a_write_that_was_not_all_put_back_tells_the_reviewer_what_is_left_and_what_to_do() {
+    fn a_write_that_was_not_all_put_back_tells_the_reviewer_only_what_is_known() {
         use inka_core::approvals::StoreError;
 
         let raise = |from_hold: Option<&str>| core_review::Raise {
@@ -4796,98 +4796,104 @@ fiat leaf {
             from_hold: from_hold.map(|id| id.parse().expect("an identifier")),
         };
         let store = Path::new("project/records");
-        let failed = |left: &[&str], changed: &[&str]| {
+        let failed = |left: &[&str], changed: &[&str], unread: &[&str]| {
+            let paths = |named: &[&str]| named.iter().map(PathBuf::from).collect();
             DecideError::Store(StoreError::WriteLeft {
                 path: "project/records/alice.jsonl".into(),
                 source: std::io::Error::other("the disk is full"),
-                left: left.iter().map(PathBuf::from).collect(),
-                changed: changed.iter().map(PathBuf::from).collect(),
+                left: paths(left),
+                changed: paths(changed),
+                unread: paths(unread),
             })
         };
         let hold = format!("sha256:{}", "a".repeat(64));
         let said = |error: &DecideError, from_hold: bool| {
-            walk::left_by(error, &raise(from_hold.then_some(hold.as_str())), store)
-                .expect("something was left")
+            walk::left_by(
+                error,
+                &raise(from_hold.then_some(hold.as_str())),
+                store,
+                "alice",
+            )
+            .expect("something was left")
         };
+        let source = "project/argument/arg.inka";
+        let view = "project/records/views/abc.json";
+        // What to do while the defeater may be in the source: always in
+        // this order, and always conditional.
+        let steps = "If it is there: run `inka check`; start `inka review --as alice`, which \
+                     registers a defeater that is not registered; see with `inka review --as \
+                     alice --list` that a hold is in force on `leaf_is_assumed`, and if none \
+                     is, place one with `inka review --as alice leaf_is_assumed --hold \
+                     --comment <why>`";
+        let release = format!(
+            "; release the hold {hold} it was to be written from only once a hold is in force \
+             on `leaf_is_assumed`, with `inka review --as alice --release {hold} --comment <why>`"
+        );
 
         // A write that was put back leaves nothing to say beyond its error.
         let put_back = DecideError::Store(StoreError::Write {
             path: "project/records/alice.jsonl".into(),
             source: std::io::Error::other("the disk is full"),
         });
-        assert_eq!(walk::left_by(&put_back, &raise(None), store), None);
+        assert_eq!(walk::left_by(&put_back, &raise(None), store, "alice"), None);
         assert!(put_back.to_string().ends_with("; nothing was written"));
 
-        // The source left as the write made it holds the defeater: it is
-        // named, and the hold it was written from is to be released.
-        let source = failed(&["project/argument/arg.inka"], &[]);
+        // The source left as the write made it, which was read and
+        // compared: the defeater is in it. The release is conditional.
+        let known = failed(&[source], &[], &[]);
         assert_eq!(
-            said(&source, false),
-            "note: the defeater `leaf_is_assumed` is in the source without its records: `inka \
-             check` names it as not registered, and the next session registers it"
-        );
-        assert_eq!(
-            said(&source, true),
+            said(&known, false),
             format!(
-                "note: the defeater `leaf_is_assumed` is in the source without its records: \
-                 `inka check` names it as not registered, and the next session registers it; \
-                 the hold {hold} it was written from is not released: release it with `inka \
-                 review --release {hold} --comment <why>`"
-            )
-        );
-        assert!(
-            source.to_string().contains(
-                "what was written before could not all be put back, and these are left as this \
-                 write made them: project/argument/arg.inka"
-            ),
-            "{source}"
-        );
-
-        // Only a stored view left: the source was put back, and no defeater
-        // is in it. Nothing tells the reviewer to release the hold.
-        let view = failed(&["project/records/views/abc.json"], &[]);
-        assert_eq!(
-            said(&view, true),
-            "note: the defeater `leaf_is_assumed` is not in the source: what was left is in the \
-             record store, and no record names it; the hold it was to be written from stands, \
-             and the conversion can be tried again"
-        );
-        assert!(!said(&view, true).contains("--release"));
-        assert_eq!(
-            said(&view, false),
-            "note: the defeater `leaf_is_assumed` is not in the source: what was left is in the \
-             record store, and no record names it; it can be raised again"
-        );
-
-        // The source changed by something else meanwhile: whether it holds
-        // the defeater is for the check to say, and the release follows
-        // only from that.
-        let edited = failed(&[], &["project/argument/arg.inka"]);
-        assert_eq!(
-            said(&edited, true),
-            format!(
-                "note: the source was changed by something else while the defeater \
-                 `leaf_is_assumed` was written, and was left as found: run `inka check`; if it \
-                 names the defeater as not registered, the next session registers it, and the \
-                 hold {hold} it was written from is then released with `inka review --release \
-                 {hold} --comment <why>`; if it does not, the defeater is not in the source: \
-                 the hold stands, and the conversion can be tried again"
+                "note: the source was left as this write made it, with the defeater \
+                 `leaf_is_assumed` in it and without its records. {steps}"
             )
         );
         assert_eq!(
-            said(&edited, false),
-            "note: the source was changed by something else while the defeater \
-             `leaf_is_assumed` was written, and was left as found: run `inka check`; if it \
-             names the defeater as not registered, the next session registers it; if it does \
-             not, the defeater is not in the source, and it can be raised again"
+            said(&known, true),
+            format!(
+                "note: the source was left as this write made it, with the defeater \
+                 `leaf_is_assumed` in it and without its records. {steps}{release}"
+            )
         );
-        assert!(
-            edited.to_string().ends_with(
-                "these were changed by something else meanwhile and are left as found: \
-                 project/argument/arg.inka"
-            ),
-            "{edited}"
-        );
+
+        // The source changed by something else, or not read back: what is
+        // in it is not claimed, and the reviewer is told to look.
+        for unknown in [
+            failed(&[], &[source], &[]),
+            failed(&[], &[], &[source]),
+            failed(&[view], &[], &[source]),
+        ] {
+            assert_eq!(
+                said(&unknown, true),
+                format!(
+                    "note: whether the defeater `leaf_is_assumed` is in the source is not \
+                     known: look at it, and see that the defeater is there and is listed under \
+                     `defeaters:` of `leaf`. {steps}{release}"
+                )
+            );
+        }
+
+        // Only files of the store left: the source was put back, and no
+        // defeater is in it. Nothing tells the reviewer to release a hold.
+        for stored in [failed(&[view], &[], &[]), failed(&[], &[], &[view])] {
+            assert_eq!(
+                said(&stored, true),
+                format!(
+                    "note: the source was put back, and the defeater `leaf_is_assumed` is not \
+                     in it: the files named above are of the record store, and no record names \
+                     them; the hold {hold} it was to be written from stands, and the conversion \
+                     can be tried again"
+                )
+            );
+            assert!(!said(&stored, true).contains("--release"));
+            assert!(said(&stored, false).ends_with("; it can be raised again"));
+        }
+        // Whatever the case, a release is never told without its condition.
+        for error in [known, failed(&[], &[source], &[])] {
+            let told = said(&error, true);
+            let (before, _) = told.split_once("--release").expect("the command");
+            assert!(before.contains("only once a hold is in force"), "{told}");
+        }
     }
 
     // --- What the reading in hand says before a record is made --------------------
@@ -5821,6 +5827,58 @@ fiat leaf {
         assert_eq!(
             changed_on("alice", dir.path(), "leaf"),
             ["until: was none, is now `none`"]
+        );
+    }
+
+    #[test]
+    fn a_node_a_defeater_was_written_on_is_shown_again_though_nothing_is_left_to_decide_on_it() {
+        // Arrange: `one` is argued against by a defeater, and `two` says
+        // the same as `one` and is not. Alice has accepted `one`.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters:\n        one,\n        two\n}\n\n\
+             fiat one {\n    ```\n    taken as given\n    ```\n    defeaters: doubt\n}\n\n\
+             fiat doubt {\n    ```\n    nothing shows it\n    ```\n}\n\n\
+             fiat two {\n    ```\n    taken as given\n    ```\n}\n",
+        );
+        record_from_elsewhere(
+            dir.path(),
+            "alice",
+            inka_core::recording::Operation::Approve {
+                target: "one".to_owned(),
+                comment: None,
+            },
+            "2026-11-02T00:00:00Z",
+        );
+
+        // Act: she passes the doubt and its hold; on `two` she raises a
+        // defeater that says what the doubt says. `two` then reads as
+        // `one` does, which she has accepted.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            &format!(
+                "s\ns\nd\nsecond_doubt\nnothing shows it\n\n\n{}",
+                "s\n".repeat(6)
+            ),
+        );
+
+        // Assert: nothing is left to decide on `two`; it is shown once
+        // more all the same, with the defeater in it and her judgement.
+        assert!(
+            transcript.contains("wrote defeater fiat:second_doubt on fiat:two\n"),
+            "{transcript}"
+        );
+        let (_, after) = transcript
+            .split_once("wrote defeater fiat:second_doubt on fiat:two\n")
+            .expect("the defeater is written");
+        let (_, again) = after
+            .split_once("] fiat:two ──")
+            .unwrap_or_else(|| panic!("`two` is shown again in:\n{transcript}"));
+        assert!(again.contains("second_doubt"), "{transcript}");
+        assert!(again.contains("your judgement: accept"), "{transcript}");
+        assert!(
+            !after.contains("fiat:two needs no decision any more"),
+            "{transcript}"
         );
     }
 }

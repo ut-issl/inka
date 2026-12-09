@@ -308,15 +308,21 @@ pub fn record<S: Storage>(
 /// leaves the earlier ones written. So does a putting back that fails
 /// itself. And a file that something else changed after it was replaced is
 /// not put back over that change. The error names what was left in the
-/// last two, and which of them it is ([`StoreError::WriteLeft`]).
+/// last two, and how: as the write made it, changed by something else, or
+/// not readable ([`StoreError::WriteLeft`]).
 ///
 /// For a defeater, the file of `beside` left as it was written is a block
 /// in the source with no hold on it, and, for one written from a hold,
-/// that hold unreleased. It is found and mended by what comes next: `inka
-/// check` fails on the defeater as one that is not registered, the next
-/// session registers it with a hold of its own, and the hold left
-/// unreleased is released by hand. When only a stored view was left, the
-/// source was put back: there is no defeater, and the hold stands.
+/// that hold unreleased. `inka check` fails on a defeater that is not
+/// registered and the next session registers it — unless a hold of its
+/// kind and view hash already names the node that lists it, in which case
+/// neither happens. So the hold it was written from is to be released only
+/// once a hold is seen to be in force on the defeater, placed by hand if
+/// need be. When only files of the store were left, the source was put
+/// back: there is no defeater, and the hold stands.
+///
+/// A path of `beside` under `records_dir` is refused: the files of the
+/// store are written by this function alone.
 ///
 /// # Errors
 ///
@@ -339,7 +345,17 @@ pub fn record_beside<S: Storage>(
     // what it had read.
     let _one_at_a_time = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
 
-    // Before anything else: a view is stored under the hash it has.
+    // Before anything else: what is written beside the records is not of
+    // the store. A file of the store handed over here would stand in for
+    // what this function writes there — a view it then does not check, a
+    // record file it then does not append to.
+    if let Some((path, _)) = beside
+        .iter()
+        .find(|(path, _)| path.starts_with(records_dir))
+    {
+        return Err(StoreError::InTheStore { path: path.clone() });
+    }
+    // A view is stored under the hash it has.
     for (hash, view) in views {
         let mismatched = |message: String| StoreError::MismatchedView {
             path: view_file(records_dir, *hash),
@@ -413,11 +429,13 @@ pub fn record_beside<S: Storage>(
                 source,
                 left,
                 changed,
+                unread,
             } => StoreError::WriteLeft {
                 path,
                 source,
                 left,
                 changed,
+                unread,
             },
         })
 }
