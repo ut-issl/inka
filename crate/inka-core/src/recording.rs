@@ -54,7 +54,9 @@ pub enum Operation {
         target: String,
         comment: Option<String>,
     },
-    /// Refuses that agreement, and says why.
+    /// Refuses that agreement, and says why. When the text of the node
+    /// stands in other places — nodes of the same kind and view hash under
+    /// other nodes — a hold is written for each of them, in the same write.
     Hold {
         target: String,
         comment: Option<String>,
@@ -257,6 +259,67 @@ impl<S> State<'_, S> {
         } else {
             Err(Refusal::AlreadyReleased { id })
         }
+    }
+
+    /// `hold`, which was just made on the node it is addressed to, with a
+    /// hold for each other place its text stands: each other node of the
+    /// same kind and view hash that is listed by a node none of the holds
+    /// before it names. Each is addressed to its own node and records that
+    /// node's own ancestry; the approver, the comment and the instant are
+    /// those of `hold`.
+    ///
+    /// A hold is in force on every node of its kind and view hash, and
+    /// reaches what lists a node that is taken away only through the
+    /// ancestry it recorded, which is that of the node it is addressed to.
+    /// With one record, a twin under another node could be removed and
+    /// nothing would land on the node that lost it. A node without such a
+    /// twin gets the one record, as it is. A twin under the same node as
+    /// one already named gets none: that node still lists the text while
+    /// either stays. A twin no objective reaches is on no side and takes
+    /// no record.
+    ///
+    /// Twins that appear after the hold was placed are not covered: no
+    /// record is written for them later.
+    fn for_each_place(
+        &self,
+        hold: Record,
+        comment: Option<&String>,
+    ) -> Result<Vec<Record>, DecideError> {
+        let hash = hold.view_hash();
+        let kind = hold.target().kind();
+        let mut holds = vec![hold];
+        for node in &self.view.nodes {
+            let is_twin = node.mode == kind
+                && node.side.is_some()
+                && holds.iter().all(|hold| hold.target().id() != node.id)
+                && current_local(self.view, node, self.evidence)
+                    .is_ok_and(|local| local.view_hash() == hash);
+            if !is_twin {
+                continue;
+            }
+            let named = |lister: &str| {
+                holds.iter().any(|hold| {
+                    hold.ancestors()
+                        .iter()
+                        .any(|[from, to]| from == lister && to == hold.target().id())
+                })
+            };
+            let elsewhere = self
+                .view
+                .edges
+                .iter()
+                .any(|edge| edge.child == node.id && !named(&edge.parent));
+            if elsewhere {
+                let (twin, _) = self.judgement(
+                    &node.id,
+                    Some(Label::Hold),
+                    comment.cloned(),
+                    Expected::default(),
+                )?;
+                holds.push(twin);
+            }
+        }
+        Ok(holds)
     }
 
     fn node(&self, target: &str) -> Result<&ViewNode, DecideError> {
@@ -525,8 +588,11 @@ pub fn apply<S: Storage>(
         }
         Operation::Hold { target, comment } => {
             let (record, stored) =
-                state.judgement(&target, Some(Label::Hold), comment, expected)?;
-            (vec![(record.view_hash(), stored)], vec![record])
+                state.judgement(&target, Some(Label::Hold), comment.clone(), expected)?;
+            // One view, which the holds for the other places of the text
+            // share with this one.
+            let holds = state.for_each_place(record, comment.as_ref())?;
+            (vec![(holds[0].view_hash(), stored)], holds)
         }
         Operation::Abstain { target, comment } => {
             let (record, stored) =

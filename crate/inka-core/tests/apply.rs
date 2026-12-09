@@ -1166,6 +1166,111 @@ fn a_hold_whose_stored_view_cannot_be_used_is_kept_on_the_page_with_no_text() {
     );
 }
 
+// --- A hold for each place its text stands ------------------------------------------
+
+/// Two objectives, `p` resting on `first` and `q` on `second`, which say the
+/// same thing, and `r` resting on `alone`.
+const TWINS: &str = "objective p {\n    ```\n    the first claim\n    ```\n    supporters: first\n}\n\n\
+     objective q {\n    ```\n    the second claim\n    ```\n    supporters: second\n}\n\n\
+     objective r {\n    ```\n    the third claim\n    ```\n    supporters: alone\n}\n\n\
+     fiat first {\n    ```\n    taken as given\n    ```\n}\n\n\
+     fiat second {\n    ```\n    taken as given\n    ```\n}\n\n\
+     fiat alone {\n    ```\n    given on its own\n    ```\n}\n";
+
+/// The identifiers of the holds the page gives on the node `id`.
+fn holds_on(storage: &InMemory, id: &str) -> Vec<String> {
+    node(&page(storage, "carol"), id)["holds"]
+        .as_array()
+        .expect("a node of format 2 lists its holds")
+        .iter()
+        .map(|hold| hold["id"].as_str().expect("an identifier").to_owned())
+        .collect()
+}
+
+#[test]
+fn a_hold_is_recorded_for_each_place_its_text_stands_so_that_no_parent_can_drop_it_unseen() {
+    // Arrange: `first` and `second` have one kind and view hash, under two
+    // parents.
+    let storage = project(2, TWINS);
+
+    // Act: bob holds `first`.
+    let written = taken(&storage, "bob", hold("first", "not given"), 1);
+
+    // Assert: a hold for each of the two, in one write: each addressed to
+    // its node with the ancestry of that node, and otherwise the same.
+    let targets: Vec<String> = written
+        .iter()
+        .map(|record| record.target().to_string())
+        .collect();
+    assert_eq!(targets, ["fiat:first", "fiat:second"]);
+    assert_eq!(
+        written[0].ancestors(),
+        [["p".to_owned(), "first".to_owned()]]
+    );
+    assert_eq!(
+        written[1].ancestors(),
+        [["q".to_owned(), "second".to_owned()]]
+    );
+    for record in &written {
+        assert_eq!(record.label(), Label::Hold);
+        assert_eq!(record.approver(), "bob");
+        assert_eq!(record.comment(), Some("not given"));
+        assert_eq!(record.view_hash(), written[0].view_hash());
+        assert_eq!(record.timestamp(), written[0].timestamp());
+    }
+    assert_eq!(lines(&storage, "bob").len(), 2);
+    // Both are in force on both nodes, by their text.
+    assert_eq!(holds_on(&storage, "first").len(), 2);
+    assert_eq!(holds_on(&storage, "second").len(), 2);
+
+    // Act: `q` is given another ground, and `second` is taken out.
+    storage.put(
+        Path::new(PROJECT).join("argument").join("a.inka"),
+        TWINS
+            .replace("    supporters: second\n", "    supporters: alone\n")
+            .replace(
+                "fiat second {\n    ```\n    taken as given\n    ```\n}\n\n",
+                "",
+            ),
+    );
+
+    // Assert: the hold addressed to `second` lands on `q`, which lost it;
+    // `p`, which lost nothing, carries none.
+    assert_eq!(holds_on(&storage, "q"), [written[1].id().to_string()]);
+    assert_eq!(holds_on(&storage, "p"), Vec::<String>::new());
+    assert_eq!(holds_on(&storage, "first").len(), 2);
+}
+
+#[test]
+fn a_hold_on_a_node_whose_text_stands_nowhere_else_is_the_one_record_it_always_was() {
+    // Arrange & Act
+    let storage = project(2, TWINS);
+    let written = taken(&storage, "bob", hold("alone", "not given"), 1);
+
+    // Assert: one record, addressed to the node, with its ancestry.
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].target().to_string(), "fiat:alone");
+    assert_eq!(
+        written[0].ancestors(),
+        [["r".to_owned(), "alone".to_owned()]]
+    );
+    assert_eq!(lines(&storage, "bob"), [as_line(&written[0])]);
+
+    // A twin under the same parent is a place the hold already names: the
+    // parent lists the text while either stays.
+    let together = project(
+        2,
+        &TWINS
+            .replace(
+                "    supporters: first\n",
+                "    supporters:\n        first,\n        second\n",
+            )
+            .replace("    supporters: second\n", "    supporters: alone\n"),
+    );
+    let written = taken(&together, "bob", hold("first", "not given"), 1);
+    assert_eq!(written.len(), 1, "{written:?}");
+}
+
 // --- The side that was shown ---------------------------------------------------
 
 /// `leaf` listed by the root as a supporter, which puts it on the pro side.
