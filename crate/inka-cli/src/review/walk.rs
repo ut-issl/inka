@@ -790,6 +790,16 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     writeln!(self.out, "{}", line_v2(record, screen))?;
                 }
                 self.recorded += 1;
+                // The hold on the new defeater is the reviewer's own, just
+                // placed: it is not shown to them as one that was already
+                // there. The release of a hold it was written from is no
+                // hold.
+                self.placed.extend(
+                    records
+                        .iter()
+                        .filter(|record| record.label() == Label::Hold)
+                        .map(|record| record.id().to_string()),
+                );
                 // The node it was written on reads differently now: it is
                 // shown once more, also when nothing is left to decide on
                 // it as it reads.
@@ -806,7 +816,13 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 Ok(Tried::GivenUp)
             }
             Err(error) => {
-                let left = left_by(&error, &raise, &self.reading.store, &self.request.approver);
+                let left = left_by(
+                    &error,
+                    &raise,
+                    &self.reading.store,
+                    self.project_dir,
+                    &self.request.approver,
+                );
                 let tried = self.not_recorded(&error)?;
                 if let Some(left) = left {
                     writeln!(self.err, "{left}")?;
@@ -1541,6 +1557,7 @@ pub(super) fn left_by(
     error: &DecideError,
     raise: &core_review::Raise,
     store: &Path,
+    project: &Path,
     approver: &str,
 ) -> Option<String> {
     let DecideError::Store(inka_core::approvals::StoreError::WriteLeft {
@@ -1554,7 +1571,18 @@ pub(super) fn left_by(
     };
     let id = sanitize(&raise.id);
     let on = sanitize(&raise.on);
-    let name = sanitize(approver);
+    // Every command names the project of the session, as the session was
+    // given it: run from where the session was started, none of them falls
+    // on another project.
+    let at = {
+        let shown = sanitize(&project.display().to_string());
+        if shown.contains(char::is_whitespace) {
+            format!("'{shown}'")
+        } else {
+            shown
+        }
+    };
+    let review = format!("inka review --path {at} --as {}", sanitize(approver));
     let of_the_source = |paths: &[PathBuf]| paths.iter().any(|path| !path.starts_with(store));
     if !of_the_source(left) && !of_the_source(changed) && !of_the_source(unread) {
         let next = match raise.from_hold {
@@ -1564,9 +1592,12 @@ pub(super) fn left_by(
             ),
             None => "it can be raised again".to_owned(),
         };
+        // Of the files left nothing is claimed: a record may name a view
+        // among them, and `inka check` is what says the store is sound.
         return Some(format!(
             "note: the source was put back, and the defeater `{id}` is not in it: the files \
-             named above are of the record store, and no record names them; {next}"
+             named above are of the record store, and records may name them — `inka check \
+             {at}` says whether the store is sound; {next}"
         ));
     }
     let source = if of_the_source(left) {
@@ -1583,14 +1614,14 @@ pub(super) fn left_by(
     let released = raise.from_hold.map_or_else(String::new, |hold| {
         format!(
             "; release the hold {hold} it was to be written from only once a hold is in force \
-             on `{id}`, with `inka review --as {name} --release {hold} --comment <why>`"
+             on `{id}`, with `{review} --release {hold} --comment <why>`"
         )
     });
     Some(format!(
-        "note: {source}. If it is there: run `inka check`; start `inka review --as {name}`, \
-         which registers a defeater that is not registered; see with `inka review --as {name} \
-         --list` that a hold is in force on `{id}`, and if none is, place one with `inka \
-         review --as {name} {id} --hold --comment <why>`{released}"
+        "note: {source}. If it is there: run `inka check {at}`; start `{review}`, which \
+         registers a defeater that is not registered; see with `{review} --list` that a hold \
+         is in force on `{id}`, and if none is, place one with `{review} {id} --hold --comment \
+         <why>`{released}"
     ))
 }
 

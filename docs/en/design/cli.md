@@ -284,22 +284,31 @@ A key means one thing wherever it is offered.
   view, the records. When one of them cannot be replaced, those replaced before it are put back as they
   were, so the source and the records are both there or neither is, and the walk says that nothing was
   written.
-- A file is put back only while it still holds what the write gave it. One that something else has changed
-  meanwhile — an editor that saved the source — is not overwritten: it is left as it was found, and the
-  error names it as changed meanwhile.
+- A file is put back only while it still holds what the write gave it, which is read and compared first. A
+  change the comparison finds — an editor that saved the source meanwhile — is kept: the file is left as it
+  was found, and the error names it as changed meanwhile. A save that lands after the comparison and before
+  the rename that puts the file back is not seen, and is lost; so is one that lands between the read just
+  before a file is replaced and its rename.
+- A file is written at one destination, resolved once when it is about to be replaced: a symbolic link is
+  written through, and what it leads to is named by its real path. That destination is what is read,
+  compared, replaced and put back; a link pointed elsewhere while the write runs changes none of it, and two
+  paths to one file are one destination.
 - So three things are not covered. A crash or a loss of power between two replacements leaves the earlier
   ones written. The putting back can itself fail. And a file can have been changed meanwhile. In the last
   two the error names each file that was left and how: left as this write made it, which was read and
   compared; changed by something else meanwhile and left as found; or not readable, so that what it holds is
   not known. The walk adds a note, which claims of the source only what the error establishes:
   - when no file outside the record store was left, the source was put back and the defeater is not in it.
-    A hold it was to be written from stands, and the conversion, or the raising, can be tried again;
+    A hold it was to be written from stands, and the conversion, or the raising, can be tried again. Of the
+    files left in the store the note claims nothing: a record may name a view among them, and `inka check`
+    says whether the store is sound;
   - when the source was left as the write made it, the defeater is in it, without its records;
   - when the source was changed by something else, or could not be read, the note says that it is not
     known whether the defeater is in it, and that the source is to be looked at: is the defeater there,
     and is it listed under `defeaters:` of the node it was to argue against.
 - Whenever the defeater may be in the source, what follows is conditional and in one order, and the note
-  gives each command with `--as <name>`: run `inka check`; start `inka review`, which registers a defeater
+  gives each command with the project of the session and its reviewer, `--path <project> --as <name>`, so
+  that none of them falls on another project: run `inka check`; start `inka review`, which registers a defeater
   that is not registered; see with `inka review --list` that a hold is in force on the new defeater, and
   place one by hand when none is; and release the hold the defeater was to be written from only then, with
   a reason. The release is never the first step: a defeater of the same kind and view hash under the same

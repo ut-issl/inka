@@ -4812,6 +4812,7 @@ fiat leaf {
                 error,
                 &raise(from_hold.then_some(hold.as_str())),
                 store,
+                Path::new("project"),
                 "alice",
             )
             .expect("something was left")
@@ -4820,14 +4821,15 @@ fiat leaf {
         let view = "project/records/views/abc.json";
         // What to do while the defeater may be in the source: always in
         // this order, and always conditional.
-        let steps = "If it is there: run `inka check`; start `inka review --as alice`, which \
-                     registers a defeater that is not registered; see with `inka review --as \
-                     alice --list` that a hold is in force on `leaf_is_assumed`, and if none \
-                     is, place one with `inka review --as alice leaf_is_assumed --hold \
-                     --comment <why>`";
+        let steps = "If it is there: run `inka check project`; start `inka review --path \
+                     project --as alice`, which registers a defeater that is not registered; \
+                     see with `inka review --path project --as alice --list` that a hold is in \
+                     force on `leaf_is_assumed`, and if none is, place one with `inka review \
+                     --path project --as alice leaf_is_assumed --hold --comment <why>`";
         let release = format!(
             "; release the hold {hold} it was to be written from only once a hold is in force \
-             on `leaf_is_assumed`, with `inka review --as alice --release {hold} --comment <why>`"
+             on `leaf_is_assumed`, with `inka review --path project --as alice --release \
+             {hold} --comment <why>`"
         );
 
         // A write that was put back leaves nothing to say beyond its error.
@@ -4835,7 +4837,16 @@ fiat leaf {
             path: "project/records/alice.jsonl".into(),
             source: std::io::Error::other("the disk is full"),
         });
-        assert_eq!(walk::left_by(&put_back, &raise(None), store, "alice"), None);
+        assert_eq!(
+            walk::left_by(
+                &put_back,
+                &raise(None),
+                store,
+                Path::new("project"),
+                "alice"
+            ),
+            None
+        );
         assert!(put_back.to_string().ends_with("; nothing was written"));
 
         // The source left as the write made it, which was read and
@@ -4880,17 +4891,59 @@ fiat leaf {
                 said(&stored, true),
                 format!(
                     "note: the source was put back, and the defeater `leaf_is_assumed` is not \
-                     in it: the files named above are of the record store, and no record names \
-                     them; the hold {hold} it was to be written from stands, and the conversion \
-                     can be tried again"
+                     in it: the files named above are of the record store, and records may name \
+                     them — `inka check project` says whether the store is sound; the hold \
+                     {hold} it was to be written from stands, and the conversion can be tried \
+                     again"
                 )
             );
             assert!(!said(&stored, true).contains("--release"));
             assert!(said(&stored, false).ends_with("; it can be raised again"));
         }
-        // Whatever the case, a release is never told without its condition.
-        for error in [known, failed(&[], &[source], &[])] {
-            let told = said(&error, true);
+    }
+
+    #[test]
+    fn the_commands_of_the_note_name_the_project_and_never_release_first() {
+        use inka_core::approvals::StoreError;
+
+        let hold = format!("sha256:{}", "a".repeat(64));
+        let raise = core_review::Raise {
+            on: "leaf".to_owned(),
+            id: "leaf_is_assumed".to_owned(),
+            description: "text".to_owned(),
+            until: None,
+            from_hold: Some(hold.parse().expect("an identifier")),
+        };
+        let store = Path::new("my project/records");
+        let said = |left: &[&str], unread: &[&str]| {
+            let paths = |named: &[&str]| named.iter().map(PathBuf::from).collect();
+            let error = DecideError::Store(StoreError::WriteLeft {
+                path: "my project/records/alice.jsonl".into(),
+                source: std::io::Error::other("the disk is full"),
+                left: paths(left),
+                changed: Vec::new(),
+                unread: paths(unread),
+            });
+            walk::left_by(&error, &raise, store, Path::new("my project"), "alice")
+                .expect("something was left")
+        };
+        let source = "my project/argument/arg.inka";
+
+        for told in [said(&[source], &[]), said(&[], &[source])] {
+            // A project whose path has a space in it is named in quotes,
+            // in every command.
+            assert!(
+                told.contains("`inka review --path 'my project' --as alice --list`"),
+                "{told}"
+            );
+            assert!(told.contains("`inka check 'my project'`"), "{told}");
+            assert_eq!(
+                told.matches("inka review").count(),
+                told.matches("inka review --path 'my project' --as alice")
+                    .count(),
+                "{told}"
+            );
+            // A release is never told without its condition before it.
             let (before, _) = told.split_once("--release").expect("the command");
             assert!(before.contains("only once a hold is in force"), "{told}");
         }
@@ -5879,6 +5932,39 @@ fiat leaf {
         assert!(
             !after.contains("fiat:two needs no decision any more"),
             "{transcript}"
+        );
+    }
+
+    #[test]
+    fn the_hold_a_raise_records_is_not_shown_to_its_reviewer_as_one_that_was_there() {
+        // Arrange
+        let dir = project_of_format_2(CLAIM);
+
+        // Act: with `--all`, alice raises a defeater on the leaf; the walk
+        // then comes to the new defeater, which carries the hold the raise
+        // recorded. She skips whatever is asked.
+        let (outcome, transcript, err) = session(
+            "alice",
+            dir.path(),
+            true,
+            &format!(
+                "d\nleaf_is_assumed\nnothing shows it\n\n\n{}",
+                "s\n".repeat(8)
+            ),
+        );
+
+        // Assert: the defeater is walked, and her own hold on it, placed a
+        // moment ago, is not offered to her for a release or an abstain.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains("] fiat:leaf_is_assumed ──"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("\n  hold sha256:"), "{transcript}");
+        assert!(!transcript.contains(HOLD_PROMPT), "{transcript}");
+        assert_eq!(
+            holders_of(dir.path(), "leaf_is_assumed"),
+            [("alice".to_owned(), "raised in review".to_owned())]
         );
     }
 }
