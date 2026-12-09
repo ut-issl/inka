@@ -484,6 +484,67 @@ impl<S> State<'_, S> {
         Ok(())
     }
 
+    /// A reattachment of the hold `hold` to the node `to`: the new hold,
+    /// for each place the text of the destination stands, and the release
+    /// of the old one, with the view to store.
+    #[allow(clippy::type_complexity)]
+    fn reattachment(
+        &self,
+        hold: RecordId,
+        to: String,
+        comment: Option<String>,
+        expected: Expected,
+    ) -> Result<(Vec<(ViewHash, crate::hash::StoredView)>, Vec<Record>), DecideError> {
+        let old = self.hold(hold)?;
+        let placement = place(old, &self.current);
+        if !placement.fails() {
+            return Err(Refusal::NotFailing {
+                id: old.id(),
+                in_force_on: placement.in_force_on.into_iter().collect(),
+            }
+            .into());
+        }
+        let destination = self.node(&to)?;
+        // The destination as it was shown comes first: one that has
+        // changed since is answered as changed, and not as a node of
+        // the other side, which it was not when it was chosen.
+        self.as_shown(destination, expected)?;
+        if let Some(to_side) = destination.side
+            && to_side != old.side()
+        {
+            return Err(Refusal::OtherSide {
+                to,
+                to_side,
+                hold_side: old.side(),
+            }
+            .into());
+        }
+        // The new hold quotes the old one: whose it was, and why.
+        let quoted = format!(
+            "reattached from the hold of {} on {}: {}",
+            old.approver(),
+            old.target(),
+            old.comment().unwrap_or_default()
+        );
+        let quoted = match comment {
+            Some(added) => format!("{quoted}\n{added}"),
+            None => quoted,
+        };
+        let (new, stored) =
+            self.judgement(&to, Some(Label::Hold), Some(quoted.clone()), expected)?;
+        let release = self.about(
+            old,
+            Label::Release,
+            Some(format!("reattached to {} as {}", new.target(), new.id())),
+        )?;
+        // The new hold is placed as any hold is: for each place the
+        // text of the destination stands. The release comes last.
+        let mut written = self.for_each_place(new, Some(&quoted))?;
+        let view_hash = written[0].view_hash();
+        written.push(release);
+        Ok((vec![(view_hash, stored)], written))
+    }
+
     /// Holds `node` to what was shown of it, `expected`: the hash and the
     /// side, both or neither, as [`State::judgement`] does before it makes
     /// a record. For an operation that has something else to refuse about
@@ -753,54 +814,7 @@ pub fn apply<S: Storage>(
             )
         }
         Operation::Reattach { hold, to, comment } => {
-            let old = state.hold(hold)?;
-            let placement = place(old, &state.current);
-            if !placement.fails() {
-                return Err(Refusal::NotFailing {
-                    id: old.id(),
-                    in_force_on: placement.in_force_on.into_iter().collect(),
-                }
-                .into());
-            }
-            let destination = state.node(&to)?;
-            // The destination as it was shown comes first: one that has
-            // changed since is answered as changed, and not as a node of
-            // the other side, which it was not when it was chosen.
-            state.as_shown(destination, expected)?;
-            if let Some(to_side) = destination.side
-                && to_side != old.side()
-            {
-                return Err(Refusal::OtherSide {
-                    to,
-                    to_side,
-                    hold_side: old.side(),
-                }
-                .into());
-            }
-            // The new hold quotes the old one: whose it was, and why.
-            let quoted = format!(
-                "reattached from the hold of {} on {}: {}",
-                old.approver(),
-                old.target(),
-                old.comment().unwrap_or_default()
-            );
-            let quoted = match comment {
-                Some(added) => format!("{quoted}\n{added}"),
-                None => quoted,
-            };
-            let (new, stored) =
-                state.judgement(&to, Some(Label::Hold), Some(quoted.clone()), expected)?;
-            let release = state.about(
-                old,
-                Label::Release,
-                Some(format!("reattached to {} as {}", new.target(), new.id())),
-            )?;
-            // The new hold is placed as any hold is: for each place the
-            // text of the destination stands. The release comes last.
-            let mut written = state.for_each_place(new, Some(&quoted))?;
-            let view_hash = written[0].view_hash();
-            written.push(release);
-            (vec![(view_hash, stored)], written)
+            state.reattachment(hold, to, comment, expected)?
         }
         Operation::Register => {
             let (views, written) = state.registrations()?;

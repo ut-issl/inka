@@ -4677,4 +4677,31 @@ fiat leaf {
         assert_eq!(bob.matches("  hold sha256:").count(), 2, "{bob}");
         assert_eq!(labels_of(dir.path(), "bob"), ["release", "release"]);
     }
+
+    #[test]
+    fn the_whole_subtree_of_a_counterclaim_comes_before_the_node_it_argues_against() {
+        // Arrange: the root lists a supporter and a counterclaim, and the
+        // counterclaim an answer.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    too wide\n    ```\n    defeaters: answer\n}\n\n\
+             fiat answer {\n    ```\n    as wide as the evidence\n    ```\n}\n",
+        );
+
+        // Act
+        let list = review_list(dir.path());
+
+        // Assert: leaves first over both lists.
+        let listed: Vec<&str> = list
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains(':') && !line.contains(' '))
+            .collect();
+        assert_eq!(
+            listed,
+            ["fiat:leaf", "fiat:answer", "fiat:doubt", "objective:root"],
+            "{list}"
+        );
+    }
 }

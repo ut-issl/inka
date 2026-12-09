@@ -134,6 +134,9 @@ struct Walk<'a, 's, 'i, O, E> {
     failed: usize,
     /// Set when the project could not be read again: the session ends.
     lost: bool,
+    /// How many times the project was read again: what was read before is
+    /// still what the walk goes by while this has not moved.
+    readings: usize,
     /// The holds this session has placed on a node, by identifier: none of
     /// them is shown to the reviewer as a hold that was already there.
     placed: HashSet<String>,
@@ -194,6 +197,7 @@ pub(super) fn run(
         recorded: 0,
         failed: 0,
         lost: false,
+        readings: 0,
         placed: HashSet::new(),
     };
     let opened = walk.open(all)?;
@@ -451,6 +455,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// Takes a new reading of the project. When it cannot be read as one to
     /// review, that is said and the session is at its end.
     fn read(&mut self) -> io::Result<()> {
+        self.readings += 1;
         match read_again(self.project_dir, self.request, self.err, self.color)? {
             // The project can become a valid one of another format under
             // the session. Nothing of this walk is recorded on it.
@@ -768,18 +773,31 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         while let Some(id) = remaining.pop_front() {
             shown += 1;
             let total = shown + remaining.len();
+            let read_before = self.readings;
             if self.target(&id, (shown, total), all)? == Flow::Quit || self.lost {
                 break;
             }
             // A record can settle more than its own target: an approval
-            // counts for every node with the same kind and local view.
-            if !all {
+            // counts for every node with the same kind and local view. The
+            // targets still to walk are looked at again only when the
+            // project was read again — a skip changes nothing — and
+            // against the queue's targets gathered once.
+            if !all && self.readings != read_before {
                 let screen = self.screen();
-                let mut kept = VecDeque::with_capacity(remaining.len());
-                for id in remaining.drain(..) {
-                    if self.reading.target(&id).is_some() {
-                        kept.push_back(id);
-                    } else if let Some(node) = self.reading.argument.view.node(&id) {
+                let open: HashSet<&str> = self
+                    .reading
+                    .page
+                    .queue
+                    .items
+                    .iter()
+                    .filter(|item| item.state.takes_decision())
+                    .map(|item| item.id.as_str())
+                    .collect();
+                let (kept, settled): (VecDeque<String>, VecDeque<String>) = remaining
+                    .drain(..)
+                    .partition(|id| open.contains(id.as_str()));
+                for id in settled {
+                    if let Some(node) = self.reading.argument.view.node(&id) {
                         writeln!(self.out, "{}", settled_line(node.mode, &id, screen))?;
                     }
                 }
