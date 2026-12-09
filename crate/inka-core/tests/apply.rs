@@ -1393,6 +1393,33 @@ fn a_reattachment_to_a_node_that_changed_side_since_it_was_shown_is_answered_as_
         );
         assert_eq!(every_content(&reading), before);
     }
+
+    // Shown on the side it is on, with a hash that is not its hash any
+    // more: the text is not what was shown, and that is said before the
+    // side of the hold is looked at.
+    let stale = hash_of(&storage, "base");
+    assert_ne!(stale, hash);
+    let reading = reading_of(&storage);
+    let error = apply(
+        &reading,
+        "carol",
+        Expected {
+            view_hash: Some(stale),
+            side: Some(Side::Con),
+        },
+        reattach(),
+        2,
+    )
+    .expect_err("the destination does not read as it was shown");
+    assert!(
+        matches!(
+            &error,
+            DecideError::Changed { id, expected, current }
+                if id == "leaf" && *expected == stale && *current == hash
+        ),
+        "{error}"
+    );
+    assert_eq!(every_content(&reading), before);
 }
 
 // --- The side that was shown ---------------------------------------------------
