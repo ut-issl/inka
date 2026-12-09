@@ -84,6 +84,47 @@ describe('LocalView', () => {
     expectInert(container)
   })
 
+  test('shows who holds a node, why and where the hold was placed as the text it is', () => {
+    for (const [, payload] of PAYLOADS) {
+      const hostile = snapshot([node('held', { mode: 'fiat' }), node('doubt', { mode: 'fiat' })])
+      const [held, doubt] = [hostile.nodes[0]!, hostile.nodes[1]!]
+      const reason = { cause: 'on_hold', by: payload, comment: payload, target: payload } as const
+      held.status = { state: 'blamed', reasons: [reason] }
+      held.review = { state: 'on_hold', by: [payload], undecided: true }
+      doubt.status = { state: 'defeater_standing', reasons: [reason] }
+
+      for (const shown of [held, doubt]) {
+        const { container, unmount } = render(<LocalView node={shown} />)
+
+        expect(container.textContent).toContain(`on hold by ${payload}, placed on ${payload}: ${payload}`)
+        expectInert(container)
+        unmount()
+      }
+    }
+  })
+
+  test('names the state of a node of the con side in the words of the documents', () => {
+    const page = snapshot([node('standing', { mode: 'fiat' }), node('waiting', { mode: 'fiat' }), node('resolved', { mode: 'fiat' })])
+    const [standing, waiting, resolved] = [page.nodes[0]!, page.nodes[1]!, page.nodes[2]!]
+    standing.status = { state: 'defeater_standing', reasons: [{ cause: 'defeater_standing' }] }
+    waiting.status = { state: 'defeater_standing', reasons: [] }
+    resolved.status = { state: 'defeater_resolved' }
+
+    const first = render(<LocalView node={standing} />)
+    expect(screen.getByText('defeater standing')).toBeInTheDocument()
+    expect(screen.getByText(/^the counterclaim stands/)).toBeInTheDocument()
+    first.unmount()
+
+    const second = render(<LocalView node={waiting} />)
+    expect(screen.getByText('defeater standing')).toBeInTheDocument()
+    expect(screen.getByText('nothing it lists defeats it yet')).toBeInTheDocument()
+    second.unmount()
+
+    render(<LocalView node={resolved} />)
+    expect(screen.getByText('defeater resolved')).toBeInTheDocument()
+    expect(screen.queryByText('established')).not.toBeInTheDocument()
+  })
+
   test('shows a comment of the argument as the text it is', () => {
     const comment = '<script>steal()</script> ![x](https://outside.invalid/x.png)'
     const hostile = snapshot([node('target', { comments: { block: comment } })])

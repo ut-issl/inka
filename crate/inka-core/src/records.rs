@@ -582,18 +582,46 @@ fn existing_view(path: &Path, content: &[u8], hash: ViewHash) -> Result<(), Stor
     }
 }
 
-/// Reads the stored view `hash` names, or `None` when none is stored.
+/// Reads the stored view `hash` names, or `None` when none is stored. The
+/// view returned is one whose content hashes to `hash`.
 ///
 /// # Errors
 ///
 /// Returns [`StoreError::Read`] when the file is there and cannot be read,
-/// and [`StoreError::MalformedView`] when it does not hold a stored view.
+/// [`StoreError::MalformedView`] when it does not hold a stored view, and
+/// [`StoreError::BrokenView`] when the view it holds does not hash to its
+/// name.
 pub fn load_view(records_dir: &Path, hash: ViewHash) -> Result<Option<StoredView>, StoreError> {
+    load_view_with(records_dir, hash, &DiskText)
+}
+
+/// As [`load_view`], read through `reader`.
+///
+/// # Errors
+///
+/// As [`load_view`].
+pub fn load_view_with(
+    records_dir: &Path,
+    hash: ViewHash,
+    reader: &dyn ReadText,
+) -> Result<Option<StoredView>, StoreError> {
     let path = view_file(records_dir, hash);
-    match DiskText.read_text(&path) {
-        Ok(text) => parse_view(&path, &text).map(Some),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(source) => Err(StoreError::Read { path, source }),
+    let view = match reader.read_text(&path) {
+        Ok(text) => parse_view(&path, &text)?,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(StoreError::Read { path, source }),
+    };
+    // A view is what its name says only while its content hashes to the
+    // name: one stored under another hash is not the text that was judged,
+    // and is not handed out as if it were.
+    let broken = |message: String| StoreError::BrokenView {
+        path: path.clone(),
+        message,
+    };
+    match view.view_hash() {
+        Ok(found) if found == hash => Ok(Some(view)),
+        Ok(found) => Err(broken(format!("its content hashes to {found}"))),
+        Err(error) => Err(broken(format!("it is not a stored local view: {error}"))),
     }
 }
 

@@ -15,7 +15,7 @@ use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate_records};
 use inka_core::record::v2::{Frontend, Label, Record, RecordFields, Signature};
 use inka_core::records::{self, RECORDS_DIR, Records};
 use inka_core::review::{
-    BlockedItem, BlockedReason, Decision, EndedBy, QueueState, ReviewQueue, Reviewer, decide,
+    BlockedItem, BlockedReason, Decision, QueueState, ReviewQueue, Reviewer, decide,
     derive_queue_records,
 };
 
@@ -1529,19 +1529,15 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
                 .iter()
                 .find(|item| item.id == "tested")
                 .map(|item| &item.state),
-            Some(QueueState::Declined {
-                ended_by: EndedBy::Release,
-                ..
-            })
+            Some(QueueState::OnHold { .. })
         ),
         "{held:?}"
     );
     assert_eq!(
         project.sent_review("carol", "tested"),
         serde_json::json!({
-            "state": "declined",
+            "state": "on_hold",
             "by": ["bob"],
-            "ended_by": "release",
             "undecided": true,
         })
     );
@@ -1681,9 +1677,8 @@ fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered(
     // has not judged it.
     assert_eq!(
         queued(&project, "carol", "leaf"),
-        Some(QueueState::Declined {
+        Some(QueueState::OnHold {
             by: vec!["bob".to_owned()],
-            ended_by: EndedBy::Release,
             undecided: true,
         })
     );
@@ -1737,7 +1732,7 @@ fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered(
     ]);
     assert!(matches!(
         queued(&climbed, "carol", "branch"),
-        Some(QueueState::Declined {
+        Some(QueueState::OnHold {
             undecided: true,
             ..
         })
@@ -1788,9 +1783,8 @@ fn a_signed_judgement_under_the_reviewers_name_is_not_the_reviewers_own() {
         ..abstain.clone()
     });
     let declined = |undecided: bool| {
-        Some(QueueState::Declined {
+        Some(QueueState::OnHold {
             by: vec!["bob".to_owned()],
-            ended_by: EndedBy::Release,
             undecided,
         })
     };
@@ -2003,9 +1997,8 @@ fn a_session_under_one_spelling_sees_the_judgement_under_the_other_as_its_own() 
         assert_eq!(queued(&project, reviewer, "leaf"), None, "{reviewer}");
         assert_eq!(
             queued(&project, reviewer, "root"),
-            Some(QueueState::Declined {
+            Some(QueueState::OnHold {
                 by: vec!["bob".to_owned()],
-                ended_by: EndedBy::Release,
                 undecided: false,
             }),
             "{reviewer}"
@@ -2020,7 +2013,7 @@ fn a_session_under_one_spelling_sees_the_judgement_under_the_other_as_its_own() 
     );
     assert!(matches!(
         queued(&project, "alice@example.org", "root"),
-        Some(QueueState::Declined {
+        Some(QueueState::OnHold {
             undecided: true,
             ..
         })
@@ -2072,9 +2065,8 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
     // one approver, once, as the last of those records has the name.
     assert_eq!(
         queued(&project, "carol", "leaf"),
-        Some(QueueState::Declined {
+        Some(QueueState::OnHold {
             by: vec!["bob@example.com".to_owned()],
-            ended_by: EndedBy::Release,
             undecided: true,
         })
     );
@@ -2180,9 +2172,8 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
     };
     assert_eq!(
         state_of("leaf"),
-        Some(QueueState::Declined {
+        Some(QueueState::OnHold {
             by: vec!["bob".to_owned()],
-            ended_by: EndedBy::Release,
             undecided: true,
         })
     );
@@ -2290,7 +2281,7 @@ fn the_page_says_where_the_climb_of_a_failing_hold_was_lost_and_leaves_out_a_sou
 }
 
 #[test]
-fn the_served_page_and_the_queue_show_a_hold_as_a_decline_for_now() {
+fn the_served_page_and_the_queue_show_a_hold_as_a_hold() {
     use inka_core::wire;
 
     // Arrange: a hold that reached A through the removed D.
@@ -2306,10 +2297,10 @@ fn the_served_page_and_the_queue_show_a_hold_as_a_decline_for_now() {
     let page = wire::page(project.dir.path(), Some("alice"));
     let queue = project.queue(Some("alice"));
 
-    // Assert: the page has no cause for a hold yet, and is sent who and why
-    // under the cause it has, on each node the hold is in force on and on
-    // no other; the queue lists the node as declined, by the holder, for a
-    // reviewer who has not judged its current text.
+    // Assert: the page is sent who holds, why and where the hold was
+    // placed, on each node the hold is in force on and on no other; the
+    // queue lists the node as on hold, by the holder, for a reviewer who
+    // has not dealt with the hold.
     let sent: serde_json::Value = serde_json::to_value(&page).expect("a page serializes");
     let nodes = sent["nodes"].as_array().expect("the page lists its nodes");
     let status_of = |id: &str| {
@@ -2323,7 +2314,12 @@ fn the_served_page_and_the_queue_show_a_hold_as_a_decline_for_now() {
             status_of(id),
             &serde_json::json!({
                 "state": "blamed",
-                "reasons": [{"cause": "declined", "by": "bob", "comment": "D is not shown"}],
+                "reasons": [{
+                    "cause": "on_hold",
+                    "by": "bob",
+                    "comment": "D is not shown",
+                    "target": "fiat:D",
+                }],
             }),
             "{id}"
         );
@@ -2331,21 +2327,21 @@ fn the_served_page_and_the_queue_show_a_hold_as_a_decline_for_now() {
     for id in ["x", "y"] {
         assert_eq!(status_of(id)["state"], "established", "{id}");
     }
-    // What ends it is sent with it: a release, not an edit.
+    // Nothing of a decline is sent: a release ends a hold, not an edit.
     for id in ["A", "P"] {
         assert_eq!(
             project.sent_review("alice", id),
             serde_json::json!({
-                "state": "declined",
+                "state": "on_hold",
                 "by": ["bob"],
-                "ended_by": "release",
                 "undecided": true,
             }),
             "{id}"
         );
     }
     let page = sent.to_string();
-    assert!(!page.contains("on_hold"), "{page}");
+    assert!(!page.contains("declined"), "{page}");
+    assert!(!page.contains("ended_by"), "{page}");
     let a = queue
         .items
         .iter()
@@ -2353,9 +2349,8 @@ fn the_served_page_and_the_queue_show_a_hold_as_a_decline_for_now() {
         .expect("A is queued");
     assert_eq!(
         a.state,
-        QueueState::Declined {
+        QueueState::OnHold {
             by: vec!["bob".to_owned()],
-            ended_by: EndedBy::Release,
             undecided: true,
         }
     );

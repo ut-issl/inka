@@ -56,8 +56,8 @@ use inka_core::record::v2::Frontend;
 use inka_core::recording::Refusal;
 use inka_core::records;
 use inka_core::review::{
-    self as core_review, BlockedReason, DecideError, EndedBy, PageData, QueueItem, QueueState,
-    ReviewQueue, Reviewer,
+    self as core_review, BlockedReason, DecideError, PageData, QueueItem, QueueState, ReviewQueue,
+    Reviewer,
 };
 use inka_core::source::{Diagnostics, Error, SourceMap};
 use inka_core::storage::WorkingTree;
@@ -169,7 +169,7 @@ impl Screen {
             Group::Unapproved => Style::new().yellow(),
             Group::Stale => Style::new().magenta(),
             Group::ApprovedByOthers => Style::new().green(),
-            Group::Declined => Style::new().red(),
+            Group::Declined | Group::OnHold => Style::new().red(),
             Group::Blocked => Style::new().dim(),
         })
     }
@@ -177,8 +177,8 @@ impl Screen {
     /// The hue of a child's status, the same the web UI gives it.
     fn status(self, status: &Status) -> Style {
         self.styled(match status {
-            Status::Established => Style::new().green(),
-            Status::Blamed { .. } => Style::new().red(),
+            Status::Established | Status::DefeaterResolved => Style::new().green(),
+            Status::Blamed { .. } | Status::DefeaterStanding { .. } => Style::new().red(),
             Status::Unestablished => Style::new().dim(),
         })
     }
@@ -207,6 +207,7 @@ enum Group {
     Stale,
     ApprovedByOthers,
     Declined,
+    OnHold,
     Blocked,
 }
 
@@ -217,6 +218,7 @@ impl Group {
             QueueState::Stale { .. } => Group::Stale,
             QueueState::ApprovedByOthers { .. } => Group::ApprovedByOthers,
             QueueState::Declined { .. } => Group::Declined,
+            QueueState::OnHold { .. } => Group::OnHold,
         }
     }
 
@@ -227,6 +229,7 @@ impl Group {
             Group::Stale => "stale",
             Group::ApprovedByOthers => "approved by others",
             Group::Declined => "declined",
+            Group::OnHold => "on hold",
             Group::Blocked => "blocked",
         }
     }
@@ -238,6 +241,7 @@ impl Group {
             Group::Stale => "Stale",
             Group::ApprovedByOthers => "Approved by others",
             Group::Declined => "Declined",
+            Group::OnHold => "On hold",
             Group::Blocked => "Blocked",
         }
     }
@@ -397,7 +401,9 @@ impl Reading {
 fn has_changed(error: &DecideError) -> bool {
     matches!(
         error,
-        DecideError::Changed { .. } | DecideError::Store(StoreError::Changed { .. })
+        DecideError::Changed { .. }
+            | DecideError::SideChanged { .. }
+            | DecideError::Store(StoreError::Changed { .. })
     )
 }
 
@@ -691,7 +697,13 @@ fn open_walk(
         write_failing_holds(failing, screen, out)?;
         writeln!(out)?;
     }
-    write_sections(queue, &[Group::Declined, Group::Blocked], true, screen, out)?;
+    write_sections(
+        queue,
+        &[Group::Declined, Group::OnHold, Group::Blocked],
+        true,
+        screen,
+        out,
+    )?;
     let walk: Vec<(Mode, String)> = queue
         .items
         .iter()
@@ -1020,6 +1032,7 @@ fn write_queue(
             Group::Stale,
             Group::ApprovedByOthers,
             Group::Declined,
+            Group::OnHold,
             Group::Blocked,
         ],
         false,
@@ -1149,11 +1162,8 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         .map(|item| Row {
             target: screen.target(item.mode, &item.id),
             detail: state_detail(&item.state).map(|detail| match &item.state {
-                QueueState::Declined {
-                    ended_by: EndedBy::EditOrRetraction,
-                    ..
-                } if prelude => {
-                    format!("{detail} ({})", ending(EndedBy::EditOrRetraction))
+                QueueState::Declined { .. } if prelude => {
+                    format!("{detail} ({DECLINE_ENDS})")
                 }
                 _ => detail,
             }),
@@ -1505,6 +1515,8 @@ const fn status_name(status: &Status) -> &'static str {
         Status::Established => "established",
         Status::Blamed { .. } => "blamed",
         Status::Unestablished => "not established",
+        Status::DefeaterResolved => "defeater resolved",
+        Status::DefeaterStanding { .. } => "defeater standing",
     }
 }
 
@@ -1518,21 +1530,32 @@ const fn status_name(status: &Status) -> &'static str {
 /// would read as a remark on the parent's content. It is read in the
 /// structure's own local view.
 fn status_detail(node: &NodeData) -> Vec<String> {
-    match &node.status {
-        Status::Established => Vec::new(),
-        Status::Blamed { reasons } => reasons
+    let own = |reasons: &[BlameReason]| -> Vec<String> {
+        reasons
             .iter()
             .map(|reason| match reason {
                 BlameReason::Declined { by, .. } if node.mode == Mode::Structure => {
                     format!("declined by {by}")
                 }
+                BlameReason::OnHold { by, .. } if node.mode == Mode::Structure => {
+                    format!("on hold by {by}")
+                }
                 reason => reason.to_string(),
             })
-            .collect(),
+            .collect()
+    };
+    match &node.status {
+        Status::Established | Status::DefeaterResolved => Vec::new(),
         Status::Unestablished => vec![match node.blamed_below {
             1 => "1 node below it is blamed".to_owned(),
             count => format!("{count} nodes below it are blamed"),
         }],
+        // It stands through a cause of its own, or only because nothing it
+        // lists defeats it yet.
+        Status::DefeaterStanding { reasons } if reasons.is_empty() => {
+            vec!["nothing it lists defeats it yet".to_owned()]
+        }
+        Status::Blamed { reasons } | Status::DefeaterStanding { reasons } => own(reasons),
     }
 }
 
@@ -1575,30 +1598,20 @@ fn state_detail(state: &QueueState) -> Option<String> {
         QueueState::ApprovedByOthers { approvers } => {
             Some(format!("by {}", sanitize(&approvers.join(", "))))
         }
-        QueueState::Declined {
-            by,
-            ended_by: EndedBy::Release,
-            ..
-        } => Some(format!(
-            "by {} ({})",
-            sanitize(&by.join(", ")),
-            ending(EndedBy::Release)
-        )),
+        QueueState::OnHold { by, .. } => {
+            Some(format!("by {} ({HOLD_ENDS})", sanitize(&by.join(", "))))
+        }
         QueueState::Declined { by, .. } => Some(format!("by {}", sanitize(&by.join(", ")))),
     }
 }
 
-/// What ends a judgement against a target, as the row of one the walk will
-/// not prompt on says it.
-fn ending(ended_by: EndedBy) -> &'static str {
-    match ended_by {
-        EndedBy::EditOrRetraction => "edit or retract to resolve",
-        // Nothing writes a release yet, so no command is named.
-        EndedBy::Release => {
-            "on hold until a release of the hold; neither an approval nor an edit ends it"
-        }
-    }
-}
+/// What ends a decline of format 1, as the row of a target the walk will not
+/// prompt on says it.
+const DECLINE_ENDS: &str = "edit or retract to resolve";
+
+/// What ends a hold, as a target on hold says it.
+// Nothing writes a release yet, so no command is named.
+const HOLD_ENDS: &str = "until a release of the hold; neither an approval nor an edit ends it";
 
 /// The hold on a blocked target, when one is in force on it.
 fn held_line(held_by: &[String]) -> Option<String> {
@@ -1827,8 +1840,8 @@ mod tests {
         )
         .expect("the manifest writes");
         run_interactive(dir.path(), "d\nnot given\nq\n");
-        let ends = "(on hold until a release of the hold; neither an approval nor an edit ends it)";
-        let row = format!("Declined (1)\n  fiat:leaf  by alice {ends}\n");
+        let ends = "(until a release of the hold; neither an approval nor an edit ends it)";
+        let row = format!("On hold (1)\n  fiat:leaf  by alice {ends}\n");
 
         // Act: alice looks again; then the leaf is reworded and bob, who has
         // judged nothing, walks the queue.
@@ -1849,7 +1862,7 @@ mod tests {
         // new text, and neither has bob: they are asked, not told.
         for transcript in [&after_the_edit, &bob] {
             assert!(!transcript.contains("edit or retract"), "{transcript}");
-            assert!(transcript.contains("fiat:leaf ── declined"), "{transcript}");
+            assert!(transcript.contains("fiat:leaf ── on hold"), "{transcript}");
             // Where the target is offered, the same is said: what would
             // be recorded here does not end the hold.
             assert!(
@@ -1906,10 +1919,10 @@ mod tests {
         let (leaf, root) = bob
             .split_once("[2/2] objective:root")
             .expect("the root follows the leaf");
-        assert!(leaf.contains("[1/2] fiat:leaf ── declined"), "{bob}");
+        assert!(leaf.contains("[1/2] fiat:leaf ── on hold"), "{bob}");
         assert!(
             leaf.contains(
-                "   by alice (on hold until a release of the hold; neither an approval nor an \
+                "   by alice (until a release of the hold; neither an approval nor an \
                  edit ends it)\n"
             ),
             "{bob}"
@@ -2166,13 +2179,14 @@ mod tests {
         // counterclaim.
         let (_, bob) = run_interactive_as("bob", dir.path(), b"s\ns\nq\n");
 
-        // Assert: the counterclaim is shown blamed, with its reason, and
+        // Assert: the counterclaim is shown standing, with its reason, and
         // not as failing through nodes below it, of which it has none.
         let root = bob
             .split_once("] objective:root")
             .expect("the root comes up")
             .1;
-        assert!(root.contains("blamed"), "{bob}");
+        assert!(root.contains("defeater standing"), "{bob}");
+        assert!(!root.contains("blamed"), "{bob}");
         assert!(root.contains("the counterclaim stands"), "{bob}");
         assert!(!bob.contains("0 nodes below it are blamed"), "{bob}");
     }
@@ -2594,14 +2608,8 @@ mod tests {
             .split_once("[2/3]")
             .expect("the branch follows the leaf")
             .0;
-        assert!(
-            again.contains("[1/3] fiat:leaf ── declined"),
-            "{transcript}"
-        );
-        assert!(
-            again.contains("   by bob (on hold until a release"),
-            "{transcript}"
-        );
+        assert!(again.contains("[1/3] fiat:leaf ── on hold"), "{transcript}");
+        assert!(again.contains("   by bob (until a release"), "{transcript}");
         assert!(
             again.contains("\n[d]ecline  [s]kip  [q]uit > "),
             "{transcript}"
@@ -3467,5 +3475,87 @@ fiat leaf {
         // Assert: one decision stands; nothing was invented for the rest.
         assert!(transcript.contains("decisions recorded: 1; targets remaining: 2"));
         assert_eq!(record_lines(dir.path()).len(), 1);
+    }
+
+    #[test]
+    fn a_listed_node_of_the_con_side_and_a_held_structure_are_named_as_the_page_gives_them() {
+        // Arrange: the root lists a structure that bob holds, a counterclaim
+        // that is resolved, and one that is marked resolved while nothing it
+        // lists defeats it yet.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: part\n    defeaters:\n        doubt,\n        open\n}\n\n\
+             structure part {\n    ```\n    the part claim\n    ```\n    supporters: leaf\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    too strong\n    ```\n    defeaters: answer\n}\n\n\
+             fiat answer {\n    ```\n    as strong as the evidence\n    ```\n}\n\n\
+             fiat open {\n    ```\n    too wide\n    ```\n    defeaters: reply\n}\n\n\
+             fiat reply {\n    ```\n    as wide as the evidence\n    ```\n}\n",
+        );
+        let approve = |target: &str| inka_core::recording::Operation::Approve {
+            target: target.to_owned(),
+            comment: None,
+        };
+        record_from_elsewhere(
+            dir.path(),
+            "alice",
+            approve("answer"),
+            "2026-11-02T00:00:00Z",
+        );
+        record_from_elsewhere(
+            dir.path(),
+            "alice",
+            approve("doubt"),
+            "2026-11-02T00:00:01Z",
+        );
+        record_from_elsewhere(dir.path(), "alice", approve("open"), "2026-11-02T00:00:02Z");
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "part".to_owned(),
+                comment: Some("the split is wrong".to_owned()),
+            },
+            "2026-11-02T00:00:03Z",
+        );
+
+        // Act: the local view of the root, as a review prints it.
+        let reading = Reading::take(dir.path(), "carol").expect("the project reads");
+        let (item, node) = reading.target("root").expect("the root takes a decision");
+        let statuses = statuses_of(&reading.page.snapshot.nodes);
+        let mut out = Vec::new();
+        write_target(
+            node,
+            item,
+            1,
+            1,
+            &reading.argument.view,
+            &statuses,
+            PLAIN,
+            &mut out,
+        )
+        .expect("writing to a vec succeeds");
+        let shown = String::from_utf8(out).expect("UTF-8");
+
+        // Assert: a counterclaim that no longer stops the root is resolved,
+        // with nothing to add.
+        assert!(shown.contains("╭─ doubt ── defeater resolved ─"), "{shown}");
+        let doubt = shown
+            .split_once("╭─ doubt ──")
+            .and_then(|(_, from)| from.split_once("╯"))
+            .expect("the frame of the doubt")
+            .0;
+        assert!(!doubt.contains('├'), "{shown}");
+        // One that stands with no cause of its own says what it waits for.
+        assert!(shown.contains("╭─ open ── defeater standing ─"), "{shown}");
+        assert!(
+            shown.contains("│ nothing it lists defeats it yet"),
+            "{shown}"
+        );
+        // A structure on hold says who holds it and not why: the comment
+        // argues about what the structure lists, which is not shown here.
+        assert!(shown.contains("╭─ part ── blamed ─"), "{shown}");
+        assert!(shown.contains("│ on hold by bob"), "{shown}");
+        assert!(!shown.contains("the split is wrong"), "{shown}");
+        assert!(!shown.contains("placed on structure:part"), "{shown}");
     }
 }

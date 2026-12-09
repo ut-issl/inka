@@ -126,11 +126,13 @@ a.reference:hover {
   white-space: nowrap;
 }
 
-.pill--status-established {
+.pill--status-established,
+.pill--status-defeater_resolved {
   color: var(--state-established);
 }
 
-.pill--status-blamed {
+.pill--status-blamed,
+.pill--status-defeater_standing {
   color: var(--state-declined);
 }
 
@@ -151,7 +153,8 @@ a.reference:hover {
   color: var(--state-established);
 }
 
-.pill--review-declined {
+.pill--review-declined,
+.pill--review-on_hold {
   color: var(--state-declined);
 }
 
@@ -466,7 +469,8 @@ a.reference:hover {
   --state: var(--state-established);
 }
 
-.local--declined {
+.local--declined,
+.local--on_hold {
   --state: var(--state-declined);
 }
 
@@ -598,7 +602,8 @@ a.reference:hover {
   margin: 0;
 }
 
-.local__child-status--blamed {
+.local__child-status--blamed,
+.local__child-status--defeater_standing {
   color: var(--state-declined);
 }
 

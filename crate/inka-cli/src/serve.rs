@@ -960,6 +960,190 @@ mod tests {
         assert_eq!(page["established"], 1);
     }
 
+    /// A project of format 2: a root with a supporter and a counterclaim
+    /// that an answer defeats.
+    fn project_of_format_2() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        )
+        .expect("the manifest is written");
+        std::fs::create_dir(dir.path().join("argument")).expect("the directory is created");
+        std::fs::write(
+            dir.path().join("argument").join("a.inka"),
+            "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             fiat doubt {\n    ```\n    the claim is too strong\n    ```\n    defeaters: answer\n}\n\n\
+             fiat answer {\n    ```\n    it is as strong as the evidence\n    ```\n}\n",
+        )
+        .expect("the argument is written");
+        dir
+    }
+
+    /// The page a server recording as `approver` sends.
+    async fn page_for(approver: &str, dir: &Path) -> serde_json::Value {
+        let page = send(
+            recording_as(approver, dir),
+            Method::GET,
+            PAGE_PATH,
+            &[("host", HOST)],
+            None,
+        )
+        .await;
+        serde_json::from_str(&body_of(page).await).expect("the page is JSON")
+    }
+
+    fn node_of<'p>(page: &'p serde_json::Value, id: &str) -> &'p serde_json::Value {
+        page["nodes"]
+            .as_array()
+            .expect("a page lists its nodes")
+            .iter()
+            .find(|node| node["id"] == id)
+            .expect("the node is listed")
+    }
+
+    /// Posts `decision` on `target`, with the hash the page shows for it, to
+    /// a server recording as `approver`, and returns the answer.
+    async fn decide_as(
+        approver: &str,
+        dir: &Path,
+        target: Option<&str>,
+        decision: serde_json::Value,
+    ) -> serde_json::Value {
+        let page = page_for(approver, dir).await;
+        let view_hash = target.map(|id| node_of(&page, id)["view_hash"].clone());
+        // The side the page shows the target on goes with the hash.
+        let side = target.map(|id| node_of(&page, id)["side"].clone());
+        let body = serde_json::json!({
+            "target": target,
+            "view_hash": view_hash,
+            "side": side,
+            "decision": decision,
+        })
+        .to_string();
+        let response = send(
+            recording_as(approver, dir),
+            Method::POST,
+            DECISIONS_PATH,
+            &OWN_PAGE,
+            Some(&body),
+        )
+        .await;
+        serde_json::from_str(&body_of(response).await).expect("the answer is JSON")
+    }
+
+    /// The records of `approver` in a project of format 2.
+    fn records_of(dir: &Path, approver: &str) -> Vec<serde_json::Value> {
+        std::fs::read_to_string(dir.join("records").join(format!("{approver}.jsonl")))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("a record is JSON"))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_page_of_format_2_is_given_sides_holds_and_states_and_asks_for_every_operation() {
+        // Arrange
+        let dir = project_of_format_2();
+        let recorded = serde_json::json!({"outcome": "recorded"});
+        let approve = || serde_json::json!({"label": "approve", "comment": null});
+
+        // Act & Assert: an approval is an accept on the pro side and a
+        // resolved on the con side.
+        for id in ["leaf", "answer", "doubt"] {
+            assert_eq!(
+                decide_as("iwata", dir.path(), Some(id), approve()).await,
+                recorded,
+                "{id}"
+            );
+        }
+        let labels: Vec<_> = records_of(dir.path(), "iwata")
+            .iter()
+            .map(|record| record["label"].clone())
+            .collect();
+        assert_eq!(labels, ["accept", "accept", "resolved"]);
+        // The page says which side each node is on, and whether a node of
+        // the con side still stands.
+        let page = page_for("sato", dir.path()).await;
+        assert_eq!(node_of(&page, "leaf")["side"], "pro");
+        assert_eq!(node_of(&page, "doubt")["side"], "con");
+        assert_eq!(
+            node_of(&page, "doubt")["status"],
+            serde_json::json!({"state": "defeater_resolved"})
+        );
+        assert_eq!(node_of(&page, "leaf")["status"]["state"], "established");
+
+        // A decline is a hold: the page says the node is on hold, by whom,
+        // and gives the hold with the text it was placed on.
+        let hold = serde_json::json!({"label": "decline", "comment": "not given at all"});
+        assert_eq!(
+            decide_as("sato", dir.path(), Some("leaf"), hold).await,
+            recorded
+        );
+        let page = page_for("abe", dir.path()).await;
+        let leaf = node_of(&page, "leaf");
+        // The identifier a release names the hold by is the page's to give.
+        let id = leaf["holds"][0]["id"].clone();
+        assert!(
+            id.as_str().is_some_and(|id| id.starts_with("sha256:")),
+            "{leaf}"
+        );
+        assert_eq!(
+            leaf["review"],
+            serde_json::json!({"state": "on_hold", "by": ["sato"], "undecided": true})
+        );
+        assert_eq!(
+            leaf["status"],
+            serde_json::json!({"state": "blamed", "reasons": [{
+                "cause": "on_hold",
+                "by": "sato",
+                "comment": "not given at all",
+                "target": "fiat:leaf",
+            }]})
+        );
+        assert_eq!(leaf["holds"][0]["approver"], "sato");
+        assert_eq!(leaf["holds"][0]["text"]["description"], "taken as given");
+        let sent = page.to_string();
+        assert!(!sent.contains("declined"), "{sent}");
+
+        // An approval of a node on hold is refused, with what is missing,
+        // and writes nothing.
+        let before = records_of(dir.path(), "abe");
+        let refused = decide_as("abe", dir.path(), Some("leaf"), approve()).await;
+        assert_eq!(refused["outcome"], "refused");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("`leaf` is on hold")),
+            "{refused}"
+        );
+        assert_eq!(records_of(dir.path(), "abe"), before);
+
+        // An abstain on the node, one on the hold, and the release.
+        let abstain = serde_json::json!({"label": "abstain", "comment": null});
+        assert_eq!(
+            decide_as("abe", dir.path(), Some("root"), abstain).await,
+            recorded
+        );
+        let on_hold = serde_json::json!({"label": "abstain", "comment": null, "hold": id});
+        assert_eq!(decide_as("abe", dir.path(), None, on_hold).await, recorded);
+        let release = serde_json::json!({"label": "release", "hold": id, "comment": "it is given"});
+        assert_eq!(decide_as("abe", dir.path(), None, release).await, recorded);
+        let written = records_of(dir.path(), "abe");
+        let labels: Vec<_> = written
+            .iter()
+            .map(|record| record["label"].clone())
+            .collect();
+        assert_eq!(labels, ["abstain", "abstain", "release"]);
+        assert_eq!(written[1]["re"], id);
+        assert_eq!(written[2]["re"], id);
+        // The answer names the outcome and nothing of the record.
+        let page = page_for("abe", dir.path()).await;
+        assert_eq!(node_of(&page, "leaf")["holds"], serde_json::json!([]));
+        assert_eq!(node_of(&page, "leaf")["status"]["state"], "established");
+    }
+
     #[tokio::test]
     async fn a_page_offers_its_reviewer_what_only_others_have_approved() {
         // Arrange: iwata approves the leaf.

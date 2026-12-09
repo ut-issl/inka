@@ -82,7 +82,10 @@ describe('ReviewSurface', () => {
     const set = (id: string, review: Snapshot['nodes'][number]['review']) => {
       page.nodes.find((candidate) => candidate.id === id)!.review = review
     }
-    set('vetoed', { state: 'declined', by: ['iwata'], ended_by: 'release', undecided: false })
+    set('vetoed', { state: 'on_hold', by: ['iwata'], undecided: false })
+    page.queue.groups = page.queue.groups.map((group) =>
+      group.state === 'declined' ? { ...group, state: 'on_hold' } : group,
+    )
     set('waiting', {
       state: 'blocked',
       reason: { cause: 'missing_evidence', target: 'tests/x.rs' },
@@ -91,10 +94,10 @@ describe('ReviewSurface', () => {
     renderAt('/review', page)
 
     const queue = screen.getByRole('navigation', { name: 'Review queue' })
+    expect(within(queue).getByText(/^On hold/)).toBeInTheDocument()
+    expect(within(queue).queryByText(/^Declined/)).not.toBeInTheDocument()
     expect(
-      within(queue).getByText(
-        'by iwata (on hold until a release of the hold; neither an approval nor an edit ends it)',
-      ),
+      within(queue).getByText('by iwata (until a release of the hold; neither an approval nor an edit ends it)'),
     ).toBeInTheDocument()
     expect(within(queue).queryByText(/edit or retract/)).not.toBeInTheDocument()
     expect(

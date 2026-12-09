@@ -79,4 +79,19 @@ describe('recordDecision', () => {
       message: expect.stringContaining('offline'),
     })
   })
+
+  test('states the side the target was shown on, and leaves it out where there is none', async () => {
+    const calls: string[] = []
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      calls.push(String(init.body))
+      return new Response(JSON.stringify({ outcome: 'recorded' }))
+    })
+    const decision = { label: 'approve', comment: null } as const
+
+    await recordDecision('./api/decisions', reviewer, 'leaf', 'sha256:ab', decision, 'con')
+    await recordDecision('./api/decisions', reviewer, 'leaf', 'sha256:ab', decision)
+
+    expect(JSON.parse(calls[0]!)).toEqual({ target: 'leaf', view_hash: 'sha256:ab', side: 'con', decision })
+    expect(JSON.parse(calls[1]!)).toEqual({ target: 'leaf', view_hash: 'sha256:ab', decision })
+  })
 })

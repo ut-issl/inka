@@ -3,4 +3,4 @@
 /**
  * The states the queue is grouped by, in the order it lists them.
  */
-export type ReviewGroup = "unapproved" | "stale" | "approved_by_others" | "declined" | "blocked";
+export type ReviewGroup = "unapproved" | "stale" | "approved_by_others" | "declined" | "on_hold" | "blocked";

@@ -398,9 +398,7 @@ pub enum BlameReason {
     /// is where the hold was addressed, `<kind>:<id>`, which is another node
     /// when the hold reached this one through what it was placed on.
     ///
-    /// Only a project of format 2 has holds. The page of the Web UI does not
-    /// know the cause yet: it is sent a hold as the decline it reads like.
-    #[cfg_attr(test, ts(skip))]
+    /// Only a project of format 2 has holds.
     OnHold {
         by: String,
         comment: String,

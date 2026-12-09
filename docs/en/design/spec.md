@@ -339,6 +339,19 @@ UI alike.
   released": the hold stays in force, and the review does not ask the same
   approver about that hold again until it is released, even when the text of
   its node changes.
+- A hold is recorded for each place its text stands. When, at the moment a
+  hold is placed on a node, other nodes of the same kind and view hash are
+  listed by other nodes, a hold record is written for each of them in the same
+  write: addressed to that node, with that node's own `ancestors`, and with
+  the same approver, comment and timestamp. A hold reaches what listed a
+  removed node only through the ancestry it recorded (see
+  [Evaluation semantics](#evaluation-semantics)), so a single record would let
+  such a twin be taken from its own parent with nothing landing there. Each
+  record is a hold of its own: each is in force on every node of that text,
+  and each ends by its own release. A node whose text stands nowhere else gets
+  one record, and so does one whose twin is listed by the same node, which
+  lists the text while either stays. A twin that appears after the hold was
+  placed is not covered.
 - A hold ends only by a release that refers to it. An accept, a resolved, an
   abstain or a new hold does not end a hold, even from the approver who placed
   it. Who may release is decided by policy; with no policy, anyone may. A

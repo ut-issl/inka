@@ -54,7 +54,9 @@ pub enum Operation {
         target: String,
         comment: Option<String>,
     },
-    /// Refuses that agreement, and says why.
+    /// Refuses that agreement, and says why. When the text of the node
+    /// stands in other places — nodes of the same kind and view hash under
+    /// other nodes — a hold is written for each of them, in the same write.
     Hold {
         target: String,
         comment: Option<String>,
@@ -82,6 +84,38 @@ pub enum Operation {
         to: String,
         comment: Option<String>,
     },
+}
+
+/// What was on screen when an operation on a node was chosen: the
+/// operation is recorded only while the node is still that.
+///
+/// The view hash says which text was judged. It does not cover the side of
+/// the node, which follows from where the node is listed, and the side
+/// decides what an approval is — an accept or a resolved. A node that has
+/// changed sides with its text untouched is therefore not the node that was
+/// judged either, and is held against the side that was shown as well.
+///
+/// An operation given whole on the command line was chosen on nothing that
+/// was shown, and names neither. What was shown is the two together: in a
+/// project of format 2 a hash without the side it was shown on is refused,
+/// and so is a side without the hash, since half of what was judged would
+/// go unchecked. A project of format 1 has no sides: there the hash stands
+/// alone, and a side is refused.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Expected {
+    /// The hash of the local view that was shown.
+    pub view_hash: Option<ViewHash>,
+    /// The side the node was shown on.
+    pub side: Option<Side>,
+}
+
+impl From<Option<ViewHash>> for Expected {
+    fn from(view_hash: Option<ViewHash>) -> Self {
+        Self {
+            view_hash,
+            side: None,
+        }
+    }
 }
 
 /// A hold in force on a node an approval was asked for, as a refusal names
@@ -144,6 +178,24 @@ pub enum Refusal {
     AlreadyRecorded { id: RecordId, label: Label },
     #[error("a project of format 1 records an approval or a decline, and nothing else")]
     Format1,
+    /// A node was shown, by its hash, and the side it was shown on is not
+    /// stated: in a project of format 2 what was shown is both.
+    #[error(
+        "the side `{id}` was shown on is missing: in a project of format 2 a decision on a \
+         node states the side with the view hash that was shown"
+    )]
+    SideMissing { id: String },
+    /// A side was stated for a node with no view hash: the other half of
+    /// what was shown is missing, and the text that was judged is not
+    /// identified.
+    #[error(
+        "the view hash `{id}` was shown with is missing: in a project of format 2 a decision on \
+         a node states the view hash with the side that was shown"
+    )]
+    HashMissing { id: String },
+    /// A side was stated in a project of format 1, which has none.
+    #[error("a project of format 1 has no sides: `side` does not belong in a decision on it")]
+    SideInFormat1,
 }
 
 fn article(label: Label) -> String {
@@ -207,6 +259,67 @@ impl<S> State<'_, S> {
         } else {
             Err(Refusal::AlreadyReleased { id })
         }
+    }
+
+    /// `hold`, which was just made on the node it is addressed to, with a
+    /// hold for each other place its text stands: each other node of the
+    /// same kind and view hash that is listed by a node none of the holds
+    /// before it names. Each is addressed to its own node and records that
+    /// node's own ancestry; the approver, the comment and the instant are
+    /// those of `hold`.
+    ///
+    /// A hold is in force on every node of its kind and view hash, and
+    /// reaches what lists a node that is taken away only through the
+    /// ancestry it recorded, which is that of the node it is addressed to.
+    /// With one record, a twin under another node could be removed and
+    /// nothing would land on the node that lost it. A node without such a
+    /// twin gets the one record, as it is. A twin under the same node as
+    /// one already named gets none: that node still lists the text while
+    /// either stays. A twin no objective reaches is on no side and takes
+    /// no record.
+    ///
+    /// Twins that appear after the hold was placed are not covered: no
+    /// record is written for them later.
+    fn for_each_place(
+        &self,
+        hold: Record,
+        comment: Option<&String>,
+    ) -> Result<Vec<Record>, DecideError> {
+        let hash = hold.view_hash();
+        let kind = hold.target().kind();
+        let mut holds = vec![hold];
+        for node in &self.view.nodes {
+            let is_twin = node.mode == kind
+                && node.side.is_some()
+                && holds.iter().all(|hold| hold.target().id() != node.id)
+                && current_local(self.view, node, self.evidence)
+                    .is_ok_and(|local| local.view_hash() == hash);
+            if !is_twin {
+                continue;
+            }
+            let named = |lister: &str| {
+                holds.iter().any(|hold| {
+                    hold.ancestors()
+                        .iter()
+                        .any(|[from, to]| from == lister && to == hold.target().id())
+                })
+            };
+            let elsewhere = self
+                .view
+                .edges
+                .iter()
+                .any(|edge| edge.child == node.id && !named(&edge.parent));
+            if elsewhere {
+                let (twin, _) = self.judgement(
+                    &node.id,
+                    Some(Label::Hold),
+                    comment.cloned(),
+                    Expected::default(),
+                )?;
+                holds.push(twin);
+            }
+        }
+        Ok(holds)
     }
 
     fn node(&self, target: &str) -> Result<&ViewNode, DecideError> {
@@ -288,6 +401,36 @@ impl<S> State<'_, S> {
         Ok(())
     }
 
+    /// Holds `node` to what was shown of it, `expected`: the hash and the
+    /// side, both or neither, as [`State::judgement`] does before it makes
+    /// a record. For an operation that has something else to refuse about
+    /// the node, so that a node that changed is answered as changed first.
+    fn as_shown(&self, node: &ViewNode, expected: Expected) -> Result<(), DecideError> {
+        let id = || node.id.clone();
+        match (expected.view_hash, expected.side) {
+            (None, None) => Ok(()),
+            (None, Some(_)) => Err(Refusal::HashMissing { id: id() }.into()),
+            (Some(_), None) => Err(Refusal::SideMissing { id: id() }.into()),
+            (Some(_), Some(shown)) if node.side != Some(shown) => Err(DecideError::SideChanged {
+                id: id(),
+                shown,
+                current: node.side,
+            }),
+            (Some(hash), Some(_)) => {
+                let current = current_local(self.view, node, self.evidence)?.view_hash();
+                if hash == current {
+                    Ok(())
+                } else {
+                    Err(DecideError::Changed {
+                        id: id(),
+                        expected: hash,
+                        current,
+                    })
+                }
+            }
+        }
+    }
+
     /// A judgement of `label` on the node named `target`, with the local
     /// view it is made on: the record, the view's hash, and the view to
     /// store. `label` of `None` is an approval, whose label is the side's.
@@ -296,12 +439,44 @@ impl<S> State<'_, S> {
         target: &str,
         label: Option<Label>,
         comment: Option<String>,
-        expected: Option<ViewHash>,
+        expected: Expected,
     ) -> Result<(Record, crate::hash::StoredView), DecideError> {
         let node = self.node(target)?;
+        // What was shown is the hash and the side, both or neither. A side
+        // alone says nothing of the text that was judged, and is not taken
+        // as if the hash had been checked.
+        if expected.side.is_some() && expected.view_hash.is_none() {
+            return Err(Refusal::HashMissing {
+                id: node.id.clone(),
+            }
+            .into());
+        }
+        // Checked where the hash is, and answered the same way: the node on
+        // the other side is not the one that was shown, and the label an
+        // approval would take there is not the one that was chosen.
+        if let Some(shown) = expected.side
+            && node.side != Some(shown)
+        {
+            return Err(DecideError::SideChanged {
+                id: node.id.clone(),
+                shown,
+                current: node.side,
+            });
+        }
+        let side = node.side.ok_or_else(|| DecideError::NoSide {
+            id: node.id.clone(),
+        })?;
+        // What was shown is the hash and the side: one without the other
+        // is not taken as if the side had been checked.
+        if expected.view_hash.is_some() && expected.side.is_none() {
+            return Err(Refusal::SideMissing {
+                id: node.id.clone(),
+            }
+            .into());
+        }
         let local = current_local(self.view, node, self.evidence)?;
         let view_hash = local.view_hash();
-        if let Some(expected) = expected
+        if let Some(expected) = expected.view_hash
             && expected != view_hash
         {
             return Err(DecideError::Changed {
@@ -310,9 +485,6 @@ impl<S> State<'_, S> {
                 current: view_hash,
             });
         }
-        let side = node.side.ok_or_else(|| DecideError::NoSide {
-            id: node.id.clone(),
-        })?;
         let label = label.unwrap_or_else(|| Label::approval_on(side));
         if matches!(label, Label::Hold) && comment.is_none() {
             return Err(Refusal::CommentRequired { label }.into());
@@ -380,8 +552,8 @@ impl<S> State<'_, S> {
 /// records it stands for, in order, and returns them — or refuses, and
 /// writes nothing.
 ///
-/// With `expected`, an operation on a node is recorded only if that is still
-/// the node's current hash.
+/// With `expected`, an operation on a node is recorded only if the node is
+/// still what was shown: its current hash, and its side ([`Expected`]).
 ///
 /// The records the rules are applied to are read through the reviewer's
 /// storage, and everything the operation writes — its records and the local
@@ -405,10 +577,11 @@ pub fn apply<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     view: &ArgumentView,
     evidence: &EvidenceSet,
-    expected: Option<ViewHash>,
+    expected: impl Into<Expected>,
     operation: Operation,
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
+    let expected = expected.into();
     if view.format != Format::V2 {
         return Err(Refusal::Format1.into());
     }
@@ -445,8 +618,11 @@ pub fn apply<S: Storage>(
         }
         Operation::Hold { target, comment } => {
             let (record, stored) =
-                state.judgement(&target, Some(Label::Hold), comment, expected)?;
-            (vec![(record.view_hash(), stored)], vec![record])
+                state.judgement(&target, Some(Label::Hold), comment.clone(), expected)?;
+            // One view, which the holds for the other places of the text
+            // share with this one.
+            let holds = state.for_each_place(record, comment.as_ref())?;
+            (vec![(holds[0].view_hash(), stored)], holds)
         }
         Operation::Abstain { target, comment } => {
             let (record, stored) =
@@ -478,6 +654,10 @@ pub fn apply<S: Storage>(
                 .into());
             }
             let destination = state.node(&to)?;
+            // The destination as it was shown comes first: one that has
+            // changed since is answered as changed, and not as a node of
+            // the other side, which it was not when it was chosen.
+            state.as_shown(destination, expected)?;
             if let Some(to_side) = destination.side
                 && to_side != old.side()
             {
@@ -499,13 +679,19 @@ pub fn apply<S: Storage>(
                 Some(added) => format!("{quoted}\n{added}"),
                 None => quoted,
             };
-            let (new, stored) = state.judgement(&to, Some(Label::Hold), Some(quoted), expected)?;
+            let (new, stored) =
+                state.judgement(&to, Some(Label::Hold), Some(quoted.clone()), expected)?;
             let release = state.about(
                 old,
                 Label::Release,
                 Some(format!("reattached to {} as {}", new.target(), new.id())),
             )?;
-            (vec![(new.view_hash(), stored)], vec![new, release])
+            // The new hold is placed as any hold is: for each place the
+            // text of the destination stands. The release comes last.
+            let mut written = state.for_each_place(new, Some(&quoted))?;
+            let view_hash = written[0].view_hash();
+            written.push(release);
+            (vec![(view_hash, stored)], written)
         }
     };
 

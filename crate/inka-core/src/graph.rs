@@ -94,6 +94,7 @@ pub struct Edge {
 /// The pro side is what the project wants to hold, the con side what
 /// it wants not to hold.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum Side {
     Pro,
