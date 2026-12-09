@@ -61,9 +61,6 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   detected against the git history, and finality rests on git and branch
   protection. Whether anything stronger is needed — a transparency log — is a
   reserved extension point, adopted if certification demands it.
-- **How git history is read.** eval reads the parent commits of HEAD. Whether
-  it does so through a library or by calling `git` is undecided; settled by
-  the work that implements the check.
 - **The form of a certificate.** An OpenSSH certificate is the leading
   option. Also undecided: the spelling of the four `frontend` values, where the
   issuer's public log lives and how it is read, and the names of the commands

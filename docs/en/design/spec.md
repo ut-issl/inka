@@ -603,7 +603,10 @@ record can be written.
   operations whose implementation can be replaced. There are two
   implementations, one that reads and writes the working tree and one that
   calls the GitHub API. The check of record lines against the history goes
-  through the interface too.
+  through the interface too: the interface gives what HEAD and each parent
+  commit of HEAD hold under the directory of the records, and the core
+  compares. The working-tree implementation reads them by running `git`. It
+  reads objects that are in the repository and fetches nothing.
 - A write is conditional on what was read. The write operation of the storage
   interface takes, as an argument, the state the core computed from. The
   implementation checks that this state is unchanged and writes, atomically:
@@ -761,7 +764,33 @@ record can be written.
   putting the line back where it was lets it run again. A line that is in no
   commit is not checked. When the parent commits cannot be read — outside a git
   repository, in a shallow clone — eval reports that the check was not made and
-  goes on.
+  goes on. In detail:
+  - What is compared. Each parent commit of HEAD is compared with HEAD, and
+    with the working tree: every parent of a merge, and none for a commit
+    without parents or a repository without commits, where the check holds.
+    The index is not looked at. What no parent commit holds is not checked:
+    a line that is in no commit, a line that the commit at HEAD added, a
+    file git does not track.
+  - Lines. The lines of a record file of a parent, `records/<approver>.jsonl`,
+    must all be in the file, in the same order. Lines added between them are
+    allowed — two branches that appended to one file merge that way — so
+    they need not be the beginning of the file. A line is compared as bytes,
+    without the line feed that ends it and nothing else: a carriage return
+    is part of the line. A record file that is gone, or has another name,
+    has none of its lines.
+  - Stored views. A file under `records/views/` that a parent commit holds
+    must be there with the same bytes. One that is removed or changed stops
+    the evaluation as a missing line does.
+  - What is reported. Everything that is missing, in the order of the files
+    and of the lines: the path, the number of the line in the parent's file,
+    the short id of the parent commit, and whether it is missing from HEAD,
+    from the working tree or from both. The text of a line is never printed.
+    A line that a commit removed is missing from HEAD until a commit has it
+    again.
+  - Not made. The check is not made outside a git repository, when a parent
+    of HEAD cannot be read, and when `git` cannot be run. A shallow clone
+    that holds the parents of HEAD is checked like any other.
+  - Format 1. The records of a project of format 1 are not checked.
 - The check in eval covers one step, from the parents of HEAD to HEAD and the
   working tree. A line removed in an earlier commit is not seen by it.
   `inka eval --since <commit>` makes the same check for every commit from the

@@ -375,6 +375,35 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | `without_target` | 置かれたノードが論証からなくなっているか |
 | `text` | hold を置いたときの局所ビュー。レコードの隣に保存したビューを、保存した形のまま出力する。保存されていなければ `null` |
 
+## レコードと履歴の照合
+
+`inka eval` は、フォーマット 2 のプロジェクトのレコードを、読む前に git の履歴と照合する。HEAD の各親
+コミットが `records/` の下に持っているものは、HEAD と作業ツリーに残っていなければならない(`spec.md`
+の「評価の意味論」)。この検査をするコマンドはほかにない。フォーマット 1 のプロジェクトは検査せず、
+以下のものは何も出力しない。
+
+- 欠けているものは、それぞれ `error:` の 1 行として標準エラーに出力する。順序はファイルの順、行の順である。
+  標準出力には何も出力せず、コマンドは 1 で終了する。
+  - レコードのファイルの行:
+    `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from the working tree`。
+    番号は、親コミットのファイルでの行番号である。末尾は `from HEAD`、`from the working tree`、
+    `from HEAD and from the working tree` のいずれかになる。
+  - 保存されたビュー: `error: records/views/<hash>.json: the stored view of parent commit 1a2b3c4 is
+    removed or changed in the working tree`。末尾は `in HEAD`、`in the working tree`、`in HEAD and in the
+    working tree` のいずれかになる。
+  - パスは、プロジェクトを指定したパスに `records/` 以下を続けたものである。行の文面は出力しない。
+- 欠けているものを元の位置に戻せば、評価は再開する。コミットで消したものは、もう一度コミットするまで
+  HEAD にないままである。
+- 履歴を読めないときは検査をしない。そのことを、理由とともに `warning:` の 1 行として標準エラーに出力し、
+  評価を続ける。レポートと終了コードは、検査をしたときと変わらない。
+  - `warning: the records were not checked against the history: the project is not in a git repository`
+  - `warning: the records were not checked against the history: a parent commit of HEAD cannot be read`。
+    HEAD で終わる浅い clone がこれにあたる
+  - ``warning: the records were not checked against the history: `git` cannot be run``。`git` がパスに
+    ないときである
+- `inka eval --json` は、どちらだったかを `total` のあとの `history_check` に出力する。値は `"made"` か
+  `"not made"` である。フォーマット 1 のプロジェクトでは、このキーを出力しない。
+
 ## タグで絞り込む
 
 `inka eval` と `inka review`(一覧と対話的なレビュー)の `--tag <tag>` は、一覧する対象と辿る対象を絞り込む。
@@ -412,5 +441,6 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 ## 参照
 
 - `spec.md` の「レコード」(判断が追記するレコード)、「記録」(何を記録できるか)、「本人確認」(`frontend`
-  の値、署名)、「フロントエンド」(1 つの core、2 つの関数)、「評価の意味論」(全体の結果を不合格にする hold)
+  の値、署名)、「フロントエンド」(1 つの core、2 つの関数)、「評価の意味論」(全体の結果を不合格にする hold、
+  レコードの行と履歴の照合)
 - `web-ui.md` の「言葉」(操作の名前)と「判断の記録」

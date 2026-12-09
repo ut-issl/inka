@@ -370,6 +370,36 @@ names them all.
 | `without_target` | Whether the node it was placed on is gone from the argument |
 | `text` | The local view as it was when the hold was placed, as it is stored; `null` when it is not stored |
 
+## Records against the history
+
+`inka eval` holds the records of a project of format 2 against the git history before it reads them: what
+each parent commit of HEAD has under `records/` must still be there, in HEAD and in the working tree
+(`spec.md`, Evaluation semantics). No other command makes the check, and a project of format 1 is not
+checked: nothing below is printed for one.
+
+- Everything that is missing is one `error:` line on standard error, in the order of the files and of the
+  lines. Nothing is printed on standard output, and the command exits with 1.
+  - A line of a record file:
+    `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from the working tree`. The
+    number is the line's in the parent commit's file. It ends `from HEAD`, `from the working tree` or
+    `from HEAD and from the working tree`.
+  - A stored view: `error: records/views/<hash>.json: the stored view of parent commit 1a2b3c4 is removed or
+    changed in the working tree`, which ends `in HEAD`, `in the working tree` or `in HEAD and in the working
+    tree`.
+  - The path is the one the project was given by, with `records/` and what follows. The text of a line is
+    never printed.
+- Putting back what is missing, where it was, lets the evaluation run again. When a commit removed it, it is
+  missing from HEAD until it is committed again.
+- When the history cannot be read, the check is not made, which one `warning:` line on standard error says
+  with the reason, and the evaluation goes on: the report and the exit code are what they would be.
+  - `warning: the records were not checked against the history: the project is not in a git repository`
+  - `warning: the records were not checked against the history: a parent commit of HEAD cannot be read`,
+    as in a shallow clone that ends at HEAD
+  - ``warning: the records were not checked against the history: `git` cannot be run``, when `git` is not
+    on the path
+- `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`. The key
+  is left out for a project of format 1.
+
 ## Narrowing by tag
 
 `--tag <tag>` on `inka eval` and on `inka review`, for the list and for the interactive walk, narrows what is
@@ -410,5 +440,5 @@ listed and walked, and nothing else.
 
 - `spec.md` Records (the record a decision appends), Recording (what may be recorded), Identity (the
   `frontend` value, signing), Front ends (one core, one pair of functions) and Evaluation semantics (a hold
-  that fails the overall result)
+  that fails the overall result, record lines against the history)
 - `web-ui.md` Words (the names of the operations) and Recording a decision

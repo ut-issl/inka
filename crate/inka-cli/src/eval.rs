@@ -25,8 +25,11 @@ use std::collections::HashSet;
 
 use inka_core::eval::{Blame, Evaluation, HoldStanding, NodeStatus, evaluate_records};
 use inka_core::hash::StoredView;
+use inka_core::history;
+use inka_core::manifest::Format;
 use inka_core::records;
 use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
+use inka_core::storage::DiskText;
 use inka_core::view::ArgumentView;
 use serde::Serialize;
 
@@ -63,6 +66,12 @@ pub fn run(
         return Ok(Outcome::Failed);
     };
     let format = view.format;
+    // Before the records are read: a line that was rewritten is reported as
+    // the line the history has, not as whatever is wrong with the new one.
+    let history = match against_the_history(project_dir, format, err, color)? {
+        Ok(history) => history,
+        Err(outcome) => return Ok(outcome),
+    };
     let records = match records::load(&records::store_dir(project_dir, format), format) {
         Ok(records) => records,
         Err(error) => return fail(&error.to_string(), err, color),
@@ -88,7 +97,7 @@ pub fn run(
         records::load_view(&store, hold.view_hash).ok().flatten()
     });
     if json {
-        write_json(&evaluation, &shown, out)?;
+        write_json(&evaluation, &shown, history, out)?;
     } else {
         write_human(&evaluation, &shown, out)?;
     }
@@ -96,6 +105,61 @@ pub fn run(
         Outcome::Ok
     } else {
         Outcome::Failed
+    })
+}
+
+/// Whether the records of a project of format 2 were checked against the
+/// history, as `--json` says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+enum HistoryCheck {
+    /// Everything a parent commit of `HEAD` holds is still there.
+    #[serde(rename = "made")]
+    Made,
+    /// The history could not be read.
+    #[serde(rename = "not made")]
+    NotMade,
+}
+
+/// Checks the records of a project of format 2 against the history
+/// (`inka_core::history`). A project of format 1 is not checked, and nothing
+/// is said of it.
+///
+/// Everything a parent commit holds that is missing is an error on `err`,
+/// and the evaluation stops: the outcome to return is the `Err`. A history
+/// that cannot be read is one warning, and the evaluation goes on.
+fn against_the_history(
+    project_dir: &Path,
+    format: Format,
+    err: &mut impl Write,
+    color: bool,
+) -> io::Result<Result<Option<HistoryCheck>, Outcome>> {
+    if format == Format::V1 {
+        return Ok(Ok(None));
+    }
+    let mut diagnostics = Diagnostics {
+        errors: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let check = match history::check(&records::store_dir(project_dir, format), &DiskText) {
+        Ok(missing) => {
+            diagnostics.errors = missing
+                .iter()
+                .map(|missing| Error::unanchored(missing.to_string()))
+                .collect();
+            HistoryCheck::Made
+        }
+        Err(reason) => {
+            diagnostics.warnings.push(Warning::unanchored(format!(
+                "the records were not checked against the history: {reason}"
+            )));
+            HistoryCheck::NotMade
+        }
+    };
+    render(&SourceMap::new(), &diagnostics, err, color)?;
+    Ok(if diagnostics.errors.is_empty() {
+        Ok(Some(check))
+    } else {
+        Err(Outcome::Failed)
     })
 }
 
@@ -308,6 +372,10 @@ struct JsonReport<'e> {
     /// The counts of the whole argument, whatever is listed below.
     established: usize,
     total: usize,
+    /// Whether the records were checked against the history. Left out for a
+    /// project of format 1, whose records are not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_check: Option<HistoryCheck>,
     /// The tags the lists below are narrowed by; left out when there are
     /// none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -325,10 +393,16 @@ struct JsonFilter<'e> {
     tags: Vec<&'e str>,
 }
 
-fn write_json(evaluation: &Evaluation, shown: &Shown<'_>, out: &mut impl Write) -> io::Result<()> {
+fn write_json(
+    evaluation: &Evaluation,
+    shown: &Shown<'_>,
+    history_check: Option<HistoryCheck>,
+    out: &mut impl Write,
+) -> io::Result<()> {
     let report = JsonReport {
         established: evaluation.established_count(),
         total: evaluation.total(),
+        history_check,
         filter: (!shown.tags.is_empty()).then(|| JsonFilter {
             tags: shown.tags.iter().map(|tag| tag_named(tag)).collect(),
         }),
@@ -433,7 +507,7 @@ mod tests {
         let mut out = Vec::new();
 
         // Act
-        write_json(&evaluation(), &whole(&evaluation()), &mut out)
+        write_json(&evaluation(), &whole(&evaluation()), None, &mut out)
             .expect("writing to a vec succeeds");
 
         // Assert

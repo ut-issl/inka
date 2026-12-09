@@ -25,9 +25,13 @@
 //! tip of the branch instead. An implementation compares bytes and never
 //! computes the hash of a view: the core stays the one place that computes.
 //!
-//! The git history is not read by the core yet. When it is, the operation
-//! belongs on [`ReadText`], next to the reads of the files, so that every
-//! caller that already holds a reader can reach it.
+//! The git history is read through the interface too:
+//! [`ReadText::committed`] gives what `HEAD` and each of its parents hold
+//! under a directory, next to the reads of the files, so that every caller
+//! that already holds a reader can reach it. The two implementations over
+//! the working tree answer it by running `git`; the one in memory answers
+//! with the history a test gave it. What is done with the answer — the check
+//! of record lines against the history — is the core's ([`crate::history`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -38,6 +42,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest as _, Sha256};
+
+mod git;
 
 /// The reading half of the storage interface.
 ///
@@ -78,6 +84,62 @@ pub trait ReadText {
     /// Returns an [`std::io::Error`] when the directory cannot be listed. A
     /// directory that does not exist is [`io::ErrorKind::NotFound`].
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>>;
+
+    /// What the history holds under the directory at `dir`: the files of
+    /// `HEAD`, and the files of each parent commit of `HEAD`.
+    ///
+    /// The index is not part of it, and neither is the working tree. A
+    /// history without a commit holds nothing, and a `HEAD` without a parent
+    /// has no parent to give: neither is an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the history cannot be read ([`Unread`]). An
+    /// implementation that keeps no history returns [`Unread::NotKept`],
+    /// which is what this default does.
+    fn committed(&self, dir: &Path) -> Result<Committed, Unread> {
+        let _ = dir;
+        Err(Unread::NotKept)
+    }
+}
+
+/// What the history holds under one directory ([`ReadText::committed`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Committed {
+    /// The files `HEAD` holds under the directory, each by the path the core
+    /// forms for it, with its content. Empty when there is no commit.
+    pub head: BTreeMap<PathBuf, Vec<u8>>,
+    /// One entry for each parent of `HEAD`, in the order `HEAD` names them:
+    /// two or more for a merge, none for a commit without parents.
+    pub parents: Vec<Parent>,
+}
+
+/// One parent commit of `HEAD`, as far as one directory goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Parent {
+    /// The commit's id as it is shown to a person: the short one.
+    pub id: String,
+    /// The files the commit holds under the directory, as
+    /// [`Committed::head`].
+    pub files: BTreeMap<PathBuf, Vec<u8>>,
+}
+
+/// A reason the history cannot be read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Unread {
+    /// The directory is in no working tree of a git repository.
+    #[error("the project is not in a git repository")]
+    NoRepository,
+    /// `HEAD` names a parent, and the commit or a file of it is not in the
+    /// repository — a shallow clone that ends at `HEAD` — or cannot be read.
+    #[error("a parent commit of HEAD cannot be read")]
+    Parent,
+    /// `git` is not installed where it can be found, or cannot be started.
+    #[error("`git` cannot be run")]
+    NoGit,
+    /// The storage is one that keeps no history.
+    #[error("this storage keeps no history")]
+    NotKept,
 }
 
 /// One entry of a listed directory.
@@ -176,6 +238,10 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
 
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
         self.storage.list(dir)
+    }
+
+    fn committed(&self, dir: &Path) -> Result<Committed, Unread> {
+        self.storage.committed(dir)
     }
 }
 
@@ -512,6 +578,10 @@ impl ReadText for DiskText {
         }
         Ok(entries)
     }
+
+    fn committed(&self, dir: &Path) -> Result<Committed, Unread> {
+        git::committed(dir)
+    }
 }
 
 /// The name of the lock file a [`WorkingTree`] keeps in its root.
@@ -677,6 +747,12 @@ impl ReadText for WorkingTree {
         let outcome = DiskText.list(dir);
         self.seen().saw_directory(dir, &outcome);
         outcome
+    }
+
+    /// The history is not part of the state a write is conditional on: a
+    /// commit changes no file of the working tree.
+    fn committed(&self, dir: &Path) -> Result<Committed, Unread> {
+        git::committed(dir)
     }
 }
 
@@ -1323,6 +1399,9 @@ fn create_first_free(
 pub struct InMemory {
     files: Mutex<Files>,
     seen: Mutex<ReadState>,
+    /// The history a test gave it, or the reason it cannot be read; none
+    /// until one is given.
+    history: Mutex<Option<Result<Committed, Unread>>>,
 }
 
 #[derive(Debug, Default)]
@@ -1351,6 +1430,14 @@ impl InMemory {
     #[must_use]
     pub fn get(&self, path: &Path) -> Option<Vec<u8>> {
         self.files().0.get(path).cloned()
+    }
+
+    /// Gives the project a history: what [`ReadText::committed`] answers
+    /// from then on, for every directory, or the reason it cannot be read.
+    /// Until one is given, the storage keeps no history
+    /// ([`Unread::NotKept`]).
+    pub fn set_history(&self, history: Result<Committed, Unread>) {
+        *self.history.lock().unwrap_or_else(PoisonError::into_inner) = Some(history);
     }
 
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -1403,6 +1490,33 @@ impl ReadText for InMemory {
         let outcome = self.files().list(dir);
         self.seen().saw_directory(dir, &outcome);
         outcome
+    }
+
+    /// The files of the given history that are under `dir`.
+    fn committed(&self, dir: &Path) -> Result<Committed, Unread> {
+        let history = self
+            .history
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or(Err(Unread::NotKept))?;
+        let under = |files: BTreeMap<PathBuf, Vec<u8>>| {
+            files
+                .into_iter()
+                .filter(|(path, _)| path.starts_with(dir))
+                .collect()
+        };
+        Ok(Committed {
+            head: under(history.head),
+            parents: history
+                .parents
+                .into_iter()
+                .map(|parent| Parent {
+                    id: parent.id,
+                    files: under(parent.files),
+                })
+                .collect(),
+        })
     }
 }
 
