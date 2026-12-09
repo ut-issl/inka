@@ -2316,6 +2316,8 @@ fn the_page_carries_a_hold_that_fails_the_overall_result_when_no_target_shows_it
             "side": "pro",
             "text": page["failing_holds"][0]["text"].clone(),
             "abstained": false,
+            "tags": [],
+            "without_target": true,
         }])
     );
     // The text as it was when the hold was placed.
@@ -2365,6 +2367,8 @@ fn the_page_says_where_the_climb_of_a_failing_hold_was_lost_and_leaves_out_a_sou
             "side": "pro",
             "text": page["failing_holds"][0]["text"].clone(),
             "abstained": false,
+            "tags": [],
+            "without_target": true,
         }])
     );
     assert_ne!(page["failing_holds"][0]["text"], serde_json::Value::Null);

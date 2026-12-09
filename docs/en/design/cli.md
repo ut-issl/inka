@@ -334,6 +334,74 @@ A key means one thing wherever it is offered.
   start, since it offers no deadline that has passed. The core takes such a deadline when it is asked
   for one — the phase is one of the project's — and that defeater is then blocked and is no target.
 
+## Holds in force
+
+A hold stays until it is released, whatever happens to the node it was placed on, so the commands that list
+holds list every one that is in force.
+
+- `inka eval` lists the holds in force under `holds:`, one to a line: the identifier, who placed it, on what,
+  why, and in brackets the nodes it is in force on. The holds that fail the overall result are listed again
+  under `holds that fail the overall result:`, each with why it fails.
+- `inka review --list` lists them after the queue, under `Holds in force (N)`, in the same form. The holds
+  that fail the overall result are in a section of their own, `Holds that fail the overall result (N)`, and
+  not in the first one; the summary line counts them.
+- A hold whose own node is gone from the argument is named a hold without a target wherever it is listed, with
+  the node it is in force on now: `(hold without a target, in force on branch)`.
+- A hold that fails the overall result stays listed by both commands until it is released or reattached,
+  also after a reviewer has abstained on it.
+
+### Holds in force for a program
+
+`inka eval --json` gives the holds in force as `holds`, an array with one entry for each hold; the key is left
+out when there is none. A released hold has no entry. A hold in force on several nodes has one entry, which
+names them all.
+
+| Key | Value |
+| --- | --- |
+| `id` | The identifier of the hold record, `sha256:` and 64 hex digits, which a release names it by |
+| `target` | What it was placed on when it was recorded, `<kind>:<id>` |
+| `view_hash` | The hash of the local view it was placed on |
+| `approver` | Who placed it |
+| `comment` | Why: the reviewer's instruction to the author of the argument |
+| `tags` | The tags the node carried when the hold was recorded |
+| `in_force_on` | The ids of the nodes it is in force on now, in the order of the argument; empty when there is none |
+| `lost_at` | The ids of the recorded nodes at which a path of its climb was lost |
+| `fails` | Whether it fails the overall result |
+| `without_target` | Whether the node it was placed on is gone from the argument |
+| `text` | The local view as it was when the hold was placed, as it is stored; `null` when it is not stored |
+
+## Narrowing by tag
+
+`--tag <tag>` on `inka eval` and on `inka review`, for the list and for the interactive walk, narrows what is
+listed and walked, and nothing else.
+
+- What is left is the nodes that carry the tag as the argument reads now, and the holds recorded on nodes that
+  carried it when the hold was recorded. The tags of a hold are those of its record: they decide nothing about
+  which node it is in force on, and a hold is still found by them after its node has lost the tag or is gone.
+- Several `--tag` are needed together: only what carries every one of them is left. A tag is typed with or
+  without its `#`.
+- The overall result is not narrowed. The count of `inka eval`, its exit code, and the summary line of
+  `inka review --list` are those of the whole argument, and the output says so while a filter is active, in
+  one line after them: `showing only what carries #mass: 2 of 6 nodes and 1 of 3 holds are listed; the count
+  above and the exit code are of the whole argument`. A walk says it first, and that what remains to review is
+  of the whole argument.
+- The last line of a walk counts what remains over the whole argument too, and under a filter adds how many
+  of those carry the tags: `decisions recorded: 1; targets remaining: 2 (0 of them with #mass)`.
+- A walk asks about the same holds the list shows. A hold that is listed and is in force only on nodes the
+  walk does not come to — the tag was taken off the node after the hold was placed — is shown on its own
+  before the targets, under `Hold on a node that is not listed`, with who placed it, on what, why, where it
+  is in force and the text it was placed on. It takes `re[l]ease hold` or `a[b]stain`. No judgement is asked
+  on its node, which the filter does not list, and it is not turned into a defeater there: that is done on
+  the node, in a walk that comes to it. When what was chosen for it is not recorded because the project
+  changed, and the hold fails the overall result as the project then reads, it is asked about at once as
+  such a hold is, with `r[e]attach hold` among its choices.
+- A target is one that carries the tags as the project reads when it is to be shown. One that lost a tag
+  during the session is not shown, which is said:
+  `fiat:twin no longer carries #mass: left out of this walk`.
+- In `inka eval --json` the arrays `nodes`, `blame` and `holds` are narrowed, `established` and `total` are
+  not, and `filter` holds the tags: `{"tags": ["mass"]}`. The key is left out when no tag is given.
+- `--tag` goes with a list or a walk. With the flag of a decision it is a usage error.
+
 ## Not invariant
 
 - Colours, and the exact wording of a usage error, which is the argument parser's.

@@ -500,6 +500,9 @@ pub struct HoldStanding {
     pub id: String,
     /// Where the hold was addressed when it was recorded, `<kind>:<id>`.
     pub target: String,
+    /// The hash of the local view it was placed on: the name the view is
+    /// stored under beside the records.
+    pub view_hash: ViewHash,
     /// Who placed it.
     pub approver: String,
     /// Why.

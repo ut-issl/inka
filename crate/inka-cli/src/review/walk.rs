@@ -36,9 +36,10 @@ use inka_core::wire::{FailingHold, HoldData, NodeData, Status, ViewDifference};
 
 use super::single::{line_v2, places_line, remaining_on};
 use super::{
-    Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, fail, frame,
-    has_changed, prompt_comment, read_again, read_answer, sanitize, settled_line, state_detail,
-    status_name, statuses_of, wrap, write_failing_hold, write_failing_holds, write_sections,
+    Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, every_hold, fail,
+    frame, has_changed, holds_in_force as holds_of_the_page, listed, narrowed, prompt_comment,
+    read_again, read_answer, remaining_line, sanitize, settled_line, state_detail, status_name,
+    statuses_of, untagged_line, wrap, write_failing_hold, write_failing_holds, write_sections,
     write_shown,
 };
 use crate::check::Outcome;
@@ -246,27 +247,22 @@ pub(super) fn run(
     // that fail the overall result were dealt with: a hold reattached there
     // puts its new node among them.
     let mut walked = Vec::new();
+    let mut asked = opened.asked;
     if walk.holds_without_a_target()? == Flow::On && !walk.lost {
-        walked = walk.walked_targets(all, opened)?;
-        walk.targets(&walked, all)?;
+        walked = walk.walked_targets(all);
+        // Under a filter, the holds it lists that no walked target shows.
+        let beside = walk.holds_beside(&walked);
+        asked |= !beside.is_empty();
+        if walked.is_empty() && !asked {
+            walk.nothing_to_ask(opened)?;
+        }
+        if walk.holds_beside_the_walk(beside)? == Flow::On && !walk.lost {
+            walk.targets(&walked, all)?;
+        }
     }
-    // Counted in the reading the session ends on, not among the targets it
-    // walked: a write can leave a target to decide that was not one when
-    // the walk started.
-    let left = walk
-        .reading
-        .page
-        .queue
-        .items
-        .iter()
-        .filter(|item| item.state.takes_decision())
-        .count();
-    if !walked.is_empty() || walk.recorded > 0 || walk.failed > 0 {
-        writeln!(
-            walk.out,
-            "decisions recorded: {}; targets remaining: {left}",
-            walk.recorded
-        )?;
+    if !walked.is_empty() || asked || walk.recorded > 0 || walk.failed > 0 {
+        let left = remaining_line(&walk.reading.page, &request.tags);
+        writeln!(walk.out, "decisions recorded: {}; {left}", walk.recorded)?;
     }
     Ok(if walk.failed == 0 {
         Outcome::Ok
@@ -378,6 +374,35 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     fn open(&mut self, all: bool) -> io::Result<Opened> {
         let screen = self.screen();
         let page = &self.reading.page;
+        let tags = &self.request.tags;
+        // Under a filter, the targets that carry every tag and the holds
+        // recorded on nodes that carried them; what remains is not
+        // narrowed, and that is said first.
+        let queue = narrowed(&page.queue, &page.snapshot.nodes, tags);
+        let carried = |hold: &&FailingHold| crate::eval::carries(&hold.tags, tags);
+        if !tags.is_empty() {
+            // The holds are those `--list` counts: every one in force that
+            // was recorded on a node that carried the tags, and those that
+            // fail the overall result.
+            let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+            let in_force = holds_of_the_page(&page.snapshot.nodes, failing)
+                .iter()
+                .filter(|hold| crate::eval::carries(&hold.hold.tags, tags))
+                .count();
+            let holds = (
+                in_force + failing.iter().filter(carried).count(),
+                every_hold(page),
+            );
+            writeln!(
+                self.out,
+                "{}",
+                crate::eval::filter_line(
+                    tags,
+                    &listed(page, &queue, holds),
+                    "what remains to review is"
+                )
+            )?;
+        }
         // The holds that fail the overall result and that the reviewer has
         // abstained on stay listed, and are not asked about again.
         let abstained: Vec<FailingHold> = page
@@ -385,6 +410,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .failing_holds
             .iter()
             .flatten()
+            .filter(carried)
             .filter(|hold| hold.abstained)
             .cloned()
             .collect();
@@ -394,7 +420,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         }
         if !all {
             write_sections(
-                &page.queue,
+                &queue,
                 &[Group::OnHold, Group::Blocked],
                 true,
                 screen,
@@ -406,6 +432,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .failing_holds
             .iter()
             .flatten()
+            .filter(carried)
             .any(|hold| !hold.abstained);
         Ok(Opened {
             listed: !abstained.is_empty(),
@@ -414,32 +441,161 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     }
 
     /// The targets the session walks, in the order of the review, as the
-    /// reading in hand has them. When there are none and no hold was asked
-    /// about, that is said, once.
-    fn walked_targets(&mut self, all: bool, opened: Opened) -> io::Result<Vec<String>> {
+    /// reading in hand has them.
+    fn walked_targets(&self, all: bool) -> Vec<String> {
         let page = &self.reading.page;
-        let walked: Vec<String> = if all {
-            page.targets.clone()
+        let tags = &self.request.tags;
+        // Under a filter, only the targets that carry every tag.
+        let queue = narrowed(&page.queue, &page.snapshot.nodes, tags);
+        if all {
+            page.targets
+                .iter()
+                .filter(|id| {
+                    page.snapshot
+                        .nodes
+                        .iter()
+                        .find(|node| &&node.id == id)
+                        .is_some_and(|node| crate::eval::carries(&node.tags, tags))
+                })
+                .cloned()
+                .collect()
         } else {
-            page.queue
+            queue
                 .items
                 .iter()
                 .filter(|item| item.state.takes_decision())
                 .map(|item| item.id.clone())
                 .collect()
-        };
-        if walked.is_empty() && !opened.asked {
-            if opened.listed {
-                writeln!(
-                    self.out,
-                    "no target needs a decision; the argument does not pass while the holds \
-                     above stand"
-                )?;
-            } else {
-                writeln!(self.out, "nothing needs a decision")?;
+        }
+    }
+
+    /// Says, once, that the session has no target to walk and no hold to
+    /// ask about.
+    fn nothing_to_ask(&mut self, opened: Opened) -> io::Result<()> {
+        if opened.listed {
+            writeln!(
+                self.out,
+                "no target needs a decision; the argument does not pass while the holds above \
+                 stand"
+            )
+        } else if self.request.tags.is_empty() {
+            writeln!(self.out, "nothing needs a decision")
+        } else {
+            writeln!(self.out, "nothing that is listed needs a decision")
+        }
+    }
+
+    /// Under a filter, the holds it lists that no target of `walked` shows,
+    /// by identifier: those in force that were recorded on a node that
+    /// carried every tag, and are in force now only on nodes the walk does
+    /// not come to — the tag was taken off the node after the hold was
+    /// placed, say. One the reviewer has abstained on is not asked about.
+    /// A hold that fails the overall result is asked about before these.
+    fn holds_beside(&self, walked: &[String]) -> Vec<String> {
+        let tags = &self.request.tags;
+        if tags.is_empty() {
+            return Vec::new();
+        }
+        let page = &self.reading.page;
+        let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+        holds_of_the_page(&page.snapshot.nodes, failing)
+            .into_iter()
+            .filter(|found| !found.hold.abstained)
+            .filter(|found| crate::eval::carries(&found.hold.tags, tags))
+            .filter(|found| !found.on.iter().any(|on| walked.contains(on)))
+            .map(|found| found.hold.id.clone())
+            .collect()
+    }
+
+    /// The hold `id` as the reading in hand has it, with the nodes it is in
+    /// force on, while it is in force, does not fail the overall result,
+    /// and the reviewer has not abstained on it.
+    fn beside(&self, id: &str) -> Option<(HoldData, Vec<String>)> {
+        let page = &self.reading.page;
+        let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+        holds_of_the_page(&page.snapshot.nodes, failing)
+            .into_iter()
+            .find(|found| found.hold.id == id && !found.hold.abstained)
+            .map(|found| (found.hold.clone(), found.on))
+    }
+
+    /// Asks about each hold of `asked` on its own: shown with who placed
+    /// it, on what, why, where it is in force now and the text it was
+    /// placed on, it takes a release or an abstain. No judgement is asked
+    /// on the nodes it is in force on, which the filter does not list; and
+    /// it is not turned into a defeater here, which is written on a node
+    /// that is on screen.
+    fn holds_beside_the_walk(&mut self, asked: Vec<String>) -> io::Result<Flow> {
+        for id in asked {
+            // Set when what was chosen for the hold was not recorded on a
+            // project that had changed.
+            let mut tried = false;
+            while let Some((hold, on)) = self.beside(&id) {
+                let Ok(named) = hold.id.parse::<RecordId>() else {
+                    break;
+                };
+                self.show_beside(&hold, &on)?;
+                let operation = match self.choose(&[RELEASE_HOLD, ABSTAIN, SKIP, QUIT])? {
+                    'l' => match self.required_comment("a release must say why")? {
+                        Some(comment) => Operation::Release {
+                            hold: named,
+                            comment: Some(comment),
+                        },
+                        None => break,
+                    },
+                    'b' => Operation::AbstainOnHold {
+                        hold: named,
+                        comment: None,
+                    },
+                    's' => break,
+                    _ => return Ok(Flow::Quit),
+                };
+                match self.record(operation, None)? {
+                    Tried::Again => tried = true,
+                    Tried::Lost => return Ok(Flow::Quit),
+                    _ => break,
+                }
+            }
+            // The change may have made the hold one that fails the overall
+            // result — the node it was on is gone, say. The holds of that
+            // kind were asked about before these, so it would be asked
+            // about by nothing: it is asked about here, as those are, with
+            // a reattachment among what it takes.
+            if tried && self.failing(&id).is_some() {
+                self.asked_at_start.insert(id.clone());
+                if self.failing_hold(&id)? == Flow::Quit {
+                    return Ok(Flow::Quit);
+                }
             }
         }
-        Ok(walked)
+        Ok(Flow::On)
+    }
+
+    fn show_beside(&mut self, hold: &HoldData, on: &[String]) -> io::Result<()> {
+        let screen = self.screen();
+        let rule = screen.dim();
+        let header = format!(
+            "{} {} ",
+            rule.apply_to("──"),
+            screen
+                .group(Group::OnHold)
+                .apply_to("Hold on a node that is not listed")
+        );
+        let fill = screen
+            .width
+            .saturating_sub(console::measure_text_width(&header));
+        writeln!(self.out, "\n{header}{}", rule.apply_to("─".repeat(fill)))?;
+        writeln!(
+            self.out,
+            "  {} by {} on {}: {} ({})",
+            sanitize(&hold.id),
+            sanitize(&hold.approver),
+            sanitize(&hold.target),
+            sanitize(&hold.comment),
+            sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
+        )?;
+        self.text_as_it_was(hold.text.as_ref())?;
+        writeln!(self.out)
     }
 
     /// Prompts with `offers` until one of them is answered, and returns its
@@ -872,60 +1028,72 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .failing_holds
             .iter()
             .flatten()
+            .filter(|hold| crate::eval::carries(&hold.tags, &self.request.tags))
             .filter(|hold| !hold.abstained)
             .map(|hold| hold.id.clone())
             .collect();
         // None of them is asked about again on a node it is in force on.
         self.asked_at_start.extend(asked.iter().cloned());
         for id in asked {
-            while let Some(hold) = self.failing(&id) {
-                self.show_failing(&hold)?;
-                let Ok(named) = hold.id.parse::<RecordId>() else {
-                    break;
-                };
-                let operation =
-                    match self.choose(&[RELEASE_HOLD, REATTACH_HOLD, ABSTAIN, SKIP, QUIT])? {
-                        'l' => match self.required_comment("a release must say why")? {
-                            Some(comment) => Operation::Release {
-                                hold: named,
-                                comment: Some(comment),
-                            },
-                            None => break,
-                        },
-                        'e' => match self.destination(&hold)? {
-                            Some((to, expected)) => {
-                                let comment = self.optional_comment()?;
-                                let operation = Operation::Reattach {
-                                    hold: named,
-                                    to,
-                                    comment,
-                                };
-                                // The destination as it was offered: its hash, and
-                                // the side of the hold, which it is on.
-                                let shown = Expected {
-                                    view_hash: expected,
-                                    side: Some(hold.side),
-                                };
-                                match self.record(operation, shown)? {
-                                    Tried::Again => continue,
-                                    Tried::Lost => return Ok(Flow::Quit),
-                                    _ => break,
-                                }
-                            }
-                            None => break,
-                        },
-                        'b' => Operation::AbstainOnHold {
+            if self.failing_hold(&id)? == Flow::Quit {
+                return Ok(Flow::Quit);
+            }
+        }
+        Ok(Flow::On)
+    }
+
+    /// Asks about the hold `id` while it fails the overall result and the
+    /// reviewer has not abstained on it: it takes a release, a reattachment
+    /// or an abstain, and is shown again when what was chosen was not
+    /// recorded on a project that had changed.
+    fn failing_hold(&mut self, id: &str) -> io::Result<Flow> {
+        while let Some(hold) = self.failing(id) {
+            self.show_failing(&hold)?;
+            let Ok(named) = hold.id.parse::<RecordId>() else {
+                break;
+            };
+            let operation =
+                match self.choose(&[RELEASE_HOLD, REATTACH_HOLD, ABSTAIN, SKIP, QUIT])? {
+                    'l' => match self.required_comment("a release must say why")? {
+                        Some(comment) => Operation::Release {
                             hold: named,
-                            comment: None,
+                            comment: Some(comment),
                         },
-                        's' => break,
-                        _ => return Ok(Flow::Quit),
-                    };
-                match self.record(operation, None)? {
-                    Tried::Again => {}
-                    Tried::Lost => return Ok(Flow::Quit),
-                    _ => break,
-                }
+                        None => break,
+                    },
+                    'e' => match self.destination(&hold)? {
+                        Some((to, expected)) => {
+                            let comment = self.optional_comment()?;
+                            let operation = Operation::Reattach {
+                                hold: named,
+                                to,
+                                comment,
+                            };
+                            // The destination as it was offered: its hash, and
+                            // the side of the hold, which it is on.
+                            let shown = Expected {
+                                view_hash: expected,
+                                side: Some(hold.side),
+                            };
+                            match self.record(operation, shown)? {
+                                Tried::Again => continue,
+                                Tried::Lost => return Ok(Flow::Quit),
+                                _ => break,
+                            }
+                        }
+                        None => break,
+                    },
+                    'b' => Operation::AbstainOnHold {
+                        hold: named,
+                        comment: None,
+                    },
+                    's' => break,
+                    _ => return Ok(Flow::Quit),
+                };
+            match self.record(operation, None)? {
+                Tried::Again => {}
+                Tried::Lost => return Ok(Flow::Quit),
+                _ => break,
             }
         }
         Ok(Flow::On)
@@ -1103,7 +1271,9 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// made on. Those it has taken up already are the caller's to leave
     /// out.
     fn new_targets(&self) -> Vec<String> {
-        self.reading.page.targets.clone()
+        // Under a filter, those that carry every tag, as when the walk
+        // started.
+        self.walked_targets(true)
     }
 
     /// One target, through the five steps.
@@ -1312,6 +1482,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                         && !self.placed.contains(&hold.id)
                         && !self.asked_at_start.contains(&hold.id)
                         && !passed.contains(&hold.id)
+                        // Under a filter, the holds it lists: those recorded
+                        // on a node that carried every tag. One that is left
+                        // out here still keeps an approval from being
+                        // recorded.
+                        && crate::eval::carries(&hold.tags, &self.request.tags)
                 })
                 .map(|(index, hold)| (index, hold.clone()));
             let Some((index, hold)) = next else {
@@ -1416,6 +1591,20 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         // identical node elsewhere already covers.
         let edited = std::mem::take(&mut self.edited);
         let offered = queued.is_some() || ((all || edited) && self.blocked(id).is_none());
+        // Under a filter, a target is one that carries every tag as the
+        // project reads now: one that lost a tag since the walk was built
+        // is left out, which is said.
+        if let Some(node) = view.node(id)
+            && offered
+            && !crate::eval::carries(&node.tags, &self.request.tags)
+        {
+            writeln!(
+                self.out,
+                "{}",
+                untagged_line(node.mode, id, &self.request.tags, screen)
+            )?;
+            return Ok(None);
+        }
         let Some((node, data)) = found.filter(|_| offered) else {
             if let Some(node) = view.node(id) {
                 writeln!(self.out, "{}", settled_line(node.mode, id, screen))?;

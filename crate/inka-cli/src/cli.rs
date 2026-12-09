@@ -53,6 +53,11 @@ pub enum Command {
         /// Write the evaluation as JSON instead of the human summary.
         #[arg(long)]
         json: bool,
+        /// List only the nodes that carry this tag and the holds recorded on
+        /// nodes that carried it; several are needed together. The count
+        /// and the exit code stay those of the whole argument.
+        #[arg(long = "tag", value_name = "TAG", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        tags: Vec<String>,
     },
     /// Review approval targets: list the queue, walk it interactively, or
     /// record one decision on one target.
@@ -82,6 +87,11 @@ pub enum Command {
         /// instead of only those that still take a decision.
         #[arg(long, conflicts_with_all = ["list", "target", "decision", "on", "to", "comment"])]
         all: bool,
+        /// List and walk only the targets that carry this tag and the holds
+        /// recorded on nodes that carried it; several are needed together.
+        /// What remains to review stays that of the whole argument.
+        #[arg(long = "tag", value_name = "TAG", conflicts_with_all = ["target", "decision", "on", "to", "comment"], value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        tags: Vec<String>,
         #[command(flatten)]
         decision: ReviewFlags,
     },
