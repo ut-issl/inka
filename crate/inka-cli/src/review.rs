@@ -5977,6 +5977,7 @@ fiat leaf {
         let request = Request {
             approver: "alice".to_owned(),
             key_id: None,
+            tags: Vec::new(),
             action: Action::List,
         };
         let mut input = Cursor::new(Vec::new());
