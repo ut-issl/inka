@@ -504,10 +504,27 @@ fn hold(root: &Path, approver: &str, id: &str) {
 /// The evaluation of the project of format 2 on disk, straight through the
 /// core.
 fn evaluation(root: &Path) -> inka_core::eval::Evaluation {
+    evaluation_of(root, None)
+}
+
+/// As [`evaluation`], on the records of `approver` alone when one is named:
+/// what that approver's records establish without anyone else's.
+fn evaluation_of(root: &Path, approver: Option<&str>) -> inka_core::eval::Evaluation {
     let argument = inka_core::argument::load_argument(root).expect("the project loads");
     let format = argument.view.format;
     let records = inka_core::records::load(&inka_core::records::store_dir(root, format), format)
         .expect("the records load");
+    let records = match (records, approver) {
+        (inka_core::records::Records::V2(records), Some(approver)) => {
+            let own: Vec<_> = records
+                .into_iter()
+                .filter(|record| record.approver() == approver)
+                .collect();
+            assert!(!own.is_empty(), "{approver} has records");
+            inka_core::records::Records::V2(own)
+        }
+        (records, _) => records,
+    };
     inka_core::eval::evaluate_records(
         &argument.view,
         &argument.manifest.phases,
@@ -519,7 +536,13 @@ fn evaluation(root: &Path) -> inka_core::eval::Evaluation {
 
 /// The ids of the established nodes, sorted.
 fn established_ids(root: &Path) -> Vec<String> {
-    let mut ids: Vec<String> = evaluation(root)
+    established_ids_by(root, None)
+}
+
+/// The ids of the nodes the records of `approver` alone establish, sorted;
+/// those of every approver when none is named.
+fn established_ids_by(root: &Path, approver: Option<&str>) -> Vec<String> {
+    let mut ids: Vec<String> = evaluation_of(root, approver)
         .nodes
         .into_iter()
         .filter(|node| node.established)
@@ -527,6 +550,23 @@ fn established_ids(root: &Path) -> Vec<String> {
         .collect();
     ids.sort();
     ids
+}
+
+/// The holds the blame of the node `id` names, each as who placed it and
+/// what it was addressed to; none when the node is not blamed for a hold.
+fn holds_blamed_on(evaluation: &inka_core::eval::Evaluation, id: &str) -> Vec<(String, String)> {
+    evaluation
+        .blame
+        .iter()
+        .filter(|blame| blame.node == id)
+        .flat_map(|blame| &blame.reasons)
+        .filter_map(|reason| match reason {
+            inka_core::eval::BlameReason::OnHold { by, target, .. } => {
+                Some((by.clone(), target.clone()))
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// Every file under `records/`, by its path from there, with its bytes.
@@ -580,6 +620,15 @@ fn after_a_rename_no_file_under_records_differs_and_the_approvals_still_count() 
         }
     }
     assert_eq!(established_ids(temp.path()), ["leaf", "mid", "root"]);
+    // Any one approval establishes a node, so each approver is looked at
+    // alone: the records of either establish every node.
+    for approver in ["alice", "bob"] {
+        assert_eq!(
+            established_ids_by(temp.path(), Some(approver)),
+            ["leaf", "mid", "root"],
+            "{approver}"
+        );
+    }
     let before = records_tree(temp.path());
     assert!(
         before.len() > 2,
@@ -595,6 +644,15 @@ fn after_a_rename_no_file_under_records_differs_and_the_approvals_still_count() 
     // ...and the approvals addressed to `leaf` count for `sheet`, as those
     // of the node that lists it count still.
     assert_eq!(established_ids(temp.path()), ["mid", "root", "sheet"]);
+    // Those of each approver, not of one of the two: alone, the records of
+    // either still establish every node.
+    for approver in ["alice", "bob"] {
+        assert_eq!(
+            established_ids_by(temp.path(), Some(approver)),
+            ["mid", "root", "sheet"],
+            "{approver}"
+        );
+    }
 }
 
 #[test]
@@ -626,6 +684,10 @@ fn after_a_rename_that_leaves_the_text_alone_the_holds_still_block() {
     assert_eq!(after.holds[0].in_force_on, ["sheet"]);
     assert!(!after.holds[0].fails);
     assert_eq!(established_ids(temp.path()), [] as [&str; 0]);
+    // It is the hold that stops the renamed node: its blame names it.
+    let on_hold = [("bob".to_owned(), "fiat:leaf".to_owned())];
+    assert_eq!(holds_blamed_on(&held, "leaf"), on_hold);
+    assert_eq!(holds_blamed_on(&after, "sheet"), on_hold);
 }
 
 #[test]
@@ -659,4 +721,13 @@ fn a_hold_on_a_node_whose_text_and_id_both_changed_moves_to_its_nearest_recorded
     assert!(!after.holds[0].fails);
     let established = established_ids(temp.path());
     assert!(!established.iter().any(|id| id == "mid"), "{established:?}");
+    // `mid` would not be established without the hold either, since what it
+    // rests on has changed. That the hold is on it is in its blame, which
+    // names the hold; the new node and the node above have none.
+    assert_eq!(
+        holds_blamed_on(&after, "mid"),
+        [("bob".to_owned(), "fiat:leaf".to_owned())]
+    );
+    assert_eq!(holds_blamed_on(&after, "sheet"), []);
+    assert_eq!(holds_blamed_on(&after, "root"), []);
 }
