@@ -361,6 +361,17 @@ impl ReadState {
         }
     }
 
+    /// Whether the file at `path` still holds what this state saw of it,
+    /// `content` being what it holds now, or `None` when it is not there. A
+    /// file the state does not cover holds whatever it holds.
+    fn still(&self, path: &Path, content: Option<&[u8]>) -> bool {
+        let now: Seen<ContentDigest> = match content {
+            Some(content) => Seen::Present(Sha256::digest(content).into()),
+            None => Seen::Absent,
+        };
+        self.files.get(path).is_none_or(|seen| *seen == now)
+    }
+
     /// The first file or directory that `current` no longer reads as this
     /// state saw it, or `None` when everything still matches. One that can
     /// no longer be read at all has changed too, and an inconsistent state
@@ -609,7 +620,7 @@ impl Storage for WorkingTree {
         // What the tree remembers of the disk is brought up to the write
         // only when all of it is there: after a write that was put back,
         // the disk is what it remembers already.
-        replace_all(files, &Disk)?;
+        replace_as_read(files, &Disk, Some(state))?;
         self.seen().wrote(files, &DiskText);
         Ok(())
     }
@@ -659,15 +670,51 @@ impl Replacing for Disk {
 /// Returns the failure of the file that could not be replaced, as
 /// [`WriteError::Io`] when everything before it was put back, and as
 /// [`WriteError::Left`], naming what was not, otherwise.
+#[cfg(test)]
 fn replace_all(files: &[FileWrite<'_>], on: &dyn Replacing) -> Result<(), WriteError> {
+    replace_as_read(files, on, None)
+}
+
+/// As [`replace_all`] says, with each file held to `state` once more just
+/// before it is replaced: what it holds then is read anyway, to be put back
+/// if a later file fails, and a file `state` covers that no longer holds
+/// what was read is not replaced. The write then fails as one whose
+/// condition does not hold, with what was replaced before put back.
+///
+/// The condition was checked for everything when the write began. This
+/// narrows, for each file that is replaced, the time in which a program
+/// that is not inka can change it unseen — an editor that saves the source
+/// a defeater is being written into — from the whole of the write to what
+/// lies between this read and the rename.
+fn replace_as_read(
+    files: &[FileWrite<'_>],
+    on: &dyn Replacing,
+    state: Option<&ReadState>,
+) -> Result<(), WriteError> {
     // Each file replaced so far, with what it held before.
     let mut replaced: Vec<(&FileWrite<'_>, Option<Vec<u8>>)> = Vec::new();
     for file in files {
+        // A path this write has replaced already holds what the write gave
+        // it, which is not what was read.
+        let first = !replaced
+            .iter()
+            .any(|(earlier, _)| earlier.path == file.path);
         let attempt = on
             .before(file.path)
             .map_err(|source| WriteError::Io {
                 path: file.path.to_owned(),
                 source,
+            })
+            .and_then(|before| {
+                let as_read =
+                    !first || state.is_none_or(|state| state.still(file.path, before.as_deref()));
+                if as_read {
+                    Ok(before)
+                } else {
+                    Err(WriteError::Changed {
+                        path: file.path.to_owned(),
+                    })
+                }
             })
             .and_then(|before| on.replace(file).map(|()| before));
         match attempt {
@@ -752,8 +799,17 @@ fn put_back(
                 changed,
             }
         }
-        // A file is replaced or fails to be: no other error comes of it.
-        other => other,
+        // A file that changed after it was read, found when it was to be
+        // replaced: what was not put back is named all the same.
+        WriteError::Changed { path } => WriteError::Left {
+            path,
+            source: io::Error::other("it changed after it was read"),
+            left,
+            changed,
+        },
+        // A file is replaced, has changed, or fails to be: no other error
+        // comes of it.
+        other @ WriteError::Locked { .. } => other,
     }
 }
 
@@ -2227,5 +2283,54 @@ mod tests {
             "{error}"
         );
         assert!(!paths[0].exists());
+    }
+
+    #[test]
+    fn a_file_that_changed_after_it_was_read_is_found_when_it_is_to_be_replaced() {
+        // Arrange: a tree has read two files. After the condition of a
+        // write would have been checked, an editor saves the second.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let paths = three(dir.path());
+        for path in &paths[..2] {
+            fs::create_dir_all(path.parent().expect("a directory")).expect("it creates");
+            fs::write(path, "as it was\n").expect("the file writes");
+        }
+        let tree = WorkingTree::new(dir.path());
+        for path in &paths[..2] {
+            assert_eq!(tree.read_text(path).expect("it reads"), "as it was\n");
+        }
+        let state = tree.state();
+        fs::write(&paths[1], "saved by an editor\n").expect("the file writes");
+
+        // Act: the replacements of a write that is held to what was read.
+        let files = writes(&paths, b"new\n");
+        let error = replace_as_read(&files[..2], &Disk, Some(&state))
+            .expect_err("the second file is not what was read");
+
+        // Assert: the write fails as one whose condition does not hold,
+        // naming the file. What the editor saved is kept, and the first
+        // file, which was replaced before, is put back.
+        assert!(
+            matches!(&error, WriteError::Changed { path } if *path == paths[1]),
+            "{error}"
+        );
+        assert_eq!(
+            fs::read_to_string(&paths[1]).expect("the file reads"),
+            "saved by an editor\n"
+        );
+        assert_eq!(
+            fs::read_to_string(&paths[0]).expect("the file reads"),
+            "as it was\n"
+        );
+
+        // A file the state does not cover is replaced whatever it holds,
+        // and one written twice in a write is held to what was read once.
+        fs::write(&paths[1], "as it was\n").expect("the file writes");
+        let twice = [files[0], files[0], files[2]];
+        replace_as_read(&twice, &Disk, Some(&state)).expect("nothing has changed");
+        assert_eq!(
+            fs::read_to_string(&paths[2]).expect("the file reads"),
+            "new\n"
+        );
     }
 }

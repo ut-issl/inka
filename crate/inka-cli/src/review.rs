@@ -5518,6 +5518,97 @@ fiat leaf {
         );
     }
 
+    #[test]
+    fn a_defeater_raised_in_a_walk_of_every_target_is_walked_next() {
+        // Arrange
+        let dir = project_of_format_2(CLAIM);
+
+        // Act: with `--all`, alice raises a defeater on the leaf; the leaf
+        // is shown again, and she skips it and what follows.
+        let (outcome, transcript, err) = session(
+            "alice",
+            dir.path(),
+            true,
+            &format!(
+                "d\nleaf_is_assumed\nnothing shows it\n\n\n{}",
+                "s\n".repeat(8)
+            ),
+        );
+
+        // Assert: the new defeater, which was no target when the walk
+        // started, is walked after the leaf and before the root.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        let at = |target: &str| {
+            transcript
+                .rfind(&format!("] {target} ──"))
+                .unwrap_or_else(|| panic!("{target} is walked in:\n{transcript}"))
+        };
+        assert!(at("fiat:leaf") < at("fiat:leaf_is_assumed"), "{transcript}");
+        assert!(
+            at("fiat:leaf_is_assumed") < at("objective:root"),
+            "{transcript}"
+        );
+        assert_eq!(
+            transcript.matches("] fiat:leaf_is_assumed ──").count(),
+            1,
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_hold_whose_comment_has_the_marker_of_a_value_is_not_turned_into_a_defeater_by_default() {
+        // Arrange: bob holds the leaf with a comment that an argument would
+        // read as naming a value.
+        let dir = project_of_format_2(CLAIM);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("the {$mass} is not shown".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+
+        // Act: alice turns the hold into a defeater and types no text.
+        let transcript = walked("alice", dir.path(), "s\nt\nleaf_is_assumed\n\nq\n");
+
+        // Assert: the comment is not offered as the text, which is said;
+        // with none typed, no defeater is written, and the hold stands.
+        assert!(
+            transcript.contains(
+                "the comment of the hold has `{$`, which the text of a block reads as the name \
+                 of a value: it is not taken as the text of the defeater; type the text\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("text (an empty line ends it)\n"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("no text given; skipped\n"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("wrote defeater"), "{transcript}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads"),
+            CLAIM
+        );
+        assert_eq!(holders_of(dir.path(), "leaf").len(), 1);
+
+        // Typed, the text is written as typed.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            "s\nt\nleaf_is_assumed\nthe mass is not shown\n\n\nq\n",
+        );
+        assert!(
+            transcript.contains("wrote defeater fiat:leaf_is_assumed on fiat:leaf\n"),
+            "{transcript}"
+        );
+    }
+
     /// Answers read a line at a time, with something done when the line of
     /// a given number, counted from the first, is about to be read: what
     /// another process does while a prompt is on screen.

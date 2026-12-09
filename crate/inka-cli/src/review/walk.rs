@@ -167,6 +167,9 @@ struct Walk<'a, 's, 'i, O, E> {
     failed: usize,
     /// Set when the project could not be read again: the session ends.
     lost: bool,
+    /// How many times the project was read again: what was read before is
+    /// still what the walk goes by while this has not moved.
+    readings: usize,
     /// The holds this session has placed on a node, by identifier: none of
     /// them is shown to the reviewer as a hold that was already there.
     placed: HashSet<String>,
@@ -227,6 +230,7 @@ pub(super) fn run(
         recorded: 0,
         failed: 0,
         lost: false,
+        readings: 0,
         placed: HashSet::new(),
     };
     let opened = walk.open(all)?;
@@ -484,6 +488,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// Takes a new reading of the project. When it cannot be read as one to
     /// review, that is said and the session is at its end.
     fn read(&mut self) -> io::Result<()> {
+        self.readings += 1;
         match read_again(self.project_dir, self.request, self.err, self.color)? {
             // The project can become a valid one of another format under
             // the session. Nothing of this walk is recorded on it.
@@ -994,22 +999,52 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// Walks `walked`, one target at a time.
     fn targets(&mut self, walked: &[String], all: bool) -> io::Result<()> {
         let mut remaining: VecDeque<String> = walked.iter().cloned().collect();
+        // Every target the walk has taken up, shown or still to show.
+        let mut taken: HashSet<String> = walked.iter().cloned().collect();
         let mut shown = 0usize;
         while let Some(id) = remaining.pop_front() {
             shown += 1;
             let total = shown + remaining.len();
+            let read_before = self.readings;
             if self.target(&id, (shown, total), all)? == Flow::Quit || self.lost {
                 break;
             }
-            // A record can settle more than its own target: an approval
-            // counts for every node with the same kind and local view.
-            if !all {
+            // What follows looks at the project as it reads now, and a
+            // skip changes nothing: it is done only when the project was
+            // read again.
+            if self.readings == read_before {
+                continue;
+            }
+            if all {
+                // A walk of every target takes up one that has appeared: a
+                // defeater that was raised is walked next, before the
+                // targets that were to follow.
+                let new: Vec<String> = self
+                    .new_targets()
+                    .into_iter()
+                    .filter(|id| taken.insert(id.clone()))
+                    .collect();
+                for id in new.into_iter().rev() {
+                    remaining.push_front(id);
+                }
+            } else {
+                // A record can settle more than its own target: an approval
+                // counts for every node with the same kind and local view.
                 let screen = self.screen();
-                let mut kept = VecDeque::with_capacity(remaining.len());
-                for id in remaining.drain(..) {
-                    if self.reading.target(&id).is_some() {
-                        kept.push_back(id);
-                    } else if let Some(node) = self.reading.argument.view.node(&id) {
+                let open: HashSet<&str> = self
+                    .reading
+                    .page
+                    .queue
+                    .items
+                    .iter()
+                    .filter(|item| item.state.takes_decision())
+                    .map(|item| item.id.as_str())
+                    .collect();
+                let (kept, settled): (VecDeque<String>, VecDeque<String>) = remaining
+                    .drain(..)
+                    .partition(|id| open.contains(id.as_str()));
+                for id in settled {
+                    if let Some(node) = self.reading.argument.view.node(&id) {
                         writeln!(self.out, "{}", settled_line(node.mode, &id, screen))?;
                     }
                 }
@@ -1017,6 +1052,14 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             }
         }
         Ok(())
+    }
+
+    /// The targets a walk of every target takes up when the project is
+    /// read again, in the order of the review: every node a record can be
+    /// made on. Those it has taken up already are the caller's to leave
+    /// out.
+    fn new_targets(&self) -> Vec<String> {
+        self.reading.page.targets.clone()
     }
 
     /// One target, through the five steps.
@@ -1229,7 +1272,22 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 // its text unless another is typed, and the hold is
                 // released in the same write.
                 't' => {
-                    let Some(written) = self.new_defeater(Some(&hold.comment))? else {
+                    // A comment is plain text, and the text of a block is
+                    // not: `{$name}` in it is read as the name of a value.
+                    // Such a comment is not written as it is; the reviewer
+                    // types what the defeater says.
+                    let default = if hold.comment.contains("{$") {
+                        writeln!(
+                            self.out,
+                            "the comment of the hold has `{{$`, which the text of a block reads \
+                             as the name of a value: it is not taken as the text of the \
+                             defeater; type the text"
+                        )?;
+                        None
+                    } else {
+                        Some(hold.comment.as_str())
+                    };
+                    let Some(written) = self.new_defeater(default)? else {
                         passed.insert(hold.id);
                         continue;
                     };

@@ -262,6 +262,9 @@ A key means one thing wherever it is offered.
   cancelled on a node is no judgement: the holds on the node follow, as after a skip. One that was cancelled
   on a hold leaves the hold as it is, and the walk moves on from that hold, as after a skip of it.
 - Turn into defeater, on a hold, asks the same. The comment of the hold is the text unless another is typed.
+  A comment that has `{$` in it is not taken as the text: a comment is plain, and the text of a block reads
+  `{$name}` as the name of a value, so the defeater would not say what the hold said. The walk says so, and
+  the text is typed.
   The defeater is written on the node the hold is shown on, as the reviewer was shown it; a hold is turned
   into a defeater only on a node it is in force on.
 - The new block is written directly after the block it argues against, and its id is added to that block's
@@ -311,6 +314,8 @@ A key means one thing wherever it is offered.
   has judged among them. A blocked target — one whose evidence is not there, or whose deadline has passed —
   is not among them, and one that becomes blocked during the session is not offered. A target that is not
   in the reviewer's queue is shown under the status of its node. Only a project of format 2 takes the flag.
+- A defeater raised during a walk with `--all` is a target that was not there when the walk started: it is
+  walked next, before the targets that were to follow.
 
 ## Not invariant
 
