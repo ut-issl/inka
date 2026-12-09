@@ -688,12 +688,26 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// The end of the input before an answer is no answer, and not the
     /// empty one.
     fn deadline(&mut self) -> io::Result<Deadline> {
-        let (phases, left_out): (Vec<String>, Vec<String>) = self
-            .reading
-            .argument
-            .manifest
-            .phases
+        // A deadline that has passed is none: a node past its `until:` takes
+        // no record. The phases from the current one on are offered.
+        let declared = &self.reading.argument.manifest.phases;
+        let current = declared
             .order
+            .iter()
+            .position(|phase| *phase == declared.current)
+            .unwrap_or(0);
+        let passed: Vec<String> = declared.order[..current]
+            .iter()
+            .map(|phase| format!("`{}`", sanitize(phase)))
+            .collect();
+        if !passed.is_empty() {
+            writeln!(
+                self.out,
+                "not offered, since the project is past them: {}",
+                passed.join(", ")
+            )?;
+        }
+        let (phases, left_out): (Vec<String>, Vec<String>) = declared.order[current..]
             .iter()
             .cloned()
             .partition(|phase| inka_core::format::names_a_deadline(phase));
@@ -1583,8 +1597,38 @@ pub(super) fn left_by(
         }
     };
     let review = format!("inka review --path {at} --as {}", sanitize(approver));
+    let every = || left.iter().chain(changed).chain(unread);
     let of_the_source = |paths: &[PathBuf]| paths.iter().any(|path| !path.starts_with(store));
-    if !of_the_source(left) && !of_the_source(changed) && !of_the_source(unread) {
+    // A record file among what was left, however it was left: the records
+    // of this operation may then be in the store, the release of the hold
+    // among them.
+    let records_left = every().any(|path| {
+        path.starts_with(store)
+            && path
+                .extension()
+                .is_some_and(|extension| extension == "jsonl")
+    });
+    if !every().any(|path| !path.starts_with(store)) {
+        if records_left {
+            let look = match raise.from_hold {
+                Some(hold) => format!(
+                    "see with `{review} --list` whether the hold {hold} it was to be written \
+                     from is still in force before trying again; if it was released, place a \
+                     hold on `{on}` again with its reason, `{review} {on} --hold --comment \
+                     <why>`, since the defeater that was to take its place is not there"
+                ),
+                None => format!(
+                    "see with `{review} --list` whether a hold was recorded for `{id}`: it \
+                     would be a hold without a target, to be released, before the defeater is \
+                     raised again"
+                ),
+            };
+            return Some(format!(
+                "note: the source was put back, and the defeater `{id}` is not in it; a record \
+                 file is among the files named above, so the records of this operation may be \
+                 in the store: {look}"
+            ));
+        }
         let next = match raise.from_hold {
             Some(hold) => format!(
                 "the hold {hold} it was to be written from stands, and the conversion can be \
@@ -1600,10 +1644,17 @@ pub(super) fn left_by(
              {at}` says whether the store is sound; {next}"
         ));
     }
+    // The records were to follow the source: they are not there unless a
+    // record file was left too.
+    let records = if records_left {
+        "and its records may or may not be in the store"
+    } else {
+        "and without its records"
+    };
     let source = if of_the_source(left) {
         format!(
-            "the source was left as this write made it, with the defeater `{id}` in it and \
-             without its records"
+            "the source was left as this write made it, with the defeater `{id}` in it \
+             {records}"
         )
     } else {
         format!(

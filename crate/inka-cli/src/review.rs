@@ -4903,6 +4903,78 @@ fiat leaf {
     }
 
     #[test]
+    fn a_record_file_left_behind_makes_the_note_say_that_the_records_may_be_there() {
+        use inka_core::approvals::StoreError;
+
+        let hold = format!("sha256:{}", "a".repeat(64));
+        let raise = |from_hold: bool| core_review::Raise {
+            on: "leaf".to_owned(),
+            id: "leaf_is_assumed".to_owned(),
+            description: "text".to_owned(),
+            until: None,
+            from_hold: from_hold.then(|| hold.parse().expect("an identifier")),
+        };
+        let said = |left: &[&str], unread: &[&str], from_hold: bool| {
+            let paths = |named: &[&str]| named.iter().map(PathBuf::from).collect();
+            let error = DecideError::Store(StoreError::WriteLeft {
+                path: "project/records/alice.jsonl".into(),
+                source: std::io::Error::other("the disk is full"),
+                left: paths(left),
+                changed: Vec::new(),
+                unread: paths(unread),
+            });
+            walk::left_by(
+                &error,
+                &raise(from_hold),
+                Path::new("project/records"),
+                Path::new("project"),
+                "alice",
+            )
+            .expect("something was left")
+        };
+        let log = "project/records/alice.jsonl";
+        let review = "inka review --path project --as alice";
+
+        // The source was put back and the record file was left, as written
+        // or unread: the release may be in it. The hold is not said to
+        // stand, and a retry is not offered before a look.
+        for told in [said(&[log], &[], true), said(&[], &[log], true)] {
+            assert_eq!(
+                told,
+                format!(
+                    "note: the source was put back, and the defeater `leaf_is_assumed` is not \
+                     in it; a record file is among the files named above, so the records of \
+                     this operation may be in the store: see with `{review} --list` whether the \
+                     hold {hold} it was to be written from is still in force before trying \
+                     again; if it was released, place a hold on `leaf` again with its reason, \
+                     `{review} leaf --hold --comment <why>`, since the defeater that was to \
+                     take its place is not there"
+                )
+            );
+            assert!(!told.contains("stands"), "{told}");
+        }
+        // For a defeater that was raised, the record that may be there is
+        // its hold, on a node that is not.
+        assert!(
+            said(&[log], &[], false).ends_with(
+                "whether a hold was recorded for `leaf_is_assumed`: it would be a hold without \
+                 a target, to be released, before the defeater is raised again"
+            ),
+            "{}",
+            said(&[log], &[], false)
+        );
+        // The source left too: nothing is said of where its records are.
+        let both = said(&["project/argument/arg.inka", log], &[], true);
+        assert!(
+            both.starts_with(
+                "note: the source was left as this write made it, with the defeater \
+                 `leaf_is_assumed` in it and its records may or may not be in the store. "
+            ),
+            "{both}"
+        );
+    }
+
+    #[test]
     fn the_commands_of_the_note_name_the_project_and_never_release_first() {
         use inka_core::approvals::StoreError;
 
@@ -5966,5 +6038,40 @@ fiat leaf {
             holders_of(dir.path(), "leaf_is_assumed"),
             [("alice".to_owned(), "raised in review".to_owned())]
         );
+    }
+
+    #[test]
+    fn a_phase_the_project_is_past_is_not_offered_for_the_deadline_of_a_new_defeater() {
+        // Arrange: a project of two phases that is in the second.
+        let dir = project_of_format_2(CLAIM);
+        in_phase(dir.path(), "M1");
+
+        // Act: alice raises a defeater on the leaf and takes the one phase
+        // that is offered.
+        let transcript = walked(
+            "alice",
+            dir.path(),
+            "d\nleaf_is_assumed\nnothing shows it\n\n2\n1\nq\n",
+        );
+
+        // Assert: the phase that has passed is named as left out, with the
+        // reason, and takes no number; the current one is offered.
+        assert!(
+            transcript.contains(
+                "not offered, since the project is past them: `M0`\nuntil: [0] none  [1] M1\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("please answer a number from 0 to 1\n"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("wrote defeater fiat:leaf_is_assumed on fiat:leaf\n"),
+            "{transcript}"
+        );
+        let source =
+            fs::read_to_string(dir.path().join("argument/arg.inka")).expect("the source reads");
+        assert!(source.contains("    until: M1\n"), "{source}");
     }
 }

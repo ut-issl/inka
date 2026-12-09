@@ -255,8 +255,10 @@ A key means one thing wherever it is offered.
 - Raise defeater, on a node of the pro side, and Answer defeater, on a node of the con side, are one
   operation under the word of its place. It asks for the id of the new block, its text — lines, ended by an
   empty one — and the phase of an `until:`. Nothing else is asked: the block is a `fiat`.
-- The phase is chosen, not typed. The phases of the project are listed in their order, with none first, each
-  under a number — `until: [0] none  [1] BBM  [2] EM  [3] FM` — and the prompt
+- The phase is chosen, not typed. A deadline that has passed is none, so the phases the project is past are
+  not offered, and are named in a line before the list:
+  `` not offered, since the project is past them: `M0` ``. The phases from the current one on are listed in
+  their order, with none first, each under a number — `until: [0] none  [1] BBM  [2] EM  [3] FM` — and the prompt
   `until (a number; none when empty) >` takes one of the numbers. An empty line is none. Anything else is
   not taken and is asked again, so a phase the project does not have cannot be given. A phase whose name an
   `until:` cannot be written with — the manifest takes names the grammar of an argument does not, such as
@@ -287,10 +289,16 @@ A key means one thing wherever it is offered.
   this write made it, changed by something else meanwhile, or unreadable. The walk adds a note, which claims
   of the source only what the error establishes:
   - when no file outside the record store was left, the source was put back and the defeater is not in it.
-    A hold it was to be written from stands, and the conversion, or the raising, can be tried again. Of the
-    files left in the store the note claims nothing: a record may name a view among them, and `inka check`
-    says whether the store is sound;
-  - when the source was left as the write made it, the defeater is in it, without its records;
+    When the files left are stored views alone, a hold it was to be written from stands, and the
+    conversion, or the raising, can be tried again; of those views the note claims nothing, since a record
+    may name one, and `inka check` says whether the store is sound. When a record file is among them, the
+    records of the operation may be in the store — the release of the hold among them — so the note does
+    not say that the hold stands: it says to see with `inka review --list` whether the hold is still in
+    force before trying again, and, if it was released, to place a hold on the node again with its reason,
+    since the defeater that was to take its place is not there. For a defeater that was raised, the record
+    that may be there is its hold, which would show as a hold without a target and is to be released;
+  - when the source was left as the write made it, the defeater is in it — without its records, unless a
+    record file was left too, in which case the note says that they may or may not be in the store;
   - when the source was changed by something else, or could not be read, the note says that it is not
     known whether the defeater is in it, and that the source is to be looked at: is the defeater there,
     and is it listed under `defeaters:` of the node it was to argue against.
@@ -322,7 +330,9 @@ A key means one thing wherever it is offered.
   is not among them, and one that becomes blocked during the session is not offered. A target that is not
   in the reviewer's queue is shown under the status of its node. Only a project of format 2 takes the flag.
 - A defeater raised during a walk with `--all` is a target that was not there when the walk started: it is
-  walked next, before the targets that were to follow.
+  walked next, before the targets that were to follow. The walk writes no defeater that is blocked from the
+  start, since it offers no deadline that has passed. The core takes such a deadline when it is asked
+  for one — the phase is one of the project's — and that defeater is then blocked and is no target.
 
 ## Not invariant
 

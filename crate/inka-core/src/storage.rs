@@ -580,10 +580,12 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 /// - The directories a write created are removed when it is put back, while
 ///   they are empty: the tree then reads as it did, and the same write can
 ///   be tried again through the same value.
-/// - A write that succeeds is durable: the content of each file is synced
-///   before it is renamed into place, and each directory in which the write
-///   changed an entry is synced, once, before the write answers. A
-///   directory that cannot be synced fails the write, which is put back.
+/// - A write that has answered that it succeeded is durable: the content of
+///   each file is synced before it is renamed into place, and each
+///   directory in which the write changed an entry is synced, once, before
+///   the write answers. Nothing is promised of a write that has not
+///   answered yet. A directory that cannot be synced fails the write, which
+///   is put back.
 ///   Windows offers no sync of a directory; there a rename is as durable as
 ///   the file system's journal makes it.
 ///
@@ -598,14 +600,20 @@ const LOCK_PATIENCE: Duration = Duration::from_secs(5);
 ///   not again.
 /// - After [`WriteError::Left`] the value is spent: the disk is not what it
 ///   remembers, and every later write through it is refused as
-///   [`WriteError::Changed`]. The project is read again with a new value.
+///   [`WriteError::Changed`], whatever state the caller hands over — one
+///   taken before the failure too. The project is read again with a new
+///   value.
 /// - A crash or a loss of power in the middle of a write, or of the putting
-///   back, leaves the files replaced so far as they are. Staging files may
+///   back, can leave the write partly applied or partly put back. Which
+///   replacements survive is not promised: the directories are synced after
+///   the last replacement, so one that was already visible may be gone
+///   afterwards. Staging files may
 ///   remain: they are named `.inka-<process>-<number>.inka-tmp`, readers
 ///   ignore them, and they can be deleted while no inka is running.
-/// - Two names for one file through a hard link are two destinations: a
-///   write of both fails as changed, and replacing one leaves the other
-///   with the old content.
+/// - Two names for one file through a hard link are two destinations.
+///   Replacing one gives that name a file of its own and leaves the other
+///   name with the old content; a write of both replaces each, and they are
+///   two files from then on.
 /// - A file that is put back is a new file with the old content and mode.
 ///   Its owner, group, extended attributes and times are not restored.
 /// - A directory on the way to a file that is replaced by a link while a
@@ -629,6 +637,9 @@ pub struct WorkingTree {
     root: PathBuf,
     seen: Mutex<ReadState>,
     patience: Duration,
+    /// Set when a write through this value left files behind, to the first
+    /// of them: the value is spent, and writes no more.
+    spent: Mutex<Option<PathBuf>>,
 }
 
 impl WorkingTree {
@@ -640,6 +651,7 @@ impl WorkingTree {
             root: root.into(),
             seen: Mutex::new(ReadState::default()),
             patience: LOCK_PATIENCE,
+            spent: Mutex::new(None),
         }
     }
 
@@ -647,6 +659,10 @@ impl WorkingTree {
         // The state is a plain record of reads: a panic elsewhere cannot
         // have left it half-updated in a way that matters.
         self.seen.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn spent(&self) -> MutexGuard<'_, Option<PathBuf>> {
+        self.spent.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
@@ -685,6 +701,12 @@ impl WorkingTree {
         on: &dyn Replacing,
     ) -> Result<(), WriteError> {
         let _lock = Lock::acquire(self.root.join(LOCK_FILE), self.patience)?;
+        // Before the condition that was handed over: a value that is spent
+        // writes nothing, whatever state the caller holds — one taken
+        // before the write that spent it is of a disk that is no more.
+        if let Some(path) = self.spent().clone() {
+            return Err(WriteError::Changed { path });
+        }
         if let Some(path) = state.first_change(&DiskText) {
             return Err(WriteError::Changed { path });
         }
@@ -711,6 +733,7 @@ impl WorkingTree {
                     && let Some(path) = left.iter().chain(changed).chain(unread).next()
                 {
                     self.seen().spoil(path);
+                    self.spent().get_or_insert_with(|| path.clone());
                 }
                 Err(error)
             }
@@ -3125,5 +3148,102 @@ mod tests {
         fresh
             .write(&fresh.state(), &writes(&paths, b"as it was\n")[..1])
             .expect("a new reading writes");
+    }
+
+    #[test]
+    fn a_spent_tree_refuses_a_write_under_a_state_taken_before_it_was_spent() {
+        // Arrange: a tree that has read two files, and a copy of its state.
+        // Then a write through it leaves the first file replaced.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let paths = three(dir.path());
+        for path in &paths[..2] {
+            fs::create_dir_all(path.parent().expect("a directory")).expect("it creates");
+            fs::write(path, "as it was\n").expect("the file writes");
+        }
+        let tree = WorkingTree::new(dir.path());
+        for path in &paths[..2] {
+            assert_eq!(tree.read_text(path).expect("it reads"), "as it was\n");
+        }
+        let earlier = tree.state();
+        let on = Faulty::failing(&[(&paths[2], 1), (&paths[0], 2)]);
+        let files = writes(&paths, b"new\n");
+        let both = [files[0], files[2]];
+        let error = tree
+            .write_on(&earlier, &both, &on)
+            .expect_err("the second file cannot be replaced");
+        assert!(matches!(error, WriteError::Left { .. }), "{error}");
+
+        // Act: the caller still holds the state it took before, and writes
+        // a file the failed write never touched.
+        let again = tree
+            .write(&earlier, &files[1..2])
+            .expect_err("the tree is spent");
+
+        // Assert: refused for the tree, whatever the state handed over,
+        // and nothing is written.
+        assert!(
+            matches!(&again, WriteError::Changed { path } if *path == paths[0]),
+            "{again}"
+        );
+        assert_eq!(
+            fs::read_to_string(&paths[1]).expect("the file reads"),
+            "as it was\n"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_names_of_one_file_through_a_hard_link_are_written_as_two_files() {
+        // Arrange: one file under two names, both read through a tree.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let (one, other) = (dir.path().join("a.inka"), dir.path().join("b.inka"));
+        fs::write(&one, "as it was\n").expect("the file writes");
+        fs::hard_link(&one, &other).expect("the link is made");
+        assert_ne!(
+            destination_of(&one).expect("it resolves"),
+            destination_of(&other).expect("it resolves")
+        );
+        let tree = WorkingTree::new(dir.path());
+        for path in [&one, &other] {
+            assert_eq!(tree.read_text(path).expect("it reads"), "as it was\n");
+        }
+
+        // Act: a write of the first name alone.
+        tree.write(
+            &tree.state(),
+            &[FileWrite {
+                path: &one,
+                content: b"new\n",
+            }],
+        )
+        .expect("the first name is replaced");
+
+        // Assert: the name is given a file of its own; the other name keeps
+        // the file that was there, with the old content.
+        assert_eq!(fs::read_to_string(&one).expect("reads"), "new\n");
+        assert_eq!(fs::read_to_string(&other).expect("reads"), "as it was\n");
+
+        // Act & Assert: a write of both names replaces each: the second
+        // still holds what was read of it, so nothing has changed for it.
+        // They are two files from then on.
+        let tree = WorkingTree::new(dir.path());
+        fs::write(&one, "as it was\n").expect("the file writes");
+        for path in [&one, &other] {
+            assert_eq!(tree.read_text(path).expect("it reads"), "as it was\n");
+        }
+        let files = [
+            FileWrite {
+                path: &one,
+                content: b"formatted\n",
+            },
+            FileWrite {
+                path: &other,
+                content: b"formatted\n",
+            },
+        ];
+        tree.write(&tree.state(), &files)
+            .expect("both are replaced");
+        fs::write(&one, "edited\n").expect("the file writes");
+        assert_eq!(fs::read_to_string(&other).expect("reads"), "formatted\n");
     }
 }

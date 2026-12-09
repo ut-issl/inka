@@ -372,6 +372,37 @@ fn a_text_with_a_line_of_three_backticks_is_written_under_a_longer_fence() {
 }
 
 #[test]
+fn a_defeater_with_a_deadline_that_has_passed_is_written_and_is_blocked_at_once() {
+    // Arrange: the project is at M2, past M1.
+    let storage = project(2, ARGUMENT);
+    let manifest = Path::new(PROJECT).join("inka.toml");
+    let text = String::from_utf8(storage.get(&manifest).expect("the manifest")).expect("UTF-8");
+    storage.put(
+        &manifest,
+        text.replace("current = \"M1\"", "current = \"M2\""),
+    );
+    let mut passed = defeater("leaf", "late", "it was due earlier");
+    passed.until = Some("M1".to_owned());
+
+    // Act: the core is asked for it, as a front end other than the walk
+    // may ask.
+    let written = raise(&storage, "alice", None, &passed, 1).expect("the core takes it");
+
+    // Assert: M1 is a phase of the project, so the defeater is written
+    // with it, and its hold recorded. It is past its deadline from the
+    // start: no approval of it counts, and the review lists it as blocked.
+    assert_eq!(written.len(), 1);
+    assert_eq!(written[0].label(), Label::Hold);
+    assert!(text(&storage).contains("    until: M1\n"));
+    let page = page(&storage, "alice");
+    assert_eq!(node(&page, "late")["review"]["state"], "blocked");
+    assert_eq!(
+        node(&page, "late")["review"]["reason"]["cause"],
+        "until_expired"
+    );
+}
+
+#[test]
 fn a_defeater_that_cannot_be_written_as_asked_writes_nothing() {
     let storage = project(2, ARGUMENT);
     let held = hold(&storage, "bob", "leaf", "not given", 1);

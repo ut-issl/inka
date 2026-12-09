@@ -257,9 +257,10 @@ Guarantees:
   follows no link again. Two paths to one file are one destination.
 - The directories a write created are removed when it is put back, while they
   are empty.
-- A write that succeeds is durable: the content of each file is synced before
-  it is renamed into place, and each directory in which the write changed an
-  entry is synced before the write answers. Windows offers no sync of a
+- A write that has answered that it succeeded is durable: the content of each
+  file is synced before it is renamed into place, and each directory in which
+  the write changed an entry is synced before the write answers. Nothing is
+  promised of a write that has not answered yet. Windows offers no sync of a
   directory; there a rename is as durable as the file system's journal makes
   it.
 
@@ -274,12 +275,16 @@ Limits:
   before anything is written: what was read no longer matches the disk, and a
   write through the same reading is refused.
 - A crash or a loss of power in the middle of a write, or of the putting back,
-  leaves the files replaced so far as they are. Staging files may remain: they
+  can leave the write partly applied or partly put back. Which replacements
+  survive is not promised: the directories are synced after the last
+  replacement, so one that was already visible may be gone afterwards.
+  Staging files may remain: they
   are named `.inka-<process>-<number>.inka-tmp`, readers ignore them, and they
   can be deleted while no inka is running.
-- Two names for one file through a hard link are two destinations: a write of
-  both fails as changed, and replacing one leaves the other with the old
-  content.
+- Two names for one file through a hard link are two destinations. Replacing
+  one gives that name a file of its own and leaves the other name with the old
+  content; a write of both replaces each, and they are two files from then
+  on.
 - A file that is put back is a new file with the old content and mode. Its
   owner, group, extended attributes and times are not restored.
 - A directory on the way to a file that is replaced by a link while a write
