@@ -17,7 +17,7 @@
 //! write the session attempts. What is offered follows the words of the
 //! documents; which of them a node takes is the core's to say.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::Path;
 
@@ -34,7 +34,7 @@ use inka_core::storage::WorkingTree;
 use inka_core::view::{Deadline, Mode};
 use inka_core::wire::{FailingHold, HoldData, NodeData, Status, ViewDifference};
 
-use super::single::{line_v2, remaining_holds};
+use super::single::{line_v2, remaining_on};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, fail, frame,
     has_changed, prompt_comment, read_again, read_answer, sanitize, settled_line, state_detail,
@@ -299,6 +299,11 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     };
     let format = argument.view.format;
+    // A project of format 1 has no defeaters: its store is not read for
+    // them, and what is wrong with it is not this check's to find.
+    if format == Format::V1 {
+        return Ok(Vec::new());
+    }
     match records::load(&records::store_dir(project_dir, format), format) {
         Ok(Records::V2(recorded)) => Ok(core_review::unregistered(
             &argument.view,
@@ -497,9 +502,9 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     if self.lost {
                         return Ok(Tried::Lost);
                     }
-                    for line in
-                        remaining_holds(self.project_dir, &self.request.approver, &released_on)
-                    {
+                    // Said from the reading the next prompt is made on, so
+                    // that the two agree.
+                    for line in remaining_on(&self.reading.page.snapshot.nodes, &released_on) {
                         writeln!(self.out, "{line}")?;
                     }
                     return Ok(Tried::Recorded(records));
@@ -905,52 +910,59 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// there. A hold that fails the overall result was asked about when
     /// the session started and is not asked about here; left in force, it
     /// still keeps an approval from being recorded.
+    ///
+    /// The next hold is taken from the reading in hand each time, which is
+    /// a new one after every record that was tried: a hold another reviewer
+    /// placed meanwhile is asked about too. One that was gone through in
+    /// this visit — skipped, or left without the reason it needs — is not
+    /// asked about again in it.
     fn holds_on(&mut self, id: &str, placed: Option<RecordId>) -> io::Result<Flow> {
         let placed = placed.map(|placed| placed.to_string());
-        let asked: Vec<String> = self
-            .holds_in_force(id)
-            .into_iter()
-            .filter(|hold| !hold.abstained && Some(&hold.id) != placed.as_ref())
-            .filter(|hold| !self.fails_the_result(&hold.id))
-            .map(|hold| hold.id)
-            .collect();
-        for asked in asked {
-            while let Some(hold) = self
-                .holds_in_force(id)
-                .into_iter()
-                .find(|hold| hold.id == asked && !hold.abstained)
-            {
-                let Ok(named) = hold.id.parse::<RecordId>() else {
-                    break;
-                };
-                writeln!(
-                    self.out,
-                    "  hold {} by {} on {}: {}",
-                    sanitize(&hold.id),
-                    sanitize(&hold.approver),
-                    sanitize(&hold.target),
-                    sanitize(&hold.comment)
-                )?;
-                self.text_as_it_was(hold.text.as_ref())?;
-                let operation = match self.choose(&[RELEASE_HOLD, ABSTAIN, SKIP, QUIT])? {
-                    'l' => match self.required_comment("a release must say why")? {
-                        Some(comment) => Operation::Release {
-                            hold: named,
-                            comment: Some(comment),
-                        },
-                        None => break,
-                    },
-                    'b' => Operation::AbstainOnHold {
+        let mut passed: HashSet<String> = HashSet::new();
+        while let Some(hold) = self.holds_in_force(id).into_iter().find(|hold| {
+            !hold.abstained
+                && Some(&hold.id) != placed.as_ref()
+                && !self.fails_the_result(&hold.id)
+                && !passed.contains(&hold.id)
+        }) {
+            let Ok(named) = hold.id.parse::<RecordId>() else {
+                passed.insert(hold.id);
+                continue;
+            };
+            writeln!(
+                self.out,
+                "  hold {} by {} on {}: {}",
+                sanitize(&hold.id),
+                sanitize(&hold.approver),
+                sanitize(&hold.target),
+                sanitize(&hold.comment)
+            )?;
+            self.text_as_it_was(hold.text.as_ref())?;
+            let operation = match self.choose(&[RELEASE_HOLD, ABSTAIN, SKIP, QUIT])? {
+                'l' => self
+                    .required_comment("a release must say why")?
+                    .map(|comment| Operation::Release {
                         hold: named,
-                        comment: None,
-                    },
-                    's' => break,
-                    _ => return Ok(Flow::Quit),
-                };
-                match self.record(operation, None)? {
-                    Tried::Again => {}
-                    Tried::Lost => return Ok(Flow::Quit),
-                    _ => break,
+                        comment: Some(comment),
+                    }),
+                'b' => Some(Operation::AbstainOnHold {
+                    hold: named,
+                    comment: None,
+                }),
+                's' => None,
+                _ => return Ok(Flow::Quit),
+            };
+            let Some(operation) = operation else {
+                passed.insert(hold.id);
+                continue;
+            };
+            match self.record(operation, None)? {
+                // Not recorded on a project that changed: the hold is asked
+                // about again, as the reading in hand has it.
+                Tried::Again => {}
+                Tried::Lost => return Ok(Flow::Quit),
+                _ => {
+                    passed.insert(hold.id);
                 }
             }
         }

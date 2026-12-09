@@ -399,11 +399,7 @@ fn held(node: &NodeData) -> impl Iterator<Item = &str> {
 ///
 /// The project is read again for it, as it is after the release. Nothing is
 /// said when that reading has no page: the release is recorded all the same.
-pub(super) fn remaining_holds(
-    project_dir: &Path,
-    approver: &str,
-    released_on: &[String],
-) -> Vec<String> {
+fn remaining_holds(project_dir: &Path, approver: &str, released_on: &[String]) -> Vec<String> {
     if released_on.is_empty() {
         return Vec::new();
     }
@@ -415,8 +411,14 @@ pub(super) fn remaining_holds(
     let Ok(page) = core_review::page(&argument, &store, &storage, Some(approver)) else {
         return Vec::new();
     };
-    page.snapshot
-        .nodes
+    remaining_on(&page.snapshot.nodes, released_on)
+}
+
+/// As [`remaining_holds`], of the nodes of a page that was read already:
+/// the reading a session goes on with, so that what is said here is what
+/// its next prompt shows.
+pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<String> {
+    nodes
         .iter()
         .filter(|node| released_on.contains(&node.id))
         .filter(|node| matches!(node.status, Status::DefeaterStanding { .. }))

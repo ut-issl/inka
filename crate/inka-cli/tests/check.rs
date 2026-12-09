@@ -379,7 +379,10 @@ fn a_bind_without_evidence_fails_the_check_on_the_con_side_and_under_defeaters()
     }
     assert_eq!(said.matches("cannot be reviewed yet").count(), 6, "{said}");
     assert!(!said.contains("bind `shown`"), "{said}");
-    assert!(said.contains("argument/main.inka:"), "{said}");
+    assert!(
+        said.contains(&common::with_native_separators("argument/main.inka:")),
+        "{said}"
+    );
     // None of them is named as a defeater that is not registered: there is
     // nothing a hold could be placed on. The structure is.
     assert!(!said.contains("defeater `contrary`"), "{said}");
@@ -452,6 +455,36 @@ fn a_bind_without_evidence_that_only_supports_a_claim_checks_under_either_format
             .stdout(predicate::str::contains(
                 "bind:shown: no imported test evidence provides `t::shown`",
             ));
+    }
+}
+
+#[test]
+fn the_check_of_a_project_of_format_1_does_not_read_its_approvals() {
+    // Arrange: a project of format 1 whose store holds a file that is no
+    // record file at all.
+    let supported = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
+                     fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
+    for format in [None, Some(1)] {
+        let dir = scratch(format, supported);
+        std::fs::create_dir(dir.path().join("approvals")).expect("create approvals/");
+        std::fs::write(dir.path().join("approvals/alice.jsonl"), "not a record\n")
+            .expect("write the file");
+
+        // Act & Assert: a project of format 1 has no defeaters to look
+        // for in its records, and the check says nothing of the store, as
+        // it never did. The evaluation is what reads it.
+        inka()
+            .current_dir(dir.path())
+            .args(["check", "."])
+            .assert()
+            .success()
+            .stdout("")
+            .stderr("");
+        inka()
+            .current_dir(dir.path())
+            .args(["eval", "."])
+            .assert()
+            .failure();
     }
 }
 

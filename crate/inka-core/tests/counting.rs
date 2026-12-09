@@ -1800,6 +1800,83 @@ fn a_signed_judgement_under_the_reviewers_name_is_not_the_reviewers_own() {
     assert_eq!(queued(&project, "alice", "leaf"), declined(false));
 }
 
+/// The node `id` as the page of `reviewer` gives it.
+fn on_the_page(project: &Project, reviewer: &str, id: &str) -> inka_core::wire::NodeData {
+    let storage = inka_core::storage::WorkingTree::new(project.dir.path());
+    let page = inka_core::review::page(
+        &project.argument(),
+        &project.store(),
+        &storage,
+        Some(reviewer),
+    )
+    .expect("the page reads");
+    page.snapshot
+        .nodes
+        .into_iter()
+        .find(|node| node.id == id)
+        .unwrap_or_else(|| panic!("`{id}` is on the page"))
+}
+
+#[test]
+fn a_signed_approval_under_the_reviewers_name_is_not_shown_as_the_sessions_own() {
+    for signed in [true, false] {
+        // Arrange: `leaf` is accepted under the name `alice` — by a signed
+        // record, written here from an accept of the same content, or, as
+        // the control, by an unsigned one of that content.
+        let mut project = Project::new(&[
+            block("objective", "root", "the claim", &["leaf"], &[]),
+            fiat("leaf", "taken as given"),
+        ]);
+        if signed {
+            let accept = project.approve("zed", "leaf");
+            fs::remove_file(project.store().join("zed.jsonl")).expect("the file is removed");
+            project.append(RecordFields {
+                approver: "alice".to_owned(),
+                signature: Some(signature("SHA256:a-key")),
+                ..fields_of(&accept)
+            });
+        } else {
+            project.approve("alice", "leaf");
+        }
+        let own = |project: &Project, id: &str| {
+            on_the_page(project, "alice", id).own.map(|own| own.label)
+        };
+
+        // Assert: the session that names itself `alice` signs nothing. The
+        // unsigned accept is its own judgement; the signed one is not.
+        let expected = (!signed).then_some(Label::Accept);
+        assert_eq!(own(&project, "leaf"), expected, "signed: {signed}");
+
+        // Act & Assert: the node is renamed, its text kept. The judgement
+        // follows the text, for the session whose it is.
+        project.write(&[
+            block("objective", "root", "the claim", &["sheet"], &[]),
+            fiat("sheet", "taken as given"),
+        ]);
+        assert_eq!(own(&project, "sheet"), expected, "signed: {signed}");
+
+        // Act & Assert: under the id it was approved under, its text is
+        // edited. What the session approved before is shown to the session
+        // that approved it, with what changed, and to no other.
+        project.write(&[
+            block("objective", "root", "the claim", &["leaf"], &[]),
+            fiat("leaf", "taken as given, more or less"),
+        ]);
+        let edited = on_the_page(&project, "alice", "leaf");
+        assert_eq!(edited.own, None, "signed: {signed}");
+        assert_eq!(
+            edited.approved_before.is_some(),
+            !signed,
+            "signed: {signed}"
+        );
+        assert_eq!(
+            edited.changed_since_approved.is_some(),
+            !signed,
+            "signed: {signed}"
+        );
+    }
+}
+
 #[test]
 fn a_signed_approval_under_the_reviewers_name_does_not_take_the_node_off_their_queue() {
     // Arrange: `leaf` is approved by a signed record that carries the name

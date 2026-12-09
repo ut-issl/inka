@@ -379,12 +379,15 @@ impl ReviewQueue {
 }
 
 /// Every node of the view in the order review visits it: depth first from
-/// each root, a node after all of its children, so a whole subtree precedes
-/// the node it supports.
+/// each root, a node after everything it lists, so a whole subtree precedes
+/// the node that rests on it.
 ///
-/// Roots are taken in the view's order and children in the order their block
-/// declares them. A node several parents share is placed where the first of
-/// them reaches it. Nodes no root reaches follow, walked the same way in the
+/// What a node lists is its supporters and then its defeaters, each in the
+/// order their block declares them: a counterclaim is visited before the
+/// node it argues against, as a supporter is before the node it supports. A
+/// project of format 1 has no defeaters, and its order is that of the
+/// supporters alone. Roots are taken in the view's order. A node several
+/// parents share is placed where the first of them reaches it. Nodes no root reaches follow, walked the same way in the
 /// view's node order, so nothing is left out. A child the view does not
 /// define is skipped, and a cycle in a hand-built view is cut where the walk
 /// meets a node it has already entered.
@@ -406,16 +409,16 @@ fn leaves_first(view: &ArgumentView) -> Vec<&ViewNode> {
         if !entered.insert(start.id.as_str()) {
             continue;
         }
-        // Each frame is a node and its children still to walk; the node is
+        // Each frame is a node and what it lists still to walk; the node is
         // emitted when the frame runs dry. A loop rather than recursion, so a
         // deep argument cannot overflow the stack.
-        let mut stack = vec![(start, start.children.iter())];
-        while let Some((node, children)) = stack.last_mut() {
-            if let Some(child) = children.next() {
-                if let Some(&child) = by_id.get(child.as_str())
+        let mut stack = vec![(start, listed_by(start))];
+        while let Some((node, listed)) = stack.last_mut() {
+            if let Some(child) = listed.next() {
+                if let Some(&child) = by_id.get(child)
                     && entered.insert(child.id.as_str())
                 {
-                    stack.push((child, child.children.iter()));
+                    stack.push((child, listed_by(child)));
                 }
             } else {
                 ordered.push(*node);
@@ -424,6 +427,14 @@ fn leaves_first(view: &ArgumentView) -> Vec<&ViewNode> {
         }
     }
     ordered
+}
+
+/// The ids `node` lists: its supporters, then its defeaters.
+fn listed_by(node: &ViewNode) -> impl Iterator<Item = &str> {
+    node.children
+        .iter()
+        .map(String::as_str)
+        .chain(node.defeaters.iter().map(|entry| entry.id.as_str()))
 }
 
 /// Whether a node's current hash can be computed, and with which interface.

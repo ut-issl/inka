@@ -111,9 +111,15 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   (`spec.md`, Sides), under the approver of the session, with the comment `registered from source`, and prints
   a line for each: `registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl`. All of
   them are written together or not at all. A session started again writes nothing more.
-- Each defeater gets a hold of its own, also when two of them have the same kind and text: two holds are
-  written and two lines printed. While both exist, each of the two holds is in force on both, so the walk
-  shows two holds on either node, and each takes its own release or abstain.
+- Each defeater that is not registered gets a hold of its own, also when two of them have the same kind and
+  view hash: two holds are written and two lines printed. While both exist, each of the two holds is in
+  force on both, so the walk shows two holds on either node, and each takes its own release or abstain.
+- Two defeaters have the same view hash only when everything the hash covers is equal. The same description
+  with another `until:` is another hash: the hold of each is then in force on its own node alone.
+- A defeater is registered already when a hold of its kind and view hash names the node that lists it
+  (`spec.md`, Sides). One that is added later under the same node as a registered defeater of the same kind
+  and view hash is therefore registered by the hold that is there: the next session writes no second hold
+  and prints no line for it. Added under another node, it gets a hold.
 - Only a session registers: `inka review --list` and a decision given on the command line write no such hold.
   `inka serve` started with `--as` is a session and registers as it starts, once it has its address: a
   server that cannot listen registers nothing. Started read-only it writes nothing and warns of the
