@@ -56,7 +56,14 @@ pub enum Command {
     },
     /// Review approval targets: list the queue, walk it interactively, or
     /// record one decision on one target.
-    #[command(group = ArgGroup::new("decision").args(["approve", "decline"]))]
+    ///
+    /// The flags that record a decision follow the format of the project:
+    /// --approve and --decline in a project of format 1, the others in a
+    /// project of format 2.
+    #[command(group = ArgGroup::new("decision").args([
+        "approve", "decline", "accept", "resolved", "hold", "abstain", "release", "reattach",
+    ]))]
+    #[command(group = ArgGroup::new("abstained").args(["target", "on"]))]
     Review {
         /// Project directory holding `inka.toml`; defaults to the current
         /// directory.
@@ -69,20 +76,10 @@ pub enum Command {
         #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
         key_id: Option<String>,
         /// Show the review queue and exit.
-        #[arg(long, conflicts_with_all = ["target", "approve", "decline", "comment", "key_id"])]
+        #[arg(long, conflicts_with_all = ["target", "decision", "on", "to", "comment", "key_id"])]
         list: bool,
-        /// One block id to record a decision on, with --approve or --decline.
-        #[arg(requires = "decision")]
-        target: Option<String>,
-        /// Record an approval of the target.
-        #[arg(long, requires = "target")]
-        approve: bool,
-        /// Record a decline of the target; a comment is mandatory.
-        #[arg(long, requires = "target", requires = "comment")]
-        decline: bool,
-        /// The comment the record carries; required by --decline.
-        #[arg(long, requires = "target", value_parser = clap::builder::NonEmptyStringValueParser::new())]
-        comment: Option<String>,
+        #[command(flatten)]
+        decision: ReviewFlags,
     },
     /// Rewrite every argument file in the canonical layout.
     Fmt {
@@ -157,6 +154,101 @@ impl ColorChoice {
             ColorChoice::Never => false,
             ColorChoice::Auto => !no_color && is_terminal,
         }
+    }
+}
+
+/// The arguments of `inka review` that record one decision.
+// One flag for each decision, as they are typed.
+#[allow(clippy::struct_excessive_bools)]
+#[derive(Debug, clap::Args)]
+pub struct ReviewFlags {
+    /// One block id to record a decision on, with the flag of the
+    /// decision.
+    #[arg(requires = "decision", conflicts_with_all = ["release", "reattach"])]
+    pub target: Option<String>,
+    /// Format 1: record an approval of the target.
+    #[arg(long, requires = "target")]
+    pub approve: bool,
+    /// Format 1: record a decline of the target; a comment is mandatory.
+    #[arg(long, requires = "target", requires = "comment")]
+    pub decline: bool,
+    /// Format 2: record an accept of the target, a node of the pro side.
+    #[arg(long, requires = "target")]
+    pub accept: bool,
+    /// Format 2: record a resolved on the target, a node of the con side.
+    #[arg(long, requires = "target")]
+    pub resolved: bool,
+    /// Format 2: place a hold on the target; it must say why, with
+    /// --comment.
+    #[arg(long, requires = "target")]
+    pub hold: bool,
+    /// Format 2: record that no judgement is made, on the target or,
+    /// with --on, on a hold.
+    #[arg(long, requires = "abstained")]
+    pub abstain: bool,
+    /// The hold an --abstain is on: the identifier of its record, or the
+    /// first 8 or more of its digits.
+    #[arg(long, value_name = "HOLD", requires = "abstain", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub on: Option<String>,
+    /// Format 2: release a hold, named by the identifier of its record or
+    /// the first 8 or more of its digits; it must say why, with
+    /// --comment.
+    #[arg(long, value_name = "HOLD", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub release: Option<String>,
+    /// Format 2: place a hold that fails the overall result on the node
+    /// --to names, and release the old one.
+    #[arg(long, value_name = "HOLD", requires = "to", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub reattach: Option<String>,
+    /// The block id a --reattach places the hold on.
+    #[arg(long, value_name = "NODE", requires = "reattach", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub to: Option<String>,
+    /// The comment the record carries; required by --decline, and by the
+    /// rules for a hold and a release.
+    #[arg(long, requires = "decision", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+    pub comment: Option<String>,
+}
+
+impl ReviewFlags {
+    /// The decision the flags ask for; `None` when they ask for none, which
+    /// is the queue or the interactive walk.
+    ///
+    /// What clap requires of the flags is relied on here: a target comes
+    /// with one flag of a decision, `--decline` with a comment, `--abstain`
+    /// with a target or `--on`, and `--reattach` with `--to`.
+    #[must_use]
+    pub fn decision(self) -> Option<crate::review::Decision> {
+        use crate::review::Decision;
+
+        let comment = self.comment;
+        if let Some(hold) = self.release {
+            return Some(Decision::Release { hold, comment });
+        }
+        if let Some(hold) = self.reattach {
+            let to = self.to.expect("clap makes --reattach require --to");
+            return Some(Decision::Reattach { hold, to, comment });
+        }
+        if let Some(hold) = self.on {
+            return Some(Decision::AbstainOn { hold, comment });
+        }
+        let target = self.target?;
+        Some(if self.approve {
+            Decision::Approve { target, comment }
+        } else if self.decline {
+            Decision::Decline {
+                target,
+                comment: comment.expect("clap makes --decline require --comment"),
+            }
+        } else if self.accept {
+            Decision::Accept { target, comment }
+        } else if self.resolved {
+            Decision::Resolved { target, comment }
+        } else if self.hold {
+            Decision::Hold { target, comment }
+        } else if self.abstain {
+            Decision::Abstain { target, comment }
+        } else {
+            unreachable!("clap makes a target require the flag of a decision")
+        })
     }
 }
 

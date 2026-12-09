@@ -69,6 +69,10 @@ use crate::check::Outcome;
 use crate::load::load_project_view_with;
 use crate::render::render;
 
+mod single;
+
+pub use single::Decision;
+
 /// What one `inka review` invocation was asked to do.
 #[derive(Debug)]
 pub struct Request {
@@ -85,30 +89,13 @@ pub struct Request {
 pub enum Action {
     /// Show the queue and exit.
     List,
-    /// Record one decision on one named target.
+    /// Record one decision, given whole on the command line.
     Single {
-        /// The block id the decision targets.
-        target: String,
-        /// The decision to record.
+        /// The decision to record, with what it is on.
         decision: Decision,
     },
     /// Walk the queue one target at a time.
     Interactive,
-}
-
-/// A decision the non-interactive form records.
-#[derive(Debug)]
-pub enum Decision {
-    /// `--approve`, with an optional comment.
-    Approve {
-        /// An optional note the record carries.
-        comment: Option<String>,
-    },
-    /// `--decline`; the comment is mandatory and clap enforces it.
-    Decline {
-        /// Why the content is vetoed.
-        comment: String,
-    },
 }
 
 /// The command's connection to the terminal, injected so tests can drive the
@@ -284,17 +271,12 @@ pub fn run(
         },
     };
 
-    // A single decision reads no page: it is recorded whether or not the rest
-    // of the argument evaluates. It is still not recorded into a store that
-    // does not read, and the records read here are part of what its write
-    // is conditional on.
-    if let Action::Single { target, decision } = &request.action {
-        if let Err(error) = core_review::check_store(&approvals_dir, format, &storage) {
-            return fail(&error.to_string(), err, color);
-        }
-        return match single(&context, &argument, target, decision, &mut session) {
-            Ok(line) => {
-                writeln!(out, "{line}")?;
+    if let Action::Single { decision } = &request.action {
+        return match single::run(project_dir, &context, &argument, decision, &mut session) {
+            Ok(lines) => {
+                for line in lines {
+                    writeln!(out, "{line}")?;
+                }
                 Ok(Outcome::Ok)
             }
             Err(message) => fail(&message, err, color),
@@ -405,62 +387,6 @@ fn has_changed(error: &DecideError) -> bool {
             | DecideError::SideChanged { .. }
             | DecideError::Store(StoreError::Changed { .. })
     )
-}
-
-/// Records one decision on one named target, whatever its queue state: an
-/// extra approval or a veto is a judgement too, and counting is eval's job.
-/// Returns the confirmation line, or the failure to report.
-fn single(
-    context: &Reviewer<'_>,
-    argument: &Argument,
-    target: &str,
-    decision: &Decision,
-    session: &mut Session<'_>,
-) -> Result<String, String> {
-    let (label, decision) = match decision {
-        Decision::Approve { comment } => (
-            ReviewLabel::Approve,
-            core_review::Decision::Approve {
-                comment: comment.clone(),
-            },
-        ),
-        Decision::Decline { comment } => (
-            ReviewLabel::Decline,
-            core_review::Decision::Decline {
-                comment: comment.clone(),
-            },
-        ),
-    };
-    let timestamp = (session.now)();
-    let record = core_review::decide(
-        context,
-        &argument.view,
-        &argument.evidence,
-        target,
-        None,
-        decision,
-        timestamp,
-    )
-    .map_err(|error| error.to_string())?;
-    let word = label_word(&argument.view, record.target().id(), label);
-    Ok(format!(
-        "{} in {}/{}.jsonl",
-        recorded_line(
-            label,
-            word,
-            record.target().kind(),
-            record.target().id(),
-            session.screen
-        ),
-        records::store_name(argument.view.format),
-        // The file the record is in, which under format 2 may spell the
-        // approver's name in another case than it was given in.
-        records::file_stem(
-            context.approvals_dir,
-            argument.view.format,
-            context.approver
-        )
-    ))
 }
 
 /// Where every node stands, by id: what a child's frame reads its status
@@ -2293,8 +2219,10 @@ mod tests {
             approver: "alice".to_owned(),
             key_id: None,
             action: Action::Single {
-                target: "leaf".to_owned(),
-                decision: Decision::Approve { comment: None },
+                decision: Decision::Approve {
+                    target: "leaf".to_owned(),
+                    comment: None,
+                },
             },
         };
         let mut input = Cursor::new(Vec::new());

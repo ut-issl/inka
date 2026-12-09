@@ -52,8 +52,15 @@ fn review(dir: &Path, approver: &str) -> Command {
     command
 }
 
+/// Records the approval a node of the side of `id` takes: a resolved on
+/// `doubt`, the node of the con side in these projects, an accept elsewhere.
 fn approve(dir: &Path, approver: &str, id: &str) -> assert_cmd::assert::Assert {
-    review(dir, approver).arg(id).arg("--approve").assert()
+    let flag = if id == "doubt" {
+        "--resolved"
+    } else {
+        "--accept"
+    };
+    review(dir, approver).arg(id).arg(flag).assert()
 }
 
 /// The lines of an approver's file, each parsed.
@@ -154,7 +161,9 @@ fn an_email_address_given_with_as_is_an_approver_under_format_2_only() {
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
     )
     .expect("writes");
-    approve(dir.path(), email, "leaf")
+    review(dir.path(), email)
+        .args(["leaf", "--approve"])
+        .assert()
         .failure()
         .stderr(predicate::str::contains(
             "must be non-empty and usable as a file name",
@@ -231,7 +240,7 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
     .expect("the argument writes");
     approve(dir.path(), "alice@example.com", "leaf").success();
     review(dir.path(), "alice@example.com")
-        .args(["other", "--decline", "--comment", "not given"])
+        .args(["other", "--hold", "--comment", "not given"])
         .assert()
         .success();
     let list = |approver: &str| {
@@ -266,13 +275,60 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
 }
 
 #[test]
+fn a_hold_on_a_text_that_stands_under_two_parents_is_recorded_as_two_and_says_so() {
+    // Arrange: `first` and `second` say the same thing, under two roots.
+    let dir = project_with(
+        "objective p {\n    ```\n    the first claim\n    ```\n    supporters: first\n}\n\n\
+         objective q {\n    ```\n    the second claim\n    ```\n    supporters: second\n}\n\n\
+         fiat first {\n    ```\n    taken as given\n    ```\n}\n\n\
+         fiat second {\n    ```\n    taken as given\n    ```\n}\n",
+    );
+
+    // Act & Assert: a line for each record, and one that says why there
+    // are two.
+    review(dir.path(), "bob")
+        .args(["first", "--hold", "--comment", "not given"])
+        .assert()
+        .success()
+        .stdout(
+            "recorded hold of fiat:first in records/bob.jsonl\n\
+             recorded hold of fiat:second in records/bob.jsonl\n\
+             recorded 2 holds, one for each place this text stands\n",
+        );
+    let records = lines(dir.path(), "bob");
+    assert_eq!(records.len(), 2);
+    assert_eq!(records[0]["ancestors"], serde_json::json!([["p", "first"]]));
+    assert_eq!(
+        records[1]["ancestors"],
+        serde_json::json!([["q", "second"]])
+    );
+
+    // Each is a hold of its own: releasing one leaves the other in force.
+    let written = fs::read_to_string(dir.path().join("records/bob.jsonl")).expect("reads");
+    let first = inka_core::record::v2::Record::from_line(written.lines().next().expect("a line"))
+        .expect("a record")
+        .id()
+        .to_string();
+    review(dir.path(), "bob")
+        .args(["--release", &first, "--comment", "given after all"])
+        .assert()
+        .success();
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .stdout(predicate::str::contains("(in force on first, second)"))
+        .stdout(predicate::str::contains("holds:\n").count(1));
+}
+
+#[test]
 fn a_decline_is_written_as_a_hold_with_its_comment_and_the_edges_up_to_the_root() {
     // Arrange
     let dir = project();
 
     // Act: `answer` is listed by `doubt`, which `root` lists.
     review(dir.path(), "alice")
-        .args(["answer", "--decline", "--comment", "it answers nothing"])
+        .args(["answer", "--hold", "--comment", "it answers nothing"])
         .assert()
         .success()
         .stdout("recorded hold of fiat:answer in records/alice.jsonl\n");
@@ -301,7 +357,7 @@ fn writing_a_record_stores_its_local_view_and_two_records_of_one_view_share_the_
         .failure()
         .stderr(predicate::str::contains("a comment is required"));
     review(dir.path(), "alice")
-        .args(["twin", "--approve", "--comment", "the same text as leaf"])
+        .args(["twin", "--accept", "--comment", "the same text as leaf"])
         .assert()
         .success();
     approve(dir.path(), "bob", "leaf").success();
@@ -377,7 +433,7 @@ fn approving_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_t
     // and stops the root that rests on them. The report says where each
     // node's hold was placed, and lists the hold with where it is in force.
     review(dir.path(), "bob")
-        .args(["leaf", "--decline", "--comment", "not given at all"])
+        .args(["leaf", "--hold", "--comment", "not given at all"])
         .assert()
         .success();
     let hold = inka_core::record::v2::Record::from_line(&lines(dir.path(), "bob")[0].to_string())
@@ -516,7 +572,7 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
         approve(dir.path(), "alice", id).success();
     }
     review(dir.path(), "bob")
-        .args(["answer", "--decline", "--comment", "it answers nothing"])
+        .args(["answer", "--hold", "--comment", "it answers nothing"])
         .assert()
         .success();
     let hold = lines(dir.path(), "bob").remove(0);
@@ -610,7 +666,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     // name and with another text, which is approved.
     let dir = project();
     review(dir.path(), "bob")
-        .args(["root", "--decline", "--comment", "too strong"])
+        .args(["root", "--hold", "--comment", "too strong"])
         .assert()
         .success();
     fs::write(
@@ -697,7 +753,7 @@ fn eval_and_review_show_each_name_as_it_was_entered_and_count_the_two_as_one_app
         approve(dir.path(), "alice@example.com", id).success();
     }
     review(dir.path(), "Bob@Example.com")
-        .args(["leaf", "--decline", "--comment", "not given"])
+        .args(["leaf", "--hold", "--comment", "not given"])
         .assert()
         .success()
         .stdout("recorded hold of fiat:leaf in records/Bob@Example.com.jsonl\n");
@@ -749,7 +805,7 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
          fiat held {\n    ```\n    the held text\n    ```\n}\n",
     );
     review(dir.path(), "bob")
-        .args(["held", "--decline", "--comment", "not shown"])
+        .args(["held", "--hold", "--comment", "not shown"])
         .assert()
         .success();
     assert_eq!(
@@ -863,12 +919,7 @@ fn review_lists_a_held_bind_without_its_evidence_as_blocked_and_on_hold() {
     )
     .expect("writes");
     review(dir.path(), "bob")
-        .args([
-            "tested",
-            "--decline",
-            "--comment",
-            "the test checks nothing",
-        ])
+        .args(["tested", "--hold", "--comment", "the test checks nothing"])
         .assert()
         .success();
     review(dir.path(), "alice")

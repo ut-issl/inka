@@ -23,6 +23,7 @@ nav = [
     { "Full Plan" = "design/full-plan.md" },
     { "Test Evidence" = "design/test-evidence.md" },
     { "Web UI" = "design/web-ui.md" },
+    { "Command Line" = "design/cli.md" },
     { "Open Questions" = "design/open-questions.md" },
   ] },
 ]

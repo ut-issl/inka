@@ -85,25 +85,11 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             approver,
             key_id,
             list,
-            target,
-            approve,
-            decline,
-            comment,
+            decision,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
-            let action = match target {
-                Some(target) if approve => review::Action::Single {
-                    target,
-                    decision: review::Decision::Approve { comment },
-                },
-                Some(target) if decline => review::Action::Single {
-                    target,
-                    decision: review::Decision::Decline {
-                        comment: comment.expect("clap makes --decline require --comment"),
-                    },
-                },
-                // clap makes a target require --approve or --decline.
-                Some(_) => unreachable!("a target always carries a decision"),
+            let action = match decision.decision() {
+                Some(decision) => review::Action::Single { decision },
                 None if list => review::Action::List,
                 None => review::Action::Interactive,
             };
