@@ -376,10 +376,10 @@ fn a_defeater_with_a_deadline_that_has_passed_is_written_and_is_blocked_at_once(
     // Arrange: the project is at M2, past M1.
     let storage = project(2, ARGUMENT);
     let manifest = Path::new(PROJECT).join("inka.toml");
-    let text = String::from_utf8(storage.get(&manifest).expect("the manifest")).expect("UTF-8");
+    let toml = String::from_utf8(storage.get(&manifest).expect("the manifest")).expect("UTF-8");
     storage.put(
         &manifest,
-        text.replace("current = \"M1\"", "current = \"M2\""),
+        toml.replace("current = \"M1\"", "current = \"M2\""),
     );
     let mut passed = defeater("leaf", "late", "it was due earlier");
     passed.until = Some("M1".to_owned());
