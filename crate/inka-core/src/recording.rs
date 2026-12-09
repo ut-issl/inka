@@ -303,9 +303,9 @@ pub(crate) fn raise<S: Storage>(
     }
     let store = reviewer.approvals_dir;
     // As in `apply`: the store is read into the state, which is then held.
-    records::load_dir_with(store, reviewer.storage)?;
+    records::load_dir_to_record_with(store, reviewer.storage)?;
     let storage = &Pinned::new(reviewer.storage);
-    let existing = records::load_dir_with(store, storage)?;
+    let existing = records::load_dir_to_record_with(store, storage)?;
 
     if let Some(from) = raise.from_hold {
         in_force_on_the_node(&existing, argument, from, &raise.on)?;
@@ -1096,13 +1096,13 @@ pub fn apply<S: Storage>(
     // state is held as it then is, and the rules read the store through
     // that: whatever is written from here on, through this storage or any
     // other, is not in the state the write is conditional on, and stops it.
-    records::load_dir_with(store, reviewer.storage)?;
+    records::load_dir_to_record_with(store, reviewer.storage)?;
     let storage = &Pinned::new(reviewer.storage);
     let state = State {
         reviewer,
         view,
         evidence,
-        existing: records::load_dir_with(store, storage)?,
+        existing: records::load_dir_to_record_with(store, storage)?,
         current: Current::of(view, evidence).map_err(|error| match error {
             EvalError::LocalView(error) => DecideError::LocalView(error),
             other => unreachable!("reading the argument for holds only hashes it: {other}"),
