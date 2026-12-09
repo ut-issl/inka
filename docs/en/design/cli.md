@@ -122,6 +122,11 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it ``. When the
   records do not read, which defeaters they register is not known: the check fails with what is wrong with
   the store instead.
+- `inka check` fails on a bind that has no imported test evidence and is on the con side or is listed under
+  `defeaters:` (`spec.md`, Sides), at its block: no record can be made on it, so it is not named as a
+  defeater to register. The error names the bind and the test, and says to deliver the evidence or to write
+  the block as a `fiat`. `inka eval` and `inka review` are not stopped by it, as they are not by a defeater
+  that is not registered: the bind is reported as not established and listed as blocked.
 
 ### Holds that fail the overall result come first
 

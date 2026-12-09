@@ -122,6 +122,12 @@
   `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it `` である。
   レコードが読めないときは、どの defeater が登録されているかがわからない。その場合、check は、ストアの
   何が問題かを示して失敗する。
+- `inka check` は、テストの証拠が取り込まれていない bind が、反対の立場にあるか、`defeaters:` に
+  並べられているとき(`spec.md` の「立場」)、そのブロックの位置でエラーにする。この bind には
+  レコードを書けないので、登録する defeater としては名前を示さない。エラーは bind とテストの名前を
+  示し、証拠を届けるか、ブロックを `fiat` として書くように伝える。`inka eval` と `inka review` は、
+  登録されていない defeater のときと同じく、このエラーでは止まらない。その bind は、確立していない
+  ものとして報告し、blocked として一覧する。
 
 ### 全体の結果を不合格にしている hold を最初に表示する
 

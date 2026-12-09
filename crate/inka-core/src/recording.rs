@@ -117,9 +117,12 @@ pub const REGISTERED_FROM_SOURCE: &str = "registered from source";
 /// hold addressed to a twin under another parent would let this defeater
 /// be removed from its own parent without a trace.
 ///
-/// A defeater that takes no record as the argument stands is not asked for
-/// one: a node no objective reaches, which is on neither side, and a bind
-/// whose evidence is not there to hash.
+/// A node no objective reaches is on neither side, takes no record, and is
+/// not asked for one. A bind whose evidence is not imported has no view
+/// hash, and no hold can be of it by its text or be written on it: it is
+/// left out here, as a guard, and is not thereby taken to be registered.
+/// `inka check` fails on such a bind before it comes to this
+/// ([`crate::graph::check`]), so a project that checks has none.
 #[must_use]
 pub fn unregistered(
     view: &ArgumentView,

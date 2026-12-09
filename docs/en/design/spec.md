@@ -174,6 +174,19 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   - A defeater that a further node comes to list, and one whose lister is
     renamed, is listed by a node no hold names: it is registered again, with
     a further hold.
+- An unfinished counterclaim cannot exist. A bind for which no test evidence
+  is imported has no view hash (see [Hashing](#hashing-v2)), so no record can
+  be made on it: no hold, and no `resolved`. Such a bind is a `check` error
+  when it is on the con side, where it would stop what it hangs from with
+  nothing that could be recorded against it, and when a `defeaters:` list
+  names it, on either side, since every node listed there carries a hold from
+  the moment it exists. A counterclaim, a ground of one or an answer to one
+  that rests on a test that has not been delivered is written as a `fiat`
+  until it has: a fiat is hashed by its text, and can say with `until:` and
+  `promote: bind` that it becomes a bind. A bind whose evidence is imported
+  has a hash whatever its executions say, and is no error. A pro-side bind
+  that no `defeaters:` list names is not an error either: eval says it is not
+  established.
 
 ## Project layout
 
@@ -380,7 +393,9 @@ UI alike.
   is chosen is the reattacher's call; the tool does not judge the choice.
 - No operation makes a judgement not to have happened. A correction is a
   further record with a reason.
-- Each defeater carries a hold from the moment it exists. A defeater written
+- Each defeater carries a hold from the moment it exists. A hold needs a view
+  hash, which is why a bind listed under `defeaters:` must have its evidence
+  imported (see [Sides](#sides)). A defeater written
   through the review receives the reviewer's hold with the comment
   `raised in review`. A review session, in every front end, writes when it
   starts a hold on every defeater in the source that is not registered (see
@@ -619,7 +634,8 @@ record can be written.
     until something is hung from it and that something is in a good state.
     A bind is the one exception to "lists nothing": its evidence is a ground
     it rests on, so a con-side bind whose evidence does not match can be
-    defeated by a `resolved` alone.
+    defeated by a `resolved` alone. That evidence is imported: a con-side
+    bind with none is a `check` error (see [Sides](#sides)).
   - One established answer defeats a counterclaim; so does one defeated
     ground, and so does the failing evidence of a counterclaim that is a
     bind. The other nodes it lists need not be in a good state.

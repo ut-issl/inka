@@ -299,6 +299,162 @@ fn defeaters_on_a_block_of_every_mode_are_taken_and_are_to_be_registered() {
         ));
 }
 
+/// A root with a bind as its supporter and a bind as its defeater, and a
+/// second defeater that rests on a bind and is answered by one.
+const BINDS: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: shown\n    defeaters:\n        contrary,\n        doubt\n}\n\n\
+     bind shown {\n    ```\n    a test shows it\n    ```\n    test: \"t::shown\"\n}\n\n\
+     bind contrary {\n    ```\n    a test shows the contrary\n    ```\n    test: \"t::contrary\"\n}\n\n\
+     structure doubt {\n    ```\n    the claim is too strong\n    ```\n    supporters: ground\n    defeaters: answer\n}\n\n\
+     bind ground {\n    ```\n    a test shows the ground\n    ```\n    test: \"t::ground\"\n}\n\n\
+     bind answer {\n    ```\n    a test answers the doubt\n    ```\n    test: \"t::answer\"\n}\n";
+
+/// Delivers passing evidence for each of `tests` to the project at `dir`.
+fn deliver(dir: &std::path::Path, tests: &[&str]) {
+    let tests: Vec<String> = tests
+        .iter()
+        .map(|test| {
+            format!(
+                r#"{{"id":"{test}","body":"assert it","executions":[{{"case":"default","outcome":"pass"}}]}}"#
+            )
+        })
+        .collect();
+    std::fs::write(
+        dir.join("evidence.json"),
+        format!(
+            r#"{{"v":1,"provenance":{{"capsula_run_id":"r","source_revision":"s"}},"tests":[{}]}}"#,
+            tests.join(",")
+        ),
+    )
+    .expect("write the evidence");
+    let manifest = dir.join("inka.toml");
+    let text = std::fs::read_to_string(&manifest).expect("read inka.toml");
+    if !text.contains("[evidence]") {
+        std::fs::write(
+            &manifest,
+            format!("{text}\n[evidence]\nfiles = [\"evidence.json\"]\n"),
+        )
+        .expect("write inka.toml");
+    }
+}
+
+/// What the check says of a bind that is no counterclaim's business to
+/// leave unfinished, `place` being why the rule applies to it.
+fn unfinished(id: &str, place: &str, test: &str) -> String {
+    format!(
+        "bind `{id}` cannot be reviewed yet, and {place}: no test evidence is imported for \
+         `{test}`, so it has no view hash and no record can be made on it. Deliver the evidence, \
+         or write the block as a `fiat` until it is there; a `fiat` can say with `until:` and \
+         `promote: bind` that it becomes a bind"
+    )
+}
+
+#[test]
+fn a_bind_without_evidence_fails_the_check_on_the_con_side_and_under_defeaters() {
+    // Arrange: no evidence is imported for any of the four binds.
+    let dir = scratch(Some(2), BINDS);
+
+    // Act
+    let output = inka()
+        .current_dir(dir.path())
+        .args(["check", "."])
+        .output()
+        .expect("inka runs");
+    let said = String::from_utf8(output.stderr).expect("UTF-8");
+
+    // Assert: the counterclaim, the ground of a counterclaim and the answer
+    // to one are each an error, anchored at the block; the bind that only
+    // supports the root is not.
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    for (id, place, test) in [
+        ("contrary", "it is a counterclaim", "t::contrary"),
+        ("ground", "it is on the side of a counterclaim", "t::ground"),
+        (
+            "answer",
+            "it is listed under `defeaters:`, where every node carries a hold from the moment \
+             it exists",
+            "t::answer",
+        ),
+    ] {
+        assert!(said.contains(&unfinished(id, place, test)), "{id}: {said}");
+    }
+    assert_eq!(said.matches("cannot be reviewed yet").count(), 6, "{said}");
+    assert!(!said.contains("bind `shown`"), "{said}");
+    assert!(said.contains("argument/main.inka:"), "{said}");
+    // None of them is named as a defeater that is not registered: there is
+    // nothing a hold could be placed on. The structure is.
+    assert!(!said.contains("defeater `contrary`"), "{said}");
+    assert!(!said.contains("defeater `answer`"), "{said}");
+    assert!(
+        said.contains("defeater `doubt` is not registered"),
+        "{said}"
+    );
+
+    // The evaluation of such a project is not stopped by this: it runs, and
+    // says what is not established.
+    inka()
+        .current_dir(dir.path())
+        .args(["eval", "."])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(
+            "bind:shown: no imported test evidence provides `t::shown`",
+        ))
+        .stdout(predicate::str::contains(
+            "bind:contrary: no imported test evidence provides `t::contrary`",
+        ));
+}
+
+#[test]
+fn a_bind_whose_evidence_is_imported_is_left_to_the_registration_check() {
+    // Arrange: evidence for the three binds the rule is about; the bind
+    // that supports the root still has none.
+    let dir = scratch(Some(2), BINDS);
+    deliver(dir.path(), &["t::contrary", "t::ground", "t::answer"]);
+
+    // Act & Assert: no bind is unfinished any more. Those listed under
+    // `defeaters:` can take a hold now, and are named as not registered.
+    let output = inka()
+        .current_dir(dir.path())
+        .args(["check", "."])
+        .output()
+        .expect("inka runs");
+    let said = String::from_utf8(output.stderr).expect("UTF-8");
+    assert_eq!(output.status.code(), Some(1), "{said}");
+    assert!(!said.contains("cannot be reviewed yet"), "{said}");
+    for id in ["answer", "contrary", "doubt"] {
+        assert!(
+            said.contains(&format!("defeater `{id}` is not registered")),
+            "{id}: {said}"
+        );
+    }
+    assert!(!said.contains("`shown`"), "{said}");
+}
+
+#[test]
+fn a_bind_without_evidence_that_only_supports_a_claim_checks_under_either_format() {
+    let supported = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: shown\n}\n\n\
+                     bind shown {\n    ```\n    a test shows it\n    ```\n    test: \"t::shown\"\n}\n";
+    for format in [Some(2), None] {
+        // Arrange & Act & Assert: the check passes, and it is the
+        // evaluation that says the bind is not established.
+        let dir = scratch(format, supported);
+        inka()
+            .current_dir(dir.path())
+            .args(["check", "."])
+            .assert()
+            .success()
+            .stderr(predicate::str::contains("cannot be reviewed yet").not());
+        inka()
+            .current_dir(dir.path())
+            .args(["eval", "."])
+            .assert()
+            .code(1)
+            .stdout(predicate::str::contains(
+                "bind:shown: no imported test evidence provides `t::shown`",
+            ));
+    }
+}
+
 #[test]
 fn a_node_reachable_on_both_sides_fails_and_renders_a_snippet() {
     // Act: `shared` supports the objective and argues against one of the
