@@ -605,8 +605,11 @@ record can be written.
   calls the GitHub API. The check of record lines against the history goes
   through the interface too: the interface gives what HEAD and each parent
   commit of HEAD hold under the directory of the records, and the core
-  compares. The working-tree implementation reads them by running `git`. It
-  reads objects that are in the repository and fetches nothing.
+  compares. The working-tree implementation reads them by running `git` in
+  the project directory: the history is that of the repository the project
+  is in, whatever the directory of the records is in the working tree and
+  whatever the environment points git at. It reads objects that are in the
+  repository and fetches nothing.
 - A write is conditional on what was read. The write operation of the storage
   interface takes, as an argument, the state the core computed from. The
   implementation checks that this state is unchanged and writes, atomically:
@@ -789,9 +792,10 @@ record can be written.
     never printed. A line that a commit removed is missing from HEAD until a
     commit has it again.
   - Not made. The check is not made, in either part, outside a git
-    repository, when a parent of HEAD cannot be read, and when `git` cannot
-    be run. A shallow clone that holds the parents of HEAD is checked like
-    any other.
+    repository, when the commit at HEAD or a parent of it cannot be read,
+    and when `git` cannot be run. A shallow clone that holds the parents of
+    HEAD is checked like any other. A HEAD that names a commit that cannot
+    be read is not a repository without commits.
   - Format 1. The records of a project of format 1 are not checked.
 - The check in eval covers one step, from the parents of HEAD to HEAD and the
   working tree. A line removed in an earlier commit is not seen by it.

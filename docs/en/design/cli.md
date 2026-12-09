@@ -385,19 +385,28 @@ is not checked: nothing below is printed for one.
   - A line a parent commit of HEAD has that HEAD does not:
     `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from HEAD`, which goes on
     `and from the working tree` when the working tree lacks it too. The number is the line's in the parent
-    commit's file.
+    commit's file. For a line that stands several times in that file, the working tree is only said to
+    lack a copy, not this one: `…is missing from HEAD, and the working tree lacks a copy of the same line`.
   - A stored view: `error: records/views/<hash>.json: the stored view of HEAD is removed or changed in the
     working tree`, or `the stored view of parent commit 1a2b3c4 is removed or changed in HEAD`, which goes on
     `and in the working tree`.
   - The path is the one the project was given by, with `records/` and what follows. The text of a line is
     never printed.
+- The history is that of the repository the project directory is in, whatever `records/` is in the working
+  tree — a directory, a link to somewhere else, or gone — and whatever `GIT_DIR` and the variables like it
+  name.
 - Putting back what is missing, where it was, lets the evaluation run again. When a commit removed it, it is
   missing from HEAD until it is committed again.
 - When the history cannot be read, the check is not made, which one `warning:` line on standard error says
-  with the reason, and the evaluation goes on: the report and the exit code are what they would be.
+  with the reason, and the evaluation goes on: the report and the exit code are those of an evaluation
+  without the history check. No part of the check is made then, the comparison of HEAD with the working tree
+  included.
   - `warning: the records were not checked against the history: the project is not in a git repository`
+  - `warning: the records were not checked against the history: the commit at HEAD cannot be read`
   - `warning: the records were not checked against the history: a parent commit of HEAD cannot be read`,
     as in a shallow clone that ends at HEAD
+  - `warning: the records were not checked against the history: a path in the history cannot be named on
+    this system`
   - ``warning: the records were not checked against the history: `git` cannot be run``, when `git` is not
     on the path
 - `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`. The key

@@ -141,7 +141,7 @@ fn against_the_history(
         errors: Vec::new(),
         warnings: Vec::new(),
     };
-    let check = match history::check(&records::store_dir(project_dir, format), &DiskText) {
+    let check = match history::check(project_dir, &DiskText) {
         Ok(missing) => {
             diagnostics.errors = missing
                 .iter()

@@ -389,18 +389,27 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     ファイルでの行番号である。
   - HEAD の親コミットにあって HEAD にない行:
     `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from HEAD`。作業ツリーにも
-    なければ `and from the working tree` が続く。番号は、親コミットのファイルでの行番号である。
+    なければ `and from the working tree` が続く。番号は、親コミットのファイルでの行番号である。その
+    ファイルに同じ行が複数あるときは、作業ツリーについては、どの行かを特定せず、同じ行が 1 つ足りない
+    ことだけを述べる。`…is missing from HEAD, and the working tree lacks a copy of the same line` である。
   - 保存されたビュー: `error: records/views/<hash>.json: the stored view of HEAD is removed or changed in
     the working tree`、または `the stored view of parent commit 1a2b3c4 is removed or changed in HEAD`。
     後者には `and in the working tree` が続くことがある。
   - パスは、プロジェクトを指定したパスに `records/` 以下を続けたものである。行の文面は出力しない。
+- 履歴は、プロジェクトのディレクトリが属するリポジトリのものである。作業ツリーの `records/` が
+  ディレクトリでも、別の場所へのリンクでも、なくなっていても変わらない。`GIT_DIR` やそれに類する変数が
+  何を指していても変わらない。
 - 欠けているものを元の位置に戻せば、評価は再開する。コミットで消したものは、もう一度コミットするまで
   HEAD にないままである。
 - 履歴を読めないときは検査をしない。そのことを、理由とともに `warning:` の 1 行として標準エラーに出力し、
-  評価を続ける。レポートと終了コードは、検査をしたときと変わらない。
+  評価を続ける。レポートと終了コードは、履歴との照合をしない評価のものである。このとき検査はどの部分も
+  行わない。HEAD と作業ツリーの比較も行わない。
   - `warning: the records were not checked against the history: the project is not in a git repository`
+  - `warning: the records were not checked against the history: the commit at HEAD cannot be read`
   - `warning: the records were not checked against the history: a parent commit of HEAD cannot be read`。
     HEAD で終わる浅い clone がこれにあたる
+  - `warning: the records were not checked against the history: a path in the history cannot be named on
+    this system`
   - ``warning: the records were not checked against the history: `git` cannot be run``。`git` がパスに
     ないときである
 - `inka eval --json` は、どちらだったかを `total` のあとの `history_check` に出力する。値は `"made"` か

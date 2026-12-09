@@ -799,3 +799,210 @@ fn a_project_of_format_1_is_not_checked_and_says_nothing_of_the_history() {
         );
     }
 }
+
+#[test]
+fn a_staged_deletion_is_not_looked_at_when_the_working_tree_has_the_line() {
+    // Arrange: the deletion of a committed line is staged, and the line is
+    // back in the working tree, which the index does not know.
+    let sandbox = committed();
+    let before = sandbox.evaluated();
+    let records = sandbox.records("alice");
+    let lines = lines_of(&records);
+    write_lines(&records, &lines[..1]);
+    sandbox.git(&sandbox.repo(), &["add", "--all"]);
+    write_lines(&records, &lines);
+    assert_ne!(
+        sandbox.git(&sandbox.repo(), &["diff", "--cached", "--name-only"]),
+        ""
+    );
+
+    // Act / Assert: the check is made, and nothing is missing.
+    assert_eq!(sandbox.evaluated(), before);
+    let report = sandbox.evaluated_with(&sandbox.project(), &["--json"]);
+    assert_eq!(report.stderr, EXPERIMENTAL);
+    assert_eq!(history_check(&report), Value::from("made"));
+}
+
+#[test]
+fn in_a_clone_that_lacks_the_parent_no_part_of_the_check_is_made() {
+    // Arrange: two commits, and a clone that ends at the second.
+    let sandbox = committed();
+    sandbox.accept(&sandbox.project(), "alice", "root");
+    sandbox.commit("one more record");
+    let template = format!("--template={}", sandbox.root().join("template").display());
+    sandbox.git(
+        &sandbox.root(),
+        &[
+            "clone",
+            "--quiet",
+            "--no-local",
+            &template,
+            "--depth",
+            "1",
+            "repo",
+            "shallow",
+        ],
+    );
+    let shallow = sandbox.root().join("shallow").join("argued");
+
+    // Act: a line the commit at HEAD has is deleted from the working tree.
+    let records = shallow.join("records").join("alice.jsonl");
+    let lines = lines_of(&records);
+    write_lines(&records, &lines[..2]);
+
+    // Assert: the evaluation gives its report, with the warning, and says
+    // that the check was not made: HEAD is not held against the working
+    // tree alone.
+    let evaluated = sandbox.evaluated_with(&shallow, &[]);
+    assert!(evaluated.completed(), "{evaluated:?}");
+    assert_eq!(
+        evaluated.stderr,
+        format!("{EXPERIMENTAL}{NOT_CHECKED}: a parent commit of HEAD cannot be read\n")
+    );
+    assert_eq!(
+        history_check(&sandbox.evaluated_with(&shallow, &["--json"])),
+        Value::from("not made")
+    );
+}
+
+#[test]
+fn the_variables_that_point_git_at_another_repository_do_not_move_the_check() {
+    // Arrange: another repository, without a commit, which the environment
+    // names.
+    let sandbox = committed();
+    let other = sandbox.root().join("other");
+    fs::create_dir(&other).expect("the directory creates");
+    let template = format!("--template={}", sandbox.root().join("template").display());
+    sandbox.git(&other, &["init", "--quiet", &template, "."]);
+    let evaluated = || {
+        let output = sandbox
+            .inka(&sandbox.project())
+            .env("GIT_DIR", other.join(".git"))
+            .env("GIT_WORK_TREE", &other)
+            .env("GIT_INDEX_FILE", other.join(".git").join("index"))
+            .env("GIT_OBJECT_DIRECTORY", other.join(".git").join("objects"))
+            .env("GIT_COMMON_DIR", other.join(".git"))
+            .env("GIT_NAMESPACE", "elsewhere")
+            .env("GIT_PREFIX", "elsewhere/")
+            .args(["eval", ".", "--json"])
+            .output()
+            .expect("inka runs");
+        Evaluated {
+            code: output.status.code(),
+            stdout: String::from_utf8(output.stdout).expect("the report is UTF-8"),
+            stderr: String::from_utf8(output.stderr).expect("the findings are UTF-8"),
+        }
+    };
+
+    // Act / Assert: the history is the project's, as without them.
+    let clean = evaluated();
+    assert_eq!(
+        clean,
+        sandbox.evaluated_with(&sandbox.project(), &["--json"])
+    );
+    assert_eq!(history_check(&clean), Value::from("made"));
+
+    // Act / Assert: and a committed line that is deleted is missed.
+    let records = sandbox.records("alice");
+    let lines = lines_of(&records);
+    write_lines(&records, &lines[..1]);
+    evaluated().stopped_on(&[of_head("alice.jsonl", 2)]);
+}
+
+#[test]
+fn a_head_whose_commit_cannot_be_read_is_not_a_branch_without_commits() {
+    // Arrange: the commit HEAD names is taken out of the repository.
+    let sandbox = committed();
+    let before = sandbox.evaluated();
+    let head = sandbox.git(&sandbox.repo(), &["rev-parse", "HEAD"]);
+    let object = sandbox
+        .repo()
+        .join(".git")
+        .join("objects")
+        .join(&head[..2])
+        .join(&head[2..]);
+    // git keeps its objects read-only, which stops a removal on Windows.
+    let mut permissions = fs::metadata(&object)
+        .expect("the object is there")
+        .permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    fs::set_permissions(&object, permissions).expect("the permissions set");
+    fs::remove_file(&object).expect("the object removes");
+
+    // Act
+    let evaluated = sandbox.evaluated();
+
+    // Assert: the check is not made, which is said, and the evaluation
+    // goes on.
+    assert_eq!(
+        evaluated.stderr,
+        format!("{EXPERIMENTAL}{NOT_CHECKED}: the commit at HEAD cannot be read\n")
+    );
+    assert_eq!(evaluated.stdout, before.stdout);
+    assert_eq!(
+        history_check(&sandbox.evaluated_with(&sandbox.project(), &["--json"])),
+        Value::from("not made")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_records_directory_that_is_a_link_into_another_repository_is_checked_in_the_projects() {
+    // Arrange: another repository, without a commit, with a directory for
+    // records of its own.
+    let sandbox = committed();
+    let other = sandbox.root().join("other");
+    fs::create_dir_all(other.join("records")).expect("the directories create");
+    let template = format!("--template={}", sandbox.root().join("template").display());
+    sandbox.git(&other, &["init", "--quiet", &template, "."]);
+
+    // Act: the project's `records/` is replaced by a link to it.
+    let records = sandbox.project().join("records");
+    fs::remove_dir_all(&records).expect("the directory removes");
+    std::os::unix::fs::symlink(other.join("records"), &records).expect("the link creates");
+
+    // Assert: the history is the project's, and what it holds is missing.
+    let evaluated = sandbox.evaluated();
+    assert_eq!(evaluated.code, Some(1));
+    assert_eq!(evaluated.stdout, "");
+    assert!(
+        evaluated.stderr.starts_with(&format!(
+            "{EXPERIMENTAL}error: {}\nerror: {}\n",
+            of_head("alice.jsonl", 1),
+            of_head("alice.jsonl", 2)
+        )),
+        "{}",
+        evaluated.stderr
+    );
+}
+
+// A name that is not UTF-8 is one a file system of Linux takes; those of
+// macOS and Windows do not.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_project_under_a_directory_whose_name_is_not_utf8_is_checked() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    // Arrange
+    let sandbox = Sandbox::new();
+    let project = sandbox
+        .repo()
+        .join(OsString::from_vec(b"argu\xffed".to_vec()));
+    write_project(&project);
+    sandbox.accept(&project, "alice", "leaf");
+    sandbox.commit("the project");
+    assert_eq!(
+        history_check(&sandbox.evaluated_with(&project, &["--json"])),
+        Value::from("made")
+    );
+
+    // Act
+    fs::write(project.join("records").join("alice.jsonl"), "").expect("the file writes");
+
+    // Assert
+    sandbox
+        .evaluated_with(&project, &[])
+        .stopped_on(&[of_head("alice.jsonl", 1)]);
+}

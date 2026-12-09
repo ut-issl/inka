@@ -85,9 +85,14 @@ pub trait ReadText {
     /// directory that does not exist is [`io::ErrorKind::NotFound`].
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>>;
 
-    /// What the history holds under the directory at `dir`: the files of
-    /// `HEAD`, and the files of each parent commit of `HEAD`.
+    /// What the history of the project at `project` holds under `dir`, a
+    /// directory named by its path inside the project: the files of `HEAD`,
+    /// and the files of each parent commit of `HEAD`. Each file is given by
+    /// the path the core forms for it, `project` joined with `dir` and the
+    /// path below it.
     ///
+    /// The history is that of the project directory, whatever `dir` is in
+    /// the working tree: a directory, a link to somewhere else, or gone.
     /// The index is not part of it, and neither is the working tree. A
     /// history without a commit holds nothing, and a `HEAD` without a parent
     /// has no parent to give: neither is an error.
@@ -97,8 +102,8 @@ pub trait ReadText {
     /// Returns the reason the history cannot be read ([`Unread`]). An
     /// implementation that keeps no history returns [`Unread::NotKept`],
     /// which is what this default does.
-    fn committed(&self, dir: &Path) -> Result<Committed, Unread> {
-        let _ = dir;
+    fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
+        let _ = (project, dir);
         Err(Unread::NotKept)
     }
 }
@@ -127,9 +132,14 @@ pub struct Parent {
 /// A reason the history cannot be read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum Unread {
-    /// The directory is in no working tree of a git repository.
+    /// The project directory is in no working tree of a git repository.
     #[error("the project is not in a git repository")]
     NoRepository,
+    /// `HEAD` names a commit, and the commit or a file of it cannot be
+    /// read: a `HEAD` that names nothing readable is not a branch without
+    /// commits.
+    #[error("the commit at HEAD cannot be read")]
+    Head,
     /// `HEAD` names a parent, and the commit or a file of it is not in the
     /// repository — a shallow clone that ends at `HEAD` — or cannot be read.
     #[error("a parent commit of HEAD cannot be read")]
@@ -137,6 +147,10 @@ pub enum Unread {
     /// `git` is not installed where it can be found, or cannot be started.
     #[error("`git` cannot be run")]
     NoGit,
+    /// A path of the history cannot be held as a path on this system. It is
+    /// not passed over: what is under it would go unchecked.
+    #[error("a path in the history cannot be named on this system")]
+    Path,
     /// The storage is one that keeps no history.
     #[error("this storage keeps no history")]
     NotKept,
@@ -240,8 +254,8 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
         self.storage.list(dir)
     }
 
-    fn committed(&self, dir: &Path) -> Result<Committed, Unread> {
-        self.storage.committed(dir)
+    fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
+        self.storage.committed(project, dir)
     }
 }
 
@@ -579,8 +593,8 @@ impl ReadText for DiskText {
         Ok(entries)
     }
 
-    fn committed(&self, dir: &Path) -> Result<Committed, Unread> {
-        git::committed(dir)
+    fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
+        git::committed(project, dir)
     }
 }
 
@@ -751,8 +765,8 @@ impl ReadText for WorkingTree {
 
     /// The history is not part of the state a write is conditional on: a
     /// commit changes no file of the working tree.
-    fn committed(&self, dir: &Path) -> Result<Committed, Unread> {
-        git::committed(dir)
+    fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
+        git::committed(project, dir)
     }
 }
 
@@ -1492,8 +1506,9 @@ impl ReadText for InMemory {
         outcome
     }
 
-    /// The files of the given history that are under `dir`.
-    fn committed(&self, dir: &Path) -> Result<Committed, Unread> {
+    /// The files of the given history that are under `dir` in `project`.
+    fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
+        let dir = &project.join(dir);
         let history = self
             .history
             .lock()

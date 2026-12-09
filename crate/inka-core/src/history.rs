@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::records::VIEWS_DIR;
+use crate::records::{RECORDS_DIR, VIEWS_DIR};
 use crate::storage::{ReadText, Unread};
 
 /// One thing a commit holds that is not as it was in what follows it.
@@ -39,7 +39,20 @@ pub struct Missing {
     /// Whether the working tree lacks it too, when a parent commit holds it
     /// and `HEAD` lacks it. What `HEAD` holds is missing from the working
     /// tree, which is the only place it can be missing from.
-    pub from_working_tree: bool,
+    pub from_working_tree: FromWorkingTree,
+}
+
+/// Whether the working tree lacks what `HEAD` lacks of a parent commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FromWorkingTree {
+    /// It is in the working tree: put back there, and not committed yet.
+    No,
+    /// It is missing from the working tree as well.
+    Yes,
+    /// The line stands several times in the parent's file, and the working
+    /// tree lacks at least one of those copies: which one is not something
+    /// the files can tell, so it is not said of this line in particular.
+    ACopy,
 }
 
 /// The commit that holds what is missing.
@@ -78,64 +91,104 @@ impl fmt::Display for Missing {
             Holder::Head => write!(f, "HEAD {missing} {place} the working tree"),
             Holder::Parent(parent) => {
                 write!(f, "parent commit {parent} {missing} {place} HEAD")?;
-                if self.from_working_tree {
-                    write!(f, " and {place} the working tree")?;
+                match self.from_working_tree {
+                    FromWorkingTree::No => Ok(()),
+                    FromWorkingTree::Yes => write!(f, " and {place} the working tree"),
+                    FromWorkingTree::ACopy => {
+                        write!(f, ", and the working tree lacks a copy of the same line")
+                    }
                 }
-                Ok(())
             }
         }
     }
 }
 
-/// Holds what the commits have under `records_dir`, the records directory of
-/// a project of format 2, against what follows them: each parent commit of
-/// `HEAD` against `HEAD`, and `HEAD` against the working tree, all read
-/// through `reader`.
+/// Holds what the commits have under the records directory of the project
+/// of format 2 at `project_dir` against what follows them: each parent
+/// commit of `HEAD` against `HEAD`, and `HEAD` against the working tree, all
+/// read through `reader`.
 ///
 /// Returns everything that is missing, in the order of the files, then of
 /// the lines, then of the commits, `HEAD` last; nothing when the check
 /// holds. A history without a commit has nothing to compare.
 ///
-/// A file of the working tree that cannot be read counts as gone.
+/// Only record files and stored views are read from the working tree: a
+/// file the check does not cover is not opened. One of those that cannot be
+/// read counts as gone.
 ///
 /// # Errors
 ///
 /// Returns the reason the history cannot be read; the check is then not
 /// made.
-pub fn check(records_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, Unread> {
-    let committed = reader.committed(records_dir)?;
-    let in_tree = |path: &Path| reader.read(path).ok();
+pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, Unread> {
+    let records_dir = project_dir.join(RECORDS_DIR);
+    let committed = reader.committed(project_dir, Path::new(RECORDS_DIR))?;
     let mut missing = Vec::new();
     for (order, parent) in committed.parents.iter().enumerate() {
         for (path, before) in &parent.files {
+            // Before anything of the working tree is read.
+            let Some(kind) = kind_of(&records_dir, path) else {
+                continue;
+            };
             let head = committed.head.get(path).map(Vec::as_slice);
-            let tree = in_tree(path);
-            for (what, from_tree) in lost_of(records_dir, path, before, head, tree.as_deref()) {
-                missing.push((
+            let found = match kind {
+                Kind::View if head == Some(before) => Vec::new(),
+                Kind::View => {
+                    let lacking = reader.read(path).ok().as_deref() != Some(before);
+                    vec![(What::View, from_working_tree(lacking))]
+                }
+                Kind::Records => {
+                    let before = lines(before);
+                    let from_head = lost(&before, &lines(head.unwrap_or_default()));
+                    if from_head.contains(&true) {
+                        let tree = reader.read(path).unwrap_or_default();
+                        lost_to_both(&before, &from_head, &lost(&before, &lines(&tree)))
+                    } else {
+                        Vec::new()
+                    }
+                }
+            };
+            missing.extend(found.into_iter().map(|(what, from_working_tree)| {
+                (
                     order,
                     Missing {
                         path: path.clone(),
                         what,
                         held_by: Holder::Parent(parent.id.clone()),
-                        from_working_tree: from_tree,
+                        from_working_tree,
                     },
-                ));
-            }
+                )
+            }));
         }
     }
     for (path, before) in &committed.head {
-        let tree = in_tree(path);
-        for (what, _) in lost_of(records_dir, path, before, tree.as_deref(), None) {
-            missing.push((
+        let Some(kind) = kind_of(&records_dir, path) else {
+            continue;
+        };
+        let tree = reader.read(path).ok();
+        let found: Vec<What> = match kind {
+            Kind::View if tree.as_deref() == Some(before) => Vec::new(),
+            Kind::View => vec![What::View],
+            Kind::Records => {
+                let before = lines(before);
+                let from_tree = lost(&before, &lines(tree.as_deref().unwrap_or_default()));
+                (0..before.len())
+                    .filter(|index| from_tree[*index])
+                    .map(|index| What::Line(index + 1))
+                    .collect()
+            }
+        };
+        missing.extend(found.into_iter().map(|what| {
+            (
                 committed.parents.len(),
                 Missing {
                     path: path.clone(),
                     what,
                     held_by: Holder::Head,
-                    from_working_tree: true,
+                    from_working_tree: FromWorkingTree::Yes,
                 },
-            ));
-        }
+            )
+        }));
     }
     missing.sort_by(|(left_order, left), (right_order, right)| {
         (&left.path, left.what, left_order).cmp(&(&right.path, right.what, right_order))
@@ -143,29 +196,44 @@ pub fn check(records_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
     Ok(missing.into_iter().map(|(_, missing)| missing).collect())
 }
 
-/// What of the file at `path`, which held `before`, is lost in `after`, the
-/// same file later, or gone with it: each with whether it is lost in
-/// `further` as well. Nothing for a file the check does not cover.
-fn lost_of(
-    records_dir: &Path,
-    path: &Path,
-    before: &[u8],
-    after: Option<&[u8]>,
-    further: Option<&[u8]>,
-) -> Vec<(What, bool)> {
-    match kind_of(records_dir, path) {
-        Some(Kind::Records) => {
-            let before = lines(before);
-            let after = lost(&before, &lines(after.unwrap_or_default()));
-            let further = lost(&before, &lines(further.unwrap_or_default()));
-            (0..before.len())
-                .filter(|index| after[*index])
-                .map(|index| (What::Line(index + 1), further[index]))
-                .collect()
-        }
-        Some(Kind::View) if after != Some(before) => vec![(What::View, further != Some(before))],
-        Some(Kind::View) | None => Vec::new(),
+const fn from_working_tree(lacking: bool) -> FromWorkingTree {
+    if lacking {
+        FromWorkingTree::Yes
+    } else {
+        FromWorkingTree::No
     }
+}
+
+/// The lines of `before` that `HEAD` lacks (`from_head`), each with whether
+/// the working tree lacks it too (`from_tree`, the lines it lacks).
+///
+/// The two were found apart, and for a line that stands several times in
+/// `before` they need not have picked the same copy: `HEAD` may be said to
+/// lack the second and the working tree the first. So for such a line the
+/// copies are counted, and no copy in particular is said to be missing from
+/// the working tree.
+fn lost_to_both(
+    before: &[&[u8]],
+    from_head: &[bool],
+    from_tree: &[bool],
+) -> Vec<(What, FromWorkingTree)> {
+    let mut copies: HashMap<&[u8], (usize, usize)> = HashMap::new();
+    for (index, line) in before.iter().enumerate() {
+        let (there, lacking) = copies.entry(line).or_default();
+        *there += 1;
+        *lacking += usize::from(from_tree[index]);
+    }
+    (0..before.len())
+        .filter(|index| from_head[*index])
+        .map(|index| {
+            let from_working_tree = match copies[before[index]] {
+                (1, _) => from_working_tree(from_tree[index]),
+                (_, 0) => FromWorkingTree::No,
+                _ => FromWorkingTree::ACopy,
+            };
+            (What::Line(index + 1), from_working_tree)
+        })
+        .collect()
 }
 
 /// What a file under the records directory is to the check.
@@ -204,65 +272,138 @@ fn lines(content: &[u8]) -> Vec<&[u8]> {
         .collect()
 }
 
-/// Two equal lines, one of the old file and one of the file now, and the
-/// pair before it in the longest run of pairs that ends with it.
-struct Pair {
-    before: usize,
-    now: usize,
-    previous: Option<usize>,
-}
-
 /// For each line of `before`, whether it is lost in `now`: outside a longest
 /// run of lines the two have in common in the same order, so that as few
 /// lines as can be are named.
+///
+/// The memory used is in proportion to the two files, however often a line
+/// is repeated in them. When nothing is lost, which is almost every time,
+/// one pass over the two finds it.
 fn lost(before: &[&[u8]], now: &[&[u8]]) -> Vec<bool> {
-    // Appending leaves the old lines first, which is almost every file.
-    let same = before
+    let mut later = now.iter();
+    if before
+        .iter()
+        .all(|line| later.by_ref().any(|other| other == line))
+    {
+        return vec![false; before.len()];
+    }
+    let mut kept = vec![false; before.len()];
+    keep(before, now, 0, &mut kept);
+    kept.into_iter().map(|kept| !kept).collect()
+}
+
+/// Marks in `kept`, from the place `at`, the lines of `before` that are in a
+/// longest common subsequence of `before` and `now`: the one the shortest
+/// edit script of Myers leaves, found from the middle outwards so that no
+/// table of the two files is kept.
+fn keep(before: &[&[u8]], now: &[&[u8]], at: usize, kept: &mut [bool]) {
+    let first = before
         .iter()
         .zip(now)
         .take_while(|(before, now)| before == now)
         .count();
-    let mut lost = vec![false; before.len()];
-    if same == before.len() {
-        return lost;
+    kept[at..at + first].fill(true);
+    let (before, now, at) = (&before[first..], &now[first..], at + first);
+    let last = before
+        .iter()
+        .rev()
+        .zip(now.iter().rev())
+        .take_while(|(before, now)| before == now)
+        .count();
+    let (before, now) = (&before[..before.len() - last], &now[..now.len() - last]);
+    kept[at + before.len()..at + before.len() + last].fill(true);
+    if before.is_empty() || now.is_empty() {
+        return;
     }
 
-    let mut places: HashMap<&[u8], Vec<usize>> = HashMap::new();
-    for (index, line) in now.iter().enumerate().skip(same) {
-        places.entry(line).or_default().push(index);
+    let (from, to) = middle_snake(before, now);
+    // With both ends unequal there are two edits at least, one on each side
+    // of the middle: both parts are smaller. Were they not, going on would
+    // never end.
+    let smaller = from <= to
+        && to.0 <= before.len()
+        && to.1 <= now.len()
+        && from != (0, 0)
+        && to != (before.len(), now.len());
+    if !smaller {
+        return;
     }
-    // Every pair of equal lines, the places of one old line from the last
-    // to the first: a longest run of pairs whose places rise is a longest
-    // common subsequence, and takes an old line once at most.
-    let mut pairs: Vec<Pair> = Vec::new();
-    // For each length of a run, the pair that ends the one with the lowest
-    // place.
-    let mut ends: Vec<usize> = Vec::new();
-    for (index, line) in before.iter().enumerate().skip(same) {
-        for &place in places.get(line).into_iter().flatten().rev() {
-            let length = ends.partition_point(|&end| pairs[end].now < place);
-            let previous = length.checked_sub(1).map(|shorter| ends[shorter]);
-            pairs.push(Pair {
-                before: index,
-                now: place,
-                previous,
-            });
-            if length == ends.len() {
-                ends.push(pairs.len() - 1);
+    kept[at + from.0..at + to.0].fill(true);
+    keep(&before[..from.0], &now[..from.1], at, kept);
+    keep(&before[to.0..], &now[to.1..], at + to.0, kept);
+}
+
+/// The run of equal lines in the middle of a shortest edit script from
+/// `before` to `now`: where it starts and where it ends, each as a place in
+/// `before` and a place in `now`. Neither is empty.
+///
+/// This is the middle snake of Myers, "An O(ND) Difference Algorithm and Its
+/// Variations": a search from the start and one from the end, each a step
+/// longer in turn, until they meet. It keeps two rows of places and nothing
+/// else.
+// The places are signed while the search runs, since a diagonal is a
+// difference of two of them; every one is within the two lengths.
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names
+)]
+fn middle_snake(before: &[&[u8]], now: &[&[u8]]) -> ((usize, usize), (usize, usize)) {
+    let (n, m) = (before.len() as isize, now.len() as isize);
+    let delta = n - m;
+    let odd = delta % 2 != 0;
+    let most = (n + m + 1) / 2;
+    // A row holds, for each diagonal from `-most - 1` to `most + 1`, how far
+    // along `before` the search has come on it.
+    let at = |diagonal: isize| (diagonal + most + 1) as usize;
+    let mut forward = vec![0_isize; (2 * most + 3) as usize];
+    let mut backward = vec![0_isize; (2 * most + 3) as usize];
+    let place = |x: isize, y: isize| (x as usize, y as usize);
+    for edits in 0..=most {
+        for diagonal in (-edits..=edits).step_by(2) {
+            let down = diagonal == -edits
+                || (diagonal != edits && forward[at(diagonal - 1)] < forward[at(diagonal + 1)]);
+            let mut x = if down {
+                forward[at(diagonal + 1)]
             } else {
-                ends[length] = pairs.len() - 1;
+                forward[at(diagonal - 1)] + 1
+            };
+            let mut y = x - diagonal;
+            let from = (x, y);
+            while x < n && y < m && before[x as usize] == now[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            forward[at(diagonal)] = x;
+            let other = delta - diagonal;
+            if odd && (-(edits - 1)..=edits - 1).contains(&other) && x + backward[at(other)] >= n {
+                return (place(from.0, from.1), place(x, y));
+            }
+        }
+        for diagonal in (-edits..=edits).step_by(2) {
+            let down = diagonal == -edits
+                || (diagonal != edits && backward[at(diagonal - 1)] < backward[at(diagonal + 1)]);
+            let mut x = if down {
+                backward[at(diagonal + 1)]
+            } else {
+                backward[at(diagonal - 1)] + 1
+            };
+            let mut y = x - diagonal;
+            let from = (x, y);
+            while x < n && y < m && before[(n - 1 - x) as usize] == now[(m - 1 - y) as usize] {
+                x += 1;
+                y += 1;
+            }
+            backward[at(diagonal)] = x;
+            let other = delta - diagonal;
+            if !odd && (-edits..=edits).contains(&other) && x + forward[at(other)] >= n {
+                return (place(n - x, m - y), place(n - from.0, m - from.1));
             }
         }
     }
-    for slot in &mut lost[same..] {
-        *slot = true;
-    }
-    let mut kept = ends.last().copied();
-    while let Some(pair) = kept {
-        lost[pairs[pair].before] = false;
-        kept = pairs[pair].previous;
-    }
-    lost
+    // The two searches meet within `most` edits; a place that is no smaller
+    // part makes the caller stop.
+    ((0, 0), (0, 0))
 }
 
 #[cfg(test)]
@@ -305,7 +446,7 @@ mod tests {
     }
 
     fn checked(storage: &InMemory) -> Vec<String> {
-        check(Path::new("project/records"), storage)
+        check(Path::new("project"), storage)
             .expect("the history is read")
             .iter()
             .map(|missing| missing.to_string().replace('\\', "/"))
@@ -361,6 +502,162 @@ mod tests {
             lost_of(&["a", "b", "a"], &["a", "a", "a", "b", "a"]),
             [] as [usize; 0]
         );
+    }
+
+    /// The length of a longest common subsequence, by the table: what the
+    /// comparison is held against.
+    fn longest(before: &[&str], now: &[&str]) -> usize {
+        let mut row = vec![0_usize; now.len() + 1];
+        for line in before {
+            let mut diagonal = 0;
+            for (index, other) in now.iter().enumerate() {
+                let above = row[index + 1];
+                row[index + 1] = if line == other {
+                    diagonal + 1
+                } else {
+                    above.max(row[index])
+                };
+                diagonal = above;
+            }
+        }
+        row[now.len()]
+    }
+
+    #[test]
+    fn as_few_lines_as_can_be_are_lost_whatever_the_two_files_are() {
+        // Arrange: files of a few different lines, so that lines repeat,
+        // from a generator that gives the same files every time.
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % below).expect("a small number")
+        };
+        let names = ["a", "b", "c", "d"];
+        for _ in 0..3000 {
+            let kinds = 1 + next(4);
+            let before: Vec<&str> = (0..next(9)).map(|_| names[next(kinds as u64)]).collect();
+            let now: Vec<&str> = (0..next(9)).map(|_| names[next(kinds as u64)]).collect();
+
+            // Act
+            let lost = lost_of(&before, &now);
+
+            // Assert: what is kept is as long as can be, and is in `now` in
+            // its order.
+            let kept: Vec<&str> = (0..before.len())
+                .filter(|index| !lost.contains(index))
+                .map(|index| before[index])
+                .collect();
+            assert_eq!(kept.len(), longest(&before, &now), "{before:?} {now:?}");
+            let mut later = now.iter();
+            assert!(
+                kept.iter()
+                    .all(|line| later.by_ref().any(|other| other == line)),
+                "{before:?} {now:?} {kept:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_of_one_line_many_times_is_compared_in_memory_of_its_own_size() {
+        // Arrange: a line 200,000 times. A pair for every two equal lines
+        // would be 40,000,000,000 of them.
+        const COPIES: usize = 200_000;
+        let copy: &[u8] = b"the same record";
+        let other: &[u8] = b"another record";
+        let before = vec![copy; COPIES];
+
+        // Act / Assert: a line added at the top loses nothing.
+        let mut added = vec![other];
+        added.extend(&before);
+        assert!(!lost(&before, &added).contains(&true));
+
+        // Act / Assert: one copy fewer loses one line.
+        let fewer = &before[1..];
+        assert_eq!(lost(&before, fewer).iter().filter(|lost| **lost).count(), 1);
+
+        // Act / Assert: a line of the middle rewritten, and one added at
+        // the top, loses that line alone.
+        let mut before = before;
+        before[COPIES / 2] = b"a record of the middle";
+        let mut rewritten = vec![other];
+        rewritten.extend(&before);
+        rewritten[COPIES / 2 + 1] = other;
+        let lost: Vec<usize> = lost(&before, &rewritten)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, lost)| lost.then_some(index))
+            .collect();
+        assert_eq!(lost, [COPIES / 2]);
+    }
+
+    #[test]
+    fn a_copy_the_working_tree_lacks_is_not_said_of_one_line_in_particular() {
+        // Arrange: the parent has a line twice and HEAD once. The working
+        // tree has it once too, after another line, where the comparison
+        // with it finds the other copy missing.
+        let twice = project(
+            vec![parent("1111111", &[(ALICE, "a\na\n")])],
+            &[(ALICE, "a\n")],
+            &[(ALICE, "a\n")],
+        );
+        twice.put(ALICE, "x\na\n");
+        // The working tree has both copies again.
+        let restored = project(
+            vec![parent("1111111", &[(ALICE, "a\na\n")])],
+            &[(ALICE, "a\n")],
+            &[(ALICE, "a\na\n")],
+        );
+
+        // Act / Assert
+        assert_eq!(
+            checked(&twice),
+            [
+                "project/records/alice.jsonl: line 2 of parent commit 1111111 is missing from HEAD, \
+                 and the working tree lacks a copy of the same line"
+            ]
+        );
+        assert_eq!(
+            checked(&restored),
+            ["project/records/alice.jsonl: line 2 of parent commit 1111111 is missing from HEAD"]
+        );
+    }
+
+    /// A reader that fails the test when a file the check does not cover is
+    /// opened.
+    struct OnlyRecords<'s>(&'s InMemory);
+
+    impl ReadText for OnlyRecords<'_> {
+        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            let name = path.to_string_lossy().replace('\\', "/");
+            assert!([ALICE, VIEW].contains(&name.as_str()), "{name} was opened");
+            self.0.read(path)
+        }
+
+        fn list(&self, dir: &Path) -> std::io::Result<Vec<crate::storage::Entry>> {
+            self.0.list(dir)
+        }
+
+        fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
+            self.0.committed(project, dir)
+        }
+    }
+
+    #[test]
+    fn a_file_the_check_does_not_cover_is_not_opened() {
+        // Arrange: files of the history that are no records, beside one
+        // that is.
+        let held = [
+            ("project/records/notes.txt", "notes\n"),
+            ("project/records/drafts/alice.jsonl", "one\n"),
+            (ALICE, "one\n"),
+        ];
+        let storage = project(vec![parent("1111111", &held)], &held, &[(ALICE, "one\n")]);
+
+        // Act / Assert
+        let missing = check(Path::new("project"), &OnlyRecords(&storage)).expect("it is read");
+        assert_eq!(missing, []);
     }
 
     const OF_HEAD: &str = "of HEAD is missing from the working tree";
@@ -617,14 +914,8 @@ mod tests {
         let storage = InMemory::new();
 
         // Act / Assert: no history was given, then one that cannot be read.
-        assert_eq!(
-            check(Path::new("project/records"), &storage),
-            Err(Unread::NotKept)
-        );
+        assert_eq!(check(Path::new("project"), &storage), Err(Unread::NotKept));
         storage.set_history(Err(Unread::Parent));
-        assert_eq!(
-            check(Path::new("project/records"), &storage),
-            Err(Unread::Parent)
-        );
+        assert_eq!(check(Path::new("project"), &storage), Err(Unread::Parent));
     }
 }
