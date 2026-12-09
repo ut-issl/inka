@@ -353,7 +353,7 @@ fn lost_to_both(
 }
 
 /// One thing a parent of a commit of a range holds that the commit does
-/// not.
+/// not, or a symbolic link the commit holds where the check looks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Removed {
     /// The short id of the commit that lacks it.
@@ -362,7 +362,8 @@ pub struct Removed {
     pub path: PathBuf,
     /// What of the file it is, a line by its number in the parent's file.
     pub what: What,
-    /// The short id of the parent commit that holds it.
+    /// The short id of the parent commit that holds it. Empty for a
+    /// symbolic link, which is the commit's own.
     pub parent: String,
 }
 
@@ -431,6 +432,21 @@ pub fn check_since(
     let mut removed = Vec::new();
     for step in &range.steps {
         let mut of_step = Vec::new();
+        // What the commit itself holds as a symbolic link, where the check
+        // looks: after every parent, as `HEAD` is in the check of one step.
+        for path in &step.committed.links {
+            if let Some(what) = link_of(&records_dir, path) {
+                of_step.push((
+                    step.committed.parents.len(),
+                    Removed {
+                        commit: step.id.clone(),
+                        path: path.clone(),
+                        what,
+                        parent: String::new(),
+                    },
+                ));
+            }
+        }
         for (order, parent) in step.committed.parents.iter().enumerate() {
             for (path, before) in &parent.files {
                 let Some(kind) = kind_of(&records_dir, path) else {
@@ -1454,6 +1470,32 @@ mod tests {
                  commit bbbbbbb",
                 "project/records/alice.jsonl: line 2 of parent commit ccccccc is missing from \
                  commit ddddddd",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_commit_of_a_range_that_has_a_symbolic_link_where_the_check_looks_is_named() {
+        // Arrange: the first commit has a record file as a link, and the
+        // second has the file itself.
+        let mut linking = step("aaaaaaa", vec![parent("0000000", &[])], &[]);
+        linking.committed.links = [PathBuf::from(ALICE), PathBuf::from("project/records/notes")]
+            .into_iter()
+            .collect();
+        let mut parent_with_the_link = parent("aaaaaaa", &[]);
+        parent_with_the_link.links = [PathBuf::from(ALICE)].into_iter().collect();
+        let steps = vec![
+            linking,
+            step("bbbbbbb", vec![parent_with_the_link], &[(ALICE, "one\n")]),
+        ];
+
+        // Act / Assert: once, for the commit that has it.
+        assert_eq!(
+            checked_since(steps),
+            [
+                "project/records/alice.jsonl: a symbolic link in commit aaaaaaa: a record file \
+              committed as a symbolic link cannot be checked against the history; commit the file \
+              itself"
             ]
         );
     }

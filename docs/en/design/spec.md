@@ -855,7 +855,8 @@ record can be written.
     anything.
   - What is reported. Every commit of the range that lacks what a parent of
     it holds, oldest first, with what is missing as the check of one step
-    names it. The evaluation stops there. When the range is clean, the
+    names it, and every commit that holds a symbolic link where the check
+    looks. The evaluation stops there. When the range is clean, the
     ordinary evaluation follows, with its own check of HEAD and the working
     tree.
   - Not made. Under `--since` a range that cannot be read is an error, not a

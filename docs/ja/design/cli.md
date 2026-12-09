@@ -474,6 +474,9 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   - ``error: the records cannot be checked since `main`: the commit at HEAD cannot be read``
   - ``error: the records cannot be checked since `main`: the project is not in a git repository``
   - ``error: the records cannot be checked since `main`: `git` cannot be run``
+- 範囲のコミットが、検査が見る場所にシンボリックリンクを持っているときも、同じようにコミットを示して
+  報告する。`error: records/alice.jsonl: a symbolic link in commit 3c4d5e6: a record file committed as a
+  symbolic link cannot be checked against the history; commit the file itself` である。
 - 範囲は、1 段の検査と同じように読む。プロジェクトのディレクトリが属するリポジトリから読み、作業ツリーの
   `records/` が何になっていても、`GIT_DIR` やそれに類する変数が何を指していても変わらない。
 - 範囲に問題がなければ、範囲については何も出力せず、評価が続く。HEAD と作業ツリーの検査もそこで行う。

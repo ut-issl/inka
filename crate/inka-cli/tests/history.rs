@@ -2044,3 +2044,29 @@ fn since_checks_a_project_under_a_directory_whose_name_is_not_utf8() {
         &removed_by("alice.jsonl", 1, &base, &removing),
     );
 }
+
+#[test]
+fn since_names_a_commit_of_the_range_that_has_a_record_file_as_a_symbolic_link() {
+    // Arrange: a commit that has a link where a record file goes, one that
+    // takes it away, and one more.
+    let sandbox = committed();
+    let base = sandbox.head();
+    let linking = commit_a_link_at(&sandbox, "argued/records/bob.jsonl");
+    sandbox.git(
+        &sandbox.repo(),
+        &["rm", "--quiet", "--cached", "argued/records/bob.jsonl"],
+    );
+    sandbox.git(&sandbox.repo(), &["commit", "--quiet", "-m", "no link"]);
+    sandbox.commit("nothing new");
+
+    // Act / Assert: the check of one step does not see it.
+    let plain = sandbox.evaluated();
+    assert!(plain.completed(), "{plain:?}");
+
+    // Act / Assert: the check of the range names the commit.
+    sandbox.refused_since(
+        &sandbox.project(),
+        &base,
+        &format!("./records/bob.jsonl: a symbolic link in commit {linking}: {LINKED_FILE}"),
+    );
+}

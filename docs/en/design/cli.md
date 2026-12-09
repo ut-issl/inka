@@ -469,6 +469,9 @@ This is what CI runs over the commits of a pull request, on a full clone:
   - ``error: the records cannot be checked since `main`: the commit at HEAD cannot be read``
   - ``error: the records cannot be checked since `main`: the project is not in a git repository``
   - ``error: the records cannot be checked since `main`: `git` cannot be run``
+- A commit of the range that holds a symbolic link where the check looks is reported in the same way, with
+  the commit: `error: records/alice.jsonl: a symbolic link in commit 3c4d5e6: a record file committed as a
+  symbolic link cannot be checked against the history; commit the file itself`.
 - The range is read as the one step is: in the repository the project directory is in, whatever
   `records/` is in the working tree and whatever `GIT_DIR` and the variables like it name.
 - When the range is clean nothing is printed for it, and the evaluation follows with its own check of HEAD
