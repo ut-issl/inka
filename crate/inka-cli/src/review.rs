@@ -502,6 +502,13 @@ fn interactive(
                 open.remove(&id);
                 break;
             };
+            // Under a filter, a target is one that carries every tag as the
+            // project reads now.
+            if !crate::eval::carries(&node.tags, &request.tags) {
+                writeln!(out, "{}", untagged_line(mode, &id, &request.tags, screen))?;
+                open.remove(&id);
+                break;
+            }
             let (label, comment) = if let Some(decision) = again_with.take() {
                 decision
             } else {
@@ -601,6 +608,20 @@ fn ask_reason(
 /// What is said of a target that no longer takes a decision.
 fn settled_line(mode: Mode, id: &str, screen: Screen) -> String {
     format!("{} needs no decision any more", screen.target(mode, id))
+}
+
+/// What is said of a target that a walk narrowed by `tags` was to come to
+/// and that no longer carries them as the project reads now.
+fn untagged_line(mode: Mode, id: &str, tags: &[String], screen: Screen) -> String {
+    let named: Vec<String> = tags
+        .iter()
+        .map(|tag| format!("#{}", crate::eval::tag_named(tag)))
+        .collect();
+    format!(
+        "{} no longer carries {}: left out of this walk",
+        screen.target(mode, id),
+        named.join(" ")
+    )
 }
 
 /// Brings the targets still to walk up to `queue`, the queue as the project
@@ -4499,6 +4520,190 @@ fiat leaf {
             "{given}"
         );
         assert!(given.contains("re[l]ease hold"), "{given}");
+    }
+
+    /// A session of `approver` over `dir` narrowed by `tags`, reading the
+    /// clock from `now`.
+    fn tagged_at(
+        approver: &str,
+        dir: &Path,
+        tags: &[&str],
+        answers: &str,
+        now: &mut dyn FnMut() -> Timestamp,
+    ) -> (Outcome, String) {
+        let request = Request {
+            approver: approver.to_owned(),
+            key_id: None,
+            tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
+            action: Action::Interactive { all: false },
+        };
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        (outcome, String::from_utf8(out).expect("UTF-8"))
+    }
+
+    /// Bob's hold on the leaf of [`TAGGED`], recorded while the leaf carries
+    /// `mass`, which is then taken off it: a hold the filter lists, on a
+    /// node it does not.
+    fn held_under_a_tag_since_removed() -> (tempfile::TempDir, String) {
+        let dir = project_of_format_2(TAGGED);
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            TAGGED.replace("fiat leaf #mass #given {", "fiat leaf #given {"),
+        )
+        .expect("the argument writes");
+        let hold = hold_on(dir.path(), "leaf");
+        (dir, hold)
+    }
+
+    #[test]
+    fn an_abstain_on_a_hold_shown_on_its_own_names_the_hold_and_is_not_asked_again() {
+        // Arrange
+        let (dir, hold) = held_under_a_tag_since_removed();
+
+        // Act: in the walk narrowed to the tag, alice abstains on the hold.
+        let (outcome, transcript) = tagged("alice", dir.path(), &["mass"], "b\nq\n");
+
+        // Assert: the abstain refers to the hold.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        let written = records_of(dir.path(), "alice");
+        assert_eq!(written.len(), 1, "{transcript}");
+        assert_eq!(written[0]["label"], "abstain");
+        assert_eq!(written[0]["re"], hold.as_str());
+
+        // The next session does not ask her about it; the list still
+        // shows it, since it is in force.
+        let (_, again) = tagged("alice", dir.path(), &["mass"], "q\n");
+        assert!(
+            !again.contains("Hold on a node that is not listed"),
+            "{again}"
+        );
+        assert!(!again.contains("re[l]ease hold"), "{again}");
+        let (_, list) = tagged_as(Action::List, "alice", dir.path(), &["mass"], "");
+        assert!(list.contains("Holds in force (1)"), "{list}");
+        assert!(list.contains(&hold), "{list}");
+    }
+
+    #[test]
+    fn a_hold_shown_on_its_own_that_comes_to_fail_the_result_is_asked_about_as_such() {
+        // Arrange: while alice releases the hold, its node is taken out of
+        // the argument with what listed it: the hold is in force on no
+        // node, and fails the overall result.
+        let (dir, _) = held_under_a_tag_since_removed();
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(
+                    dir.path().join("argument/arg.inka"),
+                    "objective other {\n    ```\n    another claim\n    ```\n    supporters: kept\n}\n\n\
+                     fiat kept {\n    ```\n    something else\n    ```\n}\n",
+                )
+                .expect("the argument writes");
+            }
+            tick()
+        };
+
+        // Act: release the hold, and again on the project as it reads now.
+        let (outcome, transcript) = tagged_at(
+            "alice",
+            dir.path(),
+            &["mass"],
+            "l\nit is given\nl\nit is given\nq\n",
+            &mut now,
+        );
+
+        // Assert: the first release is not recorded on a project that
+        // changed. The hold is not lost for that: it is asked about as a
+        // hold without a target, with a reattachment on offer, and the
+        // release is recorded.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        let (before, after) = transcript
+            .split_once("showing it again as it reads now\n")
+            .unwrap_or_else(|| panic!("the project changed in:\n{transcript}"));
+        assert!(
+            before.contains("── Hold on a node that is not listed ─"),
+            "{transcript}"
+        );
+        assert!(after.contains("── Hold without a target ─"), "{transcript}");
+        assert!(
+            after.contains("re[l]ease hold  r[e]attach hold  a[b]stain  [s]kip  [q]uit > "),
+            "{transcript}"
+        );
+        assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
+    }
+
+    #[test]
+    fn a_target_that_loses_the_tag_during_the_session_is_left_out_in_either_format() {
+        let both = TAGGED.replace("fiat twin #given {", "fiat twin #mass #given {");
+        for format in [1, 2] {
+            // Arrange: the leaf and the twin both carry `mass`. While alice
+            // judges the leaf, the tag is taken off the twin.
+            let argued = if format == 2 {
+                both.clone()
+            } else {
+                both.replace("supporters:", "children:")
+            };
+            let dir = if format == 2 {
+                project_of_format_2(&argued)
+            } else {
+                project_with(&argued)
+            };
+            // A session of format 2 reads the clock once when it starts.
+            let first_record = if format == 2 { 2 } else { 1 };
+            let mut asked = 0;
+            let mut now = || -> Timestamp {
+                asked += 1;
+                if asked == first_record {
+                    fs::write(
+                        dir.path().join("argument/arg.inka"),
+                        argued.replace("fiat twin #mass #given {", "fiat twin #given {"),
+                    )
+                    .expect("the argument writes");
+                }
+                tick()
+            };
+
+            // Act: approve the leaf, and again as it is shown again.
+            let (outcome, transcript) =
+                tagged_at("alice", dir.path(), &["mass"], "a\na\nq\n", &mut now);
+
+            // Assert: the twin, which carried the tag when the walk was
+            // built, is not shown for a judgement, and that is said. What
+            // remains is counted over the whole argument all the same.
+            assert!(matches!(outcome, Outcome::Ok), "{format}: {transcript}");
+            assert!(
+                transcript.contains("fiat:twin no longer carries #mass: left out of this walk\n"),
+                "{format}: {transcript}"
+            );
+            assert!(
+                !transcript.contains("] fiat:twin ──"),
+                "{format}: {transcript}"
+            );
+            assert!(
+                transcript.ends_with(
+                    "decisions recorded: 1; targets remaining: 2 (0 of them with #mass)\n"
+                ),
+                "{format}: {transcript}"
+            );
+        }
     }
 
     #[test]

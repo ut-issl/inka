@@ -392,7 +392,12 @@ listed and walked, and nothing else.
   before the targets, under `Hold on a node that is not listed`, with who placed it, on what, why, where it
   is in force and the text it was placed on. It takes `re[l]ease hold` or `a[b]stain`. No judgement is asked
   on its node, which the filter does not list, and it is not turned into a defeater there: that is done on
-  the node, in a walk that comes to it.
+  the node, in a walk that comes to it. When what was chosen for it is not recorded because the project
+  changed, and the hold fails the overall result as the project then reads, it is asked about at once as
+  such a hold is, with `r[e]attach hold` among its choices.
+- A target is one that carries the tags as the project reads when it is to be shown. One that lost a tag
+  during the session is not shown, which is said:
+  `fiat:twin no longer carries #mass: left out of this walk`.
 - In `inka eval --json` the arrays `nodes`, `blame` and `holds` are narrowed, `established` and `total` are
   not, and `filter` holds the tags: `{"tags": ["mass"]}`. The key is left out when no tag is given.
 - `--tag` goes with a list or a walk. With the flag of a decision it is a usage error.
