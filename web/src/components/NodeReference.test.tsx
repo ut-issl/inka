@@ -1,7 +1,7 @@
-import { render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router'
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { node, snapshot } from '../test/factory'
 import { NodeReference } from './NodeReference'
@@ -66,5 +66,73 @@ describe('NodeReference', () => {
     await user.hover(screen.getByRole('link', { name: 'sensor' }))
 
     expect(screen.queryByRole('note')).toBeNull()
+  })
+
+  describe('the timer a click leaves behind', () => {
+    afterEach(() => {
+      vi.unstubAllGlobals()
+      vi.useRealTimers()
+    })
+
+    // A click enters the link and then focuses it. The library starts a
+    // timer for each and remembers the second alone, so the first is never
+    // cancelled.
+    function enterThenFocus(link: HTMLElement) {
+      fireEvent.pointerEnter(link, { pointerType: 'mouse' })
+      fireEvent.focus(link)
+    }
+
+    test('does not open the preview after the pointer and the focus have gone', () => {
+      vi.useFakeTimers()
+      renderReference()
+      const link = screen.getByRole('link', { name: 'sensor' })
+
+      enterThenFocus(link)
+      fireEvent.pointerLeave(link, { pointerType: 'mouse' })
+      fireEvent.blur(link)
+      act(() => {
+        vi.advanceTimersByTime(1000)
+      })
+
+      expect(screen.queryByRole('note')).toBeNull()
+    })
+
+    test('opens the preview while the pointer stays', () => {
+      vi.useFakeTimers()
+      renderReference()
+
+      fireEvent.pointerEnter(screen.getByRole('link', { name: 'sensor' }), { pointerType: 'mouse' })
+      act(() => {
+        vi.advanceTimersByTime(1000)
+      })
+
+      expect(screen.getByRole('note', { name: 'Preview of sensor' })).toBeInTheDocument()
+    })
+
+    test('asks nothing of the page once the link is gone, also when the page itself is', () => {
+      vi.useFakeTimers()
+      const { unmount } = render(
+        <MemoryRouter>
+          <NodeReference node={target} id="sensor" to="/review/sensor" />
+        </MemoryRouter>,
+      )
+      enterThenFocus(screen.getByRole('link', { name: 'sensor' }))
+      unmount()
+
+      // What a test run does when a file ends: the page is taken away while
+      // the timer is still to fire. Updating a component then throws.
+      let thrown: unknown
+      vi.stubGlobal('window', undefined)
+      try {
+        vi.runAllTimers()
+      } catch (error) {
+        thrown = error
+      } finally {
+        // Put back before anything else runs: the test's own cleanup needs it.
+        vi.unstubAllGlobals()
+      }
+
+      expect(thrown).toBeUndefined()
+    })
   })
 })
