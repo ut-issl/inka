@@ -112,7 +112,8 @@ pub fn run(
 /// history, as `--json` says it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 enum HistoryCheck {
-    /// Everything a parent commit of `HEAD` holds is still there.
+    /// What the parent commits of `HEAD` hold is in `HEAD`, and what `HEAD`
+    /// holds is in the working tree.
     #[serde(rename = "made")]
     Made,
     /// The history could not be read.
@@ -124,7 +125,7 @@ enum HistoryCheck {
 /// (`inka_core::history`). A project of format 1 is not checked, and nothing
 /// is said of it.
 ///
-/// Everything a parent commit holds that is missing is an error on `err`,
+/// Everything a commit holds that is missing after it is an error on `err`,
 /// and the evaluation stops: the outcome to return is the `Err`. A history
 /// that cannot be read is one warning, and the evaluation goes on.
 fn against_the_history(

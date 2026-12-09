@@ -373,19 +373,22 @@ names them all.
 ## Records against the history
 
 `inka eval` holds the records of a project of format 2 against the git history before it reads them: what
-each parent commit of HEAD has under `records/` must still be there, in HEAD and in the working tree
-(`spec.md`, Evaluation semantics). No other command makes the check, and a project of format 1 is not
-checked: nothing below is printed for one.
+each parent commit of HEAD has under `records/` must still be in HEAD, and what HEAD has must be in the
+working tree (`spec.md`, Evaluation semantics). No other command makes the check, and a project of format 1
+is not checked: nothing below is printed for one.
 
 - Everything that is missing is one `error:` line on standard error, in the order of the files and of the
   lines. Nothing is printed on standard output, and the command exits with 1.
-  - A line of a record file:
-    `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from the working tree`. The
-    number is the line's in the parent commit's file. It ends `from HEAD`, `from the working tree` or
-    `from HEAD and from the working tree`.
-  - A stored view: `error: records/views/<hash>.json: the stored view of parent commit 1a2b3c4 is removed or
-    changed in the working tree`, which ends `in HEAD`, `in the working tree` or `in HEAD and in the working
-    tree`.
+  - A line HEAD has, whichever commit added it, that the working tree does not:
+    `error: records/alice.jsonl: line 2 of HEAD is missing from the working tree`. The number is the line's
+    in the file as HEAD has it.
+  - A line a parent commit of HEAD has that HEAD does not:
+    `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from HEAD`, which goes on
+    `and from the working tree` when the working tree lacks it too. The number is the line's in the parent
+    commit's file.
+  - A stored view: `error: records/views/<hash>.json: the stored view of HEAD is removed or changed in the
+    working tree`, or `the stored view of parent commit 1a2b3c4 is removed or changed in HEAD`, which goes on
+    `and in the working tree`.
   - The path is the one the project was given by, with `records/` and what follows. The text of a line is
     never printed.
 - Putting back what is missing, where it was, lets the evaluation run again. When a commit removed it, it is

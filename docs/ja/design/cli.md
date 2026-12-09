@@ -378,19 +378,21 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 ## レコードと履歴の照合
 
 `inka eval` は、フォーマット 2 のプロジェクトのレコードを、読む前に git の履歴と照合する。HEAD の各親
-コミットが `records/` の下に持っているものは、HEAD と作業ツリーに残っていなければならない(`spec.md`
-の「評価の意味論」)。この検査をするコマンドはほかにない。フォーマット 1 のプロジェクトは検査せず、
-以下のものは何も出力しない。
+コミットが `records/` の下に持っているものは HEAD に、HEAD が持っているものは作業ツリーに、残って
+いなければならない(`spec.md` の「評価の意味論」)。この検査をするコマンドはほかにない。フォーマット 1 の
+プロジェクトは検査せず、以下のものは何も出力しない。
 
 - 欠けているものは、それぞれ `error:` の 1 行として標準エラーに出力する。順序はファイルの順、行の順である。
   標準出力には何も出力せず、コマンドは 1 で終了する。
-  - レコードのファイルの行:
-    `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from the working tree`。
-    番号は、親コミットのファイルでの行番号である。末尾は `from HEAD`、`from the working tree`、
-    `from HEAD and from the working tree` のいずれかになる。
-  - 保存されたビュー: `error: records/views/<hash>.json: the stored view of parent commit 1a2b3c4 is
-    removed or changed in the working tree`。末尾は `in HEAD`、`in the working tree`、`in HEAD and in the
-    working tree` のいずれかになる。
+  - HEAD にあって作業ツリーにない行(どのコミットが追加した行でも同じである):
+    `error: records/alice.jsonl: line 2 of HEAD is missing from the working tree`。番号は、HEAD の
+    ファイルでの行番号である。
+  - HEAD の親コミットにあって HEAD にない行:
+    `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from HEAD`。作業ツリーにも
+    なければ `and from the working tree` が続く。番号は、親コミットのファイルでの行番号である。
+  - 保存されたビュー: `error: records/views/<hash>.json: the stored view of HEAD is removed or changed in
+    the working tree`、または `the stored view of parent commit 1a2b3c4 is removed or changed in HEAD`。
+    後者には `and in the working tree` が続くことがある。
   - パスは、プロジェクトを指定したパスに `records/` 以下を続けたものである。行の文面は出力しない。
 - 欠けているものを元の位置に戻せば、評価は再開する。コミットで消したものは、もう一度コミットするまで
   HEAD にないままである。

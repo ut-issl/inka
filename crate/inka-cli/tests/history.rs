@@ -226,17 +226,14 @@ fn write_project(project: &Path) {
     .expect("the argument writes");
 }
 
-/// A repository with two commits: the project with two records of `alice`,
-/// and a commit that changes nothing, so that the records are in the parent
-/// of HEAD. Returns the sandbox and the short id of that parent.
-fn committed() -> (Sandbox, String) {
+/// A repository with one commit: the project, with two records of `alice`.
+fn committed() -> Sandbox {
     let sandbox = Sandbox::new();
     write_project(&sandbox.project());
     sandbox.accept(&sandbox.project(), "alice", "leaf");
     sandbox.accept(&sandbox.project(), "alice", "other");
-    let parent = sandbox.commit("the project, with two records");
-    sandbox.commit("nothing new");
-    (sandbox, parent)
+    sandbox.commit("the project, with two records");
+    sandbox
 }
 
 fn lines_of(path: &Path) -> Vec<String> {
@@ -265,17 +262,24 @@ fn views(project: &Path) -> Vec<PathBuf> {
     files
 }
 
-fn missing_line(file: &str, line: usize, parent: &str, places: &str) -> String {
+/// The error for a line HEAD has and the working tree does not.
+fn of_head(file: &str, line: usize) -> String {
+    format!("./records/{file}: line {line} of HEAD is missing from the working tree")
+}
+
+/// The error for a line `parent` has and HEAD does not; `places` is where
+/// it is missing.
+fn of_parent(file: &str, line: usize, parent: &str, places: &str) -> String {
     format!("./records/{file}: line {line} of parent commit {parent} is missing {places}")
 }
 
-const FROM_TREE: &str = "from the working tree";
+const FROM_HEAD: &str = "from HEAD";
 const FROM_BOTH: &str = "from HEAD and from the working tree";
 
 #[test]
 fn deleting_a_committed_line_stops_the_evaluation_and_restoring_it_lets_it_run() {
     // Arrange
-    let (sandbox, first) = committed();
+    let sandbox = committed();
     let before = sandbox.evaluated();
     assert!(before.completed(), "{before:?}");
     assert_eq!(before.stderr, EXPERIMENTAL);
@@ -286,9 +290,7 @@ fn deleting_a_committed_line_stops_the_evaluation_and_restoring_it_lets_it_run()
     write_lines(&records, &lines[..1]);
 
     // Assert: the file and the line are named, and not the line's text.
-    sandbox
-        .evaluated()
-        .stopped_on(&[missing_line("alice.jsonl", 2, &first, FROM_TREE)]);
+    sandbox.evaluated().stopped_on(&[of_head("alice.jsonl", 2)]);
 
     // Act / Assert: the line is put back where it was.
     write_lines(&records, &lines);
@@ -298,7 +300,7 @@ fn deleting_a_committed_line_stops_the_evaluation_and_restoring_it_lets_it_run()
 #[test]
 fn rewriting_a_committed_line_stops_the_evaluation() {
     // Arrange
-    let (sandbox, first) = committed();
+    let sandbox = committed();
     let records = sandbox.records("alice");
     let mut lines = lines_of(&records);
 
@@ -309,17 +311,16 @@ fn rewriting_a_committed_line_stops_the_evaluation() {
 
     // Assert
     let evaluated = sandbox.evaluated();
-    evaluated.stopped_on(&[missing_line("alice.jsonl", 1, &first, FROM_TREE)]);
+    evaluated.stopped_on(&[of_head("alice.jsonl", 1)]);
     assert!(!evaluated.stderr.contains("fiat:"), "{}", evaluated.stderr);
 }
 
 #[test]
 fn every_missing_line_is_reported_in_the_order_of_files_and_lines() {
     // Arrange: a second approver, committed too.
-    let (sandbox, _) = committed();
+    let sandbox = committed();
     sandbox.accept(&sandbox.project(), "bob", "leaf");
-    let second = sandbox.commit("a record of bob");
-    sandbox.commit("nothing new");
+    sandbox.commit("a record of bob");
 
     // Act
     fs::write(sandbox.records("alice"), "").expect("the file writes");
@@ -327,16 +328,16 @@ fn every_missing_line_is_reported_in_the_order_of_files_and_lines() {
 
     // Assert
     sandbox.evaluated().stopped_on(&[
-        missing_line("alice.jsonl", 1, &second, FROM_TREE),
-        missing_line("alice.jsonl", 2, &second, FROM_TREE),
-        missing_line("bob.jsonl", 1, &second, FROM_TREE),
+        of_head("alice.jsonl", 1),
+        of_head("alice.jsonl", 2),
+        of_head("bob.jsonl", 1),
     ]);
 }
 
 #[test]
 fn a_deletion_that_was_committed_stops_the_evaluation_until_the_line_is_committed_again() {
     // Arrange
-    let (sandbox, _) = committed();
+    let sandbox = committed();
     let parent = sandbox.git(&sandbox.repo(), &["rev-parse", "--short", "HEAD"]);
     let records = sandbox.records("alice");
     let lines = lines_of(&records);
@@ -346,14 +347,14 @@ fn a_deletion_that_was_committed_stops_the_evaluation_until_the_line_is_committe
     sandbox.commit("a record removed");
     sandbox
         .evaluated()
-        .stopped_on(&[missing_line("alice.jsonl", 2, &parent, FROM_BOTH)]);
+        .stopped_on(&[of_parent("alice.jsonl", 2, &parent, FROM_BOTH)]);
 
     // Act / Assert: back in the working tree, the line is still missing
     // from HEAD.
     write_lines(&records, &lines);
     sandbox
         .evaluated()
-        .stopped_on(&[missing_line("alice.jsonl", 2, &parent, "from HEAD")]);
+        .stopped_on(&[of_parent("alice.jsonl", 2, &parent, FROM_HEAD)]);
 
     // Act / Assert: committed again, it is a line the parent does not have.
     sandbox.commit("the record put back");
@@ -364,7 +365,7 @@ fn a_deletion_that_was_committed_stops_the_evaluation_until_the_line_is_committe
 fn deleting_a_line_that_is_in_no_commit_does_not_stop_the_evaluation() {
     // Arrange: one more record in alice's file, and a file of bob, neither
     // committed.
-    let (sandbox, _) = committed();
+    let sandbox = committed();
     sandbox.accept(&sandbox.project(), "alice", "root");
     sandbox.accept(&sandbox.project(), "bob", "leaf");
     let records = sandbox.records("alice");
@@ -384,7 +385,7 @@ fn deleting_a_line_that_is_in_no_commit_does_not_stop_the_evaluation() {
 #[test]
 fn a_line_added_between_committed_lines_does_not_stop_the_evaluation() {
     // Arrange
-    let (sandbox, _) = committed();
+    let sandbox = committed();
     sandbox.accept(&sandbox.project(), "alice", "root");
     let records = sandbox.records("alice");
     let lines = lines_of(&records);
@@ -404,16 +405,15 @@ fn a_line_added_between_committed_lines_does_not_stop_the_evaluation() {
 #[test]
 fn a_record_file_that_is_gone_or_renamed_has_every_line_missing() {
     // Arrange
-    let (sandbox, first) = committed();
+    let sandbox = committed();
 
     // Act: the file is given another name.
     fs::rename(sandbox.records("alice"), sandbox.records("alicia")).expect("the file renames");
 
     // Assert
-    sandbox.evaluated().stopped_on(&[
-        missing_line("alice.jsonl", 1, &first, FROM_TREE),
-        missing_line("alice.jsonl", 2, &first, FROM_TREE),
-    ]);
+    sandbox
+        .evaluated()
+        .stopped_on(&[of_head("alice.jsonl", 1), of_head("alice.jsonl", 2)]);
 
     // Act / Assert: so it is when the whole directory is gone.
     fs::remove_dir_all(sandbox.project().join("records")).expect("the directory removes");
@@ -422,7 +422,7 @@ fn a_record_file_that_is_gone_or_renamed_has_every_line_missing() {
     assert!(
         evaluated.stderr.starts_with(&format!(
             "{EXPERIMENTAL}error: {}\n",
-            with_native_separators(&missing_line("alice.jsonl", 1, &first, FROM_TREE))
+            with_native_separators(&of_head("alice.jsonl", 1))
         )),
         "{}",
         evaluated.stderr
@@ -432,7 +432,7 @@ fn a_record_file_that_is_gone_or_renamed_has_every_line_missing() {
 #[test]
 fn a_stored_view_that_is_changed_or_removed_stops_the_evaluation() {
     // Arrange
-    let (sandbox, first) = committed();
+    let sandbox = committed();
     let views = views(&sandbox.project());
     assert_eq!(views.len(), 2);
     let name = |view: &Path| {
@@ -447,16 +447,14 @@ fn a_stored_view_that_is_changed_or_removed_stops_the_evaluation() {
     fs::write(&views[0], [content.as_slice(), b"\n"].concat()).expect("the view writes");
     fs::remove_file(&views[1]).expect("the view removes");
 
-    // Assert: each is named by its path and the parent.
+    // Assert: each is named by its path and the commit that has it.
     sandbox.evaluated().stopped_on(&[
         format!(
-            "./records/views/{}: the stored view of parent commit {first} is removed or changed \
-             in the working tree",
+            "./records/views/{}: the stored view of HEAD is removed or changed in the working tree",
             name(&views[0])
         ),
         format!(
-            "./records/views/{}: the stored view of parent commit {first} is removed or changed \
-             in the working tree",
+            "./records/views/{}: the stored view of HEAD is removed or changed in the working tree",
             name(&views[1])
         ),
     ]);
@@ -476,7 +474,7 @@ fn a_stored_view_that_is_changed_or_removed_stops_the_evaluation() {
 #[test]
 fn every_parent_of_a_merge_is_compared() {
     // Arrange: two branches, each with a record of its own in alice's file.
-    let (sandbox, _) = committed();
+    let sandbox = committed();
     let repo = sandbox.repo();
     let records = sandbox.records("alice");
     let base = lines_of(&records);
@@ -514,7 +512,7 @@ fn every_parent_of_a_merge_is_compared() {
     // Assert: the line is missing against the second parent.
     sandbox
         .evaluated()
-        .stopped_on(&[missing_line("alice.jsonl", 3, &side, FROM_BOTH)]);
+        .stopped_on(&[of_parent("alice.jsonl", 3, &side, FROM_BOTH)]);
 
     // Act: the merge is made again with the lines of both.
     sandbox.git(&repo, &["reset", "--quiet", "--hard", "HEAD^"]);
@@ -548,7 +546,7 @@ fn every_parent_of_a_merge_is_compared() {
 }
 
 #[test]
-fn a_commit_without_parents_and_a_repository_without_commits_have_nothing_to_compare() {
+fn a_repository_without_commits_has_nothing_to_compare_and_one_with_a_single_commit_is_checked() {
     // Arrange: a repository with no commit, and records in the working tree.
     let sandbox = Sandbox::new();
     write_project(&sandbox.project());
@@ -559,13 +557,15 @@ fn a_commit_without_parents_and_a_repository_without_commits_have_nothing_to_com
     assert_eq!(unborn.stderr, EXPERIMENTAL);
     assert_eq!(history_check(&unborn), Value::from("made"));
 
-    // Act / Assert: so it is on the first commit, whatever becomes of the
-    // records it holds.
+    // Act / Assert: so it does on the first commit, which has no parent.
     sandbox.commit("the first commit");
-    fs::write(sandbox.records("alice"), "").expect("the file writes");
     let first = sandbox.evaluated_with(&sandbox.project(), &["--json"]);
     assert_eq!(first.stderr, EXPERIMENTAL);
     assert_eq!(history_check(&first), Value::from("made"));
+
+    // Act / Assert: a line that commit has must be in the working tree.
+    fs::write(sandbox.records("alice"), "").expect("the file writes");
+    sandbox.evaluated().stopped_on(&[of_head("alice.jsonl", 1)]);
 }
 
 /// The `history_check` of a JSON report; `Null` when it has none.
@@ -579,7 +579,7 @@ const NOT_CHECKED: &str = "warning: the records were not checked against the his
 #[test]
 fn outside_a_repository_the_check_is_reported_as_not_made_and_the_evaluation_completes() {
     // Arrange: the same project in a repository and outside one.
-    let (sandbox, _) = committed();
+    let sandbox = committed();
     let inside = sandbox.evaluated();
     let outside = sandbox.root().join("plain");
     write_project(&outside);
@@ -610,7 +610,7 @@ fn outside_a_repository_the_check_is_reported_as_not_made_and_the_evaluation_com
 #[test]
 fn in_a_shallow_clone_the_check_is_not_made_only_when_a_parent_cannot_be_read() {
     // Arrange: two commits, the second with one more record.
-    let (sandbox, _) = committed();
+    let sandbox = committed();
     sandbox.accept(&sandbox.project(), "alice", "root");
     sandbox.commit("one more record");
     let full = sandbox.evaluated();
@@ -657,7 +657,7 @@ fn in_a_shallow_clone_the_check_is_not_made_only_when_a_parent_cannot_be_read() 
     let evaluated = sandbox.evaluated_with(&deeper, &[]);
     assert_eq!(evaluated.code, Some(1));
     assert!(
-        evaluated.stderr.contains("line 2 of parent commit"),
+        evaluated.stderr.contains("line 2 of HEAD is missing"),
         "{}",
         evaluated.stderr
     );
@@ -666,7 +666,7 @@ fn in_a_shallow_clone_the_check_is_not_made_only_when_a_parent_cannot_be_read() 
 #[test]
 fn without_git_the_check_is_reported_as_not_made_and_the_evaluation_completes() {
     // Arrange
-    let (sandbox, _) = committed();
+    let sandbox = committed();
     let with_git = sandbox.evaluated();
 
     // Act: no `git` is on the path.
@@ -689,7 +689,7 @@ fn without_git_the_check_is_reported_as_not_made_and_the_evaluation_completes() 
 #[test]
 fn the_same_commit_evaluates_the_same_twice_and_in_a_separate_clone() {
     // Arrange: a history of two commits, the working tree as committed.
-    let (sandbox, _) = committed();
+    let sandbox = committed();
     sandbox.accept(&sandbox.project(), "alice", "root");
     sandbox.commit("one more record");
 
@@ -716,7 +716,7 @@ fn the_same_commit_evaluates_the_same_twice_and_in_a_separate_clone() {
 #[test]
 fn the_json_report_says_that_the_check_was_made() {
     // Arrange
-    let (sandbox, _) = committed();
+    let sandbox = committed();
 
     // Act
     let evaluated = sandbox.evaluated_with(&sandbox.project(), &["--json"]);
@@ -739,8 +739,7 @@ fn a_project_at_the_top_of_its_repository_is_checked() {
     let project = sandbox.repo();
     write_project(&project);
     sandbox.accept(&project, "alice", "leaf");
-    let first = sandbox.commit("the project");
-    sandbox.commit("nothing new");
+    sandbox.commit("the project");
 
     // Act
     fs::write(project.join("records/alice.jsonl"), "").expect("the file writes");
@@ -748,7 +747,7 @@ fn a_project_at_the_top_of_its_repository_is_checked() {
     // Assert
     sandbox
         .evaluated_with(&project, &[])
-        .stopped_on(&[missing_line("alice.jsonl", 1, &first, FROM_TREE)]);
+        .stopped_on(&[of_head("alice.jsonl", 1)]);
 }
 
 #[test]
