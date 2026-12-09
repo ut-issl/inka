@@ -4460,6 +4460,48 @@ fiat leaf {
     }
 
     #[test]
+    fn under_a_tag_a_hold_on_a_walked_node_is_asked_about_only_when_it_was_recorded_under_the_tag()
+    {
+        // Arrange: bob holds the leaf while it carries `given` alone; then
+        // the leaf is given `mass` as well. The hold keeps the tags it was
+        // recorded with.
+        let dir =
+            project_of_format_2(&TAGGED.replace("fiat leaf #mass #given {", "fiat leaf #given {"));
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        fs::write(dir.path().join("argument/arg.inka"), TAGGED).expect("the argument writes");
+
+        // Act: a walk narrowed to `mass` comes to the leaf; alice accepts.
+        let (outcome, transcript) = tagged("alice", dir.path(), &["mass"], "a\nq\n");
+
+        // Assert: the hold was not recorded under `mass`: the filter does
+        // not list it, and it is not asked about. It is in force all the
+        // same, and keeps the accept from being recorded.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(transcript.contains("[1/1] fiat:leaf"), "{transcript}");
+        assert!(!transcript.contains("re[l]ease hold"), "{transcript}");
+        assert!(
+            transcript.contains("no accept recorded: 1 hold remains on fiat:leaf\n"),
+            "{transcript}"
+        );
+
+        // Narrowed to `given`, which the hold was recorded under, it is.
+        let (_, given) = tagged("alice", dir.path(), &["given"], "a\ns\nq\n");
+        assert!(
+            given.contains(" by bob on fiat:leaf: not given\n"),
+            "{given}"
+        );
+        assert!(given.contains("re[l]ease hold"), "{given}");
+    }
+
+    #[test]
     fn with_all_and_a_tag_only_the_judged_targets_that_carry_it_are_offered() {
         // Arrange: alice has accepted the leaf, which carries `mass`, and
         // the twin, which does not.
@@ -6279,6 +6321,7 @@ fiat leaf {
         let request = Request {
             approver: "alice".to_owned(),
             key_id: None,
+            tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
         // The second answer is the skip of the hold.

@@ -1245,7 +1245,9 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// made on. Those it has taken up already are the caller's to leave
     /// out.
     fn new_targets(&self) -> Vec<String> {
-        self.reading.page.targets.clone()
+        // Under a filter, those that carry every tag, as when the walk
+        // started.
+        self.walked_targets(true)
     }
 
     /// One target, through the five steps.
@@ -1454,6 +1456,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                         && !self.placed.contains(&hold.id)
                         && !self.asked_at_start.contains(&hold.id)
                         && !passed.contains(&hold.id)
+                        // Under a filter, the holds it lists: those recorded
+                        // on a node that carried every tag. One that is left
+                        // out here still keeps an approval from being
+                        // recorded.
+                        && crate::eval::carries(&hold.tags, &self.request.tags)
                 })
                 .map(|(index, hold)| (index, hold.clone()));
             let Some((index, hold)) = next else {
