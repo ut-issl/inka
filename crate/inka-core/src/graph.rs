@@ -186,6 +186,56 @@ impl<'p> Graph<'p> {
         }
     }
 
+    /// Builds the graph from what is usable in `blocks`, whatever
+    /// [`Graph::build`] would refuse them for, and keeps the errors beside
+    /// it.
+    ///
+    /// This is for a caller that shows sides while the argument is being
+    /// edited: the errors are the ones of [`Graph::build`], and
+    /// [`UsableGraph::side`] answers a side only for a block whose side they
+    /// leave certain. See [`UsableGraph`] for what is usable.
+    #[must_use]
+    pub fn build_usable(blocks: &'p [Block<RenderedDescription>]) -> UsableGraph<'p> {
+        let (graph, errors) = Self::build_collecting(blocks);
+
+        // The ids defined more than once.
+        let mut seen: HashSet<&str> = HashSet::new();
+        let duplicated: HashSet<&str> = blocks
+            .iter()
+            .map(|block| block.common().id.value.as_str())
+            .filter(|id| !seen.insert(id))
+            .collect();
+
+        // Where the doubt starts: the node of each duplicated id, and each
+        // node a definition of such an id lists. The first definition's
+        // lists are edges of the graph already; listing them here as well
+        // treats every definition alike.
+        let mut pending: Vec<NodeIndex> = blocks
+            .iter()
+            .filter(|block| duplicated.contains(block.common().id.value.as_str()))
+            .flat_map(|block| {
+                std::iter::once(&block.common().id).chain(block.references().map(|entry| &entry.id))
+            })
+            .filter_map(|id| graph.index.get(id.value.as_str()))
+            .map(|node| node.index())
+            .collect();
+
+        // The doubt reaches everything below, along edges of both kinds.
+        let mut uncertain = vec![false; graph.storage.node_count()];
+        while let Some(node) = pending.pop() {
+            if std::mem::replace(&mut uncertain[node.index()], true) {
+                continue;
+            }
+            pending.extend(graph.storage.neighbors(node));
+        }
+
+        UsableGraph {
+            graph,
+            errors,
+            uncertain,
+        }
+    }
+
     /// Builds the usable portion of the graph while retaining construction
     /// errors, so `inka check` can continue with shape validation.
     fn build_collecting(blocks: &'p [Block<RenderedDescription>]) -> (Self, Vec<Error>) {
@@ -301,8 +351,10 @@ impl<'p> Graph<'p> {
     /// The supporters of a node, in the order the block declares them.
     ///
     /// Reads the block's own list rather than petgraph's edge storage:
-    /// declaration order is then self-evident, and `build` guarantees every
-    /// reference resolves.
+    /// declaration order is then self-evident. In a graph [`Graph::build`]
+    /// returned, every entry resolves and none is repeated. In the graph of
+    /// a [`UsableGraph`] an entry is read the way the edges were made: one
+    /// that names nothing is left out, and so is one repeated in the list.
     #[must_use]
     pub fn children(&self, node: NodeId) -> Vec<NodeId> {
         self.resolve(self.block(node).supporters())
@@ -327,10 +379,17 @@ impl<'p> Graph<'p> {
             .collect()
     }
 
+    /// The nodes one list names, in its order: the edges construction made
+    /// from the list. An entry that names nothing gave no edge, and an
+    /// entry repeated in the list gave none beyond the first; neither
+    /// occurs in a graph that built without errors, where this is the list
+    /// as written.
     fn resolve(&self, entries: &[crate::ast::ListEntry]) -> Vec<NodeId> {
+        let mut seen: HashSet<NodeId> = HashSet::new();
         entries
             .iter()
-            .map(|entry| self.index[entry.id.value.as_str()])
+            .filter_map(|entry| self.index.get(entry.id.value.as_str()).copied())
+            .filter(|&node| seen.insert(node))
             .collect()
     }
 
@@ -594,6 +653,83 @@ impl<'p> Graph<'p> {
             .collect();
         neighbors.sort_unstable_by(|a, b| b.cmp(a));
         neighbors
+    }
+}
+
+/// The graph built from what is usable in blocks that [`Graph::build`] may
+/// refuse, together with the errors it would refuse them for. Built by
+/// [`Graph::build_usable`].
+///
+/// What is usable, for each error:
+///
+/// - **A duplicated id.** The first definition, in the order of the blocks,
+///   is the node of the id, and its lists give the node's edges. A later
+///   definition is no node, and its lists give no edges. A reference to the
+///   id is an edge to that one node.
+/// - **A reference to nothing.** The entry gives no edge. The block that
+///   lists it stays a node, and so do its other entries' edges.
+/// - **A reference repeated in one list.** The first entry gives the edge,
+///   the repeated one nothing. No edge is lost.
+///
+/// The graph answers its lists accordingly: [`Graph::children`],
+/// [`Graph::defeaters`] and [`Graph::edges`] leave out an entry that names
+/// nothing and an entry repeated in its list, and keep the declared order.
+///
+/// [`UsableGraph::side`] answers a side only where these choices cannot
+/// have made it wrong:
+///
+/// - A reference to nothing and a repeated reference take no side away.
+///   Neither leaves out an edge between two blocks, so every side is the
+///   one the blocks as written give. Leaving out an edge could in any case
+///   only take a way to a block away, never put a block on a side.
+/// - A duplicated id takes the side away from every definition of the id
+///   and from every block below one of them: each block a definition lists,
+///   in either list, and each block listed from there on down. Which
+///   definition the id means is not known, so neither is what the id leads
+///   to. Every other block has no definition of a duplicated id on any way
+///   to it from an objective. Its side is what [`Graph::side`] answers, and
+///   it is the same whichever definition is kept.
+///
+/// With no errors the sides are the ones of [`Graph::side`], block for
+/// block.
+#[derive(Debug, Clone)]
+pub struct UsableGraph<'p> {
+    graph: Graph<'p>,
+    errors: Vec<Error>,
+    /// Whether a duplicated id leaves the node's side uncertain, indexed
+    /// like the nodes.
+    uncertain: Vec<bool>,
+}
+
+impl<'p> UsableGraph<'p> {
+    /// The graph of the usable part. Its [`Graph::side`] is not narrowed by
+    /// the errors: ask [`UsableGraph::side`] for a side to show.
+    #[must_use]
+    pub fn graph(&self) -> &Graph<'p> {
+        &self.graph
+    }
+
+    /// The errors [`Graph::build`] returns for the same blocks, in the same
+    /// order; empty when it builds.
+    #[must_use]
+    pub fn errors(&self) -> &[Error] {
+        &self.errors
+    }
+
+    /// The side of the block or blocks defined with `id`, when the errors
+    /// leave it certain.
+    ///
+    /// `None` when no block has the id, when [`Graph::side`] answers `None`
+    /// for its node — no objective reaches it, or paths leave it on both
+    /// sides — and when the id is duplicated or lies below a definition of
+    /// a duplicated id.
+    #[must_use]
+    pub fn side(&self, id: &str) -> Option<Side> {
+        let node = self.graph.node(id)?;
+        if self.uncertain[node.index().index()] {
+            return None;
+        }
+        self.graph.side(node)
     }
 }
 
@@ -1623,6 +1759,335 @@ fiat shared {
                 .iter()
                 .any(|m| m.starts_with("`a` is reachable on both sides")),
             "{messages:?}"
+        );
+    }
+
+    /// The sides `usable` answers for `ids`, in their order.
+    fn usable_sides<'a>(usable: &UsableGraph<'_>, ids: &[&'a str]) -> Vec<(&'a str, Option<Side>)> {
+        ids.iter().map(|&id| (id, usable.side(id))).collect()
+    }
+
+    #[test]
+    fn a_usable_graph_without_errors_answers_the_sides_of_the_graph() {
+        // Arrange
+        let blocks = blocks(&argument_with_defeaters());
+        let graph = Graph::build(&blocks).expect("graph should build");
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+
+        // Assert
+        assert!(usable.errors().is_empty(), "{:?}", usable.errors());
+        assert_eq!(usable.graph().len(), graph.len());
+        for node in graph.nodes() {
+            assert_eq!(
+                usable.side(graph.id(node)),
+                graph.side(node),
+                "{}",
+                graph.id(node)
+            );
+        }
+        assert_eq!(usable.side("nowhere"), None);
+    }
+
+    #[test]
+    fn a_reference_to_nothing_takes_no_side_away() {
+        // Arrange: `root` lists `ghost`, which no block defines, between
+        // two entries that are defined.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["claim", "ghost"], &["doubt"]),
+                block("fiat", "claim", &[], &[]),
+                block("fiat", "doubt", &[], &["phantom", "answer"]),
+                block("fiat", "answer", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+
+        // Assert: the errors are the ones `build` refuses the blocks for,
+        // and every block keeps the side its defined entries give it.
+        assert_eq!(
+            usable.errors(),
+            Graph::build(&blocks).expect_err("two references name nothing")
+        );
+        assert_eq!(usable.errors().len(), 2);
+        assert_eq!(
+            usable_sides(&usable, &["root", "claim", "doubt", "answer", "ghost"]),
+            [
+                ("root", Some(Side::Pro)),
+                ("claim", Some(Side::Pro)),
+                ("doubt", Some(Side::Con)),
+                ("answer", Some(Side::Pro)),
+                ("ghost", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_reference_repeated_in_one_list_takes_no_side_away() {
+        // Arrange
+        let blocks = blocks(
+            &[
+                block(
+                    "objective",
+                    "root",
+                    &["claim", "claim"],
+                    &["doubt", "doubt"],
+                ),
+                block("fiat", "claim", &[], &[]),
+                block("fiat", "doubt", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+
+        // Assert
+        assert_eq!(usable.errors().len(), 2, "{:?}", usable.errors());
+        assert_eq!(
+            usable_sides(&usable, &["root", "claim", "doubt"]),
+            [
+                ("root", Some(Side::Pro)),
+                ("claim", Some(Side::Pro)),
+                ("doubt", Some(Side::Con)),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_lists_of_a_usable_graph_are_the_edges_it_was_built_with() {
+        // Arrange: `root` repeats an entry in each list, names `ghost`,
+        // which no block defines, and names `claim` in both lists.
+        let blocks = blocks(
+            &[
+                block(
+                    "objective",
+                    "root",
+                    &["claim", "ghost", "other", "claim"],
+                    &["doubt", "doubt", "claim"],
+                ),
+                block("fiat", "claim", &[], &[]),
+                block("fiat", "other", &[], &[]),
+                block("fiat", "doubt", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+        let graph = usable.graph();
+        let root = graph.node("root").expect("root should exist");
+
+        // Assert: each list without the entry that names nothing and
+        // without repeats, the first entry kept, in declared order. The
+        // two lists stay apart: `claim` is in both.
+        assert_eq!(usable.errors().len(), 3, "{:?}", usable.errors());
+        assert_eq!(ids(graph, &graph.children(root)), ["claim", "other"]);
+        assert_eq!(ids(graph, &graph.defeaters(root)), ["doubt", "claim"]);
+        let edges: Vec<(EdgeKind, &str)> = graph
+            .edges(root)
+            .into_iter()
+            .map(|edge| (edge.kind, graph.id(edge.target)))
+            .collect();
+        assert_eq!(
+            edges,
+            [
+                (EdgeKind::Supporter, "claim"),
+                (EdgeKind::Supporter, "other"),
+                (EdgeKind::Defeater, "doubt"),
+                (EdgeKind::Defeater, "claim"),
+            ]
+        );
+        let claim = graph.node("claim").expect("claim should exist");
+        assert_eq!(ids(graph, &graph.parents(claim)), ["root"]);
+    }
+
+    #[test]
+    fn a_block_no_objective_reaches_has_no_side_in_a_usable_graph() {
+        // Arrange: a graph with an error, in which nothing lists `orphan`
+        // and only the unlisted `apart` lists `under`.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["claim", "ghost"], &[]),
+                block("fiat", "claim", &[], &[]),
+                block("fiat", "orphan", &[], &[]),
+                block("structure", "apart", &["under"], &[]),
+                block("fiat", "under", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+
+        // Assert
+        assert_eq!(usable.errors().len(), 1, "{:?}", usable.errors());
+        assert_eq!(
+            usable_sides(&usable, &["root", "claim", "orphan", "apart", "under"]),
+            [
+                ("root", Some(Side::Pro)),
+                ("claim", Some(Side::Pro)),
+                ("orphan", None),
+                ("apart", None),
+                ("under", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_reached_on_both_sides_has_no_side_in_a_usable_graph() {
+        // Arrange: `shared` supports `root`, on the pro side, and `doubt`,
+        // on the con side. `twin` is defined twice and lists nothing, so
+        // `shared` is below no definition of a duplicated id.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["shared", "twin"], &["doubt"]),
+                block("structure", "doubt", &["shared"], &[]),
+                block("fiat", "shared", &[], &[]),
+                block("fiat", "twin", &[], &[]),
+                block("fiat", "twin", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+
+        // Assert: the blocks around `shared` have their sides.
+        assert_eq!(usable.errors().len(), 1, "{:?}", usable.errors());
+        assert_eq!(
+            usable_sides(&usable, &["root", "doubt", "shared", "twin"]),
+            [
+                ("root", Some(Side::Pro)),
+                ("doubt", Some(Side::Con)),
+                ("shared", None),
+                ("twin", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_duplicated_id_has_no_side_and_leaves_the_blocks_beside_it_theirs() {
+        // Arrange: `twin` is defined twice and lists nothing.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["claim", "twin"], &["doubt"]),
+                block("fiat", "claim", &[], &[]),
+                block("fiat", "twin", &[], &[]),
+                block("fiat", "twin", &[], &[]),
+                block("fiat", "doubt", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+
+        // Assert: the first definition is the node, which the graph puts on
+        // the pro side; the usable graph does not say which block is meant.
+        assert_eq!(
+            usable.errors(),
+            Graph::build(&blocks).expect_err("an id is defined twice")
+        );
+        let twin = usable.graph().node("twin").expect("the id has a node");
+        assert_eq!(usable.graph().side(twin), Some(Side::Pro));
+        assert_eq!(
+            usable_sides(&usable, &["root", "claim", "twin", "doubt"]),
+            [
+                ("root", Some(Side::Pro)),
+                ("claim", Some(Side::Pro)),
+                ("twin", None),
+                ("doubt", Some(Side::Con)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_block_below_any_definition_of_a_duplicated_id_has_no_side() {
+        // Arrange: `mid` is defined twice. The first definition leads to
+        // `first` and, below it, `deep`. The second lists `second`, and as
+        // a defeater `shared`, which `root` lists as a supporter: with the
+        // second definition kept, `shared` would be on both sides.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["mid", "shared", "kept"], &["doubt"]),
+                block("structure", "mid", &["first"], &[]),
+                block("structure", "mid", &["second"], &["shared"]),
+                block("structure", "first", &["deep"], &[]),
+                block("fiat", "deep", &[], &[]),
+                block("fiat", "second", &[], &[]),
+                block("fiat", "shared", &[], &[]),
+                block("fiat", "kept", &[], &[]),
+                block("fiat", "doubt", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+
+        // Assert: the graph itself follows the first definition.
+        let graph_side = |id: &str| {
+            let node = usable.graph().node(id).expect("the block exists");
+            usable.graph().side(node)
+        };
+        assert_eq!(graph_side("first"), Some(Side::Pro));
+        assert_eq!(graph_side("shared"), Some(Side::Pro));
+        assert_eq!(graph_side("second"), None);
+        // Nothing below either definition has a side; what no definition
+        // leads to keeps its own.
+        assert_eq!(
+            usable_sides(
+                &usable,
+                &[
+                    "root", "mid", "first", "deep", "second", "shared", "kept", "doubt"
+                ]
+            ),
+            [
+                ("root", Some(Side::Pro)),
+                ("mid", None),
+                ("first", None),
+                ("deep", None),
+                ("second", None),
+                ("shared", None),
+                ("kept", Some(Side::Pro)),
+                ("doubt", Some(Side::Con)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_duplicated_objective_leaves_no_side_below_it() {
+        // Arrange: the second `root` lists what the first does not.
+        let blocks = blocks(
+            &[
+                block("objective", "root", &["claim"], &[]),
+                block("objective", "root", &["claim"], &["other"]),
+                block("fiat", "claim", &[], &[]),
+                block("fiat", "other", &[], &[]),
+                block("objective", "apart", &["own"], &[]),
+                block("fiat", "own", &[], &[]),
+            ]
+            .concat(),
+        );
+
+        // Act
+        let usable = Graph::build_usable(&blocks);
+
+        // Assert: the objective that is defined once keeps its argument.
+        assert_eq!(
+            usable_sides(&usable, &["root", "claim", "other", "apart", "own"]),
+            [
+                ("root", None),
+                ("claim", None),
+                ("other", None),
+                ("apart", Some(Side::Pro)),
+                ("own", Some(Side::Pro)),
+            ]
         );
     }
 }
