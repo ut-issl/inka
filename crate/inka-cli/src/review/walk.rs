@@ -167,6 +167,9 @@ struct Walk<'a, 's, 'i, O, E> {
     failed: usize,
     /// Set when the project could not be read again: the session ends.
     lost: bool,
+    /// The holds that failed the overall result when the session started
+    /// and were asked about then, by identifier.
+    asked_at_start: HashSet<String>,
     /// How many times the project was read again: what was read before is
     /// still what the walk goes by while this has not moved.
     readings: usize,
@@ -230,6 +233,7 @@ pub(super) fn run(
         recorded: 0,
         failed: 0,
         lost: false,
+        asked_at_start: HashSet::new(),
         readings: 0,
         placed: HashSet::new(),
     };
@@ -833,6 +837,8 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .filter(|hold| !hold.abstained)
             .map(|hold| hold.id.clone())
             .collect();
+        // None of them is asked about again on a node it is in force on.
+        self.asked_at_start.extend(asked.iter().cloned());
         for id in asked {
             while let Some(hold) = self.failing(&id) {
                 self.show_failing(&hold)?;
@@ -1136,13 +1142,37 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 )?;
                 return Ok(Flow::On);
             }
-            let left = self.holds_in_force(id);
-            if !left.is_empty() {
+            if !self.holds_of(id).is_empty() {
+                // Nothing is written on this way out, so nothing would say
+                // that the holds are not what the reading has: another
+                // reviewer may have released one meanwhile. The project is
+                // read once more, and the target shown again when they
+                // are not.
+                let held = |walk: &Self| -> Vec<String> {
+                    walk.holds_of(id)
+                        .iter()
+                        .map(|hold| hold.id.clone())
+                        .collect()
+                };
+                let before = held(self);
+                self.read()?;
+                if self.lost {
+                    return Ok(Flow::Quit);
+                }
+                if held(self) != before {
+                    writeln!(
+                        self.out,
+                        "the holds on {} have changed since they were shown: showing it again \
+                         as it reads now",
+                        self.screen().target(shown.mode, id)
+                    )?;
+                    continue;
+                }
                 writeln!(
                     self.out,
                     "no {} recorded: {} on {}",
                     label.name(),
-                    match left.len() {
+                    match before.len() {
                         1 => "1 hold remains".to_owned(),
                         count => format!("{count} holds remain"),
                     },
@@ -1187,28 +1217,15 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .map(|blocked| &blocked.reason)
     }
 
-    /// Whether the hold `id` fails the overall result in the reading in
-    /// hand: such a hold is asked about when the session starts, and not
-    /// again on a node it is still in force on.
-    fn fails_the_result(&self, id: &str) -> bool {
-        self.reading
-            .page
-            .snapshot
-            .failing_holds
-            .iter()
-            .flatten()
-            .any(|hold| hold.id == id)
-    }
-
     /// The holds in force on the node `id` in the reading in hand.
-    fn holds_in_force(&self, id: &str) -> Vec<HoldData> {
+    fn holds_of(&self, id: &str) -> &[HoldData] {
         self.reading
             .page
             .snapshot
             .nodes
             .iter()
             .find(|node| node.id == id)
-            .and_then(|node| node.holds.clone())
+            .and_then(|node| node.holds.as_deref())
             .unwrap_or_default()
     }
 
@@ -1232,17 +1249,37 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         shown: Expected,
     ) -> io::Result<Holds> {
         let placed = placed.map(|placed| placed.to_string());
-        // The next hold is taken from the reading in hand each time, which
-        // is a new one after every record that was tried: a hold another
-        // reviewer placed meanwhile is asked about too. One that was gone
-        // through in this visit is not asked about again in it.
-        while let Some(hold) = self.holds_in_force(id).into_iter().find(|hold| {
-            !hold.abstained
-                && Some(&hold.id) != placed.as_ref()
-                && !self.placed.contains(&hold.id)
-                && !self.fails_the_result(&hold.id)
-                && !passed.contains(&hold.id)
-        }) {
+        // The next hold is taken from the reading in hand, which is a new
+        // one after every record that was tried: a hold another reviewer
+        // placed meanwhile is asked about too. While the reading is the
+        // same, the holds are gone through in their order without being
+        // looked at twice; after a new one, from the first again, leaving
+        // out those gone through in this visit. A hold that was asked
+        // about when the session started is not asked about here; one that
+        // came to fail the overall result since is.
+        let (mut from, mut read) = (0usize, self.readings);
+        loop {
+            if self.readings != read {
+                (from, read) = (0, self.readings);
+            }
+            // Only the hold that is asked about is copied out of the page.
+            let next = self
+                .holds_of(id)
+                .iter()
+                .enumerate()
+                .skip(from)
+                .find(|(_, hold)| {
+                    !hold.abstained
+                        && Some(&hold.id) != placed.as_ref()
+                        && !self.placed.contains(&hold.id)
+                        && !self.asked_at_start.contains(&hold.id)
+                        && !passed.contains(&hold.id)
+                })
+                .map(|(index, hold)| (index, hold.clone()));
+            let Some((index, hold)) = next else {
+                break;
+            };
+            from = index + 1;
             let Ok(named) = hold.id.parse::<RecordId>() else {
                 passed.insert(hold.id);
                 continue;
@@ -1607,29 +1644,37 @@ fn difference(changed: &ViewDifference) -> Vec<String> {
         lines.extend(line_by_line(&description.before, &description.now));
     }
     if let Some(deadline) = &changed.deadline {
-        let until = |deadline: &Option<inka_core::view::Deadline>| {
-            deadline
-                .as_ref()
-                .map_or_else(|| "none".to_owned(), |deadline| deadline.until.clone())
+        // What is there is compared, and written afterwards: an annotation
+        // that is not there is `none`, and a phase that is named `none` is
+        // set in quotes, so that the two are not one.
+        let phase = |until: Option<&str>| match until {
+            None => "none".to_owned(),
+            Some("none") => "`none`".to_owned(),
+            Some(phase) => phase.to_owned(),
         };
-        let promote = |deadline: &Option<inka_core::view::Deadline>| {
-            deadline
-                .as_ref()
-                .and_then(|deadline| deadline.promote)
-                .map_or("none", Mode::name)
-        };
-        if until(&deadline.before) != until(&deadline.now) {
+        let was = deadline.before.as_ref();
+        let now = deadline.now.as_ref();
+        let (until_was, until_now) = (
+            was.map(|deadline| deadline.until.as_str()),
+            now.map(|deadline| deadline.until.as_str()),
+        );
+        if until_was != until_now {
             lines.push(format!(
                 "until: was {}, is now {}",
-                until(&deadline.before),
-                until(&deadline.now)
+                phase(until_was),
+                phase(until_now)
             ));
         }
-        if promote(&deadline.before) != promote(&deadline.now) {
+        // A mode is never named `none`.
+        let (promote_was, promote_now) = (
+            was.and_then(|deadline| deadline.promote),
+            now.and_then(|deadline| deadline.promote),
+        );
+        if promote_was != promote_now {
             lines.push(format!(
                 "promote: was {}, is now {}",
-                promote(&deadline.before),
-                promote(&deadline.now)
+                promote_was.map_or("none", Mode::name),
+                promote_now.map_or("none", Mode::name)
             ));
         }
     }
