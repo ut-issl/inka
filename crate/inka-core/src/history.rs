@@ -337,8 +337,8 @@ fn keep(before: &[&[u8]], now: &[&[u8]], at: usize, kept: &mut [bool]) {
 /// `before` to `now`: where it starts and where it ends, each as a place in
 /// `before` and a place in `now`. Neither is empty.
 ///
-/// This is the middle snake of Myers, "An O(ND) Difference Algorithm and Its
-/// Variations": a search from the start and one from the end, each a step
+/// This is the middle snake of the difference algorithm of Myers (1986), in its
+/// variation of linear space: a search from the start and one from the end, each a step
 /// longer in turn, until they meet. It keeps two rows of places and nothing
 /// else.
 // The places are signed while the search runs, since a diagonal is a
