@@ -16,6 +16,15 @@
   --state-blocked: #64748b;
   --state-established: #15803d;
   --id: #1d4ed8;
+  /* The sides of format 2: each a background of its own, and an ink that
+     reads on it (contrast above 4.5:1 on both backgrounds and on white). */
+  --pro-surface: #eef4ff;
+  --pro-ink: #1e3a8a;
+  --con-surface: #fff3e8;
+  --con-ink: #9a3412;
+  /* A defeater that stands, and one that is resolved. */
+  --standing-surface: #fde8e8;
+  --resolved-surface: #f1f5f9;
 
   color-scheme: light;
   /* Bundled, so a card's text measures the same on every machine. */
@@ -919,6 +928,87 @@ a.reference:hover {
 
 .edge--commented .react-flow__edge-path {
   stroke-dasharray: 6 4;
+}
+
+/* An edge to a defeater: dashed in a rhythm of its own, and labelled. */
+.edge--defeater .react-flow__edge-path {
+  stroke: var(--con-ink);
+  stroke-dasharray: 2 4;
+}
+
+.edge--defeater .react-flow__edge-text {
+  fill: var(--con-ink);
+  font-weight: 600;
+}
+
+/* ---- Sides and defeaters (format 2) ------------------------------------------ */
+
+/* Each side has a background of its own; the word pro or con carries the side. */
+.local--side-pro {
+  background: var(--pro-surface);
+}
+
+.local--side-con {
+  background: var(--con-surface);
+}
+
+.local__side {
+  padding: 1px 8px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+}
+
+.local__side--pro {
+  color: var(--pro-ink);
+}
+
+.local__side--con {
+  color: var(--con-ink);
+}
+
+.local__side--none {
+  color: var(--muted);
+}
+
+.local__children--defeaters {
+  border-left: 3px dotted var(--con-ink);
+  padding-left: 10px;
+}
+
+.card--defeater {
+  border-left: 4px dotted var(--con-ink);
+}
+
+.card__role,
+.nodes__role {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--con-ink);
+}
+
+.nodes__role {
+  margin-left: 6px;
+}
+
+/* A defeater that stands is shaded deep, one that is resolved light. */
+.card--defeater_standing {
+  background: var(--standing-surface);
+}
+
+.card--defeater_resolved {
+  background: var(--resolved-surface);
+}
+
+.pill--status-defeater_standing {
+  background: var(--state-declined);
+  border-color: var(--state-declined);
+  color: #ffffff;
+}
+
+.pill--status-defeater_resolved {
+  background: var(--surface);
 }
 
 .visually-hidden {

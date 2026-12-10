@@ -89,7 +89,8 @@ The local view is the unit both surfaces present a node in. It is what an approv
 - The header names the target (`<mode>:<id>`), its side — pro or con, or no side for a node no objective
   reaches — and its [status](#node-status), and, for a queued target, its review state.
 - The side of the node under judgement cannot be missed: besides the word in the header, the local view of a
-  con-side node has a different background from that of a pro-side node. What Accept, Mark resolved and a
+  con-side node has a different background from that of a pro-side node; each side has a background of its
+  own. What Accept, Mark resolved and a
   hold mean depends on the side, so a reviewer must not have to work it out. The word carries it; the colour
   repeats it and never carries it alone. `inka review` does the same on the command line: the side is printed in
   the header, and coloured when the output is coloured.
@@ -349,6 +350,11 @@ view being judged is read whole.
 - A node hung as a defeater is told apart from a supporting node, and so is the edge to it: a defeater's card
   and edge never look like a supporter's. A defeater's card says whether it is standing or resolved. The
   difference is spelled out; colour repeats it and never carries it alone.
+  - The edge to a defeater is dashed and labelled `defeater`; its card says `defeater` beside its state.
+  - Defeater standing and Defeater resolved each have a word, a symbol and a shading of their own, wherever
+    the state is shown; the symbol and the shading repeat the word.
+  - A node's local view sets its `defeaters:` apart from its `supporters:`, and each defeater listed there
+    says whether it stands. In the lists of the sidebar, a node hung as a defeater says so beside its id.
 - An edge whose list entry carries a comment shows that it does; the comment itself is read in the listing
   node's local view.
 

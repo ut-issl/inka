@@ -114,10 +114,10 @@ describe('visibleEdges', () => {
     const visible = visibleNodes(nodes, ['root'], expanded)
 
     expect(visibleEdges(nodes, visible, expanded)).toEqual([
-      { source: 'root', target: 'left', commented: false },
-      { source: 'root', target: 'right', commented: false },
-      { source: 'right', target: 'shared', commented: false },
-      { source: 'right', target: 'lonely', commented: false },
+      { source: 'root', target: 'left', commented: false, defeater: false },
+      { source: 'root', target: 'right', commented: false, defeater: false },
+      { source: 'right', target: 'shared', commented: false, defeater: false },
+      { source: 'right', target: 'lonely', commented: false, defeater: false },
     ])
   })
 
@@ -134,8 +134,8 @@ describe('visibleEdges', () => {
 
     expect(visibleEdges(commented, ['root'], new Set())).toEqual([])
     expect(visibleEdges(commented, ['root', 'plain', 'noted'], new Set(['root']))).toEqual([
-      { source: 'root', target: 'plain', commented: false },
-      { source: 'root', target: 'noted', commented: true },
+      { source: 'root', target: 'plain', commented: false, defeater: false },
+      { source: 'root', target: 'noted', commented: true, defeater: false },
     ])
   })
 
@@ -160,8 +160,8 @@ describe('visibleEdges', () => {
 
     expect(visible).toEqual(['root', 'leaf', 'doubt'])
     expect(visibleEdges(argued, visible, expanded)).toEqual([
-      { source: 'root', target: 'leaf', commented: false },
-      { source: 'root', target: 'doubt', commented: false },
+      { source: 'root', target: 'leaf', commented: false, defeater: false },
+      { source: 'root', target: 'doubt', commented: false, defeater: false },
     ])
   })
 
@@ -183,8 +183,8 @@ describe('visibleEdges', () => {
     const expanded = new Set(['root'])
 
     expect(visibleEdges(argued, ['root', 'leaf', 'doubt'], expanded)).toEqual([
-      { source: 'root', target: 'leaf', commented: false },
-      { source: 'root', target: 'doubt', commented: true },
+      { source: 'root', target: 'leaf', commented: false, defeater: false },
+      { source: 'root', target: 'doubt', commented: true, defeater: true },
     ])
   })
 })

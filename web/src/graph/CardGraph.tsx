@@ -26,7 +26,7 @@ import '@xyflow/react/dist/style.css'
 import type { NodeData } from '../generated/NodeData'
 import { Card, type CardNode } from './Card'
 import { layoutCards } from './layout'
-import { visibleEdges } from './visibility'
+import { hungAsDefeaters, visibleEdges } from './visibility'
 
 const nodeTypes = { card: Card }
 
@@ -46,6 +46,20 @@ interface Props {
   readonly frame?: unknown
 }
 
+/** What sets an edge apart: a comment on its entry, and its being one to a defeater. */
+export function edgeLook(source: string, target: string, commented: boolean, defeater: boolean) {
+  if (!commented && !defeater) return {}
+  const label = [defeater ? 'defeater' : '', commented ? '//' : ''].filter((part) => part !== '').join(' ')
+  const said = [
+    defeater ? `${target} argues against ${source} as a defeater` : `${source} to ${target}`,
+    commented ? 'the entry carries a comment' : '',
+  ]
+    .filter((part) => part !== '')
+    .join(': ')
+  const className = [defeater ? 'edge--defeater' : '', commented ? 'edge--commented' : ''].filter((part) => part !== '').join(' ')
+  return { label, ariaLabel: said, className }
+}
+
 export function CardGraph(props: Props) {
   return (
     <ReactFlowProvider>
@@ -58,6 +72,7 @@ function Canvas({ nodes, visible, expanded, unreachable, selectedId, onToggle, o
   const flow = useReactFlow<CardNode>()
   const [cards, setCards, onCardsChange] = useNodesState<CardNode>([])
   const measured = useNodesInitialized()
+  const defeaters = useMemo(() => hungAsDefeaters(nodes), [nodes])
   /** The set of cards the positions on screen were computed for. */
   const laidOut = useRef('')
   const selectedRef = useRef(selectedId)
@@ -84,6 +99,7 @@ function Canvas({ nodes, visible, expanded, unreachable, selectedId, onToggle, o
               node,
               expanded: expanded.has(id),
               unreachable: unreachable.has(id),
+              defeater: defeaters.has(id),
               selected: id === selectedId,
               onToggle,
               onSelect,
@@ -92,11 +108,11 @@ function Canvas({ nodes, visible, expanded, unreachable, selectedId, onToggle, o
         ]
       })
     })
-  }, [nodes, visible, expanded, unreachable, selectedId, onToggle, onSelect, setCards])
+  }, [nodes, visible, expanded, unreachable, defeaters, selectedId, onToggle, onSelect, setCards])
 
   const edges = useMemo<Edge[]>(
     () =>
-      visibleEdges(nodes, visible, expanded).map(({ source, target, commented }) => ({
+      visibleEdges(nodes, visible, expanded).map(({ source, target, commented, defeater }) => ({
         id: `${source}->${target}`,
         source,
         target,
@@ -105,10 +121,9 @@ function Canvas({ nodes, visible, expanded, unreachable, selectedId, onToggle, o
         focusable: false,
         markerEnd: { type: MarkerType.ArrowClosed },
         // An entry that carries a comment says so on its edge; the comment
-        // itself is read in the parent's local view.
-        ...(commented
-          ? { label: '//', ariaLabel: `${source} to ${target}: the entry carries a comment`, className: 'edge--commented' }
-          : {}),
+        // itself is read in the parent's local view. An edge to a defeater
+        // is dashed and says that it is one: the dash does not say it alone.
+        ...edgeLook(source, target, commented, defeater),
       })),
     [nodes, visible, expanded],
   )

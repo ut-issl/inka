@@ -895,6 +895,26 @@ describe('the review of a project of format 2', () => {
     expect(screen.getByText(/Reading the project again before the accept is recorded/)).toBeInTheDocument()
   })
 
+  test('each side has a background of its own, and the word in the header says it', () => {
+    renderAt('/review/doubt', format2())
+    const con = screen.getByRole('article')
+    expect(con).toHaveClass('local--side-con')
+    expect(con.querySelector('header')).toHaveTextContent('con')
+
+    renderAt('/review/leaf', format2())
+    const pro = screen.getAllByRole('article')[1]!
+    expect(pro).toHaveClass('local--side-pro')
+    expect(pro).not.toHaveClass('local--side-con')
+  })
+
+  test('the defeaters a node lists are set apart and say whether each still stands', () => {
+    renderAt('/review/root', format2())
+
+    const listed = screen.getByRole('list', { name: 'defeaters' })
+    expect(listed).toHaveTextContent('Defeater standing')
+    expect(screen.getByRole('list', { name: 'supporters' })).not.toHaveTextContent('Defeater')
+  })
+
   test('a node on neither side says so in its heading', () => {
     const page = format2()
     find(page, 'leaf').side = null

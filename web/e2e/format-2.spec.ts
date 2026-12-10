@@ -8,6 +8,20 @@ import { expect, test } from '@playwright/test'
 
 test.describe.configure({ mode: 'serial' })
 
+test('the graph draws the doubt as a defeater, apart from the ground', async ({ page }) => {
+  await page.goto('/#/graph')
+
+  const doubt = page.locator('.card[data-id="doubt"]')
+  const ground = page.locator('.card[data-id="ground"]')
+  await expect(doubt).toContainText('defeater')
+  await expect(doubt).toContainText('Defeater standing')
+  await expect(doubt).toHaveClass(/card--defeater/)
+  await expect(ground).not.toHaveClass(/card--defeater/)
+  // The edge to the doubt is dashed and labelled; the one to the ground is neither.
+  await expect(page.locator('.react-flow__edge.edge--defeater')).toHaveCount(1)
+  await expect(page.locator('.react-flow__edge.edge--defeater')).toContainText('defeater')
+})
+
 test('a node is taken in order: the judgement, then the hold, then the accept', async ({ page }) => {
   await page.goto('/#/review/ground')
 

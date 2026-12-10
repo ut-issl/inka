@@ -24,6 +24,15 @@ const page = snapshot([
 const parent = page.nodes.find((candidate) => candidate.id === 'parent')!
 
 describe('LocalView', () => {
+  test('a node of format 1 has no side, no background of a side and lists its children as it did', () => {
+    render(<LocalView node={parent} />)
+
+    const view = screen.getByRole('article')
+    expect(view.className).not.toContain('local--side')
+    expect(view.querySelector('.local__side')).toBeNull()
+    expect(screen.getByRole('list', { name: 'children' })).toBeInTheDocument()
+  })
+
   test.each(PAYLOADS)('shows %s as text wherever the argument or a record can put it', (_name, payload) => {
     // Arrange: the payload in every description, comment, evidence target
     // and record comment a local view shows.
