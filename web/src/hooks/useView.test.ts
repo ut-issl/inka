@@ -56,6 +56,67 @@ describe('useView', () => {
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
   })
 
+  test('keeps a page of format 2 when it cannot be read again, and reads it on the next focus', async () => {
+    // Arrange: read once, then the server cannot be reached, then it can.
+    const page = snapshot([node('a')])
+    page.nodes[0]!.side = 'pro'
+    const changed = structuredClone(page)
+    changed.nodes[0]!.local.description = 'read again'
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ kind: 'argument', ...page }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockResolvedValueOnce(Response.json({ kind: 'argument', ...changed }))
+    vi.stubGlobal('fetch', fetcher)
+    const { result } = renderHook(() => usePage('./api/page'))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    const first = result.current.state
+
+    // Act: a focus whose reading fails.
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+    await new Promise((settle) => setTimeout(settle, 20))
+
+    // Assert: the page in hand stays, and the next focus reads it again.
+    expect(result.current.state).toBe(first)
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(3))
+    await waitFor(() =>
+      expect(result.current.state).toMatchObject({ status: 'ready', snapshot: { nodes: [{ local: { description: 'read again' } }] } }),
+    )
+  })
+
+  test('shows the findings when a page of format 2 read again does not check', async () => {
+    const page = snapshot([node('a')])
+    page.nodes[0]!.side = 'pro'
+    const findings = [{ severity: 'error', message: 'no objective block found', location: null }]
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ kind: 'argument', ...page }))
+      .mockResolvedValueOnce(Response.json({ kind: 'rejected', findings }))
+    vi.stubGlobal('fetch', fetcher)
+    const { result } = renderHook(() => usePage('./api/page'))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+
+    window.dispatchEvent(new Event('focus'))
+
+    await waitFor(() => expect(result.current.state.status).toBe('rejected'))
+  })
+
+  test('reports a page of format 1 that cannot be read again, as it always did', async () => {
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ kind: 'argument', ...snapshot([node('a')]) }))
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+    vi.stubGlobal('fetch', fetcher)
+    const { result } = renderHook(() => usePage('./api/page'))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+
+    result.current.reload()
+
+    await waitFor(() => expect(result.current.state.status).toBe('error'))
+  })
+
   test('reads a page of format 1 only when asked, as it always did', async () => {
     const fetcher = vi.fn(() => Promise.resolve(Response.json({ kind: 'argument', ...snapshot([node('a')]) })))
     vi.stubGlobal('fetch', fetcher)

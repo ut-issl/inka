@@ -47,7 +47,12 @@ export function usePage(url: string): PageHandle {
       })
       .catch((error: unknown) => {
         if (!live || controller.signal.aborted) return
-        setState({ status: 'error', message: error instanceof Error ? error.message : String(error) })
+        const failed: ViewState = { status: 'error', message: error instanceof Error ? error.message : String(error) }
+        // A page of format 2 read again — after a write, or when the window
+        // comes back into focus — that cannot be read keeps the review on
+        // screen, with whatever it holds, and is read again on the next
+        // focus. A page of format 1 is read as it always was.
+        setState((last) => (last.status === 'ready' && isFormat2Page(last.snapshot) ? last : failed))
       })
 
     return () => {

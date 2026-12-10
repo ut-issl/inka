@@ -151,7 +151,8 @@ The local view is the unit both surfaces present a node in. It is what an approv
 - Progress — the position in the queue and what remains — is always visible.
 - A target has one address, and its steps are taken on it. A judgement that waits for the holds on the node is
   kept by the page until it is recorded; leaving the target before then drops it, and the page says so.
-- The page is read again after every write and whenever its window comes back into focus.
+- The page is read again after every write and whenever its window comes back into focus. A reading that fails
+  leaves the page in hand on screen, and the next focus reads it again.
 - A server started without an approver shows everything a recording one shows and offers no operation, and
   says in one sentence that it was started without `--as`.
 - The defeaters of the source that no hold registers yet are named on the page, with what registers them: a
