@@ -1001,6 +1001,41 @@ a.reference:hover {
   background: var(--resolved-surface);
 }
 
+/* On these four backgrounds the lighter inks are darkened, each in its own
+   hue, so that every text on them reads at 4.5:1 or more (WCAG 2), measured
+   on pro, con, standing and resolved: muted and blocked 5.61, 5.67, 5.28,
+   5.65; unapproved 6.21, 6.28, 5.83, 6.25; established 6.46, 6.53, 6.07,
+   6.51. The other inks already do: ink 15.20 and above, id 5.71, stale
+   5.38, declined 5.51, the sides' inks 6.22, the key of a comment 4.85 on
+   pro and 4.91 on con. */
+.local--side-pro,
+.local--side-con,
+.card--defeater_standing,
+.card--defeater_resolved {
+  --muted: #556275;
+  --state-blocked: #556275;
+  --state-unapproved: #854d0e;
+  --state-established: #166534;
+}
+
+/* The word of a card's mode, on the two shadings of a defeater: objective
+   5.71 and 6.12, bind 6.07 and 6.51, fiat 5.83 and 6.25; structure's own
+   ink is 6.45 and 6.92 already. */
+.card--defeater_standing.card--objective,
+.card--defeater_resolved.card--objective {
+  --mode: #1d4ed8;
+}
+
+.card--defeater_standing.card--bind,
+.card--defeater_resolved.card--bind {
+  --mode: #166534;
+}
+
+.card--defeater_standing.card--fiat,
+.card--defeater_resolved.card--fiat {
+  --mode: #854d0e;
+}
+
 .pill--status-defeater_standing {
   background: var(--state-declined);
   border-color: var(--state-declined);
