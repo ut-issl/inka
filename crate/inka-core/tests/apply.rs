@@ -654,14 +654,14 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
 
     // An approval is an accept on the pro side and a resolved on the con
     // side; a decline is a hold.
-    assert_eq!(
+    assert!(matches!(
         step("alice", Some("leaf"), approve(), 1).0,
-        DecisionResponse::Recorded
-    );
-    assert_eq!(
+        DecisionResponse::Recorded { .. }
+    ));
+    assert!(matches!(
         step("alice", Some("doubt"), approve(), 2).0,
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     let (response, now) = step(
         "bob",
         Some("answer"),
@@ -670,10 +670,10 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
         },
         3,
     );
-    assert_eq!(response, DecisionResponse::Recorded);
+    assert!(matches!(response, DecisionResponse::Recorded { .. }));
     let placed = records_of(&now, "bob").remove(0);
     // An abstain on a node, and one on the hold; then the release.
-    assert_eq!(
+    assert!(matches!(
         step(
             "carol",
             Some("root"),
@@ -684,9 +684,9 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
             4,
         )
         .0,
-        DecisionResponse::Recorded
-    );
-    assert_eq!(
+        DecisionResponse::Recorded { .. }
+    ));
+    assert!(matches!(
         step(
             "carol",
             None,
@@ -697,8 +697,8 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
             5,
         )
         .0,
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     let (response, now) = step(
         "dave",
         None,
@@ -708,7 +708,7 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
         },
         6,
     );
-    assert_eq!(response, DecisionResponse::Recorded);
+    assert!(matches!(response, DecisionResponse::Recorded { .. }));
 
     // Assert: the five labels, each written by the server's front end.
     let labels = |approver: &str| -> Vec<Label> {
@@ -840,13 +840,25 @@ fn a_reattachment_asked_for_by_a_page_names_the_destination_as_its_target() {
         2,
     );
 
-    assert_eq!(response, DecisionResponse::Recorded);
     let written = records_of(&after, "carol");
     assert_eq!(written.len(), 2);
     assert_eq!(written[0].label(), Label::Hold);
     assert_eq!(written[0].target().to_string(), "objective:other");
     assert_eq!(written[1].label(), Label::Release);
     assert_eq!(written[1].re(), Some(old.id()));
+    // The answer names the records it wrote, in the order they were written:
+    // a page can tell the hold it placed from those that were there.
+    assert_eq!(
+        response,
+        DecisionResponse::Recorded {
+            records: Some(
+                written
+                    .iter()
+                    .map(|record| record.id().to_string())
+                    .collect()
+            ),
+        }
+    );
 }
 
 // --- What a page is given -----------------------------------------------------
@@ -1153,15 +1165,15 @@ fn a_request_about_a_hold_that_names_a_node_or_a_hash_is_refused_before_anything
 
     // Without them, the request is taken as before.
     let reading = reading_of(&storage);
-    assert_eq!(
+    assert!(matches!(
         answer(&reading, None, None, abstain()),
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     let reading = reading_of(&reading);
-    assert_eq!(
+    assert!(matches!(
         answer(&reading, None, None, release()),
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
 }
 
 /// A reader over `inner` that cannot read the file at `path`.
@@ -1736,10 +1748,10 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         assert_eq!(every_content(&reading), before);
     }
     // With the side the target is on now, it is recorded.
-    assert_eq!(
+    assert!(matches!(
         answer(&reading_of(&storage), &approval(r#","side":"con""#)),
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     let old = project(
         1,
         "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
@@ -1749,10 +1761,10 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     let request = format!(
         r#"{{"target":"leaf","view_hash":"{hash}","decision":{{"label":"approve","comment":null}}}}"#
     );
-    assert_eq!(
+    assert!(matches!(
         answer(&reading_of(&old), &request),
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     // A project of format 1 has no sides: a request that states one there
     // is refused, and writes nothing.
     let with_a_side = request.replace(r#","decision""#, r#","side":"pro","decision""#);

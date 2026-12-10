@@ -3,4 +3,11 @@
 /**
  * What became of a decision.
  */
-export type DecisionResponse = { "outcome": "recorded" } | { "outcome": "changed" } | { "outcome": "refused", message: string, } | { "outcome": "failed", message: string, };
+export type DecisionResponse = { "outcome": "recorded",
+/**
+ * The identifiers of the records written, in the order they were
+ * written, in a project of format 2: a hold placed now can be told
+ * from one that was there before. Left out for a project of format
+ * 1, whose answer is spelled as it was.
+ */
+records?: Array<string>, } | { "outcome": "changed" } | { "outcome": "refused", message: string, } | { "outcome": "failed", message: string, };

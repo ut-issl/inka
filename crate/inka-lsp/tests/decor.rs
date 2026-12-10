@@ -722,9 +722,8 @@ fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defea
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
         );
-        assert_eq!(
-            response,
-            inka_core::wire::DecisionResponse::Recorded,
+        assert!(
+            matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
             "{}",
             node.id
         );
@@ -784,9 +783,8 @@ fn decide_v2(root: &Path, approver: &str, target: &str, decision: inka_core::wir
         },
         "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
     );
-    assert_eq!(
-        response,
-        inka_core::wire::DecisionResponse::Recorded,
+    assert!(
+        matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
         "{target}"
     );
 }

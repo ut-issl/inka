@@ -230,11 +230,16 @@ impl Group {
         }
     }
 
-    /// The state as a target's header spells it.
-    const fn name(self) -> &'static str {
+    /// The state as a target's header spells it, in a project of `format`:
+    /// an approval of an earlier text is stale in format 1, and changed
+    /// since accepted in format 2, as `web-ui.md` names it.
+    const fn name(self, format: Format) -> &'static str {
         match self {
             Group::Unapproved => "unapproved",
-            Group::Stale => "stale",
+            Group::Stale => match format {
+                Format::V1 => "stale",
+                Format::V2 => "changed since accepted",
+            },
             Group::ApprovedByOthers => "approved by others",
             Group::Declined => "declined",
             Group::OnHold => "on hold",
@@ -242,11 +247,14 @@ impl Group {
         }
     }
 
-    /// The state as a section heading spells it.
-    const fn heading(self) -> &'static str {
+    /// The state as a section heading spells it, in a project of `format`.
+    const fn heading(self, format: Format) -> &'static str {
         match self {
             Group::Unapproved => "Unapproved",
-            Group::Stale => "Stale",
+            Group::Stale => match format {
+                Format::V1 => "Stale",
+                Format::V2 => "Changed since accepted",
+            },
             Group::ApprovedByOthers => "Approved by others",
             Group::Declined => "Declined",
             Group::OnHold => "On hold",
@@ -694,6 +702,7 @@ fn open_walk(
         queue,
         &[Group::Declined, Group::OnHold, Group::Blocked],
         true,
+        Format::V1,
         screen,
         out,
     )?;
@@ -999,6 +1008,16 @@ fn write_record(
 /// `tags` narrow what is listed below the summary, which they do not
 /// narrow: the nodes that carry every tag, and the holds recorded on nodes
 /// that carried them. The list says so while they are given.
+/// The format of the project `page` was read from: only a page of format 2
+/// gives its nodes a side.
+fn format_of(page: &PageData) -> Format {
+    if page.snapshot.nodes.iter().any(|node| node.side.is_some()) {
+        Format::V2
+    } else {
+        Format::V1
+    }
+}
+
 fn write_queue(
     page: &PageData,
     tags: &[String],
@@ -1058,6 +1077,7 @@ fn write_queue(
                 Group::Blocked,
             ],
             false,
+            format_of(page),
             screen,
             out,
         )?;
@@ -1241,6 +1261,7 @@ fn write_sections(
     queue: &ReviewQueue,
     groups: &[Group],
     prelude: bool,
+    format: Format,
     screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -1261,7 +1282,7 @@ fn write_sections(
         if index > 0 {
             writeln!(out)?;
         }
-        let heading = format!("{} ({})", group.heading(), rows.len());
+        let heading = format!("{} ({})", group.heading(format), rows.len());
         writeln!(out, "{}", screen.group(*group).bold().apply_to(heading))?;
         for row in rows {
             match &row.detail {
@@ -1334,7 +1355,7 @@ fn write_target(
     let group = Group::of(&item.state);
     let heading = Heading {
         side: None,
-        state: group.name(),
+        state: group.name(Format::V1),
         group,
         detail: state_detail(&item.state),
     };
@@ -3817,7 +3838,14 @@ fiat leaf {
 
         // Assert: line by line, under the local view, for her and not for
         // one who approved nothing.
-        assert!(alice.contains("fiat:leaf ── pro ── stale ─"), "{alice}");
+        assert!(
+            alice.contains("fiat:leaf ── pro ── changed since accepted ─"),
+            "{alice}"
+        );
+        // The list names the state as the walk does, by the name of format 2.
+        let (_, list) = tagged_as(Action::List, "alice", dir.path(), &[], "");
+        assert!(list.contains("Changed since accepted (1)\n"), "{list}");
+        assert!(!list.contains("Stale"), "{list}");
         assert!(
             alice.contains(
                 "  changed since you approved it:\n  description:\n    first line\n  - second \

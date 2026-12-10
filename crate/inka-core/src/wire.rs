@@ -607,8 +607,16 @@ pub enum DecisionData {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum DecisionResponse {
-    /// One record was appended.
-    Recorded,
+    /// The records of the decision were appended.
+    Recorded {
+        /// The identifiers of the records written, in the order they were
+        /// written, in a project of format 2: a hold placed now can be told
+        /// from one that was there before. Left out for a project of format
+        /// 1, whose answer is spelled as it was.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        records: Option<Vec<String>>,
+    },
     /// The project is no longer what was on screen: the target's content
     /// has another hash than the request names, or a file the decision was
     /// computed from — another approver's records among them — changed
@@ -711,7 +719,17 @@ pub fn decide_with<S: Storage>(
         operation,
         timestamp,
     ) {
-        Ok(_) => DecisionResponse::Recorded,
+        Ok(written) => DecisionResponse::Recorded {
+            records: match written {
+                records::Records::V1(_) => None,
+                records::Records::V2(written) => Some(
+                    written
+                        .iter()
+                        .map(|record| record.id().to_string())
+                        .collect(),
+                ),
+            },
+        },
         Err(
             DecideError::Changed { .. }
             | DecideError::SideChanged { .. }
@@ -1939,8 +1957,11 @@ mod tests {
             stamp(),
         );
 
-        // Assert
-        assert_eq!(response, DecisionResponse::Recorded);
+        // Assert: the answer of a project of format 1 is spelled as it was.
+        assert_eq!(
+            serde_json::to_value(&response).expect("JSON"),
+            serde_json::json!({ "outcome": "recorded" })
+        );
         let records =
             approvals::load_dir(&dir.path().join(APPROVALS_DIR)).expect("the store reads");
         assert_eq!(records.len(), 1);

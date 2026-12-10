@@ -424,6 +424,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 &queue,
                 &[Group::OnHold, Group::Blocked],
                 true,
+                Format::V2,
                 screen,
                 self.out,
             )?;
@@ -1619,7 +1620,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 let group = Group::of(&item.state);
                 Heading {
                     side: node.side,
-                    state: group.name(),
+                    state: group.name(Format::V2),
                     group,
                     detail: state_detail(&item.state),
                 }

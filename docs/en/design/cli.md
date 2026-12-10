@@ -169,7 +169,10 @@ a project of format 2. A record made in it has the `frontend` value `review`.
    view printed then. The holds that are left on the node follow.
 
 - The header names the place in the walk, the target, its side and its state:
-  `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it.
+  `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it. The states are
+  those of the queue, by the names of `web-ui.md`: unapproved, changed since accepted, approved by others, on
+  hold. `inka review --list` heads its sections with the same names; a project of format 1 keeps calling an
+  approval of an earlier text stale.
 - `[s]kip` at the judgement gives none now; the holds on the node are still gone through, each of which can be
   skipped too. `[q]uit` ends the session at any prompt that offers it.
 - Step 5 is for the target as the project reads after the holds: one that is gone from the argument by then,
@@ -323,8 +326,8 @@ A key means one thing wherever it is offered.
 
 ### Every target, with `--all`
 
-- Without `--all` the walk is the targets that still take a decision of the reviewer: unapproved, stale,
-  approved by others, and those on hold with a hold the reviewer has neither released nor abstained on.
+- Without `--all` the walk is the targets that still take a decision of the reviewer: unapproved, changed
+  since accepted, approved by others, and those on hold with a hold the reviewer has neither released nor abstained on.
 - `inka review --all` walks every node a record can be made on, in the order of the review, those the reviewer
   has judged among them. A blocked target — one whose evidence is not there, or whose deadline has passed —
   is not among them, and one that becomes blocked during the session is not offered. A target that is not
