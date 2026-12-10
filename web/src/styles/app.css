@@ -941,6 +941,94 @@ a.reference:hover {
   font-weight: 600;
 }
 
+/* ---- The review of format 2, wide and narrow ---------------------------------- */
+
+/* On a wide screen the drawer is the sidebar column, and opens and closes nothing. */
+.review__drawer {
+  display: grid;
+  min-height: 0;
+}
+
+.review__drawer-open,
+.review__drawer-close {
+  display: none;
+}
+
+/*
+ * Below 720px the review is one column: the sidebar is a drawer that lies over
+ * the local view only while it is open, the operations stay at the bottom edge
+ * of the screen, and the local view is read whole by scrolling down. The width
+ * alone decides it, wherever the page is opened from.
+ */
+@media (max-width: 719.98px) {
+  .masthead--format-2 {
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+
+  .review--format-2 {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px;
+  }
+
+  .review--format-2 .review__drawer {
+    display: none;
+  }
+
+  .review--format-2.is-drawer-open .review__drawer {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 8px;
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 20;
+    width: min(360px, 90vw);
+    padding: 8px;
+    background: var(--surface-soft);
+    box-shadow: 0 0 0 100vmax rgb(15 23 42 / 0.35);
+  }
+
+  .review--format-2 .review__drawer-open,
+  .review--format-2 .review__drawer-close {
+    display: inline-block;
+    justify-self: start;
+    margin-bottom: 8px;
+  }
+
+  /* Room below the content, so its end can be scrolled above the operations. */
+  .review--format-2 .review__main {
+    padding-bottom: 55vh;
+  }
+
+  .review--format-2 .steps .decision {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 10;
+    max-width: none;
+    max-height: 50vh;
+    overflow: auto;
+    margin: 0;
+    border-radius: 10px 10px 0 0;
+    box-shadow: 0 -2px 8px rgb(15 23 42 / 0.15);
+  }
+
+  .review--format-2 .decision__actions {
+    flex-wrap: wrap;
+  }
+
+  /* Nothing of a local view moves behind a sideways scroll. */
+  .review--format-2 .local,
+  .review--format-2 .local * {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .review--format-2 .local pre,
+  .review--format-2 .difference__lines {
+    white-space: pre-wrap;
+  }
+}
+
 /* ---- Sides and defeaters (format 2) ------------------------------------------ */
 
 /* Each side has a background of its own; the word pro or con carries the side. */

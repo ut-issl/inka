@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test'
+import { expect, type Page, test } from '@playwright/test'
 
 /**
  * A review of format 2, against an `inka serve --as e2e` on a throwaway copy
@@ -81,4 +81,116 @@ test('a defeater written from the browser is in the argument, and the judgement 
   // The local view has the defeater in it, and the judgement is asked on it.
   await expect(page.getByRole('list', { name: 'defeaters' })).toContainText('The ground is')
   await expect(page.getByRole('region', { name: 'Judgement' })).toBeVisible()
+})
+
+/** Holds that nothing on the page moves sideways out of the screen. */
+async function noSidewaysScroll(page: Page) {
+  const widths = await page.evaluate(() => ({
+    page: document.documentElement.scrollWidth,
+    view: window.innerWidth,
+  }))
+  expect(widths.page).toBeLessThanOrEqual(widths.view)
+}
+
+/** Holds that the operations offered are on screen. */
+async function operationsInSight(page: Page) {
+  const box = await page.getByRole('group', { name: 'Decision' }).boundingBox()
+  expect(box).not.toBeNull()
+  expect(box!.y + box!.height).toBeLessThanOrEqual(844 + 1)
+  expect(box!.y).toBeGreaterThanOrEqual(0)
+}
+
+/**
+ * At the width of a phone, on the project as the tests above left it: the
+ * review is one column, the sidebar a drawer, the operations at the bottom.
+ */
+test.describe('at the width of a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 }, hasTouch: true })
+
+  test('the queue is walked from the drawer, and a target is judged, its holds taken and a defeater written', async ({
+    page,
+  }) => {
+    await page.goto('/#/review')
+    await noSidewaysScroll(page)
+
+    // The sidebar is a drawer, there only while it is open.
+    await expect(page.getByRole('navigation', { name: 'Review queue' })).toBeHidden()
+    await page.getByRole('button', { name: 'Queue and nodes' }).click()
+    const queue = page.getByRole('navigation', { name: 'Review queue' })
+    await expect(queue).toBeVisible()
+    await queue.getByText('root', { exact: true }).click()
+    await expect(queue).toBeHidden()
+    await noSidewaysScroll(page)
+
+    // A defeater is written, and the local view is shown with it.
+    await page.getByRole('button', { name: 'Raise defeater' }).click()
+    const form = page.getByRole('group', { name: 'Raise defeater' })
+    await form.getByLabel('Id of the defeater').fill('narrowly')
+    await form.getByLabel('Text').fill('The root is argued on a narrow screen.')
+    await form.getByRole('button', { name: 'Write defeater' }).click()
+    await expect(page.getByText('Wrote defeater fiat:narrowly on objective:root.')).toBeVisible()
+    await expect(page.getByRole('list', { name: 'defeaters' })).toContainText('narrow screen')
+
+    // Judged again on that view: an abstain, recorded at once.
+    await operationsInSight(page)
+    await page.getByRole('group', { name: 'Decision' }).getByRole('button', { name: 'Abstain' }).click()
+    await expect(page.getByText('Recorded abstain of objective:root.')).toBeVisible()
+
+    // Two holds, one at a time, each with who placed it and why.
+    for (const _ of [1, 2]) {
+      const held = page.getByRole('region', { name: 'A hold in force on the node' })
+      await expect(held).toBeVisible()
+      await expect(held).toContainText('on objective:root')
+      await operationsInSight(page)
+      await noSidewaysScroll(page)
+      await held.getByRole('button', { name: 'Skip hold' }).click()
+    }
+  })
+
+  test('the operations stay in sight wherever a long local view is scrolled to', async ({ page }) => {
+    await page.goto('/#/review/root')
+    const main = page.getByRole('region', { name: 'Review target' })
+
+    for (const at of [0, 0.25, 0.5, 0.75, 1]) {
+      await main.evaluate((element, share) => {
+        element.scrollTop = (element.scrollHeight - element.clientHeight) * share
+      }, at)
+      await operationsInSight(page)
+    }
+    await noSidewaysScroll(page)
+  })
+
+  test('everything of a local view is reached by scrolling down alone', async ({ page }) => {
+    await page.goto('/#/review/root')
+    const parts = page.locator('article .local__contract *')
+    const count = await parts.count()
+    expect(count).toBeGreaterThan(0)
+    for (let index = 0; index < count; index += 1) {
+      const part = parts.nth(index)
+      if (!(await part.isVisible())) continue
+      await part.scrollIntoViewIfNeeded()
+      const box = await part.boundingBox()
+      expect(box!.x).toBeGreaterThanOrEqual(0)
+      expect(box!.x + box!.width).toBeLessThanOrEqual(390 + 1)
+    }
+  })
+
+  test('every card of the graph can be reached at the width of a phone', async ({ page }) => {
+    await page.goto('/#/graph')
+    await page.getByRole('button', { name: /expand all/i }).click()
+    const canvas = page.locator('.react-flow')
+    const cards = page.locator('.card')
+    await expect(cards.first()).toBeVisible()
+
+    // Framed whole, as pinching out does, every card lies on the canvas.
+    await page.locator('.react-flow__controls-fitview').click()
+    const frame = (await canvas.boundingBox())!
+    for (const card of await cards.all()) {
+      const box = (await card.boundingBox())!
+      expect(box.x + box.width).toBeGreaterThan(frame.x)
+      expect(box.x).toBeLessThan(frame.x + frame.width)
+      expect(box.y + box.height).toBeGreaterThan(frame.y)
+      expect(box.y).toBeLessThan(frame.y + frame.height)
+    }
+  })
 })

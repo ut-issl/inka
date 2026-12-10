@@ -12,7 +12,7 @@
  * that fail the overall result, each linked to its screen.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 
 import { LocalView } from '../components/LocalView'
@@ -177,10 +177,38 @@ export function Review2({
     if (main.current) main.current.scrollTop = 0
   }, [shownKey])
 
+  // On a narrow screen the sidebar is a drawer over the local view, there
+  // only while it is open. Choosing something in it, or Esc, closes it.
+  const [drawer, setDrawer] = useState(false)
+  const drawerId = useId()
+  useEffect(() => setDrawer(false), [shownKey])
+  useEffect(() => {
+    if (!drawer) return
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setDrawer(false)
+    }
+    window.addEventListener('keydown', close)
+    return () => window.removeEventListener('keydown', close)
+  }, [drawer])
+
   return (
-    <div className="review">
-      <Sidebar snapshot={snapshot} nodes={nodes} surface="review" currentId={current?.id} />
+    <div className={`review review--format-2${drawer ? ' is-drawer-open' : ''}`}>
+      <div id={drawerId} className="review__drawer">
+        <button type="button" className="button review__drawer-close" onClick={() => setDrawer(false)}>
+          Close
+        </button>
+        <Sidebar snapshot={snapshot} nodes={nodes} surface="review" currentId={current?.id} />
+      </div>
       <section ref={main} className="review__main" aria-label="Review target">
+        <button
+          type="button"
+          className="button review__drawer-open"
+          aria-expanded={drawer}
+          aria-controls={drawerId}
+          onClick={() => setDrawer(true)}
+        >
+          Queue and nodes
+        </button>
         {/* Said once the server has said it records as nobody, not while it has yet to answer. */}
         {reviewer === null && sessionKnown ? (
           <p className="notice">This server was started without --as: it records nothing, and offers no operation.</p>

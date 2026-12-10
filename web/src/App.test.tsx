@@ -34,6 +34,10 @@ describe('App', () => {
     expect(screen.getByRole('link', { name: 'Review' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Graph' })).toBeInTheDocument()
     expect(screen.getByText('established 0/2')).toBeInTheDocument()
+    // A page of format 1 keeps the layout it had, at every width.
+    expect(document.querySelector('.masthead')).not.toHaveClass('masthead--format-2')
+    expect(document.querySelector('.review')).not.toHaveClass('review--format-2')
+    expect(screen.queryByRole('button', { name: 'Queue and nodes' })).not.toBeInTheDocument()
   })
 
   test('says in one line that a page of format 2 could not be read again, until it is', async () => {

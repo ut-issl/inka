@@ -355,8 +355,10 @@ The layout follows the width of the screen and nothing else, so it is the same u
 directly. At the width of a phone every operation of the review can be done, through to sending, and the local
 view being judged is read whole.
 
+- A narrow screen is one narrower than 720 CSS pixels.
 - The review surface becomes one column. The sidebar becomes a drawer that lies over the local view only while
-  it is open.
+  it is open: a control at the top of the review opens it, and choosing an entry, its own control or Esc
+  closes it.
 - The operations offered for the situation stay at the bottom edge of the screen, wherever the page is
   scrolled to.
 - The whole local view is read by scrolling down. Nothing that is in plain sight on a wide screen moves behind

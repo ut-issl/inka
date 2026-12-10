@@ -916,6 +916,31 @@ describe('the review of a project of format 2', () => {
     expect(screen.getByRole('list', { name: 'supporters' })).not.toHaveTextContent('Defeater')
   })
 
+  test('the sidebar is a drawer that opens, closes on Esc, and closes when a target is chosen', async () => {
+    // jsdom lays nothing out: what is held here is the state the narrow
+    // layout draws from; the layout itself is the browser tests'.
+    const user = userEvent.setup()
+    renderAt('/review/leaf', format2())
+    const surface = screen.getByRole('region', { name: 'Review target' }).parentElement!
+    const open = screen.getByRole('button', { name: 'Queue and nodes' })
+    expect(surface).not.toHaveClass('is-drawer-open')
+    expect(open).toHaveAttribute('aria-expanded', 'false')
+
+    await user.click(open)
+    expect(surface).toHaveClass('review--format-2', 'is-drawer-open')
+    expect(open).toHaveAttribute('aria-expanded', 'true')
+    await user.keyboard('{Escape}')
+    expect(surface).not.toHaveClass('is-drawer-open')
+
+    await user.click(open)
+    await user.click(within(screen.getByRole('navigation', { name: 'Review queue' })).getByText('doubt'))
+    await waitFor(() => expect(where()).toBe('/review/doubt'))
+    expect(surface).not.toHaveClass('is-drawer-open')
+    await user.click(open)
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(surface).not.toHaveClass('is-drawer-open')
+  })
+
   test('a node on neither side says so in its heading', () => {
     const page = format2()
     find(page, 'leaf').side = null
