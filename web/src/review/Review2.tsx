@@ -25,7 +25,7 @@ import type { NodeData } from '../generated/NodeData'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
-import { failingHoldName, holdLine, targetOf } from '../model/format2'
+import { failingHoldName, holdLine, remainingHolds, targetOf } from '../model/format2'
 import { recordAboutHold, recordDecision } from '../model/session'
 import { whyAHoldFails } from '../model/wording'
 import { graphPath, holdPath, reviewPath } from '../paths'
@@ -49,6 +49,8 @@ interface Props {
 interface Outcome {
   readonly kind: 'recorded' | 'problem'
   readonly message: string
+  /** A further line about what came of it. */
+  readonly note?: string | undefined
 }
 
 export function Review2({ snapshot, nodes, reviewer, onReload, requestedId, requestedHold }: Props) {
@@ -58,7 +60,10 @@ export function Review2({ snapshot, nodes, reviewer, onReload, requestedId, requ
   // Every page read puts the holds that fail the overall result first.
   const toAsk = reviewer === null ? [] : failing.filter((hold) => !hold.abstained)
   const [outcome, setOutcome] = useState<Outcome | null>(null)
-  const say = useCallback((kind: Outcome['kind'], message: string) => setOutcome({ kind, message }), [])
+  const say = useCallback(
+    (kind: Outcome['kind'], message: string, note?: string) => setOutcome({ kind, message, note }),
+    [],
+  )
   const reload = useCallback(() => onReload?.(), [onReload])
 
   const showingHold = requestedHold !== undefined
@@ -66,13 +71,16 @@ export function Review2({ snapshot, nodes, reviewer, onReload, requestedId, requ
   const currentId = showingHold ? undefined : (requestedId ?? (toAsk.length > 0 ? undefined : walk[0]))
   const current = currentId === undefined ? undefined : nodes.get(currentId)
 
-  // The walk opens on the first hold to ask about.
+  // The walk opens on the first hold to ask about, or else on the first
+  // target, at its own address: a target has one, and its steps are taken
+  // on it, whatever a page read meanwhile puts first.
   const first = toAsk[0]
+  const firstTarget = walk[0]
   useEffect(() => {
-    if (!showingHold && requestedId === undefined && first !== undefined) {
-      void navigate(holdPath(first.id), { replace: true })
-    }
-  }, [showingHold, requestedId, first, navigate])
+    if (showingHold || requestedId !== undefined) return
+    if (first !== undefined) void navigate(holdPath(first.id), { replace: true })
+    else if (firstTarget !== undefined) void navigate(reviewPath(firstTarget), { replace: true })
+  }, [showingHold, requestedId, first, firstTarget, navigate])
 
   // A judgement left waiting on a target that is left is dropped, and said.
   const waitingRef = useRef<{ key: string; target: string; judgement: string } | null>(null)
@@ -116,11 +124,31 @@ export function Review2({ snapshot, nodes, reviewer, onReload, requestedId, requ
     const following = before.slice(index + 1).find((id) => id !== currentId)
     void navigate(following === undefined ? '/review' : reviewPath(following))
   }, [currentId, navigate])
+  // The holds are gone through in their order, each once on a walk: the one
+  // after the hold shown, and after the last of them, the first target. One
+  // skipped stays listed above.
   const nextAfterHold = useCallback(() => {
-    const rest = toAsk.filter((candidate) => candidate.id !== requestedHold)
-    const following = rest[0]
+    const index = toAsk.findIndex((candidate) => candidate.id === requestedHold)
+    const following = toAsk[index + 1]
     void navigate(following ? holdPath(following.id) : walk[0] ? reviewPath(walk[0]) : '/review')
   }, [toAsk, requestedHold, walk, navigate])
+
+  // After a release, the page read after it says how many holds remain on
+  // the defeater it was on, as `inka review` says it; kept when the walk moves on.
+  const releasedOn = useRef<{ id: string; before: Snapshot } | null>(null)
+  const released = useCallback((id: string) => {
+    releasedOn.current = { id, before: snapshotNow.current }
+  }, [])
+  const snapshotNow = useRef(snapshot)
+  snapshotNow.current = snapshot
+  useEffect(() => {
+    const on = releasedOn.current
+    if (on === null || on.before === snapshot) return
+    releasedOn.current = null
+    const node = nodes.get(on.id)
+    const remaining = node ? remainingHolds(node) : null
+    if (remaining !== null) setOutcome((last) => (last ? { ...last, note: remaining } : last))
+  }, [snapshot, nodes])
 
   // A new target is read from its top.
   const main = useRef<HTMLElement>(null)
@@ -143,9 +171,10 @@ export function Review2({ snapshot, nodes, reviewer, onReload, requestedId, requ
           </p>
         ) : null}
         {outcome ? (
-          <p className={`outcome outcome--${outcome.kind}`} role={outcome.kind === 'problem' ? 'alert' : 'status'}>
-            {neutralize(outcome.message)}
-          </p>
+          <div className={`outcome outcome--${outcome.kind}`} role={outcome.kind === 'problem' ? 'alert' : 'status'}>
+            <p className="outcome__message">{neutralize(outcome.message)}</p>
+            {outcome.note ? <p className="outcome__note">{neutralize(outcome.note)}</p> : null}
+          </div>
         ) : null}
         {showingHold ? (
           hold ? (
@@ -196,6 +225,7 @@ export function Review2({ snapshot, nodes, reviewer, onReload, requestedId, requ
             say={say}
             next={nextTarget}
             waiting={waiting}
+            released={released}
           />
         ) : null}
         {showingHold || currentId !== undefined ? null : toAsk.length === 0 ? (

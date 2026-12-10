@@ -21,7 +21,7 @@ import { failingHoldName } from '../model/format2'
 import { whyAHoldFails } from '../model/wording'
 import { neutralize } from '../text/neutralize'
 import { HoldCard } from './HoldText'
-import { Choices } from './Steps'
+import { Choices, ReasonNeeded, useReason } from './Steps'
 
 interface Props {
   readonly hold: FailingHold
@@ -43,13 +43,25 @@ export function FailingHoldScreen({ hold, nodes, reviewer, record, reload, say, 
   useEffect(() => {
     heading.current?.focus()
   }, [hold.id])
+  // A further record of the reviewer's on the hold's target says why: an
+  // operation sent without a reason and refused for it waits for one.
+  const { asked, send } = useReason(record)
+  // Whether this visit of the hold is still on screen: a write that finishes
+  // after the reviewer has left moves nobody on.
+  const visiting = useRef(true)
+  useEffect(() => {
+    visiting.current = true
+    return () => {
+      visiting.current = false
+    }
+  }, [])
 
   const answered = (response: DecisionResponse, what: string) => {
     switch (response.outcome) {
       case 'recorded':
         say('recorded', `Recorded ${what}.`)
         reload()
-        next()
+        if (visiting.current) next()
         return
       case 'changed':
         say('problem', 'The project has changed since the hold was shown, so nothing was recorded. What it says now is on screen.')
@@ -71,21 +83,23 @@ export function FailingHoldScreen({ hold, nodes, reviewer, record, reload, say, 
       <p className="hold__place">{neutralize(place)}</p>
       <p className="hold__why">{neutralize(whyAHoldFails(hold))}</p>
       {hold.abstained ? <p className="steps__note">You abstained on it: it stays listed while it stands.</p> : null}
-      {reviewer === null ? null : reattaching ? (
+      {reviewer === null ? null : asked ? (
+        <ReasonNeeded asked={asked} reviewer={reviewer} />
+      ) : reattaching ? (
         <Destinations
           hold={hold}
           nodes={nodes}
           comment={comment}
           setComment={setComment}
           onCancel={() => setReattaching(false)}
-          onReattach={async (node, comment) => {
-            if (node.view_hash === null || !node.side) return
+          onReattach={async (chosen, comment) => {
             answered(
-              await record(
-                { id: node.id, hash: node.view_hash, side: node.side },
+              await send(
+                { id: chosen.id, hash: chosen.hash, side: chosen.side },
                 { label: 'reattach', hold: hold.id, comment },
+                'Reattach hold',
               ),
-              `reattach of ${hold.id} to ${node.mode}:${node.id}`,
+              `reattach of ${hold.id} to ${chosen.name}`,
             )
           }}
         />
@@ -105,7 +119,7 @@ export function FailingHoldScreen({ hold, nodes, reviewer, record, reload, say, 
               name: 'Abstain',
               reason: 'optional',
               act: async (comment) =>
-                answered(await record(null, { label: 'abstain', hold: hold.id, comment }), `abstain on ${hold.id}`),
+                answered(await send(null, { label: 'abstain', hold: hold.id, comment }, 'Abstain'), `abstain on ${hold.id}`),
             },
           ]}
           hint="A release must say why. Reattach hold places it on a node you choose. An abstain leaves it in force, and you are not asked about it again."
@@ -117,6 +131,19 @@ export function FailingHoldScreen({ hold, nodes, reviewer, record, reload, say, 
       )}
     </section>
   )
+}
+
+/**
+ * A node chosen to reattach a hold to, as it read when it was chosen: the
+ * reattachment is recorded on that reading, so that one edited since is
+ * answered as changed rather than recorded on text the reviewer did not see.
+ */
+interface Chosen {
+  readonly id: string
+  readonly hash: string
+  readonly side: Side
+  /** The node as it is named, `mode:id`. */
+  readonly name: string
 }
 
 /** The nodes a hold can be reattached to, found by id or description, and the one chosen. */
@@ -133,10 +160,10 @@ function Destinations({
   comment: string
   setComment: (comment: string) => void
   onCancel: () => void
-  onReattach: (node: NodeData, comment: string | null) => Promise<void>
+  onReattach: (chosen: Chosen, comment: string | null) => Promise<void>
 }) {
   const [query, setQuery] = useState('')
-  const [chosen, setChosen] = useState<string | null>(null)
+  const [choice, setChoice] = useState<Chosen | null>(null)
   const [busy, setBusy] = useState(false)
   const searchId = useId()
   const commentId = useId()
@@ -148,7 +175,18 @@ function Destinations({
       (node) =>
         wanted === '' || node.id.toLowerCase().includes(wanted) || node.local.description.toLowerCase().includes(wanted),
     )
-  const target = chosen === null ? undefined : nodes.get(chosen)
+  // A choice stands while the node is still offered and reads as it did,
+  // on the side it was on: otherwise a new one is to be made. Finding
+  // another node by the search does not undo it.
+  const now = choice === null ? undefined : nodes.get(choice.id)
+  const target =
+    choice !== null &&
+    now !== undefined &&
+    hold.destinations.includes(choice.id) &&
+    now.view_hash === choice.hash &&
+    now.side === choice.side
+      ? choice
+      : undefined
 
   return (
     <div className="decision" role="group" aria-label="Reattach hold">
@@ -168,8 +206,11 @@ function Destinations({
               <input
                 type="radio"
                 name="destination"
-                checked={chosen === node.id}
-                onChange={() => setChosen(node.id)}
+                checked={target?.id === node.id}
+                onChange={() => {
+                  if (node.view_hash === null || !node.side) return
+                  setChoice({ id: node.id, hash: node.view_hash, side: node.side, name: `${node.mode}:${node.id}` })
+                }}
               />{' '}
               {node.mode}:{neutralize(node.id)} — {neutralize(node.local.description.split('\n')[0] ?? '')}
             </label>
@@ -192,7 +233,7 @@ function Destinations({
             void onReattach(target, reason === '' ? null : reason).finally(() => setBusy(false))
           }}
         >
-          {target ? `Reattach hold to ${target.mode}:${neutralize(target.id)}` : 'Reattach hold'}
+          {target ? `Reattach hold to ${neutralize(target.name)}` : 'Reattach hold'}
         </button>
         <button type="button" className="button" disabled={busy} onClick={onCancel}>
           Back

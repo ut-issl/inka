@@ -56,6 +56,11 @@ export interface StepsProps {
   readonly next: () => void
   /** Tells the surface whether a judgement waits for the holds, so that leaving says it was dropped. */
   readonly waiting: (id: string, target: string, judgement: string | null) => void
+  /**
+   * Tells the surface that a hold on the node `id` was released, so that it
+   * says, from the page read after it, how many holds remain there.
+   */
+  readonly released?: (id: string) => void
 }
 
 /** An approval that waits for the holds on the node, with the view it was given on. */
@@ -68,42 +73,42 @@ interface Pending {
 
 type Step = 'judge' | 'holds' | 'confirm'
 
-/** A decision that waits for the reason the server asked for. */
-interface Asked {
-  readonly message: string
-  /** The name of the operation, as its button says it. */
-  readonly name: string
-  readonly give: (comment: string) => Promise<void>
-  readonly drop: () => void
-}
-
-export function Steps({ snapshot, node, id, reviewer, record, reload, say, next, waiting }: StepsProps) {
+export function Steps({ snapshot, node, id, reviewer, record, reload, say, next, waiting, released }: StepsProps) {
   const [step, setStep] = useState<Step>('judge')
   const [pending, setPending] = useState<Pending | null>(null)
   /** The holds gone through on this visit. */
   const [passed, setPassed] = useState<ReadonlySet<string>>(new Set())
   /** The holds the reviewer placed in step 2, by the identifiers the server answered with: none was there before. */
   const [placed, setPlaced] = useState<ReadonlySet<string>>(new Set())
+  /** The holds released on this visit, which the page in hand may still list until it is read again. */
+  const [releasedHere, setReleasedHere] = useState<ReadonlySet<string>>(new Set())
   /**
    * A decision the server refused only for want of a reason — the reviewer
    * already has a record on the target as it reads now — waiting for one,
    * as `inka review` asks for it.
    */
-  const [asked, setAsked] = useState<Asked | null>(null)
+  const { asked, send } = useReason(record)
+  /**
+   * Whether this visit of the target is still on screen. A write that
+   * finishes after the reviewer has left moves nobody on: the steps it was
+   * started from are gone, and so is the target it would move on from.
+   */
+  const visiting = useRef(true)
+  useEffect(() => {
+    visiting.current = true
+    return () => {
+      visiting.current = false
+    }
+  }, [])
+  const moveOn = () => {
+    if (visiting.current) next()
+  }
   /** The page step 5 waits to be replaced, after asking for it again. */
   const [awaiting, setAwaiting] = useState<Snapshot | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
-  const reasonHeading = useRef<HTMLHeadingElement>(null)
   /** The target as it was named when shown, which stays when the node is gone. */
   const [named] = useState(() => (node ? targetOf(node) : id))
 
-  // A new step is announced where the keyboard is.
-  useEffect(() => {
-    heading.current?.focus()
-  }, [step])
-  useEffect(() => {
-    if (asked) reasonHeading.current?.focus()
-  }, [asked])
 
   useEffect(() => {
     waiting(id, named, pending ? judgementName(pending.judgement).toLowerCase() : null)
@@ -118,6 +123,13 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
       !placed.has(hold.id),
   )
   const hold = toGoThrough[0]
+
+  // A new step, and each hold of step 3, is announced where the keyboard is:
+  // the controls of the hold before are gone.
+  const shownHold = step === 'holds' ? hold?.id : undefined
+  useEffect(() => {
+    heading.current?.focus()
+  }, [step, shownHold])
 
   const toHolds = () => {
     setStep('holds')
@@ -150,35 +162,6 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
     if (answered(response, `${judgementName(judgement).toLowerCase()} of ${targetOf(node)}`)) toHolds()
   }
 
-  /**
-   * Sends a decision; when it is refused only for want of a reason and gave
-   * none, asks for one and sends it again with it. Resolves with what came of
-   * it in the end: a decision whose reason is not given is the refusal.
-   */
-  const send = async (
-    on: { id: string; hash: string; side: Side } | null,
-    decision: DecisionData,
-    name: string,
-  ): Promise<DecisionResponse> => {
-    const response = await record(on, decision)
-    const unsaid = 'comment' in decision && decision.comment === null
-    if (response.outcome !== 'refused' || response.comment_required !== true || !unsaid) return response
-    return new Promise((settle) => {
-      setAsked({
-        message: response.message,
-        name,
-        give: async (comment) => {
-          setAsked(null)
-          settle(await send(on, { ...decision, comment } as DecisionData, name))
-        },
-        drop: () => {
-          setAsked(null)
-          settle(response)
-        },
-      })
-    })
-  }
-
   /** Says what came of a request; `true` when it was recorded. */
   const answered = (response: DecisionResponse, what: string): boolean => {
     switch (response.outcome) {
@@ -203,7 +186,11 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
 
   const release = async (held: HoldData, comment: string) => {
     const response = await record(null, { label: 'release', hold: held.id, comment })
-    if (answered(response, `release of ${held.id} (on ${held.target})`)) pass(held)
+    if (answered(response, `release of ${held.id} (on ${held.target})`)) {
+      setReleasedHere((last) => new Set([...last, held.id]))
+      released?.(id)
+      pass(held)
+    }
   }
 
   const abstainOn = async (held: HoldData, comment: string | null) => {
@@ -218,7 +205,7 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
     if (step !== 'holds' || hold !== undefined) return
     if (pending === null) {
       reset()
-      next()
+      moveOn()
       return
     }
     setAwaiting(snapshot)
@@ -239,7 +226,7 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
     const notRecorded = (why: string) => {
       say('problem', `no ${name} recorded: ${why}`)
       reset()
-      next()
+      moveOn()
     }
     if (!node) return notRecorded(`${target} is no longer in the argument`)
     if (!node.situation) return notRecorded(`${target} takes no decision now`)
@@ -250,28 +237,14 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
       { label: 'approve', comment: pending.comment },
       judgementName(pending.judgement),
     )
-    if (answered(response, `${name} of ${target}`)) {
-      reset()
-      next()
-    }
+    // Recorded, the walk moves on. Otherwise what was said stays on screen,
+    // and the judgement is offered again: nothing is sent again by itself.
+    const recorded = answered(response, `${name} of ${target}`)
+    reset()
+    if (recorded) moveOn()
   }
 
-  if (asked) {
-    return (
-      <section className="steps" aria-label="A reason is needed">
-        <h3 ref={reasonHeading} tabIndex={-1} className="steps__heading">
-          A reason is needed
-        </h3>
-        <p role="alert">{neutralize(asked.message)}</p>
-        <Choices
-          reviewer={reviewer}
-          choices={[{ name: asked.name, reason: 'required', act: (comment) => asked.give(comment ?? '') }]}
-          hint="A further record of yours on this target must say why."
-          more={[{ name: 'Record nothing', act: asked.drop }]}
-        />
-      </section>
-    )
-  }
+  if (asked) return <ReasonNeeded asked={asked} reviewer={reviewer} />
 
   if (step === 'confirm') {
     return (
@@ -285,7 +258,8 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
   }
 
   if (step === 'holds' && hold && node) {
-    const after = remainingAfter(node, hold)
+    // What the release would leave, without the holds released on this visit.
+    const after = remainingAfter({ ...node, holds: (node.holds ?? []).filter((other) => !releasedHere.has(other.id)) }, hold)
     return (
       <section className="steps" aria-label="A hold in force on the node">
         <h3 ref={heading} tabIndex={-1} className="steps__heading">
@@ -321,7 +295,7 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
       judgements={JUDGEMENTS[situation]}
       onJudge={judge}
       onSkipJudgement={toHolds}
-      onSkipTarget={next}
+      onSkipTarget={moveOn}
       heading={heading}
       remaining={remainingHolds(node)}
     />
@@ -401,6 +375,74 @@ function Judging({
           ]}
         />
       )}
+    </section>
+  )
+}
+
+/** A decision that waits for the reason the server asked for. */
+export interface Asked {
+  readonly message: string
+  /** The name of the operation, as its button says it. */
+  readonly name: string
+  readonly give: (comment: string) => Promise<void>
+  readonly drop: () => void
+}
+
+type Record = (on: { id: string; hash: string; side: Side } | null, decision: DecisionData) => Promise<DecisionResponse>
+
+/**
+ * Sends a decision; when it is refused only for want of a reason and gave
+ * none, asks for one (`asked`, shown by {@link ReasonNeeded}) and sends it
+ * again with it, with nothing else changed. Resolves with what came of it in
+ * the end: a decision whose reason is not given is the refusal. A target's
+ * steps and the screen of a hold that fails the overall result both use it.
+ */
+export function useReason(record: Record) {
+  const [asked, setAsked] = useState<Asked | null>(null)
+  const send = async (
+    on: { id: string; hash: string; side: Side } | null,
+    decision: DecisionData,
+    name: string,
+  ): Promise<DecisionResponse> => {
+    const response = await record(on, decision)
+    const unsaid = 'comment' in decision && decision.comment === null
+    if (response.outcome !== 'refused' || response.comment_required !== true || !unsaid) return response
+    return new Promise((settle) => {
+      setAsked({
+        message: response.message,
+        name,
+        give: async (comment) => {
+          setAsked(null)
+          settle(await send(on, { ...decision, comment } as DecisionData, name))
+        },
+        drop: () => {
+          setAsked(null)
+          settle(response)
+        },
+      })
+    })
+  }
+  return { asked, send }
+}
+
+/** The prompt for the reason, which takes the keyboard when it opens. */
+export function ReasonNeeded({ asked, reviewer }: { asked: Asked; reviewer: ReviewerSession }) {
+  const heading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    heading.current?.focus()
+  }, [asked])
+  return (
+    <section className="steps" aria-label="A reason is needed">
+      <h3 ref={heading} tabIndex={-1} className="steps__heading">
+        A reason is needed
+      </h3>
+      <p role="alert">{neutralize(asked.message)}</p>
+      <Choices
+        reviewer={reviewer}
+        choices={[{ name: asked.name, reason: 'required', act: (comment) => asked.give(comment ?? '') }]}
+        hint="A further record of yours on this target must say why."
+        more={[{ name: 'Record nothing', act: asked.drop }]}
+      />
     </section>
   )
 }
