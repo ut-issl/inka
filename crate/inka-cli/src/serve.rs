@@ -997,6 +997,11 @@ mod tests {
 
         // Assert: one record, in the form and the file `inka review` uses.
         assert_eq!(response.status(), StatusCode::OK);
+        // The answer of format 1 is as it was: it names no records.
+        let answer: serde_json::Value =
+            serde_json::from_str(&body_of(response).await).expect("the answer is JSON");
+        assert_eq!(answer["outcome"], "recorded");
+        assert!(answer.get("records").is_none(), "{answer}");
         let written = records(dir.path());
         assert_eq!(written.len(), 1);
         let record = &written[0];
@@ -1179,10 +1184,8 @@ mod tests {
         // A decline is a hold: the page says the node is on hold, by whom,
         // and gives the hold with the text it was placed on.
         let hold = serde_json::json!({"label": "decline", "comment": "not given at all"});
-        assert_eq!(
-            decide_as("sato", dir.path(), Some("leaf"), hold).await["outcome"],
-            recorded
-        );
+        let placed = decide_as("sato", dir.path(), Some("leaf"), hold).await;
+        assert_eq!(placed["outcome"], recorded);
         let page = page_for("abe", dir.path()).await;
         let leaf = node_of(&page, "leaf");
         // The identifier a release names the hold by is the page's to give.
@@ -1191,6 +1194,8 @@ mod tests {
             id.as_str().is_some_and(|id| id.starts_with("sha256:")),
             "{leaf}"
         );
+        // The answer names the record it wrote by that same identifier.
+        assert_eq!(placed["records"], serde_json::json!([id]), "{placed}");
         assert_eq!(
             leaf["review"],
             serde_json::json!({"state": "on_hold", "by": ["sato"], "undecided": true})
