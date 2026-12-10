@@ -30,7 +30,7 @@ interface Props {
   readonly reviewer: ReviewerSession | null
   readonly record: (on: { id: string; hash: string; side: Side } | null, decision: DecisionData) => Promise<DecisionResponse>
   readonly reload: () => void
-  readonly say: (kind: 'recorded' | 'problem', message: string) => void
+  readonly say: (kind: 'recorded' | 'problem', message: string, note?: string) => void
   /** Moves on: to the next such hold, or to the first target. */
   readonly next: () => void
 }

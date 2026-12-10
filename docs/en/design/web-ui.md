@@ -286,6 +286,33 @@ decision: the same approver, and a current view of the block being written next 
 - Turn into defeater writes the defeater from a hold and releases that hold in the same step; the release's
   comment names the defeater.
 - The write is what `inka review` makes: the same block, the same records, by the same code path.
+- The page asks what `inka review` asks: the id of the new block, its text, and the phase of its `until:`,
+  chosen among the phases the page carries for it — those from the current one on whose names an `until:` can
+  be written with — or none. The block is a `fiat`. The text is shown beside the form as the local view will
+  render it: a text with `{$` in it is read by the core, which puts in the values of the project as it will in
+  the block, and says of a name the project does not define what `inka check` says, with the text as it is
+  typed under it; any other text is shown as it is typed, as is a text with `{$` until the core has answered.
+- Turn into defeater starts from the comment of the hold as the text, unless the comment has `{$` in it: the
+  page then says so and the text is typed. The check is conservative: the text of a block reads `{$name}` as
+  the name of a value, and other text with `{$`, such as `{$}`, as it is, but any comment with `{$` is left out.
+  Which comment can be the text, and why one cannot, is the core's to say, for the terminal and the page alike.
+- A defeater the rules refuse — an id that is taken, say — writes nothing; the page says why, keeps what was
+  typed, and reads the project again, saying so when the block now reads differently. The text may have blank
+  lines; only its ends are trimmed. A defeater written is not put next into the walk.
+- A write that fails part-way, and is not all put back, says what it left and what to do, with the commands
+  of `inka review` for the project and the reviewer: the core words it once, and the terminal and the page show
+  it alike.
+- Once one is written, the page is read again, and nothing is offered until the page with the defeater has
+  arrived. A reading that fails is said as any failed reading is, and in the steps too: the defeater was
+  written, but the project could not be read again, which is done when the window comes back. The local view
+  is then shown
+  with it, and the judgement is offered again on that view: one given before, from step 1 or before a hold was
+  turned into a defeater, is not recorded.
+- While the node takes no record as the project reads now, the form says so, offers no Write defeater, and
+  keeps what was typed. While the form is open, a hold that goes meanwhile moves the steps nowhere: they go on
+  once the form is closed.
+- The answer to the write names the defeater written and the records, as it names the records of every
+  decision.
 
 ## Opened directly in a browser
 

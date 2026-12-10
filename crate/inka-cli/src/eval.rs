@@ -28,6 +28,7 @@ use inka_core::hash::StoredView;
 use inka_core::history;
 use inka_core::manifest::Format;
 use inka_core::records;
+use inka_core::shell;
 use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
 use inka_core::storage::DiskText;
 use inka_core::view::ArgumentView;
@@ -228,33 +229,10 @@ fn fmt_command(project_dir: &Path) -> String {
             let options_end = if text.starts_with('-') { "-- " } else { "" };
             format!(
                 "Run `inka fmt {options_end}{}`",
-                shell_word(text, cfg!(windows))
+                shell::word(text, cfg!(windows))
             )
         }
         None => "In the project directory, run `inka fmt .`".to_owned(),
-    }
-}
-
-/// `text` as one word the shell takes as it is — a POSIX shell, or on
-/// Windows the rules programs split their command line by: as it is written
-/// when nothing in it means anything to the shell, and quoted otherwise.
-///
-/// A backslash is left as it is on Windows alone, where it separates the
-/// names of a path; a POSIX shell takes it away.
-fn shell_word(text: &str, windows: bool) -> String {
-    let plain = !text.is_empty()
-        && text.chars().all(|char| {
-            char.is_ascii_alphanumeric() || "-_./:+".contains(char) || (windows && char == '\\')
-        });
-    if plain {
-        text.to_owned()
-    } else if windows {
-        // Backslashes before the closing quote are doubled, or the last
-        // would escape it.
-        let trailing = text.len() - text.trim_end_matches('\\').len();
-        format!("\"{text}{}\"", "\\".repeat(trailing))
-    } else {
-        format!("'{}'", text.replace('\'', r"'\''"))
     }
 }
 
@@ -668,25 +646,25 @@ mod tests {
     fn the_command_of_the_help_names_the_project_as_it_was_given() {
         // Act / Assert: as it is when a shell leaves it as it is.
         for windows in [false, true] {
-            assert_eq!(shell_word(".", windows), ".");
-            assert_eq!(shell_word("../my-argument", windows), "../my-argument");
+            assert_eq!(shell::word(".", windows), ".");
+            assert_eq!(shell::word("../my-argument", windows), "../my-argument");
         }
         assert!(line_endings_help(Path::new("my-argument")).contains("`inka fmt my-argument`"));
 
         // Act / Assert: quoted when it has a space or a quote in it.
-        assert_eq!(shell_word("my argument", false), "'my argument'");
-        assert_eq!(shell_word("it's", false), r"'it'\''s'");
-        assert_eq!(shell_word("my argument", true), "\"my argument\"");
+        assert_eq!(shell::word("my argument", false), "'my argument'");
+        assert_eq!(shell::word("it's", false), r"'it'\''s'");
+        assert_eq!(shell::word("my argument", true), "\"my argument\"");
         assert_eq!(
-            shell_word(r"C:\my argument\", true),
+            shell::word(r"C:\my argument\", true),
             r#""C:\my argument\\""#
         );
 
         // Act / Assert: a backslash is quoted where a POSIX shell would take
         // it away, and left as it is on Windows.
-        assert_eq!(shell_word(r"my\dir", false), r"'my\dir'");
+        assert_eq!(shell::word(r"my\dir", false), r"'my\dir'");
         assert_eq!(
-            shell_word(r"C:\work\my-argument", true),
+            shell::word(r"C:\work\my-argument", true),
             r"C:\work\my-argument"
         );
     }

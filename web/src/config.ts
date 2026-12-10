@@ -10,3 +10,6 @@ export const SESSION_URL = './api/session'
 
 /** Endpoint a decision is posted to; present only on a recording server. */
 export const DECISIONS_URL = './api/decisions'
+
+/** Where the text of a defeater being written is shown with the project's values; on a recording server only. */
+export const PREVIEW_URL = './api/preview'

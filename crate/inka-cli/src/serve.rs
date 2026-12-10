@@ -18,10 +18,12 @@
 //! approvals, nor to any other state.
 //!
 //! Started with an approver (`--as`), it also records decisions: one route
-//! that appends one approval record through the core's [`wire::decide`], the
-//! code path `inka review` writes through. That is the only thing it can
-//! change, and it does so under conditions the router enforces rather than
-//! trusts the page to respect:
+//! through the core's [`wire::decide`], the code path `inka review` writes
+//! through. Two things can change through it and nothing else: records are
+//! appended, and, for Raise defeater, Answer defeater and Turn into defeater,
+//! one defeater is added to the argument — one new block and one entry in
+//! a `defeaters:` list. It does so under conditions the router enforces
+//! rather than trusts the page to respect:
 //!
 //! - the approver and the key id are fixed here, at startup; a request cannot
 //!   name them;
@@ -57,7 +59,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use inka_core::project::version_mismatch;
 use inka_core::storage::DiskText;
-use inka_core::wire::{self, DecisionRequest, DecisionResponse, Page, ReviewerSession, Session};
+use inka_core::wire::{
+    self, DecisionRequest, DecisionResponse, Page, PreviewRequest, ReviewerSession, Session,
+};
 use tokio::net::TcpListener;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -73,6 +77,11 @@ const SESSION_PATH: &str = "/api/session";
 
 /// Path a decision is posted to; routed only on a recording server.
 const DECISIONS_PATH: &str = "/api/decisions";
+
+/// Path the text of a defeater being written is posted to, to be shown as
+/// its block would read; routed only on a recording server, which alone
+/// offers the form.
+const PREVIEW_PATH: &str = "/api/preview";
 
 /// The port a browser leaves out of `Host` and `Origin`.
 const DEFAULT_HTTP_PORT: u16 = 80;
@@ -421,6 +430,7 @@ fn routes(app: App, assets: Assets) -> Router {
     let api = match &app.recording {
         Some(recording) => api
             .route(DECISIONS_PATH, post(decide))
+            .route(PREVIEW_PATH, post(preview))
             .layer(middleware::from_fn_with_state(recording.clone(), guard)),
         None => api,
     };
@@ -495,6 +505,18 @@ async fn decide(State(app): State<App>, Json(request): Json<DecisionRequest>) ->
         DecisionResponse::Failed { .. } => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(response)).into_response()
+}
+
+/// Shows a text written for a new block as the block would read. It writes
+/// nothing; it is routed with the decisions, behind [`guard`], since only a
+/// page that can write a defeater has a text to show.
+async fn preview(State(app): State<App>, Json(request): Json<PreviewRequest>) -> Response {
+    let outcome =
+        tokio::task::spawn_blocking(move || wire::preview(&app.project_dir, &request)).await;
+    match outcome {
+        Ok(preview) => ([(header::CACHE_CONTROL, "no-store")], Json(preview)).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// Lets a request through to a recording server's API only if it is
@@ -1344,6 +1366,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_text_being_written_is_shown_with_the_values_of_the_project_and_writes_nothing() {
+        // Arrange: a project with a value.
+        let dir = project();
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = [\"values.toml\"]\n",
+        )
+        .expect("the manifest is written");
+        std::fs::write(dir.path().join("values.toml"), "mass = \"12 kg\"\n")
+            .expect("the values are written");
+        let ask = |text: &str| {
+            let app = recording(dir.path());
+            let body = serde_json::json!({ "text": text }).to_string();
+            async move {
+                let response = send(app, Method::POST, PREVIEW_PATH, &OWN_PAGE, Some(&body)).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                serde_json::from_str::<serde_json::Value>(&body_of(response).await)
+                    .expect("the preview is JSON")
+            }
+        };
+
+        // Act / Assert: a value is put in, as the block would read.
+        assert_eq!(
+            ask("The mass is {$mass}.\n").await,
+            serde_json::json!({"outcome": "rendered", "text": "The mass is 12 kg."})
+        );
+        // `{$}` is text, not the name of a value.
+        assert_eq!(
+            ask("costs {$} and {$mass}").await,
+            serde_json::json!({"outcome": "rendered", "text": "costs {$} and 12 kg"})
+        );
+        // A name the project does not define is said as `inka check` says it.
+        assert_eq!(
+            ask("the {$volume}").await,
+            serde_json::json!({"outcome": "undefined", "messages": ["undefined variable `volume`"]})
+        );
+        assert_eq!(records(dir.path()), Vec::<serde_json::Value>::new());
+
+        // A read-only server offers no form, and no preview.
+        let response = send(
+            read_only(dir.path(), Assets::None),
+            Method::POST,
+            PREVIEW_PATH,
+            &[("host", HOST)],
+            Some(r#"{"text":"x"}"#),
+        )
+        .await;
+        assert!(!response.status().is_success());
+    }
+
+    #[tokio::test]
     async fn a_decline_without_a_reason_is_refused() {
         // Arrange
         let dir = project();
@@ -1795,5 +1868,126 @@ mod tests {
         assert_eq!(content_type("favicon.svg"), "image/svg+xml");
         assert_eq!(content_type("unknown.bin"), "application/octet-stream");
         assert_eq!(content_type("README"), "application/octet-stream");
+    }
+
+    /// A defeater raised on the leaf, as a page asks for it.
+    fn raise() -> serde_json::Value {
+        serde_json::json!({
+            "label": "raise",
+            "id": "overreach",
+            "description": "The claim goes beyond its ground.",
+            "until": null,
+            "from_hold": null,
+        })
+    }
+
+    fn source_of(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("argument").join("a.inka")).expect("the source reads")
+    }
+
+    #[tokio::test]
+    async fn a_recording_server_writes_a_defeater_raised_from_its_page() {
+        // Arrange
+        let dir = project_of_format_2();
+
+        // Act
+        let answer = decide_as("iwata", dir.path(), Some("leaf"), raise()).await;
+
+        // Assert: the defeater is in the source, after the block it argues
+        // against and in its `defeaters:`, with the reviewer's hold on it;
+        // the answer names it and the record.
+        assert_eq!(answer["outcome"], "recorded", "{answer}");
+        assert_eq!(answer["defeaters"], serde_json::json!(["fiat:overreach"]));
+        let source = source_of(dir.path());
+        assert!(source.contains("fiat overreach {"), "{source}");
+        assert!(source.contains("defeaters: overreach"), "{source}");
+        let written = records_of(dir.path(), "iwata");
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0]["target"], "fiat:overreach");
+        assert_eq!(written[0]["comment"], "raised in review");
+        assert_eq!(written[0]["frontend"], "serve");
+    }
+
+    #[tokio::test]
+    async fn a_read_only_server_writes_no_defeater() {
+        // Arrange
+        let dir = project_of_format_2();
+        let before = source_of(dir.path());
+        let body = serde_json::json!({
+            "target": "leaf",
+            "view_hash": node_of(&page_for("iwata", dir.path()).await, "leaf")["view_hash"],
+            "side": "pro",
+            "decision": raise(),
+        })
+        .to_string();
+
+        // Act
+        let response = send(
+            read_only(dir.path(), Assets::None),
+            Method::POST,
+            DECISIONS_PATH,
+            &OWN_PAGE,
+            Some(&body),
+        )
+        .await;
+
+        // Assert
+        // The path is simply not there to post to.
+        assert!(!response.status().is_success(), "{}", response.status());
+        assert_eq!(source_of(dir.path()), before);
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_defeater_that_does_not_come_from_the_server_s_own_page_is_refused() {
+        // Arrange: each request is one header away from a valid one.
+        let dir = project_of_format_2();
+        let before = source_of(dir.path());
+        let body = serde_json::json!({
+            "target": "leaf",
+            "view_hash": node_of(&page_for("iwata", dir.path()).await, "leaf")["view_hash"],
+            "side": "pro",
+            "decision": raise(),
+        })
+        .to_string();
+        let attempts: [(&str, Vec<(&str, &str)>); 3] = [
+            (
+                "no token",
+                vec![("host", HOST), ("origin", "http://127.0.0.1:8080")],
+            ),
+            (
+                "another site's page",
+                vec![
+                    ("host", HOST),
+                    ("origin", "https://evil.example"),
+                    (TOKEN_HEADER, TOKEN),
+                ],
+            ),
+            (
+                "a foreign name pointed at loopback",
+                vec![
+                    ("host", "evil.example:8080"),
+                    ("origin", "http://evil.example:8080"),
+                    (TOKEN_HEADER, TOKEN),
+                ],
+            ),
+        ];
+
+        for (what, headers) in attempts {
+            // Act
+            let response = send(
+                recording(dir.path()),
+                Method::POST,
+                DECISIONS_PATH,
+                &headers,
+                Some(&body),
+            )
+            .await;
+
+            // Assert
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{what}");
+        }
+        assert_eq!(source_of(dir.path()), before);
+        assert!(!dir.path().join("records").exists());
     }
 }

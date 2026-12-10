@@ -5738,17 +5738,23 @@ fiat leaf {
         };
         let source = "my project/argument/arg.inka";
 
+        // A project whose path has a space in it is named in quotes, as the
+        // shell of the platform takes one word.
+        let at = if cfg!(windows) {
+            "\"my project\""
+        } else {
+            "'my project'"
+        };
         for told in [said(&[source], &[]), said(&[], &[source])] {
-            // A project whose path has a space in it is named in quotes,
-            // in every command.
+            // In every command.
             assert!(
-                told.contains("`inka review --path 'my project' --as alice --list`"),
+                told.contains(&format!("`inka review --path {at} --as alice --list`")),
                 "{told}"
             );
-            assert!(told.contains("`inka check 'my project'`"), "{told}");
+            assert!(told.contains(&format!("`inka check {at}`")), "{told}");
             assert_eq!(
                 told.matches("inka review").count(),
-                told.matches("inka review --path 'my project' --as alice")
+                told.matches(&format!("inka review --path {at} --as alice"))
                     .count(),
                 "{told}"
             );

@@ -851,6 +851,7 @@ fn a_reattachment_asked_for_by_a_page_names_the_destination_as_its_target() {
     assert_eq!(
         response,
         DecisionResponse::Recorded {
+            defeaters: None,
             records: Some(
                 written
                     .iter()
@@ -1008,6 +1009,12 @@ fn a_page_gives_each_node_that_takes_a_record_its_situation() {
 
     // Act
     let sent = page(&storage, "carol");
+    // The phases a defeater written from the page may name: the one phase
+    // the project has, which it is in.
+    assert_eq!(
+        sent["deadlines"],
+        serde_json::json!({"offered": ["M1"], "passed": [], "unnamable": []})
+    );
 
     // Assert: a node of the con side that lists something takes a resolved;
     // one on neither side takes nothing.
@@ -1083,7 +1090,7 @@ fn a_page_of_format_1_has_neither_sides_nor_holds() {
         assert!(!node.contains_key("situation"), "{id}");
     }
     let text = sent.to_string();
-    for key in ["side", "holds", "situation", "unregistered"] {
+    for key in ["side", "holds", "situation", "unregistered", "deadlines"] {
         assert!(!text.contains(&format!("\"{key}\"")), "{text}");
     }
 }
@@ -1834,5 +1841,247 @@ fn an_accept_after_a_release_on_the_same_text_is_refused_for_want_of_a_reason_an
     assert!(
         matches!(accepted, DecisionResponse::Recorded { .. }),
         "{accepted:?}"
+    );
+}
+
+// --- A defeater written from a page --------------------------------------------
+
+/// A Raise asked for by a page, or written from the hold `from_hold`.
+fn raise_asked(from_hold: Option<String>) -> DecisionData {
+    DecisionData::Raise {
+        id: "overreach".to_owned(),
+        description: "The claim goes beyond its ground.".to_owned(),
+        until: None,
+        from_hold,
+    }
+}
+
+/// The argument file of the project `storage` holds.
+fn source_of(storage: &InMemory) -> String {
+    String::from_utf8(
+        storage
+            .read(&Path::new(PROJECT).join("argument").join("a.inka"))
+            .expect("the source reads"),
+    )
+    .expect("UTF-8")
+}
+
+/// A record as a line, but for the front end it was made in.
+fn without_frontend(record: &Record) -> serde_json::Value {
+    let mut line = serde_json::to_value(record).expect("a record serializes");
+    line.as_object_mut().expect("an object").remove("frontend");
+    line
+}
+
+#[test]
+fn a_defeater_raised_from_a_page_is_written_as_inka_review_writes_it() {
+    // Arrange: the same project twice.
+    let from_page = project(2, ARGUMENT);
+    let from_terminal = project(2, ARGUMENT);
+
+    // Act: carol raises a defeater on the leaf from a page, and in a
+    // terminal, at the same second.
+    let (response, after) = send(&from_page, "carol", Some("leaf"), raise_asked(None), 1);
+    let leaf = argument(&from_terminal)
+        .view
+        .node("leaf")
+        .cloned()
+        .expect("the leaf");
+    apply(
+        &from_terminal,
+        "carol",
+        Expected {
+            view_hash: Some(hash_of(&from_terminal, "leaf")),
+            side: leaf.side,
+        },
+        Operation::Raise(review::Raise {
+            on: "leaf".to_owned(),
+            id: "overreach".to_owned(),
+            description: "The claim goes beyond its ground.".to_owned(),
+            until: None,
+            from_hold: None,
+        }),
+        1,
+    )
+    .expect("the terminal writes it");
+
+    // Assert: the same source and the same records, but for the front end
+    // each was made in; and the answer names the defeater and the records.
+    assert_eq!(source_of(&after), source_of(&from_terminal));
+    let page_records = records_of(&after, "carol");
+    let terminal_records = records_of(&from_terminal, "carol");
+    assert_eq!(
+        page_records
+            .iter()
+            .map(without_frontend)
+            .collect::<Vec<_>>(),
+        terminal_records
+            .iter()
+            .map(without_frontend)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(page_records[0].comment(), Some(review::RAISED_IN_REVIEW));
+    assert_eq!(
+        response,
+        DecisionResponse::Recorded {
+            records: Some(
+                page_records
+                    .iter()
+                    .map(|record| record.id().to_string())
+                    .collect()
+            ),
+            defeaters: Some(vec!["fiat:overreach".to_owned()]),
+        }
+    );
+    // The source still loads, and is in the canonical layout.
+    let formatted = inka_core::project::format_project(Path::new(PROJECT), &after)
+        .expect("the project formats");
+    assert!(
+        formatted
+            .files
+            .iter()
+            .all(|file| matches!(file.result, Ok(None))),
+        "{}",
+        source_of(&after)
+    );
+}
+
+#[test]
+fn a_hold_turned_into_a_defeater_from_a_page_is_released_in_the_same_step() {
+    // Arrange
+    let storage = project(2, ARGUMENT);
+    let placed = taken(&storage, "bob", hold("leaf", "goes too far"), 1).remove(0);
+
+    // Act
+    let (response, after) = send(
+        &storage,
+        "carol",
+        Some("leaf"),
+        raise_asked(Some(placed.id().to_string())),
+        2,
+    );
+
+    // Assert: a hold on the new defeater, and the release of the old hold,
+    // whose comment names the defeater.
+    assert!(
+        matches!(&response, DecisionResponse::Recorded { defeaters: Some(raised), .. } if raised == &["fiat:overreach"]),
+        "{response:?}"
+    );
+    let written = records_of(&after, "carol");
+    assert_eq!(written.len(), 2);
+    assert_eq!(written[0].label(), Label::Hold);
+    assert_eq!(written[0].target().to_string(), "fiat:overreach");
+    assert_eq!(written[1].label(), Label::Release);
+    assert_eq!(written[1].re(), Some(placed.id()));
+    assert_eq!(written[1].comment(), Some("turned into defeater overreach"));
+}
+
+#[test]
+fn a_defeater_is_not_written_on_a_block_the_page_showed_as_it_no_longer_reads() {
+    // Arrange: the page showed the leaf; it was edited since.
+    let storage = project(2, ARGUMENT);
+    let shown = hash_of(&storage, "leaf").to_string();
+    storage.put(
+        Path::new(PROJECT).join("argument").join("a.inka"),
+        ARGUMENT.replace("taken as given", "taken as given, more or less"),
+    );
+    let before = every_content(&storage);
+
+    // Act
+    let response = wire::decide_with(
+        &reading_of(&storage),
+        Path::new(PROJECT),
+        "carol",
+        None,
+        DecisionRequest {
+            target: Some("leaf".to_owned()),
+            view_hash: Some(shown),
+            side: Some(Side::Pro),
+            decision: raise_asked(None),
+        },
+        instant(1),
+    );
+
+    // Assert
+    assert_eq!(response, DecisionResponse::Changed);
+    assert_eq!(every_content(&storage), before);
+}
+
+/// A storage whose every write fails having left the source as it made it:
+/// what a crash of the putting back leaves.
+struct LeavesTheSource<'s>(&'s InMemory);
+
+impl ReadText for LeavesTheSource<'_> {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        self.0.read(path)
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<inka_core::storage::Entry>> {
+        self.0.list(dir)
+    }
+}
+
+impl inka_core::storage::Storage for LeavesTheSource<'_> {
+    type State = inka_core::storage::ReadState;
+
+    fn state(&self) -> Self::State {
+        self.0.state()
+    }
+
+    fn write(
+        &self,
+        _: &Self::State,
+        files: &[inka_core::storage::FileWrite<'_>],
+    ) -> Result<(), inka_core::storage::WriteError> {
+        let source = Path::new(PROJECT).join("argument").join("a.inka");
+        Err(inka_core::storage::WriteError::Left {
+            path: files
+                .last()
+                .map_or_else(|| source.clone(), |file| file.path.to_owned()),
+            source: std::io::Error::other("the disk is full"),
+            left: vec![source],
+            changed: Vec::new(),
+            unread: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn a_defeater_whose_write_failed_part_way_is_answered_with_what_it_left_and_what_to_do() {
+    // Arrange
+    let storage = project(2, ARGUMENT);
+    let reading = reading_of(&storage);
+    let request = DecisionRequest {
+        target: Some("leaf".to_owned()),
+        view_hash: Some(hash_of(&storage, "leaf").to_string()),
+        side: Some(Side::Pro),
+        decision: raise_asked(None),
+    };
+
+    // Act
+    let response = wire::decide_with(
+        &LeavesTheSource(&reading),
+        Path::new(PROJECT),
+        "carol",
+        None,
+        request,
+        instant(1),
+    );
+
+    // Assert: the note `inka review` prints, from the same words.
+    let DecisionResponse::Failed { message, note } = &response else {
+        panic!("the write failed: {response:?}");
+    };
+    assert!(message.contains("the disk is full"), "{message}");
+    let note = note.as_deref().expect("a note");
+    assert!(
+        note.starts_with(
+            "note: the source was left as this write made it, with the defeater `overreach` in it"
+        ),
+        "{note}"
+    );
+    assert!(
+        note.contains("inka review --path project --as carol --list"),
+        "{note}"
     );
 }

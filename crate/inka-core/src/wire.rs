@@ -51,6 +51,9 @@ use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
 use crate::view::{ArgumentView, Mode};
 
 /// What one request for a project answers with.
+// One page is made for each request and serialized at once: that the answer
+// with an argument is larger than the one without costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -101,6 +104,48 @@ pub struct Snapshot {
     pub failing_holds: Option<Vec<FailingHold>>,
     /// Suspicions raised while loading; the argument stands despite them.
     pub warnings: Vec<Finding>,
+    /// The phases the `until:` of a defeater written from a review may
+    /// name, and those it may not. Only a project of format 2 has them: the
+    /// key is left out of the JSON for a project of format 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub deadlines: Option<Deadlines>,
+}
+
+/// The phases a new defeater's `until:` may name, as `inka review` offers
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Deadlines {
+    /// The phases from the current one on, in their order, whose name an
+    /// `until:` can be written with. None of them is offered too.
+    pub offered: Vec<String>,
+    /// The phases the project is past: a deadline there would have passed.
+    pub passed: Vec<String>,
+    /// The phases from the current one on whose name an `until:` cannot be
+    /// written with.
+    pub unnamable: Vec<String>,
+}
+
+impl Deadlines {
+    /// The deadlines of a project whose phases are `phases`.
+    #[must_use]
+    pub fn of(phases: &crate::manifest::PhasesSection) -> Self {
+        let current = phases
+            .order
+            .iter()
+            .position(|phase| *phase == phases.current)
+            .unwrap_or(0);
+        let (offered, unnamable) = phases.order[current..]
+            .iter()
+            .cloned()
+            .partition(|phase| crate::format::names_a_deadline(phase));
+        Self {
+            offered,
+            passed: phases.order[..current].to_vec(),
+            unnamable,
+        }
+    }
 }
 
 /// A hold that has not been released and fails the overall result.
@@ -367,6 +412,11 @@ pub struct HoldData {
     /// Whether it was placed on the local view the node has now: its text
     /// is then the node's own, and need not be read twice.
     pub same_as_now: bool,
+    /// Why its comment cannot be the text of a defeater written from it
+    /// (Turn into defeater), which then starts empty. Left out when it can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub comment_not_text: Option<String>,
 }
 
 /// The verdict `inka eval` gives a node.
@@ -601,6 +651,62 @@ pub enum DecisionData {
         hold: String,
         comment: Option<String>,
     },
+    /// Writes a defeater with the id `id` and the text `description` on the
+    /// target, directly after its block and in its `defeaters:`, with the
+    /// reviewer's hold on it: Raise defeater on a node of the pro side,
+    /// Answer defeater on one of the con side. With `from_hold`, the hold
+    /// with that record identifier is released in the same step: Turn into
+    /// defeater. `until` is the phase of its `until:`, when it has one.
+    /// Format 2 only.
+    Raise {
+        id: String,
+        description: String,
+        #[serde(default)]
+        until: Option<String>,
+        #[serde(default)]
+        from_hold: Option<String>,
+    },
+}
+
+/// A text a page is writing for a new block, to be shown as the block
+/// would read.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PreviewRequest {
+    /// The text as typed, `{$name}` and all.
+    pub text: String,
+}
+
+/// A text written for a new block, as the block would read: what the form
+/// of a defeater previews.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Preview {
+    /// The text with every `{$name}` replaced by the value of the project,
+    /// in the form a local view shows.
+    Rendered { text: String },
+    /// The text names values the project does not define, each said as
+    /// `inka check` says it.
+    Undefined { messages: Vec<String> },
+    /// The project's values could not be read, and why.
+    Failed { message: String },
+}
+
+/// `request`'s text as a block of the project at `project_dir` would read
+/// (see [`crate::project::render_text`]). Reads the manifest and the values
+/// files, and writes nothing.
+#[must_use]
+pub fn preview(project_dir: &Path, request: &PreviewRequest) -> Preview {
+    match crate::project::render_text(project_dir, &DiskText, &request.text) {
+        Ok(text) => Preview::Rendered { text },
+        Err(crate::project::RenderTextError::Undefined(messages)) => {
+            Preview::Undefined { messages }
+        }
+        Err(crate::project::RenderTextError::Values(error)) => Preview::Failed {
+            message: error.to_string(),
+        },
+    }
 }
 
 /// What became of a decision.
@@ -617,6 +723,11 @@ pub enum DecisionResponse {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(optional))]
         records: Option<Vec<String>>,
+        /// The defeaters written into the argument, `<kind>:<id>`: the one a
+        /// Raise wrote. Left out for every other decision.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        defeaters: Option<Vec<String>>,
     },
     /// The project is no longer what was on screen: the target's content
     /// has another hash than the request names, or a file the decision was
@@ -638,7 +749,15 @@ pub enum DecisionResponse {
         comment_required: Option<bool>,
     },
     /// The decision was sound but the record could not be stored.
-    Failed { message: String },
+    Failed {
+        message: String,
+        /// What a write of a defeater that failed part-way has left behind
+        /// and what to do, as `inka review` says it: in a project of format
+        /// 2, when not all of the write was put back. Left out otherwise.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        note: Option<String>,
+    },
 }
 
 /// Records the decision a page asked for, as `inka review` would: through the
@@ -702,6 +821,13 @@ pub fn decide_with<S: Storage>(
         Ok(asked) => asked,
         Err(message) => return refused(message),
     };
+    // A defeater a decision writes is named in the answer, and so is what
+    // its write left behind when it failed part-way.
+    let raising = match &operation {
+        Operation::Raise(raise) => Some(raise.clone()),
+        _ => None,
+    };
+    let raised = raising.as_ref().map(|raise| raise.id.clone());
     let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
@@ -734,6 +860,7 @@ pub fn decide_with<S: Storage>(
         timestamp,
     ) {
         Ok(written) => DecisionResponse::Recorded {
+            defeaters: raised.map(|id| vec![format!("{}:{id}", Mode::Fiat.name())]),
             records: match written {
                 records::Records::V1(_) => None,
                 records::Records::V2(written) => Some(
@@ -749,8 +876,14 @@ pub fn decide_with<S: Storage>(
             | DecideError::SideChanged { .. }
             | DecideError::Store(StoreError::Changed { .. }),
         ) => DecisionResponse::Changed,
-        Err(DecideError::Store(error)) => DecisionResponse::Failed {
-            message: error.to_string(),
+        Err(error @ DecideError::Store(_)) => DecisionResponse::Failed {
+            note: raising.as_ref().and_then(|raise| {
+                crate::defeater_notes::left_by(&error, raise, &approvals_dir, project_dir, approver)
+            }),
+            message: match error {
+                DecideError::Store(error) => error.to_string(),
+                other => other.to_string(),
+            },
         },
         Err(error @ DecideError::Refused(Refusal::CommentRequiredAgain { .. })) => {
             DecisionResponse::Refused {
@@ -834,6 +967,18 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), Strin
             to: target,
             comment,
         },
+        DecisionData::Raise {
+            id,
+            description,
+            until,
+            from_hold,
+        } => Operation::Raise(review::Raise {
+            on: target,
+            id,
+            description,
+            until,
+            from_hold: from_hold.as_deref().map(hold_named).transpose()?,
+        }),
         DecisionData::Release { .. } => unreachable!("a release was answered above"),
     };
     Ok((
@@ -983,6 +1128,7 @@ pub(crate) fn snapshot(
         failing_holds: Some(failing_holds(view, evaluation, reviewed, targets))
             .filter(|holds| !holds.is_empty()),
         warnings: warning_findings(source_map, warnings),
+        deadlines: (view.format == Format::V2).then(|| Deadlines::of(&argument.manifest.phases)),
     }
 }
 
@@ -1097,6 +1243,8 @@ fn holds_on(
             tags: hold.tags.clone(),
             without_target: !reviewed.targets.contains(&hold.target),
             same_as_now: now.is_some() && reviewed.hashes.get(&hold.id).copied() == now,
+            comment_not_text: crate::defeater_notes::comment_not_text(&hold.comment)
+                .map(str::to_owned),
         })
         .collect()
 }
@@ -2109,6 +2257,8 @@ mod tests {
         Session::export_all(&config).expect("the session types export");
         DecisionRequest::export_all(&config).expect("the request types export");
         DecisionResponse::export_all(&config).expect("the response types export");
+        PreviewRequest::export_all(&config).expect("the preview request types export");
+        Preview::export_all(&config).expect("the preview types export");
         // The generator leaves spaces at line ends; the repository's hooks
         // would strip them and put the files out of date.
         let fresh: BTreeMap<String, String> = typescript_files(fresh_dir.path())

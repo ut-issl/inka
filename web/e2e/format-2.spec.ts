@@ -28,7 +28,14 @@ test('a node is taken in order: the judgement, then the hold, then the accept', 
   // Step 1: the side and the words of a node of the pro side.
   await expect(page.getByRole('article').locator('header')).toContainText('pro')
   const decision = page.getByRole('group', { name: 'Decision' })
-  await expect(decision.getByRole('button')).toHaveText(['Accept', 'Place hold', 'Abstain', 'Skip judgement', 'Skip target'])
+  await expect(decision.getByRole('button')).toHaveText([
+    'Accept',
+    'Place hold',
+    'Abstain',
+    'Raise defeater',
+    'Skip judgement',
+    'Skip target',
+  ])
   await decision.getByRole('button', { name: 'Accept' }).click()
 
   // Steps 3 and 4: bob's hold, with what it says, released with a reason.
@@ -56,4 +63,22 @@ test('a hold placed with its reason is recorded at once', async ({ page }) => {
   await decision.getByRole('button', { name: 'Place hold' }).click()
 
   await expect(page.getByText('Recorded place hold of objective:root.')).toBeVisible()
+})
+
+test('a defeater written from the browser is in the argument, and the judgement is offered again', async ({
+  page,
+}) => {
+  await page.goto('/#/review/ground')
+
+  await page.getByRole('button', { name: 'Raise defeater' }).click()
+  const form = page.getByRole('group', { name: 'Raise defeater' })
+  await form.getByLabel('Id of the defeater').fill('overreach')
+  await form.getByLabel('Text').fill('The ground is **not** given.')
+  await expect(form.getByRole('region', { name: 'Preview' }).locator('strong')).toHaveText('not')
+  await form.getByRole('button', { name: 'Write defeater' }).click()
+
+  await expect(page.getByText('Wrote defeater fiat:overreach on fiat:ground.')).toBeVisible()
+  // The local view has the defeater in it, and the judgement is asked on it.
+  await expect(page.getByRole('list', { name: 'defeaters' })).toContainText('The ground is')
+  await expect(page.getByRole('region', { name: 'Judgement' })).toBeVisible()
 })

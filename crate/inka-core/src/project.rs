@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use crate::ast::Block;
+use crate::ast::{Block, Description};
 use crate::evidence::{EvidenceError, EvidenceSet, load_files};
 use crate::format::format_source;
 use crate::interpolate::{RenderedDescription, interpolate};
@@ -24,7 +24,7 @@ use crate::manifest::{
     Format, Manifest, ManifestError, VersionMismatch, parse_manifest, require_running_version,
 };
 use crate::parser::{Parse, parse};
-use crate::source::{Error, SourceMap, Warning};
+use crate::source::{Error, SourceMap, Span, Warning};
 use crate::storage::{DiskText, Entry, EntryKind, ReadText};
 use crate::values::{ValuesError, load_values};
 
@@ -157,6 +157,57 @@ pub fn load_project_with(project_dir: &Path, reader: &dyn ReadText) -> LoadOutco
         _ => Vec::new(),
     };
     LoadOutcome { warnings, result }
+}
+
+/// Why a text written for a block cannot be shown as the block would read.
+#[derive(Debug)]
+pub enum RenderTextError {
+    /// The text names values the project does not define: one message for
+    /// each, as `inka check` says it.
+    Undefined(Vec<String>),
+    /// The manifest or the values files do not load: what the project would
+    /// put in the text is not known.
+    Values(LoadError),
+}
+
+/// `text`, written as the description of a new block of the project at
+/// `project_dir`, as the block would read once it is in the argument: every
+/// `{$name}` replaced by the value of the project, and put in the canonical
+/// form a local view shows. Only the manifest and the values files are read.
+///
+/// # Errors
+///
+/// [`RenderTextError::Undefined`] when the text names a value the project
+/// does not define, and [`RenderTextError::Values`] when the manifest or
+/// the values do not load.
+pub fn render_text(
+    project_dir: &Path,
+    reader: &dyn ReadText,
+    text: &str,
+) -> Result<String, RenderTextError> {
+    let manifest = load_manifest(project_dir, reader).map_err(RenderTextError::Values)?;
+    let values = load_values(project_dir, &manifest.values.files, reader)
+        .map_err(|error| RenderTextError::Values(error.into()))?;
+    // The text is not in a file: it is given a place of its own, so that
+    // what is said of a name is said of it.
+    let mut source_map = SourceMap::new();
+    let file_id = source_map.add_file(PathBuf::from("(the text written)"), text.to_owned());
+    let description = Description {
+        raw: text.to_owned(),
+        info: None,
+        fence_length: 3,
+        span: Span {
+            file_id,
+            start: 0,
+            end: text.len(),
+        },
+    };
+    match interpolate(&description, &values) {
+        Ok(rendered) => Ok(crate::normalize::description(rendered.rendered())),
+        Err(errors) => Err(RenderTextError::Undefined(
+            errors.into_iter().map(|error| error.message).collect(),
+        )),
+    }
 }
 
 fn experimental_format_warning(format: Format) -> Warning {
