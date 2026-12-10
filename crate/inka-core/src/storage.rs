@@ -2690,6 +2690,21 @@ mod tests {
         assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n{}\n");
     }
 
+    /// What a test of the group of a replaced file does where the user
+    /// running it is in one group only, and so cannot put a file in another:
+    /// it is skipped, unless `INKA_REQUIRE_SECOND_GROUP` is `1`, as CI sets it
+    /// on Linux and macOS, where it fails instead so that it cannot pass
+    /// without having run.
+    #[cfg(unix)]
+    fn without_a_second_group() {
+        assert!(
+            std::env::var_os("INKA_REQUIRE_SECOND_GROUP").is_none_or(|required| required != "1"),
+            "INKA_REQUIRE_SECOND_GROUP=1, and the user running the tests is in one group only: \
+             the test of the group of a replaced file needs a second group of the user's"
+        );
+        eprintln!("skipped: the user running the tests is in one group only");
+    }
+
     /// A group the running user is a member of other than the group `path`
     /// is in, when there is one: `id -G` lists them, on Linux and macOS alike.
     #[cfg(unix)]
@@ -2716,8 +2731,7 @@ mod tests {
         let record = dir.path().join("approvals/iwata.jsonl");
         let Some(group) = another_group_of_mine(&record) else {
             // A user in one group alone cannot put a file in another.
-            eprintln!("skipped: the user running the tests is in one group only");
-            return;
+            return without_a_second_group();
         };
         std::os::unix::fs::chown(&record, None, Some(group)).expect("the group is given");
         let storage = WorkingTree::new(dir.path());
@@ -2745,8 +2759,7 @@ mod tests {
         let record = dir.path().join("approvals/iwata.jsonl");
         let before = fs::read(&record).expect("the file reads");
         let Some(group) = another_group_of_mine(&record) else {
-            eprintln!("skipped: the user running the tests is in one group only");
-            return;
+            return without_a_second_group();
         };
         std::os::unix::fs::chown(&record, None, Some(group)).expect("the group is given");
         let refused = |_: &fs::File, _: u32| Err(io::Error::from(io::ErrorKind::PermissionDenied));
