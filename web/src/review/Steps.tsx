@@ -18,6 +18,7 @@
 
 import { type RefObject, useEffect, useId, useRef, useState } from 'react'
 
+import { PREVIEW_URL } from '../config'
 import type { DecisionData } from '../generated/DecisionData'
 import type { DecisionResponse } from '../generated/DecisionResponse'
 import type { HoldData } from '../generated/HoldData'
@@ -35,6 +36,7 @@ import {
   targetOf,
   type Judgement,
 } from '../model/format2'
+import { previewText } from '../model/session'
 import { neutralize } from '../text/neutralize'
 import { DefeaterForm } from './DefeaterForm'
 import { HoldCard } from './HoldText'
@@ -346,6 +348,7 @@ export function Steps({
           deadlines={snapshot.deadlines ?? { offered: [], passed: [], unnamable: [] }}
           onWrite={(written) => raise(written, from)}
           onCancel={() => setWriting(null)}
+          resolve={(text) => previewText(PREVIEW_URL, reviewer, text)}
         />
       </section>
     )

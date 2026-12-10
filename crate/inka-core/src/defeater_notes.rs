@@ -17,6 +17,10 @@ use crate::shell;
 /// A comment is plain text, and the text of a block is not: `{$name}` in it
 /// is read as the name of a value, so the defeater would not say what the
 /// hold said. Such a comment is not taken; the reviewer types the text.
+///
+/// The check is conservative: any `{$` leaves the comment out, also one
+/// that is not the name of a value, such as `{$}`, which a block reads as it
+/// is.
 #[must_use]
 pub fn comment_not_text(comment: &str) -> Option<&'static str> {
     comment.contains("{$").then_some(

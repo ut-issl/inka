@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useMemo, useState } from 'react'
 import { MemoryRouter, Route, Routes } from 'react-router'
@@ -230,6 +230,63 @@ describe('a defeater written from the review', () => {
     expect(
       screen.getByText('note: the source was left as this write made it, with the defeater `overreach` in it'),
     ).toBeInTheDocument()
+  })
+
+  test('previews a text that names values as the block will read, with the values the core puts in', async () => {
+    // Arrange: the server reads `{$mass}` as the project defines it.
+    const user = userEvent.setup()
+    const fetcher = answers({ outcome: 'rendered', text: 'The mass is **12 kg**.' })
+    render(<Harness pages={[page(FIRST)]} />)
+    await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
+
+    // Act
+    await user.type(screen.getByLabelText('Text'), 'The mass is **{{$mass}**.')
+
+    // Assert: the preview has the value, not the name.
+    const preview = screen.getByRole('region', { name: 'Preview' })
+    await waitFor(() => expect(preview.querySelector('strong')).toHaveTextContent('12 kg'))
+    expect(preview).not.toHaveTextContent('{$mass}')
+    const [url, init] = fetcher.mock.calls.at(-1) as [string, RequestInit]
+    expect(url).toBe('./api/preview')
+    expect(JSON.parse(init.body as string)).toEqual({ text: 'The mass is **{$mass}**.' })
+  })
+
+  test('says of a name the project does not define what the core says, in the preview', async () => {
+    const user = userEvent.setup()
+    answers({ outcome: 'undefined', messages: ['undefined variable `volume`'] })
+    render(<Harness pages={[page(FIRST)]} />)
+    await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
+
+    await user.type(screen.getByLabelText('Text'), 'the {{$volume}')
+
+    const preview = screen.getByRole('region', { name: 'Preview' })
+    await waitFor(() => expect(preview).toHaveTextContent('undefined variable `volume`'))
+  })
+
+  test('previews a text that names no value as it is, asking nothing', async () => {
+    const user = userEvent.setup()
+    const fetcher = answers()
+    render(<Harness pages={[page(FIRST)]} />)
+    await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
+
+    await user.type(screen.getByLabelText('Text'), 'plain **text**')
+    await new Promise((settle) => setTimeout(settle, 300))
+
+    expect(screen.getByRole('region', { name: 'Preview' }).querySelector('strong')).toHaveTextContent('text')
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  test.each(PAYLOADS)('shows %s as text in a preview the core read', async (_name, payload) => {
+    const user = userEvent.setup()
+    answers({ outcome: 'undefined', messages: [payload] })
+    render(<Harness pages={[page(FIRST)]} />)
+    await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
+
+    await user.type(screen.getByLabelText('Text'), 'the {{$volume}')
+
+    const preview = screen.getByRole('region', { name: 'Preview' })
+    await waitFor(() => expect(preview.textContent).toContain(payload.split('\n')[0]))
+    expectInert(preview)
   })
 
   test('a defeater of a node of the con side is an answer', () => {

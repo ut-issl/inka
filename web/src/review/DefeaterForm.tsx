@@ -2,7 +2,10 @@
  * The form a defeater is written in from a review: Raise defeater, Answer
  * defeater and Turn into defeater, as `inka review` asks for one — the id of
  * the new block, its text, and the phase of its `until:` — with a preview of
- * the text as the local view will render it.
+ * the text as the local view will render it. A text with `{$` in it may name
+ * values: the core puts them in, as it will in the block, and says of a name
+ * the project does not define what `inka check` says; any other text is
+ * previewed here as it is.
  *
  * The block is a `fiat`; nothing else about it is asked. The phases offered
  * are the ones the page carries: from the current one on, whose names an
@@ -11,10 +14,11 @@
  * keeps what was typed.
  */
 
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
 import { Markdown } from '../components/Markdown'
 import type { Deadlines } from '../generated/Deadlines'
+import type { Preview } from '../generated/Preview'
 import { neutralize } from '../text/neutralize'
 
 interface Props {
@@ -29,9 +33,14 @@ interface Props {
   readonly deadlines: Deadlines
   readonly onWrite: (written: { id: string; description: string; until: string | null }) => Promise<void>
   readonly onCancel: () => void
+  /** Asks the core how a text that may name values would read as a block. */
+  readonly resolve?: (text: string) => Promise<Preview>
 }
 
-export function DefeaterForm({ name, on, initial = '', note, deadlines, onWrite, onCancel }: Props) {
+/** How long typing rests before a text that may name values is sent to be read. */
+const SETTLE_MS = 250
+
+export function DefeaterForm({ name, on, initial = '', note, deadlines, onWrite, onCancel, resolve }: Props) {
   const [id, setId] = useState('')
   const [description, setDescription] = useState(initial)
   const [until, setUntil] = useState('')
@@ -42,6 +51,27 @@ export function DefeaterForm({ name, on, initial = '', note, deadlines, onWrite,
   const previewId = useId()
   const named = id.trim()
   const text = description.trim()
+
+  // A text that may name values is read by the core once typing rests; until
+  // the first answer it is previewed as it is, and then as the last answer
+  // has it.
+  const mayNameValues = resolve !== undefined && text.includes('{$')
+  const [read, setRead] = useState<Preview | null>(null)
+  const resolveNow = useRef(resolve)
+  resolveNow.current = resolve
+  useEffect(() => {
+    if (!mayNameValues) return
+    let live = true
+    const timer = setTimeout(() => {
+      void resolveNow.current?.(text).then((answer) => {
+        if (live) setRead(answer)
+      })
+    }, SETTLE_MS)
+    return () => {
+      live = false
+      clearTimeout(timer)
+    }
+  }, [mayNameValues, text])
 
   const write = async () => {
     setBusy(true)
@@ -77,7 +107,21 @@ export function DefeaterForm({ name, on, initial = '', note, deadlines, onWrite,
         <p id={previewId} className="decision__label">
           Preview
         </p>
-        {text === '' ? <p className="decision__hint">Nothing is typed yet.</p> : <Markdown text={text} />}
+        {text === '' ? (
+          <p className="decision__hint">Nothing is typed yet.</p>
+        ) : !mayNameValues || read === null ? (
+          <Markdown text={text} />
+        ) : read.outcome === 'rendered' ? (
+          <Markdown text={read.text} />
+        ) : read.outcome === 'undefined' ? (
+          read.messages.map((message) => (
+            <p key={message} className="decision__hint">
+              {neutralize(message)}
+            </p>
+          ))
+        ) : (
+          <p className="decision__hint">{neutralize(read.message)}</p>
+        )}
       </section>
       {deadlines.passed.length > 0 ? (
         <p className="decision__hint">

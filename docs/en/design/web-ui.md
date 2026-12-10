@@ -289,10 +289,13 @@ decision: the same approver, and a current view of the block being written next 
 - The page asks what `inka review` asks: the id of the new block, its text, and the phase of its `until:`,
   chosen among the phases the page carries for it — those from the current one on whose names an `until:` can
   be written with — or none. The block is a `fiat`. The text is shown beside the form as the local view will
-  render it.
-- Turn into defeater starts from the comment of the hold as the text, unless the comment has `{$` in it, which
-  the text of a block reads as the name of a value: the page then says so and the text is typed. Which comment
-  can be the text, and why one cannot, is the core's to say, for the terminal and the page alike.
+  render it: a text with `{$` in it is read by the core, which puts in the values of the project as it will in
+  the block, and says of a name the project does not define what `inka check` says; any other text is shown as
+  it is typed.
+- Turn into defeater starts from the comment of the hold as the text, unless the comment has `{$` in it: the
+  page then says so and the text is typed. The check is conservative: the text of a block reads `{$name}` as
+  the name of a value, and other text with `{$`, such as `{$}`, as it is, but any comment with `{$` is left out.
+  Which comment can be the text, and why one cannot, is the core's to say, for the terminal and the page alike.
 - A defeater the rules refuse — an id that is taken, say — writes nothing; the page says why, keeps what was
   typed, and reads the project again, saying so when the block now reads differently. The text may have blank
   lines; only its ends are trimmed. A defeater written is not put next into the walk.

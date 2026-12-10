@@ -59,7 +59,9 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use inka_core::project::version_mismatch;
 use inka_core::storage::DiskText;
-use inka_core::wire::{self, DecisionRequest, DecisionResponse, Page, ReviewerSession, Session};
+use inka_core::wire::{
+    self, DecisionRequest, DecisionResponse, Page, PreviewRequest, ReviewerSession, Session,
+};
 use tokio::net::TcpListener;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -75,6 +77,11 @@ const SESSION_PATH: &str = "/api/session";
 
 /// Path a decision is posted to; routed only on a recording server.
 const DECISIONS_PATH: &str = "/api/decisions";
+
+/// Path the text of a defeater being written is posted to, to be shown as
+/// its block would read; routed only on a recording server, which alone
+/// offers the form.
+const PREVIEW_PATH: &str = "/api/preview";
 
 /// The port a browser leaves out of `Host` and `Origin`.
 const DEFAULT_HTTP_PORT: u16 = 80;
@@ -423,6 +430,7 @@ fn routes(app: App, assets: Assets) -> Router {
     let api = match &app.recording {
         Some(recording) => api
             .route(DECISIONS_PATH, post(decide))
+            .route(PREVIEW_PATH, post(preview))
             .layer(middleware::from_fn_with_state(recording.clone(), guard)),
         None => api,
     };
@@ -497,6 +505,18 @@ async fn decide(State(app): State<App>, Json(request): Json<DecisionRequest>) ->
         DecisionResponse::Failed { .. } => StatusCode::INTERNAL_SERVER_ERROR,
     };
     (status, Json(response)).into_response()
+}
+
+/// Shows a text written for a new block as the block would read. It writes
+/// nothing; it is routed with the decisions, behind [`guard`], since only a
+/// page that can write a defeater has a text to show.
+async fn preview(State(app): State<App>, Json(request): Json<PreviewRequest>) -> Response {
+    let outcome =
+        tokio::task::spawn_blocking(move || wire::preview(&app.project_dir, &request)).await;
+    match outcome {
+        Ok(preview) => ([(header::CACHE_CONTROL, "no-store")], Json(preview)).into_response(),
+        Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
 }
 
 /// Lets a request through to a recording server's API only if it is
@@ -1343,6 +1363,57 @@ mod tests {
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert!(body_of(response).await.contains("\"changed\""));
         assert_eq!(records(dir.path()), Vec::<serde_json::Value>::new());
+    }
+
+    #[tokio::test]
+    async fn a_text_being_written_is_shown_with_the_values_of_the_project_and_writes_nothing() {
+        // Arrange: a project with a value.
+        let dir = project();
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = [\"values.toml\"]\n",
+        )
+        .expect("the manifest is written");
+        std::fs::write(dir.path().join("values.toml"), "mass = \"12 kg\"\n")
+            .expect("the values are written");
+        let ask = |text: &str| {
+            let app = recording(dir.path());
+            let body = serde_json::json!({ "text": text }).to_string();
+            async move {
+                let response = send(app, Method::POST, PREVIEW_PATH, &OWN_PAGE, Some(&body)).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                serde_json::from_str::<serde_json::Value>(&body_of(response).await)
+                    .expect("the preview is JSON")
+            }
+        };
+
+        // Act / Assert: a value is put in, as the block would read.
+        assert_eq!(
+            ask("The mass is {$mass}.\n").await,
+            serde_json::json!({"outcome": "rendered", "text": "The mass is 12 kg."})
+        );
+        // `{$}` is text, not the name of a value.
+        assert_eq!(
+            ask("costs {$} and {$mass}").await,
+            serde_json::json!({"outcome": "rendered", "text": "costs {$} and 12 kg"})
+        );
+        // A name the project does not define is said as `inka check` says it.
+        assert_eq!(
+            ask("the {$volume}").await,
+            serde_json::json!({"outcome": "undefined", "messages": ["undefined variable `volume`"]})
+        );
+        assert_eq!(records(dir.path()), Vec::<serde_json::Value>::new());
+
+        // A read-only server offers no form, and no preview.
+        let response = send(
+            read_only(dir.path(), Assets::None),
+            Method::POST,
+            PREVIEW_PATH,
+            &[("host", HOST)],
+            Some(r#"{"text":"x"}"#),
+        )
+        .await;
+        assert!(!response.status().is_success());
     }
 
     #[tokio::test]

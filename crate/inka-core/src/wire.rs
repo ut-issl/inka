@@ -668,6 +668,47 @@ pub enum DecisionData {
     },
 }
 
+/// A text a page is writing for a new block, to be shown as the block
+/// would read.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct PreviewRequest {
+    /// The text as typed, `{$name}` and all.
+    pub text: String,
+}
+
+/// A text written for a new block, as the block would read: what the form
+/// of a defeater previews.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum Preview {
+    /// The text with every `{$name}` replaced by the value of the project,
+    /// in the form a local view shows.
+    Rendered { text: String },
+    /// The text names values the project does not define, each said as
+    /// `inka check` says it.
+    Undefined { messages: Vec<String> },
+    /// The project's values could not be read, and why.
+    Failed { message: String },
+}
+
+/// `request`'s text as a block of the project at `project_dir` would read
+/// (see [`crate::project::render_text`]). Reads the manifest and the values
+/// files, and writes nothing.
+#[must_use]
+pub fn preview(project_dir: &Path, request: &PreviewRequest) -> Preview {
+    match crate::project::render_text(project_dir, &DiskText, &request.text) {
+        Ok(text) => Preview::Rendered { text },
+        Err(crate::project::RenderTextError::Undefined(messages)) => {
+            Preview::Undefined { messages }
+        }
+        Err(crate::project::RenderTextError::Values(error)) => Preview::Failed {
+            message: error.to_string(),
+        },
+    }
+}
+
 /// What became of a decision.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -2216,6 +2257,8 @@ mod tests {
         Session::export_all(&config).expect("the session types export");
         DecisionRequest::export_all(&config).expect("the request types export");
         DecisionResponse::export_all(&config).expect("the response types export");
+        PreviewRequest::export_all(&config).expect("the preview request types export");
+        Preview::export_all(&config).expect("the preview types export");
         // The generator leaves spaces at line ends; the repository's hooks
         // would strip them and put the files out of date.
         let fresh: BTreeMap<String, String> = typescript_files(fresh_dir.path())

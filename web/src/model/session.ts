@@ -11,6 +11,8 @@
 import type { DecisionData } from '../generated/DecisionData'
 import type { DecisionRequest } from '../generated/DecisionRequest'
 import type { DecisionResponse } from '../generated/DecisionResponse'
+import type { Preview } from '../generated/Preview'
+import type { PreviewRequest } from '../generated/PreviewRequest'
 import type { Side } from '../generated/Side'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Session } from '../generated/Session'
@@ -82,6 +84,24 @@ async function send(url: string, reviewer: ReviewerSession, request: DecisionReq
   } catch {
     const body = await response.text().catch(() => '')
     return { outcome: 'failed', message: body.trim() || `the server answered ${response.status}` }
+  }
+}
+
+/**
+ * Asks the server how `written`, the text of a defeater being written, would
+ * read as a block of the project: its values put in by the core. Never
+ * throws: a request that could not be made is a `failed` preview.
+ */
+export async function previewText(url: string, reviewer: ReviewerSession, written: string): Promise<Preview> {
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Inka-Session': reviewer.token },
+      body: JSON.stringify({ text: written } satisfies PreviewRequest),
+    })
+    return (await response.json()) as Preview
+  } catch (error) {
+    return { outcome: 'failed', message: `could not reach the server: ${text(error)}` }
   }
 }
 
