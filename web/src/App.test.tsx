@@ -104,15 +104,52 @@ describe('App', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
 
-    // While the session has not answered, the walk is not pinned to a target.
+    // While the session has not answered, the walk is not pinned to a
+    // target, nothing says the server records as nobody, and nothing is offered.
     await new Promise((settle) => setTimeout(settle, 20))
     expect(window.location.hash).toBe('#/review')
+    expect(screen.queryByText(/started without --as/)).not.toBeInTheDocument()
+    expect(screen.queryByText('read-only')).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Decision' })).not.toBeInTheDocument()
 
     // Act
     answerSession()
 
-    // Assert: the hold comes first.
+    // Assert: the hold comes first, and who records is said.
     await waitFor(() => expect(window.location.hash).toBe('#/review/hold/sha256%3Aff'))
+    expect(screen.getByRole('banner')).toHaveTextContent('recording as iwata')
+    expect(screen.queryByText(/started without --as/)).not.toBeInTheDocument()
+  })
+
+  test.each([
+    ['format 2', true],
+    ['format 1', false],
+  ])('says a server of %s records as nobody once it has said so', async (_format, format2) => {
+    window.location.hash = ''
+    const built = snapshot([node('a', { mode: 'objective', root: true })])
+    if (format2) built.nodes[0]!.side = 'pro'
+    let answerSession: () => void = () => {}
+    const session = new Promise<Response>((settle) => {
+      answerSession = () => settle(Response.json({ reviewer: null }))
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        String(url).includes('session') ? session : Promise.resolve(Response.json({ kind: 'argument', ...built })),
+      ),
+    )
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+
+    // Before the answer, a page of format 2 says nothing of it; one of
+    // format 1 says read-only, as it always did.
+    if (format2) expect(screen.queryByText('read-only')).not.toBeInTheDocument()
+    else expect(screen.getByText('read-only')).toBeInTheDocument()
+
+    answerSession()
+
+    await waitFor(() => expect(screen.getByText('read-only')).toBeInTheDocument())
+    if (format2) expect(screen.getByText(/This server was started without --as/)).toBeInTheDocument()
   })
 
   test('shows the findings of a project that does not check, each with where it points', async () => {

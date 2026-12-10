@@ -177,7 +177,8 @@ export function Review2({
     <div className="review">
       <Sidebar snapshot={snapshot} nodes={nodes} surface="review" currentId={current?.id} />
       <section ref={main} className="review__main" aria-label="Review target">
-        {reviewer === null ? (
+        {/* Said once the server has said it records as nobody, not while it has yet to answer. */}
+        {reviewer === null && sessionKnown ? (
           <p className="notice">This server was started without --as: it records nothing, and offers no operation.</p>
         ) : null}
         <Unregistered ids={snapshot.unregistered ?? []} />

@@ -19,6 +19,7 @@ import type { ReviewerSession } from './generated/ReviewerSession'
 import type { Snapshot } from './generated/Snapshot'
 import { GraphSurface } from './graph/GraphSurface'
 import { useSessionState } from './hooks/useSession'
+import { isFormat2Page } from './model/format2'
 import { usePage } from './hooks/useView'
 import { ReviewSurface } from './review/ReviewSurface'
 
@@ -45,7 +46,7 @@ export function App() {
   return (
     <HashRouter>
       <div className={`shell${readFailure === null ? '' : ' shell--stale'}`}>
-        <Masthead snapshot={state.snapshot} reviewer={reviewer} />
+        <Masthead snapshot={state.snapshot} reviewer={reviewer} sessionKnown={sessionKnown} />
         {/* Only a page of format 2 is kept when it cannot be read again. */}
         {readFailure === null ? null : (
           <p className="notice notice--stale" role="alert">
@@ -82,7 +83,18 @@ export function App() {
  * The surfaces, who decisions are recorded as, and the count `inka eval`
  * prints — always in sight.
  */
-function Masthead({ snapshot, reviewer }: { snapshot: Snapshot; reviewer: ReviewerSession | null }) {
+function Masthead({
+  snapshot,
+  reviewer,
+  sessionKnown,
+}: {
+  snapshot: Snapshot
+  reviewer: ReviewerSession | null
+  sessionKnown: boolean
+}) {
+  // A page of format 2 says who records only once the server has said it; a
+  // page of format 1 is drawn as it always was.
+  const unsaid = !sessionKnown && isFormat2Page(snapshot)
   return (
     <header className="masthead">
       <span className="masthead__name">inka</span>
@@ -99,7 +111,7 @@ function Masthead({ snapshot, reviewer }: { snapshot: Snapshot; reviewer: Review
           <>
             recording as <strong>{reviewer.approver}</strong>
           </>
-        ) : (
+        ) : unsaid ? null : (
           'read-only'
         )}
       </span>
