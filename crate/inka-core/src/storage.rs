@@ -3234,6 +3234,38 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_file_put_back_after_a_failed_write_has_its_content_and_its_group_back() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        // Arrange: the first file of a write is there, in another group of
+        // the user's; the second cannot be replaced.
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let paths = three(dir.path());
+        fs::create_dir_all(paths[0].parent().expect("a directory")).expect("it creates");
+        fs::write(&paths[0], "as it was\n").expect("the file writes");
+        let Some(group) = another_group_of_mine(&paths[0]) else {
+            return without_a_second_group();
+        };
+        std::os::unix::fs::chown(&paths[0], None, Some(group)).expect("the group is given");
+        let on = Faulty::failing(&[(&paths[1], 1)]);
+
+        // Act: the first file is replaced, the second fails, and the first
+        // is put back.
+        replace_all(&writes(&paths, b"new\n"), &on).expect_err("the second cannot be replaced");
+
+        // Assert: its content and its group are as they were.
+        assert_eq!(
+            fs::read_to_string(&paths[0]).expect("the file reads"),
+            "as it was\n"
+        );
+        assert_eq!(
+            fs::metadata(&paths[0]).expect("the file is there").gid(),
+            group
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn a_working_tree_that_put_a_write_back_takes_the_next_conditional_write() {
         use std::os::unix::fs::PermissionsExt as _;
 
