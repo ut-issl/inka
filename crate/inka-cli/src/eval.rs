@@ -129,8 +129,9 @@ enum HistoryCheck {
 /// It names no command that stages, commits, deletes or checks out. Which of
 /// those is safe depends on how git is set up and on what in `records/` is
 /// not committed, and a wrong one stores CRLF lines in a commit or loses a
-/// record. `inka fmt` runs no git, and rewrites the files in place, those git
-/// does not track or ignores among them.
+/// record. `inka fmt` runs git only to read `HEAD`, stages and commits
+/// nothing, and rewrites the files in place, those git does not track or
+/// ignores among them.
 fn line_endings_help(project_dir: &Path) -> String {
     format!(
         "\

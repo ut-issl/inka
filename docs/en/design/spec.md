@@ -820,9 +820,13 @@ record can be written.
     and the stored views, and changes nothing else of them: the file has the
     lines HEAD has again, and those added after them. It writes as every
     other write to the working tree does, under the lock and only if nothing
-    it read has changed, rewrites files git does not track or ignores like
-    the others, and runs no git: nothing is staged or committed. This is not
-    a change to a record line, which stays as it was committed.
+    it read has changed, and rewrites files git does not track or ignores
+    like the others. It runs git only to read HEAD, and stages and commits
+    nothing. A file that HEAD itself holds with a carriage return before a
+    line feed is left as it is: CRLF is what was committed, and the working
+    tree is held to it. When the history cannot be read, every file is given
+    LF line endings. This is not a change to a record line, which stays as
+    it was committed.
   - Files that are no files. What the working tree has at the path of a
     record file or of a stored view and is no regular file — a pipe, a
     device — is not opened, and counts as gone.

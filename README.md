@@ -154,7 +154,8 @@ inka fmt my-argument
 ```
 
 `fmt` takes away the carriage return before each line feed in the record files and changes nothing
-else. It runs no git and commits nothing, and a record you have not committed yet stays in its file.
+else; a file that was committed with CRLF is left as it is. It runs git only to read HEAD, stages
+and commits nothing, and a record you have not committed yet stays in its file.
 Then put the two lines in `.gitattributes` in the project directory, so that git does not convert
 the files again.
 

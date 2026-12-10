@@ -1353,6 +1353,109 @@ fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_wha
     }
 }
 
+/// Gives the file at `path` a carriage return before each line feed.
+fn to_crlf(path: &Path) {
+    let content = fs::read_to_string(path).expect("the file reads");
+    fs::write(path, content.replace('\n', "\r\n")).expect("the file writes");
+}
+
+#[test]
+fn fmt_leaves_a_file_committed_with_crlf_as_it_is_and_gives_the_others_lf() {
+    // Arrange: the records of bob and the stored view committed with CRLF,
+    // as they are, with the conversion off and `-text`; the records of
+    // alice committed with LF, and with CRLF in the working tree alone.
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    write_project(&project);
+    sandbox.accept(&project, "alice", "leaf");
+    sandbox.accept(&project, "bob", "leaf");
+    sandbox.accept(&project, "bob", "other");
+    fs::write(
+        project.join(".gitattributes"),
+        "records/*.jsonl -text\nrecords/views/** -text\n",
+    )
+    .expect("the attributes write");
+    let view = views(&project).remove(0);
+    to_crlf(&sandbox.records("bob"));
+    to_crlf(&view);
+    sandbox.commit("the records, of bob with CRLF");
+    let stored = sandbox.git(
+        &project,
+        &["cat-file", "blob", "HEAD:argued/records/bob.jsonl"],
+    );
+    assert!(stored.contains("\r\n"), "the commit has CRLF");
+    to_crlf(&sandbox.records("alice"));
+    let before = files_under(&project.join("records"));
+    let head = sandbox.git(&project, &["rev-parse", "HEAD"]);
+    let name = |path: &Path| {
+        let below = path.strip_prefix(&project).expect("in the project");
+        let below = below.to_string_lossy().replace('\\', "/");
+        with_native_separators(&format!("./{below}\n"))
+    };
+
+    // Act / Assert: `--check` lists the records of alice alone.
+    sandbox
+        .inka(&project)
+        .args(["fmt", "--check", "."])
+        .assert()
+        .failure()
+        .stdout(name(&sandbox.records("alice")))
+        .stderr("");
+
+    // Act
+    sandbox
+        .inka(&project)
+        .args(["fmt", "."])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+
+    // Assert: the records of alice have LF, the files committed with CRLF
+    // are as they were, nothing was committed, and the evaluation runs.
+    let expected: Vec<(PathBuf, Vec<u8>)> = before
+        .iter()
+        .map(|(path, content)| {
+            if *path == sandbox.records("alice") {
+                (path.clone(), without_crlf(content))
+            } else {
+                (path.clone(), content.clone())
+            }
+        })
+        .collect();
+    assert_eq!(files_under(&project.join("records")), expected);
+    assert_eq!(sandbox.git(&project, &["rev-parse", "HEAD"]), head);
+    let evaluated = sandbox.evaluated();
+    assert!(evaluated.completed(), "{evaluated:?}");
+    assert_eq!(evaluated.stderr, EXPERIMENTAL);
+
+    // Act / Assert: outside a repository every file with CRLF is listed.
+    let outside = sandbox.root().join("outside");
+    fs::create_dir_all(outside.join("argument")).expect("the directories create");
+    for (path, content) in files_under(&project) {
+        let below = path.strip_prefix(&project).expect("in the project");
+        if below.starts_with(".gitattributes") {
+            continue;
+        }
+        let copy = outside.join(below);
+        fs::create_dir_all(copy.parent().expect("a parent")).expect("the directories create");
+        fs::write(copy, content).expect("the copy writes");
+    }
+    to_crlf(&outside.join("records").join("alice.jsonl"));
+    let listed = [
+        name(&sandbox.records("alice")),
+        name(&sandbox.records("bob")),
+        name(&view),
+    ];
+    sandbox
+        .inka(&outside)
+        .args(["fmt", "--check", "."])
+        .assert()
+        .failure()
+        .stdout(listed.concat())
+        .stderr("");
+}
+
 #[test]
 fn when_a_line_is_missing_too_nothing_is_said_of_staging_before_it_is_put_back() {
     // Arrange: a clone made with the conversion on, where the second of the

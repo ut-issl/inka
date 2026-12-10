@@ -119,9 +119,15 @@ bind control_law_ok {
   - The record files are written in the one write of the argument files:
     under the project's lock, and only if nothing that was read has changed.
     A record file appended to after it was read is not overwritten.
-  - Git is not run and nothing is committed. A file git does not track or
-    ignores, and one with lines not committed yet, is rewritten in place like
-    the others.
+  - A file that HEAD itself holds with a carriage return before a line feed
+    is left as it is, and not listed: CRLF is what was committed, and the
+    check against the history holds the working tree to it. Only such files
+    are kept back. When the history cannot be read — outside a git
+    repository, without `git`, with a HEAD that cannot be read — every file
+    is given LF line endings.
+  - Git is run only to read HEAD, and nothing is staged or committed. A file
+    git does not track or ignores, and one with lines not committed yet, is
+    rewritten in place like the others.
   - Symbolic links are followed. A file that several paths lead to is read
     and listed once, by the first of them in sorted order, and a directory
     under `records/views/` is listed once however many links lead to it.

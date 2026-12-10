@@ -9,7 +9,9 @@
 //! In a project of format 2 the record files get their LF line endings back
 //! as well: a carriage return before a line feed, which git's conversion of
 //! line endings writes on checkout, is taken away, and nothing else of them
-//! is changed (`inka_core::records::with_crlf`). Git is not run.
+//! is changed (`inka_core::records::with_crlf`). A file that `HEAD` holds
+//! with CRLF is left as it is. Git is run only to read `HEAD`: nothing is
+//! staged or committed.
 //!
 //! The files are written through the storage interface, like every other
 //! write to a project: see [`run`].

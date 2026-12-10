@@ -685,6 +685,12 @@ pub struct WithCrlf {
 /// to it through symbolic links; and each directory under `records/views/`
 /// is listed once.
 ///
+/// A file that `HEAD` holds with a carriage return before a line feed is
+/// not given: CRLF is what was committed, and the check against the history
+/// holds the working tree to it. `HEAD` is read through
+/// [`ReadText::committed`], and nothing else of the history; when it cannot
+/// be read, no file is kept back for it.
+///
 /// # Errors
 ///
 /// Returns [`StoreError::Read`] when one of the directories or files is
@@ -707,10 +713,12 @@ pub fn with_crlf(
         &mut files,
     )?;
     files.sort();
+    let committed = committed_with_crlf(project_dir, reader);
     let mut seen = HashSet::new();
     let mut found = Vec::new();
     for path in files {
-        if !seen.insert(real_path(&path, reader)?) {
+        let real = real_path(&path, reader)?;
+        if committed.contains(&real) || !seen.insert(real) {
             continue;
         }
         let content = reader.read(&path).map_err(|source| StoreError::Read {
@@ -762,6 +770,23 @@ fn files_below(
         }
     }
     Ok(())
+}
+
+/// The real paths of the files under the records directory of the project
+/// at `project_dir` that `HEAD` holds with a carriage return before a line
+/// feed; none when the history cannot be read.
+fn committed_with_crlf(project_dir: &Path, reader: &dyn ReadText) -> HashSet<PathBuf> {
+    let Ok(committed) = reader.committed(project_dir, Path::new(RECORDS_DIR)) else {
+        return HashSet::new();
+    };
+    committed
+        .head
+        .iter()
+        .filter(|(_, content)| content.windows(2).any(|pair| pair == b"\r\n"))
+        // A path the working tree does not lead anywhere real is compared
+        // as it is.
+        .map(|(path, _)| reader.real_path(path).unwrap_or_else(|_| path.clone()))
+        .collect()
 }
 
 /// The real path of `path` ([`ReadText::real_path`]), or the error that
@@ -981,6 +1006,39 @@ mod tests {
             found,
             expected.map(|(path, content)| (path.to_owned(), content.to_owned()))
         );
+    }
+
+    #[test]
+    fn a_file_head_holds_with_crlf_is_left_as_it_is_and_the_others_are_not() {
+        // Arrange: HEAD holds the records of bob and a view with CRLF, and
+        // those of alice with LF; the working tree has all three with CRLF.
+        let storage = InMemory::new();
+        let held = [
+            ("project/records/alice.jsonl", "one\n"),
+            ("project/records/bob.jsonl", "one\r\n"),
+            ("project/records/views/ab.json", "{\r\n}\r\n"),
+        ];
+        for (path, _) in held {
+            storage.put(path, "one\r\n");
+        }
+        storage.put("project/records/views/ab.json", "{\r\n}\r\n");
+        storage.set_history(Ok(crate::storage::Committed {
+            head: held
+                .iter()
+                .map(|(path, content)| (PathBuf::from(path), content.as_bytes().to_vec()))
+                .collect(),
+            ..crate::storage::Committed::default()
+        }));
+
+        // Act
+        let found = with_crlf(Path::new("project"), Format::V2, &storage).expect("it reads");
+
+        // Assert
+        let paths: Vec<String> = found
+            .iter()
+            .map(|file| file.path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(paths, ["project/records/alice.jsonl"]);
     }
 
     #[test]
