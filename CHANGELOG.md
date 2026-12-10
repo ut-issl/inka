@@ -86,7 +86,9 @@ The switch to format 2 as the only format comes in a later release.
 - A write that succeeded is durable: the files and their directories are synced.
 - An interactive `inka review` reads the project again for every decision.
   A record made by someone else, or an edit, during a session affects the one decision it meets.
-  It no longer ends the session, unless the edit changes the format of the project.
+  It no longer ends the session, unless the project can no longer be read for review, as when an edit leaves it
+  failing to check.
+  A session over a project of format 2 also ends when an edit makes it one of format 1.
 - `docs/en/design/spec.md`, Project layout, states what a write guarantees and where that stops.
 
 ### Fixes
