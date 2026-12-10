@@ -152,7 +152,9 @@ The local view is the unit both surfaces present a node in. It is what an approv
 - A target has one address, and its steps are taken on it. A judgement that waits for the holds on the node is
   kept by the page until it is recorded; leaving the target before then drops it, and the page says so.
 - The page is read again after every write and whenever its window comes back into focus. A reading that fails
-  leaves the page in hand on screen, and the next focus reads it again.
+  leaves the page in hand on screen, says so in one line with why, and the next focus reads it again. When the
+  reading before an accept or a resolved fails, nothing is recorded, the page says so, and the judgement is
+  offered again.
 - A server started without an approver shows everything a recording one shows and offers no operation, and
   says in one sentence that it was started without `--as`.
 - The defeaters of the source that no hold registers yet are named on the page, with what registers them: a
@@ -170,7 +172,8 @@ result. Each is shown with who placed it, its comment and the text as it was, an
 - Reattach hold places it on a node the reviewer chooses, among the nodes of the hold's side: a new hold that
   quotes the old one, and a release of the old one that names the new (`spec.md`, Recording). For a hold with a
   lost branch, the node it is still in force on is among the choices; choosing it keeps the hold where it is
-  and records its place afresh.
+  and records its place afresh. The choice is of the node as it read then: once it reads otherwise, is on the
+  other side or is no longer among the choices, the page says so and asks for a choice again.
 - Abstain leaves it in force. The session goes on to the queue, since the evaluation still runs, and the
   reviewer is not asked about that hold again; it stays in the list.
 - A hold asked about here is not asked about again on the node it is still in force on.

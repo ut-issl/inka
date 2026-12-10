@@ -40,6 +40,8 @@ interface Props {
   readonly nodes: ReadonlyMap<string, NodeData>
   readonly reviewer: ReviewerSession | null
   readonly onReload?: (() => void) | undefined
+  /** How many readings of the page have failed, which step 5 waits on. */
+  readonly failedReads?: number
   /** The target asked for, by id. */
   readonly requestedId: string | undefined
   /** The hold that fails the overall result asked for, by its identifier. */
@@ -53,7 +55,7 @@ interface Outcome {
   readonly note?: string | undefined
 }
 
-export function Review2({ snapshot, nodes, reviewer, onReload, requestedId, requestedHold }: Props) {
+export function Review2({ snapshot, nodes, reviewer, onReload, failedReads = 0, requestedId, requestedHold }: Props) {
   const navigate = useNavigate()
   const walk = snapshot.queue.walk
   const failing = snapshot.failing_holds ?? []
@@ -226,6 +228,7 @@ export function Review2({ snapshot, nodes, reviewer, onReload, requestedId, requ
             next={nextTarget}
             waiting={waiting}
             released={released}
+            failedReads={failedReads}
           />
         ) : null}
         {showingHold || currentId !== undefined ? null : toAsk.length === 0 ? (

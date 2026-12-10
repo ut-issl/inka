@@ -199,6 +199,11 @@ function Destinations({
         Find a node by id or description
       </label>
       <input id={searchId} type="search" value={query} onChange={(event) => setQuery(event.target.value)} />
+      {choice !== null && target === undefined ? (
+        <p className="decision__hint" role="status">
+          {neutralize(`${choice.name} reads differently now, or is no longer offered: choose again.`)}
+        </p>
+      ) : null}
       <ul className="destinations" aria-label="Nodes it can be reattached to">
         {offered.map((node) => (
           <li key={node.id}>

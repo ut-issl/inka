@@ -61,6 +61,8 @@ export interface StepsProps {
    * says, from the page read after it, how many holds remain there.
    */
   readonly released?: (id: string) => void
+  /** How many readings of the page have failed: step 5 gives up on one that fails. */
+  readonly failedReads?: number
 }
 
 /** An approval that waits for the holds on the node, with the view it was given on. */
@@ -73,7 +75,19 @@ interface Pending {
 
 type Step = 'judge' | 'holds' | 'confirm'
 
-export function Steps({ snapshot, node, id, reviewer, record, reload, say, next, waiting, released }: StepsProps) {
+export function Steps({
+  snapshot,
+  node,
+  id,
+  reviewer,
+  record,
+  reload,
+  say,
+  next,
+  waiting,
+  released,
+  failedReads = 0,
+}: StepsProps) {
   const [step, setStep] = useState<Step>('judge')
   const [pending, setPending] = useState<Pending | null>(null)
   /** The holds gone through on this visit. */
@@ -105,6 +119,8 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
   }
   /** The page step 5 waits to be replaced, after asking for it again. */
   const [awaiting, setAwaiting] = useState<Snapshot | null>(null)
+  /** The failed readings counted when step 5 asked for the page again. */
+  const failedBefore = useRef(failedReads)
   const heading = useRef<HTMLHeadingElement>(null)
   /** The target as it was named when shown, which stays when the node is gone. */
   const [named] = useState(() => (node ? targetOf(node) : id))
@@ -209,12 +225,22 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
       return
     }
     setAwaiting(snapshot)
+    failedBefore.current = failedReads
     setStep('confirm')
     reload()
-  }, [step, hold, pending, next, reload, snapshot])
+  }, [step, hold, pending, next, reload, snapshot, failedReads])
 
   useEffect(() => {
-    if (step !== 'confirm' || awaiting === null || awaiting === snapshot) return
+    if (step !== 'confirm' || awaiting === null) return
+    // The page could not be read again: nothing is recorded, and the
+    // judgement is offered again.
+    if (failedReads !== failedBefore.current) {
+      setAwaiting(null)
+      say('problem', `no ${pending?.judgement === 'resolved' ? 'resolved' : 'accept'} recorded: the project could not be read again`)
+      reset()
+      return
+    }
+    if (awaiting === snapshot) return
     setAwaiting(null)
     void approve()
   })
@@ -246,7 +272,11 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
 
   if (asked) return <ReasonNeeded asked={asked} reviewer={reviewer} />
 
-  if (step === 'confirm') {
+  // From the last hold to step 5 nothing but the reading is drawn: with a
+  // judgement waiting, the reading; without one, nothing, as the walk moves on.
+  const toConfirm = step === 'holds' && hold === undefined
+  if (toConfirm && pending === null) return null
+  if (step === 'confirm' || toConfirm) {
     return (
       <section className="steps" aria-label="Recording the judgement">
         <h3 ref={heading} tabIndex={-1} className="steps__heading">

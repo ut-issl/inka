@@ -94,18 +94,32 @@ function Where() {
   return <p data-testid="where">{location.pathname}</p>
 }
 
+/** A reading of the page that fails: the page before it stays. */
+const FAILS = 'fails'
+
 /**
  * The surface over `pages`: each reload — asked for, or on the window coming
- * back into focus — moves on to the next, and stays on the last.
+ * back into focus — moves on to the next, and stays on the last. A reading
+ * that `FAILS` keeps the page before it and is counted.
  */
-function Harness({ pages, path, recording }: { pages: readonly Snapshot[]; path: string; recording: boolean }) {
+function Harness({
+  pages,
+  path,
+  recording,
+}: {
+  pages: ReadonlyArray<Snapshot | typeof FAILS>
+  path: string
+  recording: boolean
+}) {
   const [index, setIndex] = useState(0)
   useEffect(() => {
     const focused = () => setIndex((last) => last + 1)
     window.addEventListener('focus', focused)
     return () => window.removeEventListener('focus', focused)
   }, [])
-  const page = pages[Math.min(index, pages.length - 1)]!
+  const read = pages.slice(0, Math.min(index, pages.length - 1) + 1)
+  const page = read.filter((each): each is Snapshot => each !== FAILS).at(-1)!
+  const failedReads = read.filter((each) => each === FAILS).length
   const nodes = useMemo(() => viewOf(page).nodes, [page])
   const surface = (
     <ReviewSurface
@@ -113,6 +127,7 @@ function Harness({ pages, path, recording }: { pages: readonly Snapshot[]; path:
       nodes={nodes}
       reviewer={recording ? reviewer : null}
       onReload={() => setIndex((last) => last + 1)}
+      failedReads={failedReads}
     />
   )
   return (
@@ -126,7 +141,7 @@ function Harness({ pages, path, recording }: { pages: readonly Snapshot[]; path:
   )
 }
 
-function renderAt(path: string, pages: Snapshot | readonly Snapshot[], recording = true) {
+function renderAt(path: string, pages: Snapshot | ReadonlyArray<Snapshot | typeof FAILS>, recording = true) {
   render(<Harness pages={Array.isArray(pages) ? pages : [pages as Snapshot]} path={path} recording={recording} />)
 }
 
@@ -737,10 +752,14 @@ describe('the review of a project of format 2', () => {
     // Act: the page is read again, with the leaf edited.
     window.dispatchEvent(new Event('focus'))
 
-    // Assert: the choice is to be made again, and is then recorded on the leaf as it reads now.
+    // Assert: the choice is to be made again, which is said, and is then
+    // recorded on the leaf as it reads now.
     await waitFor(() => expect(screen.getByRole('button', { name: 'Reattach hold' })).toBeDisabled())
     expect(within(offered()).getByRole('radio', { name: /fiat:leaf/ })).not.toBeChecked()
+    const said = 'fiat:leaf reads differently now, or is no longer offered: choose again.'
+    expect(screen.getByText(said)).toBeInTheDocument()
     await user.click(within(offered()).getByRole('radio', { name: /fiat:leaf/ }))
+    expect(screen.queryByText(said)).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Reattach hold to fiat:leaf' }))
     await screen.findByText('Recorded reattach of sha256:ff to fiat:leaf.')
     expect(sentAll(fetcher)).toEqual([
@@ -765,6 +784,79 @@ describe('the review of a project of format 2', () => {
 
     await waitFor(() => expect(screen.getByRole('button', { name: 'Reattach hold' })).toBeDisabled())
     expect(screen.queryByRole('radio', { name: /fiat:leaf/ })).not.toBeInTheDocument()
+    expect(screen.getByText('fiat:leaf reads differently now, or is no longer offered: choose again.')).toBeInTheDocument()
+  })
+
+  test.each(PAYLOADS)('shows %s as text when the choice of a node to reattach to is dropped', async (_name, payload) => {
+    const user = userEvent.setup()
+    answer()
+    const page = format2()
+    page.nodes.push(snapshot([node(payload, { mode: 'fiat' })]).nodes[0]!)
+    find(page, payload).side = 'pro'
+    page.failing_holds = [failing('sha256:ff', { destinations: [payload] })]
+    const moved = structuredClone(page)
+    moved.failing_holds = [failing('sha256:ff', { destinations: [] })]
+    renderAt('/review/hold/sha256%3Aff', [page, moved])
+    await user.click(screen.getByRole('button', { name: 'Reattach hold' }))
+    await user.click(screen.getByRole('radio'))
+
+    window.dispatchEvent(new Event('focus'))
+
+    const said = await screen.findByText(/reads differently now, or is no longer offered: choose again\./)
+    expectInert(said)
+    expect(said.textContent).toContain(payload.split('\n')[0])
+  })
+
+  test('gives the judgement back when the page cannot be read again before the accept', async () => {
+    // Arrange: the release is recorded; the reading of step 5 fails.
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const first = format2()
+    find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    const afterRelease = format2()
+    renderAt('/review/leaf', [first, afterRelease, FAILS])
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.type(screen.getByLabelText('Comment'), 'given')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+
+    // Assert
+    expect(await screen.findByText('no accept recorded: the project could not be read again')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Judgement' })).getByRole('button', { name: 'Accept' })).toBeEnabled()
+    expect(sentAll(fetcher)).toHaveLength(1)
+    expect(where()).toBe('/review/leaf')
+  })
+
+  test('draws nothing but the reading between the last hold and step 5', async () => {
+    // Arrange: the release is recorded; the accept is never answered.
+    const user = userEvent.setup()
+    const fetcher = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve(Response.json({ outcome: 'recorded' })))
+      .mockImplementation(() => new Promise(() => {}))
+    vi.stubGlobal('fetch', fetcher)
+    const first = format2()
+    find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    const afterRelease = format2()
+    renderAt('/review/leaf', [first, afterRelease, structuredClone(afterRelease)])
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.type(screen.getByLabelText('Comment'), 'given')
+    let judgementDrawn = false
+    const watch = new MutationObserver(() => {
+      if (document.querySelector('[aria-label="Judgement"]')) judgementDrawn = true
+    })
+    watch.observe(document.body, { childList: true, subtree: true })
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+    await new Promise((settle) => setTimeout(settle, 20))
+    watch.disconnect()
+
+    // Assert
+    expect(judgementDrawn).toBe(false)
+    expect(screen.getByText(/Reading the project again before the accept is recorded/)).toBeInTheDocument()
   })
 
   test('a node on neither side says so in its heading', () => {

@@ -44,6 +44,8 @@ interface Props {
   readonly reviewer?: ReviewerSession | null
   /** Asks the server for the page again, after something was decided. */
   readonly onReload?: () => void
+  /** How many readings of a page of format 2 have failed, which step 5 waits on. */
+  readonly failedReads?: number
 }
 
 /** What the last decision came to, when it is worth saying. */
@@ -63,6 +65,7 @@ export function ReviewSurface(props: Props) {
         nodes={props.nodes}
         reviewer={props.reviewer ?? null}
         onReload={props.onReload}
+        failedReads={props.failedReads ?? 0}
         requestedId={params.id}
         requestedHold={params.hold}
       />

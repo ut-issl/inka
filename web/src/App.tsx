@@ -23,7 +23,7 @@ import { usePage } from './hooks/useView'
 import { ReviewSurface } from './review/ReviewSurface'
 
 export function App() {
-  const { state, reload } = usePage(PAGE_URL)
+  const { state, reload, readFailure, failedReads } = usePage(PAGE_URL)
   const reviewer = useSession(SESSION_URL)
 
   if (state.status === 'loading') {
@@ -44,8 +44,15 @@ export function App() {
   // and the server needs to know nothing about the surfaces.
   return (
     <HashRouter>
-      <div className="shell">
+      <div className={`shell${readFailure === null ? '' : ' shell--stale'}`}>
         <Masthead snapshot={state.snapshot} reviewer={reviewer} />
+        {/* Only a page of format 2 is kept when it cannot be read again. */}
+        {readFailure === null ? null : (
+          <p className="notice notice--stale" role="alert">
+            The page could not be read again: {readFailure.replace(/\.$/, '')}. It is read again when the window comes
+            back.
+          </p>
+        )}
         <Routes>
           {['/review/hold/:hold', '/review/:id?'].map((path) => (
             <Route
@@ -57,6 +64,7 @@ export function App() {
                   nodes={state.view.nodes}
                   reviewer={reviewer}
                   onReload={reload}
+                  failedReads={failedReads}
                 />
               }
             />

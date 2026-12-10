@@ -36,6 +36,38 @@ describe('App', () => {
     expect(screen.getByText('established 0/2')).toBeInTheDocument()
   })
 
+  test('says in one line that a page of format 2 could not be read again, until it is', async () => {
+    // Arrange: read once, then the server cannot be reached, then it can.
+    const built = snapshot([node('a', { mode: 'objective', root: true })])
+    built.nodes[0]!.side = 'pro'
+    const page = { kind: 'argument', ...built }
+    const readings: Array<() => Promise<Response>> = [
+      () => Promise.resolve(Response.json(page)),
+      () => Promise.reject(new TypeError('Failed to fetch')),
+      () => Promise.resolve(Response.json(page)),
+    ]
+    // The page is read in turn; the session is never there.
+    const fetcher = vi.fn((url: string) =>
+      String(url).includes('page') ? readings.shift()!() : Promise.resolve(new Response('', { status: 404 })),
+    )
+    vi.stubGlobal('fetch', fetcher)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+
+    // Act
+    window.dispatchEvent(new Event('focus'))
+
+    // Assert: the review stays, and the line says why.
+    expect(
+      await screen.findByText(
+        /^The page could not be read again: could not reach .*: Failed to fetch\. It is read again when the window comes back\.$/,
+      ),
+    ).toHaveAttribute('role', 'alert')
+    expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument()
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(screen.queryByText(/could not be read again/)).not.toBeInTheDocument())
+  })
+
   test('shows the findings of a project that does not check, each with where it points', async () => {
     const findings = [
       {
