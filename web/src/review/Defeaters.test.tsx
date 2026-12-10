@@ -283,6 +283,8 @@ describe('a defeater written from the review', () => {
 
     const preview = screen.getByRole('region', { name: 'Preview' })
     await waitFor(() => expect(preview).toHaveTextContent('undefined variable `volume`'))
+    // Under the words, the text as it is typed, rendered.
+    expect(preview.querySelector('.md')).toHaveTextContent('the {$volume}')
   })
 
   test('previews a text that names no value as it is, asking nothing', async () => {
@@ -325,10 +327,12 @@ describe('a defeater written from the review', () => {
     // Act
     await user.click(screen.getByRole('button', { name: 'Write defeater' }))
 
-    // Assert: the reading is waited for; nothing is offered on the view
-    // without the defeater.
+    // Assert: the reading is waited for, and its failure is said in the
+    // steps; nothing is offered on the view without the defeater.
     expect(await screen.findByText('Wrote defeater fiat:overreach on fiat:leaf.')).toBeInTheDocument()
-    expect(screen.getByRole('region', { name: 'Reading the project again' })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Reading the project again' })).toHaveTextContent(
+      'The defeater was written, but the project could not be read again: it is read again when the window comes back.',
+    )
     expect(screen.queryByRole('region', { name: 'Judgement' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
 

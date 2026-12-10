@@ -137,9 +137,9 @@ export function Steps({
    * judgement is offered until the page with the defeater arrives, since
    * one made before would be on the view without it.
    */
-  const [rereading, setRereading] = useState<Snapshot | null>(null)
+  const [rereading, setRereading] = useState<{ readonly before: Snapshot; readonly failures: number } | null>(null)
   useEffect(() => {
-    if (rereading !== null && snapshot !== rereading) setRereading(null)
+    if (rereading !== null && snapshot !== rereading.before) setRereading(null)
   }, [rereading, snapshot])
   const heading = useRef<HTMLHeadingElement>(null)
   const writingHeading = useRef<HTMLHeadingElement>(null)
@@ -200,7 +200,7 @@ export function Steps({
     }
     const raised = (response.defeaters ?? [`fiat:${written.id}`]).join(', ')
     say('recorded', `Wrote defeater ${raised} on ${named}.`)
-    setRereading(snapshot)
+    setRereading({ before: snapshot, failures: failedReads })
     reload()
     setWriting(null)
     if (from) pass(from)
@@ -375,9 +375,18 @@ export function Steps({
   }
 
   if (rereading !== null) {
+    // A reading that failed is said here too; the next one that succeeds
+    // offers the judgement on the view with the defeater.
     return (
       <section className="steps" aria-label="Reading the project again">
-        <p role="status">Reading the project again…</p>
+        {failedReads === rereading.failures ? (
+          <p role="status">Reading the project again…</p>
+        ) : (
+          <p role="alert">
+            The defeater was written, but the project could not be read again: it is read again when the window comes
+            back.
+          </p>
+        )}
       </section>
     )
   }

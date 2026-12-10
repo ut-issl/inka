@@ -126,11 +126,15 @@ export function DefeaterForm({
         ) : read.outcome === 'rendered' ? (
           <Markdown text={read.text} />
         ) : read.outcome === 'undefined' ? (
-          read.messages.map((message) => (
-            <p key={message} className="decision__hint">
-              {neutralize(message)}
-            </p>
-          ))
+          // What the core says of each name, and the text as it is typed.
+          <>
+            {read.messages.map((message) => (
+              <p key={message} className="decision__hint">
+                {neutralize(message)}
+              </p>
+            ))}
+            <Markdown text={text} />
+          </>
         ) : (
           <p className="decision__hint">{neutralize(read.message)}</p>
         )}
