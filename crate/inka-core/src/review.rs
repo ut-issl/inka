@@ -1989,6 +1989,93 @@ mod tests {
     }
 
     #[test]
+    fn a_node_on_neither_side_is_blocked_for_that_first_and_then_for_every_other_reason() {
+        // Arrange: in a project of format 2, in M2, two nodes no objective
+        // reaches and that are past until:M1 — a bind without its evidence
+        // and a fiat — and a bind on veriq evidence that is.
+        let deadline = || {
+            Some(Deadline {
+                until: "M1".to_owned(),
+                promote: None,
+            })
+        };
+        let mut tested = node("tested", Mode::Bind, "checked in CI", &[]);
+        tested.deadline = deadline();
+        let mut given = node("given", Mode::Fiat, "taken as given", &[]);
+        given.deadline = deadline();
+        let mut orphan_calc = node("orphan_calc", Mode::Bind, "verified by calc", &[]);
+        orphan_calc.evidence = Some(Evidence {
+            kind: EvidenceKind::Veriq,
+            target: "calc/margin".to_owned(),
+        });
+        orphan_calc.deadline = deadline();
+        let mut view = view(vec![tested, given, orphan_calc]);
+        view.format = crate::manifest::Format::V2;
+
+        // Act
+        let queue = derive_queue(&view, &phases("M2"), &[], &EvidenceSet::default(), None)
+            .expect("the queue derives");
+
+        // Assert: on neither side first, then as `inka eval` gives them; a
+        // bind on veriq evidence for that alone, not for its deadline.
+        let reasons = |id: &str| -> Vec<BlockedReason> {
+            queue
+                .blocked
+                .iter()
+                .find(|item| item.id == id)
+                .expect("blocked")
+                .reasons
+                .clone()
+        };
+        let expired = || BlockedReason::UntilExpired {
+            until: "M1".to_owned(),
+        };
+        assert_eq!(
+            reasons("tested"),
+            [
+                BlockedReason::OnNeitherSide,
+                expired(),
+                BlockedReason::MissingEvidence {
+                    target: "tests/x.rs".to_owned(),
+                },
+            ]
+        );
+        assert_eq!(reasons("given"), [BlockedReason::OnNeitherSide, expired()]);
+        assert_eq!(
+            reasons("orphan_calc"),
+            [
+                BlockedReason::OnNeitherSide,
+                BlockedReason::VeriqNotEvaluated
+            ]
+        );
+    }
+
+    #[test]
+    fn a_veriq_bind_past_its_until_is_blocked_as_not_evaluated_alone() {
+        // Arrange: a bind on veriq evidence, on the pro side, past until:M1.
+        let mut calc = node("calc", Mode::Bind, "verified by calc", &[]);
+        calc.evidence = Some(Evidence {
+            kind: EvidenceKind::Veriq,
+            target: "calc/margin".to_owned(),
+        });
+        calc.deadline = Some(Deadline {
+            until: "M1".to_owned(),
+            promote: None,
+        });
+        calc.side = Some(Side::Pro);
+        let mut view = view(vec![calc]);
+        view.format = crate::manifest::Format::V2;
+
+        // Act
+        let queue = derive_queue(&view, &phases("M2"), &[], &EvidenceSet::default(), None)
+            .expect("the queue derives");
+
+        // Assert: as `inka eval` gives it, which does not judge the
+        // deadline of a bind on veriq evidence.
+        assert_eq!(queue.blocked[0].reasons, [BlockedReason::VeriqNotEvaluated]);
+    }
+
+    #[test]
     fn a_bind_past_its_until_without_imported_evidence_is_blocked_for_both_in_the_order_of_eval() {
         // Arrange: a bind toward M1, in M2, whose evidence is not imported.
         let mut nodes = vec![node("tested", Mode::Bind, "checked in CI", &[])];

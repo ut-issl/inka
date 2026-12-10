@@ -6110,6 +6110,75 @@ fiat leaf {
     }
 
     #[test]
+    fn a_target_blocked_for_two_reasons_while_its_holds_are_gone_through_says_both() {
+        // Arrange: a bind given until M0, the current phase, whose evidence
+        // is imported, and bob holds it. While alice, who chose to accept
+        // it, is releasing the hold, the project moves on to M1 and its
+        // evidence is taken away.
+        let test = "tests/margin.rs::holds";
+        let dir = project_of_format_2(&format!(
+            "objective root {{\n    ```\n    the root claim\n    ```\n    supporters: tested\n}}\n\n\
+             bind tested {{\n    ```\n    the margin holds\n    ```\n    test: \"{test}\"\n    until: M0\n}}\n"
+        ));
+        in_phase(dir.path(), "M0");
+        let manifest = dir.path().join("inka.toml");
+        let without_evidence = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            format!("{without_evidence}\n[evidence]\nfiles = [\"evidence.json\"]\n"),
+        )
+        .expect("the manifest writes");
+        fs::write(
+            dir.path().join("evidence.json"),
+            format!(
+                r#"{{"v": 1, "tests": [{{"id": "{test}", "body": "fn holds() {{}}", "executions": [{{"case": "default", "outcome": "pass"}}]}}]}}"#
+            ),
+        )
+        .expect("the evidence writes");
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "tested".to_owned(),
+                comment: Some("not shown".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(&manifest, &without_evidence).expect("the manifest writes");
+                in_phase(dir.path(), "M1");
+            }
+            tick()
+        };
+
+        // Act: accept the bind and release its hold with a reason — again
+        // when the project is shown to have changed under the first try.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"a\nl\nit is given\nl\nit is given\nq\n",
+            &mut now,
+        );
+
+        // Assert: the release stays, no accept is submitted, and both
+        // reasons are said, each on a line of its own.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(!err.contains("error:"), "{err}");
+        assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
+        assert!(
+            transcript.contains(&format!(
+                "no accept recorded: bind:tested takes no decision now:\n  approvals no longer \
+                 count: the current phase is past until:M0\n  no imported test evidence provides \
+                 `{test}`\n"
+            )),
+            "{transcript}"
+        );
+    }
+
+    #[test]
     fn with_all_a_target_that_becomes_blocked_during_the_session_is_not_offered() {
         // Arrange: a fiat given until M0, the current phase. While alice
         // accepts the leaf before it, the project moves on to M1.

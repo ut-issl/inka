@@ -144,9 +144,10 @@ The local view is the unit both surfaces present a node in. It is what an approv
   does. It stays in the queue of a reviewer who has neither released nor abstained on each hold in force on it.
 - A session walks the targets that can take a decision — unapproved, changed since accepted, approved by others,
   and those on hold that the reviewer has yet to deal with — one local view at a time, in queue order. Blocked targets are
-  listed with what resolves them and offer no decision: every reason a target is blocked for, one to a line, in
-  the order `inka eval` gives them — on neither side first, then a deadline that has passed, then the evidence —
-  and who holds it after the last. The page carries them as a list, `reasons`, in both formats.
+  listed with what resolves them and offer no decision: every reason a target is blocked for, one to a line, and
+  who holds it after the last. That it is on neither side comes first; `inka eval` does not report it, since it
+  is not a cause a node fails on. The reasons `inka eval` gives follow, in its order: a deadline that has passed,
+  then the evidence. The page carries them as a list, `reasons`, in both formats.
 - A target changed since accepted names who approved the earlier content; a target approved by others names
   who approved the current content; one on hold names who holds it.
 - Any queued target can also be opened directly; the queue's order is a recommendation, not a gate. Any node a

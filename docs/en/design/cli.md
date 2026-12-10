@@ -174,7 +174,10 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   hold. `inka review --list` heads its sections with the same names; a project of format 1 keeps calling an
   approval of an earlier text stale.
 - A blocked target is listed by `inka review --list`, and in the walk's prelude, with every reason it is blocked
-  for, one to a line under the first, in the order `inka eval` gives them, and who holds it after the last.
+  for, one to a line under the first, in the order `inka eval` gives them, and who holds it after the last. With
+  `--all` the walk has no such prelude, and a blocked target is not walked, so its reasons are not given there:
+  `inka review --list` gives them. A target that turns out blocked at step 5 is said to take no decision now,
+  with its reasons, either way.
 - `[s]kip` at the judgement gives none now; the holds on the node are still gone through, each of which can be
   skipped too. `[q]uit` ends the session at any prompt that offers it.
 - Step 5 is for the target as the project reads after the holds: one that is gone from the argument by then,
