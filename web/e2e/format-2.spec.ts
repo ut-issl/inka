@@ -170,18 +170,35 @@ test.describe('at the width of a phone', () => {
   })
 
   test('everything of a local view is reached by scrolling down alone', async ({ page }) => {
+    // A known target, shown whole: the page is read before anything is counted.
     await page.goto('/#/review/root')
-    const parts = page.locator('article .local__contract *')
-    const count = await parts.count()
-    expect(count).toBeGreaterThan(0)
-    for (let index = 0; index < count; index += 1) {
-      const part = parts.nth(index)
-      if (!(await part.isVisible())) continue
-      await part.scrollIntoViewIfNeeded()
-      const box = await part.boundingBox()
-      expect(box!.x).toBeGreaterThanOrEqual(0)
-      expect(box!.x + box!.width).toBeLessThanOrEqual(390 + 1)
-    }
+    const view = page.getByRole('article')
+    await expect(view.getByRole('heading', { level: 2 })).toContainText('objective:root')
+    await expect(view.getByRole('region', { name: 'Contract content' })).toBeVisible()
+
+    // Every element of the local view that is drawn lies within the width of
+    // the screen, and none scrolls sideways inside itself: what is below is
+    // reached by scrolling down, and nothing else.
+    const found = await view.evaluate((article) => {
+      const outside: string[] = []
+      let drawn = 0
+      for (const part of [article, ...article.querySelectorAll('*')]) {
+        if (part.getClientRects().length === 0) continue
+        drawn += 1
+        const box = part.getBoundingClientRect()
+        const name = `${part.tagName.toLowerCase()}.${part.getAttribute('class') ?? ''}`
+        if (box.left < -1 || box.right > window.innerWidth + 1) outside.push(`${name} at ${box.left}..${box.right}`)
+        const sideways = getComputedStyle(part).overflowX
+        if ((sideways === 'auto' || sideways === 'scroll') && part.scrollWidth > part.clientWidth + 1) {
+          outside.push(`${name} scrolls sideways (${part.scrollWidth} > ${part.clientWidth})`)
+        }
+      }
+      return { drawn, outside }
+    })
+    // The header, the details, the contract and the links around it.
+    expect(found.drawn).toBeGreaterThan(10)
+    expect(found.outside).toEqual([])
+    await noSidewaysScroll(page)
   })
 
   test('every card of the graph can be reached at the width of a phone', async ({ page }) => {
