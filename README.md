@@ -149,10 +149,15 @@ the one git rule inka writes: `.inka.lock` is not ignored for you.
 A project that was made without these lines and is checked out with CRLF stops at `inka eval`, which
 names the files. Nothing is missing from them; they have to get their LF line endings back:
 
-- Put the two lines in `.gitattributes` in the project directory.
-- Give every file `inka eval` names LF line endings again, in place, with a tool that changes line
-  endings and nothing else: an editor set to LF, or `dos2unix`. A record you have not committed yet
-  stays in its file.
+```console
+inka fmt my-argument
+```
+
+`fmt` takes away the carriage return before each line feed in the record files and changes nothing
+else. It runs no git and commits nothing, and a record you have not committed yet stays in its file.
+Then put the two lines in `.gitattributes` in the project directory, so that git does not convert
+the files again.
+
 - Do not stage or commit a record while a file has CRLF: with the conversion off, git stores the CRLF
   lines as they are, and every committed line is rewritten. Do not delete `records/` to check it out
   again either: that loses the record files git does not track or ignores.
@@ -200,7 +205,8 @@ of your own on it; an approval does not lift the veto, which takes an edit or a 
 ### 7. Format and edit
 
 `fmt` rewrites every argument file in the canonical layout, and `fmt --check` lists the files it
-would change and fails if there is one, which suits CI.
+would change and fails if there is one, which suits CI. In a project of format 2 it also gives the
+record files back the LF line endings git's conversion took from them, as step 5 says.
 
 ```console
 inka fmt my-argument

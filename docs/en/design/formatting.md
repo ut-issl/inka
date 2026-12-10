@@ -107,5 +107,22 @@ bind control_law_ok {
   with a parse error is reported as `inka check` reports it and left
   untouched, the other files are still formatted or listed, and the command
   exits non-zero.
+- In a project of format 2 both cover the line endings of the record files
+  too: the files the check against the git history compares byte for byte,
+  `records/*.jsonl` and every file under `records/views/`. `inka fmt` takes
+  away each carriage return that a line feed immediately follows, and changes
+  nothing else; a carriage return that no line feed follows stays. It gives
+  back the LF that HEAD has where git's line-ending conversion wrote CRLF on
+  checkout (`spec.md`, Evaluation semantics). `inka fmt --check` lists each
+  file with such a carriage return, after the argument files. A file that is
+  rewritten is not printed, as an argument file is not.
+  - The record files are written in the one write of the argument files:
+    under the project's lock, and only if nothing that was read has changed.
+    A record file appended to after it was read is not overwritten.
+  - Git is not run and nothing is committed. A file git does not track or
+    ignores, and one with lines not committed yet, is rewritten in place like
+    the others.
+  - The `approvals/` of a project of format 1 is not compared with the
+    history, and is not touched.
 - The language server answers `textDocument/formatting` with the same output
   for the open document.

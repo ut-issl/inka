@@ -641,6 +641,103 @@ fn files_with_extension(
     Ok(files)
 }
 
+/// A file of the record store that has a carriage return before a line
+/// feed, as git's conversion of line endings writes it on checkout, and
+/// what it holds without them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithCrlf {
+    /// The file, by the path the core forms for it.
+    pub path: PathBuf,
+    /// Its content with each carriage return that a line feed follows taken
+    /// away, and nothing else changed.
+    pub with_lf: Vec<u8>,
+}
+
+/// The files of the record store of the project at `project_dir`, of
+/// `format`, that have CRLF line endings, read through `reader`, in sorted
+/// path order: the files the check against the history compares byte for
+/// byte ([`crate::history`]), each with the LF line endings `inka fmt` gives
+/// it back.
+///
+/// Under format 2 those are the `*.jsonl` files directly in `records/` and
+/// every file under `records/views/`, at any depth: what the two lines of
+/// `.gitattributes` a new project has keep git from converting. A project of
+/// format 1 is not checked against the history, and none of its files is
+/// given.
+///
+/// Only regular files are read, and none is written.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Read`] when one of the directories or files is
+/// there and cannot be read.
+pub fn with_crlf(
+    project_dir: &Path,
+    format: Format,
+    reader: &dyn ReadText,
+) -> Result<Vec<WithCrlf>, StoreError> {
+    if format == Format::V1 {
+        return Ok(Vec::new());
+    }
+    let records_dir = store_dir(project_dir, format);
+    let mut files = files_with_extension(&records_dir, "jsonl", reader)?;
+    files_below(&records_dir.join(VIEWS_DIR), reader, &mut files)?;
+    files.sort();
+    let mut found = Vec::new();
+    for path in files {
+        let content = reader.read(&path).map_err(|source| StoreError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        let with_lf = without_carriage_returns(&content);
+        if with_lf.len() != content.len() {
+            found.push(WithCrlf { path, with_lf });
+        }
+    }
+    Ok(found)
+}
+
+/// Adds to `files` every regular file under `directory`, at any depth,
+/// listed through `reader`; nothing when the directory is not there.
+fn files_below(
+    directory: &Path,
+    reader: &dyn ReadText,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), StoreError> {
+    let entries = match reader.list(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(StoreError::Read {
+                path: directory.to_owned(),
+                source,
+            });
+        }
+    };
+    for entry in entries {
+        match entry.kind {
+            EntryKind::File => files.push(entry.path),
+            EntryKind::Directory => files_below(&entry.path, reader, files)?,
+            EntryKind::Other => {}
+        }
+    }
+    Ok(())
+}
+
+/// `content` with each CRLF as the LF git would store for it: a carriage
+/// return that a line feed follows is taken away, and one that no line feed
+/// follows is kept.
+#[must_use]
+pub fn without_carriage_returns(content: &[u8]) -> Vec<u8> {
+    let mut without = Vec::with_capacity(content.len());
+    for (index, &byte) in content.iter().enumerate() {
+        if byte != b'\r' || content.get(index + 1) != Some(&b'\n') {
+            without.push(byte);
+        }
+    }
+    without
+}
+
 /// The file the stored view with `hash` belongs in.
 fn view_file(records_dir: &Path, hash: ViewHash) -> PathBuf {
     // The hash as it is written everywhere, without the name of the
@@ -790,5 +887,64 @@ fn check_view(path: &Path) -> Result<(), String> {
             "the stored local view does not match its name: its content hashes to {hash}; a \
              stored view is never edited"
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::storage::InMemory;
+
+    #[test]
+    fn the_record_files_and_the_views_with_crlf_are_given_with_lf_and_nothing_else() {
+        // Arrange: record files and views with CRLF, one without, and files
+        // beside them that the check against the history does not cover.
+        let storage = InMemory::new();
+        let put = |path: &str, content: &str| storage.put(format!("project/{path}"), content);
+        put("records/alice.jsonl", "one\r\ntwo\r\r\nthree\r");
+        put("records/bob.jsonl", "one\ntwo\n");
+        put("records/views/ab.json", "{\r\n  \"a\": 1\r\n}\r\n");
+        put("records/views/old/cd.json", "{\r\n}\r\n");
+        put("records/notes.txt", "notes\r\n");
+        put("records/drafts/carol.jsonl", "one\r\n");
+        put("approvals/dave.jsonl", "one\r\n");
+
+        // Act
+        let found = with_crlf(Path::new("project"), Format::V2, &storage).expect("it reads");
+
+        // Assert: a carriage return that no line feed follows is kept.
+        let found: Vec<(String, String)> = found
+            .into_iter()
+            .map(|file| {
+                (
+                    file.path.to_string_lossy().replace('\\', "/"),
+                    String::from_utf8(file.with_lf).expect("UTF-8"),
+                )
+            })
+            .collect();
+        let expected = [
+            ("project/records/alice.jsonl", "one\ntwo\r\nthree\r"),
+            ("project/records/views/ab.json", "{\n  \"a\": 1\n}\n"),
+            ("project/records/views/old/cd.json", "{\n}\n"),
+        ];
+        assert_eq!(
+            found,
+            expected.map(|(path, content)| (path.to_owned(), content.to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_project_of_format_1_has_no_file_to_give_lf_line_endings() {
+        // Arrange
+        let storage = InMemory::new();
+        storage.put("project/approvals/alice.jsonl", "one\r\n");
+        storage.put("project/records/alice.jsonl", "one\r\n");
+
+        // Act / Assert
+        assert_eq!(
+            with_crlf(Path::new("project"), Format::V1, &storage).expect("it reads"),
+            []
+        );
     }
 }

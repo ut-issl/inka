@@ -398,16 +398,22 @@ is not checked: nothing below is printed for one.
   conversion wrote the file so, and a record is compared byte for byte`. A carriage return that no line feed
   follows is no line ending: a last line that ends with one is a missing line. After the errors, `help:`
   says once what is safe, and names no command that stages, commits, deletes or checks out:
-  - When every error is one of line endings: that nothing is missing, that the files must be given LF line
-    endings again in place, that no record is to be staged or committed while a file has CRLF and
-    `records/` is not to be deleted, and the two lines `.gitattributes` needs, `records/*.jsonl -text` and
-    `records/views/** -text`.
+  - When every error is one of line endings: that nothing is missing; to run `inka fmt <path>`, with the
+    path `inka eval` was given (quoted when a shell would split it), which gives the record files LF line
+    endings again in place; that no record is to be staged or committed before that and `records/` is not to
+    be deleted; and to add the two lines `records/*.jsonl -text` and `records/views/** -text` to
+    `.gitattributes` in the project directory, so that git does not convert the files again. For
+    `inka eval my-argument` the command reads ``Run `inka fmt my-argument` to give the record files LF line
+    endings again, in place.``
   - When something else is reported too — a line that is missing, a view that is changed — only that it
     must be put back first, and that no record is to be staged or committed until `inka eval` reports line
-    endings alone. Staging then would commit the loss, where the check of one step no longer sees it.
-  - Why no command: with the conversion off, `git add` stores the CRLF lines as they are, which rewrites
+    endings alone. No command is named: `inka fmt` would not bring back what is missing, and staging then
+    would commit the loss, where the check of one step no longer sees it.
+  - Why no git command: with the conversion off, `git add` stores the CRLF lines as they are, which rewrites
     every committed line; and deleting `records/` to check it out again loses the record files git does not
-    track or ignores, which inka reads all the same.
+    track or ignores, which inka reads all the same. `inka fmt` runs no git and commits nothing: it rewrites
+    the files in place, those git does not track or ignores among them, through the same conditional write
+    under the project's lock as the argument files (`formatting.md`, Commands).
 - What is at a record's path in the working tree and is no regular file — a pipe, a device — is not opened,
   and counts as gone.
 - A commit that holds a symbolic link where the check looks is an error that names the path and the commit:

@@ -24,7 +24,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use crate::records::{RECORDS_DIR, VIEWS_DIR};
+use crate::records::{RECORDS_DIR, VIEWS_DIR, without_carriage_returns};
 use crate::storage::{ReadText, Unread};
 
 /// One thing a commit holds that is not as it was in what follows it.
@@ -294,17 +294,6 @@ fn lost_to_the_working_tree(before: &[&[u8]], now: &[u8]) -> Vec<What> {
     } else {
         listed(&lost_as_it_is)
     }
-}
-
-/// `content` with each CRLF as the LF git would store for it.
-fn without_carriage_returns(content: &[u8]) -> Vec<u8> {
-    let mut without = Vec::with_capacity(content.len());
-    for (index, &byte) in content.iter().enumerate() {
-        if byte != b'\r' || content.get(index + 1) != Some(&b'\n') {
-            without.push(byte);
-        }
-    }
-    without
 }
 
 /// What a symbolic link at `path` stands in the place of, for a path the

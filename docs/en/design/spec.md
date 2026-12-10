@@ -807,11 +807,22 @@ record can be written.
     the working tree is taken for LF, the file is named with its line
     endings. A line that is missing even then is listed as a line, and so is
     a line that ends with a carriage return no line feed follows. What is
-    said with it is only what is safe whatever git is set to: that the files
-    must have LF line endings again, the two attribute lines, and, when
-    something else is missing too, that it is put back before anything is
-    staged. No command that stages, commits or deletes is given. The
-    `.gitattributes` of a new project keeps git from converting these files.
+    said with it is only what is safe whatever git is set to. When the line
+    endings are all that is reported: that nothing is missing, that
+    `inka fmt` of the project gives the files their LF line endings again,
+    and the two attribute lines that keep git from converting them again.
+    When something else is missing too: that it is put back before anything
+    is staged, and no command. No command that stages, commits or deletes is
+    given. The `.gitattributes` of a new project keeps git from converting
+    these files.
+  - Bringing LF back. `inka fmt` of a project of format 2 takes away each
+    carriage return that a line feed immediately follows in the record files
+    and the stored views, and changes nothing else of them: the file has the
+    lines HEAD has again, and those added after them. It writes as every
+    other write to the working tree does, under the lock and only if nothing
+    it read has changed, rewrites files git does not track or ignores like
+    the others, and runs no git: nothing is staged or committed. This is not
+    a change to a record line, which stays as it was committed.
   - Files that are no files. What the working tree has at the path of a
     record file or of a stored view and is no regular file — a pipe, a
     device — is not opened, and counts as gone.

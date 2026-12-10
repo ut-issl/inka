@@ -122,21 +122,44 @@ enum HistoryCheck {
 }
 
 /// What is said once after the errors, when every one of them is a file the
-/// working tree has with CRLF line endings: what is wrong, what the files
-/// must be, and the lines that keep git from doing it again.
+/// working tree has with CRLF line endings: what is wrong, the `inka fmt`
+/// of the project at `project_dir`, which gives the files their LF line
+/// endings back, and the lines that keep git from converting them again.
 ///
 /// It names no command that stages, commits, deletes or checks out. Which of
 /// those is safe depends on how git is set up and on what in `records/` is
 /// not committed, and a wrong one stores CRLF lines in a commit or loses a
-/// record.
-const LINE_ENDINGS_HELP: &str = "\
+/// record. `inka fmt` runs no git, and rewrites the files in place, those git
+/// does not track or ignores among them.
+fn line_endings_help(project_dir: &Path) -> String {
+    format!(
+        "\
 help: nothing is missing from these files. They have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes.
-  Give them LF line endings again, in place. Do not stage or commit a record while a file has CRLF, and do not delete `records/`.
-  To keep git from converting them, `.gitattributes` in the project directory needs these two lines:
+  Run `inka fmt {}` to give the record files LF line endings again, in place. Do not stage or commit a record before that, and do not delete `records/`.
+  So that git does not convert them again, add these two lines to `.gitattributes` in the project directory:
       records/*.jsonl -text
       records/views/** -text
-  The README has more, under \"Start your own project\".
-";
+",
+        shell_word(project_dir)
+    )
+}
+
+/// `path` as one word a shell takes as it is: as it is written when nothing
+/// in it means anything to a shell, and quoted otherwise.
+fn shell_word(path: &Path) -> String {
+    let text = path.display().to_string();
+    let plain = !text.is_empty()
+        && text
+            .chars()
+            .all(|char| char.is_ascii_alphanumeric() || "-_./\\:+,@".contains(char));
+    if plain {
+        text
+    } else if cfg!(windows) {
+        format!("\"{text}\"")
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
 
 /// What is said instead when something else is reported too: a line that
 /// is missing, a view that is changed. Nothing is to be staged before that
@@ -173,9 +196,9 @@ fn against_the_history(
                 |missing: &history::Missing| missing.what == history::What::LineEndings;
             if missing.iter().any(of_line_endings) {
                 help = Some(if missing.iter().all(of_line_endings) {
-                    LINE_ENDINGS_HELP
+                    line_endings_help(project_dir)
                 } else {
-                    LINE_ENDINGS_AND_MORE_HELP
+                    LINE_ENDINGS_AND_MORE_HELP.to_owned()
                 });
             }
             diagnostics.errors = missing
@@ -538,6 +561,23 @@ mod tests {
 
         // Assert
         assert_eq!(out, b"established 1/1\n");
+    }
+
+    #[test]
+    fn the_command_of_the_help_names_the_project_as_it_was_given() {
+        // Act / Assert: as it is when a shell leaves it as it is.
+        assert_eq!(shell_word(Path::new(".")), ".");
+        assert_eq!(shell_word(Path::new("../my-argument")), "../my-argument");
+        assert!(line_endings_help(Path::new("my-argument")).contains("`inka fmt my-argument`"));
+
+        // Act / Assert: quoted when it has a space or a quote in it.
+        let quoted = shell_word(Path::new("my argument"));
+        if cfg!(windows) {
+            assert_eq!(quoted, "\"my argument\"");
+        } else {
+            assert_eq!(quoted, "'my argument'");
+            assert_eq!(shell_word(Path::new("it's")), r"'it'\''s'");
+        }
     }
 
     #[test]

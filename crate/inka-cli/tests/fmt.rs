@@ -291,6 +291,107 @@ fn a_fence_is_reindented_only_when_its_contract_survives() {
     );
 }
 
+/// A formatted project of `format` with `files` besides, each by its path
+/// written with `/`.
+fn project_of_format(format: u8, files: &[(&str, &[u8])]) -> TempDir {
+    let dir = project(&[("leaf.inka", FORMATTED)]);
+    let manifest = fs::read_to_string(dir.path().join("inka.toml")).expect("read the manifest");
+    let manifest = manifest.replacen("[project]\n", &format!("[project]\nformat = {format}\n"), 1);
+    fs::write(dir.path().join("inka.toml"), manifest).expect("write the manifest");
+    for (path, content) in files {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("create the directories");
+        fs::write(path, content).expect("write a file");
+    }
+    dir
+}
+
+#[test]
+fn fmt_gives_the_record_files_of_format_2_lf_line_endings_and_changes_nothing_else() {
+    // Arrange: a record file with CRLF, and with carriage returns that no
+    // line feed follows, in a line and at the end of the last one; a stored
+    // view with CRLF; and files that are left as they are.
+    let dir = project_of_format(
+        2,
+        &[
+            ("records/alice.jsonl", b"one\r\ntw\ro\r\nthree\r"),
+            ("records/bob.jsonl", b"one\ntwo\n"),
+            ("records/views/ab.json", b"{\r\n  \"a\": 1\r\n}\r\n"),
+            ("records/notes.txt", b"notes\r\n"),
+            ("approvals/carol.jsonl", b"one\r\n"),
+        ],
+    );
+    let read_back = |path: &str| fs::read(dir.path().join(path)).expect("read back");
+
+    // Act & Assert: `--check` names the two, and writes nothing.
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .failure()
+        .stdout(common::with_native_separators(
+            "./records/alice.jsonl\n./records/views/ab.json\n",
+        ))
+        .stderr("");
+    assert_eq!(read_back("records/alice.jsonl"), b"one\r\ntw\ro\r\nthree\r");
+
+    // Act & Assert: `fmt` says nothing of them, as of an argument file.
+    inka()
+        .current_dir(dir.path())
+        .arg("fmt")
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+
+    // Assert: only the carriage return before each line feed is gone.
+    assert_eq!(read_back("records/alice.jsonl"), b"one\ntw\ro\nthree\r");
+    assert_eq!(read_back("records/views/ab.json"), b"{\n  \"a\": 1\n}\n");
+    assert_eq!(read_back("records/bob.jsonl"), b"one\ntwo\n");
+    assert_eq!(read_back("records/notes.txt"), b"notes\r\n");
+    assert_eq!(read_back("approvals/carol.jsonl"), b"one\r\n");
+    assert_eq!(read(&dir, "leaf.inka"), FORMATTED);
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+}
+
+#[test]
+fn the_records_of_a_project_of_format_1_are_left_byte_for_byte() {
+    // Arrange: the records of format 1 with CRLF, and a directory of the
+    // records of format 2, which format 1 does not read.
+    let dir = project_of_format(
+        1,
+        &[
+            ("approvals/alice.jsonl", b"one\r\ntwo\r\n"),
+            ("records/alice.jsonl", b"one\r\n"),
+        ],
+    );
+
+    // Act & Assert
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    inka()
+        .current_dir(dir.path())
+        .arg("fmt")
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    let read_back = |path: &str| fs::read(dir.path().join(path)).expect("read back");
+    assert_eq!(read_back("approvals/alice.jsonl"), b"one\r\ntwo\r\n");
+    assert_eq!(read_back("records/alice.jsonl"), b"one\r\n");
+}
+
 #[test]
 fn a_rewrite_takes_the_lock_of_the_project_and_a_check_or_a_formatted_project_does_not() {
     // Arrange

@@ -1026,15 +1026,14 @@ fn a_project_under_a_directory_whose_name_is_not_utf8_is_checked() {
         .stopped_on(&[of_head("alice.jsonl", 1)]);
 }
 
-/// What `inka eval` says once after the errors when every one of them is
+/// What `inka eval .` says once after the errors when every one of them is
 /// of line endings.
 const LINE_ENDINGS_HELP: &str = "\
 help: nothing is missing from these files. They have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes.
-  Give them LF line endings again, in place. Do not stage or commit a record while a file has CRLF, and do not delete `records/`.
-  To keep git from converting them, `.gitattributes` in the project directory needs these two lines:
+  Run `inka fmt .` to give the record files LF line endings again, in place. Do not stage or commit a record before that, and do not delete `records/`.
+  So that git does not convert them again, add these two lines to `.gitattributes` in the project directory:
       records/*.jsonl -text
       records/views/** -text
-  The README has more, under \"Start your own project\".
 ";
 
 /// What it says instead when something else is reported too.
@@ -1200,6 +1199,17 @@ fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     files
 }
 
+/// `content` without the carriage return before each line feed.
+fn without_crlf(content: &[u8]) -> Vec<u8> {
+    let mut with_lf = Vec::with_capacity(content.len());
+    for (index, &byte) in content.iter().enumerate() {
+        if byte != b'\r' || content.get(index + 1) != Some(&b'\n') {
+            with_lf.push(byte);
+        }
+    }
+    with_lf
+}
+
 #[test]
 fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_what_is_safe() {
     // The conversion git is set to when the records are committed at the
@@ -1223,8 +1233,14 @@ fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_wha
         fs::write(clone.join(".gitignore"), "records/dave.jsonl\n").expect("the rule writes");
         sandbox.accept(&clone, "dave", "leaf");
         let appended = lines_of(&records).remove(2);
-        let untracked = fs::read(clone.join("records").join("carol.jsonl")).expect("reads");
-        let ignored = fs::read(clone.join("records").join("dave.jsonl")).expect("reads");
+        // The two that git does not convert have CRLF too, as an editor
+        // that converts writes them.
+        for name in ["carol.jsonl", "dave.jsonl"] {
+            let path = clone.join("records").join(name);
+            let content = fs::read_to_string(&path).expect("the file reads");
+            fs::write(&path, content.replace('\n', "\r\n")).expect("the file writes");
+        }
+        let before = files_under(&clone.join("records"));
         let head = sandbox.git(&clone, &["rev-parse", "HEAD"]);
 
         // Act
@@ -1242,46 +1258,76 @@ fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_wha
         assert_eq!(evaluated.stdout, "");
         assert_eq!(evaluated.code, Some(1));
 
-        // Act: what it says, and no more. Every file under `records/` is
-        // given LF line endings in place, and the two lines are put in
-        // `.gitattributes`. Nothing is staged, committed, deleted or
+        // Act / Assert: `inka fmt --check` names every record file with
+        // CRLF, after the argument file git converted as well, and writes
+        // nothing.
+        let mut with_crlf: Vec<String> = vec!["./argument/arg.inka".to_owned()];
+        with_crlf.extend(
+            ["alice.jsonl", "carol.jsonl", "dave.jsonl"]
+                .iter()
+                .map(|name| format!("./records/{name}")),
+        );
+        with_crlf.extend(
+            committed_views
+                .iter()
+                .map(|view| format!("./records/views/{view}")),
+        );
+        let listed: String = with_crlf
+            .iter()
+            .map(|path| with_native_separators(path) + "\n")
+            .collect();
+        sandbox
+            .inka(&clone)
+            .args(["fmt", "--check", "."])
+            .assert()
+            .failure()
+            .stdout(listed)
+            .stderr("");
+        assert_eq!(files_under(&clone.join("records")), before);
+
+        // Act: what it says, and no more: `inka fmt` of the project, as
+        // the help names it. Nothing is staged, committed, deleted or
         // checked out.
-        for (path, content) in files_under(&clone.join("records")) {
-            let mut with_lf = Vec::with_capacity(content.len());
-            for (index, &byte) in content.iter().enumerate() {
-                if byte != b'\r' || content.get(index + 1) != Some(&b'\n') {
-                    with_lf.push(byte);
-                }
-            }
-            fs::write(path, with_lf).expect("the file writes");
-        }
+        sandbox
+            .inka(&clone)
+            .args(["fmt", "."])
+            .assert()
+            .success()
+            .stdout("")
+            .stderr("");
+
+        // Assert: the evaluation runs, and nothing is lost: every file under
+        // `records/` — the record of alice that was not committed, the file
+        // git does not track and the one it ignores among them — is as it
+        // was but for the carriage return before each line feed, and no
+        // commit was made.
+        let evaluated = sandbox.evaluated_with(&clone, &[]);
+        assert!(evaluated.completed(), "{evaluated:?}");
+        assert_eq!(evaluated.stderr, EXPERIMENTAL);
+        let with_lf: Vec<(PathBuf, Vec<u8>)> = before
+            .iter()
+            .map(|(path, content)| (path.clone(), without_crlf(content)))
+            .collect();
+        assert_eq!(files_under(&clone.join("records")), with_lf);
+        let mut expected = committed_lines.clone();
+        expected.push(appended.clone());
+        assert_eq!(lines_of(&records), expected);
+        assert_eq!(sandbox.git(&clone, &["rev-parse", "HEAD"]), head);
+        sandbox
+            .inka(&clone)
+            .args(["fmt", "--check", "."])
+            .assert()
+            .success()
+            .stdout("")
+            .stderr("");
+
+        // Act: the two lines are put in `.gitattributes`, as the help says,
+        // and now the records are committed, whatever git is set to.
         fs::write(
             clone.join(".gitattributes"),
             "records/*.jsonl -text\nrecords/views/** -text\n",
         )
         .expect("the attributes write");
-
-        // Assert: the evaluation runs, and nothing is lost: the record of
-        // alice that was not committed, the file git does not track and
-        // the one it ignores are as they were, and no commit was made.
-        let evaluated = sandbox.evaluated_with(&clone, &[]);
-        assert!(evaluated.completed(), "{evaluated:?}");
-        assert_eq!(evaluated.stderr, EXPERIMENTAL);
-        let mut expected = committed_lines.clone();
-        expected.push(appended.clone());
-        assert_eq!(lines_of(&records), expected);
-        assert!(!fs::read(&records).expect("reads").contains(&b'\r'));
-        assert_eq!(
-            fs::read(clone.join("records").join("carol.jsonl")).expect("reads"),
-            untracked
-        );
-        assert_eq!(
-            fs::read(clone.join("records").join("dave.jsonl")).expect("reads"),
-            ignored
-        );
-        assert_eq!(sandbox.git(&clone, &["rev-parse", "HEAD"]), head);
-
-        // Act: now the records are committed, whatever git is set to.
         sandbox.git_converting(&clone, at_the_commit, &["add", "--all"]);
         sandbox.git_converting(
             &clone,
