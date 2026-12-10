@@ -190,12 +190,13 @@ afterEach(() => vi.unstubAllGlobals())
 
 describe('the review of a project of format 2', () => {
   test.each([
-    ['pro', ['Accept', 'Place hold', 'Abstain']],
-    ['con_without_shape', ['Place hold', 'Abstain']],
-    ['con_with_shape', ['Mark resolved', 'Not resolved', 'Abstain']],
+    ['pro', ['Accept', 'Place hold', 'Abstain', 'Raise defeater']],
+    ['con_without_shape', ['Place hold', 'Abstain', 'Answer defeater']],
+    ['con_with_shape', ['Mark resolved', 'Not resolved', 'Abstain', 'Answer defeater']],
   ] as const)('a node in the situation %s offers the words of that situation', (situation, offered) => {
     const page = format2()
     find(page, 'leaf').situation = situation
+    find(page, 'leaf').side = situation === 'pro' ? 'pro' : 'con'
     renderAt('/review/leaf', page)
 
     const decision = screen.getByRole('group', { name: 'Decision' })

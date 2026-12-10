@@ -33,7 +33,7 @@ use inka_core::review::{
 };
 use inka_core::storage::WorkingTree;
 use inka_core::view::Mode;
-use inka_core::wire::{FailingHold, HoldData, NodeData, Status, ViewDifference};
+use inka_core::wire::{Deadlines, FailingHold, HoldData, NodeData, Status, ViewDifference};
 
 use super::single::{line_v2, places_line, remaining_on};
 use super::{
@@ -847,14 +847,14 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// empty one.
     fn deadline(&mut self) -> io::Result<Deadline> {
         // A deadline that has passed is none: a node past its `until:` takes
-        // no record. The phases from the current one on are offered.
-        let declared = &self.reading.argument.manifest.phases;
-        let current = declared
-            .order
-            .iter()
-            .position(|phase| *phase == declared.current)
-            .unwrap_or(0);
-        let passed: Vec<String> = declared.order[..current]
+        // no record. The phases from the current one on are offered, as the
+        // core gives them to every front end.
+        let Deadlines {
+            offered: phases,
+            passed,
+            unnamable: left_out,
+        } = Deadlines::of(&self.reading.argument.manifest.phases);
+        let passed: Vec<String> = passed
             .iter()
             .map(|phase| format!("`{}`", sanitize(phase)))
             .collect();
@@ -865,10 +865,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 passed.join(", ")
             )?;
         }
-        let (phases, left_out): (Vec<String>, Vec<String>) = declared.order[current..]
-            .iter()
-            .cloned()
-            .partition(|phase| inka_core::format::names_a_deadline(phase));
         if !left_out.is_empty() {
             let named: Vec<String> = left_out
                 .iter()

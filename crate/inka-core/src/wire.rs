@@ -51,6 +51,9 @@ use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
 use crate::view::{ArgumentView, Mode};
 
 /// What one request for a project answers with.
+// One page is made for each request and serialized at once: that the answer
+// with an argument is larger than the one without costs nothing worth a box.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -101,6 +104,48 @@ pub struct Snapshot {
     pub failing_holds: Option<Vec<FailingHold>>,
     /// Suspicions raised while loading; the argument stands despite them.
     pub warnings: Vec<Finding>,
+    /// The phases the `until:` of a defeater written from a review may
+    /// name, and those it may not. Only a project of format 2 has them: the
+    /// key is left out of the JSON for a project of format 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub deadlines: Option<Deadlines>,
+}
+
+/// The phases a new defeater's `until:` may name, as `inka review` offers
+/// them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Deadlines {
+    /// The phases from the current one on, in their order, whose name an
+    /// `until:` can be written with. None of them is offered too.
+    pub offered: Vec<String>,
+    /// The phases the project is past: a deadline there would have passed.
+    pub passed: Vec<String>,
+    /// The phases from the current one on whose name an `until:` cannot be
+    /// written with.
+    pub unnamable: Vec<String>,
+}
+
+impl Deadlines {
+    /// The deadlines of a project whose phases are `phases`.
+    #[must_use]
+    pub fn of(phases: &crate::manifest::PhasesSection) -> Self {
+        let current = phases
+            .order
+            .iter()
+            .position(|phase| *phase == phases.current)
+            .unwrap_or(0);
+        let (offered, unnamable) = phases.order[current..]
+            .iter()
+            .cloned()
+            .partition(|phase| crate::format::names_a_deadline(phase));
+        Self {
+            offered,
+            passed: phases.order[..current].to_vec(),
+            unnamable,
+        }
+    }
 }
 
 /// A hold that has not been released and fails the overall result.
@@ -601,6 +646,21 @@ pub enum DecisionData {
         hold: String,
         comment: Option<String>,
     },
+    /// Writes a defeater with the id `id` and the text `description` on the
+    /// target, directly after its block and in its `defeaters:`, with the
+    /// reviewer's hold on it: Raise defeater on a node of the pro side,
+    /// Answer defeater on one of the con side. With `from_hold`, the hold
+    /// with that record identifier is released in the same step: Turn into
+    /// defeater. `until` is the phase of its `until:`, when it has one.
+    /// Format 2 only.
+    Raise {
+        id: String,
+        description: String,
+        #[serde(default)]
+        until: Option<String>,
+        #[serde(default)]
+        from_hold: Option<String>,
+    },
 }
 
 /// What became of a decision.
@@ -617,6 +677,11 @@ pub enum DecisionResponse {
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(optional))]
         records: Option<Vec<String>>,
+        /// The defeaters written into the argument, `<kind>:<id>`: the one a
+        /// Raise wrote. Left out for every other decision.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        defeaters: Option<Vec<String>>,
     },
     /// The project is no longer what was on screen: the target's content
     /// has another hash than the request names, or a file the decision was
@@ -702,6 +767,11 @@ pub fn decide_with<S: Storage>(
         Ok(asked) => asked,
         Err(message) => return refused(message),
     };
+    // A defeater a decision writes is named in the answer.
+    let raised = match &operation {
+        Operation::Raise(raise) => Some(raise.id.clone()),
+        _ => None,
+    };
     let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
@@ -734,6 +804,7 @@ pub fn decide_with<S: Storage>(
         timestamp,
     ) {
         Ok(written) => DecisionResponse::Recorded {
+            defeaters: raised.map(|id| vec![format!("{}:{id}", Mode::Fiat.name())]),
             records: match written {
                 records::Records::V1(_) => None,
                 records::Records::V2(written) => Some(
@@ -834,6 +905,18 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), Strin
             to: target,
             comment,
         },
+        DecisionData::Raise {
+            id,
+            description,
+            until,
+            from_hold,
+        } => Operation::Raise(review::Raise {
+            on: target,
+            id,
+            description,
+            until,
+            from_hold: from_hold.as_deref().map(hold_named).transpose()?,
+        }),
         DecisionData::Release { .. } => unreachable!("a release was answered above"),
     };
     Ok((
@@ -983,6 +1066,7 @@ pub(crate) fn snapshot(
         failing_holds: Some(failing_holds(view, evaluation, reviewed, targets))
             .filter(|holds| !holds.is_empty()),
         warnings: warning_findings(source_map, warnings),
+        deadlines: (view.format == Format::V2).then(|| Deadlines::of(&argument.manifest.phases)),
     }
 }
 

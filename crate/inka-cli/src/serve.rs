@@ -18,10 +18,12 @@
 //! approvals, nor to any other state.
 //!
 //! Started with an approver (`--as`), it also records decisions: one route
-//! that appends one approval record through the core's [`wire::decide`], the
-//! code path `inka review` writes through. That is the only thing it can
-//! change, and it does so under conditions the router enforces rather than
-//! trusts the page to respect:
+//! through the core's [`wire::decide`], the code path `inka review` writes
+//! through. Two things can change through it and nothing else: records are
+//! appended, and, for Raise defeater, Answer defeater and Turn into defeater,
+//! one defeater is added to the argument — one new block and one entry in
+//! a `defeaters:` list. It does so under conditions the router enforces
+//! rather than trusts the page to respect:
 //!
 //! - the approver and the key id are fixed here, at startup; a request cannot
 //!   name them;

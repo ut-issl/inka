@@ -10,7 +10,12 @@ export type DecisionResponse = { "outcome": "recorded",
  * from one that was there before. Left out for a project of format
  * 1, whose answer is spelled as it was.
  */
-records?: Array<string>, } | { "outcome": "changed" } | { "outcome": "refused", message: string,
+records?: Array<string>,
+/**
+ * The defeaters written into the argument, `<kind>:<id>`: the one a
+ * Raise wrote. Left out for every other decision.
+ */
+defeaters?: Array<string>, } | { "outcome": "changed" } | { "outcome": "refused", message: string,
 /**
  * `true` when the decision was refused only for want of a reason:
  * the reviewer already has a record on the target as it reads now,

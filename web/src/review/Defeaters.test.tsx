@@ -1,0 +1,234 @@
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useMemo, useState } from 'react'
+import { MemoryRouter, Route, Routes } from 'react-router'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+
+import type { HoldData } from '../generated/HoldData'
+import type { NodeData } from '../generated/NodeData'
+import type { Snapshot } from '../generated/Snapshot'
+import { viewOf } from '../model/view'
+import { defeater, edge, node, snapshot } from '../test/factory'
+import { expectInert, PAYLOADS } from '../test/hostile'
+import { ReviewSurface } from './ReviewSurface'
+
+const reviewer = { approver: 'iwata', key_id: 'iwata', token: 'the-token' }
+const FIRST = `sha256:${'1'.repeat(64)}`
+const AFTER = `sha256:${'2'.repeat(64)}`
+
+/** A page of format 2 on which the leaf has the hash `hash`. */
+function page(hash: string, holds: HoldData[] = []): Snapshot {
+  const built = snapshot([
+    node('root', { mode: 'objective', root: true }),
+    node('leaf', { mode: 'fiat' }),
+    node('doubt', { mode: 'fiat' }),
+    edge('root', 'leaf'),
+    defeater('root', 'doubt'),
+  ])
+  for (const each of built.nodes) {
+    each.side = each.id === 'doubt' ? 'con' : 'pro'
+    each.situation = each.id === 'doubt' ? 'con_without_shape' : 'pro'
+    each.holds = []
+  }
+  const leaf = find(built, 'leaf')
+  leaf.view_hash = hash
+  leaf.holds = holds
+  built.deadlines = { offered: ['M1', 'M2'], passed: ['M0'], unnamable: ['phase two'] }
+  built.queue = { walk: ['leaf', 'doubt', 'root'], groups: [{ state: 'unapproved', targets: ['leaf', 'doubt', 'root'] }] }
+  return built
+}
+
+function find(built: Snapshot, id: string): NodeData {
+  return built.nodes.find((candidate) => candidate.id === id)!
+}
+
+function hold(comment: string): HoldData {
+  return {
+    id: 'sha256:aa',
+    approver: 'sato',
+    comment,
+    target: 'fiat:leaf',
+    text: null,
+    abstained: false,
+    tags: [],
+    without_target: false,
+    same_as_now: true,
+  }
+}
+
+function Harness({ pages }: { pages: readonly Snapshot[] }) {
+  const [index, setIndex] = useState(0)
+  const shown = pages[Math.min(index, pages.length - 1)]!
+  const nodes = useMemo(() => viewOf(shown).nodes, [shown])
+  return (
+    <MemoryRouter initialEntries={['/review/leaf']}>
+      <Routes>
+        <Route
+          path="/review/:id?"
+          element={
+            <ReviewSurface
+              snapshot={shown}
+              nodes={nodes}
+              reviewer={reviewer}
+              onReload={() => setIndex((last) => last + 1)}
+            />
+          }
+        />
+      </Routes>
+    </MemoryRouter>
+  )
+}
+
+/** The server's answers, one for each request in turn. */
+function answers(...bodies: unknown[]) {
+  const fetcher = vi.fn()
+  for (const body of bodies) fetcher.mockImplementationOnce(() => Promise.resolve(Response.json(body)))
+  vi.stubGlobal('fetch', fetcher)
+  return fetcher
+}
+
+function sentAll(fetcher: ReturnType<typeof vi.fn>): unknown[] {
+  return fetcher.mock.calls.map((call) => JSON.parse((call as [string, RequestInit])[1].body as string) as unknown)
+}
+
+const WROTE = { outcome: 'recorded', records: ['sha256:h1'], defeaters: ['fiat:overreach'] }
+const RECORDED = { outcome: 'recorded', records: ['sha256:r1'] }
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('a defeater written from the review', () => {
+  test('is raised on the view shown, and the judgement is then made on the view with it', async () => {
+    // Arrange: the page read after the defeater has another hash for the leaf.
+    const user = userEvent.setup()
+    const fetcher = answers(WROTE, RECORDED)
+    render(<Harness pages={[page(FIRST), page(AFTER), page(AFTER)]} />)
+
+    // Act: Raise defeater, with an id, a text and a phase.
+    await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
+    const form = screen.getByRole('group', { name: 'Raise defeater' })
+    expect(within(form).getByRole('combobox')).toHaveTextContent('noneM1M2')
+    expect(form).toHaveTextContent('not offered, since the project is past them: `M0`')
+    expect(form).toHaveTextContent('not offered, since an `until:` cannot be written with the name: `phase two`')
+    await user.type(within(form).getByLabelText('Id of the defeater'), 'overreach')
+    await user.type(within(form).getByLabelText('Text'), 'The claim goes **beyond** its ground.')
+    expect(within(form).getByRole('region', { name: 'Preview' }).querySelector('strong')).toHaveTextContent('beyond')
+    await user.selectOptions(within(form).getByLabelText('until'), 'M2')
+    await user.click(within(form).getByRole('button', { name: 'Write defeater' }))
+
+    // Assert: what was written is said, and the judgement is offered again.
+    expect(await screen.findByText('Wrote defeater fiat:overreach on fiat:leaf.')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Accept' }))
+
+    // The accept names the hash of the view shown last.
+    await screen.findByText('Recorded accept of fiat:leaf.')
+    expect(sentAll(fetcher)).toEqual([
+      {
+        target: 'leaf',
+        view_hash: FIRST,
+        side: 'pro',
+        decision: {
+          label: 'raise',
+          id: 'overreach',
+          description: 'The claim goes **beyond** its ground.',
+          until: 'M2',
+          from_hold: null,
+        },
+      },
+      { target: 'leaf', view_hash: AFTER, side: 'pro', decision: { label: 'approve', comment: null } },
+    ])
+  })
+
+  test('from a hold releases the hold, drops the judgement made before, and offers it again', async () => {
+    const user = userEvent.setup()
+    const fetcher = answers(WROTE, RECORDED)
+    render(<Harness pages={[page(FIRST, [hold('the ground is not given')]), page(AFTER), page(AFTER)]} />)
+
+    // Act: Accept, then turn the hold into a defeater, its comment the text.
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.click(screen.getByRole('button', { name: 'Turn into defeater' }))
+    const form = screen.getByRole('group', { name: 'Turn into defeater' })
+    expect(within(form).getByLabelText('Text')).toHaveValue('the ground is not given')
+    await user.type(within(form).getByLabelText('Id of the defeater'), 'overreach')
+    await user.click(within(form).getByRole('button', { name: 'Write defeater' }))
+
+    // Assert: the judgement is asked again, on the view with the defeater.
+    expect(await screen.findByText('Wrote defeater fiat:overreach on fiat:leaf.')).toBeInTheDocument()
+    expect(await screen.findByRole('region', { name: 'Judgement' })).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await screen.findByText('Recorded accept of fiat:leaf.')
+    expect(sentAll(fetcher)).toEqual([
+      {
+        target: 'leaf',
+        view_hash: FIRST,
+        side: 'pro',
+        decision: {
+          label: 'raise',
+          id: 'overreach',
+          description: 'the ground is not given',
+          until: null,
+          from_hold: 'sha256:aa',
+        },
+      },
+      { target: 'leaf', view_hash: AFTER, side: 'pro', decision: { label: 'approve', comment: null } },
+    ])
+  })
+
+  test('does not take a comment with `{$` as the text, and says why', async () => {
+    const user = userEvent.setup()
+    answers()
+    render(<Harness pages={[page(FIRST, [hold('the mass is {$mass}')])]} />)
+
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+    await user.click(screen.getByRole('button', { name: 'Turn into defeater' }))
+
+    const form = screen.getByRole('group', { name: 'Turn into defeater' })
+    expect(within(form).getByLabelText('Text')).toHaveValue('')
+    expect(form).toHaveTextContent('the comment of the hold has `{$`')
+  })
+
+  test('keeps what was typed when the server refuses it, and says why', async () => {
+    const user = userEvent.setup()
+    answers({ outcome: 'refused', message: 'the id `doubt` is taken' })
+    render(<Harness pages={[page(FIRST)]} />)
+
+    await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
+    await user.type(screen.getByLabelText('Id of the defeater'), 'doubt')
+    await user.type(screen.getByLabelText('Text'), 'again')
+    await user.click(screen.getByRole('button', { name: 'Write defeater' }))
+
+    expect(await screen.findByText('Nothing was recorded: the id `doubt` is taken')).toBeInTheDocument()
+    expect(screen.getByLabelText('Id of the defeater')).toHaveValue('doubt')
+    expect(screen.getByLabelText('Text')).toHaveValue('again')
+  })
+
+  test('a defeater of a node of the con side is an answer', () => {
+    answers()
+    const built = page(FIRST)
+    render(
+      <MemoryRouter initialEntries={['/review/doubt']}>
+        <Routes>
+          <Route
+            path="/review/:id?"
+            element={<ReviewSurface snapshot={built} nodes={viewOf(built).nodes} reviewer={reviewer} />}
+          />
+        </Routes>
+      </MemoryRouter>,
+    )
+
+    expect(screen.getByRole('button', { name: 'Answer defeater' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Raise defeater' })).not.toBeInTheDocument()
+  })
+
+  test.each(PAYLOADS)('shows %s as text in the preview and as the comment it starts from', async (_name, payload) => {
+    const user = userEvent.setup()
+    answers()
+    render(<Harness pages={[page(FIRST, [hold(payload.replace('{$', '{'))])]} />)
+
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+    await user.click(screen.getByRole('button', { name: 'Turn into defeater' }))
+
+    const preview = screen.getByRole('region', { name: 'Preview' })
+    expectInert(preview)
+    expectInert(screen.getByRole('region', { name: 'Writing a defeater' }).querySelector('.hold')!)
+  })
+})

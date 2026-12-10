@@ -36,6 +36,7 @@ import {
   type Judgement,
 } from '../model/format2'
 import { neutralize } from '../text/neutralize'
+import { DefeaterForm } from './DefeaterForm'
 import { HoldCard } from './HoldText'
 
 /** What one target's steps report to the surface. */
@@ -121,10 +122,20 @@ export function Steps({
   const [awaiting, setAwaiting] = useState<Snapshot | null>(null)
   /** The failed readings counted when step 5 asked for the page again. */
   const failedBefore = useRef(failedReads)
+  /**
+   * A defeater being written on the node: from step 1, or from a hold of
+   * step 3 (Turn into defeater).
+   */
+  const [writing, setWriting] = useState<{ readonly from: HoldData | null } | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const writingHeading = useRef<HTMLHeadingElement>(null)
   /** The target as it was named when shown, which stays when the node is gone. */
   const [named] = useState(() => (node ? targetOf(node) : id))
 
+  // The form of a defeater, opened, is announced where the keyboard is.
+  useEffect(() => {
+    if (writing) writingHeading.current?.focus()
+  }, [writing])
 
   useEffect(() => {
     waiting(id, named, pending ? judgementName(pending.judgement).toLowerCase() : null)
@@ -149,6 +160,37 @@ export function Steps({
 
   const toHolds = () => {
     setStep('holds')
+  }
+
+  /**
+   * Writes a defeater on the node as it is shown now, with the reviewer's
+   * hold on it, and, from a hold, the release of that hold. The local view
+   * then has the defeater in it, so the judgement is offered again on it:
+   * one made before is dropped, and the holds left follow it.
+   */
+  const raise = async (written: { id: string; description: string; until: string | null }, from: HoldData | null) => {
+    if (!node || node.view_hash === null || !node.side) return
+    const response = await send(
+      { id: node.id, hash: node.view_hash, side: node.side },
+      { label: 'raise', id: written.id, description: written.description, until: written.until, from_hold: from?.id ?? null },
+      from ? 'Turn into defeater' : node.side === 'pro' ? 'Raise defeater' : 'Answer defeater',
+    )
+    if (response.outcome !== 'recorded') {
+      // A project that changed is shown again as it reads now; a refusal
+      // keeps the form, and what was typed, for another try.
+      if (response.outcome === 'changed') setWriting(null)
+      answered(response, '')
+      return
+    }
+    const raised = (response.defeaters ?? [`fiat:${written.id}`]).join(', ')
+    say('recorded', `Wrote defeater ${raised} on ${named}.`)
+    reload()
+    setWriting(null)
+    if (from) pass(from)
+    // The view is not the one any judgement was made on.
+    waiting(id, named, null)
+    setPending(null)
+    setStep('judge')
   }
 
   /** Back to the judgement, with nothing waiting and no hold gone through. */
@@ -270,6 +312,34 @@ export function Steps({
     if (recorded) moveOn()
   }
 
+  if (writing && node) {
+    const from = writing.from
+    // A comment is plain text, and the text of a block reads `{$name}` as
+    // the name of a value: such a comment is not taken as the text.
+    const valued = from !== null && from.comment.includes('{$')
+    return (
+      <section className="steps" aria-label="Writing a defeater">
+        <h3 ref={writingHeading} tabIndex={-1} className="steps__heading">
+          {from ? 'Turn into defeater' : node.side === 'pro' ? 'Raise defeater' : 'Answer defeater'}
+        </h3>
+        {from ? <HoldCard hold={from} /> : null}
+        <DefeaterForm
+          name={from ? 'Turn into defeater' : node.side === 'pro' ? 'Raise defeater' : 'Answer defeater'}
+          on={named}
+          {...(from && !valued ? { initial: from.comment } : {})}
+          {...(valued
+            ? {
+                note: 'the comment of the hold has `{$`, which the text of a block reads as the name of a value: it is not taken as the text of the defeater; type the text',
+              }
+            : {})}
+          deadlines={snapshot.deadlines ?? { offered: [], passed: [], unnamable: [] }}
+          onWrite={(written) => raise(written, from)}
+          onCancel={() => setWriting(null)}
+        />
+      </section>
+    )
+  }
+
   if (asked) return <ReasonNeeded asked={asked} reviewer={reviewer} />
 
   // From the last hold to step 5 nothing but the reading is drawn: with a
@@ -309,6 +379,7 @@ export function Steps({
             { name: 'Release hold', reason: 'required', act: (comment) => release(hold, comment ?? '') },
             { name: 'Abstain', reason: 'optional', act: (comment) => abstainOn(hold, comment) },
           ]}
+          writes={[{ name: 'Turn into defeater', act: () => setWriting({ from: hold }) }]}
           hint="A release must say why. An abstain leaves the hold in force, and you are not asked about it again."
           more={[{ name: 'Skip hold', act: () => pass(hold) }]}
         />
@@ -326,6 +397,7 @@ export function Steps({
       onJudge={judge}
       onSkipJudgement={toHolds}
       onSkipTarget={moveOn}
+      onWrite={() => setWriting({ from: null })}
       heading={heading}
       remaining={remainingHolds(node)}
     />
@@ -340,6 +412,7 @@ function Judging({
   onJudge,
   onSkipJudgement,
   onSkipTarget,
+  onWrite,
   heading,
   remaining,
 }: {
@@ -349,11 +422,15 @@ function Judging({
   onJudge: (judgement: Judgement, comment: string | null) => Promise<void>
   onSkipJudgement: () => void
   onSkipTarget: () => void
+  /** Opens the form a defeater is written in. */
+  onWrite: () => void
   heading: RefObject<HTMLHeadingElement | null>
   remaining: string | null
 }) {
   const own = node.own
   const [changing, setChanging] = useState(false)
+  // A defeater is raised on the pro side and answers on the con side.
+  const writes = [{ name: node.side === 'pro' ? 'Raise defeater' : 'Answer defeater', act: onWrite }]
   const holds = node.holds ?? []
   return (
     <section className="steps" aria-label="Judgement">
@@ -378,6 +455,9 @@ function Judging({
           <button type="button" className="button" onClick={() => setChanging(true)}>
             Change decision
           </button>
+          <button type="button" className="button" onClick={onWrite}>
+            {writes[0]!.name}
+          </button>
           <button type="button" className="button" onClick={onSkipJudgement}>
             Skip judgement
           </button>
@@ -399,6 +479,7 @@ function Judging({
               ? 'A change of a decision must say why.'
               : 'A hold must say why. An accept or a resolved is recorded once every hold on the node is released.'
           }
+          writes={writes}
           more={[
             { name: 'Skip judgement', act: onSkipJudgement },
             { name: 'Skip target', act: onSkipTarget },
@@ -492,11 +573,14 @@ export function Choices({
   choices,
   hint,
   more = [],
+  writes = [],
   shared,
 }: {
   reviewer: ReviewerSession
   choices: readonly Choice[]
   hint: string
+  /** Operations that open a form of their own, after the ones the comment goes with. */
+  writes?: ReadonlyArray<{ name: string; act: () => void }>
   /** Moves that record nothing, after the operations. */
   more?: ReadonlyArray<{ name: string; act: () => void }>
   /** The comment, when the surface keeps it for more than these choices. */
@@ -549,6 +633,11 @@ export function Choices({
             onClick={() => void choose(choice)}
           >
             {choice.name}
+          </button>
+        ))}
+        {writes.map((write) => (
+          <button key={write.name} type="button" className="button" disabled={busy} onClick={write.act}>
+            {write.name}
           </button>
         ))}
         {more.map((move) => (

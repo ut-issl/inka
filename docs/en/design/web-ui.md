@@ -286,6 +286,17 @@ decision: the same approver, and a current view of the block being written next 
 - Turn into defeater writes the defeater from a hold and releases that hold in the same step; the release's
   comment names the defeater.
 - The write is what `inka review` makes: the same block, the same records, by the same code path.
+- The page asks what `inka review` asks: the id of the new block, its text, and the phase of its `until:`,
+  chosen among the phases the page carries for it — those from the current one on whose names an `until:` can
+  be written with — or none. The block is a `fiat`. The text is shown beside the form as the local view will
+  render it.
+- Turn into defeater starts from the comment of the hold as the text, unless the comment has `{$` in it, which
+  the text of a block reads as the name of a value: the page then says so and the text is typed.
+- A defeater the rules refuse — an id that is taken, say — writes nothing; the page says why and keeps what was
+  typed. Once one is written, the local view is shown again with it, and the judgement is offered again on that
+  view: one given before, from step 1 or before a hold was turned into a defeater, is not recorded.
+- The answer to the write names the defeater written and the records, as it names the records of every
+  decision.
 
 ## Opened directly in a browser
 
