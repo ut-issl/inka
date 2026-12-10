@@ -176,7 +176,9 @@ describe('a defeater written from the review', () => {
   test('does not take a comment with `{$` as the text, and says why', async () => {
     const user = userEvent.setup()
     answers()
-    render(<Harness pages={[page(FIRST, [hold('the mass is {$mass}')])]} />)
+    // The core says why the comment cannot be the text.
+    const held = { ...hold('the mass is {$mass}'), comment_not_text: 'the comment of the hold has `{$`: type the text' }
+    render(<Harness pages={[page(FIRST, [held])]} />)
 
     await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
     await user.click(screen.getByRole('button', { name: 'Turn into defeater' }))
@@ -186,10 +188,12 @@ describe('a defeater written from the review', () => {
     expect(form).toHaveTextContent('the comment of the hold has `{$`')
   })
 
-  test('keeps what was typed when the server refuses it, and says why', async () => {
+  test('keeps what was typed when the server refuses it, says why, and says that the text changed', async () => {
+    // Arrange: the page read again after the refusal has another text for
+    // the leaf.
     const user = userEvent.setup()
     answers({ outcome: 'refused', message: 'the id `doubt` is taken' })
-    render(<Harness pages={[page(FIRST)]} />)
+    render(<Harness pages={[page(FIRST), page(AFTER)]} />)
 
     await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
     await user.type(screen.getByLabelText('Id of the defeater'), 'doubt')
@@ -199,6 +203,33 @@ describe('a defeater written from the review', () => {
     expect(await screen.findByText('Nothing was recorded: the id `doubt` is taken')).toBeInTheDocument()
     expect(screen.getByLabelText('Id of the defeater')).toHaveValue('doubt')
     expect(screen.getByLabelText('Text')).toHaveValue('again')
+    expect(
+      await screen.findByText(
+        'fiat:leaf reads differently now than when this form was opened: what it says now is shown above.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  test('a write that failed part-way says what it left and what to do, in the words of the core', async () => {
+    const user = userEvent.setup()
+    answers({
+      outcome: 'failed',
+      message: 'failed to write project/argument/a.inka: the disk is full',
+      note: 'note: the source was left as this write made it, with the defeater `overreach` in it',
+    })
+    render(<Harness pages={[page(FIRST)]} />)
+
+    await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
+    await user.type(screen.getByLabelText('Id of the defeater'), 'overreach')
+    await user.type(screen.getByLabelText('Text'), 'more')
+    await user.click(screen.getByRole('button', { name: 'Write defeater' }))
+
+    expect(
+      await screen.findByText('The write failed: failed to write project/argument/a.inka: the disk is full'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByText('note: the source was left as this write made it, with the defeater `overreach` in it'),
+    ).toBeInTheDocument()
   })
 
   test('a defeater of a node of the con side is an answer', () => {
@@ -230,5 +261,19 @@ describe('a defeater written from the review', () => {
     const preview = screen.getByRole('region', { name: 'Preview' })
     expectInert(preview)
     expectInert(screen.getByRole('region', { name: 'Writing a defeater' }).querySelector('.hold')!)
+  })
+
+  test.each(PAYLOADS)('shows %s as text in what a failed write says', async (_name, payload) => {
+    const user = userEvent.setup()
+    answers({ outcome: 'failed', message: payload, note: payload })
+    render(<Harness pages={[page(FIRST)]} />)
+
+    await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
+    await user.type(screen.getByLabelText('Id of the defeater'), 'overreach')
+    await user.type(screen.getByLabelText('Text'), 'more')
+    await user.click(screen.getByRole('button', { name: 'Write defeater' }))
+
+    const said = await screen.findByText((_, element) => element?.classList.contains('outcome__note') ?? false)
+    expectInert(said.parentElement!)
   })
 })

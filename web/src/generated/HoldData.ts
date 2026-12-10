@@ -48,4 +48,9 @@ without_target: boolean,
  * Whether it was placed on the local view the node has now: its text
  * is then the node's own, and need not be read twice.
  */
-same_as_now: boolean, };
+same_as_now: boolean,
+/**
+ * Why its comment cannot be the text of a defeater written from it
+ * (Turn into defeater), which then starts empty. Left out when it can.
+ */
+comment_not_text?: string, };

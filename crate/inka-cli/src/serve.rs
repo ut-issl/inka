@@ -1798,4 +1798,125 @@ mod tests {
         assert_eq!(content_type("unknown.bin"), "application/octet-stream");
         assert_eq!(content_type("README"), "application/octet-stream");
     }
+
+    /// A defeater raised on the leaf, as a page asks for it.
+    fn raise() -> serde_json::Value {
+        serde_json::json!({
+            "label": "raise",
+            "id": "overreach",
+            "description": "The claim goes beyond its ground.",
+            "until": null,
+            "from_hold": null,
+        })
+    }
+
+    fn source_of(dir: &Path) -> String {
+        std::fs::read_to_string(dir.join("argument").join("a.inka")).expect("the source reads")
+    }
+
+    #[tokio::test]
+    async fn a_recording_server_writes_a_defeater_raised_from_its_page() {
+        // Arrange
+        let dir = project_of_format_2();
+
+        // Act
+        let answer = decide_as("iwata", dir.path(), Some("leaf"), raise()).await;
+
+        // Assert: the defeater is in the source, after the block it argues
+        // against and in its `defeaters:`, with the reviewer's hold on it;
+        // the answer names it and the record.
+        assert_eq!(answer["outcome"], "recorded", "{answer}");
+        assert_eq!(answer["defeaters"], serde_json::json!(["fiat:overreach"]));
+        let source = source_of(dir.path());
+        assert!(source.contains("fiat overreach {"), "{source}");
+        assert!(source.contains("defeaters: overreach"), "{source}");
+        let written = records_of(dir.path(), "iwata");
+        assert_eq!(written.len(), 1);
+        assert_eq!(written[0]["target"], "fiat:overreach");
+        assert_eq!(written[0]["comment"], "raised in review");
+        assert_eq!(written[0]["frontend"], "serve");
+    }
+
+    #[tokio::test]
+    async fn a_read_only_server_writes_no_defeater() {
+        // Arrange
+        let dir = project_of_format_2();
+        let before = source_of(dir.path());
+        let body = serde_json::json!({
+            "target": "leaf",
+            "view_hash": node_of(&page_for("iwata", dir.path()).await, "leaf")["view_hash"],
+            "side": "pro",
+            "decision": raise(),
+        })
+        .to_string();
+
+        // Act
+        let response = send(
+            read_only(dir.path(), Assets::None),
+            Method::POST,
+            DECISIONS_PATH,
+            &OWN_PAGE,
+            Some(&body),
+        )
+        .await;
+
+        // Assert
+        // The path is simply not there to post to.
+        assert!(!response.status().is_success(), "{}", response.status());
+        assert_eq!(source_of(dir.path()), before);
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_defeater_that_does_not_come_from_the_server_s_own_page_is_refused() {
+        // Arrange: each request is one header away from a valid one.
+        let dir = project_of_format_2();
+        let before = source_of(dir.path());
+        let body = serde_json::json!({
+            "target": "leaf",
+            "view_hash": node_of(&page_for("iwata", dir.path()).await, "leaf")["view_hash"],
+            "side": "pro",
+            "decision": raise(),
+        })
+        .to_string();
+        let attempts: [(&str, Vec<(&str, &str)>); 3] = [
+            (
+                "no token",
+                vec![("host", HOST), ("origin", "http://127.0.0.1:8080")],
+            ),
+            (
+                "another site's page",
+                vec![
+                    ("host", HOST),
+                    ("origin", "https://evil.example"),
+                    (TOKEN_HEADER, TOKEN),
+                ],
+            ),
+            (
+                "a foreign name pointed at loopback",
+                vec![
+                    ("host", "evil.example:8080"),
+                    ("origin", "http://evil.example:8080"),
+                    (TOKEN_HEADER, TOKEN),
+                ],
+            ),
+        ];
+
+        for (what, headers) in attempts {
+            // Act
+            let response = send(
+                recording(dir.path()),
+                Method::POST,
+                DECISIONS_PATH,
+                &headers,
+                Some(&body),
+            )
+            .await;
+
+            // Assert
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{what}");
+        }
+        assert_eq!(source_of(dir.path()), before);
+        assert!(!dir.path().join("records").exists());
+    }
 }

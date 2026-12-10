@@ -19,7 +19,7 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use inka_core::graph::Side;
 use inka_core::hash::{StoredView, ViewHash};
@@ -1524,16 +1524,12 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     // not: `{$name}` in it is read as the name of a value.
                     // Such a comment is not written as it is; the reviewer
                     // types what the defeater says.
-                    let default = if hold.comment.contains("{$") {
-                        writeln!(
-                            self.out,
-                            "the comment of the hold has `{{$`, which the text of a block reads \
-                             as the name of a value: it is not taken as the text of the \
-                             defeater; type the text"
-                        )?;
-                        None
-                    } else {
-                        Some(hold.comment.as_str())
+                    let default = match inka_core::defeater_notes::comment_not_text(&hold.comment) {
+                        Some(why) => {
+                            writeln!(self.out, "{why}")?;
+                            None
+                        }
+                        None => Some(hold.comment.as_str()),
                     };
                     let Some(written) = self.new_defeater(default)? else {
                         passed.insert(hold.id);
@@ -1732,28 +1728,9 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     }
 }
 
-/// What a write of a defeater that failed has left behind, in words for
-/// the reviewer: `None` when it left nothing.
-///
-/// A write that fails puts back the files it had replaced, and then nothing
-/// of it remains: the error says that nothing was written, and there is
-/// nothing to add. When not all of it was put back, the error names the
-/// files that were left, and says of each how it was left. The note adds
-/// what to do, and claims of the source only what the error establishes:
-///
-/// - no file outside the record store `store` was left: the source was put
-///   back, and the defeater is not in it;
-/// - the source was left as the write made it, which was read and compared:
-///   the defeater is in it;
-/// - the source was changed by something else, or could not be read: what
-///   is in it is not known, and the reviewer is told to look.
-///
-/// Whenever the source may hold the defeater, the steps are conditional and
-/// in one order: look at the source, run the check, start a session, and
-/// release the hold the defeater was to be written from only once a hold is
-/// in force on the new defeater. A defeater of the same kind and view hash
-/// under the same node may count as registered already, so a session does
-/// not always place one, and the check does not always name it.
+/// What a write of a defeater that failed has left behind, as the core
+/// words it for every front end ([`inka_core::defeater_notes::left_by`]),
+/// made safe to print.
 pub(super) fn left_by(
     error: &DecideError,
     raise: &core_review::Raise,
@@ -1761,106 +1738,8 @@ pub(super) fn left_by(
     project: &Path,
     approver: &str,
 ) -> Option<String> {
-    let DecideError::Store(inka_core::approvals::StoreError::WriteLeft {
-        left,
-        changed,
-        unread,
-        ..
-    }) = error
-    else {
-        return None;
-    };
-    let id = sanitize(&raise.id);
-    let on = sanitize(&raise.on);
-    // Every command names the project of the session, as the session was
-    // given it: run from where the session was started, none of them falls
-    // on another project.
-    let at = {
-        let shown = sanitize(&project.display().to_string());
-        if shown.contains(char::is_whitespace) {
-            format!("'{shown}'")
-        } else {
-            shown
-        }
-    };
-    let review = format!("inka review --path {at} --as {}", sanitize(approver));
-    let every = || left.iter().chain(changed).chain(unread);
-    let of_the_source = |paths: &[PathBuf]| paths.iter().any(|path| !path.starts_with(store));
-    // A record file among what was left, however it was left: the records
-    // of this operation may then be in the store, the release of the hold
-    // among them.
-    let records_left = every().any(|path| {
-        path.starts_with(store)
-            && path
-                .extension()
-                .is_some_and(|extension| extension == "jsonl")
-    });
-    if !every().any(|path| !path.starts_with(store)) {
-        if records_left {
-            let look = match raise.from_hold {
-                Some(hold) => format!(
-                    "see with `{review} --list` whether the hold {hold} it was to be written \
-                     from is still in force before trying again; if it was released, place a \
-                     hold on `{on}` again with its reason, `{review} {on} --hold --comment \
-                     <why>`, since the defeater that was to take its place is not there"
-                ),
-                None => format!(
-                    "see with `{review} --list` whether a hold was recorded for `{id}`: it \
-                     would be a hold without a target, to be released, before the defeater is \
-                     raised again"
-                ),
-            };
-            return Some(format!(
-                "note: the source was put back, and the defeater `{id}` is not in it; a record \
-                 file is among the files named above, so the records of this operation may be \
-                 in the store: {look}"
-            ));
-        }
-        let next = match raise.from_hold {
-            Some(hold) => format!(
-                "the hold {hold} it was to be written from stands, and the conversion can be \
-                 tried again"
-            ),
-            None => "it can be raised again".to_owned(),
-        };
-        // Of the files left nothing is claimed: a record may name a view
-        // among them, and `inka check` is what says the store is sound.
-        return Some(format!(
-            "note: the source was put back, and the defeater `{id}` is not in it: the files \
-             named above are of the record store, and records may name them — `inka check \
-             {at}` says whether the store is sound; {next}"
-        ));
-    }
-    // The records were to follow the source: they are not there unless a
-    // record file was left too.
-    let records = if records_left {
-        "and its records may or may not be in the store"
-    } else {
-        "and without its records"
-    };
-    let source = if of_the_source(left) {
-        format!(
-            "the source was left as this write made it, with the defeater `{id}` in it \
-             {records}"
-        )
-    } else {
-        format!(
-            "whether the defeater `{id}` is in the source is not known: look at it, and see \
-             that the defeater is there and is listed under `defeaters:` of `{on}`"
-        )
-    };
-    let released = raise.from_hold.map_or_else(String::new, |hold| {
-        format!(
-            "; release the hold {hold} it was to be written from only once a hold is in force \
-             on `{id}`, with `{review} --release {hold} --comment <why>`"
-        )
-    });
-    Some(format!(
-        "note: {source}. If it is there: run `inka check {at}`; start `{review}`, which \
-         registers a defeater that is not registered; see with `{review} --list` that a hold \
-         is in force on `{id}`, and if none is, place one with `{review} {id} --hold --comment \
-         <why>`{released}"
-    ))
+    inka_core::defeater_notes::left_by(error, raise, store, project, approver)
+        .map(|note| sanitize(&note))
 }
 
 /// What step 1 showed of a target, for the steps that follow.

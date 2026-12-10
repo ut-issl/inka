@@ -57,7 +57,11 @@ interface Props {
 interface Outcome {
   readonly kind: 'recorded' | 'problem'
   readonly message: string
-  /** A further line about what came of it. */
+  /**
+   * A further line about what came of it: how many holds a release left, or
+   * what a write that failed part-way left behind and what to do, as the core
+   * words it.
+   */
   readonly note?: string | undefined
 }
 

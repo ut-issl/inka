@@ -1763,7 +1763,7 @@ fn a_decision_whose_view_cannot_be_stored_appends_no_record() {
     let response = approve_from_the_page(dir.path(), "leaf");
 
     // Assert: the failure names the file, and no record names the view.
-    let DecisionResponse::Failed { message } = response else {
+    let DecisionResponse::Failed { message, .. } = response else {
         panic!("expected a failure to store, got {response:?}");
     };
     assert!(message.contains("does not match its name"), "{message}");

@@ -51,8 +51,8 @@ export interface StepsProps {
   readonly record: (on: { id: string; hash: string; side: Side } | null, decision: DecisionData) => Promise<DecisionResponse>
   /** Asks for the page again; the steps go on when it arrives. */
   readonly reload: () => void
-  /** Says something about what came of a step. */
-  readonly say: (kind: 'recorded' | 'problem', message: string) => void
+  /** Says something about what came of a step, with a note when the core adds one. */
+  readonly say: (kind: 'recorded' | 'problem', message: string, note?: string) => void
   /** Moves on to the next target. */
   readonly next: () => void
   /** Tells the surface whether a judgement waits for the holds, so that leaving says it was dropped. */
@@ -126,7 +126,9 @@ export function Steps({
    * A defeater being written on the node: from step 1, or from a hold of
    * step 3 (Turn into defeater).
    */
-  const [writing, setWriting] = useState<{ readonly from: HoldData | null } | null>(null)
+  const [writing, setWriting] = useState<{ readonly from: HoldData | null; readonly hash: string | null } | null>(
+    null,
+  )
   const heading = useRef<HTMLHeadingElement>(null)
   const writingHeading = useRef<HTMLHeadingElement>(null)
   /** The target as it was named when shown, which stays when the node is gone. */
@@ -177,9 +179,11 @@ export function Steps({
     )
     if (response.outcome !== 'recorded') {
       // A project that changed is shown again as it reads now; a refusal
-      // keeps the form, and what was typed, for another try.
+      // keeps the form, and what was typed, for another try, on the
+      // project read again.
       if (response.outcome === 'changed') setWriting(null)
       answered(response, '')
+      if (response.outcome !== 'changed') reload()
       return
     }
     const raised = (response.defeaters ?? [`fiat:${written.id}`]).join(', ')
@@ -236,8 +240,13 @@ export function Steps({
         reset()
         return false
       case 'refused':
-      case 'failed':
         say('problem', `Nothing was recorded: ${response.message}`)
+        return false
+      case 'failed':
+        // A write that failed part-way did not put everything back: the
+        // core says what it left, and what to do.
+        if (response.note) say('problem', `The write failed: ${response.message}`, response.note)
+        else say('problem', `Nothing was recorded: ${response.message}`)
         return false
     }
   }
@@ -314,24 +323,26 @@ export function Steps({
 
   if (writing && node) {
     const from = writing.from
-    // A comment is plain text, and the text of a block reads `{$name}` as
-    // the name of a value: such a comment is not taken as the text.
-    const valued = from !== null && from.comment.includes('{$')
+    // Whether the comment of the hold can be the text is the core's to say.
+    const notText = from?.comment_not_text
+    // The node read again since the form was opened may say something else.
+    const changed = writing.hash !== node.view_hash
     return (
       <section className="steps" aria-label="Writing a defeater">
         <h3 ref={writingHeading} tabIndex={-1} className="steps__heading">
           {from ? 'Turn into defeater' : node.side === 'pro' ? 'Raise defeater' : 'Answer defeater'}
         </h3>
         {from ? <HoldCard hold={from} /> : null}
+        {changed ? (
+          <p className="steps__note" role="alert">
+            {neutralize(`${named} reads differently now than when this form was opened: what it says now is shown above.`)}
+          </p>
+        ) : null}
         <DefeaterForm
           name={from ? 'Turn into defeater' : node.side === 'pro' ? 'Raise defeater' : 'Answer defeater'}
           on={named}
-          {...(from && !valued ? { initial: from.comment } : {})}
-          {...(valued
-            ? {
-                note: 'the comment of the hold has `{$`, which the text of a block reads as the name of a value: it is not taken as the text of the defeater; type the text',
-              }
-            : {})}
+          {...(from && !notText ? { initial: from.comment } : {})}
+          {...(notText ? { note: notText } : {})}
           deadlines={snapshot.deadlines ?? { offered: [], passed: [], unnamable: [] }}
           onWrite={(written) => raise(written, from)}
           onCancel={() => setWriting(null)}
@@ -379,7 +390,7 @@ export function Steps({
             { name: 'Release hold', reason: 'required', act: (comment) => release(hold, comment ?? '') },
             { name: 'Abstain', reason: 'optional', act: (comment) => abstainOn(hold, comment) },
           ]}
-          writes={[{ name: 'Turn into defeater', act: () => setWriting({ from: hold }) }]}
+          writes={[{ name: 'Turn into defeater', act: () => setWriting({ from: hold, hash: node.view_hash }) }]}
           hint="A release must say why. An abstain leaves the hold in force, and you are not asked about it again."
           more={[{ name: 'Skip hold', act: () => pass(hold) }]}
         />
@@ -397,7 +408,7 @@ export function Steps({
       onJudge={judge}
       onSkipJudgement={toHolds}
       onSkipTarget={moveOn}
-      onWrite={() => setWriting({ from: null })}
+      onWrite={() => setWriting({ from: null, hash: node.view_hash })}
       heading={heading}
       remaining={remainingHolds(node)}
     />

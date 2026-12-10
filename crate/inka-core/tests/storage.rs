@@ -815,7 +815,7 @@ fn a_decision_from_a_page_answers_failed_when_the_storage_stays_locked() {
 
     // Assert: nothing on the page is out of date, so it is not `changed`.
     assert!(
-        matches!(&response, DecisionResponse::Failed { message } if message.contains(LOCK_FILE)),
+        matches!(&response, DecisionResponse::Failed { message, .. } if message.contains(LOCK_FILE)),
         "{response:?}"
     );
     assert_eq!(

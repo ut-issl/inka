@@ -2006,3 +2006,82 @@ fn a_defeater_is_not_written_on_a_block_the_page_showed_as_it_no_longer_reads() 
     assert_eq!(response, DecisionResponse::Changed);
     assert_eq!(every_content(&storage), before);
 }
+
+/// A storage whose every write fails having left the source as it made it:
+/// what a crash of the putting back leaves.
+struct LeavesTheSource<'s>(&'s InMemory);
+
+impl ReadText for LeavesTheSource<'_> {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        self.0.read(path)
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<inka_core::storage::Entry>> {
+        self.0.list(dir)
+    }
+}
+
+impl inka_core::storage::Storage for LeavesTheSource<'_> {
+    type State = inka_core::storage::ReadState;
+
+    fn state(&self) -> Self::State {
+        self.0.state()
+    }
+
+    fn write(
+        &self,
+        _: &Self::State,
+        files: &[inka_core::storage::FileWrite<'_>],
+    ) -> Result<(), inka_core::storage::WriteError> {
+        let source = Path::new(PROJECT).join("argument").join("a.inka");
+        Err(inka_core::storage::WriteError::Left {
+            path: files
+                .last()
+                .map_or_else(|| source.clone(), |file| file.path.to_owned()),
+            source: std::io::Error::other("the disk is full"),
+            left: vec![source],
+            changed: Vec::new(),
+            unread: Vec::new(),
+        })
+    }
+}
+
+#[test]
+fn a_defeater_whose_write_failed_part_way_is_answered_with_what_it_left_and_what_to_do() {
+    // Arrange
+    let storage = project(2, ARGUMENT);
+    let reading = reading_of(&storage);
+    let request = DecisionRequest {
+        target: Some("leaf".to_owned()),
+        view_hash: Some(hash_of(&storage, "leaf").to_string()),
+        side: Some(Side::Pro),
+        decision: raise_asked(None),
+    };
+
+    // Act
+    let response = wire::decide_with(
+        &LeavesTheSource(&reading),
+        Path::new(PROJECT),
+        "carol",
+        None,
+        request,
+        instant(1),
+    );
+
+    // Assert: the note `inka review` prints, from the same words.
+    let DecisionResponse::Failed { message, note } = &response else {
+        panic!("the write failed: {response:?}");
+    };
+    assert!(message.contains("the disk is full"), "{message}");
+    let note = note.as_deref().expect("a note");
+    assert!(
+        note.starts_with(
+            "note: the source was left as this write made it, with the defeater `overreach` in it"
+        ),
+        "{note}"
+    );
+    assert!(
+        note.contains("inka review --path project --as carol --list"),
+        "{note}"
+    );
+}

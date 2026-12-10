@@ -23,4 +23,10 @@ defeaters?: Array<string>, } | { "outcome": "changed" } | { "outcome": "refused"
  * can be asked for, as `inka review` asks for one. Left out
  * otherwise.
  */
-comment_required?: boolean, } | { "outcome": "failed", message: string, };
+comment_required?: boolean, } | { "outcome": "failed", message: string,
+/**
+ * What a write of a defeater that failed part-way has left behind
+ * and what to do, as `inka review` says it: in a project of format
+ * 2, when not all of the write was put back. Left out otherwise.
+ */
+note?: string, };

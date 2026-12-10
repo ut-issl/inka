@@ -291,9 +291,14 @@ decision: the same approver, and a current view of the block being written next 
   be written with — or none. The block is a `fiat`. The text is shown beside the form as the local view will
   render it.
 - Turn into defeater starts from the comment of the hold as the text, unless the comment has `{$` in it, which
-  the text of a block reads as the name of a value: the page then says so and the text is typed.
-- A defeater the rules refuse — an id that is taken, say — writes nothing; the page says why and keeps what was
-  typed. Once one is written, the local view is shown again with it, and the judgement is offered again on that
+  the text of a block reads as the name of a value: the page then says so and the text is typed. Which comment
+  can be the text, and why one cannot, is the core's to say, for the terminal and the page alike.
+- A defeater the rules refuse — an id that is taken, say — writes nothing; the page says why, keeps what was
+  typed, and reads the project again, saying so when the block now reads differently. The text may have blank
+  lines; only its ends are trimmed. A defeater written is not put next into the walk.
+- A write that fails part-way, and is not all put back, says what it left and what to do, with the commands
+  of `inka review` for the project and the reviewer: the core words it once, and the terminal and the page show
+  it alike. Once one is written, the local view is shown again with it, and the judgement is offered again on that
   view: one given before, from step 1 or before a hold was turned into a defeater, is not recorded.
 - The answer to the write names the defeater written and the records, as it names the records of every
   decision.

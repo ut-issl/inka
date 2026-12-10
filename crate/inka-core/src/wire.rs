@@ -412,6 +412,11 @@ pub struct HoldData {
     /// Whether it was placed on the local view the node has now: its text
     /// is then the node's own, and need not be read twice.
     pub same_as_now: bool,
+    /// Why its comment cannot be the text of a defeater written from it
+    /// (Turn into defeater), which then starts empty. Left out when it can.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub comment_not_text: Option<String>,
 }
 
 /// The verdict `inka eval` gives a node.
@@ -703,7 +708,15 @@ pub enum DecisionResponse {
         comment_required: Option<bool>,
     },
     /// The decision was sound but the record could not be stored.
-    Failed { message: String },
+    Failed {
+        message: String,
+        /// What a write of a defeater that failed part-way has left behind
+        /// and what to do, as `inka review` says it: in a project of format
+        /// 2, when not all of the write was put back. Left out otherwise.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        note: Option<String>,
+    },
 }
 
 /// Records the decision a page asked for, as `inka review` would: through the
@@ -767,11 +780,13 @@ pub fn decide_with<S: Storage>(
         Ok(asked) => asked,
         Err(message) => return refused(message),
     };
-    // A defeater a decision writes is named in the answer.
-    let raised = match &operation {
-        Operation::Raise(raise) => Some(raise.id.clone()),
+    // A defeater a decision writes is named in the answer, and so is what
+    // its write left behind when it failed part-way.
+    let raising = match &operation {
+        Operation::Raise(raise) => Some(raise.clone()),
         _ => None,
     };
+    let raised = raising.as_ref().map(|raise| raise.id.clone());
     let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
@@ -820,8 +835,14 @@ pub fn decide_with<S: Storage>(
             | DecideError::SideChanged { .. }
             | DecideError::Store(StoreError::Changed { .. }),
         ) => DecisionResponse::Changed,
-        Err(DecideError::Store(error)) => DecisionResponse::Failed {
-            message: error.to_string(),
+        Err(error @ DecideError::Store(_)) => DecisionResponse::Failed {
+            note: raising.as_ref().and_then(|raise| {
+                crate::defeater_notes::left_by(&error, raise, &approvals_dir, project_dir, approver)
+            }),
+            message: match error {
+                DecideError::Store(error) => error.to_string(),
+                other => other.to_string(),
+            },
         },
         Err(error @ DecideError::Refused(Refusal::CommentRequiredAgain { .. })) => {
             DecisionResponse::Refused {
@@ -1181,6 +1202,8 @@ fn holds_on(
             tags: hold.tags.clone(),
             without_target: !reviewed.targets.contains(&hold.target),
             same_as_now: now.is_some() && reviewed.hashes.get(&hold.id).copied() == now,
+            comment_not_text: crate::defeater_notes::comment_not_text(&hold.comment)
+                .map(str::to_owned),
         })
         .collect()
 }
