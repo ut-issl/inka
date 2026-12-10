@@ -10,6 +10,7 @@ pub mod evidence;
 pub mod format;
 pub mod graph;
 pub mod hash;
+pub mod history;
 pub mod interpolate;
 pub mod lexer;
 pub mod local;

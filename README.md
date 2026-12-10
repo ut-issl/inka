@@ -140,6 +140,32 @@ overrides it), and the first of `--phases` becomes the current phase (`M0` alone
 `init` only ever adds files: it fails without writing anything when any file it would create already
 exists.
 
+`init` also writes a `.gitattributes` with two lines, `records/*.jsonl -text` and
+`records/views/** -text`. Records are compared with the git history byte for byte, so git must not
+convert their line endings on checkout, which it does on a machine with `core.autocrlf` set. A
+`.gitattributes` that is already there is left as it is, and `init` says which lines to add. It is
+the one git rule inka writes: `.inka.lock` is not ignored for you.
+
+A project that was made without these lines and is checked out with CRLF stops at `inka eval`, which
+names the files. Nothing is missing from them; they have to get their LF line endings back:
+
+```console
+inka fmt my-argument
+```
+
+`fmt` takes away the carriage return before each line feed in the record files and changes nothing
+else; a file that was committed with CRLF is left as it is. It runs git only to read HEAD, stages
+and commits nothing, and a record you have not committed yet stays in its file.
+Then put the two lines in `.gitattributes` in the project directory, so that git does not convert
+the files again.
+
+- Do not stage or commit a record while a file has CRLF: with the conversion off, git stores the CRLF
+  lines as they are, and every committed line is rewritten. Do not delete `records/` to check it out
+  again either: that loses the record files git does not track or ignores.
+- When `inka eval` reports a missing line or a changed view as well, put that back first.
+
+Run `inka eval` again; when it no longer names a file, commit as usual.
+
 ### 6. Evaluate and approve
 
 `check` asks whether the argument is well-formed; `eval` asks whether it currently holds. It
@@ -180,7 +206,8 @@ of your own on it; an approval does not lift the veto, which takes an edit or a 
 ### 7. Format and edit
 
 `fmt` rewrites every argument file in the canonical layout, and `fmt --check` lists the files it
-would change and fails if there is one, which suits CI.
+would change and fails if there is one, which suits CI. In a project of format 2 it also gives the
+record files back the LF line endings git's conversion took from them, as step 5 says.
 
 ```console
 inka fmt my-argument

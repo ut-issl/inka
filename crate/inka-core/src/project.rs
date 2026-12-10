@@ -264,6 +264,10 @@ fn defeaters_out_of_format(block: &Block) -> Option<Error> {
 /// The canonical layout of every argument file of a project.
 #[derive(Debug)]
 pub struct ProjectFormat {
+    /// The format the manifest names, which decides whether the files of
+    /// the record store are to have LF line endings too
+    /// ([`crate::records::with_crlf`]).
+    pub format: Format,
     /// Every argument file as read, which the errors' spans point into.
     pub source_map: SourceMap,
     /// One entry per argument file, in sorted path order.
@@ -311,7 +315,11 @@ pub fn format_project(
             .map(|formatted| (formatted != text).then_some(formatted));
         files.push(FormattedFile { path, result });
     }
-    Ok(ProjectFormat { source_map, files })
+    Ok(ProjectFormat {
+        format: manifest.project.format,
+        source_map,
+        files,
+    })
 }
 
 /// Every `*.inka` directly under `argument/`, sorted by path.

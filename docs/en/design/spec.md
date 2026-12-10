@@ -210,7 +210,12 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   creates the file, and it stays there: it is empty, holds no data, and inka
   never removes it. Deleting it while no inka is running is harmless. inka
   writes no ignore rule into a project, so a project that does not want git to
-  show the file adds `.inka.lock` to its `.gitignore`. While a file is being
+  show the file adds `.inka.lock` to its `.gitignore`. The one git rule inka
+  writes is the `.gitattributes` `inka init` puts in a new project, with
+  `records/*.jsonl -text` and `records/views/** -text`: records are compared
+  with the git history byte for byte, so git must not convert their line
+  endings on checkout. A `.gitattributes` that is there already is left as it
+  is, and `inka init` says which lines to add. While a file is being
   written, a staging file named `.inka-….inka-tmp` may appear beside it; it is
   gone when the write ends. What a write guarantees is under
   [Writes to a working tree](#writes-to-a-working-tree).
@@ -254,7 +259,10 @@ Guarantees:
 - A destination is resolved once, when its file is about to be replaced: a
   symbolic link is written through, and what it leads to is named by its real
   path. The write reads, compares, replaces and puts back that destination and
-  follows no link again. Two paths to one file are one destination.
+  follows no link again. Two paths to one file are one destination. A record
+  file that is a link in the working tree alone is read, written and compared
+  with the history through the link; one that is committed as a link is not
+  accepted (see [Evaluation semantics](#evaluation-semantics)).
 - The directories a write created are removed when it is put back, while they
   are empty.
 - A write that has answered that it succeeded is durable: the content of each
@@ -603,7 +611,13 @@ record can be written.
   operations whose implementation can be replaced. There are two
   implementations, one that reads and writes the working tree and one that
   calls the GitHub API. The check of record lines against the history goes
-  through the interface too.
+  through the interface too: the interface gives what HEAD and each parent
+  commit of HEAD hold under the directory of the records, and the core
+  compares. The working-tree implementation reads them by running `git` in
+  the project directory: the history is that of the repository the project
+  is in, whatever the directory of the records is in the working tree and
+  whatever the environment points git at. It reads objects that are in the
+  repository and fetches nothing.
 - A write is conditional on what was read. The write operation of the storage
   interface takes, as an argument, the state the core computed from. The
   implementation checks that this state is unchanged and writes, atomically:
@@ -761,7 +775,73 @@ record can be written.
   putting the line back where it was lets it run again. A line that is in no
   commit is not checked. When the parent commits cannot be read — outside a git
   repository, in a shallow clone — eval reports that the check was not made and
-  goes on.
+  goes on. In detail:
+  - What is compared. Each parent commit of HEAD is compared with HEAD, and
+    HEAD with the working tree: every parent of a merge, and HEAD alone for a
+    commit without parents, so a repository with a single commit is checked
+    too. A repository without commits has nothing to compare, and the check
+    holds. The index is not looked at. What no commit holds is not checked: a
+    line that is in no commit, a file git does not track.
+  - Lines. The lines of a record file of the earlier of the two,
+    `records/<approver>.jsonl`, must all be in the file of the later, in the
+    same order. Lines added between them are allowed — two branches that
+    appended to one file merge that way — so they need not be the beginning
+    of the file. A line is compared as bytes, without the line feed that ends
+    it and nothing else: a carriage return is part of the line. A record file
+    that is gone, or has another name, has none of its lines.
+  - Stored views. A file under `records/views/` that the earlier of the two
+    holds must be there with the same bytes. One that is removed or changed
+    stops the evaluation as a missing line does.
+  - What is reported. Everything that is missing, in the order of the files
+    and of the lines: the path, the number of the line in the file of the
+    commit that has it, and that commit — HEAD for what is missing from the
+    working tree, the short id of a parent commit for what is missing from
+    HEAD, with whether the working tree lacks it too. The text of a line is
+    never printed. A line that a commit removed is missing from HEAD until a
+    commit has it again.
+  - Line endings. A file of the working tree that has CRLF line endings
+    where HEAD has LF does not hold what HEAD has, and stops the evaluation;
+    the bytes are compared, and no carriage return is dropped. Such a file is
+    what git's line-ending conversion writes, and every line of it differs,
+    so it is reported once: when what HEAD has is all there once each CRLF of
+    the working tree is taken for LF, the file is named with its line
+    endings. A line that is missing even then is listed as a line, and so is
+    a line that ends with a carriage return no line feed follows. What is
+    said with it is only what is safe whatever git is set to. When the line
+    endings are all that is reported: that nothing is missing, that
+    `inka fmt` of the project gives the files their LF line endings again,
+    and the two attribute lines that keep git from converting them again.
+    When something else is missing too: that it is put back before anything
+    is staged, and no command. No command that stages, commits or deletes is
+    given. The `.gitattributes` of a new project keeps git from converting
+    these files.
+  - Bringing LF back. `inka fmt` of a project of format 2 takes away each
+    carriage return that a line feed immediately follows in the record files
+    and the stored views, and changes nothing else of them: the file has the
+    lines HEAD has again, and those added after them. It writes as every
+    other write to the working tree does, under the lock and only if nothing
+    it read has changed, and rewrites files git does not track or ignores
+    like the others. It runs git only to read HEAD, and stages and commits
+    nothing. A file that HEAD itself holds with a carriage return before a
+    line feed is left as it is: CRLF is what was committed, and the working
+    tree is held to it. When the history cannot be read, every file is given
+    LF line endings. This is not a change to a record line, which stays as
+    it was committed.
+  - Files that are no files. What the working tree has at the path of a
+    record file or of a stored view and is no regular file — a pipe, a
+    device — is not opened, and counts as gone.
+  - Symbolic links. A commit that holds a symbolic link where the check
+    looks — at a record file, at a stored view, at `records/` or at
+    `records/views/` — holds where the link leads and not the records, so
+    there is nothing to compare. It stops the evaluation, naming the path
+    and the commit: the file itself is to be committed. A link that is in
+    the working tree alone is compared by what it leads to.
+  - Not made. The check is not made, in either part, outside a git
+    repository, when the commit at HEAD or a parent of it cannot be read,
+    and when `git` cannot be run. A shallow clone that holds the parents of
+    HEAD is checked like any other. A HEAD that names a commit that cannot
+    be read is not a repository without commits.
+  - Format 1. The records of a project of format 1 are not checked.
 - The check in eval covers one step, from the parents of HEAD to HEAD and the
   working tree. A line removed in an earlier commit is not seen by it.
   `inka eval --since <commit>` makes the same check for every commit from the

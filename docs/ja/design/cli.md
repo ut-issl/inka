@@ -375,6 +375,81 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | `without_target` | 置かれたノードが論証からなくなっているか |
 | `text` | hold を置いたときの局所ビュー。レコードの隣に保存したビューを、保存した形のまま出力する。保存されていなければ `null` |
 
+## レコードと履歴の照合
+
+`inka eval` は、フォーマット 2 のプロジェクトのレコードを、読む前に git の履歴と照合する。HEAD の各親
+コミットが `records/` の下に持っているものは HEAD に、HEAD が持っているものは作業ツリーに、残って
+いなければならない(`spec.md` の「評価の意味論」)。この検査をするコマンドはほかにない。フォーマット 1 の
+プロジェクトは検査せず、以下のものは何も出力しない。
+
+- 欠けているものは、それぞれ `error:` の 1 行として標準エラーに出力する。順序はファイルの順、行の順である。
+  標準出力には何も出力せず、コマンドは 1 で終了する。
+  - HEAD にあって作業ツリーにない行(どのコミットが追加した行でも同じである):
+    `error: records/alice.jsonl: line 2 of HEAD is missing from the working tree`。番号は、HEAD の
+    ファイルでの行番号である。
+  - HEAD の親コミットにあって HEAD にない行:
+    `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from HEAD`。作業ツリーにも
+    なければ `and from the working tree` が続く。番号は、親コミットのファイルでの行番号である。その
+    ファイルに同じ行が複数あるときは、作業ツリーについては、どの行かを特定せず、同じ行が 1 つ足りない
+    ことだけを述べる。`…is missing from HEAD, and the working tree lacks a copy of the same line` である。
+  - 保存されたビュー: `error: records/views/<hash>.json: the stored view of HEAD is removed or changed in
+    the working tree`、または `the stored view of parent commit 1a2b3c4 is removed or changed in HEAD`。
+    後者には `and in the working tree` が続くことがある。
+  - パスは、プロジェクトを指定したパスに `records/` 以下を続けたものである。行の文面は出力しない。
+- HEAD では LF なのに作業ツリーでは CRLF になっているファイルは、1 件のエラーにする。CRLF を LF と
+  みなしても欠けている行だけを、行として列挙する。
+  `error: records/alice.jsonl: the working tree has CRLF line endings where HEAD has LF: git's line-ending
+  conversion wrote the file so, and a record is compared byte for byte` である。LF が続かない CR は行末では
+  ない。最後の行がそのような CR で終わっていれば、欠けた行として扱う。エラーのあとに、`help:` として、
+  安全なことだけを 1 度出力する。ステージ、コミット、削除、checkout をするコマンドは示さない。
+  - すべてのエラーが改行のものであるとき: 欠けているものはないこと、`inka fmt <パス>` を実行すれば
+    レコードのファイルがその場で LF の改行に戻ること(パスは `inka eval` に指定したもので、シェルが
+    分割するものは引用符で囲む)、それまではレコードをステージもコミットもせず、`records/` を削除しない
+    こと、そして git が再び変換しないように、プロジェクトのディレクトリの `.gitattributes` に 2 行
+    `records/*.jsonl -text` と `records/views/** -text` を加えることを示す。`inka eval my-argument` なら、
+    コマンドを示す文は ``Run `inka fmt my-argument` to give the record files LF line endings again, in
+    place.`` となる。シェルが変えてしまうパスは引用符で囲み(Unix ではバックスラッシュも)、`-` で始まる
+    パスはオプションと取られないように `--` のあとに置く。UTF-8 でないパスはそのままでは出力できない
+    ので、そのときのコマンドは ``In the project directory, run `inka fmt .` `` となる。
+  - ほかのもの(欠けた行、変更されたビュー)も報告されているとき: それを先に元に戻すこと、
+    `inka eval` が改行だけを報告するようになるまでレコードをステージもコミットもしないことだけを示す。
+    コマンドは示さない。`inka fmt` では欠けたものは戻らず、そこでステージすると、欠落がコミットされ、
+    1 段の検査では見えなくなるからである。
+  - git のコマンドを示さない理由: 変換が無効のときの `git add` は CRLF の行をそのまま保存し、コミット済みの
+    すべての行を書き換えてしまう。また、checkout し直すために `records/` を削除すると、git が追跡して
+    いない、あるいは無視しているレコードのファイルが失われる。inka はそれらも読む。`inka fmt` が git を
+    実行するのは HEAD を読むためだけで、ステージもコミットもしない。git が追跡していないファイルや無視
+    しているファイルも含めて、その場で書き換える。書き込みは、論証ファイルと同じく、プロジェクトの
+    ロックのもとでの条件付きの書き込みである。HEAD が CRLF で持っているファイルはそのままにする
+    (`formatting.md` の「コマンド」)。
+- 作業ツリーのレコードのパスにあるものが通常のファイルでないとき(パイプ、デバイス)は、開かず、
+  なくなったものとして扱う。
+- 検査が見る場所にシンボリックリンクを持っているコミットは、パスとコミットを示すエラーにする。
+  `error: records/alice.jsonl: a symbolic link in HEAD: a record file committed as a symbolic link cannot be
+  checked against the history; commit the file itself` である。親コミットのときは
+  `in parent commit 1a2b3c4` になり、`records/` や `records/views/` そのものがリンクのときは
+  `a directory of records committed as a symbolic link cannot be checked against the history; commit the
+  directory itself` になる。作業ツリーでだけリンクになっているものはエラーではなく、リンクの先の内容で
+  比べる。
+- 履歴は、プロジェクトのディレクトリが属するリポジトリのものである。作業ツリーの `records/` が
+  ディレクトリでも、別の場所へのリンクでも、なくなっていても変わらない。`GIT_DIR` やそれに類する変数が
+  何を指していても変わらない。
+- 欠けているものを元の位置に戻せば、評価は再開する。コミットで消したものは、もう一度コミットするまで
+  HEAD にないままである。
+- 履歴を読めないときは検査をしない。そのことを、理由とともに `warning:` の 1 行として標準エラーに出力し、
+  評価を続ける。レポートと終了コードは、履歴との照合をしない評価のものである。このとき検査はどの部分も
+  行わない。HEAD と作業ツリーの比較も行わない。
+  - `warning: the records were not checked against the history: the project is not in a git repository`
+  - `warning: the records were not checked against the history: the commit at HEAD cannot be read`
+  - `warning: the records were not checked against the history: a parent commit of HEAD cannot be read`。
+    HEAD で終わる浅い clone がこれにあたる
+  - `warning: the records were not checked against the history: a path in the history cannot be named on
+    this system`
+  - ``warning: the records were not checked against the history: `git` cannot be run``。`git` がパスに
+    ないときである
+- `inka eval --json` は、どちらだったかを `total` のあとの `history_check` に出力する。値は `"made"` か
+  `"not made"` である。フォーマット 1 のプロジェクトでは、このキーを出力しない。
+
 ## タグで絞り込む
 
 `inka eval` と `inka review`(一覧と対話的なレビュー)の `--tag <tag>` は、一覧する対象と辿る対象を絞り込む。
@@ -412,5 +487,6 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 ## 参照
 
 - `spec.md` の「レコード」(判断が追記するレコード)、「記録」(何を記録できるか)、「本人確認」(`frontend`
-  の値、署名)、「フロントエンド」(1 つの core、2 つの関数)、「評価の意味論」(全体の結果を不合格にする hold)
+  の値、署名)、「フロントエンド」(1 つの core、2 つの関数)、「評価の意味論」(全体の結果を不合格にする hold、
+  レコードの行と履歴の照合)
 - `web-ui.md` の「言葉」(操作の名前)と「判断の記録」

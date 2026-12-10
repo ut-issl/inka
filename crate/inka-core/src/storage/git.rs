@@ -1,0 +1,472 @@
+//! The git history of a working tree, read by running `git`.
+//!
+//! Only objects are read: the commit `HEAD` names, the commits it names as
+//! its parents, and the files those hold under one directory. The index is
+//! not looked at, nothing is written, and nothing is fetched: an object that
+//! is not in the repository is not read, whatever could deliver it.
+//!
+//! The repository is the one the project directory is in. Git is run there,
+//! and never in a directory of the project that may be a link to somewhere
+//! else; the variables of the environment that point git at another
+//! repository are not passed on.
+//!
+//! Every command is one of git's plumbing, whose output does not follow the
+//! user's configuration or language. Paths are kept as the bytes git gives:
+//! a path the platform cannot hold makes the history unreadable, and is not
+//! passed over.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::{OsStr, OsString};
+use std::io::{self, Write as _};
+use std::path::{Component, Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::thread;
+
+use super::{Committed, Parent, Unread};
+
+/// The variables that select a repository, or a part of one, whatever
+/// directory git runs in: those `git rev-parse --local-env-vars` lists, but
+/// for the ones that only carry configuration, and the namespace of the
+/// refs. A history read with one of them set would be another repository's.
+///
+/// With them, the ceiling of the search for a repository, which hides the
+/// repository of a project below its top when it names that top; and the
+/// ways to read a path other than letter for letter, which git refuses
+/// beside the one this module asks for.
+const SELECTING: [&str; 17] = [
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_IMPLICIT_WORK_TREE",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_PREFIX",
+    "GIT_GRAFT_FILE",
+    "GIT_SHALLOW_FILE",
+    "GIT_REPLACE_REF_BASE",
+    "GIT_NO_REPLACE_OBJECTS",
+];
+
+/// The files under `dir`, a directory inside the project at `project`, in
+/// `HEAD` and in each of its parents: what [`super::ReadText::committed`]
+/// returns for a working tree.
+pub(super) fn committed(project: &Path, dir: &Path) -> Result<Committed, Unread> {
+    let place = Place::of(project, dir)?;
+    // A repository without a commit has nothing to compare.
+    match place.head()? {
+        Some(head) => place.step(&head, Unread::Head),
+        None => Ok(Committed::default()),
+    }
+}
+
+/// Where a directory of a project is in the project's repository.
+struct Place {
+    /// The project directory, where git runs.
+    project: PathBuf,
+    /// The directory as the core names it: the project directory joined with
+    /// the path inside it.
+    dir: PathBuf,
+    /// The directory from the top of the repository, as git writes a path:
+    /// with `/`, and a final `/`.
+    tree: Vec<u8>,
+}
+
+impl Place {
+    fn of(project: &Path, dir: &Path) -> Result<Self, Unread> {
+        // An empty path is the current directory, as everywhere in the core.
+        let project = if project.as_os_str().is_empty() {
+            PathBuf::from(".")
+        } else {
+            project.to_owned()
+        };
+        // Git is not what is missing when the directory is.
+        if !project.is_dir() {
+            return Err(Unread::NoRepository);
+        }
+        // Where the project is in its repository, with `/` and a final `/`,
+        // or empty at the top; an error outside a working tree.
+        let shown = run(
+            &project,
+            &[OsStr::new("rev-parse"), OsStr::new("--show-prefix")],
+        )?;
+        if !shown.status.success() {
+            return Err(Unread::NoRepository);
+        }
+        let mut tree = line(&shown.stdout).to_vec();
+        for name in dir.components() {
+            let Component::Normal(name) = name else {
+                return Err(Unread::Path);
+            };
+            tree.extend_from_slice(&bytes_of(name)?);
+            tree.push(b'/');
+        }
+        Ok(Self {
+            dir: project.join(dir),
+            project,
+            tree,
+        })
+    }
+
+    fn git(&self, arguments: &[&OsStr]) -> Result<Output, Unread> {
+        run(&self.project, arguments)
+    }
+
+    /// The commit `HEAD` names; none when the branch has no commit yet.
+    ///
+    /// The name is resolved without reading the commit: a `HEAD` that names
+    /// a commit that cannot be read is not a branch without commits.
+    fn head(&self) -> Result<Option<String>, Unread> {
+        let named = self.git(&[
+            OsStr::new("rev-parse"),
+            OsStr::new("--verify"),
+            OsStr::new("--quiet"),
+            OsStr::new("HEAD"),
+        ])?;
+        if named.status.success() {
+            return Ok(Some(text(&named.stdout)));
+        }
+        // No commit is named. That is a branch yet to be born when `HEAD` is
+        // a symbolic ref to a branch that is not there; anything else is a
+        // `HEAD` that cannot be read.
+        let branch = self.git(&[
+            OsStr::new("symbolic-ref"),
+            OsStr::new("--quiet"),
+            OsStr::new("HEAD"),
+        ])?;
+        if !branch.status.success() {
+            return Err(Unread::Head);
+        }
+        let there = self.git(&[
+            OsStr::new("show-ref"),
+            OsStr::new("--verify"),
+            OsStr::new("--quiet"),
+            OsStr::new(&text(&branch.stdout)),
+        ])?;
+        if there.status.success() {
+            Err(Unread::Head)
+        } else {
+            Ok(None)
+        }
+    }
+
+    /// The short id of `commit`.
+    fn short(&self, commit: &str) -> Result<String, Unread> {
+        let short = self.git(&[
+            OsStr::new("rev-parse"),
+            OsStr::new("--short"),
+            OsStr::new(commit),
+        ])?;
+        if short.status.success() {
+            Ok(text(&short.stdout))
+        } else {
+            Err(Unread::Parent)
+        }
+    }
+
+    /// What `commit` and each of its parents hold under the directory.
+    /// `unread` is the reason to give when `commit` itself cannot be read.
+    fn step(&self, commit: &str, unread: Unread) -> Result<Committed, Unread> {
+        // The commit as it is stored names its parents whether they are in
+        // the repository or not, which the listing of a shallow clone does
+        // not.
+        let stored = self.git(&[
+            OsStr::new("cat-file"),
+            OsStr::new("commit"),
+            OsStr::new(commit),
+        ])?;
+        if !stored.status.success() {
+            return Err(unread);
+        }
+        let parents = parents_of(&stored.stdout);
+
+        let head_files = self.listed(commit).map_err(|error| match error {
+            Unread::Parent => unread,
+            other => other,
+        })?;
+        let mut parent_files = Vec::new();
+        for parent in &parents {
+            parent_files.push(self.listed(parent)?);
+        }
+        let blobs: BTreeSet<&str> = parent_files
+            .iter()
+            .chain([&head_files])
+            .flat_map(|listed| listed.files.values().map(String::as_str))
+            .collect();
+        let contents = self.contents(&blobs)?;
+        // A file that is listed and not there is said of the commit that
+        // lists it: of this one first, which may have no parent at all.
+        let lacking = |listed: &Listed| {
+            listed
+                .files
+                .values()
+                .any(|blob| contents.get(blob.as_str()).is_none_or(Option::is_none))
+        };
+        if lacking(&head_files) {
+            return Err(unread);
+        }
+        if parent_files.iter().any(lacking) {
+            return Err(Unread::Parent);
+        }
+        let mut ids = Vec::new();
+        for parent in &parents {
+            ids.push(self.short(parent)?);
+        }
+
+        let files = |listed: &Listed| -> BTreeMap<PathBuf, Vec<u8>> {
+            listed
+                .files
+                .iter()
+                .filter_map(|(path, blob)| {
+                    Some((path.clone(), contents.get(blob.as_str())?.clone()?))
+                })
+                .collect()
+        };
+        Ok(Committed {
+            head: files(&head_files),
+            links: head_files.links.clone(),
+            parents: ids
+                .into_iter()
+                .zip(&parent_files)
+                .map(|(id, listed)| Parent {
+                    id,
+                    files: files(listed),
+                    links: listed.links.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    /// What `commit` holds at the directory and under it: each file by the
+    /// path the core forms for it, with the id of its content, and the paths
+    /// that are symbolic links.
+    ///
+    /// A link is not among the files: what a commit holds of it is where it
+    /// leads, not the content read through it. The directory itself may be
+    /// one.
+    fn listed(&self, commit: &str) -> Result<Listed, Unread> {
+        // Without the final `/`, the path names the directory and what is
+        // under it, or whatever else the commit has there.
+        let at = &self.tree[..self.tree.len() - 1];
+        let output = self.git(&[
+            OsStr::new("ls-tree"),
+            OsStr::new("-r"),
+            OsStr::new("-z"),
+            OsStr::new("--full-tree"),
+            OsStr::new(commit),
+            OsStr::new("--"),
+            &os_of(at)?,
+        ])?;
+        if !output.status.success() {
+            return Err(Unread::Parent);
+        }
+        let mut listed = Listed::default();
+        for entry in output.stdout.split(|&byte| byte == 0) {
+            if entry.is_empty() {
+                continue;
+            }
+            // `<mode> <type> <id>`, a tab, and the path from the top.
+            let tab = entry
+                .iter()
+                .position(|&byte| byte == b'\t')
+                .ok_or(Unread::Parent)?;
+            let described = String::from_utf8_lossy(&entry[..tab]);
+            let mut fields = described.split(' ');
+            let (Some(mode), Some(kind), Some(blob)) =
+                (fields.next(), fields.next(), fields.next())
+            else {
+                return Err(Unread::Parent);
+            };
+            if kind != "blob" {
+                continue;
+            }
+            let named = &entry[tab + 1..];
+            let mut path = self.dir.clone();
+            if named != at {
+                let below = named
+                    .strip_prefix(self.tree.as_slice())
+                    .ok_or(Unread::Parent)?;
+                for name in below.split(|&byte| byte == b'/') {
+                    path.push(os_of(name)?);
+                }
+            }
+            if mode == "120000" {
+                listed.links.insert(path);
+            } else if named != at {
+                listed.files.insert(path, blob.to_owned());
+            }
+        }
+        Ok(listed)
+    }
+
+    /// The content of each of `blobs`, read by one command; none for one
+    /// that is not in the repository.
+    fn contents<'b>(
+        &self,
+        blobs: &BTreeSet<&'b str>,
+    ) -> Result<BTreeMap<&'b str, Option<Vec<u8>>>, Unread> {
+        self.objects(blobs, "blob")
+    }
+
+    /// The content of each of `ids`, objects of `kind`, read by one command;
+    /// none for one that is not in the repository.
+    fn objects<'b>(
+        &self,
+        ids: &BTreeSet<&'b str>,
+        kind: &str,
+    ) -> Result<BTreeMap<&'b str, Option<Vec<u8>>>, Unread> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let answered = self.batch("--batch", ids)?;
+        let mut contents = BTreeMap::new();
+        let mut rest: &[u8] = &answered;
+        for id in ids {
+            // `<id> <type> <size>`, the content, and a line feed; or
+            // `<id> missing`.
+            let end = rest
+                .iter()
+                .position(|&byte| byte == b'\n')
+                .ok_or(Unread::Parent)?;
+            let header = String::from_utf8_lossy(&rest[..end]);
+            let described = header
+                .strip_prefix(*id)
+                .and_then(|described| described.strip_prefix(' '))
+                .ok_or(Unread::Parent)?;
+            if described == "missing" {
+                contents.insert(*id, None);
+                rest = &rest[end + 1..];
+                continue;
+            }
+            let size: usize = described
+                .strip_prefix(kind)
+                .and_then(|described| described.strip_prefix(' '))
+                .and_then(|size| size.parse().ok())
+                .ok_or(Unread::Parent)?;
+            let content = rest.get(end + 1..end + 1 + size).ok_or(Unread::Parent)?;
+            contents.insert(*id, Some(content.to_owned()));
+            rest = rest.get(end + 2 + size..).ok_or(Unread::Parent)?;
+        }
+        Ok(contents)
+    }
+
+    /// What `git cat-file <mode>` answers when it is asked for each of
+    /// `ids` in turn.
+    fn batch(&self, mode: &str, ids: &BTreeSet<&str>) -> Result<Vec<u8>, Unread> {
+        let mut child = command(&self.project, &[OsStr::new("cat-file"), OsStr::new(mode)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| Unread::NoGit)?;
+        let mut asked = child.stdin.take().expect("the input is piped");
+        let ids: String = ids.iter().flat_map(|id| [id, "\n"]).collect();
+        // Written beside the read: git answers while it is still being
+        // asked.
+        let asking = thread::spawn(move || -> io::Result<()> {
+            asked.write_all(ids.as_bytes())?;
+            asked.flush()
+        });
+        let output = child.wait_with_output().map_err(|_| Unread::Parent)?;
+        let asked = asking.join();
+        if !output.status.success() || !matches!(asked, Ok(Ok(()))) {
+            return Err(Unread::Parent);
+        }
+        Ok(output.stdout)
+    }
+}
+
+/// What a commit holds at a directory and under it.
+#[derive(Default)]
+struct Listed {
+    /// Each file, with the id of its content.
+    files: BTreeMap<PathBuf, String>,
+    /// The paths that are symbolic links.
+    links: BTreeSet<PathBuf>,
+}
+
+/// Runs git in `directory` and waits for it.
+fn run(directory: &Path, arguments: &[&OsStr]) -> Result<Output, Unread> {
+    command(directory, arguments)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|_| Unread::NoGit)
+}
+
+fn command(directory: &Path, arguments: &[&OsStr]) -> Command {
+    let mut command = Command::new("git");
+    command.current_dir(directory).args(arguments);
+    for name in SELECTING {
+        command.env_remove(name);
+    }
+    command
+        // A path is a path, whatever characters it has.
+        .env("GIT_LITERAL_PATHSPECS", "1")
+        // Nothing is fetched: eval reads no network.
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        // An object is read as it is stored, whatever stands in for it.
+        .env("GIT_NO_REPLACE_OBJECTS", "1");
+    command
+}
+
+/// What a command printed on one line, without the end of the line.
+fn line(output: &[u8]) -> &[u8] {
+    let output = output.strip_suffix(b"\n").unwrap_or(output);
+    output.strip_suffix(b"\r").unwrap_or(output)
+}
+
+/// A line a command printed that is an id or the name of a ref.
+fn text(output: &[u8]) -> String {
+    String::from_utf8_lossy(line(output)).into_owned()
+}
+
+/// The bytes git writes for a name of a path.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps)]
+fn bytes_of(name: &OsStr) -> Result<Vec<u8>, Unread> {
+    use std::os::unix::ffi::OsStrExt as _;
+    Ok(name.as_bytes().to_vec())
+}
+
+/// The bytes git writes for a name of a path: UTF-8 where a name is not
+/// bytes.
+#[cfg(not(unix))]
+fn bytes_of(name: &OsStr) -> Result<Vec<u8>, Unread> {
+    name.to_str()
+        .map(|name| name.as_bytes().to_vec())
+        .ok_or(Unread::Path)
+}
+
+/// The name of a path that git wrote as `bytes`.
+#[cfg(unix)]
+#[allow(clippy::unnecessary_wraps)]
+fn os_of(bytes: &[u8]) -> Result<OsString, Unread> {
+    use std::os::unix::ffi::OsStringExt as _;
+    Ok(OsString::from_vec(bytes.to_vec()))
+}
+
+/// The name of a path that git wrote as `bytes`, which are UTF-8 where a
+/// name is not bytes.
+#[cfg(not(unix))]
+fn os_of(bytes: &[u8]) -> Result<OsString, Unread> {
+    String::from_utf8(bytes.to_vec())
+        .map(OsString::from)
+        .map_err(|_| Unread::Path)
+}
+
+/// The parents a stored commit names, in its order.
+fn parents_of(commit: &[u8]) -> Vec<String> {
+    String::from_utf8_lossy(commit)
+        .lines()
+        // The header ends at the first empty line; the message follows.
+        .take_while(|line| !line.is_empty())
+        .filter_map(|line| line.strip_prefix("parent "))
+        .map(|id| id.trim().to_owned())
+        .collect()
+}

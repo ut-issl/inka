@@ -2,6 +2,11 @@
 //! and a starter argument — that `inka check` and `inka fmt --check` accept as
 //! it stands.
 //!
+//! It also writes the one git rule inka needs: a `.gitattributes` that keeps
+//! git from converting the line endings of the records, which are compared
+//! with the git history byte for byte. A `.gitattributes` that is already
+//! there is left as it is, and the lines to add to it are said.
+//!
 //! Initialisation only ever adds files. Every file it would write is checked
 //! up front, and each is then created with `create_new`, so an existing
 //! project, or a file that appears between the check and the write, is never
@@ -12,7 +17,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use inka_core::manifest::{RUNNING_VERSION, parse_manifest};
-use inka_core::source::{Diagnostics, Error, SourceMap};
+use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
 
 use crate::check::Outcome;
 use crate::render::render;
@@ -25,6 +30,9 @@ const VALUES: &str = "values.toml";
 const ARGUMENT_DIR: &str = "argument";
 /// The starter argument file, inside [`ARGUMENT_DIR`].
 const STARTER: &str = "objective.inka";
+/// The file of git attributes, in the project directory: its patterns are
+/// read from there, wherever the project is in its repository.
+const ATTRIBUTES: &str = ".gitattributes";
 
 /// What `inka init` was asked to create.
 #[derive(Debug, Clone)]
@@ -54,9 +62,21 @@ pub fn run(
     color: bool,
 ) -> io::Result<Outcome> {
     match scaffold(project_dir, options) {
-        Ok(created) => {
+        Ok((created, attributes_left)) => {
             for path in created {
                 writeln!(out, "{}", path.display())?;
+            }
+            if let Some(existing) = attributes_left {
+                let diagnostics = Diagnostics {
+                    errors: Vec::new(),
+                    warnings: vec![Warning::unanchored(format!(
+                        "{} already exists and is left as it is; add `{RECORDS_ATTRIBUTE}` and \
+                         `{VIEWS_ATTRIBUTE}` to it, so that git does not convert the line endings \
+                         of the records",
+                        existing.display()
+                    ))],
+                };
+                render(&SourceMap::new(), &diagnostics, err, color)?;
             }
             Ok(Outcome::Ok)
         }
@@ -72,8 +92,13 @@ pub fn run(
 }
 
 /// Validates the request, then writes the project. Returns the created paths
-/// in creation order, or the one message explaining why nothing was written.
-fn scaffold(project_dir: &Path, options: &Options) -> Result<Vec<PathBuf>, String> {
+/// in creation order, with the `.gitattributes` that was there already and
+/// lacks the lines of the records, if there is one; or the one message
+/// explaining why nothing was written.
+fn scaffold(
+    project_dir: &Path,
+    options: &Options,
+) -> Result<(Vec<PathBuf>, Option<PathBuf>), String> {
     if let Some(phase) = options.phases.iter().find(|phase| !is_identifier(phase)) {
         return Err(format!(
             "phase `{phase}` is not an identifier ([A-Za-z_][A-Za-z0-9_-]*), so `until:` could not name it"
@@ -89,7 +114,7 @@ fn scaffold(project_dir: &Path, options: &Options) -> Result<Vec<PathBuf>, Strin
     parse_manifest(&manifest).map_err(|error| error.to_string())?;
 
     let argument_dir = project_dir.join(ARGUMENT_DIR);
-    let files = [
+    let mut files = vec![
         (project_dir.join(MANIFEST), manifest),
         (project_dir.join(VALUES), VALUES_TEXT.to_owned()),
         (argument_dir.join(STARTER), STARTER_TEXT.to_owned()),
@@ -100,6 +125,28 @@ fn scaffold(project_dir: &Path, options: &Options) -> Result<Vec<PathBuf>, Strin
             existing.display()
         ));
     }
+
+    // The attributes are the one file that may be there already: a project
+    // at the top of a repository shares the repository's. It is not
+    // overwritten, and not a reason to refuse.
+    let attributes = project_dir.join(ATTRIBUTES);
+    // The entry itself is looked at, and not what it leads to: a link to
+    // a file that is not there is an entry too, and is left as it is.
+    let attributes_left = match fs::symlink_metadata(&attributes) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            files.push((attributes, attributes_text()));
+            None
+        }
+        // There, of whatever kind: said, unless it is text that has the two
+        // lines already.
+        _ => {
+            let has_both = fs::read_to_string(&attributes).is_ok_and(|text| {
+                let has = |rule: &str| text.lines().any(|line| line.trim() == rule);
+                has(RECORDS_ATTRIBUTE) && has(VIEWS_ATTRIBUTE)
+            });
+            (!has_both).then_some(attributes)
+        }
+    };
 
     let mut created = Vec::new();
     for dir in [project_dir, argument_dir.as_path()] {
@@ -114,7 +161,7 @@ fn scaffold(project_dir: &Path, options: &Options) -> Result<Vec<PathBuf>, Strin
             .map_err(|error| format!("failed to create {}: {error}", path.display()))?;
         created.push(path);
     }
-    Ok(created)
+    Ok((created, attributes_left))
 }
 
 /// The project name implied by the directory: its final component, after
@@ -195,6 +242,24 @@ files = [{values}]
         version = quote(RUNNING_VERSION),
         order = order.join(", "),
         values = quote(VALUES),
+    )
+}
+
+/// The attribute that keeps git from converting the line endings of the
+/// record files.
+const RECORDS_ATTRIBUTE: &str = "records/*.jsonl -text";
+/// The same for the stored views.
+const VIEWS_ATTRIBUTE: &str = "records/views/** -text";
+
+/// The git attributes of a new project.
+fn attributes_text() -> String {
+    format!(
+        "\
+# Written by inka init. The records are compared with the git history byte
+# for byte, so git must not convert their line endings.
+{RECORDS_ATTRIBUTE}
+{VIEWS_ATTRIBUTE}
+"
     )
 }
 

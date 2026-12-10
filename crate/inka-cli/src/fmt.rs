@@ -6,15 +6,24 @@
 //! snippets as `inka check` and left untouched, while the others are still
 //! formatted, so one broken file never holds the rest back.
 //!
+//! In a project of format 2 the record files get their LF line endings back
+//! as well: a carriage return before a line feed, which git's conversion of
+//! line endings writes on checkout, is taken away, and nothing else of them
+//! is changed (`inka_core::records::with_crlf`). A file that `HEAD` holds
+//! with CRLF is left as it is. Git is run only to read `HEAD`: nothing is
+//! staged or committed.
+//!
 //! The files are written through the storage interface, like every other
 //! write to a project: see [`run`].
 
+use std::collections::HashMap;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use inka_core::project::{FormattedFile, ProjectFormat, format_project};
+use inka_core::records::{self, WithCrlf};
 use inka_core::source::{Diagnostics, Error, SourceMap};
-use inka_core::storage::{DiskText, FileWrite, Storage, WorkingTree};
+use inka_core::storage::{DiskText, FileWrite, ReadText, Storage, WorkingTree};
 
 use crate::check::Outcome;
 use crate::render::render;
@@ -22,7 +31,8 @@ use crate::render::render;
 /// Runs `inka fmt` against `project_dir`.
 ///
 /// With `check`, nothing is written and no lock is taken: every file that
-/// would change is listed on `out`, and the run fails if there is one.
+/// would change is listed on `out`, the argument files first and then the
+/// record files with CRLF line endings, and the run fails if there is one.
 /// Without it, every such file is rewritten in place. Either way the run
 /// fails when a file does not parse, or when the project's manifest or
 /// values cannot be loaded — then nothing is formatted at all, since whether
@@ -71,7 +81,11 @@ fn run_through<S: Storage>(
     } else {
         format_project(project_dir, storage)
     };
-    let ProjectFormat { source_map, files } = match format {
+    let ProjectFormat {
+        format,
+        source_map,
+        files,
+    } = match format {
         Ok(format) => format,
         Err(error) => {
             let diagnostics = Diagnostics {
@@ -93,21 +107,40 @@ fn run_through<S: Storage>(
                 writeln!(out, "{}", path.display())?;
                 unformatted = true;
             }
-            Ok(Some(formatted)) => rewritten.push((path, formatted)),
+            Ok(Some(formatted)) => rewritten.push((path, formatted.into_bytes())),
             Err(file_errors) => errors.extend(file_errors),
         }
+    }
+    // The record files are read through the same storage as the argument
+    // files, so that the write is conditional on them too: a record
+    // appended meanwhile is not overwritten.
+    let reader: &dyn ReadText = if check { &DiskText } else { storage };
+    match records::with_crlf(project_dir, format, reader) {
+        Ok(with_crlf) => {
+            for WithCrlf { path, with_lf } in with_crlf {
+                if check {
+                    writeln!(out, "{}", path.display())?;
+                    unformatted = true;
+                } else {
+                    rewritten.push((path, with_lf));
+                }
+            }
+        }
+        Err(error) => errors.push(Error::unanchored(error.to_string())),
     }
     // Nothing to rewrite takes no lock and leaves no lock file.
     if !rewritten.is_empty() {
         let writes: Vec<FileWrite<'_>> = rewritten
             .iter()
-            .map(|(path, formatted)| FileWrite {
-                path,
-                content: formatted.as_bytes(),
-            })
+            .map(|(path, content)| FileWrite { path, content })
             .collect();
-        if let Err(error) = storage.write(&storage.state(), &writes) {
-            errors.push(Error::unanchored(error.to_string()));
+        let written = one_content_each(storage, &writes).and_then(|()| {
+            storage
+                .write(&storage.state(), &writes)
+                .map_err(|e| e.to_string())
+        });
+        if let Err(error) = written {
+            errors.push(Error::unanchored(error));
         }
     }
 
@@ -121,6 +154,42 @@ fn run_through<S: Storage>(
     } else {
         Ok(Outcome::Ok)
     }
+}
+
+/// Holds `writes` to one content for each file they land in: two paths that
+/// lead to one file — a stored view that is a link to an argument file, say
+/// — are given the same content, or nothing is written. The second would
+/// otherwise replace what the first gave the file.
+///
+/// # Errors
+///
+/// Returns the message that names the two paths, or the path whose links
+/// cannot be followed.
+fn one_content_each(reader: &dyn ReadText, writes: &[FileWrite<'_>]) -> Result<(), String> {
+    let mut destinations: HashMap<PathBuf, &FileWrite<'_>> = HashMap::new();
+    for write in writes {
+        let destination = reader.real_path(write.path).map_err(|error| {
+            format!(
+                "failed to read {}: {error}; nothing was written",
+                write.path.display()
+            )
+        })?;
+        match destinations.get(&destination) {
+            Some(first) if first.content != write.content => {
+                return Err(format!(
+                    "{} and {} are one file, which `inka fmt` would rewrite in two ways; \
+                     nothing was written",
+                    first.path.display(),
+                    write.path.display()
+                ));
+            }
+            Some(_) => {}
+            None => {
+                destinations.insert(destination, write);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -229,6 +298,90 @@ mod tests {
             message.contains(&format!(
                 "{} changed after it was read; nothing was written",
                 leaf.display()
+            )),
+            "{message}"
+        );
+    }
+
+    /// A project of format 2 in memory, formatted, whose record file of
+    /// alice has CRLF line endings.
+    fn project_with_crlf_records() -> (InMemory, PathBuf) {
+        let files = InMemory::new();
+        let records = Path::new("project").join("records").join("alice.jsonl");
+        files.put(
+            Path::new("project").join("inka.toml"),
+            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+        );
+        files.put(
+            Path::new("project").join("argument").join("leaf.inka"),
+            "fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+        );
+        files.put(&records, "{\"one\":1}\r\n{\"two\":2}\r\n");
+        (files, records)
+    }
+
+    #[test]
+    fn a_record_file_gets_its_lf_line_endings_back_through_the_storage() {
+        // Arrange
+        let (files, records) = project_with_crlf_records();
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        // Act
+        let outcome = run_through(
+            &files,
+            Path::new("project"),
+            false,
+            &mut out,
+            &mut err,
+            false,
+        )
+        .expect("writing to vecs succeeds");
+
+        // Assert
+        assert!(
+            matches!(outcome, Outcome::Ok),
+            "{}",
+            String::from_utf8_lossy(&err)
+        );
+        assert_eq!(
+            files.get(&records),
+            Some(b"{\"one\":1}\n{\"two\":2}\n".to_vec())
+        );
+        assert_eq!((out, err), (Vec::new(), Vec::new()));
+    }
+
+    #[test]
+    fn a_record_appended_after_the_file_was_read_is_not_overwritten() {
+        // Arrange: a record is appended to the file between the reading
+        // and the writing.
+        let (files, records) = project_with_crlf_records();
+        let appended = "{\"one\":1}\r\n{\"two\":2}\r\n{\"three\":3}\n";
+        let storage = EditedBeforeWrite {
+            inner: &files,
+            path: records.clone(),
+            content: appended,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+
+        // Act
+        let outcome = run_through(
+            &storage,
+            Path::new("project"),
+            false,
+            &mut out,
+            &mut err,
+            false,
+        )
+        .expect("writing to vecs succeeds");
+
+        // Assert
+        assert!(matches!(outcome, Outcome::Failed));
+        assert_eq!(files.get(&records), Some(appended.as_bytes().to_vec()));
+        let message = String::from_utf8(err).expect("UTF-8");
+        assert!(
+            message.contains(&format!(
+                "{} changed after it was read; nothing was written",
+                records.display()
             )),
             "{message}"
         );

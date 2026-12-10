@@ -95,7 +95,8 @@ pub enum Command {
         #[command(flatten)]
         decision: ReviewFlags,
     },
-    /// Rewrite every argument file in the canonical layout.
+    /// Rewrite every argument file in the canonical layout, and give the
+    /// record files of a project of format 2 LF line endings.
     Fmt {
         /// Project directory holding `inka.toml`; defaults to the current
         /// directory.

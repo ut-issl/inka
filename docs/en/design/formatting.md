@@ -107,5 +107,37 @@ bind control_law_ok {
   with a parse error is reported as `inka check` reports it and left
   untouched, the other files are still formatted or listed, and the command
   exits non-zero.
+- In a project of format 2 both cover the line endings of the record files
+  too: the files the check against the git history compares byte for byte,
+  `records/*.jsonl` and every file under `records/views/`. `inka fmt` takes
+  away each carriage return that a line feed immediately follows, and changes
+  nothing else; a carriage return that no line feed follows stays. It gives
+  back the LF that HEAD has where git's line-ending conversion wrote CRLF on
+  checkout (`spec.md`, Evaluation semantics). `inka fmt --check` lists each
+  file with such a carriage return, after the argument files. A file that is
+  rewritten is not printed, as an argument file is not.
+  - The record files are written in the one write of the argument files:
+    under the project's lock, and only if nothing that was read has changed.
+    A record file appended to after it was read is not overwritten.
+  - A file that HEAD itself holds with a carriage return before a line feed
+    is left as it is, and not listed: CRLF is what was committed, and the
+    check against the history holds the working tree to it. Only such files
+    are kept back. When the history cannot be read — outside a git
+    repository, without `git`, with a HEAD that cannot be read — every file
+    is given LF line endings.
+  - Git is run only to read HEAD, and nothing is staged or committed. A file
+    git does not track or ignores, and one with lines not committed yet, is
+    rewritten in place like the others.
+  - Symbolic links are followed. A file that several paths lead to is read
+    and listed once, by the first of them in sorted order, and a directory
+    under `records/views/` is listed once however many links lead to it.
+    When two of the files to rewrite are one file — a stored view that is a
+    link to an argument file — and would get different content, both are
+    named and nothing is written.
+  - An entry under `records/` whose kind cannot be found out — in a
+    directory that can be listed and not searched — fails the run, with
+    `--check` too: it is not passed over.
+  - The `approvals/` of a project of format 1 is not compared with the
+    history, and is not touched.
 - The language server answers `textDocument/formatting` with the same output
   for the open document.

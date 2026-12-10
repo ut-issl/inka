@@ -25,8 +25,11 @@ use std::collections::HashSet;
 
 use inka_core::eval::{Blame, Evaluation, HoldStanding, NodeStatus, evaluate_records};
 use inka_core::hash::StoredView;
+use inka_core::history;
+use inka_core::manifest::Format;
 use inka_core::records;
 use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
+use inka_core::storage::DiskText;
 use inka_core::view::ArgumentView;
 use serde::Serialize;
 
@@ -63,6 +66,12 @@ pub fn run(
         return Ok(Outcome::Failed);
     };
     let format = view.format;
+    // Before the records are read: a line that was rewritten is reported as
+    // the line the history has, not as whatever is wrong with the new one.
+    let history = match against_the_history(project_dir, format, err, color)? {
+        Ok(history) => history,
+        Err(outcome) => return Ok(outcome),
+    };
     let records = match records::load(&records::store_dir(project_dir, format), format) {
         Ok(records) => records,
         Err(error) => return fail(&error.to_string(), err, color),
@@ -88,7 +97,7 @@ pub fn run(
         records::load_view(&store, hold.view_hash).ok().flatten()
     });
     if json {
-        write_json(&evaluation, &shown, out)?;
+        write_json(&evaluation, &shown, history, out)?;
     } else {
         write_human(&evaluation, &shown, out)?;
     }
@@ -96,6 +105,151 @@ pub fn run(
         Outcome::Ok
     } else {
         Outcome::Failed
+    })
+}
+
+/// Whether the records of a project of format 2 were checked against the
+/// history, as `--json` says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+enum HistoryCheck {
+    /// What the parent commits of `HEAD` hold is in `HEAD`, and what `HEAD`
+    /// holds is in the working tree.
+    #[serde(rename = "made")]
+    Made,
+    /// The history could not be read.
+    #[serde(rename = "not made")]
+    NotMade,
+}
+
+/// What is said once after the errors, when every one of them is a file the
+/// working tree has with CRLF line endings: what is wrong, the `inka fmt`
+/// of the project at `project_dir`, which gives the files their LF line
+/// endings back, and the lines that keep git from converting them again.
+///
+/// It names no command that stages, commits, deletes or checks out. Which of
+/// those is safe depends on how git is set up and on what in `records/` is
+/// not committed, and a wrong one stores CRLF lines in a commit or loses a
+/// record. `inka fmt` runs git only to read `HEAD`, stages and commits
+/// nothing, and rewrites the files in place, those git does not track or
+/// ignores among them.
+fn line_endings_help(project_dir: &Path) -> String {
+    format!(
+        "\
+help: nothing is missing from these files. They have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes.
+  {} to give the record files LF line endings again, in place. Do not stage or commit a record before that, and do not delete `records/`.
+  So that git does not convert them again, add these two lines to `.gitattributes` in the project directory:
+      records/*.jsonl -text
+      records/views/** -text
+",
+        fmt_command(project_dir)
+    )
+}
+
+/// The sentence that names the `inka fmt` of the project at `project_dir`,
+/// up to what it does.
+///
+/// The path is given as it was, one word to the shell, and after `--` when
+/// it starts with `-`, so that it is not taken for an option. A path that is
+/// not UTF-8 cannot be printed as it is, and a command with another path in
+/// it would format another project: the command is then the one to run in
+/// the project directory.
+fn fmt_command(project_dir: &Path) -> String {
+    match project_dir.to_str() {
+        Some(text) => {
+            let options_end = if text.starts_with('-') { "-- " } else { "" };
+            format!(
+                "Run `inka fmt {options_end}{}`",
+                shell_word(text, cfg!(windows))
+            )
+        }
+        None => "In the project directory, run `inka fmt .`".to_owned(),
+    }
+}
+
+/// `text` as one word the shell takes as it is — a POSIX shell, or on
+/// Windows the rules programs split their command line by: as it is written
+/// when nothing in it means anything to the shell, and quoted otherwise.
+///
+/// A backslash is left as it is on Windows alone, where it separates the
+/// names of a path; a POSIX shell takes it away.
+fn shell_word(text: &str, windows: bool) -> String {
+    let plain = !text.is_empty()
+        && text.chars().all(|char| {
+            char.is_ascii_alphanumeric() || "-_./:+".contains(char) || (windows && char == '\\')
+        });
+    if plain {
+        text.to_owned()
+    } else if windows {
+        // Backslashes before the closing quote are doubled, or the last
+        // would escape it.
+        let trailing = text.len() - text.trim_end_matches('\\').len();
+        format!("\"{text}{}\"", "\\".repeat(trailing))
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
+/// What is said instead when something else is reported too: a line that
+/// is missing, a view that is changed. Nothing is to be staged before that
+/// is put back, or the loss would be committed.
+const LINE_ENDINGS_AND_MORE_HELP: &str = "\
+help: some of these files have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes, and something else is reported as well.
+  Put back what is missing or changed first. Do not stage or commit a record until `inka eval` reports line endings alone.
+";
+
+/// Checks the records of a project of format 2 against the history
+/// (`inka_core::history`). A project of format 1 is not checked, and nothing
+/// is said of it.
+///
+/// Everything a commit holds that is missing after it is an error on `err`,
+/// and the evaluation stops: the outcome to return is the `Err`. A history
+/// that cannot be read is one warning, and the evaluation goes on.
+fn against_the_history(
+    project_dir: &Path,
+    format: Format,
+    err: &mut impl Write,
+    color: bool,
+) -> io::Result<Result<Option<HistoryCheck>, Outcome>> {
+    if format == Format::V1 {
+        return Ok(Ok(None));
+    }
+    let mut diagnostics = Diagnostics {
+        errors: Vec::new(),
+        warnings: Vec::new(),
+    };
+    let mut help = None;
+    let check = match history::check(project_dir, &DiskText) {
+        Ok(missing) => {
+            let of_line_endings =
+                |missing: &history::Missing| missing.what == history::What::LineEndings;
+            if missing.iter().any(of_line_endings) {
+                help = Some(if missing.iter().all(of_line_endings) {
+                    line_endings_help(project_dir)
+                } else {
+                    LINE_ENDINGS_AND_MORE_HELP.to_owned()
+                });
+            }
+            diagnostics.errors = missing
+                .iter()
+                .map(|missing| Error::unanchored(missing.to_string()))
+                .collect();
+            HistoryCheck::Made
+        }
+        Err(reason) => {
+            diagnostics.warnings.push(Warning::unanchored(format!(
+                "the records were not checked against the history: {reason}"
+            )));
+            HistoryCheck::NotMade
+        }
+    };
+    render(&SourceMap::new(), &diagnostics, err, color)?;
+    if let Some(help) = help {
+        err.write_all(help.as_bytes())?;
+    }
+    Ok(if diagnostics.errors.is_empty() {
+        Ok(Some(check))
+    } else {
+        Err(Outcome::Failed)
     })
 }
 
@@ -308,6 +462,10 @@ struct JsonReport<'e> {
     /// The counts of the whole argument, whatever is listed below.
     established: usize,
     total: usize,
+    /// Whether the records were checked against the history. Left out for a
+    /// project of format 1, whose records are not.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    history_check: Option<HistoryCheck>,
     /// The tags the lists below are narrowed by; left out when there are
     /// none.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -325,10 +483,16 @@ struct JsonFilter<'e> {
     tags: Vec<&'e str>,
 }
 
-fn write_json(evaluation: &Evaluation, shown: &Shown<'_>, out: &mut impl Write) -> io::Result<()> {
+fn write_json(
+    evaluation: &Evaluation,
+    shown: &Shown<'_>,
+    history_check: Option<HistoryCheck>,
+    out: &mut impl Write,
+) -> io::Result<()> {
     let report = JsonReport {
         established: evaluation.established_count(),
         total: evaluation.total(),
+        history_check,
         filter: (!shown.tags.is_empty()).then(|| JsonFilter {
             tags: shown.tags.iter().map(|tag| tag_named(tag)).collect(),
         }),
@@ -428,12 +592,64 @@ mod tests {
     }
 
     #[test]
+    fn the_command_of_the_help_names_the_project_as_it_was_given() {
+        // Act / Assert: as it is when a shell leaves it as it is.
+        for windows in [false, true] {
+            assert_eq!(shell_word(".", windows), ".");
+            assert_eq!(shell_word("../my-argument", windows), "../my-argument");
+        }
+        assert!(line_endings_help(Path::new("my-argument")).contains("`inka fmt my-argument`"));
+
+        // Act / Assert: quoted when it has a space or a quote in it.
+        assert_eq!(shell_word("my argument", false), "'my argument'");
+        assert_eq!(shell_word("it's", false), r"'it'\''s'");
+        assert_eq!(shell_word("my argument", true), "\"my argument\"");
+        assert_eq!(
+            shell_word(r"C:\my argument\", true),
+            r#""C:\my argument\\""#
+        );
+
+        // Act / Assert: a backslash is quoted where a POSIX shell would take
+        // it away, and left as it is on Windows.
+        assert_eq!(shell_word(r"my\dir", false), r"'my\dir'");
+        assert_eq!(
+            shell_word(r"C:\work\my-argument", true),
+            r"C:\work\my-argument"
+        );
+    }
+
+    #[test]
+    fn a_project_that_starts_with_a_dash_is_named_after_the_end_of_the_options() {
+        assert!(line_endings_help(Path::new("-proj")).contains("`inka fmt -- -proj`"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_whose_path_is_not_utf8_is_formatted_from_its_directory() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        // Arrange
+        let path = Path::new(OsStr::from_bytes(b"argued\xff"));
+
+        // Act
+        let help = line_endings_help(path);
+
+        // Assert: no command with another path in it.
+        assert!(
+            help.contains("  In the project directory, run `inka fmt .` to give the record files"),
+            "{help}"
+        );
+        assert!(!help.contains("argued"), "{help}");
+    }
+
+    #[test]
     fn the_json_report_carries_counts_verdicts_and_blame() {
         // Arrange
         let mut out = Vec::new();
 
         // Act
-        write_json(&evaluation(), &whole(&evaluation()), &mut out)
+        write_json(&evaluation(), &whole(&evaluation()), None, &mut out)
             .expect("writing to a vec succeeds");
 
         // Assert

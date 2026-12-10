@@ -1,0 +1,1219 @@
+//! The check of the records of a project of format 2 against the history.
+//!
+//! A record line, once it is in a commit, is never changed or removed, and
+//! neither is a stored view. Nothing in the file can show that its last line
+//! was deleted; the history can. So what the commits hold under the records
+//! directory is held against what follows them: each parent commit of `HEAD`
+//! against `HEAD`, and `HEAD` against the working tree.
+//!
+//! - every line of a record file of the earlier one must be present, in the
+//!   same order, in the file of the later one. Lines added between them are
+//!   allowed — two branches that appended to one file merge that way — so
+//!   the earlier lines are a subsequence of the file's, not a prefix of it.
+//!   A file that is gone has none of its lines;
+//! - every stored view of the earlier one must be there with the same bytes.
+//!
+//! A line is compared as bytes, without the line feed that ends it and
+//! nothing else: a carriage return is part of the line. What no commit holds
+//! is not looked at, and neither is the index.
+//!
+//! The history is read through the storage interface
+//! ([`ReadText::committed`]); this module only compares.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::path::{Path, PathBuf};
+
+use crate::records::{RECORDS_DIR, VIEWS_DIR, without_carriage_returns};
+use crate::storage::{ReadText, Unread};
+
+/// One thing a commit holds that is not as it was in what follows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Missing {
+    /// The file, by the path the core forms for it.
+    pub path: PathBuf,
+    /// What of the file it is.
+    pub what: What,
+    /// The commit that holds it.
+    pub held_by: Holder,
+    /// Whether the working tree lacks it too, when a parent commit holds it
+    /// and `HEAD` lacks it. What `HEAD` holds is missing from the working
+    /// tree, which is the only place it can be missing from.
+    pub from_working_tree: FromWorkingTree,
+}
+
+/// Whether the working tree lacks what `HEAD` lacks of a parent commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FromWorkingTree {
+    /// It is in the working tree: put back there, and not committed yet.
+    No,
+    /// It is missing from the working tree as well.
+    Yes,
+    /// The line stands several times in the parent's file, and the working
+    /// tree lacks at least one of those copies: which one is not something
+    /// the files can tell, so it is not said of this line in particular.
+    ACopy,
+}
+
+/// The commit that holds what is missing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Holder {
+    /// A parent commit of `HEAD`, by its short id: `HEAD` lacks what it
+    /// holds.
+    Parent(String),
+    /// `HEAD`: the working tree lacks what it holds.
+    Head,
+}
+
+/// What a commit holds that is not as it was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum What {
+    /// A line of a record file, by its number in the commit's file, from 1.
+    Line(usize),
+    /// A stored view: the file is gone, or its bytes differ.
+    View,
+    /// The whole file, which the working tree has with CRLF line endings
+    /// where `HEAD` has LF: what `HEAD` has is all there once the carriage
+    /// returns are dropped. Said once for the file, in place of every line.
+    LineEndings,
+    /// The path, which the commit holds as a symbolic link where a record
+    /// file or a stored view goes: the commit has where the link leads, and
+    /// not the records, so there is nothing to compare.
+    Link,
+    /// The same for the directory of the records or of the stored views.
+    LinkedDirectory,
+}
+
+impl fmt::Display for Missing {
+    /// The path, the line number in the commit, and the commit: never the
+    /// text of the line.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}: ", self.path.display())?;
+        let commit = match &self.held_by {
+            Holder::Head => "HEAD".to_owned(),
+            Holder::Parent(parent) => format!("parent commit {parent}"),
+        };
+        match self.what {
+            What::Line(line) => write!(f, "line {line} of ")?,
+            What::View => write!(f, "the stored view of ")?,
+            What::LineEndings => {
+                return write!(
+                    f,
+                    "the working tree has CRLF line endings where HEAD has LF: git's \
+                     line-ending conversion wrote the file so, and a record is compared byte \
+                     for byte"
+                );
+            }
+            What::Link => {
+                return write!(
+                    f,
+                    "a symbolic link in {commit}: a record file committed as a symbolic link \
+                     cannot be checked against the history; commit the file itself"
+                );
+            }
+            What::LinkedDirectory => {
+                return write!(
+                    f,
+                    "a symbolic link in {commit}: a directory of records committed as a \
+                     symbolic link cannot be checked against the history; commit the directory \
+                     itself"
+                );
+            }
+        }
+        let (missing, place) = match self.what {
+            What::View => ("is removed or changed", "in"),
+            _ => ("is missing", "from"),
+        };
+        match &self.held_by {
+            Holder::Head => write!(f, "HEAD {missing} {place} the working tree"),
+            Holder::Parent(parent) => {
+                write!(f, "parent commit {parent} {missing} {place} HEAD")?;
+                match self.from_working_tree {
+                    FromWorkingTree::No => Ok(()),
+                    FromWorkingTree::Yes => write!(f, " and {place} the working tree"),
+                    FromWorkingTree::ACopy => {
+                        write!(f, ", and the working tree lacks a copy of the same line")
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Holds what the commits have under the records directory of the project
+/// of format 2 at `project_dir` against what follows them: each parent
+/// commit of `HEAD` against `HEAD`, and `HEAD` against the working tree, all
+/// read through `reader`.
+///
+/// Returns everything that is missing, in the order of the files, then of
+/// the lines, then of the commits, `HEAD` last; nothing when the check
+/// holds. A history without a commit has nothing to compare.
+///
+/// Only record files and stored views are read from the working tree: a
+/// file the check does not cover is not opened. One of those that cannot be
+/// read counts as gone.
+///
+/// # Errors
+///
+/// Returns the reason the history cannot be read; the check is then not
+/// made.
+pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, Unread> {
+    let records_dir = project_dir.join(RECORDS_DIR);
+    let committed = reader.committed(project_dir, Path::new(RECORDS_DIR))?;
+    // What the working tree has at a path the history names. Only a regular
+    // file is opened: a pipe in the place of a record file would be waited
+    // on for ever. Anything else there counts as gone, as a file that
+    // cannot be read does.
+    let in_tree = |path: &Path| -> Option<Vec<u8>> {
+        reader
+            .is_file(path)
+            .then(|| reader.read(path).ok())
+            .flatten()
+    };
+    let mut missing = Vec::new();
+    // What a commit holds as a symbolic link, where the check looks.
+    let holders = committed
+        .parents
+        .iter()
+        .map(|parent| (Holder::Parent(parent.id.clone()), &parent.links))
+        .chain([(Holder::Head, &committed.links)]);
+    for (order, (held_by, links)) in holders.enumerate() {
+        for path in links {
+            if let Some(what) = link_of(&records_dir, path) {
+                missing.push((
+                    order,
+                    Missing {
+                        path: path.clone(),
+                        what,
+                        held_by: held_by.clone(),
+                        from_working_tree: FromWorkingTree::No,
+                    },
+                ));
+            }
+        }
+    }
+    for (order, parent) in committed.parents.iter().enumerate() {
+        for (path, before) in &parent.files {
+            // Before anything of the working tree is read.
+            let Some(kind) = kind_of(&records_dir, path) else {
+                continue;
+            };
+            let head = committed.head.get(path).map(Vec::as_slice);
+            let found = match kind {
+                Kind::View if head == Some(before) => Vec::new(),
+                Kind::View => {
+                    let lacking = in_tree(path).as_deref() != Some(before);
+                    vec![(What::View, from_working_tree(lacking))]
+                }
+                Kind::Records => {
+                    let before = lines(before);
+                    let from_head = lost(&before, &lines(head.unwrap_or_default()));
+                    if from_head.contains(&true) {
+                        let tree = in_tree(path).unwrap_or_default();
+                        lost_to_both(&before, &from_head, &lost(&before, &lines(&tree)))
+                    } else {
+                        Vec::new()
+                    }
+                }
+            };
+            missing.extend(found.into_iter().map(|(what, from_working_tree)| {
+                (
+                    order,
+                    Missing {
+                        path: path.clone(),
+                        what,
+                        held_by: Holder::Parent(parent.id.clone()),
+                        from_working_tree,
+                    },
+                )
+            }));
+        }
+    }
+    for (path, before) in &committed.head {
+        let Some(kind) = kind_of(&records_dir, path) else {
+            continue;
+        };
+        let tree = in_tree(path);
+        let tree = tree.as_deref();
+        let found: Vec<What> = match kind {
+            Kind::View if tree == Some(before) => Vec::new(),
+            // The same bytes but for a carriage return before each line
+            // feed.
+            Kind::View if tree.map(without_carriage_returns).as_deref() == Some(before) => {
+                vec![What::LineEndings]
+            }
+            Kind::View => vec![What::View],
+            Kind::Records => lost_to_the_working_tree(&lines(before), tree.unwrap_or_default()),
+        };
+        missing.extend(found.into_iter().map(|what| {
+            (
+                committed.parents.len(),
+                Missing {
+                    path: path.clone(),
+                    what,
+                    held_by: Holder::Head,
+                    from_working_tree: FromWorkingTree::Yes,
+                },
+            )
+        }));
+    }
+    missing.sort_by(|(left_order, left), (right_order, right)| {
+        (&left.path, left.what, left_order).cmp(&(&right.path, right.what, right_order))
+    });
+    Ok(missing.into_iter().map(|(_, missing)| missing).collect())
+}
+
+/// What of `before`, the lines `HEAD` has in a record file, the working
+/// tree lacks, `now` being the content of its file.
+///
+/// A line the working tree has with a carriage return at its end is another
+/// line, and missing. But a file git wrote with CRLF has every line so, and
+/// a line each would say nothing of why: when taking each CRLF for the LF
+/// git would store brings lines back, the line endings are named once for
+/// the file, and only the lines that are missing even then are listed. A
+/// carriage return that no line feed follows is no line ending, and is not
+/// taken away: a last line that ends with one is a changed line.
+fn lost_to_the_working_tree(before: &[&[u8]], now: &[u8]) -> Vec<What> {
+    let listed = |lost: &[bool]| -> Vec<What> {
+        (0..before.len())
+            .filter(|index| lost[*index])
+            .map(|index| What::Line(index + 1))
+            .collect()
+    };
+    let lost_as_it_is = lost(before, &lines(now));
+    if !lost_as_it_is.contains(&true) {
+        return Vec::new();
+    }
+    let without = without_carriage_returns(now);
+    let lost_without = lost(before, &lines(&without));
+    let count = |lost: &[bool]| lost.iter().filter(|lost| **lost).count();
+    if count(&lost_without) < count(&lost_as_it_is) {
+        let mut found = listed(&lost_without);
+        found.push(What::LineEndings);
+        found
+    } else {
+        listed(&lost_as_it_is)
+    }
+}
+
+/// What a symbolic link at `path` stands in the place of, for a path the
+/// check covers: a record file, a stored view, or one of their directories.
+fn link_of(records_dir: &Path, path: &Path) -> Option<What> {
+    if path == records_dir || path == records_dir.join(VIEWS_DIR) {
+        Some(What::LinkedDirectory)
+    } else {
+        kind_of(records_dir, path).map(|_| What::Link)
+    }
+}
+
+const fn from_working_tree(lacking: bool) -> FromWorkingTree {
+    if lacking {
+        FromWorkingTree::Yes
+    } else {
+        FromWorkingTree::No
+    }
+}
+
+/// The lines of `before` that `HEAD` lacks (`from_head`), each with whether
+/// the working tree lacks it too (`from_tree`, the lines it lacks).
+///
+/// The two were found apart, and for a line that stands several times in
+/// `before` they need not have picked the same copy: `HEAD` may be said to
+/// lack the second and the working tree the first. So for such a line the
+/// copies are counted, and no copy in particular is said to be missing from
+/// the working tree.
+fn lost_to_both(
+    before: &[&[u8]],
+    from_head: &[bool],
+    from_tree: &[bool],
+) -> Vec<(What, FromWorkingTree)> {
+    let mut copies: HashMap<&[u8], (usize, usize)> = HashMap::new();
+    for (index, line) in before.iter().enumerate() {
+        let (there, lacking) = copies.entry(line).or_default();
+        *there += 1;
+        *lacking += usize::from(from_tree[index]);
+    }
+    (0..before.len())
+        .filter(|index| from_head[*index])
+        .map(|index| {
+            let from_working_tree = match copies[before[index]] {
+                (1, _) => from_working_tree(from_tree[index]),
+                (_, 0) => FromWorkingTree::No,
+                _ => FromWorkingTree::ACopy,
+            };
+            (What::Line(index + 1), from_working_tree)
+        })
+        .collect()
+}
+
+/// What a file under the records directory is to the check.
+enum Kind {
+    /// One approver's records: a file directly in the directory, named
+    /// `<approver>.jsonl`.
+    Records,
+    /// A stored view: any file under the directory of the views.
+    View,
+}
+
+fn kind_of(records_dir: &Path, path: &Path) -> Option<Kind> {
+    let below = path.strip_prefix(records_dir).ok()?;
+    let mut names = below.components();
+    let first = names.next()?;
+    if names.next().is_none() {
+        (below
+            .extension()
+            .is_some_and(|extension| extension == "jsonl"))
+        .then_some(Kind::Records)
+    } else {
+        (first.as_os_str() == VIEWS_DIR).then_some(Kind::View)
+    }
+}
+
+/// The lines of a record file, as they are read from it: a final line feed
+/// ends the last line and does not start an empty one.
+fn lines(content: &[u8]) -> Vec<&[u8]> {
+    if content.is_empty() {
+        return Vec::new();
+    }
+    content
+        .strip_suffix(b"\n")
+        .unwrap_or(content)
+        .split(|&byte| byte == b'\n')
+        .collect()
+}
+
+/// For each line of `before`, whether it is lost in `now`: outside a longest
+/// run of lines the two have in common in the same order, so that as few
+/// lines as can be are named.
+///
+/// The memory used is in proportion to the two files, however often a line
+/// is repeated in them. When nothing is lost, which is almost every time,
+/// one pass over the two finds it.
+fn lost(before: &[&[u8]], now: &[&[u8]]) -> Vec<bool> {
+    let mut later = now.iter();
+    if before
+        .iter()
+        .all(|line| later.by_ref().any(|other| other == line))
+    {
+        return vec![false; before.len()];
+    }
+    let mut kept = vec![false; before.len()];
+    keep(before, now, 0, &mut kept);
+    kept.into_iter().map(|kept| !kept).collect()
+}
+
+/// Marks in `kept`, from the place `at`, the lines of `before` that are in a
+/// longest common subsequence of `before` and `now`: the one the shortest
+/// edit script of Myers leaves, found from the middle outwards so that no
+/// table of the two files is kept.
+fn keep(before: &[&[u8]], now: &[&[u8]], at: usize, kept: &mut [bool]) {
+    let first = before
+        .iter()
+        .zip(now)
+        .take_while(|(before, now)| before == now)
+        .count();
+    kept[at..at + first].fill(true);
+    let (before, now, at) = (&before[first..], &now[first..], at + first);
+    let last = before
+        .iter()
+        .rev()
+        .zip(now.iter().rev())
+        .take_while(|(before, now)| before == now)
+        .count();
+    let (before, now) = (&before[..before.len() - last], &now[..now.len() - last]);
+    kept[at + before.len()..at + before.len() + last].fill(true);
+    if before.is_empty() || now.is_empty() {
+        return;
+    }
+
+    let (from, to) = middle_snake(before, now);
+    // With both ends unequal there are two edits at least, one on each side
+    // of the middle: both parts are smaller. Were they not, going on would
+    // never end.
+    let smaller = from <= to
+        && to.0 <= before.len()
+        && to.1 <= now.len()
+        && from != (0, 0)
+        && to != (before.len(), now.len());
+    if !smaller {
+        return;
+    }
+    kept[at + from.0..at + to.0].fill(true);
+    keep(&before[..from.0], &now[..from.1], at, kept);
+    keep(&before[to.0..], &now[to.1..], at + to.0, kept);
+}
+
+/// The run of equal lines in the middle of a shortest edit script from
+/// `before` to `now`: where it starts and where it ends, each as a place in
+/// `before` and a place in `now`. Neither is empty.
+///
+/// This is the middle snake of the difference algorithm of Myers (1986), in its
+/// variation of linear space: a search from the start and one from the end, each a step
+/// longer in turn, until they meet. It keeps two rows of places and nothing
+/// else.
+// The places are signed while the search runs, since a diagonal is a
+// difference of two of them; every one is within the two lengths.
+#[allow(
+    clippy::cast_possible_wrap,
+    clippy::cast_sign_loss,
+    clippy::many_single_char_names
+)]
+fn middle_snake(before: &[&[u8]], now: &[&[u8]]) -> ((usize, usize), (usize, usize)) {
+    let (n, m) = (before.len() as isize, now.len() as isize);
+    let delta = n - m;
+    let odd = delta % 2 != 0;
+    let most = (n + m + 1) / 2;
+    // A row holds, for each diagonal from `-most - 1` to `most + 1`, how far
+    // along `before` the search has come on it.
+    let at = |diagonal: isize| (diagonal + most + 1) as usize;
+    let mut forward = vec![0_isize; (2 * most + 3) as usize];
+    let mut backward = vec![0_isize; (2 * most + 3) as usize];
+    let place = |x: isize, y: isize| (x as usize, y as usize);
+    for edits in 0..=most {
+        for diagonal in (-edits..=edits).step_by(2) {
+            let down = diagonal == -edits
+                || (diagonal != edits && forward[at(diagonal - 1)] < forward[at(diagonal + 1)]);
+            let mut x = if down {
+                forward[at(diagonal + 1)]
+            } else {
+                forward[at(diagonal - 1)] + 1
+            };
+            let mut y = x - diagonal;
+            let from = (x, y);
+            while x < n && y < m && before[x as usize] == now[y as usize] {
+                x += 1;
+                y += 1;
+            }
+            forward[at(diagonal)] = x;
+            let other = delta - diagonal;
+            if odd && (-(edits - 1)..=edits - 1).contains(&other) && x + backward[at(other)] >= n {
+                return (place(from.0, from.1), place(x, y));
+            }
+        }
+        for diagonal in (-edits..=edits).step_by(2) {
+            let down = diagonal == -edits
+                || (diagonal != edits && backward[at(diagonal - 1)] < backward[at(diagonal + 1)]);
+            let mut x = if down {
+                backward[at(diagonal + 1)]
+            } else {
+                backward[at(diagonal - 1)] + 1
+            };
+            let mut y = x - diagonal;
+            let from = (x, y);
+            while x < n && y < m && before[(n - 1 - x) as usize] == now[(m - 1 - y) as usize] {
+                x += 1;
+                y += 1;
+            }
+            backward[at(diagonal)] = x;
+            let other = delta - diagonal;
+            if !odd && (-edits..=edits).contains(&other) && x + forward[at(other)] >= n {
+                return (place(n - x, m - y), place(n - from.0, m - from.1));
+            }
+        }
+    }
+    // The two searches meet within `most` edits; a place that is no smaller
+    // part makes the caller stop.
+    ((0, 0), (0, 0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use crate::storage::{Committed, InMemory, Parent};
+
+    const ALICE: &str = "project/records/alice.jsonl";
+    const VIEW: &str = "project/records/views/ab.json";
+
+    fn files(files: &[(&str, &str)]) -> BTreeMap<PathBuf, Vec<u8>> {
+        files
+            .iter()
+            .map(|(path, content)| (PathBuf::from(path), content.as_bytes().to_vec()))
+            .collect()
+    }
+
+    fn parent(id: &str, held: &[(&str, &str)]) -> Parent {
+        Parent {
+            id: id.to_owned(),
+            files: files(held),
+            links: BTreeSet::new(),
+        }
+    }
+
+    /// A project whose `HEAD` holds `head`, whose working tree holds `tree`,
+    /// and whose history has `parents`.
+    fn project(parents: Vec<Parent>, head: &[(&str, &str)], tree: &[(&str, &str)]) -> InMemory {
+        let storage = InMemory::new();
+        for (path, content) in tree {
+            storage.put(*path, *content);
+        }
+        storage.set_history(Ok(Committed {
+            head: files(head),
+            links: BTreeSet::new(),
+            parents,
+        }));
+        storage
+    }
+
+    fn checked(storage: &InMemory) -> Vec<String> {
+        check(Path::new("project"), storage)
+            .expect("the history is read")
+            .iter()
+            .map(|missing| missing.to_string().replace('\\', "/"))
+            .collect()
+    }
+
+    fn lost_of(before: &[&str], now: &[&str]) -> Vec<usize> {
+        let before: Vec<&[u8]> = before.iter().map(|line| line.as_bytes()).collect();
+        let now: Vec<&[u8]> = now.iter().map(|line| line.as_bytes()).collect();
+        lost(&before, &now)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, lost)| lost.then_some(index))
+            .collect()
+    }
+
+    #[test]
+    fn lines_appended_after_or_added_between_the_old_ones_lose_none() {
+        assert_eq!(lost_of(&["a", "b"], &["a", "b"]), [] as [usize; 0]);
+        assert_eq!(lost_of(&["a", "b"], &["a", "b", "c"]), [] as [usize; 0]);
+        assert_eq!(
+            lost_of(&["a", "b"], &["x", "a", "y", "b", "z"]),
+            [] as [usize; 0]
+        );
+        assert_eq!(lost_of(&[], &["a"]), [] as [usize; 0]);
+    }
+
+    #[test]
+    fn a_line_that_is_removed_or_rewritten_is_lost_and_the_others_are_not() {
+        assert_eq!(lost_of(&["a", "b", "c"], &["a", "c"]), [1]);
+        assert_eq!(lost_of(&["a", "b", "c"], &["a", "B", "c"]), [1]);
+        assert_eq!(lost_of(&["a", "b", "c"], &["a", "b"]), [2]);
+        assert_eq!(lost_of(&["a", "b", "c"], &[]), [0, 1, 2]);
+    }
+
+    #[test]
+    fn a_line_that_moved_is_the_one_lost_and_not_the_lines_it_passed() {
+        // `a` went from the first place to the last: the three it passed
+        // are still in their order.
+        assert_eq!(lost_of(&["a", "b", "c", "d"], &["b", "c", "d", "a"]), [0]);
+        // Two lines swapped: one of them is out of order, whichever.
+        assert_eq!(lost_of(&["a", "b"], &["b", "a"]).len(), 1);
+    }
+
+    #[test]
+    fn a_line_that_was_there_twice_must_be_there_twice() {
+        assert_eq!(lost_of(&["a", "a", "b"], &["a", "b"]).len(), 1);
+        assert_eq!(
+            lost_of(&["a", "a", "b"], &["a", "x", "a", "b"]),
+            [] as [usize; 0]
+        );
+        assert_eq!(
+            lost_of(&["a", "b", "a"], &["a", "a", "a", "b", "a"]),
+            [] as [usize; 0]
+        );
+    }
+
+    /// The length of a longest common subsequence, by the table: what the
+    /// comparison is held against.
+    fn longest(before: &[&str], now: &[&str]) -> usize {
+        let mut row = vec![0_usize; now.len() + 1];
+        for line in before {
+            let mut diagonal = 0;
+            for (index, other) in now.iter().enumerate() {
+                let above = row[index + 1];
+                row[index + 1] = if line == other {
+                    diagonal + 1
+                } else {
+                    above.max(row[index])
+                };
+                diagonal = above;
+            }
+        }
+        row[now.len()]
+    }
+
+    #[test]
+    fn as_few_lines_as_can_be_are_lost_whatever_the_two_files_are() {
+        // Arrange: files of a few different lines, so that lines repeat,
+        // from a generator that gives the same files every time.
+        let mut state: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = |below: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % below).expect("a small number")
+        };
+        let names = ["a", "b", "c", "d"];
+        for _ in 0..3000 {
+            let kinds = 1 + next(4);
+            let before: Vec<&str> = (0..next(9)).map(|_| names[next(kinds as u64)]).collect();
+            let now: Vec<&str> = (0..next(9)).map(|_| names[next(kinds as u64)]).collect();
+
+            // Act
+            let lost = lost_of(&before, &now);
+
+            // Assert: what is kept is as long as can be, and is in `now` in
+            // its order.
+            let kept: Vec<&str> = (0..before.len())
+                .filter(|index| !lost.contains(index))
+                .map(|index| before[index])
+                .collect();
+            assert_eq!(kept.len(), longest(&before, &now), "{before:?} {now:?}");
+            let mut later = now.iter();
+            assert!(
+                kept.iter()
+                    .all(|line| later.by_ref().any(|other| other == line)),
+                "{before:?} {now:?} {kept:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_file_of_one_line_many_times_is_compared_in_memory_of_its_own_size() {
+        // Arrange: a line 200,000 times. A pair for every two equal lines
+        // would be 40,000,000,000 of them.
+        const COPIES: usize = 200_000;
+        let copy: &[u8] = b"the same record";
+        let other: &[u8] = b"another record";
+        let before = vec![copy; COPIES];
+
+        // Act / Assert: a line added at the top loses nothing.
+        let mut added = vec![other];
+        added.extend(&before);
+        assert!(!lost(&before, &added).contains(&true));
+
+        // Act / Assert: one copy fewer loses one line.
+        let fewer = &before[1..];
+        assert_eq!(lost(&before, fewer).iter().filter(|lost| **lost).count(), 1);
+
+        // Act / Assert: a line of the middle rewritten, and one added at
+        // the top, loses that line alone.
+        let mut before = before;
+        before[COPIES / 2] = b"a record of the middle";
+        let mut rewritten = vec![other];
+        rewritten.extend(&before);
+        rewritten[COPIES / 2 + 1] = other;
+        let lost: Vec<usize> = lost(&before, &rewritten)
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, lost)| lost.then_some(index))
+            .collect();
+        assert_eq!(lost, [COPIES / 2]);
+    }
+
+    #[test]
+    fn a_copy_the_working_tree_lacks_is_not_said_of_one_line_in_particular() {
+        // Arrange: the parent has a line twice and HEAD once. The working
+        // tree has it once too, after another line, where the comparison
+        // with it finds the other copy missing.
+        let twice = project(
+            vec![parent("1111111", &[(ALICE, "a\na\n")])],
+            &[(ALICE, "a\n")],
+            &[(ALICE, "a\n")],
+        );
+        twice.put(ALICE, "x\na\n");
+        // The working tree has both copies again.
+        let restored = project(
+            vec![parent("1111111", &[(ALICE, "a\na\n")])],
+            &[(ALICE, "a\n")],
+            &[(ALICE, "a\na\n")],
+        );
+
+        // Act / Assert
+        assert_eq!(
+            checked(&twice),
+            [
+                "project/records/alice.jsonl: line 2 of parent commit 1111111 is missing from HEAD, \
+                 and the working tree lacks a copy of the same line"
+            ]
+        );
+        assert_eq!(
+            checked(&restored),
+            ["project/records/alice.jsonl: line 2 of parent commit 1111111 is missing from HEAD"]
+        );
+    }
+
+    /// A reader that fails the test when a file the check does not cover is
+    /// opened.
+    struct OnlyRecords<'s>(&'s InMemory);
+
+    impl ReadText for OnlyRecords<'_> {
+        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            let name = path.to_string_lossy().replace('\\', "/");
+            assert!([ALICE, VIEW].contains(&name.as_str()), "{name} was opened");
+            self.0.read(path)
+        }
+
+        fn list(&self, dir: &Path) -> std::io::Result<Vec<crate::storage::Entry>> {
+            self.0.list(dir)
+        }
+
+        fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
+            self.0.committed(project, dir)
+        }
+    }
+
+    #[test]
+    fn a_file_the_check_does_not_cover_is_not_opened() {
+        // Arrange: files of the history that are no records, beside one
+        // that is.
+        let held = [
+            ("project/records/notes.txt", "notes\n"),
+            ("project/records/drafts/alice.jsonl", "one\n"),
+            (ALICE, "one\n"),
+        ];
+        let storage = project(vec![parent("1111111", &held)], &held, &[(ALICE, "one\n")]);
+
+        // Act / Assert
+        let missing = check(Path::new("project"), &OnlyRecords(&storage)).expect("it is read");
+        assert_eq!(missing, []);
+    }
+
+    const CRLF: &str = "the working tree has CRLF line endings where HEAD has LF: git's \
+                        line-ending conversion wrote the file so, and a record is compared byte for \
+                        byte";
+
+    #[test]
+    fn a_file_that_differs_by_its_line_endings_alone_is_named_once() {
+        // Arrange: the working tree has every line of HEAD with CR LF, a
+        // line HEAD does not have yet with LF, and the view with CR LF.
+        let storage = project(
+            Vec::new(),
+            &[(ALICE, "one\ntwo\n"), (VIEW, "{\n  \"a\": 1\n}\n")],
+            &[
+                (ALICE, "one\r\ntwo\r\nthree\n"),
+                (VIEW, "{\r\n  \"a\": 1\r\n}\r\n"),
+            ],
+        );
+
+        // Act / Assert: one finding for each file, and no line.
+        assert_eq!(
+            checked(&storage),
+            [
+                format!("project/records/alice.jsonl: {CRLF}"),
+                format!("project/records/views/ab.json: {CRLF}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_carriage_return_at_the_end_of_a_file_without_a_line_feed_is_a_changed_line() {
+        // Arrange: the last line ends with a carriage return and no line
+        // feed, which no conversion of git writes.
+        let bare = project(Vec::new(), &[(ALICE, "one\n")], &[(ALICE, "one\r")]);
+        let last = project(
+            Vec::new(),
+            &[(ALICE, "one\ntwo\n")],
+            &[(ALICE, "one\r\ntwo\r")],
+        );
+        let converted = project(Vec::new(), &[(ALICE, "one\n")], &[(ALICE, "one\r\n")]);
+
+        // Act / Assert: the line is named, and the file's line endings only
+        // where a line feed follows.
+        assert_eq!(
+            checked(&bare),
+            [format!("project/records/alice.jsonl: line 1 {OF_HEAD}")]
+        );
+        assert_eq!(
+            checked(&last),
+            [
+                format!("project/records/alice.jsonl: line 2 {OF_HEAD}"),
+                format!("project/records/alice.jsonl: {CRLF}"),
+            ]
+        );
+        assert_eq!(
+            checked(&converted),
+            [format!("project/records/alice.jsonl: {CRLF}")]
+        );
+    }
+
+    /// A reader for which nothing is a regular file, and that fails the
+    /// test when a file is opened.
+    struct NoRegularFile<'s>(&'s InMemory);
+
+    impl ReadText for NoRegularFile<'_> {
+        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            panic!("{} was opened", path.display());
+        }
+
+        fn list(&self, dir: &Path) -> std::io::Result<Vec<crate::storage::Entry>> {
+            self.0.list(dir)
+        }
+
+        fn is_file(&self, _: &Path) -> bool {
+            false
+        }
+
+        fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
+            self.0.committed(project, dir)
+        }
+    }
+
+    #[test]
+    fn what_is_no_regular_file_in_the_working_tree_is_not_opened_and_counts_as_gone() {
+        // Arrange: a parent and HEAD with a record file and a view, and a
+        // line HEAD lacks, so that every read of the working tree is asked
+        // for.
+        let storage = project(
+            vec![parent("1111111", &[(ALICE, "one\ntwo\n"), (VIEW, "{}\n")])],
+            &[(ALICE, "one\n")],
+            &[(ALICE, "one\ntwo\n"), (VIEW, "{}\n")],
+        );
+
+        // Act
+        let missing: Vec<String> = check(Path::new("project"), &NoRegularFile(&storage))
+            .expect("the history is read")
+            .iter()
+            .map(|missing| missing.to_string().replace('\\', "/"))
+            .collect();
+
+        // Assert
+        assert_eq!(
+            missing,
+            [
+                format!("project/records/alice.jsonl: line 1 {OF_HEAD}"),
+                "project/records/alice.jsonl: line 2 of parent commit 1111111 is missing from HEAD \
+                 and from the working tree"
+                    .to_owned(),
+                "project/records/views/ab.json: the stored view of parent commit 1111111 is \
+                 removed or changed in HEAD and in the working tree"
+                    .to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_really_missing_is_listed_in_a_file_with_crlf_too() {
+        // Arrange: of the three lines of HEAD the working tree has two, with
+        // CR LF.
+        let storage = project(
+            Vec::new(),
+            &[(ALICE, "one\ntwo\nthree\n")],
+            &[(ALICE, "one\r\nthree\r\n")],
+        );
+
+        // Act / Assert
+        assert_eq!(
+            checked(&storage),
+            [
+                format!("project/records/alice.jsonl: line 2 {OF_HEAD}"),
+                format!("project/records/alice.jsonl: {CRLF}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_carriage_return_that_is_not_a_line_ending_of_the_file_is_no_excuse() {
+        // Arrange: a view with a carriage return that no line feed follows,
+        // and a record file where dropping carriage returns brings nothing
+        // back.
+        let storage = project(
+            Vec::new(),
+            &[(ALICE, "one\ntwo\n"), (VIEW, "{}\n")],
+            &[(ALICE, "one\nother\r\n"), (VIEW, "{}\r")],
+        );
+
+        // Act / Assert
+        assert_eq!(
+            checked(&storage),
+            [
+                format!("project/records/alice.jsonl: line 2 {OF_HEAD}"),
+                "project/records/views/ab.json: the stored view of HEAD is removed or changed in \
+                 the working tree"
+                    .to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_symbolic_link_a_commit_has_where_the_check_looks_is_named_with_the_commit() {
+        // Arrange: HEAD has a record file and a view as links, a parent the
+        // directory of the views, and both a link the check does not cover.
+        let links =
+            |paths: &[&str]| -> BTreeSet<PathBuf> { paths.iter().map(PathBuf::from).collect() };
+        let storage = InMemory::new();
+        storage.set_history(Ok(Committed {
+            head: BTreeMap::new(),
+            links: links(&[ALICE, VIEW, "project/records/notes.txt"]),
+            parents: vec![Parent {
+                id: "1111111".to_owned(),
+                files: BTreeMap::new(),
+                links: links(&["project/records/views", "project/records/notes.txt"]),
+            }],
+        }));
+
+        // Act / Assert
+        let file = "a record file committed as a symbolic link cannot be checked against the \
+                    history; commit the file itself";
+        assert_eq!(
+            checked(&storage),
+            [
+                format!("project/records/alice.jsonl: a symbolic link in HEAD: {file}"),
+                "project/records/views: a symbolic link in parent commit 1111111: a directory of \
+                 records committed as a symbolic link cannot be checked against the history; \
+                 commit the directory itself"
+                    .to_owned(),
+                format!("project/records/views/ab.json: a symbolic link in HEAD: {file}"),
+            ]
+        );
+    }
+
+    const OF_HEAD: &str = "of HEAD is missing from the working tree";
+
+    #[test]
+    fn a_carriage_return_is_part_of_a_line() {
+        // Arrange: the working tree has the lines with CR LF.
+        let storage = project(
+            vec![parent("1111111", &[(ALICE, "one\ntwo\n")])],
+            &[(ALICE, "one\ntwo\n")],
+            &[(ALICE, "one\r\ntwo\r\n")],
+        );
+
+        // Act / Assert: the check does not hold, though no line is named.
+        assert_eq!(
+            checked(&storage),
+            [format!("project/records/alice.jsonl: {CRLF}")]
+        );
+    }
+
+    #[test]
+    fn a_last_line_without_a_line_feed_is_the_same_line() {
+        let storage = project(
+            vec![parent("1111111", &[(ALICE, "one\ntwo")])],
+            &[(ALICE, "one\ntwo\nthree")],
+            &[(ALICE, "one\ntwo\nthree\nfour\n")],
+        );
+
+        assert_eq!(checked(&storage), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_line_head_has_must_be_in_the_working_tree_whichever_commit_added_it() {
+        // Arrange: `two` is of the commit at HEAD, and of no parent.
+        let storage = project(
+            vec![parent("1111111", &[(ALICE, "one\n")])],
+            &[(ALICE, "one\ntwo\n")],
+            &[(ALICE, "one\n")],
+        );
+
+        // Act / Assert
+        assert_eq!(
+            checked(&storage),
+            [format!("project/records/alice.jsonl: line 2 {OF_HEAD}")]
+        );
+    }
+
+    #[test]
+    fn a_history_of_one_commit_is_checked_against_the_working_tree() {
+        let storage = project(
+            Vec::new(),
+            &[(ALICE, "one\ntwo\n"), (VIEW, "{}\n")],
+            &[(ALICE, "two\n")],
+        );
+
+        assert_eq!(
+            checked(&storage),
+            [
+                format!("project/records/alice.jsonl: line 1 {OF_HEAD}"),
+                "project/records/views/ab.json: the stored view of HEAD is removed or changed in \
+                 the working tree"
+                    .to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn what_no_commit_holds_is_not_checked() {
+        // Arrange: a history without a commit, and one whose commits do
+        // not have the file.
+        let unborn = project(Vec::new(), &[], &[(ALICE, "one\n")]);
+        let untracked = project(vec![parent("1111111", &[])], &[], &[(ALICE, "one\n")]);
+
+        // Act / Assert
+        assert_eq!(checked(&unborn), [] as [&str; 0]);
+        assert_eq!(checked(&untracked), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_line_is_named_with_the_commit_that_has_it_and_where_it_is_missing() {
+        // Arrange: of the parent's lines, HEAD has the third only. The
+        // working tree has the first again, and not the third.
+        let storage = project(
+            vec![parent("1111111", &[(ALICE, "one\ntwo\nthree\n")])],
+            &[(ALICE, "three\n")],
+            &[(ALICE, "one\n")],
+        );
+
+        // Act / Assert
+        assert_eq!(
+            checked(&storage),
+            [
+                "project/records/alice.jsonl: line 1 of parent commit 1111111 is missing from HEAD"
+                    .to_owned(),
+                format!("project/records/alice.jsonl: line 1 {OF_HEAD}"),
+                "project/records/alice.jsonl: line 2 of parent commit 1111111 is missing from HEAD \
+                 and from the working tree"
+                    .to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_record_file_that_is_gone_has_every_line_missing() {
+        let storage = project(
+            vec![parent("1111111", &[(ALICE, "one\ntwo\n")])],
+            &[],
+            &[("project/records/alicia.jsonl", "one\ntwo\n")],
+        );
+
+        assert_eq!(
+            checked(&storage),
+            [
+                "project/records/alice.jsonl: line 1 of parent commit 1111111 is missing from HEAD \
+                 and from the working tree",
+                "project/records/alice.jsonl: line 2 of parent commit 1111111 is missing from HEAD \
+                 and from the working tree",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_stored_view_that_is_removed_or_changed_is_named_by_its_path_and_the_commit() {
+        // Arrange: one view changed in the working tree, one removed from
+        // the commit and the working tree, one removed from the commit and
+        // back in the working tree, one as it was.
+        let storage = project(
+            vec![parent(
+                "1111111",
+                &[
+                    (VIEW, "{}\n"),
+                    ("project/records/views/cd.json", "{}\n"),
+                    ("project/records/views/ce.json", "{}\n"),
+                    ("project/records/views/ef.json", "{}\n"),
+                ],
+            )],
+            &[(VIEW, "{}\n"), ("project/records/views/ef.json", "{}\n")],
+            &[
+                (VIEW, "{ }\n"),
+                ("project/records/views/ce.json", "{}\n"),
+                ("project/records/views/ef.json", "{}\n"),
+            ],
+        );
+
+        // Act / Assert
+        assert_eq!(
+            checked(&storage),
+            [
+                "project/records/views/ab.json: the stored view of HEAD is removed or changed in \
+                 the working tree",
+                "project/records/views/cd.json: the stored view of parent commit 1111111 is \
+                 removed or changed in HEAD and in the working tree",
+                "project/records/views/ce.json: the stored view of parent commit 1111111 is \
+                 removed or changed in HEAD",
+            ]
+        );
+    }
+
+    #[test]
+    fn every_parent_of_a_merge_is_compared() {
+        // Arrange: the merge kept the first parent's file and dropped the
+        // line the second parent had added.
+        let storage = project(
+            vec![
+                parent("1111111", &[(ALICE, "one\n")]),
+                parent("2222222", &[(ALICE, "one\ntwo\n")]),
+            ],
+            &[(ALICE, "one\n")],
+            &[(ALICE, "one\n")],
+        );
+
+        // Act / Assert
+        assert_eq!(
+            checked(&storage),
+            [
+                "project/records/alice.jsonl: line 2 of parent commit 2222222 is missing from HEAD \
+              and from the working tree"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_merge_that_keeps_the_lines_of_both_parents_holds() {
+        let storage = project(
+            vec![
+                parent("1111111", &[(ALICE, "one\ntwo\n")]),
+                parent("2222222", &[(ALICE, "one\nthree\n")]),
+            ],
+            &[(ALICE, "one\ntwo\nthree\n")],
+            &[(ALICE, "one\ntwo\nthree\n")],
+        );
+
+        assert_eq!(checked(&storage), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn the_missing_are_listed_by_file_then_line_then_commit_with_head_last() {
+        let storage = project(
+            vec![
+                parent(
+                    "1111111",
+                    &[("project/records/bob.jsonl", "b1\n"), (ALICE, "a1\na2\n")],
+                ),
+                parent("2222222", &[(ALICE, "a1\n"), (VIEW, "{}\n")]),
+            ],
+            &[("project/records/bob.jsonl", "b0\n")],
+            &[],
+        );
+
+        let listed: Vec<String> = checked(&storage)
+            .iter()
+            .map(|line| {
+                let (path, rest) = line.split_once(": ").expect("a path and a sentence");
+                let words: Vec<&str> = rest.split(' ').collect();
+                let commit = match words.iter().position(|word| *word == "commit") {
+                    Some(place) => words[place + 1],
+                    None => "HEAD",
+                };
+                let what = if words[0] == "line" { words[1] } else { "view" };
+                format!("{path} {what} {commit}")
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                "project/records/alice.jsonl 1 1111111",
+                "project/records/alice.jsonl 1 2222222",
+                "project/records/alice.jsonl 2 1111111",
+                "project/records/bob.jsonl 1 1111111",
+                "project/records/bob.jsonl 1 HEAD",
+                "project/records/views/ab.json view 2222222",
+            ]
+        );
+    }
+
+    #[test]
+    fn what_is_not_a_record_file_or_a_stored_view_is_not_checked() {
+        let other = [
+            ("project/records/README.md", "notes\n"),
+            ("project/records/drafts/alice.jsonl", "one\n"),
+            ("project/approvals/alice.jsonl", "one\n"),
+        ];
+        let storage = project(vec![parent("1111111", &other)], &other, &[]);
+
+        assert_eq!(checked(&storage), [] as [&str; 0]);
+    }
+
+    #[test]
+    fn a_history_that_cannot_be_read_is_an_error_with_its_reason() {
+        // Arrange
+        let storage = InMemory::new();
+
+        // Act / Assert: no history was given, then one that cannot be read.
+        assert_eq!(check(Path::new("project"), &storage), Err(Unread::NotKept));
+        storage.set_history(Err(Unread::Parent));
+        assert_eq!(check(Path::new("project"), &storage), Err(Unread::Parent));
+    }
+}

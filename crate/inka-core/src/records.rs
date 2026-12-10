@@ -631,14 +631,185 @@ fn files_with_extension(
             });
         }
     };
-    let mut files: Vec<PathBuf> = entries
-        .into_iter()
-        .filter(|entry| entry.kind == EntryKind::File)
-        .map(|entry| entry.path)
-        .filter(|path| path.extension().is_some_and(|ext| ext == extension))
-        .collect();
+    let mut files = Vec::new();
+    for entry in entries {
+        if entry.path.extension().is_none_or(|ext| ext != extension) {
+            continue;
+        }
+        match entry.kind {
+            EntryKind::File => files.push(entry.path),
+            // Not passed over: what it holds would go unread.
+            EntryKind::Uninspected(kind) => return Err(uninspected(entry.path, kind)),
+            EntryKind::Directory | EntryKind::Other => {}
+        }
+    }
     files.sort();
     Ok(files)
+}
+
+/// The error for an entry at `path` that a listing could not tell the kind
+/// of, for the reason `kind`.
+fn uninspected(path: PathBuf, kind: io::ErrorKind) -> StoreError {
+    StoreError::Read {
+        path,
+        source: io::Error::from(kind),
+    }
+}
+
+/// A file of the record store that has a carriage return before a line
+/// feed, as git's conversion of line endings writes it on checkout, and
+/// what it holds without them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WithCrlf {
+    /// The file, by the path the core forms for it.
+    pub path: PathBuf,
+    /// Its content with each carriage return that a line feed follows taken
+    /// away, and nothing else changed.
+    pub with_lf: Vec<u8>,
+}
+
+/// The files of the record store of the project at `project_dir`, of
+/// `format`, that have CRLF line endings, read through `reader`, in sorted
+/// path order: the files the check against the history compares byte for
+/// byte ([`crate::history`]), each with the LF line endings `inka fmt` gives
+/// it back.
+///
+/// Under format 2 those are the `*.jsonl` files directly in `records/` and
+/// every file under `records/views/`, at any depth: what the two lines of
+/// `.gitattributes` a new project has keep git from converting. A project of
+/// format 1 is not checked against the history, and none of its files is
+/// given.
+///
+/// Only regular files are read, and none is written. Each file is given
+/// once, by the first of its paths in sorted order, however many paths lead
+/// to it through symbolic links; and each directory under `records/views/`
+/// is listed once.
+///
+/// A file that `HEAD` holds with a carriage return before a line feed is
+/// not given: CRLF is what was committed, and the check against the history
+/// holds the working tree to it. `HEAD` is read through
+/// [`ReadText::committed`], and nothing else of the history; when it cannot
+/// be read, no file is kept back for it.
+///
+/// # Errors
+///
+/// Returns [`StoreError::Read`] when one of the directories or files is
+/// there and cannot be read, when what an entry of them is cannot be found
+/// out, and when the links of a path cannot be followed.
+pub fn with_crlf(
+    project_dir: &Path,
+    format: Format,
+    reader: &dyn ReadText,
+) -> Result<Vec<WithCrlf>, StoreError> {
+    if format == Format::V1 {
+        return Ok(Vec::new());
+    }
+    let records_dir = store_dir(project_dir, format);
+    let mut files = files_with_extension(&records_dir, "jsonl", reader)?;
+    files_below(
+        &records_dir.join(VIEWS_DIR),
+        reader,
+        &mut HashSet::new(),
+        &mut files,
+    )?;
+    files.sort();
+    let committed = committed_with_crlf(project_dir, reader);
+    let mut seen = HashSet::new();
+    let mut found = Vec::new();
+    for path in files {
+        let real = real_path(&path, reader)?;
+        if committed.contains(&real) || !seen.insert(real) {
+            continue;
+        }
+        let content = reader.read(&path).map_err(|source| StoreError::Read {
+            path: path.clone(),
+            source,
+        })?;
+        let with_lf = without_carriage_returns(&content);
+        if with_lf.len() != content.len() {
+            found.push(WithCrlf { path, with_lf });
+        }
+    }
+    Ok(found)
+}
+
+/// Adds to `files` every regular file under `directory`, at any depth,
+/// listed through `reader`; nothing when the directory is not there.
+///
+/// A directory is listed only the first time it is reached, by its real
+/// path: `visited` holds those listed so far. A directory that two links
+/// lead to is listed once, and a link back up does not go on for ever.
+fn files_below(
+    directory: &Path,
+    reader: &dyn ReadText,
+    visited: &mut HashSet<PathBuf>,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), StoreError> {
+    if !visited.insert(real_path(directory, reader)?) {
+        return Ok(());
+    }
+    let mut entries = match reader.list(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(source) => {
+            return Err(StoreError::Read {
+                path: directory.to_owned(),
+                source,
+            });
+        }
+    };
+    // Sorted, so that which of two paths to one directory is listed does
+    // not depend on the order the storage lists in.
+    entries.sort();
+    for entry in entries {
+        match entry.kind {
+            EntryKind::File => files.push(entry.path),
+            EntryKind::Directory => files_below(&entry.path, reader, visited, files)?,
+            EntryKind::Other => {}
+            EntryKind::Uninspected(kind) => return Err(uninspected(entry.path, kind)),
+        }
+    }
+    Ok(())
+}
+
+/// The real paths of the files under the records directory of the project
+/// at `project_dir` that `HEAD` holds with a carriage return before a line
+/// feed; none when the history cannot be read.
+fn committed_with_crlf(project_dir: &Path, reader: &dyn ReadText) -> HashSet<PathBuf> {
+    let Ok(committed) = reader.committed(project_dir, Path::new(RECORDS_DIR)) else {
+        return HashSet::new();
+    };
+    committed
+        .head
+        .iter()
+        .filter(|(_, content)| content.windows(2).any(|pair| pair == b"\r\n"))
+        // A path the working tree does not lead anywhere real is compared
+        // as it is.
+        .map(|(path, _)| reader.real_path(path).unwrap_or_else(|_| path.clone()))
+        .collect()
+}
+
+/// The real path of `path` ([`ReadText::real_path`]), or the error that
+/// names it.
+fn real_path(path: &Path, reader: &dyn ReadText) -> Result<PathBuf, StoreError> {
+    reader.real_path(path).map_err(|source| StoreError::Read {
+        path: path.to_owned(),
+        source,
+    })
+}
+
+/// `content` with each CRLF as the LF git would store for it: a carriage
+/// return that a line feed follows is taken away, and one that no line feed
+/// follows is kept.
+#[must_use]
+pub fn without_carriage_returns(content: &[u8]) -> Vec<u8> {
+    let mut without = Vec::with_capacity(content.len());
+    for (index, &byte) in content.iter().enumerate() {
+        if byte != b'\r' || content.get(index + 1) != Some(&b'\n') {
+            without.push(byte);
+        }
+    }
+    without
 }
 
 /// The file the stored view with `hash` belongs in.
@@ -790,5 +961,97 @@ fn check_view(path: &Path) -> Result<(), String> {
             "the stored local view does not match its name: its content hashes to {hash}; a \
              stored view is never edited"
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use crate::storage::InMemory;
+
+    #[test]
+    fn the_record_files_and_the_views_with_crlf_are_given_with_lf_and_nothing_else() {
+        // Arrange: record files and views with CRLF, one without, and files
+        // beside them that the check against the history does not cover.
+        let storage = InMemory::new();
+        let put = |path: &str, content: &str| storage.put(format!("project/{path}"), content);
+        put("records/alice.jsonl", "one\r\ntwo\r\r\nthree\r");
+        put("records/bob.jsonl", "one\ntwo\n");
+        put("records/views/ab.json", "{\r\n  \"a\": 1\r\n}\r\n");
+        put("records/views/old/cd.json", "{\r\n}\r\n");
+        put("records/notes.txt", "notes\r\n");
+        put("records/drafts/carol.jsonl", "one\r\n");
+        put("approvals/dave.jsonl", "one\r\n");
+
+        // Act
+        let found = with_crlf(Path::new("project"), Format::V2, &storage).expect("it reads");
+
+        // Assert: a carriage return that no line feed follows is kept.
+        let found: Vec<(String, String)> = found
+            .into_iter()
+            .map(|file| {
+                (
+                    file.path.to_string_lossy().replace('\\', "/"),
+                    String::from_utf8(file.with_lf).expect("UTF-8"),
+                )
+            })
+            .collect();
+        let expected = [
+            ("project/records/alice.jsonl", "one\ntwo\r\nthree\r"),
+            ("project/records/views/ab.json", "{\n  \"a\": 1\n}\n"),
+            ("project/records/views/old/cd.json", "{\n}\n"),
+        ];
+        assert_eq!(
+            found,
+            expected.map(|(path, content)| (path.to_owned(), content.to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_file_head_holds_with_crlf_is_left_as_it_is_and_the_others_are_not() {
+        // Arrange: HEAD holds the records of bob and a view with CRLF, and
+        // those of alice with LF; the working tree has all three with CRLF.
+        let storage = InMemory::new();
+        let held = [
+            ("project/records/alice.jsonl", "one\n"),
+            ("project/records/bob.jsonl", "one\r\n"),
+            ("project/records/views/ab.json", "{\r\n}\r\n"),
+        ];
+        for (path, _) in held {
+            storage.put(path, "one\r\n");
+        }
+        storage.put("project/records/views/ab.json", "{\r\n}\r\n");
+        storage.set_history(Ok(crate::storage::Committed {
+            head: held
+                .iter()
+                .map(|(path, content)| (PathBuf::from(path), content.as_bytes().to_vec()))
+                .collect(),
+            ..crate::storage::Committed::default()
+        }));
+
+        // Act
+        let found = with_crlf(Path::new("project"), Format::V2, &storage).expect("it reads");
+
+        // Assert
+        let paths: Vec<String> = found
+            .iter()
+            .map(|file| file.path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        assert_eq!(paths, ["project/records/alice.jsonl"]);
+    }
+
+    #[test]
+    fn a_project_of_format_1_has_no_file_to_give_lf_line_endings() {
+        // Arrange
+        let storage = InMemory::new();
+        storage.put("project/approvals/alice.jsonl", "one\r\n");
+        storage.put("project/records/alice.jsonl", "one\r\n");
+
+        // Act / Assert
+        assert_eq!(
+            with_crlf(Path::new("project"), Format::V1, &storage).expect("it reads"),
+            []
+        );
     }
 }

@@ -370,6 +370,81 @@ names them all.
 | `without_target` | Whether the node it was placed on is gone from the argument |
 | `text` | The local view as it was when the hold was placed, as it is stored; `null` when it is not stored |
 
+## Records against the history
+
+`inka eval` holds the records of a project of format 2 against the git history before it reads them: what
+each parent commit of HEAD has under `records/` must still be in HEAD, and what HEAD has must be in the
+working tree (`spec.md`, Evaluation semantics). No other command makes the check, and a project of format 1
+is not checked: nothing below is printed for one.
+
+- Everything that is missing is one `error:` line on standard error, in the order of the files and of the
+  lines. Nothing is printed on standard output, and the command exits with 1.
+  - A line HEAD has, whichever commit added it, that the working tree does not:
+    `error: records/alice.jsonl: line 2 of HEAD is missing from the working tree`. The number is the line's
+    in the file as HEAD has it.
+  - A line a parent commit of HEAD has that HEAD does not:
+    `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from HEAD`, which goes on
+    `and from the working tree` when the working tree lacks it too. The number is the line's in the parent
+    commit's file. For a line that stands several times in that file, the working tree is only said to
+    lack a copy, not this one: `…is missing from HEAD, and the working tree lacks a copy of the same line`.
+  - A stored view: `error: records/views/<hash>.json: the stored view of HEAD is removed or changed in the
+    working tree`, or `the stored view of parent commit 1a2b3c4 is removed or changed in HEAD`, which goes on
+    `and in the working tree`.
+  - The path is the one the project was given by, with `records/` and what follows. The text of a line is
+    never printed.
+- A file the working tree has with CRLF line endings where HEAD has LF is one error, and no line of it is
+  listed unless it is missing even with each CRLF taken for LF:
+  `error: records/alice.jsonl: the working tree has CRLF line endings where HEAD has LF: git's line-ending
+  conversion wrote the file so, and a record is compared byte for byte`. A carriage return that no line feed
+  follows is no line ending: a last line that ends with one is a missing line. After the errors, `help:`
+  says once what is safe, and names no command that stages, commits, deletes or checks out:
+  - When every error is one of line endings: that nothing is missing; to run `inka fmt <path>`, with the
+    path `inka eval` was given (quoted when a shell would split it), which gives the record files LF line
+    endings again in place; that no record is to be staged or committed before that and `records/` is not to
+    be deleted; and to add the two lines `records/*.jsonl -text` and `records/views/** -text` to
+    `.gitattributes` in the project directory, so that git does not convert the files again. For
+    `inka eval my-argument` the command reads ``Run `inka fmt my-argument` to give the record files LF line
+    endings again, in place.`` The path is quoted when the shell would change it — on Unix a backslash too
+    — and follows `--` when it starts with `-`, so that it is not taken for an option. A path that is not
+    UTF-8 cannot be printed as it is, and the command is then ``In the project directory, run `inka fmt .` ``.
+  - When something else is reported too — a line that is missing, a view that is changed — only that it
+    must be put back first, and that no record is to be staged or committed until `inka eval` reports line
+    endings alone. No command is named: `inka fmt` would not bring back what is missing, and staging then
+    would commit the loss, where the check of one step no longer sees it.
+  - Why no git command: with the conversion off, `git add` stores the CRLF lines as they are, which rewrites
+    every committed line; and deleting `records/` to check it out again loses the record files git does not
+    track or ignores, which inka reads all the same. `inka fmt` runs git only to read HEAD, and stages and
+    commits nothing: it rewrites the files in place, those git does not track or ignores among them, through
+    the same conditional write under the project's lock as the argument files, and leaves as it is a file
+    HEAD holds with CRLF (`formatting.md`, Commands).
+- What is at a record's path in the working tree and is no regular file — a pipe, a device — is not opened,
+  and counts as gone.
+- A commit that holds a symbolic link where the check looks is an error that names the path and the commit:
+  `error: records/alice.jsonl: a symbolic link in HEAD: a record file committed as a symbolic link cannot be
+  checked against the history; commit the file itself`, with `in parent commit 1a2b3c4` for a parent, and
+  for `records/` or `records/views/` themselves `a directory of records committed as a symbolic link cannot
+  be checked against the history; commit the directory itself`. A link that is in the working tree alone
+  is not an error: the file is compared by what the link leads to.
+- The history is that of the repository the project directory is in, whatever `records/` is in the working
+  tree — a directory, a link to somewhere else, or gone — and whatever `GIT_DIR` and the variables like it
+  name.
+- Putting back what is missing, where it was, lets the evaluation run again. When a commit removed it, it is
+  missing from HEAD until it is committed again.
+- When the history cannot be read, the check is not made, which one `warning:` line on standard error says
+  with the reason, and the evaluation goes on: the report and the exit code are those of an evaluation
+  without the history check. No part of the check is made then, the comparison of HEAD with the working tree
+  included.
+  - `warning: the records were not checked against the history: the project is not in a git repository`
+  - `warning: the records were not checked against the history: the commit at HEAD cannot be read`
+  - `warning: the records were not checked against the history: a parent commit of HEAD cannot be read`,
+    as in a shallow clone that ends at HEAD
+  - `warning: the records were not checked against the history: a path in the history cannot be named on
+    this system`
+  - ``warning: the records were not checked against the history: `git` cannot be run``, when `git` is not
+    on the path
+- `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`. The key
+  is left out for a project of format 1.
+
 ## Narrowing by tag
 
 `--tag <tag>` on `inka eval` and on `inka review`, for the list and for the interactive walk, narrows what is
@@ -410,5 +485,5 @@ listed and walked, and nothing else.
 
 - `spec.md` Records (the record a decision appends), Recording (what may be recorded), Identity (the
   `frontend` value, signing), Front ends (one core, one pair of functions) and Evaluation semantics (a hold
-  that fails the overall result)
+  that fails the overall result, record lines against the history)
 - `web-ui.md` Words (the names of the operations) and Recording a decision

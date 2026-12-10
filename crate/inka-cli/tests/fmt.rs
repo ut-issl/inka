@@ -291,6 +291,254 @@ fn a_fence_is_reindented_only_when_its_contract_survives() {
     );
 }
 
+/// A formatted project of `format` with `files` besides, each by its path
+/// written with `/`.
+fn project_of_format(format: u8, files: &[(&str, &[u8])]) -> TempDir {
+    let dir = project(&[("leaf.inka", FORMATTED)]);
+    let manifest = fs::read_to_string(dir.path().join("inka.toml")).expect("read the manifest");
+    let manifest = manifest.replacen("[project]\n", &format!("[project]\nformat = {format}\n"), 1);
+    fs::write(dir.path().join("inka.toml"), manifest).expect("write the manifest");
+    for (path, content) in files {
+        let path = dir.path().join(path);
+        fs::create_dir_all(path.parent().expect("a parent")).expect("create the directories");
+        fs::write(path, content).expect("write a file");
+    }
+    dir
+}
+
+#[test]
+fn fmt_gives_the_record_files_of_format_2_lf_line_endings_and_changes_nothing_else() {
+    // Arrange: a record file with CRLF, and with carriage returns that no
+    // line feed follows, in a line and at the end of the last one; a stored
+    // view with CRLF; and files that are left as they are.
+    let dir = project_of_format(
+        2,
+        &[
+            ("records/alice.jsonl", b"one\r\ntw\ro\r\nthree\r"),
+            ("records/bob.jsonl", b"one\ntwo\n"),
+            ("records/views/ab.json", b"{\r\n  \"a\": 1\r\n}\r\n"),
+            ("records/notes.txt", b"notes\r\n"),
+            ("approvals/carol.jsonl", b"one\r\n"),
+        ],
+    );
+    let read_back = |path: &str| fs::read(dir.path().join(path)).expect("read back");
+
+    // Act & Assert: `--check` names the two, and writes nothing.
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .failure()
+        .stdout(common::with_native_separators(
+            "./records/alice.jsonl\n./records/views/ab.json\n",
+        ))
+        .stderr("");
+    assert_eq!(read_back("records/alice.jsonl"), b"one\r\ntw\ro\r\nthree\r");
+
+    // Act & Assert: `fmt` says nothing of them, as of an argument file.
+    inka()
+        .current_dir(dir.path())
+        .arg("fmt")
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+
+    // Assert: only the carriage return before each line feed is gone.
+    assert_eq!(read_back("records/alice.jsonl"), b"one\ntw\ro\nthree\r");
+    assert_eq!(read_back("records/views/ab.json"), b"{\n  \"a\": 1\n}\n");
+    assert_eq!(read_back("records/bob.jsonl"), b"one\ntwo\n");
+    assert_eq!(read_back("records/notes.txt"), b"notes\r\n");
+    assert_eq!(read_back("approvals/carol.jsonl"), b"one\r\n");
+    assert_eq!(read(&dir, "leaf.inka"), FORMATTED);
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+}
+
+#[test]
+fn the_records_of_a_project_of_format_1_are_left_byte_for_byte() {
+    // Arrange: the records of format 1 with CRLF, and a directory of the
+    // records of format 2, which format 1 does not read.
+    let dir = project_of_format(
+        1,
+        &[
+            ("approvals/alice.jsonl", b"one\r\ntwo\r\n"),
+            ("records/alice.jsonl", b"one\r\n"),
+        ],
+    );
+
+    // Act & Assert
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    inka()
+        .current_dir(dir.path())
+        .arg("fmt")
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    let read_back = |path: &str| fs::read(dir.path().join(path)).expect("read back");
+    assert_eq!(read_back("approvals/alice.jsonl"), b"one\r\ntwo\r\n");
+    assert_eq!(read_back("records/alice.jsonl"), b"one\r\n");
+}
+
+#[test]
+fn a_project_whose_path_starts_with_a_dash_is_formatted_after_the_end_of_the_options() {
+    // Arrange: the command `inka eval` names for such a project.
+    let parent = TempDir::new().expect("create a temp dir");
+    let dir = project_of_format(2, &[("records/alice.jsonl", b"one\r\n")]);
+    let project = parent.path().join("-proj");
+    fs::rename(dir.path(), &project).expect("move the project");
+
+    // Act
+    inka()
+        .current_dir(parent.path())
+        .args(["fmt", "--", "-proj"])
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+
+    // Assert
+    let records = fs::read(project.join("records").join("alice.jsonl")).expect("read back");
+    assert_eq!(records, b"one\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_view_that_is_a_link_to_an_argument_file_is_not_rewritten_in_two_ways() {
+    // Arrange: an argument file that is not formatted and has CRLF, and a
+    // stored view that is a link to it.
+    let dir = project_of_format(2, &[]);
+    let leaf = dir.path().join("argument").join("leaf.inka");
+    let crlf = UNFORMATTED.replace('\n', "\r\n");
+    fs::write(&leaf, &crlf).expect("write the argument");
+    let views = dir.path().join("records").join("views");
+    fs::create_dir_all(&views).expect("create the views");
+    std::os::unix::fs::symlink("../../argument/leaf.inka", views.join("alias.json"))
+        .expect("make the link");
+
+    // Act / Assert: the two are named, and nothing is written.
+    inka()
+        .current_dir(dir.path())
+        .arg("fmt")
+        .assert()
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains(
+            "./argument/leaf.inka and ./records/views/alias.json are one file, which `inka fmt` \
+             would rewrite in two ways; nothing was written",
+        ));
+    assert_eq!(fs::read_to_string(&leaf).expect("read back"), crlf);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_of_views_that_links_lead_to_twice_is_listed_once() {
+    // Arrange: below `records/views/`, two links at each level to the
+    // directory of the next, and a view with CRLF at the bottom. Listing a
+    // directory each time a link leads to it would take 2^10 listings.
+    //
+    // The depth is bounded: the path of the view goes through a link at
+    // every level, and a system resolves only so many links in one path —
+    // macOS gives up after a few more than 16 here, where the temporary
+    // directory is itself reached through a link — and fails with a loop.
+    const LEVELS: usize = 10;
+    let dir = project_of_format(2, &[]);
+    let views = dir.path().join("records").join("views");
+    fs::create_dir_all(&views).expect("create the views");
+    let level = |at: usize| dir.path().join("elsewhere").join(format!("d{at}"));
+    for at in 1..=LEVELS {
+        fs::create_dir_all(level(at)).expect("create a level");
+    }
+    for (from, to) in std::iter::once((views.clone(), level(1)))
+        .chain((1..LEVELS).map(|at| (level(at), level(at + 1))))
+    {
+        for name in ["a", "b"] {
+            std::os::unix::fs::symlink(&to, from.join(name)).expect("make a link");
+        }
+    }
+    let view = level(LEVELS).join("v.json");
+    fs::write(&view, "{\r\n}\r\n").expect("write the view");
+
+    // Act / Assert: the view is listed once, by the first of its paths.
+    let path = format!("./records/views/{}v.json\n", "a/".repeat(LEVELS));
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .failure()
+        .stdout(path)
+        .stderr("");
+    inka()
+        .current_dir(dir.path())
+        .arg("fmt")
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+    assert_eq!(fs::read(&view).expect("read back"), b"{\n}\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_record_file_or_view_whose_kind_cannot_be_found_out_fails_the_run() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // The directory of the record files, then that of the views, can be
+    // listed and not searched.
+    for (closed, file) in [
+        ("records", "records/alice.jsonl"),
+        ("records/views", "records/views/ab.json"),
+    ] {
+        // Arrange
+        let dir = project_of_format(2, &[(file, b"one\r\n")]);
+        let closed = dir.path().join(closed);
+        fs::set_permissions(&closed, fs::Permissions::from_mode(0o600)).expect("close it");
+        let open = || {
+            fs::set_permissions(&closed, fs::Permissions::from_mode(0o755)).expect("open it");
+        };
+        if fs::metadata(dir.path().join(file)).is_ok() {
+            // Run as root, which searches every directory.
+            open();
+            return;
+        }
+
+        // Act / Assert: both name the file, and neither passes over it.
+        let named = || {
+            predicate::str::contains(format!("./{file}"))
+                .and(predicate::str::contains("permission denied"))
+        };
+        inka()
+            .current_dir(dir.path())
+            .args(["fmt", "--check"])
+            .assert()
+            .failure()
+            .stderr(named());
+        inka()
+            .current_dir(dir.path())
+            .arg("fmt")
+            .assert()
+            .failure()
+            .stderr(named());
+        open();
+        assert_eq!(
+            fs::read(dir.path().join(file)).expect("read back"),
+            b"one\r\n"
+        );
+    }
+}
+
 #[test]
 fn a_rewrite_takes_the_lock_of_the_project_and_a_check_or_a_formatted_project_does_not() {
     // Arrange
