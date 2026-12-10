@@ -43,4 +43,9 @@ tags: Array<string>,
  * Whether the node it was placed on is gone from the argument: a hold
  * without a target, wherever it is listed.
  */
-without_target: boolean, };
+without_target: boolean,
+/**
+ * Whether it was placed on the local view the node has now: its text
+ * is then the node's own, and need not be read twice.
+ */
+same_as_now: boolean, };

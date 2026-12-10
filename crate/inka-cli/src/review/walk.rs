@@ -23,6 +23,7 @@ use std::path::{Path, PathBuf};
 
 use inka_core::graph::Side;
 use inka_core::hash::{StoredView, ViewHash};
+use inka_core::lines::{LineChange, LineDifference};
 use inka_core::manifest::Format;
 use inka_core::record::v2::{Frontend, Label, Record, RecordId};
 use inka_core::recording::Refusal;
@@ -1928,7 +1929,7 @@ fn difference(changed: &ViewDifference) -> Vec<String> {
     let mut lines = vec!["changed since you approved it:".to_owned()];
     if let Some(description) = &changed.description {
         lines.push("description:".to_owned());
-        lines.extend(line_by_line(&description.before, &description.now));
+        lines.extend(printed(&description.lines));
     }
     if let Some(deadline) = &changed.deadline {
         // What is there is compared, and written afterwards: an annotation
@@ -1972,10 +1973,7 @@ fn difference(changed: &ViewDifference) -> Vec<String> {
         } else {
             lines.push(format!("comment on `{}:`:", comment.anchor));
         }
-        lines.extend(line_by_line(
-            comment.before.as_deref().unwrap_or_default(),
-            comment.now.as_deref().unwrap_or_default(),
-        ));
+        lines.extend(printed(&comment.lines));
     }
     for (name, list) in [
         ("supporters", &changed.supporters),
@@ -2032,68 +2030,25 @@ fn entry_text(description: &str, comment: Option<&str>) -> String {
     }
 }
 
-/// The most cells the table of a line difference may have: about eight
-/// megabytes. The lines two texts share at their start and at their end
-/// take none, so a long text with a short edit is far below it.
-const DIFFERENCE_CELLS: usize = 1 << 20;
-
-/// Two texts line by line: a line that is gone under `-`, a new one under
-/// `+`, and one that stayed under neither. Two texts whose differing parts
-/// are too long for that are not compared: one line says so, with the
-/// number of lines of each.
-pub(super) fn line_by_line(before: &str, now: &str) -> Vec<String> {
-    let all_old: Vec<&str> = before.lines().collect();
-    let all_new: Vec<&str> = now.lines().collect();
-    // What the two share at the start and at the end needs no table.
-    let head = all_old
-        .iter()
-        .zip(&all_new)
-        .take_while(|(old, new)| old == new)
-        .count();
-    let tail = all_old[head..]
-        .iter()
-        .rev()
-        .zip(all_new[head..].iter().rev())
-        .take_while(|(old, new)| old == new)
-        .count();
-    let old = &all_old[head..all_old.len() - tail];
-    let new = &all_new[head..all_new.len() - tail];
-    if (old.len() + 1).saturating_mul(new.len() + 1) > DIFFERENCE_CELLS {
-        return vec![format!(
-            "  (too long to compare line by line: {} lines before, {} now)",
-            all_old.len(),
-            all_new.len()
-        )];
+/// A difference the core compared line by line, as the terminal prints it: a
+/// line that is gone under `-`, a new one under `+`, and one that stayed
+/// under neither. Two texts that were too long to compare are one line that
+/// says so, with the number of lines of each.
+pub(super) fn printed(difference: &LineDifference) -> Vec<String> {
+    match difference {
+        LineDifference::Lines { lines } => lines
+            .iter()
+            .map(|line| {
+                let mark = match line.change {
+                    LineChange::Kept => ' ',
+                    LineChange::Removed => '-',
+                    LineChange::Added => '+',
+                };
+                format!("{mark} {}", line.text)
+            })
+            .collect(),
+        LineDifference::TooLong { before, now } => vec![format!(
+            "  (too long to compare line by line: {before} lines before, {now} now)"
+        )],
     }
-    let kept =
-        |lines: &[&str]| -> Vec<String> { lines.iter().map(|line| format!("  {line}")).collect() };
-    // The longest common subsequence of the lines between, by the table of
-    // its lengths over the suffixes.
-    let mut common = vec![vec![0usize; new.len() + 1]; old.len() + 1];
-    for i in (0..old.len()).rev() {
-        for j in (0..new.len()).rev() {
-            common[i][j] = if old[i] == new[j] {
-                common[i + 1][j + 1] + 1
-            } else {
-                common[i + 1][j].max(common[i][j + 1])
-            };
-        }
-    }
-    let mut lines = kept(&all_old[..head]);
-    let (mut i, mut j) = (0, 0);
-    while i < old.len() || j < new.len() {
-        if i < old.len() && j < new.len() && old[i] == new[j] {
-            lines.push(format!("  {}", old[i]));
-            i += 1;
-            j += 1;
-        } else if j == new.len() || (i < old.len() && common[i + 1][j] >= common[i][j + 1]) {
-            lines.push(format!("- {}", old[i]));
-            i += 1;
-        } else {
-            lines.push(format!("+ {}", new[j]));
-            j += 1;
-        }
-    }
-    lines.extend(kept(&all_old[all_old.len() - tail..]));
-    lines
 }

@@ -553,17 +553,17 @@ pub fn page(
         reader,
         reviewer,
     );
-    let snapshot = wire::snapshot(argument, &evaluation, &queue, &recorded);
     // A blocked node takes no record as the argument stands, whatever
     // blocks it: evidence that is not there, a deadline that has passed.
     let blocked: HashSet<&str> = queue.blocked.iter().map(|item| item.id.as_str()).collect();
-    let targets = leaves_first(view)
+    let targets: Vec<String> = leaves_first(view)
         .into_iter()
         .filter(|node| view.format == Format::V1 || node.side.is_some())
         .filter(|node| current_hash(view, node, evidence).is_ok())
         .filter(|node| !blocked.contains(node.id.as_str()))
         .map(|node| node.id.clone())
         .collect();
+    let snapshot = wire::snapshot(argument, &evaluation, &queue, &recorded, &targets);
     Ok(PageData {
         queue,
         snapshot,
@@ -576,6 +576,10 @@ pub fn page(
 /// project of format 1.
 #[derive(Debug, Default)]
 pub(crate) struct Reviewed {
+    /// The view hash each unreleased hold names, by its identifier.
+    pub hashes: HashMap<String, ViewHash>,
+    /// The defeaters of the source that no hold registers, by id.
+    pub unregistered: Vec<String>,
     /// The local view each unreleased hold was placed on, by the identifier
     /// of the hold: the view stored beside the records when the hold was
     /// written. A hold whose view is not stored, or is stored and cannot be
@@ -649,6 +653,7 @@ fn difference(
         description: (before.description != now.description).then(|| wire::TextChange {
             before: before.description.clone(),
             now: now.description.clone(),
+            lines: crate::lines::line_by_line(&before.description, &now.description),
         }),
         deadline: (before.deadline != now.deadline).then(|| wire::DeadlineChange {
             before: before.deadline.clone(),
@@ -657,10 +662,17 @@ fn difference(
         comments: anchors
             .into_iter()
             .filter(|anchor| before.comments.get(*anchor) != now.comments.get(*anchor))
-            .map(|anchor| wire::CommentChange {
-                anchor: anchor.clone(),
-                before: before.comments.get(anchor).cloned(),
-                now: now.comments.get(anchor).cloned(),
+            .map(|anchor| {
+                let (was, is) = (before.comments.get(anchor), now.comments.get(anchor));
+                wire::CommentChange {
+                    anchor: anchor.clone(),
+                    before: was.cloned(),
+                    now: is.cloned(),
+                    lines: crate::lines::line_by_line(
+                        was.map_or("", String::as_str),
+                        is.map_or("", String::as_str),
+                    ),
+                }
             })
             .collect(),
         supporters: list(
@@ -713,12 +725,15 @@ fn reviewed(
             .collect(),
         ..Reviewed::default()
     };
+    found.unregistered =
+        crate::recording::unregistered(&argument.view, &argument.evidence, records);
     let held = holds_by_id(records);
     for hold in &evaluation.holds {
         let Some(record) = held.get(&hold.id) else {
             continue;
         };
         found.sides.insert(hold.id.clone(), record.side());
+        found.hashes.insert(hold.id.clone(), record.view_hash());
         if let Some(view) = stored(record.view_hash()) {
             found.texts.insert(hold.id.clone(), view);
         }

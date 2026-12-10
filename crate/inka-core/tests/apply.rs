@@ -912,6 +912,7 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
             "abstained": false,
             "tags": [],
             "without_target": false,
+            "same_as_now": true,
         }])
     );
     assert_eq!(view.description, "taken as given");
@@ -931,6 +932,7 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
         node(&sent, "leaf")["holds"][0]["text"]["description"],
         "taken as given"
     );
+    assert_eq!(node(&sent, "leaf")["holds"][0]["same_as_now"], false);
 
     // Act: the leaf is removed. On the node the hold moved to, it names
     // where it was placed.
@@ -985,6 +987,68 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
 }
 
 #[test]
+fn a_page_gives_each_node_that_takes_a_record_its_situation() {
+    // Arrange
+    let storage = project(
+        2,
+        &format!("{ARGUMENT}\nfiat orphan {{\n    ```\n    reached by nothing\n    ```\n}}\n"),
+    );
+
+    // Act
+    let sent = page(&storage, "carol");
+
+    // Assert: a node of the con side that lists something takes a resolved;
+    // one on neither side takes nothing.
+    for (id, situation) in [
+        ("root", Some("pro")),
+        ("leaf", Some("pro")),
+        ("doubt", Some("con_with_shape")),
+        ("answer", Some("pro")),
+        ("orphan", None),
+    ] {
+        assert_eq!(
+            node(&sent, id).get("situation"),
+            situation.map(serde_json::Value::from).as_ref(),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_page_says_which_judgements_a_node_takes_and_which_defeaters_are_not_registered() {
+    // Arrange: a counterclaim that lists nothing, which no hold registers,
+    // and a bind of the con side whose evidence is not there.
+    let storage = project(
+        2,
+        "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n    \
+         defeaters: doubt, tested\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+         fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n\n\
+         bind tested {\n    ```\n    the claim fails a test\n    ```\n    test: \"t::fails\"\n}\n",
+    );
+
+    // Act
+    let sent = page(&storage, "carol");
+
+    // Assert: a counterclaim with no shape to agree to takes no resolved;
+    // a node that takes no record — a bind without its evidence — has no
+    // situation at all.
+    assert_eq!(node(&sent, "root")["situation"], "pro");
+    assert_eq!(node(&sent, "doubt")["situation"], "con_without_shape");
+    assert_eq!(node(&sent, "tested").get("situation"), None);
+    // The counterclaim waits to be registered. The bind takes no record,
+    // so no hold can register it: `inka check` fails on it instead.
+    assert_eq!(sent["unregistered"], serde_json::json!(["doubt"]));
+
+    // Act: a session registers it.
+    taken(&storage, "carol", Operation::Register, 1);
+
+    // Assert: the page leaves the key out.
+    let sent = page(&storage, "carol");
+    assert_eq!(sent.get("unregistered"), None, "{sent}");
+}
+
+#[test]
 fn a_page_of_format_1_has_neither_sides_nor_holds() {
     let storage = project(
         1,
@@ -1004,10 +1068,12 @@ fn a_page_of_format_1_has_neither_sides_nor_holds() {
         let node = node(&sent, id).as_object().expect("an object");
         assert!(!node.contains_key("side"), "{id}");
         assert!(!node.contains_key("holds"), "{id}");
+        assert!(!node.contains_key("situation"), "{id}");
     }
     let text = sent.to_string();
-    assert!(!text.contains("\"side\""), "{text}");
-    assert!(!text.contains("\"holds\""), "{text}");
+    for key in ["side", "holds", "situation", "unregistered"] {
+        assert!(!text.contains(&format!("\"{key}\"")), "{text}");
+    }
 }
 
 // --- Findings of the review of the page and the request ------------------------

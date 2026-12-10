@@ -6135,41 +6135,28 @@ fiat leaf {
     }
 
     #[test]
-    fn a_long_text_is_compared_line_by_line_within_a_bound() {
-        let numbered = |count: usize, changed: Option<usize>| -> String {
-            (0..count)
-                .map(|line| {
-                    if Some(line) == changed {
-                        format!("line {line}, edited\n")
-                    } else {
-                        format!("line {line}\n")
-                    }
-                })
-                .collect()
-        };
+    fn a_difference_of_the_core_is_printed_line_by_line() {
+        use inka_core::lines::line_by_line;
 
         // An ordinary text is printed as it always was.
         assert_eq!(
-            walk::line_by_line("one\ntwo\nthree\n", "one\n2\nthree\nfour\n"),
+            walk::printed(&line_by_line("one\ntwo\nthree\n", "one\n2\nthree\nfour\n")),
             ["  one", "- two", "+ 2", "  three", "+ four"]
         );
 
-        // A long text with a short edit is compared: what the two share at
-        // the start and at the end takes no table.
-        let lines = walk::line_by_line(&numbered(20_000, None), &numbered(20_000, Some(9_000)));
-        assert_eq!(lines.len(), 20_001);
-        assert_eq!(lines[8_999], "  line 8999");
-        assert_eq!(lines[9_000], "- line 9000");
-        assert_eq!(lines[9_001], "+ line 9000, edited");
-        assert_eq!(lines[20_000], "  line 19999");
-
-        // Two long texts that share nothing are not: one line says so.
-        let other = (0..3_000)
-            .map(|line| format!("other {line}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        // Two long texts that share nothing are not compared: one line says
+        // so.
+        let numbered = |count: usize, word: &str| -> String {
+            (0..count)
+                .map(|line| format!("{word} {line}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
         assert_eq!(
-            walk::line_by_line(&numbered(2_000, None), &other),
+            walk::printed(&line_by_line(
+                &numbered(2_000, "line"),
+                &numbered(3_000, "other")
+            )),
             ["  (too long to compare line by line: 2000 lines before, 3000 now)"]
         );
     }

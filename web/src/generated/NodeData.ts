@@ -5,6 +5,7 @@ import type { Mode } from "./Mode";
 import type { OwnJudgement } from "./OwnJudgement";
 import type { ReviewState } from "./ReviewState";
 import type { Side } from "./Side";
+import type { Situation } from "./Situation";
 import type { Status } from "./Status";
 import type { StoredView } from "./StoredView";
 import type { ViewDifference } from "./ViewDifference";
@@ -65,6 +66,14 @@ local: LocalContent,
  * is spelled as it was before the field existed.
  */
 side?: Side | null,
+/**
+ * Which judgements the node takes, as its side and what it lists
+ * decide: present exactly when a record can be made on the node as the
+ * argument stands, in a project of format 2. Left out of the JSON for a
+ * node that takes no record — blocked, or on neither side — and for
+ * every node of a project of format 1.
+ */
+situation?: Situation,
 /**
  * The holds in force on the node, in the order they were recorded:
  * those placed on it, and those that came to it from a node that is

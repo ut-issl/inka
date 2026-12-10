@@ -55,4 +55,10 @@ tags: Array<string>,
  * Whether the node it was placed on is gone from the argument: a hold
  * without a target, wherever it is listed.
  */
-without_target: boolean, };
+without_target: boolean,
+/**
+ * The nodes it can be reattached to, by id, in the order a review
+ * visits them: the nodes of its side that take a record, the one it is
+ * still in force on among them.
+ */
+destinations: Array<string>, };

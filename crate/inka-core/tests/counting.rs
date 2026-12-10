@@ -1874,6 +1874,24 @@ fn a_signed_approval_under_the_reviewers_name_is_not_shown_as_the_sessions_own()
             !signed,
             "signed: {signed}"
         );
+        // The description is compared line by line by the core, as every
+        // front end shows it.
+        if let Some(changed) = &edited.changed_since_approved {
+            use inka_core::lines::{Line, LineChange, LineDifference};
+            let line = |change, text: &str| Line {
+                change,
+                text: text.to_owned(),
+            };
+            assert_eq!(
+                changed.description.as_ref().map(|text| &text.lines),
+                Some(&LineDifference::Lines {
+                    lines: vec![
+                        line(LineChange::Removed, "taken as given"),
+                        line(LineChange::Added, "taken as given, more or less"),
+                    ]
+                })
+            );
+        }
     }
 }
 
@@ -2318,6 +2336,7 @@ fn the_page_carries_a_hold_that_fails_the_overall_result_when_no_target_shows_it
             "abstained": false,
             "tags": [],
             "without_target": true,
+            "destinations": ["leaf", "other"],
         }])
     );
     // The text as it was when the hold was placed.
@@ -2369,9 +2388,16 @@ fn the_page_says_where_the_climb_of_a_failing_hold_was_lost_and_leaves_out_a_sou
             "abstained": false,
             "tags": [],
             "without_target": true,
+            "destinations": page["failing_holds"][0]["destinations"].clone(),
         }])
     );
     assert_ne!(page["failing_holds"][0]["text"], serde_json::Value::Null);
+    // It can be reattached to a node of its side, the one it is still in
+    // force on among them, in the order a review visits them.
+    assert_eq!(
+        page["failing_holds"][0]["destinations"],
+        serde_json::json!(["E", "x", "y", "N"])
+    );
 }
 
 #[test]

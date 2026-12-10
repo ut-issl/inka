@@ -124,6 +124,7 @@ describe('ReviewSurface', () => {
         abstained: false,
         tags: [],
         without_target: false,
+        destinations: [],
       },
       {
         id: 'sha256:bb22',
@@ -137,6 +138,7 @@ describe('ReviewSurface', () => {
         abstained: false,
         tags: [],
         without_target: false,
+        destinations: [],
       },
     ]
 
@@ -190,6 +192,7 @@ describe('ReviewSurface', () => {
         abstained: false,
         tags: [],
         without_target: false,
+        destinations: [],
       },
     ]
     const empty = snapshot([node('root', { mode: 'objective', root: true })])
