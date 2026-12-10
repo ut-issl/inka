@@ -68,6 +68,14 @@ pub enum Operation {
         target: String,
         comment: Option<String>,
     },
+    /// Sets aside the counterclaim named `target`, a bind of the con side
+    /// whose evidence is not imported, because the evidence cannot be
+    /// gathered; says why. It counts as its resolved does, on the text the
+    /// bind has while its evidence is not there.
+    Dismiss {
+        target: String,
+        comment: Option<String>,
+    },
     /// States no judgement on whether `hold` should be released.
     AbstainOnHold {
         hold: RecordId,
@@ -609,6 +617,21 @@ pub enum Refusal {
     /// A side was stated in a project of format 1, which has none.
     #[error("a project of format 1 has no sides: `side` does not belong in a decision on it")]
     SideInFormat1,
+    /// An accept or a resolved on a bind whose evidence is not imported:
+    /// what it would agree to is not there yet.
+    #[error("`{id}` takes no {} now: {}", .label.name(), crate::review::blocked_words(.reason))]
+    WithoutEvidence {
+        id: String,
+        label: Label,
+        reason: crate::review::BlockedReason,
+    },
+    /// A dismissal of a node that is not a bind of the con side whose
+    /// evidence is not imported.
+    #[error(
+        "`{id}` cannot be dismissed: a dismissal sets aside a bind of the con side whose \
+         evidence is not imported, and `{id}` {why}"
+    )]
+    NotDismissable { id: String, why: &'static str },
 }
 
 fn article(label: Label) -> String {
@@ -986,8 +1009,40 @@ impl<S> State<'_, S> {
             });
         }
         let label = label.unwrap_or_else(|| Label::approval_on(side));
-        if matches!(label, Label::Hold) && comment.is_none() {
+        if matches!(label, Label::Hold | Label::Dismiss) && comment.is_none() {
             return Err(Refusal::CommentRequired { label }.into());
+        }
+        // A bind whose evidence is not imported takes a hold and an abstain,
+        // and, on the con side, a dismissal; nothing that agrees to it.
+        let without = crate::review::without_evidence(self.view, node, self.evidence);
+        match (label, &without) {
+            (Label::Accept | Label::Resolved, Some(reason)) => {
+                return Err(Refusal::WithoutEvidence {
+                    id: node.id.clone(),
+                    label,
+                    reason: reason.clone(),
+                }
+                .into());
+            }
+            (Label::Dismiss, _) => {
+                let why = if node.mode != crate::view::Mode::Bind {
+                    Some("is no bind")
+                } else if side != Side::Con {
+                    Some("is on the pro side")
+                } else if without.is_none() {
+                    Some("has its evidence")
+                } else {
+                    None
+                };
+                if let Some(why) = why {
+                    return Err(Refusal::NotDismissable {
+                        id: node.id.clone(),
+                        why,
+                    }
+                    .into());
+                }
+            }
+            _ => {}
         }
         // The record first, so that one that is already in the store is
         // told so whatever has been recorded since.
@@ -1123,6 +1178,11 @@ pub fn apply<S: Storage>(
             // share with this one.
             let holds = state.for_each_place(record, comment.as_ref())?;
             (vec![(holds[0].view_hash(), stored)], holds)
+        }
+        Operation::Dismiss { target, comment } => {
+            let (record, stored) =
+                state.judgement(&target, Some(Label::Dismiss), comment, expected)?;
+            (vec![(record.view_hash(), stored)], vec![record])
         }
         Operation::Abstain { target, comment } => {
             let (record, stored) =

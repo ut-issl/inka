@@ -1244,6 +1244,11 @@ fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) 
     Ok(())
 }
 
+/// The state a bind of a project of format 2 whose evidence is not imported
+/// is in, beside its place in the queue: it takes a hold, an abstain and, on
+/// the con side, a dismissal, and no accept or resolved.
+const EVIDENCE_NOT_THERE: &str = "evidence not there";
+
 /// One line of a section: the target, and what its state adds to the heading;
 /// the lines of `more` follow it, under the detail: one for each further
 /// reason a blocked target is blocked for.
@@ -1376,6 +1381,7 @@ fn write_target(
         state: group.name(Format::V1),
         group,
         detail: state_detail(&item.state),
+        without_evidence: None,
     };
     write_shown(
         node,
@@ -1399,6 +1405,9 @@ struct Heading {
     group: Group,
     /// What the state says beyond its name.
     detail: Option<String>,
+    /// Why the evidence of a bind of a project of format 2 is not there:
+    /// said as a state of its own after the queue's, with why under it.
+    without_evidence: Option<BlockedReason>,
 }
 
 /// [`write_target`] under the heading given.
@@ -1421,8 +1430,19 @@ fn write_shown(
             rule.apply_to("──")
         )
     });
+    // A bind whose evidence is not there says so as a state of its own.
+    let evidence = heading
+        .without_evidence
+        .as_ref()
+        .map_or_else(String::new, |_| {
+            format!(
+                "{} {} ",
+                rule.apply_to("──"),
+                screen.group(Group::Blocked).apply_to(EVIDENCE_NOT_THERE)
+            )
+        });
     let header = format!(
-        "{} [{position}/{total}] {} {} {side}{} ",
+        "{} [{position}/{total}] {} {} {side}{} {evidence}",
         rule.apply_to("──"),
         screen.target(node.mode, &node.id),
         rule.apply_to("──"),
@@ -1432,6 +1452,13 @@ fn write_shown(
     writeln!(out, "\n{header}{}", rule.apply_to("─".repeat(fill)))?;
     if let Some(detail) = &heading.detail {
         writeln!(out, "   {}", screen.group(group).apply_to(detail))?;
+    }
+    if let Some(reason) = &heading.without_evidence {
+        writeln!(
+            out,
+            "   {}",
+            screen.group(Group::Blocked).apply_to(blocked_line(reason))
+        )?;
     }
     writeln!(out)?;
 
@@ -2471,6 +2498,7 @@ fiat leaf {
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
             state: QueueState::Missing,
+            without_evidence: None,
         };
         let view = ArgumentView {
             nodes: vec![node.clone()],
@@ -2538,6 +2566,7 @@ fiat leaf {
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
             state: QueueState::Missing,
+            without_evidence: None,
         };
         let mut out = Vec::new();
         write_target(node, &item, 1, 1, view, &Statuses::new(), PLAIN, &mut out)
@@ -2629,6 +2658,7 @@ fiat leaf {
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
             state: QueueState::Missing,
+            without_evidence: None,
         };
         let view = ArgumentView {
             nodes: vec![node.clone()],

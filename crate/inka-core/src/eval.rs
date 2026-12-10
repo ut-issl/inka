@@ -60,7 +60,7 @@ use crate::counting::Counting;
 use crate::evidence::{EvidenceSet, Outcome, TestEvidence};
 use crate::graph::Side;
 use crate::hash::{LocalView, LocalViewError, ViewHash};
-use crate::manifest::PhasesSection;
+use crate::manifest::{Format, PhasesSection};
 use crate::record::{Label, Record};
 use crate::records::Records;
 use crate::review::EndedBy;
@@ -834,6 +834,13 @@ fn judge(
 /// as both expired and missing its evidence, and an unknown `until:` phase
 /// fails loudly whether or not the evidence has been delivered. veriq
 /// references stay unevaluated.
+///
+/// In a project of format 2 such a bind has a hash all the same, made with
+/// its reference ([`LocalView::bind_without_evidence`]), so what is recorded
+/// on it is read: the holds in force on it, and a dismissal. A bind of the
+/// con side dismissed on that text, with no hold in force on it, is
+/// defeated, as one whose test fails is with a resolved; nothing else is
+/// said of an approval, since none can be recorded on it.
 fn judge_bind(
     view: &ArgumentView,
     node: &ViewNode,
@@ -860,6 +867,13 @@ fn judge_bind(
         }
         .into());
     };
+    let delivered = match reference.kind {
+        EvidenceKind::Veriq => None,
+        EvidenceKind::Test => evidence.get(&reference.target),
+    };
+    if delivered.is_none() && view.format == Format::V2 {
+        return without_evidence(view, node, reference, rule);
+    }
     match reference.kind {
         EvidenceKind::Veriq => {
             let mut reasons = rule.without_hash(node);
@@ -894,6 +908,56 @@ fn judge_bind(
             })
         }
     }
+}
+
+/// [`judge_bind`] for a bind of a project of format 2 whose evidence is not
+/// imported: judged on the hash made with its reference. Its reasons are
+/// those it has without that hash — the holds in force on it, a deadline
+/// that has passed, then the evidence — as before it had one; a bind on
+/// veriq evidence is not judged by its deadline, as before.
+fn without_evidence(
+    view: &ArgumentView,
+    node: &ViewNode,
+    reference: &crate::view::Evidence,
+    rule: &dyn Rule,
+) -> Result<Own, EvalError> {
+    let hash = LocalView::of_node(view, node, None)?.view_hash();
+    let veriq = reference.kind == EvidenceKind::Veriq;
+    let (dismissed, mut reasons) = match rule.standing(node, hash)? {
+        Standing::Satisfied { .. } => (true, Vec::new()),
+        Standing::Stopped {
+            mut reasons,
+            expired,
+            ..
+        } => {
+            if let Some(until) = expired.filter(|_| !veriq) {
+                reasons.push(BlameReason::UntilExpired { until });
+            }
+            (false, reasons)
+        }
+        Standing::Expired { until } if !veriq => (false, vec![BlameReason::UntilExpired { until }]),
+        Standing::Expired { .. } | Standing::Stale { .. } | Standing::Missing => {
+            (false, Vec::new())
+        }
+    };
+    reasons.push(if veriq {
+        BlameReason::VeriqNotEvaluated
+    } else {
+        BlameReason::MissingEvidence {
+            target: reference.target.clone(),
+        }
+    });
+    Ok(Own {
+        judgement: dismissed,
+        reasons,
+        // Not read, so it neither matches nor fails; dismissed, it stands
+        // for evidence that fails, which defeats a counterclaim.
+        evidence: Some(EvidenceVerdict {
+            matches: false,
+            fails: dismissed,
+            reasons: Vec::new(),
+        }),
+    })
 }
 
 /// Folds nonpass executions into blame: failures and skipped/cancelled/

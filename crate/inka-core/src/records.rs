@@ -118,7 +118,7 @@ pub fn load_to_record_with(
 /// A v2 record in the shape of a v1 one, for a caller that was handed a v1
 /// record when it recorded a decision and reads only what the two share:
 /// an accept or a resolved as an approval, a hold as a decline; `None` for
-/// an abstain and a release, which have no such shape.
+/// an abstain, a release and a dismissal, which have no such shape.
 ///
 /// Nothing is counted by it — the records of a project of format 2 are
 /// counted as what they are — and it is never written anywhere. Its key id
@@ -150,7 +150,7 @@ pub fn as_counted(record: &v2::Record) -> Option<RecordV1> {
     let label = match record.label() {
         Label::Accept | Label::Resolved => crate::record::Label::Approve,
         Label::Hold => crate::record::Label::Decline,
-        Label::Abstain | Label::Release => return None,
+        Label::Abstain | Label::Release | Label::Dismiss => return None,
     };
     let counted = RecordV1::of_a_v2_judgement(label, comment, fields);
     Some(counted.expect("a valid v2 record reads as a valid v1 one"))

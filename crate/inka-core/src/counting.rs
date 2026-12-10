@@ -30,6 +30,7 @@ use crate::eval::{
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
+use crate::manifest::Format;
 use crate::record::v2::{Label, Record, RecordId, same_name};
 use crate::review::EndedBy;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
@@ -81,8 +82,9 @@ impl Current {
     }
 }
 
-/// The current view hash of `node`, or `None` when it has none: a bind whose
-/// evidence is not delivered, or is not evaluated.
+/// The current view hash of `node`, or `None` when it has none: a bind of a
+/// project of format 1 whose evidence is not delivered, or is not evaluated.
+/// Under format 2 such a bind is hashed with its reference.
 fn hash_of(
     view: &ArgumentView,
     node: &ViewNode,
@@ -96,6 +98,7 @@ fn hash_of(
             .and_then(|reference| evidence.get(&reference.target));
         match delivered {
             Some(test) => Some(test.interface_hash),
+            None if view.format == Format::V2 => None,
             None => return Ok(None),
         }
     } else {
@@ -404,7 +407,7 @@ pub fn approved_before<'r>(
 /// or an abstain that refers to no hold.
 fn is_judgement(record: &Record) -> bool {
     match record.label() {
-        Label::Accept | Label::Resolved | Label::Hold => true,
+        Label::Accept | Label::Resolved | Label::Hold | Label::Dismiss => true,
         Label::Abstain => record.re().is_none(),
         Label::Release => false,
     }
@@ -552,12 +555,18 @@ impl Rule for Counting<'_> {
         }
 
         // The label that is an approval on this node's side. A node no
-        // objective reaches is on neither, and nothing approves it.
+        // objective reaches is on neither, and nothing approves it. A
+        // dismissal of a counterclaim counts as its resolved does: it is
+        // recorded only on a bind whose evidence is not imported, and its
+        // text is another once the evidence is.
         let fitting = node.side.map(Label::approval_on);
         let approvals: Vec<&Record> = self
             .last_judgements(node, hash)
             .into_iter()
-            .filter(|record| Some(record.label()) == fitting)
+            .filter(|record| {
+                Some(record.label()) == fitting
+                    || (record.label() == Label::Dismiss && node.side == Some(Side::Con))
+            })
             .collect();
         if !approvals.is_empty() {
             return Ok(Standing::Satisfied {

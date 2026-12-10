@@ -81,9 +81,24 @@
 //! fiat      = field("inka:fiat:v2")      ‖ field(desc) ‖ list(annotations)
 //!             ‖ list(comments) ‖ entries(defeaters)
 //! bind      = field("inka:bind:v2")      ‖ field(desc) ‖ list(annotations)
-//!             ‖ list(comments) ‖ field(interface_hash) ‖ list(assumptions)
+//!             ‖ list(comments) ‖ interface ‖ list(assumptions)
 //!             ‖ entries(defeaters)
+//!
+//! interface = field(interface_hash)                 -- the evidence is imported
+//!           | field("") ‖ field(kind) ‖ field(reference)
+//!                                                   -- it is not: `kind` is `test`
+//!                                                      or `veriq`, `reference` the
+//!                                                      string the source gives
 //! ```
+//!
+//! A bind whose evidence is not imported — a `test:` reference no imported
+//! evidence provides, or a `veriq:` reference, which is not evaluated yet —
+//! is hashed with what its source gives in place of the interface: an empty
+//! field, which no interface hash of 32 bytes can be, then the kind and the
+//! string of its reference. Its hash can therefore never be the hash of the
+//! bind with any interface, and the hash of a bind whose evidence is
+//! imported is as it was. Only the v2 layout has this form: under v1 a bind
+//! without its evidence has no hash.
 //!
 //! Every slot is always framed: a node without defeaters carries an empty
 //! `entries`, so no layout is a prefix of another kind's. The anchor of a
@@ -107,7 +122,7 @@ use sha2::{Digest, Sha256};
 
 use crate::manifest::Format;
 use crate::normalize;
-use crate::view::{ArgumentView, Deadline, Mode, NodeComments, Property, ViewNode};
+use crate::view::{ArgumentView, Deadline, EvidenceKind, Mode, NodeComments, Property, ViewNode};
 
 /// Bytes in a SHA-256 digest.
 const DIGEST_LEN: usize = 32;
@@ -277,8 +292,19 @@ impl<'a> From<&'a str> for ChildContract<'a> {
 enum Discharge<'a> {
     /// The direct children's entries, in any order: hashing sorts them.
     Decomposition(Vec<ChildContract<'a>>),
-    Evidence(InterfaceHash),
+    Evidence(Interface<'a>),
     Assertion,
+}
+
+/// What a bind's evidence gives its hash: the interface of the evidence when
+/// it is imported, and otherwise the reference its source makes to it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Interface<'a> {
+    Delivered(InterfaceHash),
+    Absent {
+        kind: EvidenceKind,
+        reference: &'a str,
+    },
 }
 
 impl<'a> LocalView<'a> {
@@ -330,10 +356,42 @@ impl<'a> LocalView<'a> {
             description,
             deadline,
             comments: None,
-            discharge: Discharge::Evidence(interface),
+            discharge: Discharge::Evidence(Interface::Delivered(interface)),
             defeaters: Vec::new(),
             format: Format::V1,
         }
+    }
+
+    /// The local view of a bind whose evidence is not imported, hashed with
+    /// the `kind` and the string of the reference its source makes in place
+    /// of an interface. Only the v2 layout reads it: see the module
+    /// documentation.
+    #[must_use]
+    pub fn bind_without_evidence(
+        description: &'a str,
+        deadline: Option<&'a Deadline>,
+        kind: EvidenceKind,
+        reference: &'a str,
+    ) -> Self {
+        Self {
+            mode: Mode::Bind,
+            description,
+            deadline,
+            comments: None,
+            discharge: Discharge::Evidence(Interface::Absent { kind, reference }),
+            defeaters: Vec::new(),
+            format: Format::V2,
+        }
+    }
+
+    /// Whether this is the local view of a bind whose evidence is not
+    /// imported.
+    #[must_use]
+    pub fn without_evidence(&self) -> bool {
+        matches!(
+            self.discharge,
+            Discharge::Evidence(Interface::Absent { .. })
+        )
     }
 
     /// The local view of a fiat, which is accepted without further argument.
@@ -386,12 +444,15 @@ impl<'a> LocalView<'a> {
     /// view it is projected in.
     ///
     /// `interface` is the evidence interface hash and is consulted for bind
-    /// nodes only; every other mode ignores it.
+    /// nodes only; every other mode ignores it. A bind given none is, in a
+    /// view of format 2, the bind whose evidence is not imported, hashed with
+    /// its reference ([`LocalView::bind_without_evidence`]).
     ///
     /// # Errors
     ///
-    /// Returns [`LocalViewError::MissingInterfaceHash`] when a bind node is
-    /// given no interface hash, and [`LocalViewError::UndefinedChild`] when a
+    /// Returns [`LocalViewError::MissingInterfaceHash`] when a bind node of
+    /// a view of format 1, or one without an evidence reference, is given no
+    /// interface hash, and [`LocalViewError::UndefinedChild`] when a
     /// node names a child the view does not define. A view projected from a
     /// built graph never contains an unresolved reference, so the latter says
     /// the view was assembled by hand and is incomplete.
@@ -409,12 +470,22 @@ impl<'a> LocalView<'a> {
                 Self::structure(&node.description, deadline, child_contracts(view, node)?)
             }
             Mode::Fiat => Self::fiat(&node.description, deadline),
-            Mode::Bind => {
-                let interface = interface.ok_or_else(|| LocalViewError::MissingInterfaceHash {
-                    id: node.id.clone(),
-                })?;
-                Self::bind(&node.description, deadline, interface)
-            }
+            Mode::Bind => match (interface, &node.evidence) {
+                (Some(interface), _) => Self::bind(&node.description, deadline, interface),
+                (None, Some(reference)) if view.format == Format::V2 => {
+                    Self::bind_without_evidence(
+                        &node.description,
+                        deadline,
+                        reference.kind,
+                        &reference.target,
+                    )
+                }
+                (None, _) => {
+                    return Err(LocalViewError::MissingInterfaceHash {
+                        id: node.id.clone(),
+                    });
+                }
+            },
         };
         Ok(local
             .with_comments(&node.comments)
@@ -446,10 +517,20 @@ impl<'a> LocalView<'a> {
                 comments.insert(property.name_in(Format::V2).to_owned(), text.clone());
             }
         }
-        let (supporters, interface_hash) = match &self.discharge {
-            Discharge::Decomposition(supporters) => (entries(supporters), None),
-            Discharge::Evidence(interface) => (Vec::new(), Some(interface.to_string())),
-            Discharge::Assertion => (Vec::new(), None),
+        let (supporters, interface_hash, evidence) = match &self.discharge {
+            Discharge::Decomposition(supporters) => (entries(supporters), None, None),
+            Discharge::Evidence(Interface::Delivered(interface)) => {
+                (Vec::new(), Some(interface.to_string()), None)
+            }
+            Discharge::Evidence(Interface::Absent { kind, reference }) => (
+                Vec::new(),
+                None,
+                Some(StoredEvidence {
+                    kind: *kind,
+                    reference: (*reference).to_owned(),
+                }),
+            ),
+            Discharge::Assertion => (Vec::new(), None, None),
         };
         StoredView {
             kind: self.mode,
@@ -459,6 +540,7 @@ impl<'a> LocalView<'a> {
             supporters,
             defeaters: entries(&self.defeaters),
             interface_hash,
+            evidence,
         }
     }
 
@@ -490,7 +572,7 @@ impl<'a> LocalView<'a> {
                 preimage.entries(&sorted_entries(supporters));
             }
             Discharge::Evidence(interface) => {
-                preimage.field(interface.as_bytes());
+                preimage.interface(interface);
                 // The assumption slot, as in v1: empty until assumption
                 // aggregation lands, and framed so that filling it is not a
                 // layout change.
@@ -526,7 +608,9 @@ impl<'a> LocalView<'a> {
                 preimage.entries(&entries);
             }
             Discharge::Evidence(interface) => {
-                preimage.field(interface.as_bytes());
+                // A bind without its evidence is never hashed under v1: it
+                // is made in format 2 only.
+                preimage.interface(interface);
                 // The assumption slot, empty until assumption aggregation
                 // lands. Framing it now keeps filling it from being a layout
                 // change that would invalidate every recorded bind approval.
@@ -570,6 +654,24 @@ pub struct StoredView {
     pub defeaters: Vec<StoredEntry>,
     /// A bind's evidence interface hash, as `sha256:<hex>`; `null` otherwise.
     pub interface_hash: Option<String>,
+    /// The reference of a bind whose evidence is not imported, which its
+    /// hash is made with in place of an interface hash. Absent on every
+    /// other view, so a stored view of anything else reads as it always did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub evidence: Option<StoredEvidence>,
+}
+
+/// The reference of a bind whose evidence is not imported, as a
+/// [`StoredView`] keeps it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(deny_unknown_fields)]
+pub struct StoredEvidence {
+    /// `test` or `veriq`.
+    pub kind: EvidenceKind,
+    /// The string the source gives the reference.
+    pub reference: String,
 }
 
 /// One list entry of a [`StoredView`].
@@ -590,7 +692,10 @@ pub enum StoredViewError {
     UnknownAnchor(String),
     #[error("a {} takes no supporters", .0.name())]
     UnexpectedSupporters(Mode),
-    #[error("a bind is hashed with its evidence interface hash, and no other kind has one")]
+    #[error(
+        "a bind is hashed with its evidence interface hash, or with the reference of evidence \
+         that is not imported, and no other kind has either"
+    )]
     InterfaceHash,
     #[error(transparent)]
     Digest(#[from] InvalidDigest),
@@ -624,18 +729,26 @@ impl StoredView {
             .as_deref()
             .map(str::parse::<InterfaceHash>)
             .transpose()?;
-        let local = match (self.kind, interface) {
-            (Mode::Bind, Some(interface)) => {
+        let local = match (self.kind, interface, &self.evidence) {
+            (Mode::Bind, Some(interface), None) => {
                 LocalView::bind(&self.description, deadline, interface)
             }
-            (Mode::Bind, None) | (_, Some(_)) => return Err(StoredViewError::InterfaceHash),
-            (Mode::Fiat, None) => LocalView::fiat(&self.description, deadline),
-            (Mode::Objective, None) => LocalView::objective(
+            (Mode::Bind, None, Some(evidence)) => LocalView::bind_without_evidence(
+                &self.description,
+                deadline,
+                evidence.kind,
+                &evidence.reference,
+            ),
+            (Mode::Bind, ..) | (_, Some(_), _) | (_, _, Some(_)) => {
+                return Err(StoredViewError::InterfaceHash);
+            }
+            (Mode::Fiat, None, None) => LocalView::fiat(&self.description, deadline),
+            (Mode::Objective, None, None) => LocalView::objective(
                 &self.description,
                 deadline,
                 stored_contracts(&self.supporters),
             ),
-            (Mode::Structure, None) => LocalView::structure(
+            (Mode::Structure, None, None) => LocalView::structure(
                 &self.description,
                 deadline,
                 stored_contracts(&self.supporters),
@@ -851,6 +964,20 @@ impl Preimage {
         for (first, second) in entries {
             self.field(first.as_ref());
             self.field(second.as_ref());
+        }
+    }
+
+    /// What a bind's evidence gives its hash: the interface hash as one
+    /// field, or, for evidence that is not imported, an empty field and then
+    /// the kind and the string of the reference.
+    fn interface(&mut self, interface: &Interface<'_>) {
+        match interface {
+            Interface::Delivered(interface) => self.field(interface.as_bytes()),
+            Interface::Absent { kind, reference } => {
+                self.field(&[]);
+                self.field(kind.name().as_bytes());
+                self.field(reference.as_bytes());
+            }
         }
     }
 

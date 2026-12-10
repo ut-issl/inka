@@ -65,6 +65,7 @@ const MARK_RESOLVED: Offer = offer("mark ", 'r', "esolved");
 const NOT_RESOLVED: Offer = offer("", 'n', "ot resolved");
 const PLACE_HOLD: Offer = offer("place ", 'h', "old");
 const ABSTAIN: Offer = offer("a", 'b', "stain");
+const DISMISS: Offer = offer("d", 'i', "smiss");
 const RELEASE_HOLD: Offer = offer("re", 'l', "ease hold");
 const REATTACH_HOLD: Offer = offer("r", 'e', "attach hold");
 const CHANGE_DECISION: Offer = offer("", 'c', "hange decision");
@@ -87,6 +88,11 @@ enum Judgement {
     /// An abstain: recorded in step 2.
     Abstain {
         comment: Option<String>,
+    },
+    /// A dismissal of a counterclaim whose evidence is not there, with its
+    /// reason: recorded in step 2.
+    Dismiss {
+        comment: String,
     },
     /// No judgement yet: a defeater is written on the node first, and the
     /// node is shown again with it.
@@ -1297,7 +1303,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 judgement => judgement,
             };
             let target = || id.to_owned();
-            // Step 2: a hold or an abstain is recorded at once.
+            // Step 2: a hold, an abstain or a dismissal is recorded at once.
             let mut placed = None;
             let now = match &judgement {
                 Judgement::Quit => return Ok(Flow::Quit),
@@ -1308,6 +1314,10 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 Judgement::Abstain { comment } => Some(Operation::Abstain {
                     target: target(),
                     comment: comment.clone(),
+                }),
+                Judgement::Dismiss { comment } => Some(Operation::Dismiss {
+                    target: target(),
+                    comment: Some(comment.clone()),
                 }),
                 Judgement::Approve { .. } | Judgement::None => None,
                 Judgement::Defeater(_) => unreachable!("a defeater was written above"),
@@ -1622,6 +1632,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     state: group.name(Format::V2),
                     group,
                     detail: state_detail(&item.state),
+                    without_evidence: data.without_evidence.clone(),
                 }
             }
             None => Heading {
@@ -1632,6 +1643,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     _ => Group::Declined,
                 },
                 detail: None,
+                without_evidence: data.without_evidence.clone(),
             },
         };
         let statuses = statuses_of(&reading.page.snapshot.nodes);
@@ -1659,6 +1671,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             hash: hash_of(data),
             judged: data.own.is_some(),
             takes_resolved: core_review::takes_resolved(node),
+            without_evidence: data.without_evidence.is_some(),
         }))
     }
 
@@ -1683,6 +1696,12 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             }
         }
         let offers: &[Offer] = match shown.side {
+            // A bind whose evidence is not there takes nothing that agrees
+            // to it; a counterclaim of that kind can be dismissed.
+            Some(Side::Con) if shown.without_evidence => {
+                &[PLACE_HOLD, ABSTAIN, DISMISS, ANSWER_DEFEATER, SKIP, QUIT]
+            }
+            _ if shown.without_evidence => &[PLACE_HOLD, ABSTAIN, RAISE_DEFEATER, SKIP, QUIT],
             Some(Side::Con) if shown.takes_resolved => &[
                 MARK_RESOLVED,
                 NOT_RESOLVED,
@@ -1717,6 +1736,10 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             },
             'b' => match reason(self)? {
                 Some(comment) => Judgement::Abstain { comment },
+                None => Judgement::None,
+            },
+            'i' => match self.required_comment("a dismissal must say why")? {
+                Some(comment) => Judgement::Dismiss { comment },
                 None => Judgement::None,
             },
             's' => Judgement::None,
@@ -1760,6 +1783,9 @@ struct Shown {
     judged: bool,
     /// Whether a resolved is offered on it, when it is on the con side.
     takes_resolved: bool,
+    /// Whether it is a bind whose evidence is not there, which takes no
+    /// accept or resolved and, on the con side, takes a dismissal.
+    without_evidence: bool,
 }
 
 impl Shown {
@@ -1783,6 +1809,7 @@ fn comment_of(operation: &Operation) -> Option<&String> {
         Operation::Approve { comment, .. }
         | Operation::Hold { comment, .. }
         | Operation::Abstain { comment, .. }
+        | Operation::Dismiss { comment, .. }
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => comment.as_ref(),
@@ -1795,6 +1822,7 @@ fn with_comment(mut operation: Operation, reason: String) -> Operation {
         Operation::Approve { comment, .. }
         | Operation::Hold { comment, .. }
         | Operation::Abstain { comment, .. }
+        | Operation::Dismiss { comment, .. }
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => *comment = Some(reason),

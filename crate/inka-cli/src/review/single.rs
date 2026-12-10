@@ -465,7 +465,9 @@ fn line_v1(record: &RecordV1, screen: Screen) -> String {
 /// and in brackets what the hold was placed on.
 pub(super) fn line_v2(record: &Record, screen: Screen) -> String {
     let style = screen.styled(match record.label() {
-        Label::Accept | Label::Resolved | Label::Release => console::Style::new().green(),
+        Label::Accept | Label::Resolved | Label::Release | Label::Dismiss => {
+            console::Style::new().green()
+        }
         Label::Hold => console::Style::new().red(),
         Label::Abstain => console::Style::new().dim(),
     });
