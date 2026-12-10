@@ -17,7 +17,7 @@ use inka_core::local::LocalContent;
 use inka_core::record::{Label, Record, RecordFields, Target, Timestamp};
 use inka_core::review::{self, DecideError, Decision, Reviewer};
 use inka_core::storage::{
-    Entry, FileWrite, InMemory, LOCK_FILE, Read, ReadState, ReadText, Storage, WorkingTree,
+    Entry, FileWrite, InMemory, LOCK_FILE, Pinned, Read, ReadState, ReadText, Storage, WorkingTree,
     WriteError,
 };
 use inka_core::view::Mode;
@@ -484,6 +484,10 @@ impl Storage for Failing<'_> {
         self.inner.take_in(state, read);
     }
 
+    fn take_in_written(&self, state: &mut Self::State, files: &[FileWrite<'_>]) {
+        self.inner.take_in_written(state, files);
+    }
+
     fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
         match &self.failure {
             Failure::Locked(path) => Err(WriteError::Locked { path: path.clone() }),
@@ -507,6 +511,65 @@ fn record_by(approver: &str) -> Record {
         policy_hash: None,
     };
     Record::approve(fields, None).expect("a valid record")
+}
+
+/// A second record of `approver`'s, on another node than [`record_by`]'s.
+fn another_record_by(approver: &str) -> Record {
+    let fields = RecordFields {
+        target: Target::new(Mode::Fiat, "doubt").expect("a valid target"),
+        view_hash: "sha256:6bb1d1b6c9d6bd4bf9f74a1d0f7b0b1c5c7ab9b0b0e1d1c3d1ae8d8e2c3f4a5b"
+            .parse()
+            .expect("a valid digest"),
+        approver: approver.to_owned(),
+        key_id: approver.to_owned(),
+        timestamp: now(),
+        phase: "M1".to_owned(),
+        until: None,
+        policy_hash: None,
+    };
+    Record::approve(fields, None).expect("a valid record")
+}
+
+#[test]
+fn a_pinned_storage_writes_again_after_its_own_write() {
+    // Arrange: a project with nothing read yet, and nothing recorded.
+    let files = InMemory::new();
+    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let pinned = Pinned::new(&files);
+
+    // Act: two records, one after the other, through the one pin.
+    approvals::append(&pinned, &approvals_dir, &record_by("iwata")).expect("the first is appended");
+    let second = approvals::append(&pinned, &approvals_dir, &another_record_by("iwata"));
+
+    // Assert: the second write is conditional on the first, not refused by it.
+    second.expect("the second is appended");
+    let content = files
+        .get(&approvals_dir.join("iwata.jsonl"))
+        .expect("the file is there");
+    assert_eq!(
+        String::from_utf8(content).expect("text"),
+        line_of(&record_by("iwata")) + &line_of(&another_record_by("iwata"))
+    );
+}
+
+#[test]
+fn a_pinned_storage_after_its_own_write_still_ignores_what_another_writer_wrote() {
+    // Arrange: one record through the pin; then another writer appends to
+    // another file of the same directory through the storage itself.
+    let files = InMemory::new();
+    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let pinned = Pinned::new(&files);
+    approvals::append(&pinned, &approvals_dir, &record_by("iwata")).expect("the first is appended");
+    approvals::append(&files, &approvals_dir, &record_by("sato")).expect("another writer appends");
+
+    // Act
+    let second = approvals::append(&pinned, &approvals_dir, &another_record_by("iwata"));
+
+    // Assert: only its own write was taken in.
+    assert!(
+        matches!(second, Err(StoreError::Changed { .. })),
+        "{second:?}"
+    );
 }
 
 fn line_of(record: &Record) -> String {
@@ -630,6 +693,10 @@ impl Storage for SecondAppendAfterRead {
         self.inner.take_in(state, read);
     }
 
+    fn take_in_written(&self, state: &mut Self::State, files: &[FileWrite<'_>]) {
+        self.inner.take_in_written(state, files);
+    }
+
     fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
         self.inner.write(state, files)
     }
@@ -678,6 +745,10 @@ impl Storage for EditedBeforeWrite<'_> {
 
     fn take_in(&self, state: &mut Self::State, read: Read<'_>) {
         self.inner.take_in(state, read);
+    }
+
+    fn take_in_written(&self, state: &mut Self::State, files: &[FileWrite<'_>]) {
+        self.inner.take_in_written(state, files);
     }
 
     fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
@@ -876,6 +947,10 @@ impl Storage for WrittenThroughAfterTheCheck<'_> {
 
     fn take_in(&self, state: &mut Self::State, read: Read<'_>) {
         self.inner.take_in(state, read);
+    }
+
+    fn take_in_written(&self, state: &mut Self::State, files: &[FileWrite<'_>]) {
+        self.inner.take_in_written(state, files);
     }
 
     fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {

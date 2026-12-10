@@ -2032,6 +2032,14 @@ impl inka_core::storage::Storage for LeavesTheSource<'_> {
         self.0.take_in(state, read);
     }
 
+    fn take_in_written(
+        &self,
+        state: &mut Self::State,
+        files: &[inka_core::storage::FileWrite<'_>],
+    ) {
+        self.0.take_in_written(state, files);
+    }
+
     fn write(
         &self,
         _: &Self::State,
@@ -2134,6 +2142,14 @@ impl inka_core::storage::Storage for ChangesWhileRead<'_> {
         self.pinned.set(true);
         self.inner.take_in(state, read);
     }
+
+    fn take_in_written(
+        &self,
+        state: &mut Self::State,
+        files: &[inka_core::storage::FileWrite<'_>],
+    ) {
+        self.inner.take_in_written(state, files);
+    }
 }
 
 #[test]
@@ -2222,6 +2238,14 @@ impl inka_core::storage::Storage for RewritesAfterReading<'_> {
 
     fn take_in(&self, state: &mut Self::State, read: inka_core::storage::Read<'_>) {
         self.inner.take_in(state, read);
+    }
+
+    fn take_in_written(
+        &self,
+        state: &mut Self::State,
+        files: &[inka_core::storage::FileWrite<'_>],
+    ) {
+        self.inner.take_in_written(state, files);
     }
 }
 

@@ -241,6 +241,10 @@ mod tests {
             self.inner.take_in(state, read);
         }
 
+        fn take_in_written(&self, state: &mut Self::State, files: &[FileWrite<'_>]) {
+            self.inner.take_in_written(state, files);
+        }
+
         fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
             self.inner.put(&self.path, self.content);
             self.inner.write(state, files)
