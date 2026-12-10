@@ -46,6 +46,8 @@ interface Props {
   readonly onReload?: () => void
   /** How many readings of a page of format 2 have failed, which step 5 waits on. */
   readonly failedReads?: number
+  /** Whether the server has said who it records as; until then the walk of format 2 waits to open. */
+  readonly sessionKnown?: boolean
 }
 
 /** What the last decision came to, when it is worth saying. */
@@ -66,6 +68,7 @@ export function ReviewSurface(props: Props) {
         reviewer={props.reviewer ?? null}
         onReload={props.onReload}
         failedReads={props.failedReads ?? 0}
+        sessionKnown={props.sessionKnown ?? true}
         requestedId={params.id}
         requestedHold={params.hold}
       />

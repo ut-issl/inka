@@ -713,6 +713,42 @@ describe('the review of a project of format 2', () => {
     ])
   })
 
+  test('holds the prompt of the reason, and offers nothing else, until the abstain sent again with it is answered', async () => {
+    // Arrange: the abstain needs a reason; the one sent with it is held back.
+    const user = userEvent.setup()
+    let letThrough: () => void = () => {}
+    const fetcher = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve(Response.json(NEEDS_REASON)))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((settle) => {
+            letThrough = () => settle(Response.json({ outcome: 'recorded' }))
+          }),
+      )
+    vi.stubGlobal('fetch', fetcher)
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { approver: 'iwata' })]
+    renderAt('/review/hold/sha256%3Aff', page)
+    await user.click(screen.getByRole('button', { name: 'Abstain' }))
+    const asked = await screen.findByRole('region', { name: 'A reason is needed' })
+    await user.type(within(asked).getByLabelText('Comment'), 'it is mine')
+
+    // Act
+    await user.click(within(asked).getByRole('button', { name: 'Abstain' }))
+
+    // Assert: while the answer is awaited, the prompt stays with its
+    // controls held, and no other operation on the hold is offered.
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('region', { name: 'A reason is needed' })).toBeInTheDocument()
+    for (const button of within(asked).getAllByRole('button')) expect(button).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Release hold' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reattach hold' })).not.toBeInTheDocument()
+    letThrough()
+    await screen.findByText('Recorded abstain on sha256:ff.')
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
   test('records nothing more about a hold when the reason asked for is not given', async () => {
     const user = userEvent.setup()
     const fetcher = answers(NEEDS_REASON)

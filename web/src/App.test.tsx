@@ -68,6 +68,53 @@ describe('App', () => {
     await waitFor(() => expect(screen.queryByText(/could not be read again/)).not.toBeInTheDocument())
   })
 
+  test('opens the walk of format 2 on a failing hold once the server says who records, also when it says so late', async () => {
+    // Arrange: a page with a hold that fails the overall result, read
+    // before the session answers.
+    window.location.hash = ''
+    const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
+    for (const each of built.nodes) each.side = 'pro'
+    built.queue = { walk: ['b', 'a'], groups: [{ state: 'unapproved', targets: ['b', 'a'] }] }
+    built.failing_holds = [
+      {
+        id: 'sha256:ff',
+        approver: 'sato',
+        target: 'objective:gone',
+        comment: 'too strong',
+        in_force_on: [],
+        lost_at: [],
+        side: 'pro',
+        text: null,
+        abstained: false,
+        tags: [],
+        without_target: true,
+        destinations: ['b'],
+      },
+    ]
+    let answerSession: () => void = () => {}
+    const session = new Promise<Response>((settle) => {
+      answerSession = () => settle(Response.json({ reviewer: { approver: 'iwata', key_id: 'iwata', token: 't' } }))
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        String(url).includes('session') ? session : Promise.resolve(Response.json({ kind: 'argument', ...built })),
+      ),
+    )
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+
+    // While the session has not answered, the walk is not pinned to a target.
+    await new Promise((settle) => setTimeout(settle, 20))
+    expect(window.location.hash).toBe('#/review')
+
+    // Act
+    answerSession()
+
+    // Assert: the hold comes first.
+    await waitFor(() => expect(window.location.hash).toBe('#/review/hold/sha256%3Aff'))
+  })
+
   test('shows the findings of a project that does not check, each with where it points', async () => {
     const findings = [
       {

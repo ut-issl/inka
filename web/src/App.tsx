@@ -18,13 +18,13 @@ import type { Finding } from './generated/Finding'
 import type { ReviewerSession } from './generated/ReviewerSession'
 import type { Snapshot } from './generated/Snapshot'
 import { GraphSurface } from './graph/GraphSurface'
-import { useSession } from './hooks/useSession'
+import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
 import { ReviewSurface } from './review/ReviewSurface'
 
 export function App() {
   const { state, reload, readFailure, failedReads } = usePage(PAGE_URL)
-  const reviewer = useSession(SESSION_URL)
+  const { reviewer, known: sessionKnown } = useSessionState(SESSION_URL)
 
   if (state.status === 'loading') {
     return <p className="notice">Loading the argument…</p>
@@ -65,6 +65,7 @@ export function App() {
                   reviewer={reviewer}
                   onReload={reload}
                   failedReads={failedReads}
+                  sessionKnown={sessionKnown}
                 />
               }
             />

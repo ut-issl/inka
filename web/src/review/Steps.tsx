@@ -441,9 +441,12 @@ export function useReason(record: Record) {
       setAsked({
         message: response.message,
         name,
+        // The prompt stays, its controls held, until the decision sent
+        // again with the reason is answered: nothing else is sent meanwhile.
         give: async (comment) => {
+          const answer = await send(on, { ...decision, comment } as DecisionData, name)
           setAsked(null)
-          settle(await send(on, { ...decision, comment } as DecisionData, name))
+          settle(answer)
         },
         drop: () => {
           setAsked(null)

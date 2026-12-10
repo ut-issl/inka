@@ -42,6 +42,12 @@ interface Props {
   readonly onReload?: (() => void) | undefined
   /** How many readings of the page have failed, which step 5 waits on. */
   readonly failedReads?: number
+  /**
+   * Whether the server has said who it records as. Until it has, the walk
+   * does not open: the holds that fail the overall result come first only
+   * for a reviewer, and who that is is not known yet.
+   */
+  readonly sessionKnown?: boolean
   /** The target asked for, by id. */
   readonly requestedId: string | undefined
   /** The hold that fails the overall result asked for, by its identifier. */
@@ -55,7 +61,16 @@ interface Outcome {
   readonly note?: string | undefined
 }
 
-export function Review2({ snapshot, nodes, reviewer, onReload, failedReads = 0, requestedId, requestedHold }: Props) {
+export function Review2({
+  snapshot,
+  nodes,
+  reviewer,
+  onReload,
+  failedReads = 0,
+  sessionKnown = true,
+  requestedId,
+  requestedHold,
+}: Props) {
   const navigate = useNavigate()
   const walk = snapshot.queue.walk
   const failing = snapshot.failing_holds ?? []
@@ -79,10 +94,10 @@ export function Review2({ snapshot, nodes, reviewer, onReload, failedReads = 0, 
   const first = toAsk[0]
   const firstTarget = walk[0]
   useEffect(() => {
-    if (showingHold || requestedId !== undefined) return
+    if (showingHold || requestedId !== undefined || !sessionKnown) return
     if (first !== undefined) void navigate(holdPath(first.id), { replace: true })
     else if (firstTarget !== undefined) void navigate(reviewPath(firstTarget), { replace: true })
-  }, [showingHold, requestedId, first, firstTarget, navigate])
+  }, [showingHold, requestedId, sessionKnown, first, firstTarget, navigate])
 
   // A judgement left waiting on a target that is left is dropped, and said.
   const waitingRef = useRef<{ key: string; target: string; judgement: string } | null>(null)
