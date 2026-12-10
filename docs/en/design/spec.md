@@ -253,6 +253,9 @@ Guarantees:
 - Each file is replaced whole: it is written to a staging file beside it and
   renamed over it, so a reader sees the old content or the new and never a part
   of either.
+- A replaced file keeps the mode of the file it replaces, and on Unix its group,
+  so that whoever reads it through that group still can. When the group cannot
+  be kept, nothing is replaced and the write fails, saying why.
 - A file about to be replaced is held once more to what was read, just before
   it is replaced.
 - A write of several files that fails is put back: the files replaced so far
@@ -298,8 +301,8 @@ Limits:
   one gives that name a file of its own and leaves the other name with the old
   content; a write of both replaces each, and they are two files from then
   on.
-- A file that is put back is a new file with the old content and mode. Its
-  owner, group, extended attributes and times are not restored.
+- A file that is put back is a new file with the old content and mode, and on
+  Unix the old group. Its owner, extended attributes and times are not restored.
 - A directory on the way to a file that is replaced by a link while a write
   runs leads the write elsewhere.
 - A link through a path that does not exist and has `..` in it may not be
