@@ -24,6 +24,7 @@ pub mod record;
 pub mod recording;
 pub mod records;
 pub mod review;
+pub mod shell;
 pub mod source;
 pub mod storage;
 pub mod values;

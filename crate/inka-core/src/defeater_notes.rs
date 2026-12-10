@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use crate::approvals::StoreError;
 use crate::recording::Raise;
 use crate::review::DecideError;
+use crate::shell;
 
 /// Why the comment of a hold cannot be the text of a defeater written from
 /// it, or `None` when it can.
@@ -69,14 +70,10 @@ pub fn left_by(
     };
     let id = &raise.id;
     let on = &raise.on;
-    let at = {
-        let shown = project.display().to_string();
-        if shown.contains(char::is_whitespace) {
-            format!("'{shown}'")
-        } else {
-            shown
-        }
-    };
+    // The path and the name as one word each, however they are written: a
+    // space or a quote in them is quoted so that the command runs as shown.
+    let at = shell::word(&project.display().to_string(), cfg!(windows));
+    let approver = shell::word(approver, cfg!(windows));
     let review = format!("inka review --path {at} --as {approver}");
     let every = || left.iter().chain(changed).chain(unread);
     let of_the_source = |paths: &[PathBuf]| paths.iter().any(|path| !path.starts_with(store));
@@ -160,6 +157,44 @@ pub fn left_by(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_project_whose_path_has_a_quote_is_named_so_that_the_commands_run() {
+        // Arrange: a project under a path with a space and an apostrophe,
+        // whose source was left as the write made it.
+        let project = Path::new("/tmp/O'Brien project");
+        let store = project.join("records");
+        let error = DecideError::Store(StoreError::WriteLeft {
+            path: project.join("argument/a.inka"),
+            source: std::io::Error::other("the disk is full"),
+            left: vec![project.join("argument/a.inka")],
+            changed: Vec::new(),
+            unread: Vec::new(),
+        });
+        let raise = Raise {
+            on: "leaf".to_owned(),
+            id: "doubt".to_owned(),
+            description: "text".to_owned(),
+            until: None,
+            from_hold: None,
+        };
+
+        // Act
+        let note = left_by(&error, &raise, &store, project, "o'neil").expect("something was left");
+
+        // Assert: one word each, the quotes kept, as the shell of the
+        // platform reads it.
+        let (at, approver) = if cfg!(windows) {
+            (r#""/tmp/O'Brien project""#, r#""o'neil""#)
+        } else {
+            (r"'/tmp/O'\''Brien project'", r"'o'\''neil'")
+        };
+        assert!(note.contains(&format!("`inka check {at}`")), "{note}");
+        assert!(
+            note.contains(&format!("inka review --path {at} --as {approver}")),
+            "{note}"
+        );
+    }
 
     #[test]
     fn a_comment_that_names_a_value_is_not_the_text_of_a_defeater() {
