@@ -14,6 +14,7 @@ import { Link } from 'react-router'
 import type { NodeData } from '../generated/NodeData'
 import { neutralize } from '../text/neutralize'
 import { Markdown } from './Markdown'
+import { isFormat2 } from '../model/format2'
 import { StatusBadge } from './StatusBadge'
 
 interface Props {
@@ -115,7 +116,7 @@ export function NodePreview({ node }: { node: NodeData }) {
       <p className="preview__target">
         <span className="preview__mode">{node.mode}:</span>
         <span className="preview__id">{neutralize(node.id)}</span>
-        <StatusBadge status={node.status} />
+        <StatusBadge status={node.status} format2={isFormat2(node)} />
       </p>
       <p className="preview__namespace">{neutralize(node.namespace)}</p>
       <Markdown text={node.local.description} />

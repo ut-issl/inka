@@ -56,6 +56,14 @@ export function usePage(url: string): PageHandle {
   }, [url, request])
 
   const reload = useCallback(() => setRequest((count) => count + 1), [])
+
+  // What changed while the window was elsewhere — another reviewer's record,
+  // an edit — is read when the reviewer comes back to it.
+  useEffect(() => {
+    window.addEventListener('focus', reload)
+    return () => window.removeEventListener('focus', reload)
+  }, [reload])
+
   return { state, reload }
 }
 

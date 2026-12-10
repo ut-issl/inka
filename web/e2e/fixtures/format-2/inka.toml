@@ -1,0 +1,16 @@
+# A project of format 2 for the browser tests of a review
+# (`web/e2e/format-2.spec.ts`): an objective on one ground and one doubt.
+# It has no records: the test server places a hold of `bob` on the ground
+# before it starts, and registers the doubt as it starts, as a session does.
+# Until then `inka check` fails on the doubt, which is not registered.
+
+[project]
+name = "format-2-review"
+format = 2
+
+[phases]
+order = ["M1"]
+current = "M1"
+
+[values]
+files = []

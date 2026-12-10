@@ -111,25 +111,30 @@ export function blameReason(reason: BlameReason): string {
   }
 }
 
-/** A review state as a target's header spells it. */
-export function reviewLabel(state: ReviewState): string {
+/**
+ * A review state as a target's header spells it. In a project of format 2
+ * an approval of an earlier text is named as `web-ui.md` names it.
+ */
+export function reviewLabel(state: ReviewState, format2 = false): string {
   switch (state.state) {
     case 'approved_by_others':
       return 'approved by others'
     case 'on_hold':
       return 'on hold'
+    case 'stale':
+      return format2 ? 'changed since accepted' : 'stale'
     default:
       return state.state
   }
 }
 
-/** A queue section's heading. */
-export function groupHeading(group: ReviewGroup): string {
+/** A queue section's heading; in a project of format 2, by the names of `web-ui.md`. */
+export function groupHeading(group: ReviewGroup, format2 = false): string {
   switch (group) {
     case 'unapproved':
       return 'Unapproved'
     case 'stale':
-      return 'Stale'
+      return format2 ? 'Changed since accepted' : 'Stale'
     case 'approved_by_others':
       return 'Approved by others'
     case 'declined':

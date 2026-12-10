@@ -1,0 +1,414 @@
+/**
+ * One target of a project of format 2, taken in the order of `web-ui.md`
+ * (The order of one target), as `inka review` takes it:
+ *
+ * 1. the local view, and the judgement the node's situation offers;
+ * 2. a hold or an abstain is recorded at once;
+ * 3. each hold already in force on the node, one at a time, with Release
+ *    hold and Abstain;
+ * 4. what is chosen for a hold is recorded before the next is shown;
+ * 5. an accept or a resolved is recorded when no hold is left in force on
+ *    the node — the page is read again first — and otherwise nothing is
+ *    recorded, which is said.
+ *
+ * The judgement waits in this page until step 5, and is dropped if the
+ * reviewer leaves the target before then: the surface says so. What may be
+ * recorded is the server's to decide; a refusal is shown as it comes.
+ */
+
+import { type RefObject, useEffect, useId, useRef, useState } from 'react'
+
+import type { DecisionData } from '../generated/DecisionData'
+import type { DecisionResponse } from '../generated/DecisionResponse'
+import type { HoldData } from '../generated/HoldData'
+import type { NodeData } from '../generated/NodeData'
+import type { ReviewerSession } from '../generated/ReviewerSession'
+import type { Side } from '../generated/Side'
+import type { Snapshot } from '../generated/Snapshot'
+import {
+  isApproval,
+  JUDGEMENTS,
+  judgementName,
+  needsReason,
+  remainingAfter,
+  remainingHolds,
+  targetOf,
+  type Judgement,
+} from '../model/format2'
+import { neutralize } from '../text/neutralize'
+import { HoldCard } from './HoldText'
+
+/** What one target's steps report to the surface. */
+export interface StepsProps {
+  readonly snapshot: Snapshot
+  /** The node as the page in hand reads it; `undefined` once it is gone. */
+  readonly node: NodeData | undefined
+  /** The target's id, which stays when the node is gone. */
+  readonly id: string
+  readonly reviewer: ReviewerSession
+  /** Records a decision on a node, or about a hold when `on` is `null`. */
+  readonly record: (on: { id: string; hash: string; side: Side } | null, decision: DecisionData) => Promise<DecisionResponse>
+  /** Asks for the page again; the steps go on when it arrives. */
+  readonly reload: () => void
+  /** Says something about what came of a step. */
+  readonly say: (kind: 'recorded' | 'problem', message: string) => void
+  /** Moves on to the next target. */
+  readonly next: () => void
+  /** Tells the surface whether a judgement waits for the holds, so that leaving says it was dropped. */
+  readonly waiting: (id: string, target: string, judgement: string | null) => void
+}
+
+/** An approval that waits for the holds on the node, with the view it was given on. */
+interface Pending {
+  readonly judgement: Judgement
+  readonly comment: string | null
+  readonly hash: string
+  readonly side: Side
+}
+
+type Step = 'judge' | 'holds' | 'confirm'
+
+export function Steps({ snapshot, node, id, reviewer, record, reload, say, next, waiting }: StepsProps) {
+  const [step, setStep] = useState<Step>('judge')
+  const [pending, setPending] = useState<Pending | null>(null)
+  /** The holds gone through on this visit. */
+  const [passed, setPassed] = useState<ReadonlySet<string>>(new Set())
+  /** The holds in force when the judgement was offered: the ones that were already there. */
+  const [before, setBefore] = useState<ReadonlySet<string>>(() => new Set((node?.holds ?? []).map((hold) => hold.id)))
+  /** The page step 5 waits to be replaced, after asking for it again. */
+  const [awaiting, setAwaiting] = useState<Snapshot | null>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  /** The target as it was named when shown, which stays when the node is gone. */
+  const [named] = useState(() => (node ? targetOf(node) : id))
+
+  // A new step is announced where the keyboard is.
+  useEffect(() => {
+    heading.current?.focus()
+  }, [step])
+
+  useEffect(() => {
+    waiting(id, named, pending ? judgementName(pending.judgement).toLowerCase() : null)
+  }, [id, named, pending, waiting])
+
+  const failing = new Set((snapshot.failing_holds ?? []).map((hold) => hold.id))
+  const toGoThrough = (node?.holds ?? []).filter(
+    (hold) =>
+      !hold.abstained &&
+      !failing.has(hold.id) &&
+      !passed.has(hold.id) &&
+      // The hold the reviewer has just placed is not one that was already there.
+      (before.has(hold.id) || hold.approver !== reviewer.approver),
+  )
+  const hold = toGoThrough[0]
+
+  const toHolds = () => {
+    setStep('holds')
+  }
+
+  /** Back to the judgement, with nothing waiting and no hold gone through. */
+  const reset = () => {
+    // Said at once: the steps may be left before an effect would say it.
+    waiting(id, id, null)
+    setPending(null)
+    setPassed(new Set())
+    setStep('judge')
+  }
+
+  const judge = async (judgement: Judgement, comment: string | null) => {
+    if (!node || node.view_hash === null || !node.side) return
+    const on = { id: node.id, hash: node.view_hash, side: node.side }
+    setBefore(new Set((node.holds ?? []).map((held) => held.id)))
+    if (isApproval(judgement)) {
+      setPending({ judgement, comment, hash: on.hash, side: on.side })
+      toHolds()
+      return
+    }
+    const decision: DecisionData =
+      judgement === 'abstain' ? { label: 'abstain', comment, hold: null } : { label: 'decline', comment: comment ?? '' }
+    const response = await record(on, decision)
+    if (answered(response, `${judgementName(judgement).toLowerCase()} of ${targetOf(node)}`)) toHolds()
+  }
+
+  /** Says what came of a request; `true` when it was recorded. */
+  const answered = (response: DecisionResponse, what: string): boolean => {
+    switch (response.outcome) {
+      case 'recorded':
+        say('recorded', `Recorded ${what}.`)
+        reload()
+        return true
+      case 'changed':
+        say(
+          'problem',
+          `The project has changed since ${named} was shown, so nothing was recorded. What it says now is on screen.`,
+        )
+        reload()
+        reset()
+        return false
+      case 'refused':
+      case 'failed':
+        say('problem', `Nothing was recorded: ${response.message}`)
+        return false
+    }
+  }
+
+  const release = async (held: HoldData, comment: string) => {
+    const response = await record(null, { label: 'release', hold: held.id, comment })
+    if (answered(response, `release of ${held.id} (on ${held.target})`)) pass(held)
+  }
+
+  const abstainOn = async (held: HoldData, comment: string | null) => {
+    const response = await record(null, { label: 'abstain', hold: held.id, comment })
+    if (answered(response, `abstain on ${held.id} (on ${held.target})`)) pass(held)
+  }
+
+  const pass = (held: HoldData) => setPassed((last) => new Set([...last, held.id]))
+
+  // Step 5 follows the last hold, on the page read again for it.
+  useEffect(() => {
+    if (step !== 'holds' || hold !== undefined) return
+    if (pending === null) {
+      reset()
+      next()
+      return
+    }
+    setAwaiting(snapshot)
+    setStep('confirm')
+    reload()
+  }, [step, hold, pending, next, reload, snapshot])
+
+  useEffect(() => {
+    if (step !== 'confirm' || awaiting === null || awaiting === snapshot) return
+    setAwaiting(null)
+    void approve()
+  })
+
+  const approve = async () => {
+    if (!pending) return
+    const name = pending.judgement === 'accept' ? 'accept' : 'resolved'
+    const target = named
+    const notRecorded = (why: string) => {
+      say('problem', `no ${name} recorded: ${why}`)
+      reset()
+      next()
+    }
+    if (!node) return notRecorded(`${target} is no longer in the argument`)
+    if (!node.situation) return notRecorded(`${target} takes no decision now`)
+    const left = node.holds?.length ?? 0
+    if (left > 0) return notRecorded(`${left === 1 ? '1 hold remains' : `${left} holds remain`} on ${target}`)
+    const response = await record(
+      { id: node.id, hash: pending.hash, side: pending.side },
+      { label: 'approve', comment: pending.comment },
+    )
+    if (answered(response, `${name} of ${target}`)) {
+      reset()
+      next()
+    }
+  }
+
+  if (step === 'confirm') {
+    return (
+      <section className="steps" aria-label="Recording the judgement">
+        <h3 ref={heading} tabIndex={-1} className="steps__heading">
+          Recording the judgement
+        </h3>
+        <p role="status">Reading the project again before the {pending?.judgement === 'resolved' ? 'resolved' : 'accept'} is recorded…</p>
+      </section>
+    )
+  }
+
+  if (step === 'holds' && hold && node) {
+    const after = remainingAfter(node, hold)
+    return (
+      <section className="steps" aria-label="A hold in force on the node">
+        <h3 ref={heading} tabIndex={-1} className="steps__heading">
+          Hold {toGoThrough.length === 1 ? '' : `1 of ${toGoThrough.length} `}in force on {neutralize(targetOf(node))}
+        </h3>
+        {pending ? (
+          <p className="steps__note">
+            Your {judgementName(pending.judgement).toLowerCase()} is recorded once every hold on the node is released.
+          </p>
+        ) : null}
+        <HoldCard hold={hold} />
+        {after ? <p className="steps__note">{neutralize(after)}</p> : null}
+        <Choices
+          key={hold.id}
+          reviewer={reviewer}
+          choices={[
+            { name: 'Release hold', reason: 'required', act: (comment) => release(hold, comment ?? '') },
+            { name: 'Abstain', reason: 'optional', act: (comment) => abstainOn(hold, comment) },
+          ]}
+          hint="A release must say why. An abstain leaves the hold in force, and you are not asked about it again."
+          more={[{ name: 'Skip hold', act: () => pass(hold) }]}
+        />
+      </section>
+    )
+  }
+
+  if (!node || !node.situation || node.view_hash === null) return null
+  const situation = node.situation
+  return (
+    <Judging
+      node={node}
+      reviewer={reviewer}
+      judgements={JUDGEMENTS[situation]}
+      onJudge={judge}
+      onSkipJudgement={toHolds}
+      onSkipTarget={next}
+      heading={heading}
+      remaining={remainingHolds(node)}
+    />
+  )
+}
+
+/** Step 1: the judgement, or the change of one already recorded. */
+function Judging({
+  node,
+  reviewer,
+  judgements,
+  onJudge,
+  onSkipJudgement,
+  onSkipTarget,
+  heading,
+  remaining,
+}: {
+  node: NodeData
+  reviewer: ReviewerSession
+  judgements: readonly Judgement[]
+  onJudge: (judgement: Judgement, comment: string | null) => Promise<void>
+  onSkipJudgement: () => void
+  onSkipTarget: () => void
+  heading: RefObject<HTMLHeadingElement | null>
+  remaining: string | null
+}) {
+  const own = node.own
+  const [changing, setChanging] = useState(false)
+  const holds = node.holds ?? []
+  return (
+    <section className="steps" aria-label="Judgement">
+      <h3 ref={heading} tabIndex={-1} className="steps__heading">
+        {own && !changing ? 'Your judgement' : 'Judgement'}
+      </h3>
+      {own ? (
+        <p className="steps__own">
+          your judgement: {own.label}
+          {own.comment === null ? '' : ` — ${neutralize(own.comment)}`}
+        </p>
+      ) : null}
+      {holds.length > 0 ? (
+        <p className="steps__note">
+          {holds.length === 1 ? '1 hold is' : `${holds.length} holds are`} in force on this node; each is taken after
+          the judgement.
+          {remaining ? ` ${neutralize(remaining)}` : ''}
+        </p>
+      ) : null}
+      {own && !changing ? (
+        <div className="decision__actions">
+          <button type="button" className="button" onClick={() => setChanging(true)}>
+            Change decision
+          </button>
+          <button type="button" className="button" onClick={onSkipJudgement}>
+            Skip judgement
+          </button>
+          <button type="button" className="button" onClick={onSkipTarget}>
+            Skip target
+          </button>
+        </div>
+      ) : (
+        <Choices
+          reviewer={reviewer}
+          choices={judgements.map((judgement) => ({
+            name: judgementName(judgement),
+            // Changing a decision always says why.
+            reason: own || needsReason(judgement) ? 'required' : 'optional',
+            act: (comment) => onJudge(judgement, comment),
+          }))}
+          hint={
+            own
+              ? 'A change of a decision must say why.'
+              : 'A hold must say why. An accept or a resolved is recorded once every hold on the node is released.'
+          }
+          more={[
+            { name: 'Skip judgement', act: onSkipJudgement },
+            { name: 'Skip target', act: onSkipTarget },
+          ]}
+        />
+      )}
+    </section>
+  )
+}
+
+interface Choice {
+  readonly name: string
+  readonly reason: 'required' | 'optional'
+  readonly act: (comment: string | null) => Promise<void>
+}
+
+/** A comment and the operations offered with it; one whose reason is missing cannot be chosen. */
+export function Choices({
+  reviewer,
+  choices,
+  hint,
+  more = [],
+}: {
+  reviewer: ReviewerSession
+  choices: readonly Choice[]
+  hint: string
+  /** Moves that record nothing, after the operations. */
+  more?: ReadonlyArray<{ name: string; act: () => void }>
+}) {
+  const [comment, setComment] = useState('')
+  const [busy, setBusy] = useState(false)
+  const commentId = useId()
+  const hintId = useId()
+  const reason = comment.trim()
+
+  const choose = async (choice: Choice) => {
+    setBusy(true)
+    try {
+      await choice.act(reason === '' ? null : reason)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="decision" role="group" aria-label="Decision">
+      <p className="decision__reviewer">
+        Recording as <strong>{reviewer.approver}</strong>
+        {reviewer.key_id !== reviewer.approver ? <span> (key {reviewer.key_id})</span> : null}
+      </p>
+      <label className="decision__label" htmlFor={commentId}>
+        Comment
+      </label>
+      <textarea
+        id={commentId}
+        className="decision__comment"
+        rows={2}
+        value={comment}
+        aria-describedby={hintId}
+        onChange={(event) => setComment(event.target.value)}
+      />
+      <p id={hintId} className="decision__hint">
+        {hint}
+      </p>
+      <div className="decision__actions">
+        {choices.map((choice) => (
+          <button
+            key={choice.name}
+            type="button"
+            className="button"
+            disabled={busy || (choice.reason === 'required' && reason === '')}
+            onClick={() => void choose(choice)}
+          >
+            {choice.name}
+          </button>
+        ))}
+        {more.map((move) => (
+          <button key={move.name} type="button" className="button" disabled={busy} onClick={move.act}>
+            {move.name}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}

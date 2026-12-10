@@ -2,7 +2,7 @@ import { renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { edge, node, snapshot } from '../test/factory'
-import { useView } from './useView'
+import { usePage, useView } from './useView'
 
 afterEach(() => vi.unstubAllGlobals())
 
@@ -41,6 +41,17 @@ describe('useView', () => {
 
     await waitFor(() => expect(result.current.status).toBe('error'))
     expect(result.current).toMatchObject({ message: expect.stringContaining('500') })
+  })
+
+  test('reads the page again when the window comes back into focus', async () => {
+    const fetcher = vi.fn(() => Promise.resolve(Response.json({ kind: 'argument', ...snapshot([node('a')]) })))
+    vi.stubGlobal('fetch', fetcher)
+
+    const { result } = renderHook(() => usePage('./api/page'))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    window.dispatchEvent(new Event('focus'))
+
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
   })
 
   test('ignores a response that arrives after unmount', async () => {

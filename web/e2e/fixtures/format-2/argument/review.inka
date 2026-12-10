@@ -1,0 +1,19 @@
+objective root {
+    ```
+    The reviewed claim holds.
+    ```
+    supporters: ground
+    defeaters: doubt
+}
+
+fiat ground {
+    ```
+    The ground is given.
+    ```
+}
+
+fiat doubt {
+    ```
+    The claim is too strong.
+    ```
+}

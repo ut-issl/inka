@@ -35,6 +35,7 @@ import type { ReactNode } from 'react'
 
 import type { ChildrenContent } from '../generated/ChildrenContent'
 import type { NodeData } from '../generated/NodeData'
+import { isFormat2 } from '../model/format2'
 import { childStatusDetail, reviewDetail, statusDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
 import { Description } from './Description'
@@ -53,6 +54,7 @@ interface Props {
 export function LocalView({ node, nodes, reference = plainReference, actions }: Props) {
   const local = node.local
   const review = node.review
+  const format2 = isFormat2(node)
   return (
     <article className={`local local--${review?.state ?? 'settled'}`} aria-labelledby={`local-${node.id}`}>
       <header className="local__header">
@@ -60,8 +62,10 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
           <span className="local__mode">{node.mode}:</span>
           <span className="local__id">{neutralize(node.id)}</span>
         </h2>
-        <StatusBadge status={node.status} />
-        {review ? <ReviewBadge state={review} /> : null}
+        {/* The side is a word; what Accept and a hold mean depends on it. */}
+        {format2 && node.side ? <span className={`local__side local__side--${node.side}`}>{node.side}</span> : null}
+        <StatusBadge status={node.status} format2={format2} />
+        {review ? <ReviewBadge state={review} format2={format2} /> : null}
         <span className="local__namespace">{neutralize(node.namespace)}</span>
       </header>
       <ul className="local__details">
@@ -86,7 +90,12 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
         ) : null}
 
         {local.children ? (
-          <Listed name="children" list={local.children} nodes={nodes} reference={reference} />
+          <Listed
+            name={format2 ? 'supporters' : 'children'}
+            list={local.children}
+            nodes={nodes}
+            reference={reference}
+          />
         ) : null}
         {/* Nothing is drawn for a node that lists no defeater: the field is absent. */}
         {local.defeaters ? <Listed name="defeaters" list={local.defeaters} reference={reference} /> : null}
@@ -137,7 +146,7 @@ function Listed({
   nodes,
   reference,
 }: {
-  name: 'children' | 'defeaters'
+  name: 'children' | 'supporters' | 'defeaters'
   list: ChildrenContent
   nodes?: ReadonlyMap<string, NodeData> | undefined
   reference: (id: string) => ReactNode
@@ -175,7 +184,7 @@ function plainReference(id: string): ReactNode {
 
 /** A child's status beside its id, spelled out. */
 function ChildStatus({ child }: { child: NodeData | undefined }) {
-  return child ? <StatusBadge status={child.status} /> : null
+  return child ? <StatusBadge status={child.status} format2={isFormat2(child)} /> : null
 }
 
 /**

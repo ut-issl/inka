@@ -1,0 +1,40 @@
+import { expect, test } from '@playwright/test'
+
+/**
+ * A review of format 2, against an `inka serve --as e2e` on a throwaway copy
+ * of `e2e/fixtures/format-2`, where `bob` holds the ground. The tests share
+ * that one project and run in order.
+ */
+
+test.describe.configure({ mode: 'serial' })
+
+test('a node is taken in order: the judgement, then the hold, then the accept', async ({ page }) => {
+  await page.goto('/#/review/ground')
+
+  // Step 1: the side and the words of a node of the pro side.
+  await expect(page.getByRole('article').locator('header')).toContainText('pro')
+  const decision = page.getByRole('group', { name: 'Decision' })
+  await expect(decision.getByRole('button')).toHaveText(['Accept', 'Place hold', 'Abstain', 'Skip judgement', 'Skip target'])
+  await decision.getByRole('button', { name: 'Accept' }).click()
+
+  // Steps 3 and 4: bob's hold, with what it says, released with a reason.
+  const held = page.getByRole('region', { name: 'A hold in force on the node' })
+  await expect(held).toContainText('by bob on fiat:ground: the ground is not given')
+  await held.getByLabel('Comment').fill('the ground is given')
+  await held.getByRole('button', { name: 'Release hold' }).click()
+
+  // Step 5: the accept, once the page is read again.
+  await expect(page.getByText('Recorded accept of fiat:ground.')).toBeVisible()
+  await expect(page.getByRole('navigation', { name: 'Review queue' })).not.toContainText('ground')
+})
+
+test('a hold placed with its reason is recorded at once', async ({ page }) => {
+  await page.goto('/#/review/root')
+
+  const decision = page.getByRole('group', { name: 'Decision' })
+  await expect(decision.getByRole('button', { name: 'Place hold' })).toBeDisabled()
+  await decision.getByLabel('Comment').fill('the doubt is not answered')
+  await decision.getByRole('button', { name: 'Place hold' }).click()
+
+  await expect(page.getByText('Recorded place hold of objective:root.')).toBeVisible()
+})

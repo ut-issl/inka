@@ -47,17 +47,20 @@ export function App() {
       <div className="shell">
         <Masthead snapshot={state.snapshot} reviewer={reviewer} />
         <Routes>
-          <Route
-            path="/review/:id?"
-            element={
-              <ReviewSurface
-                snapshot={state.snapshot}
-                nodes={state.view.nodes}
-                reviewer={reviewer}
-                onReload={reload}
-              />
-            }
-          />
+          {['/review/hold/:hold', '/review/:id?'].map((path) => (
+            <Route
+              key={path}
+              path={path}
+              element={
+                <ReviewSurface
+                  snapshot={state.snapshot}
+                  nodes={state.view.nodes}
+                  reviewer={reviewer}
+                  onReload={reload}
+                />
+              }
+            />
+          ))}
           <Route path="/graph/:id?" element={<GraphSurface snapshot={state.snapshot} nodes={state.view.nodes} />} />
           <Route path="*" element={<Navigate to="/review" replace />} />
         </Routes>
@@ -93,6 +96,8 @@ function Masthead({ snapshot, reviewer }: { snapshot: Snapshot; reviewer: Review
       </span>
       <span className="masthead__count">
         established {snapshot.established}/{snapshot.total}
+        {/* Every node carries its status, but the argument does not pass while such a hold stands. */}
+        {(snapshot.failing_holds ?? []).length > 0 ? ' · the argument does not pass' : null}
       </span>
     </header>
   )

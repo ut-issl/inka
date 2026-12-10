@@ -30,10 +30,12 @@ import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Snapshot } from '../generated/Snapshot'
 import { recordDecision } from '../model/session'
 import type { FailingHold } from '../generated/FailingHold'
+import { isFormat2Page } from '../model/format2'
 import { failingHold, offersApproval, takesDecision, whyAHoldFails } from '../model/wording'
 import { graphPath, reviewPath } from '../paths'
 import { neutralize } from '../text/neutralize'
 import { DecisionBar } from './DecisionBar'
+import { Review2 } from './Review2'
 
 interface Props {
   readonly snapshot: Snapshot
@@ -50,7 +52,26 @@ interface Outcome {
   readonly message: string
 }
 
-export function ReviewSurface({ snapshot, nodes, reviewer = null, onReload }: Props) {
+export function ReviewSurface(props: Props) {
+  const params = useParams()
+  // A project of format 2 is reviewed in its own order and words; the page
+  // of a project of format 1 stays as it was.
+  if (isFormat2Page(props.snapshot)) {
+    return (
+      <Review2
+        snapshot={props.snapshot}
+        nodes={props.nodes}
+        reviewer={props.reviewer ?? null}
+        onReload={props.onReload}
+        requestedId={params.id}
+        requestedHold={params.hold}
+      />
+    )
+  }
+  return <ReviewSurface1 {...props} />
+}
+
+function ReviewSurface1({ snapshot, nodes, reviewer = null, onReload }: Props) {
   const params = useParams()
   const navigate = useNavigate()
   const walk = snapshot.queue.walk

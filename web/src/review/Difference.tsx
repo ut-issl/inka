@@ -1,0 +1,125 @@
+/**
+ * What changed in a local view since the reviewer approved it, item by item,
+ * as `inka review` prints it under the local view: the description and the
+ * comments line by line, the deadline and the interface hash as what was
+ * there and what is there now, and the entries of each list that are gone
+ * and that are new. An item that did not change is left out.
+ *
+ * The comparison is the core's; this draws it. It is not contract content and
+ * is set apart from the local view.
+ */
+
+import type { ReactNode } from 'react'
+
+import type { Deadline } from '../generated/Deadline'
+import type { LineDifference } from '../generated/LineDifference'
+import type { ListChange } from '../generated/ListChange'
+import type { ViewDifference } from '../generated/ViewDifference'
+import { neutralize } from '../text/neutralize'
+
+export function Difference({ changed }: { changed: ViewDifference }) {
+  return (
+    <section className="difference" aria-label="Changed since you approved it">
+      <h3 className="difference__heading">Changed since you approved it</h3>
+      {changed.description ? (
+        <Item label="description:">
+          <Lines difference={changed.description.lines} />
+        </Item>
+      ) : null}
+      {changed.deadline ? <DeadlineLines before={changed.deadline.before} now={changed.deadline.now} /> : null}
+      {changed.comments.map((comment) => (
+        <Item
+          key={comment.anchor}
+          label={comment.anchor === 'block' ? 'comment on the block:' : `comment on \`${comment.anchor}:\`:`}
+        >
+          <Lines difference={comment.lines} />
+        </Item>
+      ))}
+      <List name="supporters" list={changed.supporters} />
+      <List name="defeaters" list={changed.defeaters} />
+      {changed.interface_hash ? (
+        <Item label="interface hash:">
+          <p>
+            was {neutralize(changed.interface_hash.before ?? 'none')}, is now{' '}
+            {neutralize(changed.interface_hash.now ?? 'none')}
+          </p>
+        </Item>
+      ) : null}
+    </section>
+  )
+}
+
+function Item({ label, children }: { label: string; children: ReactNode }) {
+  return (
+    <div className="difference__item">
+      <p className="difference__label">{neutralize(label)}</p>
+      {children}
+    </div>
+  )
+}
+
+/** Two texts line by line: a line that is gone under `-`, a new one under `+`. */
+function Lines({ difference }: { difference: LineDifference }) {
+  if (difference.kind === 'too_long') {
+    return (
+      <p>
+        too long to compare line by line: {difference.before} lines before, {difference.now} now
+      </p>
+    )
+  }
+  return (
+    <pre className="difference__lines">
+      {difference.lines.map((line, index) => {
+        const mark = line.change === 'removed' ? '-' : line.change === 'added' ? '+' : ' '
+        return (
+          <span key={index} className={`difference__line difference__line--${line.change}`}>
+            {`${mark} ${neutralize(line.text)}\n`}
+          </span>
+        )
+      })}
+    </pre>
+  )
+}
+
+/** A phase as a difference names it: none for no deadline, and a phase named `none` in quotes. */
+function phase(until: string | undefined): string {
+  if (until === undefined) return 'none'
+  return until === 'none' ? '`none`' : neutralize(until)
+}
+
+function DeadlineLines({ before, now }: { before: Deadline | null; now: Deadline | null }) {
+  const lines: string[] = []
+  if (before?.until !== now?.until) lines.push(`until: was ${phase(before?.until)}, is now ${phase(now?.until)}`)
+  const promote = (deadline: Deadline | null) => deadline?.promote ?? 'none'
+  if (promote(before) !== promote(now)) lines.push(`promote: was ${promote(before)}, is now ${promote(now)}`)
+  return (
+    <div className="difference__item">
+      {lines.map((line) => (
+        <p key={line}>{line}</p>
+      ))}
+    </div>
+  )
+}
+
+/** The entries of a list that are gone and those that are new. */
+function List({ name, list }: { name: string; list: ListChange }) {
+  if (list.removed.length === 0 && list.added.length === 0) return null
+  return (
+    <Item label={`${name}:`}>
+      <ul className="difference__entries">
+        {list.removed.map((entry, index) => (
+          <li key={`removed-${index}`} className="difference__line--removed">
+            {`- "${neutralize(entry.description)}"${entry.comment === null ? '' : ` (comment: ${neutralize(entry.comment)})`}`}
+          </li>
+        ))}
+        {list.added.map((entry) => (
+          <li key={`added-${entry.id}`} className="difference__line--added">
+            {`+ ${entry.kind}:${neutralize(entry.id)} "${neutralize(entry.description)}"${
+              entry.comment === null ? '' : ` (comment: ${neutralize(entry.comment)})`
+            }`}
+          </li>
+        ))}
+      </ul>
+    </Item>
+  )
+}
