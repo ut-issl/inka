@@ -301,8 +301,14 @@ decision: the same approver, and a current view of the block being written next 
   lines; only its ends are trimmed. A defeater written is not put next into the walk.
 - A write that fails part-way, and is not all put back, says what it left and what to do, with the commands
   of `inka review` for the project and the reviewer: the core words it once, and the terminal and the page show
-  it alike. Once one is written, the local view is shown again with it, and the judgement is offered again on that
-  view: one given before, from step 1 or before a hold was turned into a defeater, is not recorded.
+  it alike.
+- Once one is written, the page is read again, and nothing is offered until the page with the defeater has
+  arrived — also while a reading fails, which is said as any failed reading is. The local view is then shown
+  with it, and the judgement is offered again on that view: one given before, from step 1 or before a hold was
+  turned into a defeater, is not recorded.
+- While the node takes no record as the project reads now, the form says so, offers no Write defeater, and
+  keeps what was typed. While the form is open, a hold that goes meanwhile moves the steps nowhere: they go on
+  once the form is closed.
 - The answer to the write names the defeater written and the records, as it names the records of every
   decision.
 

@@ -1,7 +1,7 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { useMemo, useState } from 'react'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { useEffect, useMemo, useState } from 'react'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { HoldData } from '../generated/HoldData'
@@ -56,9 +56,24 @@ function hold(comment: string): HoldData {
   }
 }
 
-function Harness({ pages }: { pages: readonly Snapshot[] }) {
+/** A reading of the page that fails: the page before it stays. */
+const FAILS = 'fails'
+
+/**
+ * The surface over `pages`: each reading — asked for, or on the window
+ * coming back into focus — moves on to the next, and stays on the last. A
+ * reading that `FAILS` keeps the page before it and is counted.
+ */
+function Harness({ pages }: { pages: ReadonlyArray<Snapshot | typeof FAILS> }) {
   const [index, setIndex] = useState(0)
-  const shown = pages[Math.min(index, pages.length - 1)]!
+  useEffect(() => {
+    const focused = () => setIndex((last) => last + 1)
+    window.addEventListener('focus', focused)
+    return () => window.removeEventListener('focus', focused)
+  }, [])
+  const read = pages.slice(0, Math.min(index, pages.length - 1) + 1)
+  const shown = read.filter((each): each is Snapshot => each !== FAILS).at(-1)!
+  const failedReads = read.filter((each) => each === FAILS).length
   const nodes = useMemo(() => viewOf(shown).nodes, [shown])
   return (
     <MemoryRouter initialEntries={['/review/leaf']}>
@@ -71,12 +86,19 @@ function Harness({ pages }: { pages: readonly Snapshot[] }) {
               nodes={nodes}
               reviewer={reviewer}
               onReload={() => setIndex((last) => last + 1)}
+              failedReads={failedReads}
             />
           }
         />
       </Routes>
+      <Where />
     </MemoryRouter>
   )
+}
+
+/** Where the router is, for a test to read. */
+function Where() {
+  return <p data-testid="where">{useLocation().pathname}</p>
 }
 
 /** The server's answers, one for each request in turn. */
@@ -287,6 +309,87 @@ describe('a defeater written from the review', () => {
     const preview = screen.getByRole('region', { name: 'Preview' })
     await waitFor(() => expect(preview.textContent).toContain(payload.split('\n')[0]))
     expectInert(preview)
+  })
+
+  test('offers no judgement until the page with the defeater is read, also when a reading fails', async () => {
+    // Arrange: the first reading after the write fails; the next has the
+    // defeater, with another hash for the leaf.
+    const user = userEvent.setup()
+    const fetcher = answers(WROTE, RECORDED)
+    const before = page(FIRST)
+    render(<Harness pages={[before, FAILS, page(AFTER), page(AFTER)]} />)
+    await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
+    await user.type(screen.getByLabelText('Id of the defeater'), 'overreach')
+    await user.type(screen.getByLabelText('Text'), 'more')
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Write defeater' }))
+
+    // Assert: the reading is waited for; nothing is offered on the view
+    // without the defeater.
+    expect(await screen.findByText('Wrote defeater fiat:overreach on fiat:leaf.')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Reading the project again' })).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Judgement' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
+
+    // The window comes back, the page is read, and the judgement is on it.
+    window.dispatchEvent(new Event('focus'))
+    await user.click(await screen.findByRole('button', { name: 'Accept' }))
+    await screen.findByText('Recorded accept of fiat:leaf.')
+    expect((sentAll(fetcher)[1] as { view_hash: string }).view_hash).toBe(AFTER)
+  })
+
+  test('keeps the form and what was typed, and writes nothing, while the node takes no record', async () => {
+    // Arrange: read again after a refusal, the leaf has no view hash: the
+    // evidence it rests on is gone.
+    const user = userEvent.setup()
+    const fetcher = answers({ outcome: 'refused', message: 'the id `doubt` is taken' })
+    const blocked = page(FIRST)
+    find(blocked, 'leaf').view_hash = null
+    find(blocked, 'leaf').review = {
+      state: 'blocked',
+      reason: { cause: 'missing_evidence', target: 'mass-test' },
+      held_by: [],
+    }
+    render(<Harness pages={[page(FIRST), blocked]} />)
+    await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
+    await user.type(screen.getByLabelText('Id of the defeater'), 'doubt')
+    await user.type(screen.getByLabelText('Text'), 'again')
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Write defeater' }))
+
+    // Assert
+    expect(
+      await screen.findByText('fiat:leaf takes no decision now: no imported test evidence provides `mass-test`'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Write defeater' })).toBeDisabled()
+    expect(screen.getByLabelText('Text')).toHaveValue('again')
+    expect(fetcher).toHaveBeenCalledTimes(1)
+  })
+
+  test('keeps a defeater being written from a hold when the hold goes meanwhile', async () => {
+    // Arrange: the only hold on the leaf is released by someone else while
+    // the form is open.
+    const user = userEvent.setup()
+    answers()
+    render(<Harness pages={[page(FIRST, [hold('the ground is not given')]), page(FIRST)]} />)
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+    await user.click(screen.getByRole('button', { name: 'Turn into defeater' }))
+    await user.type(screen.getByLabelText('Id of the defeater'), 'overreach')
+
+    // Act: the window comes back, and the page read has no hold.
+    window.dispatchEvent(new Event('focus'))
+    await new Promise((settle) => setTimeout(settle, 20))
+
+    // Assert: the form and the draft stay, on the same target.
+    expect(screen.getByRole('group', { name: 'Turn into defeater' })).toBeInTheDocument()
+    expect(screen.getByLabelText('Id of the defeater')).toHaveValue('overreach')
+    expect(screen.getByTestId('where')).toHaveTextContent('/review/leaf')
+
+    // Closed, the steps go on.
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.getByTestId('where')).toHaveTextContent('/review/doubt'))
   })
 
   test('a defeater of a node of the con side is an answer', () => {

@@ -37,6 +37,7 @@ import {
   type Judgement,
 } from '../model/format2'
 import { previewText } from '../model/session'
+import { reviewDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
 import { DefeaterForm } from './DefeaterForm'
 import { HoldCard } from './HoldText'
@@ -131,6 +132,15 @@ export function Steps({
   const [writing, setWriting] = useState<{ readonly from: HoldData | null; readonly hash: string | null } | null>(
     null,
   )
+  /**
+   * The page in hand when a defeater was written, read again for it: no
+   * judgement is offered until the page with the defeater arrives, since
+   * one made before would be on the view without it.
+   */
+  const [rereading, setRereading] = useState<Snapshot | null>(null)
+  useEffect(() => {
+    if (rereading !== null && snapshot !== rereading) setRereading(null)
+  }, [rereading, snapshot])
   const heading = useRef<HTMLHeadingElement>(null)
   const writingHeading = useRef<HTMLHeadingElement>(null)
   /** The target as it was named when shown, which stays when the node is gone. */
@@ -190,6 +200,7 @@ export function Steps({
     }
     const raised = (response.defeaters ?? [`fiat:${written.id}`]).join(', ')
     say('recorded', `Wrote defeater ${raised} on ${named}.`)
+    setRereading(snapshot)
     reload()
     setWriting(null)
     if (from) pass(from)
@@ -271,7 +282,9 @@ export function Steps({
 
   // Step 5 follows the last hold, on the page read again for it.
   useEffect(() => {
-    if (step !== 'holds' || hold !== undefined) return
+    // A defeater being written keeps the steps where they are: a hold that
+    // went meanwhile moves nobody on until the form is closed.
+    if (writing !== null || step !== 'holds' || hold !== undefined) return
     if (pending === null) {
       reset()
       moveOn()
@@ -281,7 +294,7 @@ export function Steps({
     failedBefore.current = failedReads
     setStep('confirm')
     reload()
-  }, [step, hold, pending, next, reload, snapshot, failedReads])
+  }, [step, hold, pending, next, reload, snapshot, failedReads, writing])
 
   useEffect(() => {
     if (step !== 'confirm' || awaiting === null) return
@@ -349,7 +362,22 @@ export function Steps({
           onWrite={(written) => raise(written, from)}
           onCancel={() => setWriting(null)}
           resolve={(text) => previewText(PREVIEW_URL, reviewer, text)}
+          {...(node.view_hash === null
+            ? {
+                // The node takes no record as the project reads now: the
+                // form keeps what was typed until it takes one again.
+                blocked: `${named} takes no decision now${node.review?.state === 'blocked' ? `: ${reviewDetail(node.review)}` : ''}`,
+              }
+            : {})}
         />
+      </section>
+    )
+  }
+
+  if (rereading !== null) {
+    return (
+      <section className="steps" aria-label="Reading the project again">
+        <p role="status">Reading the project again…</p>
       </section>
     )
   }

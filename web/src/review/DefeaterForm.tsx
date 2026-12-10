@@ -35,12 +35,24 @@ interface Props {
   readonly onCancel: () => void
   /** Asks the core how a text that may name values would read as a block. */
   readonly resolve?: (text: string) => Promise<Preview>
+  /** Why nothing can be written on the node now; the form keeps what was typed. */
+  readonly blocked?: string
 }
 
 /** How long typing rests before a text that may name values is sent to be read. */
 const SETTLE_MS = 250
 
-export function DefeaterForm({ name, on, initial = '', note, deadlines, onWrite, onCancel, resolve }: Props) {
+export function DefeaterForm({
+  name,
+  on,
+  initial = '',
+  note,
+  deadlines,
+  onWrite,
+  onCancel,
+  resolve,
+  blocked,
+}: Props) {
   const [id, setId] = useState('')
   const [description, setDescription] = useState(initial)
   const [until, setUntil] = useState('')
@@ -154,11 +166,16 @@ export function DefeaterForm({ name, on, initial = '', note, deadlines, onWrite,
           </select>
         </>
       ) : null}
+      {blocked ? (
+        <p className="decision__hint" role="status">
+          {neutralize(blocked)}
+        </p>
+      ) : null}
       <div className="decision__actions">
         <button
           type="button"
           className="button"
-          disabled={busy || named === '' || text === ''}
+          disabled={busy || named === '' || text === '' || blocked !== undefined}
           onClick={() => void write()}
         >
           Write defeater
