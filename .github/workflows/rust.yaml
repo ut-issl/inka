@@ -46,6 +46,7 @@ jobs:
               - 'tests/golden/**'
               - '**/*.inka'
               - '**/inka.toml'
+              - 'web/e2e/fixtures/format-2/**'
               # Generated from, and checked against, the Rust definitions.
               - 'web/src/generated/**'
               - 'web/fixtures/*.page.json'
@@ -173,6 +174,11 @@ jobs:
             ./target/debug/inka fmt --check "$(dirname "${manifest}")" || status=1
           done < <(git ls-files -- 'inka.toml' '*/inka.toml')
           exit "${status}"
+
+      - name: Run inka check on the project of the browser tests of format 2
+        # The browser tests start from it as it is committed, records
+        # included, so it must check on its own: every defeater registered.
+        run: ./target/debug/inka check web/e2e/fixtures/format-2
 
   licenses:
     name: Check dependency licenses

@@ -1,0 +1,997 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { useEffect, useMemo, useState } from 'react'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+
+import type { FailingHold } from '../generated/FailingHold'
+import type { HoldData } from '../generated/HoldData'
+import type { NodeData } from '../generated/NodeData'
+import type { Snapshot } from '../generated/Snapshot'
+import type { StoredView } from '../generated/StoredView'
+import { viewOf } from '../model/view'
+import { defeater, edge, node, snapshot } from '../test/factory'
+import { expectInert, PAYLOADS } from '../test/hostile'
+import { ReviewSurface } from './ReviewSurface'
+
+const reviewer = { approver: 'iwata', key_id: 'iwata', token: 'the-token' }
+const HASH = `sha256:${'0'.repeat(64)}`
+
+/** A page of format 2: the root rests on a leaf and is argued against by a doubt. */
+function format2(): Snapshot {
+  const page = snapshot([
+    node('root', { mode: 'objective', root: true }),
+    node('leaf', { mode: 'fiat' }),
+    node('doubt', { mode: 'fiat' }),
+    edge('root', 'leaf'),
+    defeater('root', 'doubt'),
+  ])
+  for (const each of page.nodes) {
+    each.side = 'pro'
+    each.situation = 'pro'
+    each.holds = []
+  }
+  const doubt = find(page, 'doubt')
+  doubt.side = 'con'
+  doubt.situation = 'con_without_shape'
+  doubt.status = { state: 'defeater_standing', reasons: [] }
+  page.queue = { walk: ['leaf', 'doubt', 'root'], groups: [{ state: 'unapproved', targets: ['leaf', 'doubt', 'root'] }] }
+  return page
+}
+
+function find(page: Snapshot, id: string): NodeData {
+  return page.nodes.find((candidate) => candidate.id === id)!
+}
+
+function stored(description: string): StoredView {
+  return {
+    kind: 'fiat',
+    description,
+    deadline: null,
+    comments: {},
+    supporters: [],
+    defeaters: [],
+    interface_hash: null,
+  }
+}
+
+function hold(id: string, approver: string, comment: string, overrides: Partial<HoldData> = {}): HoldData {
+  return {
+    id,
+    approver,
+    comment,
+    target: 'fiat:leaf',
+    text: stored('the leaf as it was'),
+    abstained: false,
+    tags: [],
+    without_target: false,
+    same_as_now: false,
+    ...overrides,
+  }
+}
+
+function failing(id: string, overrides: Partial<FailingHold> = {}): FailingHold {
+  return {
+    id,
+    approver: 'sato',
+    target: 'objective:gone',
+    comment: 'too strong',
+    in_force_on: [],
+    lost_at: [],
+    side: 'pro',
+    text: stored('the gone claim'),
+    abstained: false,
+    tags: [],
+    without_target: true,
+    destinations: ['leaf', 'root'],
+    ...overrides,
+  }
+}
+
+/** Where the router is, for a test to read. */
+function Where() {
+  const location = useLocation()
+  return <p data-testid="where">{location.pathname}</p>
+}
+
+/** A reading of the page that fails: the page before it stays. */
+const FAILS = 'fails'
+
+/**
+ * The surface over `pages`: each reload — asked for, or on the window coming
+ * back into focus — moves on to the next, and stays on the last. A reading
+ * that `FAILS` keeps the page before it and is counted.
+ */
+function Harness({
+  pages,
+  path,
+  recording,
+}: {
+  pages: ReadonlyArray<Snapshot | typeof FAILS>
+  path: string
+  recording: boolean
+}) {
+  const [index, setIndex] = useState(0)
+  useEffect(() => {
+    const focused = () => setIndex((last) => last + 1)
+    window.addEventListener('focus', focused)
+    return () => window.removeEventListener('focus', focused)
+  }, [])
+  const read = pages.slice(0, Math.min(index, pages.length - 1) + 1)
+  const page = read.filter((each): each is Snapshot => each !== FAILS).at(-1)!
+  const failedReads = read.filter((each) => each === FAILS).length
+  const nodes = useMemo(() => viewOf(page).nodes, [page])
+  const surface = (
+    <ReviewSurface
+      snapshot={page}
+      nodes={nodes}
+      reviewer={recording ? reviewer : null}
+      onReload={() => setIndex((last) => last + 1)}
+      failedReads={failedReads}
+    />
+  )
+  return (
+    <MemoryRouter initialEntries={[path]}>
+      <Where />
+      <Routes>
+        <Route path="/review/hold/:hold" element={surface} />
+        <Route path="/review/:id?" element={surface} />
+      </Routes>
+    </MemoryRouter>
+  )
+}
+
+function renderAt(path: string, pages: Snapshot | ReadonlyArray<Snapshot | typeof FAILS>, recording = true) {
+  render(<Harness pages={Array.isArray(pages) ? pages : [pages as Snapshot]} path={path} recording={recording} />)
+}
+
+function answer(body: unknown = { outcome: 'recorded' }) {
+  const fetcher = vi.fn().mockImplementation(() => Promise.resolve(Response.json(body)))
+  vi.stubGlobal('fetch', fetcher)
+  return fetcher
+}
+
+/** Answers each request in turn with the next of `bodies`. */
+function answers(...bodies: unknown[]) {
+  const fetcher = vi.fn()
+  for (const body of bodies) fetcher.mockImplementationOnce(() => Promise.resolve(Response.json(body)))
+  vi.stubGlobal('fetch', fetcher)
+  return fetcher
+}
+
+/** Holds every request until the test lets the answer through. */
+function heldAnswer(body: unknown = { outcome: 'recorded' }) {
+  let let_through: () => void = () => {}
+  const fetcher = vi.fn(
+    () =>
+      new Promise<Response>((settle) => {
+        let_through = () => settle(Response.json(body))
+      }),
+  )
+  vi.stubGlobal('fetch', fetcher)
+  return { fetcher, answer: () => let_through() }
+}
+
+const NEEDS_REASON = {
+  outcome: 'refused',
+  message: '`iwata` already has a record on `leaf` as it reads now: a further record must say why, a comment is required',
+  comment_required: true,
+}
+
+function sentAll(fetcher: ReturnType<typeof vi.fn>): unknown[] {
+  return fetcher.mock.calls.map((call) => JSON.parse((call as [string, RequestInit])[1].body as string) as unknown)
+}
+
+function where(): string {
+  return screen.getByTestId('where').textContent ?? ''
+}
+
+afterEach(() => vi.unstubAllGlobals())
+
+describe('the review of a project of format 2', () => {
+  test.each([
+    ['pro', ['Accept', 'Place hold', 'Abstain']],
+    ['con_without_shape', ['Place hold', 'Abstain']],
+    ['con_with_shape', ['Mark resolved', 'Not resolved', 'Abstain']],
+  ] as const)('a node in the situation %s offers the words of that situation', (situation, offered) => {
+    const page = format2()
+    find(page, 'leaf').situation = situation
+    renderAt('/review/leaf', page)
+
+    const decision = screen.getByRole('group', { name: 'Decision' })
+    expect(within(decision).getAllByRole('button').map((button) => button.textContent)).toEqual([
+      ...offered,
+      'Skip judgement',
+      'Skip target',
+    ])
+  })
+
+  test('the header names the side and the status by the words of a review', () => {
+    const page = format2()
+    find(page, 'leaf').status = {
+      state: 'blamed',
+      reasons: [{ cause: 'on_hold', by: 'sato', comment: 'no', target: 'fiat:leaf' }],
+    }
+    renderAt('/review/doubt', page)
+    const header = screen.getByRole('article').querySelector('header')!
+    expect(header).toHaveTextContent('con')
+    expect(header).toHaveTextContent('Defeater standing')
+
+    // The root lists the leaf under `supporters:`, and the leaf on hold is named so.
+    renderAt('/review/root', page)
+    const lists = screen.getAllByRole('list', { name: 'supporters' })
+    expect(lists.length).toBeGreaterThan(0)
+    expect(within(lists[0]!).getByText('On hold')).toBeInTheDocument()
+  })
+
+  test('takes the judgement, then each hold, and records the accept once every hold is released', async () => {
+    // Arrange: two holds of others on the leaf; the page after each release,
+    // and the one read again before the accept.
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const first = format2()
+    find(first, 'leaf').holds = [
+      hold('sha256:aa', 'sato', 'not given'),
+      hold('sha256:bb', 'abe', 'too strong', { same_as_now: true }),
+    ]
+    const afterOne = format2()
+    find(afterOne, 'leaf').holds = [hold('sha256:bb', 'abe', 'too strong', { same_as_now: true })]
+    const afterBoth = format2()
+    const readAgain = format2()
+    renderAt('/review/leaf', [first, afterOne, afterBoth, readAgain])
+
+    // Act: step 1, Accept. Nothing is sent yet.
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    expect(fetcher).not.toHaveBeenCalled()
+
+    // Steps 3 and 4: the first hold, with who, why and the text as it was.
+    const firstHold = screen.getByRole('region', { name: 'A hold in force on the node' })
+    expect(firstHold).toHaveTextContent('by sato on fiat:leaf: not given')
+    expect(firstHold).toHaveTextContent('the leaf as it was')
+    expect(within(firstHold).getByRole('heading', { name: /Hold 1 of 2/ })).toHaveFocus()
+    const release = within(firstHold).getByRole('button', { name: 'Release hold' })
+    expect(release).toBeDisabled()
+    await user.type(within(firstHold).getByLabelText('Comment'), 'it is given')
+    await user.click(release)
+
+    // The second hold: placed on the text the node has now, which is said
+    // once; its heading has the keyboard, as the first's had.
+    const second = await screen.findByText('by abe on fiat:leaf: too strong')
+    expect(screen.getByRole('heading', { name: /in force on fiat:leaf/ })).toHaveFocus()
+    expect(screen.getByText('It was placed on the text the node has now, shown above.')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Comment'), 'it is not')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+    expect(second).not.toBeInTheDocument()
+
+    // Step 5: the accept, on the view of step 1 and its side.
+    await screen.findByText('Recorded accept of fiat:leaf.')
+    expect(sentAll(fetcher)).toEqual([
+      { target: null, view_hash: null, decision: { label: 'release', hold: 'sha256:aa', comment: 'it is given' } },
+      { target: null, view_hash: null, decision: { label: 'release', hold: 'sha256:bb', comment: 'it is not' } },
+      { target: 'leaf', view_hash: HASH, side: 'pro', decision: { label: 'approve', comment: null } },
+    ])
+    // And the walk moves on, with nothing said of a judgement left behind.
+    await waitFor(() => expect(where()).toBe('/review/doubt'))
+    expect(screen.queryByText(/was not recorded/)).not.toBeInTheDocument()
+  })
+
+  test('asks for a reason when the accept after a release needs one, and sends it again with it', async () => {
+    // Arrange: the release of a hold on the text the node has now is a
+    // record of the reviewer's own on it, so the accept that follows must
+    // say why, as `inka review` asks it to.
+    const user = userEvent.setup()
+    const needsReason = {
+      outcome: 'refused',
+      message: '`iwata` already has a record on `leaf` as it reads now: a further record must say why, a comment is required',
+      comment_required: true,
+    }
+    const fetcher = vi.fn()
+    for (const body of [{ outcome: 'recorded', records: ['sha256:rel'] }, needsReason, { outcome: 'recorded', records: ['sha256:acc'] }]) {
+      fetcher.mockImplementationOnce(() => Promise.resolve(Response.json(body)))
+    }
+    vi.stubGlobal('fetch', fetcher)
+    const first = format2()
+    find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given', { same_as_now: true })]
+    const afterRelease = format2()
+    renderAt('/review/leaf', [first, afterRelease, structuredClone(afterRelease)])
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.type(screen.getByLabelText('Comment'), 'it is given')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+
+    // Assert: the refusal is shown, and the accept waits for its reason.
+    const asked = await screen.findByRole('region', { name: 'A reason is needed' })
+    expect(asked).toHaveTextContent('a further record must say why')
+    expect(within(asked).getByRole('button', { name: 'Accept' })).toBeDisabled()
+    await user.type(within(asked).getByLabelText('Comment'), 'checked with sato')
+    await user.click(within(asked).getByRole('button', { name: 'Accept' }))
+
+    await screen.findByText('Recorded accept of fiat:leaf.')
+    expect(sentAll(fetcher).map((body) => (body as { decision: unknown }).decision)).toEqual([
+      { label: 'release', hold: 'sha256:aa', comment: 'it is given' },
+      { label: 'approve', comment: null },
+      { label: 'approve', comment: 'checked with sato' },
+    ])
+  })
+
+  test('records no accept while a hold is left in place, and says so', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const page = format2()
+    find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    // The page read again is a new reading of the same project.
+    renderAt('/review/leaf', [page, structuredClone(page)])
+
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.click(screen.getByRole('button', { name: 'Skip hold' }))
+
+    expect(await screen.findByText('no accept recorded: 1 hold remains on fiat:leaf')).toBeInTheDocument()
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  test('records no accept on a target that is gone by step 5, and says so', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const page = format2()
+    find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    const gone = format2()
+    gone.nodes = gone.nodes.filter((candidate) => candidate.id !== 'leaf')
+    renderAt('/review/leaf', [page, gone, structuredClone(gone)])
+
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.type(screen.getByLabelText('Comment'), 'given')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+
+    expect(await screen.findByText('no accept recorded: fiat:leaf is no longer in the argument')).toBeInTheDocument()
+    expect(sentAll(fetcher)).toHaveLength(1)
+  })
+
+  test('records a hold at once, with its reason, and leaves out the hold just placed', async () => {
+    const user = userEvent.setup()
+    // The server names the record it wrote.
+    const fetcher = answer({ outcome: 'recorded', records: ['sha256:new'] })
+    const before = format2()
+    const after = format2()
+    // The page read after the record has the reviewer's own new hold.
+    find(after, 'leaf').holds = [hold('sha256:new', 'iwata', 'not shown')]
+    renderAt('/review/leaf', [before, after])
+
+    expect(screen.getByRole('button', { name: 'Place hold' })).toBeDisabled()
+    await user.type(screen.getByLabelText('Comment'), 'not shown')
+    await user.click(screen.getByRole('button', { name: 'Place hold' }))
+
+    await screen.findByText('Recorded place hold of fiat:leaf.')
+    expect(sentAll(fetcher)).toEqual([
+      { target: 'leaf', view_hash: HASH, side: 'pro', decision: { label: 'decline', comment: 'not shown' } },
+    ])
+    expect(screen.queryByRole('region', { name: 'A hold in force on the node' })).not.toBeInTheDocument()
+    await waitFor(() => expect(where()).toBe('/review/doubt'))
+  })
+
+  test('an abstain on a hold is recorded about the hold, and names no node', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const page = format2()
+    find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    renderAt('/review/leaf', page)
+
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+    await user.click(screen.getByRole('button', { name: 'Abstain' }))
+
+    await screen.findByText('Recorded abstain on sha256:aa (on fiat:leaf).')
+    expect(sentAll(fetcher)).toEqual([
+      { target: null, view_hash: null, decision: { label: 'abstain', hold: 'sha256:aa', comment: null } },
+    ])
+  })
+
+  test('a target the reviewer has judged offers Change decision, which asks for the reason', async () => {
+    const user = userEvent.setup()
+    answer()
+    const page = format2()
+    find(page, 'leaf').own = { label: 'accept', comment: 'fine' }
+    renderAt('/review/leaf', page)
+
+    expect(screen.getByText('your judgement: accept — fine')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Change decision' }))
+
+    for (const name of ['Accept', 'Place hold', 'Abstain']) {
+      expect(screen.getByRole('button', { name })).toBeDisabled()
+    }
+    await user.type(screen.getByLabelText('Comment'), 'on second thought')
+    expect(screen.getByRole('button', { name: 'Abstain' })).toBeEnabled()
+  })
+
+  test('says before and after a release what is left on a defeater that stands', async () => {
+    const user = userEvent.setup()
+    answer()
+    const page = format2()
+    find(page, 'doubt').holds = [
+      hold('sha256:aa', 'sato', 'raised', { target: 'fiat:doubt' }),
+      hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt' }),
+    ]
+    const after = format2()
+    find(after, 'doubt').holds = [hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt' })]
+
+    const none = format2()
+    renderAt('/review/doubt', [page, after, none])
+
+    expect(screen.getByText(/2 holds remain on fiat:doubt: by sato, abe/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+    expect(screen.getByText('released, 1 hold would remain on fiat:doubt: by abe')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Comment'), 'answered')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+
+    // After the first release, abe's hold remains, and the page read after
+    // it says so.
+    const held = await screen.findByRole('region', { name: 'A hold in force on the node' })
+    expect(held).toHaveTextContent('by abe on fiat:doubt: raised too')
+    const outcome = await screen.findByRole('status')
+    await waitFor(() => expect(outcome).toHaveTextContent('1 hold remains on fiat:doubt: by abe'))
+
+    // After the last, none remains, which is said and stays said as the walk moves on.
+    await user.type(within(held).getByLabelText('Comment'), 'answered too')
+    await user.click(within(held).getByRole('button', { name: 'Release hold' }))
+    await waitFor(() => expect(where()).toBe('/review/root'))
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('no hold remains on fiat:doubt: it can be removed'),
+    )
+  })
+
+  test('says what a release would leave without counting a hold already released on this visit', async () => {
+    // Arrange: the page in hand still lists the hold just released.
+    const user = userEvent.setup()
+    answer()
+    const page = format2()
+    find(page, 'doubt').holds = [
+      hold('sha256:aa', 'sato', 'raised', { target: 'fiat:doubt' }),
+      hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt' }),
+    ]
+    renderAt('/review/doubt', page)
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+
+    // Act
+    await user.type(screen.getByLabelText('Comment'), 'answered')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+
+    // Assert
+    await screen.findByText('by abe on fiat:doubt: raised too')
+    expect(screen.getByText('released, no hold would remain on fiat:doubt: it could be removed')).toBeInTheDocument()
+  })
+
+  test('a judgement left waiting is dropped when the target is left, and that is said', async () => {
+    const user = userEvent.setup()
+    answer()
+    const page = format2()
+    find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    renderAt('/review/leaf', page)
+
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.click(within(screen.getByRole('navigation', { name: 'Review queue' })).getByText('doubt'))
+
+    expect(
+      await screen.findByText(
+        'The accept of fiat:leaf was not recorded: the target was left before every hold on it was dealt with.',
+      ),
+    ).toBeInTheDocument()
+  })
+
+  test('starts with a hold that fails the overall result, and goes on to the queue after an abstain', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff')]
+    const after = format2()
+    after.failing_holds = [failing('sha256:ff', { abstained: true })]
+    renderAt('/review', [page, after])
+
+    expect(where()).toBe('/review/hold/sha256%3Aff')
+    const screenOfIt = screen.getByRole('region', { name: 'Hold without a target' })
+    expect(screenOfIt).toHaveTextContent('by sato on objective:gone: too strong')
+    expect(screenOfIt).toHaveTextContent('the gone claim')
+    const offered = within(screenOfIt).getByRole('group', { name: 'Decision' })
+    expect(within(offered).getAllByRole('button').map((button) => button.textContent)).toEqual([
+      'Release hold',
+      'Abstain',
+      'Reattach hold',
+      'Skip',
+    ])
+
+    await user.click(within(screenOfIt).getByRole('button', { name: 'Abstain' }))
+
+    await screen.findByText('Recorded abstain on sha256:ff.')
+    expect(sentAll(fetcher)).toEqual([
+      { target: null, view_hash: null, decision: { label: 'abstain', hold: 'sha256:ff', comment: null } },
+    ])
+    await waitFor(() => expect(where()).toBe('/review/leaf'))
+    // The hold is still listed, as one the reviewer abstained on.
+    const listed = screen.getByRole('alert', { name: 'Holds that fail the overall result' })
+    expect(listed).toHaveTextContent('(you abstained on it)')
+  })
+
+  test('reattaches a hold only to a node the page offers for it', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { destinations: ['leaf'] })]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    await user.click(screen.getByRole('button', { name: 'Reattach hold' }))
+    const offered = screen.getByRole('list', { name: 'Nodes it can be reattached to' })
+    expect(within(offered).getAllByRole('radio')).toHaveLength(1)
+    await user.click(within(offered).getByRole('radio'))
+    await user.click(screen.getByRole('button', { name: 'Reattach hold to fiat:leaf' }))
+
+    await screen.findByText('Recorded reattach of sha256:ff to fiat:leaf.')
+    expect(sentAll(fetcher)).toEqual([
+      { target: 'leaf', view_hash: HASH, side: 'pro', decision: { label: 'reattach', hold: 'sha256:ff', comment: null } },
+    ])
+  })
+
+  test("a hold of the reviewer's own placed before is taken up like any other", async () => {
+    const user = userEvent.setup()
+    answer({ outcome: 'recorded', records: ['sha256:new'] })
+    const before = format2()
+    find(before, 'leaf').holds = [hold('sha256:old', 'iwata', 'placed last week')]
+    const after = format2()
+    find(after, 'leaf').holds = [
+      hold('sha256:old', 'iwata', 'placed last week'),
+      hold('sha256:new', 'iwata', 'not shown'),
+    ]
+    renderAt('/review/leaf', [before, after])
+
+    await user.type(screen.getByLabelText('Comment'), 'not shown')
+    await user.click(screen.getByRole('button', { name: 'Place hold' }))
+
+    const held = await screen.findByRole('region', { name: 'A hold in force on the node' })
+    expect(held).toHaveTextContent('by iwata on fiat:leaf: placed last week')
+    expect(held).not.toHaveTextContent('not shown')
+  })
+
+  test('a comment typed for a release goes with the hold to a reattachment, and back', async () => {
+    const user = userEvent.setup()
+    answer()
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff')]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    await user.type(screen.getByLabelText('Comment'), 'it belongs on the leaf')
+    await user.click(screen.getByRole('button', { name: 'Reattach hold' }))
+    expect(screen.getByLabelText('Comment')).toHaveValue('it belongs on the leaf')
+    await user.type(screen.getByLabelText('Comment'), ' after all')
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByLabelText('Comment')).toHaveValue('it belongs on the leaf after all')
+  })
+
+  test('a hold the reviewer abstained on, opened, still takes its operations and says so', () => {
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { abstained: true })]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    expect(screen.getByText('You abstained on it: it stays listed while it stands.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Release hold' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reattach hold' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Abstain' })).toBeInTheDocument()
+  })
+
+  test('opens the first target at its own address, and keeps it while a page read meanwhile drops it from the walk', async () => {
+    // Arrange: the leaf leaves the walk once its hold is released.
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const first = format2()
+    find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    const afterRelease = format2()
+    afterRelease.queue = { walk: ['doubt', 'root'], groups: [{ state: 'unapproved', targets: ['doubt', 'root'] }] }
+    renderAt('/review', [first, afterRelease, structuredClone(afterRelease)])
+    await waitFor(() => expect(where()).toBe('/review/leaf'))
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.type(screen.getByLabelText('Comment'), 'given')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+
+    // Assert: the accept is the leaf's, as judged.
+    await screen.findByText('Recorded accept of fiat:leaf.')
+    expect(sentAll(fetcher).at(-1)).toEqual({
+      target: 'leaf',
+      view_hash: HASH,
+      side: 'pro',
+      decision: { label: 'approve', comment: null },
+    })
+  })
+
+  test.each([
+    ['the reason is not given', NEEDS_REASON, true],
+    ['the request fails', { outcome: 'failed', message: 'the disk is full' }, false],
+  ])('offers the judgement again when the accept is not recorded because %s', async (_why, refusal, asksForReason) => {
+    // Arrange
+    const user = userEvent.setup()
+    const fetcher = answers({ outcome: 'recorded' }, refusal)
+    const first = format2()
+    find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    const afterRelease = format2()
+    renderAt('/review/leaf', [first, afterRelease, structuredClone(afterRelease)])
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.type(screen.getByLabelText('Comment'), 'given')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+    if (asksForReason) {
+      const asked = await screen.findByRole('region', { name: 'A reason is needed' })
+      await user.click(within(asked).getByRole('button', { name: 'Record nothing' }))
+    }
+
+    // Assert: what was said stays, the judgement is offered again, and
+    // nothing is sent again or moved on from.
+    await screen.findByText(`Nothing was recorded: ${refusal.message}`)
+    const judgement = await screen.findByRole('region', { name: 'Judgement' })
+    expect(within(judgement).getByRole('button', { name: 'Accept' })).toBeEnabled()
+    expect(screen.queryByText(/Reading the project again/)).not.toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent(`Nothing was recorded: ${refusal.message}`)
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(where()).toBe('/review/leaf')
+  })
+
+  test('moves nobody on when a write finishes after its target was left', async () => {
+    // Arrange: the accept is sent once the page is read again, and its
+    // answer held back.
+    const user = userEvent.setup()
+    const { fetcher, answer: letThrough } = heldAnswer()
+    const page = format2()
+    renderAt('/review/leaf', [page, structuredClone(page)])
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(1))
+
+    // Act: the reviewer opens another target, then the answer comes.
+    await user.click(within(screen.getByRole('navigation', { name: 'Review queue' })).getByText('root'))
+    await waitFor(() => expect(where()).toBe('/review/root'))
+    letThrough()
+
+    // Assert: it is said, and the reviewer stays where they went.
+    await screen.findByText('Recorded accept of fiat:leaf.')
+    // A move on would be made with the answer; time is given for one to land.
+    await new Promise((settle) => setTimeout(settle, 50))
+    expect(where()).toBe('/review/root')
+  })
+
+  test('moves nobody on when a write about a hold finishes after its screen was left', async () => {
+    const user = userEvent.setup()
+    const { answer: letThrough } = heldAnswer()
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff')]
+    renderAt('/review/hold/sha256%3Aff', page)
+    await user.click(screen.getByRole('button', { name: 'Abstain' }))
+
+    await user.click(within(screen.getByRole('navigation', { name: 'Review queue' })).getByText('root'))
+    await waitFor(() => expect(where()).toBe('/review/root'))
+    letThrough()
+
+    await screen.findByText('Recorded abstain on sha256:ff.')
+    // A move on would be made with the answer; time is given for one to land.
+    await new Promise((settle) => setTimeout(settle, 50))
+    expect(where()).toBe('/review/root')
+  })
+
+  test('goes through the holds that fail the overall result in order, and on to the first target', async () => {
+    const user = userEvent.setup()
+    answer()
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff'), failing('sha256:gg', { comment: 'too weak' })]
+    renderAt('/review', page)
+    await waitFor(() => expect(where()).toBe('/review/hold/sha256%3Aff'))
+
+    await user.click(screen.getByRole('button', { name: 'Skip' }))
+    await waitFor(() => expect(where()).toBe('/review/hold/sha256%3Agg'))
+    await user.click(screen.getByRole('button', { name: 'Skip' }))
+
+    await waitFor(() => expect(where()).toBe('/review/leaf'))
+    // Both are still listed.
+    expect(screen.getByRole('alert', { name: 'Holds that fail the overall result' })).toHaveTextContent('2 holds fail')
+  })
+
+  test('asks for the reason an abstain on a hold of the reviewer\'s own needs, and sends it again with it', async () => {
+    // Arrange
+    const user = userEvent.setup()
+    const fetcher = answers(NEEDS_REASON, { outcome: 'recorded' })
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { approver: 'iwata' })]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Abstain' }))
+    const asked = await screen.findByRole('region', { name: 'A reason is needed' })
+    expect(within(asked).getByRole('heading', { name: 'A reason is needed' })).toHaveFocus()
+    await user.type(within(asked).getByLabelText('Comment'), 'it is mine')
+    await user.click(within(asked).getByRole('button', { name: 'Abstain' }))
+
+    // Assert
+    await screen.findByText('Recorded abstain on sha256:ff.')
+    expect(sentAll(fetcher)).toEqual([
+      { target: null, view_hash: null, decision: { label: 'abstain', hold: 'sha256:ff', comment: null } },
+      { target: null, view_hash: null, decision: { label: 'abstain', hold: 'sha256:ff', comment: 'it is mine' } },
+    ])
+  })
+
+  test('holds the prompt of the reason, and offers nothing else, until the abstain sent again with it is answered', async () => {
+    // Arrange: the abstain needs a reason; the one sent with it is held back.
+    const user = userEvent.setup()
+    let letThrough: () => void = () => {}
+    const fetcher = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve(Response.json(NEEDS_REASON)))
+      .mockImplementationOnce(
+        () =>
+          new Promise<Response>((settle) => {
+            letThrough = () => settle(Response.json({ outcome: 'recorded' }))
+          }),
+      )
+    vi.stubGlobal('fetch', fetcher)
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { approver: 'iwata' })]
+    renderAt('/review/hold/sha256%3Aff', page)
+    await user.click(screen.getByRole('button', { name: 'Abstain' }))
+    const asked = await screen.findByRole('region', { name: 'A reason is needed' })
+    await user.type(within(asked).getByLabelText('Comment'), 'it is mine')
+
+    // Act
+    await user.click(within(asked).getByRole('button', { name: 'Abstain' }))
+
+    // Assert: while the answer is awaited, the prompt stays with its
+    // controls held, and no other operation on the hold is offered.
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+    expect(screen.getByRole('region', { name: 'A reason is needed' })).toBeInTheDocument()
+    for (const button of within(asked).getAllByRole('button')) expect(button).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Release hold' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Reattach hold' })).not.toBeInTheDocument()
+    letThrough()
+    await screen.findByText('Recorded abstain on sha256:ff.')
+    expect(fetcher).toHaveBeenCalledTimes(2)
+  })
+
+  test('records nothing more about a hold when the reason asked for is not given', async () => {
+    const user = userEvent.setup()
+    const fetcher = answers(NEEDS_REASON)
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { approver: 'iwata' })]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    await user.click(screen.getByRole('button', { name: 'Abstain' }))
+    await user.click(await screen.findByRole('button', { name: 'Record nothing' }))
+
+    expect(await screen.findByRole('group', { name: 'Decision' })).toBeInTheDocument()
+    expect(screen.getByText(/Nothing was recorded: .*a further record must say why/)).toBeInTheDocument()
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(where()).toBe('/review/hold/sha256%3Aff')
+  })
+
+  test('reattaches a hold on the node as it read when chosen, and asks for a new choice once it reads otherwise', async () => {
+    // Arrange: the leaf is edited while the window is elsewhere; later it is
+    // no longer offered.
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const EDITED = `sha256:${'1'.repeat(64)}`
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { destinations: ['leaf', 'root'] })]
+    const edited = structuredClone(page)
+    find(edited, 'leaf').view_hash = EDITED
+    renderAt('/review/hold/sha256%3Aff', [page, edited])
+    await user.click(screen.getByRole('button', { name: 'Reattach hold' }))
+    const offered = () => screen.getByRole('list', { name: 'Nodes it can be reattached to' })
+    await user.click(within(offered()).getByRole('radio', { name: /fiat:leaf/ }))
+
+    // A search that hides the choice does not undo it.
+    await user.type(screen.getByLabelText('Find a node by id or description'), 'root')
+    expect(screen.getByRole('button', { name: 'Reattach hold to fiat:leaf' })).toBeEnabled()
+    await user.clear(screen.getByLabelText('Find a node by id or description'))
+
+    // Act: the page is read again, with the leaf edited.
+    window.dispatchEvent(new Event('focus'))
+
+    // Assert: the choice is to be made again, which is said, and is then
+    // recorded on the leaf as it reads now.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reattach hold' })).toBeDisabled())
+    expect(within(offered()).getByRole('radio', { name: /fiat:leaf/ })).not.toBeChecked()
+    const said = 'fiat:leaf reads differently now, or is no longer offered: choose again.'
+    expect(screen.getByText(said)).toBeInTheDocument()
+    await user.click(within(offered()).getByRole('radio', { name: /fiat:leaf/ }))
+    expect(screen.queryByText(said)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Reattach hold to fiat:leaf' }))
+    await screen.findByText('Recorded reattach of sha256:ff to fiat:leaf.')
+    expect(sentAll(fetcher)).toEqual([
+      { target: 'leaf', view_hash: EDITED, side: 'pro', decision: { label: 'reattach', hold: 'sha256:ff', comment: null } },
+    ])
+  })
+
+  test('drops the choice of a node to reattach to once the node is no longer offered', async () => {
+    const user = userEvent.setup()
+    answer()
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { destinations: ['leaf', 'root'] })]
+    const moved = structuredClone(page)
+    moved.failing_holds = [failing('sha256:ff', { destinations: ['root'] })]
+    find(moved, 'leaf').side = 'con'
+    renderAt('/review/hold/sha256%3Aff', [page, moved])
+    await user.click(screen.getByRole('button', { name: 'Reattach hold' }))
+    await user.click(screen.getByRole('radio', { name: /fiat:leaf/ }))
+    expect(screen.getByRole('button', { name: 'Reattach hold to fiat:leaf' })).toBeEnabled()
+
+    window.dispatchEvent(new Event('focus'))
+
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Reattach hold' })).toBeDisabled())
+    expect(screen.queryByRole('radio', { name: /fiat:leaf/ })).not.toBeInTheDocument()
+    expect(screen.getByText('fiat:leaf reads differently now, or is no longer offered: choose again.')).toBeInTheDocument()
+  })
+
+  test.each(PAYLOADS)('shows %s as text when the choice of a node to reattach to is dropped', async (_name, payload) => {
+    const user = userEvent.setup()
+    answer()
+    const page = format2()
+    page.nodes.push(snapshot([node(payload, { mode: 'fiat' })]).nodes[0]!)
+    find(page, payload).side = 'pro'
+    page.failing_holds = [failing('sha256:ff', { destinations: [payload] })]
+    const moved = structuredClone(page)
+    moved.failing_holds = [failing('sha256:ff', { destinations: [] })]
+    renderAt('/review/hold/sha256%3Aff', [page, moved])
+    await user.click(screen.getByRole('button', { name: 'Reattach hold' }))
+    await user.click(screen.getByRole('radio'))
+
+    window.dispatchEvent(new Event('focus'))
+
+    const said = await screen.findByText(/reads differently now, or is no longer offered: choose again\./)
+    expectInert(said)
+    expect(said.textContent).toContain(payload.split('\n')[0])
+  })
+
+  test('gives the judgement back when the page cannot be read again before the accept', async () => {
+    // Arrange: the release is recorded; the reading of step 5 fails.
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const first = format2()
+    find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    const afterRelease = format2()
+    renderAt('/review/leaf', [first, afterRelease, FAILS])
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.type(screen.getByLabelText('Comment'), 'given')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+
+    // Assert
+    expect(await screen.findByText('no accept recorded: the project could not be read again')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Judgement' })).getByRole('button', { name: 'Accept' })).toBeEnabled()
+    expect(sentAll(fetcher)).toHaveLength(1)
+    expect(where()).toBe('/review/leaf')
+  })
+
+  test('draws nothing but the reading between the last hold and step 5', async () => {
+    // Arrange: the release is recorded; the accept is never answered.
+    const user = userEvent.setup()
+    const fetcher = vi
+      .fn()
+      .mockImplementationOnce(() => Promise.resolve(Response.json({ outcome: 'recorded' })))
+      .mockImplementation(() => new Promise(() => {}))
+    vi.stubGlobal('fetch', fetcher)
+    const first = format2()
+    find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    const afterRelease = format2()
+    renderAt('/review/leaf', [first, afterRelease, structuredClone(afterRelease)])
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.type(screen.getByLabelText('Comment'), 'given')
+    let judgementDrawn = false
+    const watch = new MutationObserver(() => {
+      if (document.querySelector('[aria-label="Judgement"]')) judgementDrawn = true
+    })
+    watch.observe(document.body, { childList: true, subtree: true })
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+    await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+    await new Promise((settle) => setTimeout(settle, 20))
+    watch.disconnect()
+
+    // Assert
+    expect(judgementDrawn).toBe(false)
+    expect(screen.getByText(/Reading the project again before the accept is recorded/)).toBeInTheDocument()
+  })
+
+  test('a node on neither side says so in its heading', () => {
+    const page = format2()
+    find(page, 'leaf').side = null
+    delete find(page, 'leaf').situation
+    renderAt('/review/leaf', page)
+
+    expect(screen.getByRole('article').querySelector('header')).toHaveTextContent('no side')
+  })
+
+  test('a lost branch is named as a hold that fails the overall result', () => {
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { without_target: false, in_force_on: ['leaf'], lost_at: ['gone'] })]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    expect(screen.getByRole('heading', { name: 'Hold that fails the overall result' })).toBeInTheDocument()
+    expect(screen.getByText('in force on leaf')).toBeInTheDocument()
+  })
+
+  test('a read-only server shows everything, says why it offers nothing, and offers nothing', () => {
+    const page = format2()
+    find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
+    page.failing_holds = [failing('sha256:ff')]
+    renderAt('/review/leaf', page, false)
+
+    expect(screen.getByText('This server was started without --as: it records nothing, and offers no operation.')).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: 'Holds in force' })).toHaveTextContent('the leaf as it was')
+    expect(screen.queryByRole('group', { name: 'Decision' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Accept|Release/ })).not.toBeInTheDocument()
+  })
+
+  test('says which defeaters are not registered', () => {
+    const page = format2()
+    page.unregistered = ['doubt']
+    renderAt('/review/leaf', page)
+
+    expect(screen.getByRole('note')).toHaveTextContent('A defeater is not registered: doubt.')
+  })
+
+  test('shows what changed since the reviewer approved, line by line, below the local view', () => {
+    const page = format2()
+    find(page, 'leaf').changed_since_approved = {
+      description: {
+        before: 'one\ntwo',
+        now: 'one\n2',
+        lines: {
+          kind: 'lines',
+          lines: [
+            { change: 'kept', text: 'one' },
+            { change: 'removed', text: 'two' },
+            { change: 'added', text: '2' },
+          ],
+        },
+      },
+      deadline: { before: null, now: { until: 'M1', promote: null } },
+      comments: [{ anchor: 'block', before: null, now: 'new', lines: { kind: 'too_long', before: 3, now: 4 } }],
+      supporters: { removed: [{ description: 'old', comment: null }], added: [] },
+      defeaters: { removed: [], added: [{ kind: 'fiat', id: 'extra', description: 'more', comment: 'why' }] },
+      interface_hash: null,
+    }
+    renderAt('/review/leaf', page)
+
+    const changed = screen.getByRole('region', { name: 'Changed since you approved it' })
+    expect(changed).toHaveTextContent('- two')
+    expect(changed).toHaveTextContent('until: was none, is now M1')
+    expect(changed).toHaveTextContent('too long to compare line by line: 3 lines before, 4 now')
+    expect(changed).toHaveTextContent('- "old"')
+    expect(changed).toHaveTextContent('+ fiat:extra "more" (comment: why)')
+    const view = screen.getByRole('article')
+    expect(view.compareDocumentPosition(changed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  test.each(PAYLOADS)('shows %s as text wherever a review of format 2 puts it', (_name, payload) => {
+    const page = format2()
+    page.unregistered = [payload]
+    const leaf = find(page, 'leaf')
+    leaf.own = { label: 'accept', comment: payload }
+    leaf.holds = [hold(payload, payload, payload, { target: payload, text: stored(payload) })]
+    leaf.changed_since_approved = {
+      description: { before: payload, now: payload, lines: { kind: 'lines', lines: [{ change: 'added', text: payload }] } },
+      deadline: null,
+      comments: [],
+      supporters: { removed: [{ description: payload, comment: payload }], added: [] },
+      defeaters: { removed: [], added: [] },
+      interface_hash: null,
+    }
+    renderAt('/review/leaf', page, false)
+
+    const main = screen.getByRole('region', { name: 'Review target' })
+    expectInert(main)
+    expect(main.textContent).toContain(payload.split('\n')[0])
+
+    // And on the screen of a hold that fails the overall result.
+    const other = format2()
+    other.failing_holds = [
+      failing(payload, { approver: payload, target: payload, comment: payload, text: stored(payload), lost_at: [payload] }),
+    ]
+    renderAt(`/review/hold/${encodeURIComponent(payload)}`, other, false)
+    for (const region of screen.getAllByRole('region', { name: 'Review target' })) expectInert(region)
+  })
+})

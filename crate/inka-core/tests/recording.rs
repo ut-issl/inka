@@ -1682,6 +1682,7 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
     assert_eq!(
         from_serve,
         DecisionResponse::Refused {
+            comment_required: None,
             message: message.to_owned()
         }
     );

@@ -762,7 +762,7 @@ fn a_decision_from_a_page_is_refused_while_another_approver_s_file_does_not_read
 
     // Assert
     assert!(
-        matches!(&response, DecisionResponse::Refused { message } if message.contains("suzuki.jsonl:1")),
+        matches!(&response, DecisionResponse::Refused { message, .. } if message.contains("suzuki.jsonl:1")),
         "{response:?}"
     );
     assert_eq!(

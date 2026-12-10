@@ -38,6 +38,7 @@ use crate::local::LocalContent;
 use crate::manifest::Format;
 use crate::record::Timestamp;
 use crate::record::v2::{Frontend, Label, RecordId};
+use crate::recording::Refusal;
 use crate::records;
 #[cfg(test)]
 use crate::review::Decision;
@@ -625,7 +626,17 @@ pub enum DecisionResponse {
     Changed,
     /// The decision cannot be recorded as asked — an unknown target, a target
     /// with no hash to name, a decline without a reason. Nothing was written.
-    Refused { message: String },
+    Refused {
+        message: String,
+        /// `true` when the decision was refused only for want of a reason:
+        /// the reviewer already has a record on the target as it reads now,
+        /// and a further one must say why. The same decision with a comment
+        /// can be asked for, as `inka review` asks for one. Left out
+        /// otherwise.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        comment_required: Option<bool>,
+    },
     /// The decision was sound but the record could not be stored.
     Failed { message: String },
 }
@@ -680,7 +691,10 @@ pub fn decide_with<S: Storage>(
     request: DecisionRequest,
     timestamp: Timestamp,
 ) -> DecisionResponse {
-    let refused = |message: String| DecisionResponse::Refused { message };
+    let refused = |message: String| DecisionResponse::Refused {
+        message,
+        comment_required: None,
+    };
     // What is asked, before anything is read: a decision on a node names
     // the node and the hash that was on screen; one about a hold names
     // neither.
@@ -738,6 +752,12 @@ pub fn decide_with<S: Storage>(
         Err(DecideError::Store(error)) => DecisionResponse::Failed {
             message: error.to_string(),
         },
+        Err(error @ DecideError::Refused(Refusal::CommentRequiredAgain { .. })) => {
+            DecisionResponse::Refused {
+                message: error.to_string(),
+                comment_required: Some(true),
+            }
+        }
         Err(error) => refused(error.to_string()),
     }
 }
@@ -2003,7 +2023,7 @@ mod tests {
         let approve = || DecisionData::Approve { comment: None };
         let refusal =
             |request: DecisionRequest| match decide(dir.path(), "iwata", None, request, stamp()) {
-                DecisionResponse::Refused { message } => message,
+                DecisionResponse::Refused { message, .. } => message,
                 other => panic!("expected a refusal, got {other:?}"),
             };
 

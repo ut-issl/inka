@@ -741,7 +741,7 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
         let (response, after) = send(&storage, "alice", target, decision, 2);
         assert_eq!(every_content(&after), before, "a refusal writes nothing");
         match response {
-            DecisionResponse::Refused { message } => message,
+            DecisionResponse::Refused { message, .. } => message,
             other => panic!("expected a refusal, got {other:?}"),
         }
     };
@@ -1134,6 +1134,7 @@ fn a_request_about_a_hold_that_names_a_node_or_a_hash_is_refused_before_anything
         )
     };
     let stray = |field: &str| DecisionResponse::Refused {
+        comment_required: None,
         message: format!("a decision about a hold names no node: `{field}` does not belong in it"),
     };
 
@@ -1663,6 +1664,7 @@ fn a_request_that_states_a_side_and_no_view_hash_is_refused_and_writes_nothing()
     assert_eq!(
         answer,
         DecisionResponse::Refused {
+            comment_required: None,
             message: "a decision on a node names the node and the view hash that was shown"
                 .to_owned()
         }
@@ -1710,6 +1712,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     assert_eq!(
         answer(&reading_of(&reading), &release),
         DecisionResponse::Refused {
+            comment_required: None,
             message: "a decision about a hold names no node: `side` does not belong in it"
                 .to_owned()
         }
@@ -1723,6 +1726,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         assert_eq!(
             answer(&reading, &approval(side)),
             DecisionResponse::Refused {
+                comment_required: None,
                 message: "the side `leaf` was shown on is missing: in a project of format 2 a \
                           decision on a node states the side with the view hash that was shown"
                     .to_owned()
@@ -1741,7 +1745,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         assert!(
             matches!(
                 answer(&reading, &request),
-                DecisionResponse::Refused { message } if message.contains("is missing")
+                DecisionResponse::Refused { message, .. } if message.contains("is missing")
             ),
             "{decision}"
         );
@@ -1772,10 +1776,63 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     assert_eq!(
         answer(&reading, &with_a_side),
         DecisionResponse::Refused {
+            comment_required: None,
             message: "a project of format 1 has no sides: `side` does not belong in a decision \
                       on it"
                 .to_owned()
         }
     );
     assert_eq!(every_content(&reading), every_content(&old));
+}
+
+#[test]
+fn an_accept_after_a_release_on_the_same_text_is_refused_for_want_of_a_reason_and_says_so() {
+    // Arrange: bob holds the leaf as it reads; carol releases the hold,
+    // which is a record of hers on the leaf as it reads.
+    let storage = project(2, ARGUMENT);
+    let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
+    let (released, storage) = send(
+        &storage,
+        "carol",
+        None,
+        DecisionData::Release {
+            hold: placed.id().to_string(),
+            comment: "it is given".to_owned(),
+        },
+        2,
+    );
+    assert!(matches!(released, DecisionResponse::Recorded { .. }));
+
+    // Act
+    let (refused, storage) = send(
+        &storage,
+        "carol",
+        Some("leaf"),
+        DecisionData::Approve { comment: None },
+        3,
+    );
+    let (accepted, _) = send(
+        &storage,
+        "carol",
+        Some("leaf"),
+        DecisionData::Approve {
+            comment: Some("checked".to_owned()),
+        },
+        4,
+    );
+
+    // Assert: the refusal says that a reason is all it wants, and the same
+    // decision with one is recorded.
+    assert!(
+        matches!(
+            &refused,
+            DecisionResponse::Refused { message, comment_required: Some(true) }
+                if message.contains("a further record must say why")
+        ),
+        "{refused:?}"
+    );
+    assert!(
+        matches!(accepted, DecisionResponse::Recorded { .. }),
+        "{accepted:?}"
+    );
 }

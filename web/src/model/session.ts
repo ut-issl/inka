@@ -51,6 +51,22 @@ export async function recordDecision(
     side === null
       ? { target, view_hash: viewHash, decision }
       : { target, view_hash: viewHash, side, decision }
+  return send(url, reviewer, request)
+}
+
+/**
+ * Asks the server to record one decision about a hold that names no node: a
+ * release, or an abstain on the hold. Never throws, as {@link recordDecision}.
+ */
+export async function recordAboutHold(
+  url: string,
+  reviewer: ReviewerSession,
+  decision: DecisionData,
+): Promise<DecisionResponse> {
+  return send(url, reviewer, { target: null, view_hash: null, decision })
+}
+
+async function send(url: string, reviewer: ReviewerSession, request: DecisionRequest): Promise<DecisionResponse> {
   let response: Response
   try {
     response = await fetch(url, {

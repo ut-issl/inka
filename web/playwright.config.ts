@@ -9,15 +9,17 @@ import { defineConfig, devices } from '@playwright/test'
  * here rather than in the jsdom suite, together with the two surfaces end to
  * end.
  *
- * Two pairs of servers run for it, each pair as in development — an
+ * Three pairs of servers run for it, each pair as in development — an
  * `inka serve` and the dev server that forwards `/api` to it:
  *
  * - a read-only pair on the aocs fixture, for everything that only looks;
  * - a recording pair (`--as e2e`) on a throwaway copy of that fixture, for the
  *   tests that record decisions, so nothing they decide is written into the
- *   repository and the read-only tests never see a decision control.
+ *   repository and the read-only tests never see a decision control;
+ * - a recording pair on a throwaway copy of `e2e/fixtures/format-2`, for the
+ *   review of a project of format 2.
  *
- * A fifth server stands alone: an `inka serve` that serves the built bundle
+ * A seventh server stands alone: an `inka serve` that serves the built bundle
  * itself, under the content security policy it sets, on a throwaway copy of
  * `e2e/fixtures/hostile` — a project whose text tries to act in the page. No
  * dev server is in front of it, because what is tested there is what an
@@ -32,15 +34,16 @@ import { defineConfig, devices } from '@playwright/test'
 const READ_ONLY = { serve: 'http://127.0.0.1:8787', frontend: 'http://localhost:5187' }
 const RECORDING = { serve: 'http://127.0.0.1:8788', frontend: 'http://localhost:5188' }
 const HOSTILE = { serve: 'http://127.0.0.1:8789' }
+const FORMAT_2 = { serve: 'http://127.0.0.1:8790', frontend: 'http://localhost:5190' }
 
 /**
  * The dev server in front of one `inka serve`.
  *
  * Vite refuses a second dev server for the same project unless it is told to
- * skip that check, and the two pairs are two dev servers on this project by
+ * skip that check, and the three pairs are three dev servers on this project by
  * design.
  */
-function frontend(pair: typeof READ_ONLY) {
+function frontend(pair: { serve: string; frontend: string }) {
   return {
     command: `npm run dev -- --port ${new URL(pair.frontend).port} --strictPort --bypass-lock`,
     url: pair.frontend,
@@ -61,7 +64,7 @@ export default defineConfig({
   projects: [
     {
       name: 'read-only',
-      testIgnore: /(recording|hostile)\.spec\.ts$/,
+      testIgnore: /(recording|hostile|format-2)\.spec\.ts$/,
       use: { ...devices['Desktop Chrome'], baseURL: READ_ONLY.frontend },
     },
     {
@@ -70,6 +73,13 @@ export default defineConfig({
       // One project, mutated by each decision: its tests run in order.
       fullyParallel: false,
       use: { ...devices['Desktop Chrome'], baseURL: RECORDING.frontend },
+    },
+    {
+      name: 'format-2',
+      testMatch: /format-2\.spec\.ts$/,
+      // One project, mutated by each decision: its tests run in order.
+      fullyParallel: false,
+      use: { ...devices['Desktop Chrome'], baseURL: FORMAT_2.frontend },
     },
     {
       name: 'hostile',
@@ -103,7 +113,15 @@ export default defineConfig({
       timeout: 600_000,
       stdout: 'ignore',
     },
+    {
+      command: 'node e2e/format-2-server.mjs 8790 e2e',
+      url: `${FORMAT_2.serve}/api/page`,
+      reuseExistingServer: false,
+      timeout: 600_000,
+      stdout: 'ignore',
+    },
     frontend(READ_ONLY),
     frontend(RECORDING),
+    frontend(FORMAT_2),
   ],
 })

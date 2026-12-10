@@ -10,4 +10,12 @@ export type DecisionResponse = { "outcome": "recorded",
  * from one that was there before. Left out for a project of format
  * 1, whose answer is spelled as it was.
  */
-records?: Array<string>, } | { "outcome": "changed" } | { "outcome": "refused", message: string, } | { "outcome": "failed", message: string, };
+records?: Array<string>, } | { "outcome": "changed" } | { "outcome": "refused", message: string,
+/**
+ * `true` when the decision was refused only for want of a reason:
+ * the reviewer already has a record on the target as it reads now,
+ * and a further one must say why. The same decision with a comment
+ * can be asked for, as `inka review` asks for one. Left out
+ * otherwise.
+ */
+comment_required?: boolean, } | { "outcome": "failed", message: string, };

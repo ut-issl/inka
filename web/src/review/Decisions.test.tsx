@@ -189,24 +189,6 @@ describe('recording a decision', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Recorded approve of structure:leaf.')
   })
 
-  test('a decision in a project of format 2 states the side the target is shown on', async () => {
-    const user = userEvent.setup()
-    const fetcher = answer({ outcome: 'recorded' })
-    const page = queued()
-    page.nodes.find((candidate) => candidate.id === 'leaf')!.side = 'con'
-    renderAt('/review/leaf', { page })
-
-    await user.click(screen.getByRole('button', { name: 'Approve' }))
-
-    // The server refuses a decision on a node of format 2 without it.
-    expect(sent(fetcher)).toEqual({
-      target: 'leaf',
-      view_hash: `sha256:${'0'.repeat(64)}`,
-      side: 'con',
-      decision: { label: 'approve', comment: null },
-    })
-  })
-
   test('an approval may carry a comment', async () => {
     const user = userEvent.setup()
     const fetcher = answer({ outcome: 'recorded' })

@@ -36,6 +36,122 @@ describe('App', () => {
     expect(screen.getByText('established 0/2')).toBeInTheDocument()
   })
 
+  test('says in one line that a page of format 2 could not be read again, until it is', async () => {
+    // Arrange: read once, then the server cannot be reached, then it can.
+    const built = snapshot([node('a', { mode: 'objective', root: true })])
+    built.nodes[0]!.side = 'pro'
+    const page = { kind: 'argument', ...built }
+    const readings: Array<() => Promise<Response>> = [
+      () => Promise.resolve(Response.json(page)),
+      () => Promise.reject(new TypeError('Failed to fetch')),
+      () => Promise.resolve(Response.json(page)),
+    ]
+    // The page is read in turn; the session is never there.
+    const fetcher = vi.fn((url: string) =>
+      String(url).includes('page') ? readings.shift()!() : Promise.resolve(new Response('', { status: 404 })),
+    )
+    vi.stubGlobal('fetch', fetcher)
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+
+    // Act
+    window.dispatchEvent(new Event('focus'))
+
+    // Assert: the review stays, and the line says why.
+    expect(
+      await screen.findByText(
+        /^The page could not be read again: could not reach .*: Failed to fetch\. It is read again when the window comes back\.$/,
+      ),
+    ).toHaveAttribute('role', 'alert')
+    expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument()
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(screen.queryByText(/could not be read again/)).not.toBeInTheDocument())
+  })
+
+  test('opens the walk of format 2 on a failing hold once the server says who records, also when it says so late', async () => {
+    // Arrange: a page with a hold that fails the overall result, read
+    // before the session answers.
+    window.location.hash = ''
+    const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
+    for (const each of built.nodes) each.side = 'pro'
+    built.queue = { walk: ['b', 'a'], groups: [{ state: 'unapproved', targets: ['b', 'a'] }] }
+    built.failing_holds = [
+      {
+        id: 'sha256:ff',
+        approver: 'sato',
+        target: 'objective:gone',
+        comment: 'too strong',
+        in_force_on: [],
+        lost_at: [],
+        side: 'pro',
+        text: null,
+        abstained: false,
+        tags: [],
+        without_target: true,
+        destinations: ['b'],
+      },
+    ]
+    let answerSession: () => void = () => {}
+    const session = new Promise<Response>((settle) => {
+      answerSession = () => settle(Response.json({ reviewer: { approver: 'iwata', key_id: 'iwata', token: 't' } }))
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        String(url).includes('session') ? session : Promise.resolve(Response.json({ kind: 'argument', ...built })),
+      ),
+    )
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+
+    // While the session has not answered, the walk is not pinned to a
+    // target, nothing says the server records as nobody, and nothing is offered.
+    await new Promise((settle) => setTimeout(settle, 20))
+    expect(window.location.hash).toBe('#/review')
+    expect(screen.queryByText(/started without --as/)).not.toBeInTheDocument()
+    expect(screen.queryByText('read-only')).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Decision' })).not.toBeInTheDocument()
+
+    // Act
+    answerSession()
+
+    // Assert: the hold comes first, and who records is said.
+    await waitFor(() => expect(window.location.hash).toBe('#/review/hold/sha256%3Aff'))
+    expect(screen.getByRole('banner')).toHaveTextContent('recording as iwata')
+    expect(screen.queryByText(/started without --as/)).not.toBeInTheDocument()
+  })
+
+  test.each([
+    ['format 2', true],
+    ['format 1', false],
+  ])('says a server of %s records as nobody once it has said so', async (_format, format2) => {
+    window.location.hash = ''
+    const built = snapshot([node('a', { mode: 'objective', root: true })])
+    if (format2) built.nodes[0]!.side = 'pro'
+    let answerSession: () => void = () => {}
+    const session = new Promise<Response>((settle) => {
+      answerSession = () => settle(Response.json({ reviewer: null }))
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        String(url).includes('session') ? session : Promise.resolve(Response.json({ kind: 'argument', ...built })),
+      ),
+    )
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+
+    // Before the answer, a page of format 2 says nothing of it; one of
+    // format 1 says read-only, as it always did.
+    if (format2) expect(screen.queryByText('read-only')).not.toBeInTheDocument()
+    else expect(screen.getByText('read-only')).toBeInTheDocument()
+
+    answerSession()
+
+    await waitFor(() => expect(screen.getByText('read-only')).toBeInTheDocument())
+    if (format2) expect(screen.getByText(/This server was started without --as/)).toBeInTheDocument()
+  })
+
   test('shows the findings of a project that does not check, each with where it points', async () => {
     const findings = [
       {

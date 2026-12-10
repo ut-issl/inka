@@ -18,13 +18,14 @@ import type { Finding } from './generated/Finding'
 import type { ReviewerSession } from './generated/ReviewerSession'
 import type { Snapshot } from './generated/Snapshot'
 import { GraphSurface } from './graph/GraphSurface'
-import { useSession } from './hooks/useSession'
+import { useSessionState } from './hooks/useSession'
+import { isFormat2Page } from './model/format2'
 import { usePage } from './hooks/useView'
 import { ReviewSurface } from './review/ReviewSurface'
 
 export function App() {
-  const { state, reload } = usePage(PAGE_URL)
-  const reviewer = useSession(SESSION_URL)
+  const { state, reload, readFailure, failedReads } = usePage(PAGE_URL)
+  const { reviewer, known: sessionKnown } = useSessionState(SESSION_URL)
 
   if (state.status === 'loading') {
     return <p className="notice">Loading the argument…</p>
@@ -44,20 +45,32 @@ export function App() {
   // and the server needs to know nothing about the surfaces.
   return (
     <HashRouter>
-      <div className="shell">
-        <Masthead snapshot={state.snapshot} reviewer={reviewer} />
+      <div className={`shell${readFailure === null ? '' : ' shell--stale'}`}>
+        <Masthead snapshot={state.snapshot} reviewer={reviewer} sessionKnown={sessionKnown} />
+        {/* Only a page of format 2 is kept when it cannot be read again. */}
+        {readFailure === null ? null : (
+          <p className="notice notice--stale" role="alert">
+            The page could not be read again: {readFailure.replace(/\.$/, '')}. It is read again when the window comes
+            back.
+          </p>
+        )}
         <Routes>
-          <Route
-            path="/review/:id?"
-            element={
-              <ReviewSurface
-                snapshot={state.snapshot}
-                nodes={state.view.nodes}
-                reviewer={reviewer}
-                onReload={reload}
-              />
-            }
-          />
+          {['/review/hold/:hold', '/review/:id?'].map((path) => (
+            <Route
+              key={path}
+              path={path}
+              element={
+                <ReviewSurface
+                  snapshot={state.snapshot}
+                  nodes={state.view.nodes}
+                  reviewer={reviewer}
+                  onReload={reload}
+                  failedReads={failedReads}
+                  sessionKnown={sessionKnown}
+                />
+              }
+            />
+          ))}
           <Route path="/graph/:id?" element={<GraphSurface snapshot={state.snapshot} nodes={state.view.nodes} />} />
           <Route path="*" element={<Navigate to="/review" replace />} />
         </Routes>
@@ -70,7 +83,18 @@ export function App() {
  * The surfaces, who decisions are recorded as, and the count `inka eval`
  * prints — always in sight.
  */
-function Masthead({ snapshot, reviewer }: { snapshot: Snapshot; reviewer: ReviewerSession | null }) {
+function Masthead({
+  snapshot,
+  reviewer,
+  sessionKnown,
+}: {
+  snapshot: Snapshot
+  reviewer: ReviewerSession | null
+  sessionKnown: boolean
+}) {
+  // A page of format 2 says who records only once the server has said it; a
+  // page of format 1 is drawn as it always was.
+  const unsaid = !sessionKnown && isFormat2Page(snapshot)
   return (
     <header className="masthead">
       <span className="masthead__name">inka</span>
@@ -87,12 +111,14 @@ function Masthead({ snapshot, reviewer }: { snapshot: Snapshot; reviewer: Review
           <>
             recording as <strong>{reviewer.approver}</strong>
           </>
-        ) : (
+        ) : unsaid ? null : (
           'read-only'
         )}
       </span>
       <span className="masthead__count">
         established {snapshot.established}/{snapshot.total}
+        {/* Every node carries its status, but the argument does not pass while such a hold stands. */}
+        {(snapshot.failing_holds ?? []).length > 0 ? ' · the argument does not pass' : null}
       </span>
     </header>
   )

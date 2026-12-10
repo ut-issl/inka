@@ -17,6 +17,7 @@ import { Handle, Position, type Node, type NodeProps } from '@xyflow/react'
 
 import { Markdown } from '../components/Markdown'
 import { StatusBadge } from '../components/StatusBadge'
+import { isFormat2 } from '../model/format2'
 import type { NodeData } from '../generated/NodeData'
 import { neutralize } from '../text/neutralize'
 
@@ -45,7 +46,7 @@ export function Card({ data }: NodeProps<CardNode>) {
       {node.parents.length > 0 ? <Handle type="target" position={Position.Top} isConnectable={false} /> : null}
       <header className="card__header">
         <span className="card__mode">{node.mode}</span>
-        <StatusBadge status={node.status} />
+        <StatusBadge status={node.status} format2={isFormat2(node)} />
       </header>
       <p className="card__name">
         {/* A real control, so the keyboard opens the local view as a click does. */}

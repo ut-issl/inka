@@ -25,6 +25,9 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - The core runs in the browser. The bundle carries the core built as Wasm from the source the command line is
   built from, and the page computes with it; for the same input it returns what the native core returns
   (`spec.md`, Front ends). There is no second path in which a server computes the page.
+- Until the core is built into the bundle, the `inka serve` server computes the page and records the decisions
+  through the core's pair of functions (`spec.md`, Front ends): the same page and the same records, computed on
+  the device that serves them. The TypeScript code computes nothing either way.
 - One application, two places it is opened from. The bundle that `inka serve` serves and the one opened
   directly in a browser are the same. They differ in what the core reads and writes: the working tree, through
   the server, or a branch on GitHub, through its API (see [Opened directly in a browser](#opened-directly-in-a-browser)).
@@ -83,8 +86,8 @@ The local view is the unit both surfaces present a node in. It is what an approv
   no contract content is reachable only through an interaction. The one exception is the exact spacing of a
   description — the whitespace and line breaks that rendering it as Markdown folds — which is read in the
   description's source (see [Contract text](#contract-text)).
-- The header names the target (`<mode>:<id>`), its side — pro or con — and its
-  [status](#node-status), and, for a queued target, its review state.
+- The header names the target (`<mode>:<id>`), its side — pro or con, or no side for a node no objective
+  reaches — and its [status](#node-status), and, for a queued target, its review state.
 - The side of the node under judgement cannot be missed: besides the word in the header, the local view of a
   con-side node has a different background from that of a pro-side node. What Accept, Mark resolved and a
   hold mean depends on the side, so a reviewer must not have to work it out. The word carries it; the colour
@@ -107,7 +110,9 @@ The local view is the unit both surfaces present a node in. It is what an approv
   it is released or reattached, also after a reviewer has abstained on it.
 - This status is what is shown wherever a node is named with a state: a card, a local view's header, a listed
   node in the local view of the node that lists it, a sidebar entry, a hover preview. It is always spelled out;
-  colour repeats it and never carries it alone.
+  colour repeats it and never carries it alone. A node that fails on several causes of its own names every state
+  that applies, in the order On hold, Changed since accepted, Not established; a defeater that stands is named
+  so first.
 - The count `inka eval` prints — established nodes out of all nodes — is always visible.
 - The review queue's states (unapproved, changed since accepted, approved by others, on hold, blocked) are the
   same validity function read from the approver's side, so a node's status and its place in the queue never
@@ -141,22 +146,37 @@ The local view is the unit both surfaces present a node in. It is what an approv
   listed with what resolves them and offer no decision.
 - A target changed since accepted names who approved the earlier content; a target approved by others names
   who approved the current content; one on hold names who holds it.
-- Any queued target can also be opened directly; the queue's order is a recommendation, not a gate.
+- Any queued target can also be opened directly; the queue's order is a recommendation, not a gate. Any node a
+  record can be made on can be opened too, and one the reviewer has judged offers Change decision.
 - Progress — the position in the queue and what remains — is always visible.
+- A target has one address, and its steps are taken on it. A judgement that waits for the holds on the node is
+  kept by the page until it is recorded; leaving the target before then drops it, and the page says so.
+- The page is read again after every write and whenever its window comes back into focus. A reading that fails
+  leaves the page in hand on screen, says so in one line with why, and the next focus reads it again. When the
+  reading before an accept or a resolved fails, nothing is recorded, the page says so, and the judgement is
+  offered again.
+- A server started without an approver shows everything a recording one shows and offers no operation, and
+  says in one sentence that it was started without `--as`.
+- The defeaters of the source that no hold registers yet are named on the page, with what registers them: a
+  review session, when it starts.
 
-### Holds without a target come first
+### Holds that fail the overall result come first
 
 A hold that fails the overall result — in force on no node, or with a lost branch — is not dealt with in any
-one target's local view, so a session starts with them. Each is shown with who placed it, its comment and the
-text as it was, and offers three operations.
+one target's local view, so a session starts with them: every reading of the page puts those the reviewer
+has not abstained on at the head of the walk, one to a screen. One whose own node is gone is named Hold
+without a target; one that is still in force somewhere and lost a branch is named Hold that fails the overall
+result. Each is shown with who placed it, its comment and the text as it was, and offers three operations.
 
 - Release hold ends it.
 - Reattach hold places it on a node the reviewer chooses, among the nodes of the hold's side: a new hold that
   quotes the old one, and a release of the old one that names the new (`spec.md`, Recording). For a hold with a
   lost branch, the node it is still in force on is among the choices; choosing it keeps the hold where it is
-  and records its place afresh.
+  and records its place afresh. The choice is of the node as it read then: once it reads otherwise, is on the
+  other side or is no longer among the choices, the page says so and asks for a choice again.
 - Abstain leaves it in force. The session goes on to the queue, since the evaluation still runs, and the
   reviewer is not asked about that hold again; it stays in the list.
+- A hold asked about here is not asked about again on the node it is still in force on.
 
 ### The order of one target
 
@@ -177,7 +197,17 @@ separate, recorded steps.
    and the judgement is offered again first, as in step 1: an accept or a resolved always names the view that
    was on screen when it was given. What is recorded is the judgement chosen then. Accept or Mark resolved is
    recorded under the same condition, that every hold has been released. Place hold records a hold, with its
-   comment, and Abstain records an abstain, on the view shown then.
+   comment, and Abstain records an abstain, on the view shown then. The page is read again before an accept
+   or a resolved is recorded: one that a hold still keeps out is not sent, and the page says so in the words
+   `inka review` prints.
+
+- A hold is shown with the local view as it was stored when it was placed, whole; one placed on the text the
+  node has now says so instead of repeating it, and one whose text is not stored says that.
+- Skip judgement gives none now and goes on to the holds; Skip target leaves the target as it is.
+- A decision given without a reason that the rules refuse only for want of one — the reviewer already has a
+  record on the target as it reads, such as the release of a hold placed on its text — shows the refusal and
+  asks for the reason, then is sent again with it, as `inka review` does. Nothing is recorded if no reason is
+  given.
 
 ### Words
 
@@ -185,9 +215,15 @@ The words say what an operation means in the place it is offered.
 
 | Situation | Offered |
 | --- | --- |
-| A pro-side node | Accept, Place hold, Abstain |
+| A hold that fails the overall result | Release hold, Reattach hold, Abstain |
+| A pro-side node | Accept, Place hold, Abstain, Raise defeater |
 | A con-side node that lists nothing yet and is not a bind | Place hold, Abstain, Answer defeater |
-| A con-side node that lists a supporter or a defeater, or is a bind | Mark resolved, Not resolved, Abstain |
+| A con-side node that lists a node, or is a bind | Mark resolved, Not resolved, Abstain, Answer defeater |
+| A hold in force on the node | Release hold, Abstain, Turn into defeater |
+| A target the reviewer has judged as it reads | Change decision, and Raise defeater or Answer defeater |
+
+These are the words of `inka review` (`cli.md`, Words and keys). Which situation a node is in is the core's to
+say: the page carries it for every node a record can be made on.
 
 - Mark resolved is not offered on a con-side node that lists nothing and is not a bind: with nothing hung
   from it and no evidence to fail, it cannot be defeated. Otherwise Mark resolved records the judgement. The
@@ -202,7 +238,7 @@ The words say what an operation means in the place it is offered.
   further record.
 - Release hold on a defeater that is not defeated says what the release leads to: the defeater can be removed
   from the argument without leaving a block behind only once every hold on it has been released, and the page
-  says how many others remain and whose they are.
+  says how many others remain and whose they are, before the release and after it.
 
 ## Recording a decision
 
@@ -216,7 +252,8 @@ the same code. Only the `frontend` field tells them apart, and it is there to do
   by display name with the approver name beside it, and cannot choose or change it.
 - **Not verified is said.** A judgement from an unsigned record is marked as not verified wherever it is shown,
   and every judgement is shown with the front end it was made in. A record the policy does not count is listed
-  as such, with the reason.
+  as such, with the reason. This comes with signed records: until a record can be signed, every record is
+  unsigned and the page marks none.
 - **Loopback only.** An `inka serve` that records listens on a loopback address; asking for recording on any
   other address is refused at startup. Review over a network is what opening directly in a browser is for.
 - **Own pages only.** Under `inka serve`, a decision is accepted only from a page this server served for this

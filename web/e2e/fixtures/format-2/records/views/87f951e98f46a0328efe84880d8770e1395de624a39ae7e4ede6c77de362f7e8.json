@@ -1,0 +1,9 @@
+{
+  "kind": "fiat",
+  "description": "The claim is too strong.",
+  "deadline": null,
+  "comments": {},
+  "supporters": [],
+  "defeaters": [],
+  "interface_hash": null
+}

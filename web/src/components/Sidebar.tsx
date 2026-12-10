@@ -20,6 +20,7 @@ import { groupHeading, reviewDetail } from '../model/wording'
 import { nodePath, type Surface } from '../paths'
 import { neutralize } from '../text/neutralize'
 import { NodeReference } from './NodeReference'
+import { isFormat2, isFormat2Page } from '../model/format2'
 import { StatusBadge } from './StatusBadge'
 
 interface Props {
@@ -89,6 +90,7 @@ function Results({ wanted, snapshot, nodes, surface, currentId }: Props & { want
 /** The queue as `inka review --list` prints it: one section per state. */
 function Queue({ snapshot, nodes, surface, currentId }: Props) {
   const groups = snapshot.queue.groups
+  const format2 = isFormat2Page(snapshot)
   const total = groups
     .filter((group) => group.state !== 'blocked')
     .reduce((sum, group) => sum + group.targets.length, 0)
@@ -100,7 +102,7 @@ function Queue({ snapshot, nodes, surface, currentId }: Props) {
       {groups.map((group) => (
         <section key={group.state} className="queue__group">
           <h3 className={`queue__heading queue__heading--${group.state}`}>
-            {groupHeading(group.state)} ({group.targets.length})
+            {groupHeading(group.state, format2)} ({group.targets.length})
           </h3>
           <ul className="queue__targets">
             {group.targets.map((id) => {
@@ -162,7 +164,7 @@ function NodeList({ label, heading, ids, nodes, surface, currentId }: ListProps)
                   <span className="queue__id">{neutralize(id)}</span>
                   <span className="nodes__namespace">{neutralize(node.namespace)}</span>
                 </span>
-                <StatusBadge status={node.status} />
+                <StatusBadge status={node.status} format2={isFormat2(node)} />
               </NodeReference>
             </li>
           )
