@@ -631,14 +631,29 @@ fn files_with_extension(
             });
         }
     };
-    let mut files: Vec<PathBuf> = entries
-        .into_iter()
-        .filter(|entry| entry.kind == EntryKind::File)
-        .map(|entry| entry.path)
-        .filter(|path| path.extension().is_some_and(|ext| ext == extension))
-        .collect();
+    let mut files = Vec::new();
+    for entry in entries {
+        if entry.path.extension().is_none_or(|ext| ext != extension) {
+            continue;
+        }
+        match entry.kind {
+            EntryKind::File => files.push(entry.path),
+            // Not passed over: what it holds would go unread.
+            EntryKind::Uninspected(kind) => return Err(uninspected(entry.path, kind)),
+            EntryKind::Directory | EntryKind::Other => {}
+        }
+    }
     files.sort();
     Ok(files)
+}
+
+/// The error for an entry at `path` that a listing could not tell the kind
+/// of, for the reason `kind`.
+fn uninspected(path: PathBuf, kind: io::ErrorKind) -> StoreError {
+    StoreError::Read {
+        path,
+        source: io::Error::from(kind),
+    }
 }
 
 /// A file of the record store that has a carriage return before a line
@@ -665,12 +680,16 @@ pub struct WithCrlf {
 /// format 1 is not checked against the history, and none of its files is
 /// given.
 ///
-/// Only regular files are read, and none is written.
+/// Only regular files are read, and none is written. Each file is given
+/// once, by the first of its paths in sorted order, however many paths lead
+/// to it through symbolic links; and each directory under `records/views/`
+/// is listed once.
 ///
 /// # Errors
 ///
 /// Returns [`StoreError::Read`] when one of the directories or files is
-/// there and cannot be read.
+/// there and cannot be read, when what an entry of them is cannot be found
+/// out, and when the links of a path cannot be followed.
 pub fn with_crlf(
     project_dir: &Path,
     format: Format,
@@ -681,10 +700,19 @@ pub fn with_crlf(
     }
     let records_dir = store_dir(project_dir, format);
     let mut files = files_with_extension(&records_dir, "jsonl", reader)?;
-    files_below(&records_dir.join(VIEWS_DIR), reader, &mut files)?;
+    files_below(
+        &records_dir.join(VIEWS_DIR),
+        reader,
+        &mut HashSet::new(),
+        &mut files,
+    )?;
     files.sort();
+    let mut seen = HashSet::new();
     let mut found = Vec::new();
     for path in files {
+        if !seen.insert(real_path(&path, reader)?) {
+            continue;
+        }
         let content = reader.read(&path).map_err(|source| StoreError::Read {
             path: path.clone(),
             source,
@@ -699,12 +727,20 @@ pub fn with_crlf(
 
 /// Adds to `files` every regular file under `directory`, at any depth,
 /// listed through `reader`; nothing when the directory is not there.
+///
+/// A directory is listed only the first time it is reached, by its real
+/// path: `visited` holds those listed so far. A directory that two links
+/// lead to is listed once, and a link back up does not go on for ever.
 fn files_below(
     directory: &Path,
     reader: &dyn ReadText,
+    visited: &mut HashSet<PathBuf>,
     files: &mut Vec<PathBuf>,
 ) -> Result<(), StoreError> {
-    let entries = match reader.list(directory) {
+    if !visited.insert(real_path(directory, reader)?) {
+        return Ok(());
+    }
+    let mut entries = match reader.list(directory) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(source) => {
@@ -714,14 +750,27 @@ fn files_below(
             });
         }
     };
+    // Sorted, so that which of two paths to one directory is listed does
+    // not depend on the order the storage lists in.
+    entries.sort();
     for entry in entries {
         match entry.kind {
             EntryKind::File => files.push(entry.path),
-            EntryKind::Directory => files_below(&entry.path, reader, files)?,
+            EntryKind::Directory => files_below(&entry.path, reader, visited, files)?,
             EntryKind::Other => {}
+            EntryKind::Uninspected(kind) => return Err(uninspected(entry.path, kind)),
         }
     }
     Ok(())
+}
+
+/// The real path of `path` ([`ReadText::real_path`]), or the error that
+/// names it.
+fn real_path(path: &Path, reader: &dyn ReadText) -> Result<PathBuf, StoreError> {
+    reader.real_path(path).map_err(|source| StoreError::Read {
+        path: path.to_owned(),
+        source,
+    })
 }
 
 /// `content` with each CRLF as the LF git would store for it: a carriage

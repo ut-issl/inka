@@ -135,27 +135,54 @@ fn line_endings_help(project_dir: &Path) -> String {
     format!(
         "\
 help: nothing is missing from these files. They have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes.
-  Run `inka fmt {}` to give the record files LF line endings again, in place. Do not stage or commit a record before that, and do not delete `records/`.
+  {} to give the record files LF line endings again, in place. Do not stage or commit a record before that, and do not delete `records/`.
   So that git does not convert them again, add these two lines to `.gitattributes` in the project directory:
       records/*.jsonl -text
       records/views/** -text
 ",
-        shell_word(project_dir)
+        fmt_command(project_dir)
     )
 }
 
-/// `path` as one word a shell takes as it is: as it is written when nothing
-/// in it means anything to a shell, and quoted otherwise.
-fn shell_word(path: &Path) -> String {
-    let text = path.display().to_string();
+/// The sentence that names the `inka fmt` of the project at `project_dir`,
+/// up to what it does.
+///
+/// The path is given as it was, one word to the shell, and after `--` when
+/// it starts with `-`, so that it is not taken for an option. A path that is
+/// not UTF-8 cannot be printed as it is, and a command with another path in
+/// it would format another project: the command is then the one to run in
+/// the project directory.
+fn fmt_command(project_dir: &Path) -> String {
+    match project_dir.to_str() {
+        Some(text) => {
+            let options_end = if text.starts_with('-') { "-- " } else { "" };
+            format!(
+                "Run `inka fmt {options_end}{}`",
+                shell_word(text, cfg!(windows))
+            )
+        }
+        None => "In the project directory, run `inka fmt .`".to_owned(),
+    }
+}
+
+/// `text` as one word the shell takes as it is — a POSIX shell, or on
+/// Windows the rules programs split their command line by: as it is written
+/// when nothing in it means anything to the shell, and quoted otherwise.
+///
+/// A backslash is left as it is on Windows alone, where it separates the
+/// names of a path; a POSIX shell takes it away.
+fn shell_word(text: &str, windows: bool) -> String {
     let plain = !text.is_empty()
-        && text
-            .chars()
-            .all(|char| char.is_ascii_alphanumeric() || "-_./\\:+,@".contains(char));
+        && text.chars().all(|char| {
+            char.is_ascii_alphanumeric() || "-_./:+".contains(char) || (windows && char == '\\')
+        });
     if plain {
-        text
-    } else if cfg!(windows) {
-        format!("\"{text}\"")
+        text.to_owned()
+    } else if windows {
+        // Backslashes before the closing quote are doubled, or the last
+        // would escape it.
+        let trailing = text.len() - text.trim_end_matches('\\').len();
+        format!("\"{text}{}\"", "\\".repeat(trailing))
     } else {
         format!("'{}'", text.replace('\'', r"'\''"))
     }
@@ -566,18 +593,53 @@ mod tests {
     #[test]
     fn the_command_of_the_help_names_the_project_as_it_was_given() {
         // Act / Assert: as it is when a shell leaves it as it is.
-        assert_eq!(shell_word(Path::new(".")), ".");
-        assert_eq!(shell_word(Path::new("../my-argument")), "../my-argument");
+        for windows in [false, true] {
+            assert_eq!(shell_word(".", windows), ".");
+            assert_eq!(shell_word("../my-argument", windows), "../my-argument");
+        }
         assert!(line_endings_help(Path::new("my-argument")).contains("`inka fmt my-argument`"));
 
         // Act / Assert: quoted when it has a space or a quote in it.
-        let quoted = shell_word(Path::new("my argument"));
-        if cfg!(windows) {
-            assert_eq!(quoted, "\"my argument\"");
-        } else {
-            assert_eq!(quoted, "'my argument'");
-            assert_eq!(shell_word(Path::new("it's")), r"'it'\''s'");
-        }
+        assert_eq!(shell_word("my argument", false), "'my argument'");
+        assert_eq!(shell_word("it's", false), r"'it'\''s'");
+        assert_eq!(shell_word("my argument", true), "\"my argument\"");
+        assert_eq!(
+            shell_word(r"C:\my argument\", true),
+            r#""C:\my argument\\""#
+        );
+
+        // Act / Assert: a backslash is quoted where a POSIX shell would take
+        // it away, and left as it is on Windows.
+        assert_eq!(shell_word(r"my\dir", false), r"'my\dir'");
+        assert_eq!(
+            shell_word(r"C:\work\my-argument", true),
+            r"C:\work\my-argument"
+        );
+    }
+
+    #[test]
+    fn a_project_that_starts_with_a_dash_is_named_after_the_end_of_the_options() {
+        assert!(line_endings_help(Path::new("-proj")).contains("`inka fmt -- -proj`"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_project_whose_path_is_not_utf8_is_formatted_from_its_directory() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        // Arrange
+        let path = Path::new(OsStr::from_bytes(b"argued\xff"));
+
+        // Act
+        let help = line_endings_help(path);
+
+        // Assert: no command with another path in it.
+        assert!(
+            help.contains("  In the project directory, run `inka fmt .` to give the record files"),
+            "{help}"
+        );
+        assert!(!help.contains("argued"), "{help}");
     }
 
     #[test]

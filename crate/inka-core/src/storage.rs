@@ -99,6 +99,23 @@ pub trait ReadText {
         true
     }
 
+    /// The one name of the file or directory at `path`: two paths that lead
+    /// to one file or directory — through a symbolic link, through `..` —
+    /// have the same one. It is the name a write lands in
+    /// ([`Storage::write`]), so a caller that is about to write several files
+    /// can tell which of them are one.
+    ///
+    /// The default is `path` itself: a storage without links has no other
+    /// name for a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`std::io::Error`] when the links on the way cannot be
+    /// followed.
+    fn real_path(&self, path: &Path) -> io::Result<PathBuf> {
+        Ok(path.to_owned())
+    }
+
     /// What the history of the project at `project` holds under `dir`, a
     /// directory named by its path inside the project: the files of `HEAD`,
     /// and the files of each parent commit of `HEAD`. Each file is given by
@@ -192,8 +209,12 @@ pub struct Entry {
 pub enum EntryKind {
     File,
     Directory,
-    /// Neither: a broken link, a device, an entry that cannot be inspected.
+    /// Neither: a broken link, a device, a pipe.
     Other,
+    /// What the entry is cannot be found out, for the reason given: in a
+    /// directory that can be listed and not searched, say. A caller that
+    /// would have read the entry fails, and does not pass over it.
+    Uninspected(io::ErrorKind),
 }
 
 /// The whole storage interface: the reads, and the conditional write.
@@ -278,6 +299,10 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
 
     fn is_file(&self, path: &Path) -> bool {
         self.storage.is_file(path)
+    }
+
+    fn real_path(&self, path: &Path) -> io::Result<PathBuf> {
+        self.storage.real_path(path)
     }
 
     fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
@@ -598,10 +623,14 @@ impl ReadText for DiskText {
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
             // `fs::metadata` follows links, as `Path::is_dir` does.
+            // A link that leads nowhere is not there to inspect; any other
+            // failure leaves what the entry is unknown.
             let kind = match fs::metadata(&path) {
                 Ok(metadata) if metadata.is_dir() => EntryKind::Directory,
                 Ok(metadata) if metadata.is_file() => EntryKind::File,
-                _ => EntryKind::Other,
+                Ok(_) => EntryKind::Other,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => EntryKind::Other,
+                Err(error) => EntryKind::Uninspected(error.kind()),
             };
             // A working tree's own lock is not one of the project's files,
             // and neither is a file a write is being staged in: one that
@@ -622,6 +651,10 @@ impl ReadText for DiskText {
     fn is_file(&self, path: &Path) -> bool {
         // The entry is looked at and not opened.
         fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+    }
+
+    fn real_path(&self, path: &Path) -> io::Result<PathBuf> {
+        destination_of(path)
     }
 
     fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
@@ -799,6 +832,10 @@ impl ReadText for WorkingTree {
     fn is_file(&self, path: &Path) -> bool {
         // The entry is looked at and not opened.
         fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+    }
+
+    fn real_path(&self, path: &Path) -> io::Result<PathBuf> {
+        destination_of(path)
     }
 
     fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {

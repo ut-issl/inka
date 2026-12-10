@@ -14,8 +14,9 @@
 //! The files are written through the storage interface, like every other
 //! write to a project: see [`run`].
 
+use std::collections::HashMap;
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use inka_core::project::{FormattedFile, ProjectFormat, format_project};
 use inka_core::records::{self, WithCrlf};
@@ -131,8 +132,13 @@ fn run_through<S: Storage>(
             .iter()
             .map(|(path, content)| FileWrite { path, content })
             .collect();
-        if let Err(error) = storage.write(&storage.state(), &writes) {
-            errors.push(Error::unanchored(error.to_string()));
+        let written = one_content_each(storage, &writes).and_then(|()| {
+            storage
+                .write(&storage.state(), &writes)
+                .map_err(|e| e.to_string())
+        });
+        if let Err(error) = written {
+            errors.push(Error::unanchored(error));
         }
     }
 
@@ -146,6 +152,42 @@ fn run_through<S: Storage>(
     } else {
         Ok(Outcome::Ok)
     }
+}
+
+/// Holds `writes` to one content for each file they land in: two paths that
+/// lead to one file — a stored view that is a link to an argument file, say
+/// — are given the same content, or nothing is written. The second would
+/// otherwise replace what the first gave the file.
+///
+/// # Errors
+///
+/// Returns the message that names the two paths, or the path whose links
+/// cannot be followed.
+fn one_content_each(reader: &dyn ReadText, writes: &[FileWrite<'_>]) -> Result<(), String> {
+    let mut destinations: HashMap<PathBuf, &FileWrite<'_>> = HashMap::new();
+    for write in writes {
+        let destination = reader.real_path(write.path).map_err(|error| {
+            format!(
+                "failed to read {}: {error}; nothing was written",
+                write.path.display()
+            )
+        })?;
+        match destinations.get(&destination) {
+            Some(first) if first.content != write.content => {
+                return Err(format!(
+                    "{} and {} are one file, which `inka fmt` would rewrite in two ways; \
+                     nothing was written",
+                    first.path.display(),
+                    write.path.display()
+                ));
+            }
+            Some(_) => {}
+            None => {
+                destinations.insert(destination, write);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

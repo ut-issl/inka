@@ -122,6 +122,15 @@ bind control_law_ok {
   - Git is not run and nothing is committed. A file git does not track or
     ignores, and one with lines not committed yet, is rewritten in place like
     the others.
+  - Symbolic links are followed. A file that several paths lead to is read
+    and listed once, by the first of them in sorted order, and a directory
+    under `records/views/` is listed once however many links lead to it.
+    When two of the files to rewrite are one file — a stored view that is a
+    link to an argument file — and would get different content, both are
+    named and nothing is written.
+  - An entry under `records/` whose kind cannot be found out — in a
+    directory that can be listed and not searched — fails the run, with
+    `--check` too: it is not passed over.
   - The `approvals/` of a project of format 1 is not compared with the
     history, and is not touched.
 - The language server answers `textDocument/formatting` with the same output

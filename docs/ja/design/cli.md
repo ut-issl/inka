@@ -408,7 +408,9 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     こと、そして git が再び変換しないように、プロジェクトのディレクトリの `.gitattributes` に 2 行
     `records/*.jsonl -text` と `records/views/** -text` を加えることを示す。`inka eval my-argument` なら、
     コマンドを示す文は ``Run `inka fmt my-argument` to give the record files LF line endings again, in
-    place.`` となる。
+    place.`` となる。シェルが変えてしまうパスは引用符で囲み(Unix ではバックスラッシュも)、`-` で始まる
+    パスはオプションと取られないように `--` のあとに置く。UTF-8 でないパスはそのままでは出力できない
+    ので、そのときのコマンドは ``In the project directory, run `inka fmt .` `` となる。
   - ほかのもの(欠けた行、変更されたビュー)も報告されているとき: それを先に元に戻すこと、
     `inka eval` が改行だけを報告するようになるまでレコードをステージもコミットもしないことだけを示す。
     コマンドは示さない。`inka fmt` では欠けたものは戻らず、そこでステージすると、欠落がコミットされ、

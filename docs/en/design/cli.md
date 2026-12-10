@@ -404,7 +404,9 @@ is not checked: nothing below is printed for one.
     be deleted; and to add the two lines `records/*.jsonl -text` and `records/views/** -text` to
     `.gitattributes` in the project directory, so that git does not convert the files again. For
     `inka eval my-argument` the command reads ``Run `inka fmt my-argument` to give the record files LF line
-    endings again, in place.``
+    endings again, in place.`` The path is quoted when the shell would change it — on Unix a backslash too
+    — and follows `--` when it starts with `-`, so that it is not taken for an option. A path that is not
+    UTF-8 cannot be printed as it is, and the command is then ``In the project directory, run `inka fmt .` ``.
   - When something else is reported too — a line that is missing, a view that is changed — only that it
     must be put back first, and that no record is to be staged or committed until `inka eval` reports line
     endings alone. No command is named: `inka fmt` would not bring back what is missing, and staging then
