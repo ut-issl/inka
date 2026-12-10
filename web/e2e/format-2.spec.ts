@@ -92,9 +92,10 @@ async function noSidewaysScroll(page: Page) {
   expect(widths.page).toBeLessThanOrEqual(widths.view)
 }
 
-/** Holds that the row of the operations offered is on screen. */
+/** Holds that the row of buttons of the step on screen, the only one, is on screen. */
 async function operationsInSight(page: Page) {
-  const box = await page.locator('.decision__actions--offered').boundingBox()
+  await expect(page.locator('.decision__actions--step')).toHaveCount(1)
+  const box = await page.locator('.decision__actions--step').boundingBox()
   expect(box).not.toBeNull()
   expect(box!.y + box!.height).toBeLessThanOrEqual(844 + 1)
   expect(box!.y).toBeGreaterThanOrEqual(0)
@@ -127,6 +128,9 @@ test.describe('at the width of a phone', () => {
     const form = page.getByRole('group', { name: 'Raise defeater' })
     await form.getByLabel('Id of the defeater').fill('narrowly')
     await form.getByLabel('Text').fill('The root is argued on a narrow screen.')
+    // Write defeater and Cancel are the row at the bottom edge now.
+    await operationsInSight(page)
+    await expect(form.getByRole('button', { name: 'Write defeater' })).toBeInViewport()
     await form.getByRole('button', { name: 'Write defeater' }).click()
     await expect(page.getByText('Wrote defeater fiat:narrowly on objective:root.')).toBeVisible()
     await expect(page.getByRole('list', { name: 'defeaters' })).toContainText('narrow screen')
@@ -153,6 +157,8 @@ test.describe('at the width of a phone', () => {
   test('the operations stay in sight wherever a long local view is scrolled to', async ({ page }) => {
     await page.goto('/#/review/root')
     const main = page.getByRole('region', { name: 'Review target' })
+    // The root is judged as it reads: the row is that of Change decision.
+    await expect(page.locator('.decision__actions--step')).toContainText('Change decision')
 
     for (const at of [0, 0.25, 0.5, 0.75, 1]) {
       await main.evaluate((element, share) => {

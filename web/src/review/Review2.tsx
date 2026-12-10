@@ -184,6 +184,9 @@ export function Review2({
   const [holdOnScreen, setHoldOnScreen] = useState(false)
   useEffect(() => setHoldOnScreen(false), [shownKey])
   const folded = narrow && holdOnScreen
+  // Opened, it stays open while the holds of the same target are taken.
+  const [unfolded, setUnfolded] = useState(false)
+  useEffect(() => setUnfolded(false), [shownKey])
 
   // On a narrow screen the sidebar is a drawer over the local view, there
   // only while it is open. Choosing something in it, or Esc, closes it.
@@ -252,7 +255,12 @@ export function Review2({
         ) : current ? (
           <>
             <Progress walk={walk} currentId={current.id} moveOn={reviewer === null || !current.situation} />
-            <Folded when={folded} target={`${current.mode}:${current.id}`}>
+            <Folded
+              when={folded}
+              open={unfolded}
+              onOpen={setUnfolded}
+              target={`${current.mode}:${current.id}`}
+            >
               <LocalView
                 node={current}
                 nodes={nodes}
@@ -306,10 +314,23 @@ export function Review2({
  * The local view, or, while a hold has a narrow screen, the local view folded
  * away under a line that opens it.
  */
-function Folded({ when, target, children }: { when: boolean; target: string; children: ReactNode }) {
+function Folded({
+  when,
+  open,
+  onOpen,
+  target,
+  children,
+}: {
+  when: boolean
+  /** Whether the reader has opened it, which the surface keeps for the target. */
+  open: boolean
+  onOpen: (open: boolean) => void
+  target: string
+  children: ReactNode
+}) {
   if (!when) return <>{children}</>
   return (
-    <details className="local__folded">
+    <details className="local__folded" open={open} onToggle={(event) => onOpen(event.currentTarget.open)}>
       <summary>{neutralize(`The local view of ${target}, folded while a hold is taken: open it to read it`)}</summary>
       {children}
     </details>

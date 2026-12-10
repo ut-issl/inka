@@ -512,7 +512,7 @@ function Judging({
         </p>
       ) : null}
       {own && !changing ? (
-        <div className="decision__actions">
+        <div className="decision__actions decision__actions--step">
           <button type="button" className="button" onClick={() => setChanging(true)}>
             Change decision
           </button>
@@ -684,8 +684,8 @@ export function Choices({
       <p id={hintId} className="decision__hint">
         {hint}
       </p>
-      {/* The operations offered: on a narrow screen, the row that stays at the bottom edge. */}
-      <div className="decision__actions decision__actions--offered">
+      {/* The operations of the step: on a narrow screen, the row that stays at the bottom edge. */}
+      <div className="decision__actions decision__actions--step">
         {choices.map((choice) => (
           <button
             key={choice.name}
