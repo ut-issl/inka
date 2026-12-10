@@ -1664,3 +1664,518 @@ fn a_pipe_in_the_place_of_a_record_file_is_not_opened() {
         .evaluated()
         .stopped_on(&[of_head("alice.jsonl", 1), of_head("alice.jsonl", 2)]);
 }
+
+/// The error for a line `parent` has and `commit`, of a range, does not.
+fn removed_by(file: &str, line: usize, parent: &str, commit: &str) -> String {
+    format!(
+        "./records/{file}: line {line} of parent commit {parent} is missing from commit {commit}"
+    )
+}
+
+impl Sandbox {
+    /// The short id of the commit HEAD names.
+    fn head(&self) -> String {
+        self.git(&self.repo(), &["rev-parse", "--short", "HEAD"])
+    }
+
+    /// Places a hold of `approver` on `id`, with `comment`.
+    fn hold(&self, approver: &str, id: &str, comment: &str) {
+        self.inka(&self.project())
+            .args(["review", "--path", ".", "--as", approver, id])
+            .args(["--hold", "--comment", comment])
+            .assert()
+            .success();
+    }
+
+    /// Asserts that `inka eval --since <since>` of the project at `project`
+    /// stopped on exactly `error`, a line written with `/`, with no report.
+    fn refused_since(&self, project: &Path, since: &str, error: &str) {
+        self.evaluated_with(project, &["--since", since])
+            .stopped_on(&[error.to_owned()]);
+    }
+}
+
+#[test]
+fn since_passes_on_a_history_with_only_appended_lines() {
+    // Arrange: three commits after the first, two of which append a record.
+    let sandbox = committed();
+    let base = sandbox.head();
+    sandbox.accept(&sandbox.project(), "alice", "root");
+    sandbox.commit("one more record");
+    fs::write(sandbox.repo().join("notes.txt"), "nothing of the records\n").expect("writes");
+    sandbox.commit("no record");
+    sandbox.accept(&sandbox.project(), "bob", "leaf");
+    sandbox.commit("a record of bob");
+    let plain = sandbox.evaluated();
+    assert!(plain.completed(), "{plain:?}");
+
+    // Act / Assert: the range is clean, and the ordinary evaluation follows.
+    let project = sandbox.project();
+    assert_eq!(sandbox.evaluated_with(&project, &["--since", &base]), plain);
+    // A range without a commit is clean too, and a filter goes with it.
+    assert_eq!(
+        sandbox.evaluated_with(&project, &["--since", "HEAD"]),
+        plain
+    );
+    let filtered = sandbox.evaluated_with(&project, &["--since", &base, "--tag", "none"]);
+    assert_eq!(
+        filtered,
+        sandbox.evaluated_with(&project, &["--tag", "none"])
+    );
+
+    // Act / Assert: the JSON says what range was checked, by short ids.
+    let report = sandbox.evaluated_with(&project, &["--since", "HEAD~3", "--json"]);
+    let report: Value = serde_json::from_str(&report.stdout).expect("the report is JSON");
+    assert_eq!(report["history_check"], "made");
+    assert_eq!(
+        report["history_range"],
+        serde_json::json!({ "since": base, "head": sandbox.head() })
+    );
+    let without = sandbox.evaluated_with(&project, &["--json"]);
+    assert!(
+        !without.stdout.contains("history_range"),
+        "{}",
+        without.stdout
+    );
+}
+
+#[test]
+fn since_fails_on_a_line_removed_in_a_middle_commit_and_names_that_commit() {
+    // Arrange: a commit that appends, one that removes the first line, and
+    // one that appends again.
+    let sandbox = committed();
+    let base = sandbox.head();
+    let records = sandbox.records("alice");
+    sandbox.accept(&sandbox.project(), "alice", "root");
+    let appended = sandbox.commit("one more record");
+    let lines = lines_of(&records);
+    write_lines(&records, &lines[1..]);
+    let removing = sandbox.commit("a record removed");
+    sandbox.accept(&sandbox.project(), "bob", "leaf");
+    sandbox.commit("a record of bob");
+
+    // Act / Assert: the check of one step does not see it.
+    let plain = sandbox.evaluated();
+    assert!(plain.completed(), "{plain:?}");
+
+    // Act / Assert: the check of the range does, and names the commit.
+    let project = sandbox.project();
+    sandbox.refused_since(
+        &project,
+        &base,
+        &removed_by("alice.jsonl", 1, &appended, &removing),
+    );
+
+    // Act / Assert: the commit `--since` names is itself not checked.
+    assert_eq!(
+        sandbox.evaluated_with(&project, &["--since", &removing]),
+        plain
+    );
+}
+
+#[test]
+fn since_reports_every_commit_that_removed_something_oldest_first_and_every_parent_of_a_merge() {
+    // Arrange: a commit that removes a stored view, then two branches that
+    // each append a record, merged with the file of the first alone.
+    let sandbox = committed();
+    let repo = sandbox.repo();
+    let base = sandbox.head();
+    let view = views(&sandbox.project()).remove(0);
+    fs::remove_file(&view).expect("the view removes");
+    let removing = sandbox.commit("a view removed");
+    sandbox.git(&repo, &["branch", "side"]);
+    sandbox.accept(&sandbox.project(), "alice", "root");
+    sandbox.commit("a record on the first branch");
+    sandbox.git(&repo, &["checkout", "--quiet", "side"]);
+    sandbox.hold("alice", "root", "not yet");
+    let side = sandbox.commit("a record on the second branch");
+    sandbox.git(&repo, &["checkout", "--quiet", "-"]);
+    sandbox.git(
+        &repo,
+        &[
+            "merge",
+            "--quiet",
+            "--strategy=ours",
+            "-m",
+            "merged",
+            "side",
+        ],
+    );
+    let merge = sandbox.head();
+
+    // Act
+    let evaluated = sandbox.evaluated_with(&sandbox.project(), &["--since", &base]);
+
+    // Assert
+    let name = view
+        .file_name()
+        .expect("a name")
+        .to_string_lossy()
+        .into_owned();
+    evaluated.stopped_on(&[
+        format!(
+            "./records/views/{name}: the stored view of parent commit {base} is removed or changed \
+             in commit {removing}"
+        ),
+        removed_by("alice.jsonl", 3, &side, &merge),
+    ]);
+}
+
+#[test]
+fn since_is_refused_when_the_range_cannot_be_named() {
+    // Arrange: a branch that is not merged into HEAD.
+    let sandbox = committed();
+    let repo = sandbox.repo();
+    let project = sandbox.project();
+    sandbox.git(&repo, &["branch", "side"]);
+    sandbox.commit("on the first branch");
+    sandbox.git(&repo, &["checkout", "--quiet", "side"]);
+    sandbox.commit("on the second branch");
+    sandbox.git(&repo, &["checkout", "--quiet", "-"]);
+
+    // Act / Assert: no such commit, with a name that looks like a flag too.
+    for given in ["nowhere", "--all"] {
+        let since = format!("--since={given}");
+        sandbox.evaluated_with(&project, &[&since]).stopped_on(&[format!(
+            "the records cannot be checked since `{given}`: it names no commit in the repository"
+        )]);
+    }
+
+    // Act / Assert: a commit that HEAD does not come from.
+    sandbox.refused_since(
+        &project,
+        "side",
+        "the records cannot be checked since `side`: it is not an ancestor of HEAD",
+    );
+
+    // Act / Assert: no repository.
+    let outside = sandbox.root().join("plain");
+    write_project(&outside);
+    sandbox.refused_since(
+        &outside,
+        "HEAD",
+        "the records cannot be checked since `HEAD`: the project is not in a git repository",
+    );
+}
+
+#[test]
+fn since_is_an_error_in_a_shallow_clone_that_lacks_a_commit_of_the_range() {
+    // Arrange: two branches that each append a record, merged with the
+    // records of both.
+    let sandbox = committed();
+    let repo = sandbox.repo();
+    let records = sandbox.records("alice");
+    let base = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+    sandbox.git(&repo, &["branch", "side"]);
+    sandbox.accept(&sandbox.project(), "alice", "root");
+    sandbox.commit("a record on the first branch");
+    let first = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+    let ours = lines_of(&records);
+    sandbox.git(&repo, &["checkout", "--quiet", "side"]);
+    sandbox.hold("alice", "root", "not yet");
+    let side = sandbox.commit("a record on the second branch");
+    let theirs = lines_of(&records);
+    sandbox.git(&repo, &["checkout", "--quiet", "-"]);
+    sandbox.git(
+        &repo,
+        &["merge", "--quiet", "--strategy=ours", "--no-commit", "side"],
+    );
+    write_lines(&records, &[ours.clone(), vec![theirs[2].clone()]].concat());
+    sandbox.commit("merged, with the records of both");
+    let full = sandbox.evaluated_with(&sandbox.project(), &["--since", &base]);
+    assert!(full.completed(), "{full:?}");
+
+    // Act: a clone with the merge and its two parents, and nothing before.
+    let template = format!("--template={}", sandbox.root().join("template").display());
+    sandbox.git(
+        &sandbox.root(),
+        &[
+            "clone",
+            "--quiet",
+            "--no-local",
+            &template,
+            "--depth",
+            "2",
+            "repo",
+            "shallow",
+        ],
+    );
+    let shallow = sandbox.root().join("shallow").join("argued");
+
+    // Assert: the commit the range starts after is not there.
+    sandbox.refused_since(
+        &shallow,
+        &base,
+        &format!(
+            "the records cannot be checked since `{base}`: it names no commit in the repository"
+        ),
+    );
+    // Assert: a commit of the range whose parent is not there is an error,
+    // and no warning.
+    sandbox.refused_since(
+        &shallow,
+        &first,
+        &format!(
+            "the records cannot be checked since `{first}`: commit {side} or a parent of it cannot \
+             be read"
+        ),
+    );
+}
+
+#[test]
+fn since_is_refused_on_a_project_of_format_1() {
+    // Arrange
+    let sandbox = Sandbox::new();
+    let project = sandbox.project();
+    fs::create_dir_all(project.join("argument")).expect("the directory creates");
+    for file in ["inka.toml", "evidence.json", "argument/main.inka"] {
+        fs::copy(
+            local_fixture("unestablished").join(file),
+            project.join(file),
+        )
+        .expect("copies");
+    }
+    sandbox.commit("a project of format 1");
+
+    // Act
+    let evaluated = sandbox.evaluated_with(&project, &["--since", "HEAD"]);
+
+    // Assert
+    assert_eq!(
+        evaluated.stderr,
+        "error: a project of format 1 has no records to check against the history: `--since` is \
+         for a project of format 2\n"
+    );
+    assert_eq!(evaluated.stdout, "");
+    assert_eq!(evaluated.code, Some(1));
+}
+
+#[test]
+fn since_reads_the_projects_repository_whatever_the_environment_names() {
+    // Arrange: a line removed in a middle commit, and another repository,
+    // without a commit, which the environment names.
+    let sandbox = committed();
+    let base = sandbox.head();
+    let records = sandbox.records("alice");
+    let lines = lines_of(&records);
+    write_lines(&records, &lines[1..]);
+    let removing = sandbox.commit("a record removed");
+    sandbox.accept(&sandbox.project(), "bob", "leaf");
+    sandbox.commit("a record of bob");
+    let other = sandbox.root().join("other");
+    fs::create_dir(&other).expect("the directory creates");
+    let template = format!("--template={}", sandbox.root().join("template").display());
+    sandbox.git(&other, &["init", "--quiet", &template, "."]);
+
+    // Act
+    let output = sandbox
+        .inka(&sandbox.project())
+        .env("GIT_DIR", other.join(".git"))
+        .env("GIT_WORK_TREE", &other)
+        // The top of the project's repository as the ceiling of the search,
+        // and a way to read a path that git refuses beside the literal one.
+        .env("GIT_CEILING_DIRECTORIES", sandbox.repo())
+        .env("GIT_NOGLOB_PATHSPECS", "1")
+        .args(["eval", ".", "--since", &base])
+        .output()
+        .expect("inka runs");
+
+    // Assert: the range is the project's, and the commit is named.
+    Evaluated {
+        code: output.status.code(),
+        stdout: String::from_utf8(output.stdout).expect("the report is UTF-8"),
+        stderr: String::from_utf8(output.stderr).expect("the findings are UTF-8"),
+    }
+    .stopped_on(&[removed_by("alice.jsonl", 1, &base, &removing)]);
+}
+
+#[test]
+fn since_is_an_error_when_the_commit_at_head_cannot_be_read() {
+    // Arrange: two commits, and the second taken out of the repository.
+    let sandbox = committed();
+    let base = sandbox.git(&sandbox.repo(), &["rev-parse", "HEAD"]);
+    sandbox.accept(&sandbox.project(), "alice", "root");
+    sandbox.commit("one more record");
+    let head = sandbox.git(&sandbox.repo(), &["rev-parse", "HEAD"]);
+    let object = sandbox
+        .repo()
+        .join(".git")
+        .join("objects")
+        .join(&head[..2])
+        .join(&head[2..]);
+    let mut permissions = fs::metadata(&object)
+        .expect("the object is there")
+        .permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    fs::set_permissions(&object, permissions).expect("the permissions set");
+    fs::remove_file(&object).expect("the object removes");
+
+    // Act / Assert: an error, where the check of one step warns.
+    sandbox.refused_since(
+        &sandbox.project(),
+        &base,
+        &format!("the records cannot be checked since `{base}`: the commit at HEAD cannot be read"),
+    );
+}
+
+// A name that is not UTF-8 is one a file system of Linux takes; those of
+// macOS and Windows do not.
+#[cfg(target_os = "linux")]
+#[test]
+fn since_checks_a_project_under_a_directory_whose_name_is_not_utf8() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt as _;
+
+    // Arrange: a commit that removes a record line.
+    let sandbox = Sandbox::new();
+    let project = sandbox
+        .repo()
+        .join(OsString::from_vec(b"argu\xffed".to_vec()));
+    write_project(&project);
+    sandbox.accept(&project, "alice", "leaf");
+    sandbox.accept(&project, "alice", "other");
+    let base = sandbox.commit("the project");
+    let records = project.join("records").join("alice.jsonl");
+    let lines = lines_of(&records);
+    write_lines(&records, &lines[1..]);
+    let removing = sandbox.commit("a record removed");
+
+    // Act / Assert
+    sandbox.refused_since(
+        &project,
+        &base,
+        &removed_by("alice.jsonl", 1, &base, &removing),
+    );
+}
+
+#[test]
+fn since_names_a_commit_of_the_range_that_has_a_record_file_as_a_symbolic_link() {
+    // Arrange: a commit that has a link where a record file goes, one that
+    // takes it away, and one more.
+    let sandbox = committed();
+    let base = sandbox.head();
+    let linking = commit_a_link_at(&sandbox, "argued/records/bob.jsonl");
+    sandbox.git(
+        &sandbox.repo(),
+        &["rm", "--quiet", "--cached", "argued/records/bob.jsonl"],
+    );
+    sandbox.git(&sandbox.repo(), &["commit", "--quiet", "-m", "no link"]);
+    sandbox.commit("nothing new");
+
+    // Act / Assert: the check of one step does not see it.
+    let plain = sandbox.evaluated();
+    assert!(plain.completed(), "{plain:?}");
+
+    // Act / Assert: the check of the range names the commit.
+    sandbox.refused_since(
+        &sandbox.project(),
+        &base,
+        &format!("./records/bob.jsonl: a symbolic link in commit {linking}: {LINKED_FILE}"),
+    );
+}
+
+#[test]
+fn since_is_an_error_in_a_shallow_clone_cut_at_a_commit_that_changes_no_record() {
+    for deleted_at_the_edge in [false, true] {
+        // Arrange: a branch that removes every record, and then, or not, a
+        // commit that changes no record; merged with the records of the
+        // first branch alone.
+        let sandbox = committed();
+        let repo = sandbox.repo();
+        sandbox.git(&repo, &["branch", "side"]);
+        sandbox.accept(&sandbox.project(), "alice", "root");
+        sandbox.commit("a record on the first branch");
+        let first = sandbox.git(&repo, &["rev-parse", "HEAD"]);
+        sandbox.git(&repo, &["checkout", "--quiet", "side"]);
+        fs::remove_dir_all(sandbox.project().join("records")).expect("the records remove");
+        let deleting = sandbox.commit("every record removed");
+        let edge = if deleted_at_the_edge {
+            deleting.clone()
+        } else {
+            fs::write(repo.join("notes.txt"), "nothing of the records\n").expect("writes");
+            sandbox.commit("no record")
+        };
+        sandbox.git(&repo, &["checkout", "--quiet", "-"]);
+        sandbox.git(
+            &repo,
+            &[
+                "merge",
+                "--quiet",
+                "--strategy=ours",
+                "-m",
+                "merged",
+                "side",
+            ],
+        );
+
+        // Act / Assert: with the whole history, the commit that removed
+        // the records is named.
+        let full = sandbox.evaluated_with(&sandbox.project(), &["--since", &first]);
+        assert_eq!(full.code, Some(1));
+        assert!(
+            full.stderr
+                .contains(&format!("is missing from commit {deleting}\n")),
+            "{}",
+            full.stderr
+        );
+
+        // Act: a clone with the merge and its two parents. The commit at
+        // its edge on the second branch has no record, so nothing of it is
+        // read for the records.
+        let template = format!("--template={}", sandbox.root().join("template").display());
+        sandbox.git(
+            &sandbox.root(),
+            &[
+                "clone",
+                "--quiet",
+                "--no-local",
+                &template,
+                "--depth",
+                "2",
+                "repo",
+                "shallow",
+            ],
+        );
+        let shallow = sandbox.root().join("shallow").join("argued");
+
+        // Assert: the range is not reported clean. The parent the edge
+        // names is not there, and that is an error.
+        sandbox.refused_since(
+            &shallow,
+            &first,
+            &format!(
+                "the records cannot be checked since `{first}`: commit {edge} or a parent of it \
+                 cannot be read"
+            ),
+        );
+    }
+}
+
+#[test]
+fn since_names_the_commit_of_the_range_whose_file_cannot_be_read() {
+    // Arrange: two commits after the first, each with one more record, and
+    // the record file of the middle one taken out of the repository.
+    let sandbox = committed();
+    let base = sandbox.git(&sandbox.repo(), &["rev-parse", "HEAD"]);
+    sandbox.accept(&sandbox.project(), "alice", "root");
+    let middle = sandbox.commit("one more record");
+    let of_the_middle = sandbox.git(
+        &sandbox.repo(),
+        &["rev-parse", "HEAD:argued/records/alice.jsonl"],
+    );
+    sandbox.accept(&sandbox.project(), "bob", "leaf");
+    sandbox.hold("alice", "leaf", "not yet");
+    sandbox.commit("two more records");
+    remove_object(&sandbox, &of_the_middle);
+
+    // Act / Assert: an error that names that commit.
+    sandbox.refused_since(
+        &sandbox.project(),
+        &base,
+        &format!(
+            "the records cannot be checked since `{base}`: commit {middle} or a parent of it \
+             cannot be read"
+        ),
+    );
+}

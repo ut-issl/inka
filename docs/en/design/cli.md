@@ -445,6 +445,48 @@ is not checked: nothing below is printed for one.
 - `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`. The key
   is left out for a project of format 1.
 
+### A range of commits, with `--since`
+
+The check above covers one step: a line that a commit before the parents of HEAD removed is not seen by it.
+`inka eval --since <commit>` first makes the comparison of a commit with its parents for every commit after
+`<commit>` up to HEAD — `<commit>` itself is not checked — and then evaluates as it does without the flag.
+This is what CI runs over the commits of a pull request, on a full clone:
+`inka eval --since <the base commit of the pull request>`.
+
+- `<commit>` is named as git names a commit — an id, a branch, `HEAD~3` — and must be an ancestor of HEAD.
+- Every commit of the range that lacks what a parent of it holds is reported, oldest first, one `error:` line
+  for each thing that is missing, in the form of the check of one step with the commit in the place of HEAD:
+  `error: records/alice.jsonl: line 2 of parent commit 1a2b3c4 is missing from commit 3c4d5e6`, and
+  `error: records/views/<hash>.json: the stored view of parent commit 1a2b3c4 is removed or changed in commit
+  3c4d5e6`. Every parent of a merge is compared. Nothing is printed on standard output, and the command
+  exits with 1.
+- A range that cannot be read is an error too, with exit code 1 and no report, where the check of one step
+  only warns:
+  - ``error: the records cannot be checked since `main`: it names no commit in the repository``
+  - ``error: the records cannot be checked since `main`: it is not an ancestor of HEAD``
+  - ``error: the records cannot be checked since `main`: commit 3c4d5e6 or a parent of it cannot be read``,
+    as in a shallow clone that does not reach back over the range. Every commit of the range must have its
+    parents in the repository, also one that changes no record: what a commit that is not there removed
+    cannot be seen
+  - ``error: the records cannot be checked since `main`: the commit at HEAD cannot be read``
+  - ``error: the records cannot be checked since `main`: the project is not in a git repository``
+  - ``error: the records cannot be checked since `main`: `git` cannot be run``
+- A commit of the range that holds a symbolic link where the check looks is reported in the same way, with
+  the commit: `error: records/alice.jsonl: a symbolic link in commit 3c4d5e6: a record file committed as a
+  symbolic link cannot be checked against the history; commit the file itself`.
+- The range is read as the one step is: in the repository the project directory is in, whatever
+  `records/` is in the working tree and whatever `GIT_DIR` and the variables like it name.
+- When the range is clean nothing is printed for it, and the evaluation follows with its own check of HEAD
+  and the working tree: the output and the exit code are those of `inka eval` without the flag.
+- `--since` goes with `--json` and with `--tag`. `inka eval --json` then has `history_range`, after
+  `history_check`, with the short ids of the commit the range starts after and of the one it ends with:
+  `{"since": "1a2b3c4", "head": "9f8e7d6"}`. The key is left out without `--since`.
+- On a project of format 1 the flag is refused: ``error: a project of format 1 has no records to check
+  against the history: `--since` is for a project of format 2``.
+- The range check compares the commits that are there. A branch that was rewritten by a rebase or a force
+  push no longer has the commits it had, so what they held is not compared with anything: that is left to
+  the branch protection of the hosting service.
+
 ## Narrowing by tag
 
 `--tag <tag>` on `inka eval` and on `inka review`, for the list and for the interactive walk, narrows what is

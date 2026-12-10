@@ -203,6 +203,22 @@ someone else has approved is still offered, as approved by others, until you app
 content yourself. A block someone else declined is offered too, until you have recorded a decision
 of your own on it; an approval does not lift the veto, which takes an edit or a retraction.
 
+In a project of format 2, `eval` also holds the records against the git history: a record line that
+a commit has and that is gone stops it. That covers the last commit. `--since <commit>` makes the
+check for every commit after the given one, which is how a shared branch is protected in CI: run it
+over the commits of each pull request, on a clone that has the whole history.
+
+```yaml
+- uses: actions/checkout@v7
+  with:
+    fetch-depth: 0
+- run: inka eval my-argument --since ${{ github.event.pull_request.base.sha }}
+```
+
+The check compares the commits that are there. A branch rewritten by a rebase or a force push no
+longer has the commits it had, and nothing is compared with them: keep a shared branch from being
+rewritten with the branch protection of the hosting service.
+
 ### 7. Format and edit
 
 `fmt` rewrites every argument file in the canonical layout, and `fmt --check` lists the files it
