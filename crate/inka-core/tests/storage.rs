@@ -17,7 +17,8 @@ use inka_core::local::LocalContent;
 use inka_core::record::{Label, Record, RecordFields, Target, Timestamp};
 use inka_core::review::{self, DecideError, Decision, Reviewer};
 use inka_core::storage::{
-    Entry, FileWrite, InMemory, LOCK_FILE, ReadState, ReadText, Storage, WorkingTree, WriteError,
+    Entry, FileWrite, InMemory, LOCK_FILE, Read, ReadState, ReadText, Storage, WorkingTree,
+    WriteError,
 };
 use inka_core::view::Mode;
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
@@ -479,6 +480,10 @@ impl Storage for Failing<'_> {
         self.inner.state()
     }
 
+    fn take_in(&self, state: &mut Self::State, read: Read<'_>) {
+        self.inner.take_in(state, read);
+    }
+
     fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
         match &self.failure {
             Failure::Locked(path) => Err(WriteError::Locked { path: path.clone() }),
@@ -621,6 +626,10 @@ impl Storage for SecondAppendAfterRead {
         self.inner.state()
     }
 
+    fn take_in(&self, state: &mut Self::State, read: Read<'_>) {
+        self.inner.take_in(state, read);
+    }
+
     fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
         self.inner.write(state, files)
     }
@@ -665,6 +674,10 @@ impl Storage for EditedBeforeWrite<'_> {
 
     fn state(&self) -> ReadState {
         self.inner.state()
+    }
+
+    fn take_in(&self, state: &mut Self::State, read: Read<'_>) {
+        self.inner.take_in(state, read);
     }
 
     fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
@@ -859,6 +872,10 @@ impl Storage for WrittenThroughAfterTheCheck<'_> {
 
     fn state(&self) -> ReadState {
         self.inner.state()
+    }
+
+    fn take_in(&self, state: &mut Self::State, read: Read<'_>) {
+        self.inner.take_in(state, read);
     }
 
     fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {

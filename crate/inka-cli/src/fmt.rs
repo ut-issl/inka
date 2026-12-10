@@ -237,6 +237,10 @@ mod tests {
             self.inner.state()
         }
 
+        fn take_in(&self, state: &mut Self::State, read: inka_core::storage::Read<'_>) {
+            self.inner.take_in(state, read);
+        }
+
         fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
             self.inner.put(&self.path, self.content);
             self.inner.write(state, files)

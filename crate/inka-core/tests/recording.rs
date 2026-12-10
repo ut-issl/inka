@@ -1386,6 +1386,10 @@ impl inka_core::storage::Storage for Probe<'_> {
         self.inner.state()
     }
 
+    fn take_in(&self, state: &mut Self::State, read: inka_core::storage::Read<'_>) {
+        self.inner.take_in(state, read);
+    }
+
     fn write(
         &self,
         state: &Self::State,
