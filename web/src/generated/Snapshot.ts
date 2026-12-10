@@ -38,6 +38,13 @@ unreachable_roots: Array<string>,
  */
 order: Array<string>, queue: QueueData,
 /**
+ * The defeaters of the source that are not registered: no hold names
+ * them (`spec.md`, Sides). A review session registers them when it
+ * starts; until then `inka check` fails on them. `None`, and left out of
+ * the JSON, when there is none, as for every project of format 1.
+ */
+unregistered?: Array<string>,
+/**
  * The holds that fail the overall result though no node is theirs to
  * fail: each is in force on no node, or a path of its climb was lost.
  * `inka eval` fails for them, and no target in the queue shows them, so

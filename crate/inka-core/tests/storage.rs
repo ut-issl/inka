@@ -694,7 +694,7 @@ fn a_decision_from_a_page_is_recorded_through_the_storage_it_is_given() {
     let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
 
     // Assert
-    assert_eq!(response, DecisionResponse::Recorded);
+    assert!(matches!(response, DecisionResponse::Recorded { .. }));
     let stored = approvals::load_dir_with(&project_dir().join(APPROVALS_DIR), &storage)
         .expect("the records load");
     assert_eq!(stored.len(), 1);
@@ -913,8 +913,8 @@ fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded(
     let second = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
 
     // Assert
-    assert_eq!(first, DecisionResponse::Recorded);
-    assert_eq!(second, DecisionResponse::Recorded);
+    assert!(matches!(first, DecisionResponse::Recorded { .. }));
+    assert!(matches!(second, DecisionResponse::Recorded { .. }));
     let stored = approvals::load_dir_with(&project_dir().join(APPROVALS_DIR), &storage)
         .expect("the records load");
     assert_eq!(stored.len(), 2);

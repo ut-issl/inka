@@ -654,14 +654,14 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
 
     // An approval is an accept on the pro side and a resolved on the con
     // side; a decline is a hold.
-    assert_eq!(
+    assert!(matches!(
         step("alice", Some("leaf"), approve(), 1).0,
-        DecisionResponse::Recorded
-    );
-    assert_eq!(
+        DecisionResponse::Recorded { .. }
+    ));
+    assert!(matches!(
         step("alice", Some("doubt"), approve(), 2).0,
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     let (response, now) = step(
         "bob",
         Some("answer"),
@@ -670,10 +670,10 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
         },
         3,
     );
-    assert_eq!(response, DecisionResponse::Recorded);
+    assert!(matches!(response, DecisionResponse::Recorded { .. }));
     let placed = records_of(&now, "bob").remove(0);
     // An abstain on a node, and one on the hold; then the release.
-    assert_eq!(
+    assert!(matches!(
         step(
             "carol",
             Some("root"),
@@ -684,9 +684,9 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
             4,
         )
         .0,
-        DecisionResponse::Recorded
-    );
-    assert_eq!(
+        DecisionResponse::Recorded { .. }
+    ));
+    assert!(matches!(
         step(
             "carol",
             None,
@@ -697,8 +697,8 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
             5,
         )
         .0,
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     let (response, now) = step(
         "dave",
         None,
@@ -708,7 +708,7 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
         },
         6,
     );
-    assert_eq!(response, DecisionResponse::Recorded);
+    assert!(matches!(response, DecisionResponse::Recorded { .. }));
 
     // Assert: the five labels, each written by the server's front end.
     let labels = |approver: &str| -> Vec<Label> {
@@ -840,13 +840,25 @@ fn a_reattachment_asked_for_by_a_page_names_the_destination_as_its_target() {
         2,
     );
 
-    assert_eq!(response, DecisionResponse::Recorded);
     let written = records_of(&after, "carol");
     assert_eq!(written.len(), 2);
     assert_eq!(written[0].label(), Label::Hold);
     assert_eq!(written[0].target().to_string(), "objective:other");
     assert_eq!(written[1].label(), Label::Release);
     assert_eq!(written[1].re(), Some(old.id()));
+    // The answer names the records it wrote, in the order they were written:
+    // a page can tell the hold it placed from those that were there.
+    assert_eq!(
+        response,
+        DecisionResponse::Recorded {
+            records: Some(
+                written
+                    .iter()
+                    .map(|record| record.id().to_string())
+                    .collect()
+            ),
+        }
+    );
 }
 
 // --- What a page is given -----------------------------------------------------
@@ -912,6 +924,7 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
             "abstained": false,
             "tags": [],
             "without_target": false,
+            "same_as_now": true,
         }])
     );
     assert_eq!(view.description, "taken as given");
@@ -931,6 +944,7 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
         node(&sent, "leaf")["holds"][0]["text"]["description"],
         "taken as given"
     );
+    assert_eq!(node(&sent, "leaf")["holds"][0]["same_as_now"], false);
 
     // Act: the leaf is removed. On the node the hold moved to, it names
     // where it was placed.
@@ -985,6 +999,68 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
 }
 
 #[test]
+fn a_page_gives_each_node_that_takes_a_record_its_situation() {
+    // Arrange
+    let storage = project(
+        2,
+        &format!("{ARGUMENT}\nfiat orphan {{\n    ```\n    reached by nothing\n    ```\n}}\n"),
+    );
+
+    // Act
+    let sent = page(&storage, "carol");
+
+    // Assert: a node of the con side that lists something takes a resolved;
+    // one on neither side takes nothing.
+    for (id, situation) in [
+        ("root", Some("pro")),
+        ("leaf", Some("pro")),
+        ("doubt", Some("con_with_shape")),
+        ("answer", Some("pro")),
+        ("orphan", None),
+    ] {
+        assert_eq!(
+            node(&sent, id).get("situation"),
+            situation.map(serde_json::Value::from).as_ref(),
+            "{id}"
+        );
+    }
+}
+
+#[test]
+fn a_page_says_which_judgements_a_node_takes_and_which_defeaters_are_not_registered() {
+    // Arrange: a counterclaim that lists nothing, which no hold registers,
+    // and a bind of the con side whose evidence is not there.
+    let storage = project(
+        2,
+        "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n    \
+         defeaters: doubt, tested\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+         fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n\n\
+         bind tested {\n    ```\n    the claim fails a test\n    ```\n    test: \"t::fails\"\n}\n",
+    );
+
+    // Act
+    let sent = page(&storage, "carol");
+
+    // Assert: a counterclaim with no shape to agree to takes no resolved;
+    // a node that takes no record — a bind without its evidence — has no
+    // situation at all.
+    assert_eq!(node(&sent, "root")["situation"], "pro");
+    assert_eq!(node(&sent, "doubt")["situation"], "con_without_shape");
+    assert_eq!(node(&sent, "tested").get("situation"), None);
+    // The counterclaim waits to be registered. The bind takes no record,
+    // so no hold can register it: `inka check` fails on it instead.
+    assert_eq!(sent["unregistered"], serde_json::json!(["doubt"]));
+
+    // Act: a session registers it.
+    taken(&storage, "carol", Operation::Register, 1);
+
+    // Assert: the page leaves the key out.
+    let sent = page(&storage, "carol");
+    assert_eq!(sent.get("unregistered"), None, "{sent}");
+}
+
+#[test]
 fn a_page_of_format_1_has_neither_sides_nor_holds() {
     let storage = project(
         1,
@@ -1004,10 +1080,12 @@ fn a_page_of_format_1_has_neither_sides_nor_holds() {
         let node = node(&sent, id).as_object().expect("an object");
         assert!(!node.contains_key("side"), "{id}");
         assert!(!node.contains_key("holds"), "{id}");
+        assert!(!node.contains_key("situation"), "{id}");
     }
     let text = sent.to_string();
-    assert!(!text.contains("\"side\""), "{text}");
-    assert!(!text.contains("\"holds\""), "{text}");
+    for key in ["side", "holds", "situation", "unregistered"] {
+        assert!(!text.contains(&format!("\"{key}\"")), "{text}");
+    }
 }
 
 // --- Findings of the review of the page and the request ------------------------
@@ -1087,15 +1165,15 @@ fn a_request_about_a_hold_that_names_a_node_or_a_hash_is_refused_before_anything
 
     // Without them, the request is taken as before.
     let reading = reading_of(&storage);
-    assert_eq!(
+    assert!(matches!(
         answer(&reading, None, None, abstain()),
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     let reading = reading_of(&reading);
-    assert_eq!(
+    assert!(matches!(
         answer(&reading, None, None, release()),
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
 }
 
 /// A reader over `inner` that cannot read the file at `path`.
@@ -1670,10 +1748,10 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         assert_eq!(every_content(&reading), before);
     }
     // With the side the target is on now, it is recorded.
-    assert_eq!(
+    assert!(matches!(
         answer(&reading_of(&storage), &approval(r#","side":"con""#)),
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     let old = project(
         1,
         "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
@@ -1683,10 +1761,10 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     let request = format!(
         r#"{{"target":"leaf","view_hash":"{hash}","decision":{{"label":"approve","comment":null}}}}"#
     );
-    assert_eq!(
+    assert!(matches!(
         answer(&reading_of(&old), &request),
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     // A project of format 1 has no sides: a request that states one there
     // is refused, and writes nothing.
     let with_a_side = request.replace(r#","decision""#, r#","side":"pro","decision""#);

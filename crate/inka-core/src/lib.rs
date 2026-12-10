@@ -13,6 +13,7 @@ pub mod hash;
 pub mod history;
 pub mod interpolate;
 pub mod lexer;
+pub mod lines;
 pub mod local;
 pub mod manifest;
 pub mod normalize;

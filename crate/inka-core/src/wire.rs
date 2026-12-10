@@ -33,6 +33,7 @@ use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
 use crate::hash::{StoredEntry, StoredView, ViewHash};
+use crate::lines::LineDifference;
 use crate::local::LocalContent;
 use crate::manifest::Format;
 use crate::record::Timestamp;
@@ -81,6 +82,13 @@ pub struct Snapshot {
     /// ready together, sorted block-ID order decides.
     pub order: Vec<String>,
     pub queue: QueueData,
+    /// The defeaters of the source that are not registered: no hold names
+    /// them (`spec.md`, Sides). A review session registers them when it
+    /// starts; until then `inka check` fails on them. `None`, and left out of
+    /// the JSON, when there is none, as for every project of format 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub unregistered: Option<Vec<String>>,
     /// The holds that fail the overall result though no node is theirs to
     /// fail: each is in force on no node, or a path of its climb was lost.
     /// `inka eval` fails for them, and no target in the queue shows them, so
@@ -126,6 +134,10 @@ pub struct FailingHold {
     /// Whether the node it was placed on is gone from the argument: a hold
     /// without a target, wherever it is listed.
     pub without_target: bool,
+    /// The nodes it can be reattached to, by id, in the order a review
+    /// visits them: the nodes of its side that take a record, the one it is
+    /// still in force on among them.
+    pub destinations: Vec<String>,
 }
 
 /// The judgement the page's reviewer has recorded on a node as it reads
@@ -179,6 +191,14 @@ pub struct NodeData {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub side: Option<Option<Side>>,
+    /// Which judgements the node takes, as its side and what it lists
+    /// decide: present exactly when a record can be made on the node as the
+    /// argument stands, in a project of format 2. Left out of the JSON for a
+    /// node that takes no record — blocked, or on neither side — and for
+    /// every node of a project of format 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub situation: Option<Situation>,
     /// The holds in force on the node, in the order they were recorded:
     /// those placed on it, and those that came to it from a node that is
     /// gone. Left out of the JSON for a project of format 1, which has no
@@ -204,6 +224,22 @@ pub struct NodeData {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub changed_since_approved: Option<ViewDifference>,
+}
+
+/// What a node takes as a judgement: the situation the words of a review
+/// follow (`web-ui.md`, Words).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum Situation {
+    /// A node of the pro side: Accept, Place hold, Abstain.
+    Pro,
+    /// A node of the con side that lists nothing and is not a bind: there
+    /// is no shape to agree to. Place hold, Abstain.
+    ConWithoutShape,
+    /// A node of the con side that lists a supporter or a defeater, or is a
+    /// bind: Mark resolved, Not resolved, Abstain.
+    ConWithShape,
 }
 
 /// What differs between a local view a reviewer approved and the one the
@@ -234,6 +270,8 @@ pub struct ViewDifference {
 pub struct TextChange {
     pub before: String,
     pub now: String,
+    /// The two compared line by line, as every front end shows them.
+    pub lines: LineDifference,
 }
 
 /// The deadline annotations as they were and as they are; `null` for none.
@@ -260,6 +298,9 @@ pub struct CommentChange {
     pub anchor: String,
     pub before: Option<String>,
     pub now: Option<String>,
+    /// The two compared line by line, a comment that is not there being
+    /// an empty text.
+    pub lines: LineDifference,
 }
 
 /// The entries of a list that are no longer there and those that are new.
@@ -322,6 +363,9 @@ pub struct HoldData {
     /// Whether the node it was placed on is gone from the argument: a hold
     /// without a target, wherever it is listed.
     pub without_target: bool,
+    /// Whether it was placed on the local view the node has now: its text
+    /// is then the node's own, and need not be read twice.
+    pub same_as_now: bool,
 }
 
 /// The verdict `inka eval` gives a node.
@@ -563,8 +607,16 @@ pub enum DecisionData {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum DecisionResponse {
-    /// One record was appended.
-    Recorded,
+    /// The records of the decision were appended.
+    Recorded {
+        /// The identifiers of the records written, in the order they were
+        /// written, in a project of format 2: a hold placed now can be told
+        /// from one that was there before. Left out for a project of format
+        /// 1, whose answer is spelled as it was.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(test, ts(optional))]
+        records: Option<Vec<String>>,
+    },
     /// The project is no longer what was on screen: the target's content
     /// has another hash than the request names, or a file the decision was
     /// computed from — another approver's records among them — changed
@@ -667,7 +719,17 @@ pub fn decide_with<S: Storage>(
         operation,
         timestamp,
     ) {
-        Ok(_) => DecisionResponse::Recorded,
+        Ok(written) => DecisionResponse::Recorded {
+            records: match written {
+                records::Records::V1(_) => None,
+                records::Records::V2(written) => Some(
+                    written
+                        .iter()
+                        .map(|record| record.id().to_string())
+                        .collect(),
+                ),
+            },
+        },
         Err(
             DecideError::Changed { .. }
             | DecideError::SideChanged { .. }
@@ -815,6 +877,7 @@ pub(crate) fn snapshot(
     evaluation: &Evaluation,
     queue: &ReviewQueue,
     reviewed: &Reviewed,
+    targets: &[String],
 ) -> Snapshot {
     let Argument {
         evidence,
@@ -830,6 +893,7 @@ pub(crate) fn snapshot(
         .map(|blame| (blame.node.as_str(), blame.reasons.as_slice()))
         .collect();
     let review = review_states(queue);
+    let takes_record: HashSet<&str> = targets.iter().map(String::as_str).collect();
     let relations = Relations::of(view);
     let roots: HashSet<&str> = view.roots.iter().map(String::as_str).collect();
 
@@ -845,6 +909,7 @@ pub(crate) fn snapshot(
                 blame.get(node.id.as_str()).copied().unwrap_or_default(),
             );
             let below = relations.below(index);
+            let view_hash = current_hash(view, node, evidence).ok();
             let blamed_below = below
                 .iter()
                 .filter(|&&below| blame.contains_key(view.nodes[below].id.as_str()))
@@ -867,11 +932,14 @@ pub(crate) fn snapshot(
                 blamed_below: count(blamed_below),
                 status,
                 review: review.get(node.id.as_str()).cloned(),
-                view_hash: current_hash(view, node, evidence).ok(),
                 local: LocalContent::of(view, node),
                 side: (view.format == Format::V2).then_some(node.side),
+                situation: (view.format == Format::V2 && takes_record.contains(node.id.as_str()))
+                    .then(|| situation_of(node))
+                    .flatten(),
                 holds: (view.format == Format::V2)
-                    .then(|| holds_on(&node.id, evaluation, reviewed)),
+                    .then(|| holds_on(&node.id, view_hash, evaluation, reviewed)),
+                view_hash,
                 own: reviewed.own.get(&node.id).cloned(),
                 approved_before: reviewed.approved_before.get(&node.id).cloned(),
                 changed_since_approved: reviewed.differences.get(&node.id).cloned(),
@@ -891,7 +959,9 @@ pub(crate) fn snapshot(
             .map(|&index| view.nodes[index].id.clone())
             .collect(),
         queue: queue_data(queue),
-        failing_holds: Some(failing_holds(evaluation, reviewed)).filter(|holds| !holds.is_empty()),
+        unregistered: Some(reviewed.unregistered.clone()).filter(|ids| !ids.is_empty()),
+        failing_holds: Some(failing_holds(view, evaluation, reviewed, targets))
+            .filter(|holds| !holds.is_empty()),
         warnings: warning_findings(source_map, warnings),
     }
 }
@@ -920,26 +990,50 @@ fn unreachable_roots(
 
 /// The holds of `evaluation` that fail the overall result, as a page lists
 /// them.
-fn failing_holds(evaluation: &Evaluation, reviewed: &Reviewed) -> Vec<FailingHold> {
+fn failing_holds(
+    view: &ArgumentView,
+    evaluation: &Evaluation,
+    reviewed: &Reviewed,
+    targets: &[String],
+) -> Vec<FailingHold> {
     evaluation
         .holds
         .iter()
         .filter(|hold| hold.fails)
-        .map(|hold| FailingHold {
+        .map(|hold| {
+            // Every hold of the evaluation is one the store has.
+            let side = reviewed.sides.get(&hold.id).copied().unwrap_or(Side::Pro);
+            (hold, side)
+        })
+        .map(|(hold, side)| FailingHold {
             id: hold.id.clone(),
             approver: hold.approver.clone(),
             target: hold.target.clone(),
             comment: hold.comment.clone(),
             in_force_on: hold.in_force_on.clone(),
             lost_at: hold.lost_at.clone(),
-            // Every hold of the evaluation is one the store has.
-            side: reviewed.sides.get(&hold.id).copied().unwrap_or(Side::Pro),
+            side,
             text: reviewed.texts.get(&hold.id).cloned(),
             abstained: reviewed.abstained.contains(&hold.id),
             tags: hold.tags.clone(),
             without_target: !reviewed.targets.contains(&hold.target),
+            destinations: targets
+                .iter()
+                .filter(|id| view.node(id).is_some_and(|node| node.side == Some(side)))
+                .cloned()
+                .collect(),
         })
         .collect()
+}
+
+/// The judgements `node`, one a record can be made on, takes; `None` for a
+/// node on neither side, which takes none.
+fn situation_of(node: &crate::view::ViewNode) -> Option<Situation> {
+    Some(match node.side? {
+        Side::Pro => Situation::Pro,
+        Side::Con if review::takes_resolved(node) => Situation::ConWithShape,
+        Side::Con => Situation::ConWithoutShape,
+    })
 }
 
 /// The status of a node on `side` that is or is not in a good state, with
@@ -963,7 +1057,12 @@ fn status_of(side: Option<Side>, good: bool, reasons: &[BlameReason]) -> Status 
 
 /// The holds in force on the node `id`, in the order they were recorded,
 /// each with the text it was placed on when that is stored.
-fn holds_on(id: &String, evaluation: &Evaluation, reviewed: &Reviewed) -> Vec<HoldData> {
+fn holds_on(
+    id: &String,
+    now: Option<ViewHash>,
+    evaluation: &Evaluation,
+    reviewed: &Reviewed,
+) -> Vec<HoldData> {
     evaluation
         .holds
         .iter()
@@ -977,6 +1076,7 @@ fn holds_on(id: &String, evaluation: &Evaluation, reviewed: &Reviewed) -> Vec<Ho
             abstained: reviewed.abstained.contains(&hold.id),
             tags: hold.tags.clone(),
             without_target: !reviewed.targets.contains(&hold.target),
+            same_as_now: now.is_some() && reviewed.hashes.get(&hold.id).copied() == now,
         })
         .collect()
 }
@@ -1857,8 +1957,11 @@ mod tests {
             stamp(),
         );
 
-        // Assert
-        assert_eq!(response, DecisionResponse::Recorded);
+        // Assert: the answer of a project of format 1 is spelled as it was.
+        assert_eq!(
+            serde_json::to_value(&response).expect("JSON"),
+            serde_json::json!({ "outcome": "recorded" })
+        );
         let records =
             approvals::load_dir(&dir.path().join(APPROVALS_DIR)).expect("the store reads");
         assert_eq!(records.len(), 1);

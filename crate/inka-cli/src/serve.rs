@@ -489,7 +489,7 @@ async fn decide(State(app): State<App>, Json(request): Json<DecisionRequest>) ->
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
     };
     let status = match response {
-        DecisionResponse::Recorded => StatusCode::OK,
+        DecisionResponse::Recorded { .. } => StatusCode::OK,
         DecisionResponse::Changed => StatusCode::CONFLICT,
         DecisionResponse::Refused { .. } => StatusCode::UNPROCESSABLE_ENTITY,
         DecisionResponse::Failed { .. } => StatusCode::INTERNAL_SERVER_ERROR,
@@ -997,6 +997,11 @@ mod tests {
 
         // Assert: one record, in the form and the file `inka review` uses.
         assert_eq!(response.status(), StatusCode::OK);
+        // The answer of format 1 is as it was: it names no records.
+        let answer: serde_json::Value =
+            serde_json::from_str(&body_of(response).await).expect("the answer is JSON");
+        assert_eq!(answer["outcome"], "recorded");
+        assert!(answer.get("records").is_none(), "{answer}");
         let written = records(dir.path());
         assert_eq!(written.len(), 1);
         let record = &written[0];
@@ -1147,14 +1152,15 @@ mod tests {
     async fn a_page_of_format_2_is_given_sides_holds_and_states_and_asks_for_every_operation() {
         // Arrange
         let dir = project_of_format_2();
-        let recorded = serde_json::json!({"outcome": "recorded"});
+        // What came of a decision; the records it wrote are named beside it.
+        let recorded = serde_json::json!("recorded");
         let approve = || serde_json::json!({"label": "approve", "comment": null});
 
         // Act & Assert: an approval is an accept on the pro side and a
         // resolved on the con side.
         for id in ["leaf", "answer", "doubt"] {
             assert_eq!(
-                decide_as("iwata", dir.path(), Some(id), approve()).await,
+                decide_as("iwata", dir.path(), Some(id), approve()).await["outcome"],
                 recorded,
                 "{id}"
             );
@@ -1178,10 +1184,8 @@ mod tests {
         // A decline is a hold: the page says the node is on hold, by whom,
         // and gives the hold with the text it was placed on.
         let hold = serde_json::json!({"label": "decline", "comment": "not given at all"});
-        assert_eq!(
-            decide_as("sato", dir.path(), Some("leaf"), hold).await,
-            recorded
-        );
+        let placed = decide_as("sato", dir.path(), Some("leaf"), hold).await;
+        assert_eq!(placed["outcome"], recorded);
         let page = page_for("abe", dir.path()).await;
         let leaf = node_of(&page, "leaf");
         // The identifier a release names the hold by is the page's to give.
@@ -1190,6 +1194,8 @@ mod tests {
             id.as_str().is_some_and(|id| id.starts_with("sha256:")),
             "{leaf}"
         );
+        // The answer names the record it wrote by that same identifier.
+        assert_eq!(placed["records"], serde_json::json!([id]), "{placed}");
         assert_eq!(
             leaf["review"],
             serde_json::json!({"state": "on_hold", "by": ["sato"], "undecided": true})
@@ -1224,13 +1230,19 @@ mod tests {
         // An abstain on the node, one on the hold, and the release.
         let abstain = serde_json::json!({"label": "abstain", "comment": null});
         assert_eq!(
-            decide_as("abe", dir.path(), Some("root"), abstain).await,
+            decide_as("abe", dir.path(), Some("root"), abstain).await["outcome"],
             recorded
         );
         let on_hold = serde_json::json!({"label": "abstain", "comment": null, "hold": id});
-        assert_eq!(decide_as("abe", dir.path(), None, on_hold).await, recorded);
+        assert_eq!(
+            decide_as("abe", dir.path(), None, on_hold).await["outcome"],
+            recorded
+        );
         let release = serde_json::json!({"label": "release", "hold": id, "comment": "it is given"});
-        assert_eq!(decide_as("abe", dir.path(), None, release).await, recorded);
+        assert_eq!(
+            decide_as("abe", dir.path(), None, release).await["outcome"],
+            recorded
+        );
         let written = records_of(dir.path(), "abe");
         let labels: Vec<_> = written
             .iter()

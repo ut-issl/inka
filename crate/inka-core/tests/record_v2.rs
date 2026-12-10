@@ -1647,7 +1647,7 @@ fn a_decision_from_the_served_page_is_a_v2_record_that_names_that_front_end() {
 
     // Assert: under `records/`, with its view stored, and counted on the
     // page that is read next.
-    assert_eq!(response, DecisionResponse::Recorded);
+    assert!(matches!(response, DecisionResponse::Recorded { .. }));
     let records_dir = dir.path().join(RECORDS_DIR);
     let stored = records::load_dir(&records_dir).expect("the store loads");
     assert_eq!(stored.len(), 1);
@@ -1734,7 +1734,7 @@ fn a_node_with_a_tag_that_is_no_identifier_takes_a_record() {
     let response = approve_from_the_page(dir.path(), "leaf");
 
     // Assert: recorded with both tags, and read back from the store.
-    assert_eq!(response, DecisionResponse::Recorded);
+    assert!(matches!(response, DecisionResponse::Recorded { .. }));
     let stored = records::load_dir(&dir.path().join(RECORDS_DIR)).expect("the store loads");
     assert_eq!(stored.len(), 1);
     let mut tags = stored[0].tags().to_vec();
@@ -1781,7 +1781,7 @@ fn a_decision_whose_view_cannot_be_stored_appends_no_record() {
     let response = approve_from_the_page(dir.path(), "leaf");
 
     // Assert
-    assert_eq!(response, DecisionResponse::Recorded);
+    assert!(matches!(response, DecisionResponse::Recorded { .. }));
     assert_eq!(
         records::load_dir(&records_dir)
             .expect("the store loads")
@@ -1853,10 +1853,10 @@ fn a_node_on_neither_side_is_blocked_in_the_queue_of_format_2_and_offered_in_for
     let sent =
         serde_json::to_string(&wire::page(one.path(), Some("iwata"))).expect("a page serializes");
     assert!(!sent.contains("failing_holds"), "{sent}");
-    assert_eq!(
+    assert!(matches!(
         approve_from_the_page(one.path(), "orphan"),
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
 }
 
 /// The identifier of the first hold the page gives on the node `id`.
@@ -1901,10 +1901,10 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
          fiat leaf {\n    ```\n    given\n    ```\n}\n\n\
          fiat other {\n    ```\n    also given\n    ```\n}\n",
     );
-    assert_eq!(
+    assert!(matches!(
         approve_from_the_page_as(dir.path(), "alice@example.com", "leaf"),
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     let argument = load_argument(dir.path()).expect("the project loads");
     let other = argument.view.node("other").expect("other is projected");
     let hash = LocalView::of_node(&argument.view, other, None)
@@ -1924,7 +1924,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
         },
         "2026-12-07T08:31:00Z".parse().expect("a valid timestamp"),
     );
-    assert_eq!(declined, DecisionResponse::Recorded);
+    assert!(matches!(declined, DecisionResponse::Recorded { .. }));
     let review_of = |reviewer: &str, id: &str| review_on(dir.path(), reviewer, id);
     // Their own hold is still one to deal with: placing it is not that.
     let undecided = |state| {
@@ -1956,7 +1956,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
         },
         "2026-12-07T08:32:00Z".parse().expect("a valid timestamp"),
     );
-    assert_eq!(abstained, DecisionResponse::Recorded);
+    assert!(matches!(abstained, DecisionResponse::Recorded { .. }));
 
     // Assert: the session of either spelling has approved `leaf` and has
     // dealt with the hold on `other`; it is told of the one and not asked
@@ -2006,10 +2006,10 @@ fn an_approval_made_on_the_other_side_is_not_shown_as_the_judgement_on_the_node(
                      fiat base {\n    ```\n    the base\n    ```\n}\n\n\
                      fiat leaf {\n    ```\n    given\n    ```\n}\n";
     let dir = project_of(2, supporter);
-    assert_eq!(
+    assert!(matches!(
         approve_from_the_page_as(dir.path(), "alice", "leaf"),
-        DecisionResponse::Recorded
-    );
+        DecisionResponse::Recorded { .. }
+    ));
     let own = |id: &str| {
         let wire::Page::Argument(snapshot) = wire::page(dir.path(), Some("alice")) else {
             panic!("the project presents");
