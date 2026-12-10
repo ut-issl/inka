@@ -1074,22 +1074,30 @@ a.reference:hover {
     background: var(--surface-soft);
   }
 
+  /* Nothing of a local view, or of a hold shown whole, moves behind a
+     sideways scroll: a long word breaks anywhere. Whitespace is kept as each
+     part has it — a description's source, a comment's lines — and a block
+     of preformatted text wraps; only a pill, which is kept on one line on a
+     wide screen, may wrap here. */
   .graph-surface__overlay .local,
-  .graph-surface__overlay .local * {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  /* Nothing of a local view moves behind a sideways scroll. */
+  .graph-surface__overlay .local *,
   .review--format-2 .local,
-  .review--format-2 .local * {
-    white-space: normal;
+  .review--format-2 .local *,
+  .review--format-2 .hold,
+  .review--format-2 .hold * {
     overflow-wrap: anywhere;
   }
 
+  .graph-surface__overlay .local pre,
   .review--format-2 .local pre,
+  .review--format-2 .hold pre,
   .review--format-2 .difference__lines {
     white-space: pre-wrap;
+  }
+
+  .graph-surface__overlay .local .pill,
+  .review--format-2 .local .pill {
+    white-space: normal;
   }
 }
 
