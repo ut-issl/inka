@@ -1,8 +1,9 @@
 /**
  * The sidebar as a drawer on a narrow screen, on the review and the graph
- * surface alike: it is opened by its control and takes the keyboard; Esc
- * or its Close gives the keyboard back to that control; choosing an entry
- * in it — the one shown too — closes it.
+ * surface alike: it is opened by its control and takes the keyboard; Esc,
+ * its Close, or an entry chosen in it — the one shown too — closes it and
+ * gives the keyboard back to that control. What the entry opens then takes
+ * the keyboard by its own rule, as a new target's step does.
  */
 
 import { type MouseEvent, useCallback, useEffect, useRef, useState } from 'react'
@@ -35,10 +36,13 @@ export function useDrawer(shown: unknown) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open, close])
 
-  /** On the drawer: a link followed in it closes it, the current entry's too. */
-  const onChoose = useCallback((event: MouseEvent) => {
-    if (event.target instanceof Element && event.target.closest('a[href]')) setOpen(false)
-  }, [])
+  /** On the drawer: a link followed in it closes it, the current entry's too, and the keyboard is not left on it. */
+  const onChoose = useCallback(
+    (event: MouseEvent) => {
+      if (event.target instanceof Element && event.target.closest('a[href]')) close()
+    },
+    [close],
+  )
 
   return { open, show: () => setOpen(true), close, opener, closer, onChoose }
 }

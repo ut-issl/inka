@@ -963,11 +963,42 @@ describe('the review of a project of format 2', () => {
     await user.click(screen.getByRole('button', { name: 'Close' }))
     expect(open).toHaveFocus()
 
-    // Choosing the target already shown closes it too.
+    // Choosing the target already shown closes it too, and gives the
+    // keyboard back to the control rather than leaving it on the entry.
     await user.click(open)
     await user.click(within(screen.getByRole('navigation', { name: 'Review queue' })).getByText('leaf'))
     expect(surface).not.toHaveClass('is-drawer-open')
     expect(where()).toBe('/review/leaf')
+    expect(open).toHaveFocus()
+
+    // Another target chosen takes the keyboard to its first step.
+    await user.click(open)
+    await user.click(within(screen.getByRole('navigation', { name: 'Review queue' })).getByText('doubt'))
+    await waitFor(() => expect(where()).toBe('/review/doubt'))
+    expect(screen.getByRole('heading', { name: 'Judgement' })).toHaveFocus()
+  })
+
+  test('on a narrow screen a hold on the text the node has now, whose stored text is missing, leaves the local view open', async () => {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      matches: true,
+      media,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    const user = userEvent.setup()
+    const page = format2()
+    find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given', { same_as_now: true, text: null })]
+    renderAt('/review/leaf', page)
+
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+
+    // The local view is the text it was placed on: it is not folded, and
+    // the hold points to it.
+    expect(screen.queryByText(/folded while a hold is taken/)).not.toBeInTheDocument()
+    expect(screen.getByRole('article')).toBeVisible()
+    const held = screen.getByRole('region', { name: 'A hold in force on the node' })
+    expect(held).toHaveTextContent('It was placed on the text the node has now, shown above.')
+    expect(held).not.toHaveTextContent('The text it was placed on is not stored.')
   })
 
   test('on a narrow screen a hold has the screen: the local view is folded, and the hold shows its text', async () => {

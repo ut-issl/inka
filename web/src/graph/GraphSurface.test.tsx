@@ -138,16 +138,20 @@ describe('GraphSurface on a narrow screen', () => {
 
     // An entry chosen closes it, and so does the same entry chosen again,
     // which selects nothing new.
-    const entry = () => within(document.querySelector<HTMLElement>('.graph-surface__drawer')!).getAllByRole('link')[0]!
+    const entry = () => within(screen.getByRole('navigation', { name: 'All nodes' })).getAllByRole('link', { name: /root/ })[0]!
     await user.click(open)
     await user.click(entry())
     expect(surface).not.toHaveClass('is-drawer-open')
+    // The keyboard is not left on the hidden entry: it is given back to the
+    // control, and the local view opened then takes it.
+    expect(screen.getByRole('dialog')).toHaveFocus()
     // (jsdom does not hold back what is inert, so the drawer is reached here
     // while the node is selected.)
     await user.click(open)
     expect(surface).toHaveClass('is-drawer-open')
     await user.click(entry())
     expect(surface).not.toHaveClass('is-drawer-open')
+    expect(open).toHaveFocus()
   })
 
   test('the local view over the graph is a dialog that takes the keyboard, keeps it, and gives it back', async () => {
@@ -167,13 +171,24 @@ describe('GraphSurface on a narrow screen', () => {
     expect(document.querySelector('.graph-surface__main')).toHaveAttribute('inert')
     expect(document.querySelector('.graph-surface__drawer')).toHaveAttribute('inert')
 
-    // Tab stays inside: from the last control to the first, and back.
-    const controls = within(dialog).getAllByRole('button').concat(within(dialog).getAllByRole('link'))
+    // Tab stays inside: from the last control to the first, and back; and
+    // Shift+Tab from the dialog itself goes to its last control.
+    const inside = [
+      ...dialog.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+      ),
+    ]
     const close = within(dialog).getByRole('button', { name: 'Close' })
+    expect(inside.at(-1)).toBe(close)
+    expect(inside[0]).not.toBe(close)
     close.focus()
     await user.tab()
-    expect(dialog.contains(document.activeElement)).toBe(true)
-    expect(controls.length).toBeGreaterThan(0)
+    expect(inside[0]).toHaveFocus()
+    await user.tab({ shift: true })
+    expect(close).toHaveFocus()
+    dialog.focus()
+    await user.tab({ shift: true })
+    expect(close).toHaveFocus()
 
     // Closed, the keyboard is back where it was.
     await user.keyboard('{Escape}')

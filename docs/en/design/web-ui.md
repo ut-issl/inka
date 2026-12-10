@@ -358,8 +358,8 @@ view being judged is read whole.
 - A narrow screen is one narrower than 720 CSS pixels.
 - The review surface becomes one column. The sidebar becomes a drawer that lies over the local view only while
   it is open: a control at the top of the review opens it, and choosing an entry — the one shown too — its
-  own control or Esc closes it. Opened, it has the keyboard; closed by its control or Esc, it gives the
-  keyboard back to the control that opened it.
+  own control or Esc closes it. Opened, it has the keyboard; closed, it gives the keyboard back to the control
+  that opened it, and a target the entry opens then takes it at its first step.
 - The operations offered for the situation stay at the bottom edge of the screen, wherever the page is
   scrolled to: the row of buttons of the step on screen, whether it is the judgement's, Change decision's,
   Write defeater and Cancel, or the operations of reattaching a hold. One step is on screen at a time, so one
@@ -372,7 +372,9 @@ view being judged is read whole.
 - The holds on a node are shown one to a screen, each with who placed it, its comment and the text as it was,
   shown whole, and that screen takes the choice for that hold. While a hold has the screen, the local view of
   the node, on which no judgement is then asked, is folded under a line that opens it. Opened, it stays open
-  while the holds of the same target are taken, and starts folded again on another target.
+  while the holds of the same target are taken, and starts folded again on another target. A hold placed on
+  the text the node has now whose stored text could not be read is shown by the local view, which is then not
+  folded.
 - A defeater can be written, and the local view with it is shown at once for the judgement to be made again.
 - The graph surface is not redesigned for a narrow screen: every card can be reached by pinching and dragging.
   Its sidebar is the same drawer, the graph takes the whole width, and the local view of a selected node lies

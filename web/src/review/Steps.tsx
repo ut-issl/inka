@@ -169,7 +169,11 @@ export function Steps({
       !placed.has(hold.id),
   )
   const hold = toGoThrough[0]
-  const showingHold = step === 'holds' && hold !== undefined && writing === null && asked === null
+  // A hold placed on the text the node has now, whose stored text did not
+  // load, has only the local view to show it by: that is then not folded.
+  const byTheLocalView = hold !== undefined && hold.same_as_now && hold.text === null
+  const showingHold =
+    step === 'holds' && hold !== undefined && !byTheLocalView && writing === null && asked === null
   useEffect(() => {
     holding?.(showingHold)
   }, [holding, showingHold])
@@ -431,7 +435,7 @@ export function Steps({
           </p>
         ) : null}
         {/* On a narrow screen the local view is folded away: the hold shows its text whole. */}
-        <HoldCard hold={hold} whole={narrow} />
+        <HoldCard hold={hold} whole={narrow && !byTheLocalView} />
         {after ? <p className="steps__note">{neutralize(after)}</p> : null}
         <Choices
           key={hold.id}
