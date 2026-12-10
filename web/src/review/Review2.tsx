@@ -26,6 +26,7 @@ import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
 import { failingHoldName, holdLine, remainingHolds, targetOf } from '../model/format2'
+import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
 import { recordAboutHold, recordDecision } from '../model/session'
 import { whyAHoldFails } from '../model/wording'
@@ -190,33 +191,25 @@ export function Review2({
 
   // On a narrow screen the sidebar is a drawer over the local view, there
   // only while it is open. Choosing something in it, or Esc, closes it.
-  const [drawer, setDrawer] = useState(false)
+  const drawer = useDrawer(shownKey)
   const drawerId = useId()
-  useEffect(() => setDrawer(false), [shownKey])
-  useEffect(() => {
-    if (!drawer) return
-    const close = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setDrawer(false)
-    }
-    window.addEventListener('keydown', close)
-    return () => window.removeEventListener('keydown', close)
-  }, [drawer])
 
   return (
-    <div className={`review review--format-2${drawer ? ' is-drawer-open' : ''}`}>
-      <div id={drawerId} className="review__drawer">
-        <button type="button" className="button review__drawer-close" onClick={() => setDrawer(false)}>
+    <div className={`review review--format-2${drawer.open ? ' is-drawer-open' : ''}`}>
+      <div id={drawerId} className="review__drawer" onClick={drawer.onChoose}>
+        <button ref={drawer.closer} type="button" className="button review__drawer-close" onClick={drawer.close}>
           Close
         </button>
         <Sidebar snapshot={snapshot} nodes={nodes} surface="review" currentId={current?.id} />
       </div>
       <section ref={main} className="review__main" aria-label="Review target">
         <button
+          ref={drawer.opener}
           type="button"
           className="button review__drawer-open"
-          aria-expanded={drawer}
+          aria-expanded={drawer.open}
           aria-controls={drawerId}
-          onClick={() => setDrawer(true)}
+          onClick={drawer.show}
         >
           Queue and nodes
         </button>

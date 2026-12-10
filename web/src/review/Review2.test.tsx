@@ -946,6 +946,30 @@ describe('the review of a project of format 2', () => {
     expect(surface).not.toHaveClass('is-drawer-open')
   })
 
+  test('the drawer takes the keyboard when it opens, gives it back when it closes, and closes on the entry shown', async () => {
+    const user = userEvent.setup()
+    renderAt('/review/leaf', format2())
+    const surface = screen.getByRole('region', { name: 'Review target' }).parentElement!
+    const open = screen.getByRole('button', { name: 'Queue and nodes' })
+
+    // Opened, its Close has the keyboard; Esc gives it back to the opener.
+    await user.click(open)
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(open).toHaveFocus()
+
+    // So does Close.
+    await user.click(open)
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(open).toHaveFocus()
+
+    // Choosing the target already shown closes it too.
+    await user.click(open)
+    await user.click(within(screen.getByRole('navigation', { name: 'Review queue' })).getByText('leaf'))
+    expect(surface).not.toHaveClass('is-drawer-open')
+    expect(where()).toBe('/review/leaf')
+  })
+
   test('on a narrow screen a hold has the screen: the local view is folded, and the hold shows its text', async () => {
     // Arrange: a screen narrower than 720 pixels.
     vi.stubGlobal('matchMedia', (media: string) => ({

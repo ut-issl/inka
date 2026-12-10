@@ -357,8 +357,9 @@ view being judged is read whole.
 
 - A narrow screen is one narrower than 720 CSS pixels.
 - The review surface becomes one column. The sidebar becomes a drawer that lies over the local view only while
-  it is open: a control at the top of the review opens it, and choosing an entry, its own control or Esc
-  closes it.
+  it is open: a control at the top of the review opens it, and choosing an entry — the one shown too — its
+  own control or Esc closes it. Opened, it has the keyboard; closed by its control or Esc, it gives the
+  keyboard back to the control that opened it.
 - The operations offered for the situation stay at the bottom edge of the screen, wherever the page is
   scrolled to: the row of buttons of the step on screen, whether it is the judgement's, Change decision's,
   Write defeater and Cancel, or the operations of reattaching a hold. One step is on screen at a time, so one
@@ -366,7 +367,8 @@ view being judged is read whole.
   hold to stay in the flow of the page.
 - The whole local view is read by scrolling down while it is judged. Nothing that is in plain sight on a wide
   screen moves behind a tap or a sideways scroll: an approval binds to the local view, so none of it may be
-  folded away.
+  folded away. A long word breaks where it must; whitespace is kept as each part has it, the source of a
+  description and the lines of a comment included. A hold shown whole, its stored text included, wraps alike.
 - The holds on a node are shown one to a screen, each with who placed it, its comment and the text as it was,
   shown whole, and that screen takes the choice for that hold. While a hold has the screen, the local view of
   the node, on which no judgement is then asked, is folded under a line that opens it. Opened, it stays open
@@ -374,7 +376,9 @@ view being judged is read whole.
 - A defeater can be written, and the local view with it is shown at once for the judgement to be made again.
 - The graph surface is not redesigned for a narrow screen: every card can be reached by pinching and dragging.
   Its sidebar is the same drawer, the graph takes the whole width, and the local view of a selected node lies
-  over the graph until it is closed. Nothing moves behind a sideways scroll there either.
+  over the graph until it is closed, as a dialog named by its heading: it has the keyboard and keeps it, what
+  it covers takes none, and closed, it gives the keyboard back to where it was. Nothing moves behind a
+  sideways scroll there either. On a wide screen the local view beside the graph is no dialog.
 
 ## Graph surface
 

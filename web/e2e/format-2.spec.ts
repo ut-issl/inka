@@ -1,4 +1,4 @@
-import { expect, type Page, test } from '@playwright/test'
+import { expect, type Locator, type Page, test } from '@playwright/test'
 
 /**
  * A review of format 2, against an `inka serve --as e2e` on a throwaway copy
@@ -92,6 +92,18 @@ async function noSidewaysScroll(page: Page) {
   expect(widths.page).toBeLessThanOrEqual(widths.view)
 }
 
+/** Holds that every element drawn inside `region` lies within the width of the screen. */
+async function withinTheWidth(region: Locator) {
+  const outside = await region.evaluate((element) =>
+    [element, ...element.querySelectorAll('*')]
+      .filter((part) => part.getClientRects().length > 0)
+      .map((part) => [part, part.getBoundingClientRect()] as const)
+      .filter(([, box]) => box.left < -1 || box.right > window.innerWidth + 1)
+      .map(([part, box]) => `${part.tagName.toLowerCase()}.${part.getAttribute('class') ?? ''} at ${box.left}..${box.right}`),
+  )
+  expect(outside).toEqual([])
+}
+
 /** Holds that the row of buttons of the step on screen, the only one, is on screen. */
 async function operationsInSight(page: Page) {
   await expect(page.locator('.decision__actions--step')).toHaveCount(1)
@@ -114,9 +126,15 @@ test.describe('at the width of a phone', () => {
     await page.goto('/#/review')
     await noSidewaysScroll(page)
 
-    // The sidebar is a drawer, there only while it is open.
+    // The sidebar is a drawer, there only while it is open, and it takes
+    // the keyboard; Esc gives the keyboard back.
     await expect(page.getByRole('navigation', { name: 'Review queue' })).toBeHidden()
-    await page.getByRole('button', { name: 'Queue and nodes' }).click()
+    const opener = page.getByRole('button', { name: 'Queue and nodes' })
+    await opener.click()
+    await expect(page.getByRole('button', { name: 'Close' })).toBeFocused()
+    await page.keyboard.press('Escape')
+    await expect(opener).toBeFocused()
+    await opener.click()
     const queue = page.getByRole('navigation', { name: 'Review queue' })
     await expect(queue).toBeVisible()
     await queue.getByText('root', { exact: true }).click()
@@ -150,6 +168,8 @@ test.describe('at the width of a phone', () => {
       await expect(page.getByRole('article')).toBeHidden()
       await operationsInSight(page)
       await noSidewaysScroll(page)
+      // The hold, its stored text shown whole, breaks within the width.
+      await withinTheWidth(held)
       await held.getByRole('button', { name: 'Skip hold' }).click()
     }
   })
@@ -175,6 +195,9 @@ test.describe('at the width of a phone', () => {
     const view = page.getByRole('article')
     await expect(view.getByRole('heading', { level: 2 })).toContainText('objective:root')
     await expect(view.getByRole('region', { name: 'Contract content' })).toBeVisible()
+    // The source of a description keeps its whitespace, and wraps.
+    await view.getByRole('button', { name: 'Source' }).first().click()
+    await expect(view.locator('.description__source').first()).toHaveCSS('white-space', 'pre-wrap')
 
     // Every element of the local view that is drawn lies within the width of
     // the screen, and none scrolls sideways inside itself: what is below is
@@ -226,5 +249,15 @@ test.describe('at the width of a phone', () => {
       expect(box.y + box.height).toBeGreaterThan(frame.y)
       expect(box.y).toBeLessThan(frame.y + frame.height)
     }
+
+    // A card chosen opens its local view over the graph, as a dialog that
+    // has the keyboard; Esc closes it and gives the keyboard back.
+    await page.locator('.card[data-id="ground"] .card__open').click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeFocused()
+    await expect(dialog).toContainText('fiat:ground')
+    await noSidewaysScroll(page)
+    await page.keyboard.press('Escape')
+    await expect(dialog).toBeHidden()
   })
 })

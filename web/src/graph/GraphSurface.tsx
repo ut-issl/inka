@@ -20,7 +20,7 @@
  * surface, which is where decisions are taken.
  */
 
-import { useCallback, useEffect, useId, useMemo, useState } from 'react'
+import { type KeyboardEvent as KeyEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels'
 import { Link, useNavigate, useParams } from 'react-router'
 
@@ -29,6 +29,7 @@ import { NodeReference } from '../components/NodeReference'
 import { Sidebar } from '../components/Sidebar'
 import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
+import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
 import { isFormat2Page } from '../model/format2'
 import { DISCHARGE_MODES } from '../model/modes'
@@ -69,31 +70,49 @@ export function GraphSurface({ snapshot, nodes }: Props) {
 
   // The narrow layout is that of a page of format 2; one of format 1 keeps its own.
   const narrow = useNarrow() && isFormat2Page(snapshot)
-  const [drawer, setDrawer] = useState(false)
-  const drawerId = useId()
   // Choosing a node closes the drawer.
-  useEffect(() => setDrawer(false), [selectedId])
+  const drawer = useDrawer(selectedId)
+  const drawerId = useId()
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      // Esc closes the drawer first, and then clears the selection.
-      if (drawer) setDrawer(false)
-      else clear()
+      // Esc closes the drawer first, which the drawer does, and then clears
+      // the selection.
+      if (event.key === 'Escape' && !drawer.open) clear()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [clear, drawer])
+  }, [clear, drawer.open])
+
+  // On a narrow screen the local view of a selected node covers the graph:
+  // it takes the keyboard while it is open, keeps it, and gives it back to
+  // where it was when it closes.
+  const overlay = useRef<HTMLDivElement>(null)
+  const before = useRef<HTMLElement | null>(null)
+  const covering = narrow && selectedId !== undefined
+  useEffect(() => {
+    if (!covering) return
+    if (document.activeElement instanceof HTMLElement && !overlay.current?.contains(document.activeElement)) {
+      before.current = document.activeElement
+    }
+    overlay.current?.focus()
+    return () => {
+      const back = before.current
+      before.current = null
+      if (back?.isConnected) back.focus()
+    }
+  }, [covering, selectedId])
 
   const bar = (
     <div className="graph-surface__bar">
       {narrow ? (
         <button
+          ref={drawer.opener}
           type="button"
           className="button"
-          aria-expanded={drawer}
+          aria-expanded={drawer.open}
           aria-controls={drawerId}
-          onClick={() => setDrawer(true)}
+          onClick={drawer.show}
         >
           Queue and nodes
         </button>
@@ -159,18 +178,30 @@ export function GraphSurface({ snapshot, nodes }: Props) {
   // one, and is reached by pinching and dragging.
   if (narrow) {
     return (
-      <div className={`graph-surface graph-surface--narrow${drawer ? ' is-drawer-open' : ''}`}>
-        <div id={drawerId} className="graph-surface__drawer">
-          <button type="button" className="button" onClick={() => setDrawer(false)}>
+      <div className={`graph-surface graph-surface--narrow${drawer.open ? ' is-drawer-open' : ''}`}>
+        <div id={drawerId} className="graph-surface__drawer" onClick={drawer.onChoose} inert={covering}>
+          <button ref={drawer.closer} type="button" className="button" onClick={drawer.close}>
             Close
           </button>
           <Sidebar snapshot={snapshot} nodes={nodes} surface="graph" currentId={selectedId} />
         </div>
-        <div className="graph-surface__main">
+        <div className="graph-surface__main" inert={covering}>
           {bar}
           {graph}
         </div>
-        {local ? <div className="graph-surface__overlay">{local}</div> : null}
+        {local && selected ? (
+          <div
+            ref={overlay}
+            className="graph-surface__overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={`local-${selected.id}`}
+            tabIndex={-1}
+            onKeyDown={keepFocusIn}
+          >
+            {local}
+          </div>
+        ) : null}
       </div>
     )
   }
@@ -203,4 +234,27 @@ export function GraphSurface({ snapshot, nodes }: Props) {
       ) : null}
     </Group>
   )
+}
+
+/** What a Tab can land on. */
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Keeps Tab and Shift+Tab inside the element that has the key: from its last control to its first, and back. */
+function keepFocusIn(event: KeyEvent<HTMLElement>) {
+  if (event.key !== 'Tab') return
+  const inside = [...event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)]
+  const first = inside[0]
+  const last = inside.at(-1)
+  if (!first || !last) {
+    event.preventDefault()
+    return
+  }
+  const at = document.activeElement
+  if (event.shiftKey && (at === first || at === event.currentTarget)) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && at === last) {
+    event.preventDefault()
+    first.focus()
+  }
 }

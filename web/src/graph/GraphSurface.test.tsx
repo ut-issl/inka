@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -10,7 +10,14 @@ import { GraphSurface } from './GraphSurface'
 // The canvas measures its cards, which only a browser does; `graph.spec.ts`
 // covers it there. Here it is stood in for, and what surrounds it is tested.
 vi.mock('./CardGraph', () => ({
-  CardGraph: ({ visible }: { visible: readonly string[] }) => <div data-testid="canvas">{visible.join(' ')}</div>,
+  CardGraph: ({ visible, onSelect }: { visible: readonly string[]; onSelect: (id: string) => void }) => (
+    <>
+      <div data-testid="canvas">{visible.join(' ')}</div>
+      <button type="button" onClick={() => onSelect('leaf')}>
+        select leaf
+      </button>
+    </>
+  ),
 }))
 
 function page() {
@@ -114,6 +121,70 @@ describe('GraphSurface on a narrow screen', () => {
     await user.keyboard('{Escape}')
     expect(surface).not.toHaveClass('is-drawer-open')
     expect(screen.getByRole('region', { name: 'Selected node' })).toBeInTheDocument()
+  })
+
+  test('the drawer takes the keyboard, gives it back, and closes on the node already selected', async () => {
+    narrow()
+    const user = userEvent.setup()
+    renderFormat2('/graph')
+    const surface = document.querySelector('.graph-surface')!
+    const open = screen.getByRole('button', { name: 'Queue and nodes' })
+
+    await user.click(open)
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(open).toHaveFocus()
+    expect(surface).not.toHaveClass('is-drawer-open')
+
+    // An entry chosen closes it, and so does the same entry chosen again,
+    // which selects nothing new.
+    const entry = () => within(document.querySelector<HTMLElement>('.graph-surface__drawer')!).getAllByRole('link')[0]!
+    await user.click(open)
+    await user.click(entry())
+    expect(surface).not.toHaveClass('is-drawer-open')
+    // (jsdom does not hold back what is inert, so the drawer is reached here
+    // while the node is selected.)
+    await user.click(open)
+    expect(surface).toHaveClass('is-drawer-open')
+    await user.click(entry())
+    expect(surface).not.toHaveClass('is-drawer-open')
+  })
+
+  test('the local view over the graph is a dialog that takes the keyboard, keeps it, and gives it back', async () => {
+    narrow()
+    const user = userEvent.setup()
+    renderFormat2('/graph')
+    const opener = screen.getByRole('button', { name: 'select leaf' })
+
+    // Act: a card is chosen.
+    await user.click(opener)
+
+    // Assert: named by its heading, it has the keyboard, and what it covers
+    // takes none.
+    const dialog = await screen.findByRole('dialog', { name: /fiat:\s*leaf/ })
+    expect(dialog).toHaveAttribute('aria-modal', 'true')
+    expect(dialog).toHaveFocus()
+    expect(document.querySelector('.graph-surface__main')).toHaveAttribute('inert')
+    expect(document.querySelector('.graph-surface__drawer')).toHaveAttribute('inert')
+
+    // Tab stays inside: from the last control to the first, and back.
+    const controls = within(dialog).getAllByRole('button').concat(within(dialog).getAllByRole('link'))
+    const close = within(dialog).getByRole('button', { name: 'Close' })
+    close.focus()
+    await user.tab()
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    expect(controls.length).toBeGreaterThan(0)
+
+    // Closed, the keyboard is back where it was.
+    await user.keyboard('{Escape}')
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(opener).toHaveFocus()
+    expect(document.querySelector('.graph-surface__main')).not.toHaveAttribute('inert')
+  })
+
+  test('the local view beside the graph on a wide screen is no dialog', () => {
+    renderFormat2('/graph/leaf')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
   test('keeps the layout of a page of format 1', () => {
