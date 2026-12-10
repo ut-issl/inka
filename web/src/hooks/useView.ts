@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import type { Finding } from '../generated/Finding'
 import type { Snapshot } from '../generated/Snapshot'
+import { isFormat2Page } from '../model/format2'
 import { loadPage } from '../model/source'
 import { viewOf, type ArgumentView } from '../model/view'
 
@@ -58,11 +59,14 @@ export function usePage(url: string): PageHandle {
   const reload = useCallback(() => setRequest((count) => count + 1), [])
 
   // What changed while the window was elsewhere — another reviewer's record,
-  // an edit — is read when the reviewer comes back to it.
+  // an edit — is read when the reviewer comes back to it, on a page of
+  // format 2. A page of format 1 is read as it always was.
+  const format2 = state.status === 'ready' && isFormat2Page(state.snapshot)
   useEffect(() => {
+    if (!format2) return
     window.addEventListener('focus', reload)
     return () => window.removeEventListener('focus', reload)
-  }, [reload])
+  }, [format2, reload])
 
   return { state, reload }
 }

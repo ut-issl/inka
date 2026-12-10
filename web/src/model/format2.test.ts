@@ -30,7 +30,21 @@ function hold(id: string, approver: string): HoldData {
 }
 
 describe('the words of format 2', () => {
-  test('a status is named as web-ui.md names it, a hold before an older approval', () => {
+  test('a status names every state that applies, in the order of web-ui.md', () => {
+    const onHold = { cause: 'on_hold', by: 'b', comment: 'c', target: 'fiat:x' } as const
+    expect(
+      statusName({ state: 'blamed', reasons: [{ cause: 'missing_approval' }, onHold] }),
+    ).toBe('On hold · Not established')
+    expect(
+      statusName({
+        state: 'blamed',
+        reasons: [{ cause: 'missing_approval' }, { cause: 'stale_approval', approvers: ['a'] }, onHold],
+      }),
+    ).toBe('On hold · Changed since accepted · Not established')
+    expect(statusName({ state: 'defeater_standing', reasons: [onHold] })).toBe('Defeater standing · On hold')
+  })
+
+  test('a status is named as web-ui.md names it', () => {
     expect(statusName({ state: 'established' })).toBe('Established')
     expect(statusName({ state: 'unestablished' })).toBe('Not established')
     expect(statusName({ state: 'defeater_resolved' })).toBe('Defeater resolved')
@@ -47,7 +61,7 @@ describe('the words of format 2', () => {
           { cause: 'on_hold', by: 'b', comment: 'c', target: 'fiat:x' },
         ],
       }),
-    ).toBe('On hold')
+    ).toBe('On hold · Changed since accepted')
   })
 
   test('an approval of an earlier text is Changed since accepted, in format 2 only', () => {

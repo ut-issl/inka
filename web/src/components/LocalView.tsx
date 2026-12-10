@@ -63,7 +63,9 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
           <span className="local__id">{neutralize(node.id)}</span>
         </h2>
         {/* The side is a word; what Accept and a hold mean depends on it. */}
-        {format2 && node.side ? <span className={`local__side local__side--${node.side}`}>{node.side}</span> : null}
+        {format2 ? (
+          <span className={`local__side local__side--${node.side ?? 'none'}`}>{node.side ?? 'no side'}</span>
+        ) : null}
         <StatusBadge status={node.status} format2={format2} />
         {review ? <ReviewBadge state={review} format2={format2} /> : null}
         <span className="local__namespace">{neutralize(node.namespace)}</span>

@@ -66,9 +66,10 @@ export function isApproval(judgement: Judgement): boolean {
 }
 
 /**
- * The status of a node by the names of `web-ui.md`: a node on hold, and one
- * whose approvals are of an earlier text, are named so; any other cause is
- * Not established.
+ * The status of a node by the names of `web-ui.md`, every one that applies:
+ * a node on hold, one whose approvals are of an earlier text, and one that
+ * fails through any other cause of its own, in that order. A defeater that
+ * stands is named so first, then the causes of its own it stands for.
  */
 export function statusName(status: Status): string {
   switch (status.state) {
@@ -79,16 +80,21 @@ export function statusName(status: Status): string {
     case 'defeater_resolved':
       return 'Defeater resolved'
     case 'defeater_standing':
-      return 'Defeater standing'
+      return ['Defeater standing', ...causeNames(status.reasons, false)].join(' · ')
     case 'blamed':
-      return blamedName(status.reasons)
+      return causeNames(status.reasons, true).join(' · ')
   }
 }
 
-function blamedName(reasons: readonly BlameReason[]): string {
-  if (reasons.some((reason) => reason.cause === 'on_hold')) return 'On hold'
-  if (reasons.some((reason) => reason.cause === 'stale_approval')) return 'Changed since accepted'
-  return 'Not established'
+/** The states the causes of a node's own name, each once, in the order of `web-ui.md`. */
+function causeNames(reasons: readonly BlameReason[], others: boolean): string[] {
+  const names: string[] = []
+  if (reasons.some((reason) => reason.cause === 'on_hold')) names.push('On hold')
+  if (reasons.some((reason) => reason.cause === 'stale_approval')) names.push('Changed since accepted')
+  if (others && reasons.some((reason) => reason.cause !== 'on_hold' && reason.cause !== 'stale_approval')) {
+    names.push('Not established')
+  }
+  return names
 }
 
 /** `<kind>:<id>` of a node, as a record names it. */

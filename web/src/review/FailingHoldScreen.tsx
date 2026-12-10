@@ -38,6 +38,8 @@ interface Props {
 export function FailingHoldScreen({ hold, nodes, reviewer, record, reload, say, next }: Props) {
   const heading = useRef<HTMLHeadingElement>(null)
   const [reattaching, setReattaching] = useState(false)
+  // One comment for the hold, whichever of its operations it goes with.
+  const [comment, setComment] = useState('')
   useEffect(() => {
     heading.current?.focus()
   }, [hold.id])
@@ -68,11 +70,13 @@ export function FailingHoldScreen({ hold, nodes, reviewer, record, reload, say, 
       <HoldCard hold={hold} />
       <p className="hold__place">{neutralize(place)}</p>
       <p className="hold__why">{neutralize(whyAHoldFails(hold))}</p>
-      {hold.abstained ? <p className="steps__note">You have abstained on it: it stays listed while it stands.</p> : null}
+      {hold.abstained ? <p className="steps__note">You abstained on it: it stays listed while it stands.</p> : null}
       {reviewer === null ? null : reattaching ? (
         <Destinations
           hold={hold}
           nodes={nodes}
+          comment={comment}
+          setComment={setComment}
           onCancel={() => setReattaching(false)}
           onReattach={async (node, comment) => {
             if (node.view_hash === null || !node.side) return
@@ -89,6 +93,7 @@ export function FailingHoldScreen({ hold, nodes, reviewer, record, reload, say, 
         <Choices
           key={hold.id}
           reviewer={reviewer}
+          shared={{ comment, setComment }}
           choices={[
             {
               name: 'Release hold',
@@ -118,17 +123,20 @@ export function FailingHoldScreen({ hold, nodes, reviewer, record, reload, say, 
 function Destinations({
   hold,
   nodes,
+  comment,
+  setComment,
   onCancel,
   onReattach,
 }: {
   hold: FailingHold
   nodes: ReadonlyMap<string, NodeData>
+  comment: string
+  setComment: (comment: string) => void
   onCancel: () => void
   onReattach: (node: NodeData, comment: string | null) => Promise<void>
 }) {
   const [query, setQuery] = useState('')
   const [chosen, setChosen] = useState<string | null>(null)
-  const [comment, setComment] = useState('')
   const [busy, setBusy] = useState(false)
   const searchId = useId()
   const commentId = useId()

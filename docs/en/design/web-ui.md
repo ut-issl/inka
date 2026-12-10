@@ -86,8 +86,8 @@ The local view is the unit both surfaces present a node in. It is what an approv
   no contract content is reachable only through an interaction. The one exception is the exact spacing of a
   description — the whitespace and line breaks that rendering it as Markdown folds — which is read in the
   description's source (see [Contract text](#contract-text)).
-- The header names the target (`<mode>:<id>`), its side — pro or con — and its
-  [status](#node-status), and, for a queued target, its review state.
+- The header names the target (`<mode>:<id>`), its side — pro or con, or no side for a node no objective
+  reaches — and its [status](#node-status), and, for a queued target, its review state.
 - The side of the node under judgement cannot be missed: besides the word in the header, the local view of a
   con-side node has a different background from that of a pro-side node. What Accept, Mark resolved and a
   hold mean depends on the side, so a reviewer must not have to work it out. The word carries it; the colour
@@ -110,7 +110,9 @@ The local view is the unit both surfaces present a node in. It is what an approv
   it is released or reattached, also after a reviewer has abstained on it.
 - This status is what is shown wherever a node is named with a state: a card, a local view's header, a listed
   node in the local view of the node that lists it, a sidebar entry, a hover preview. It is always spelled out;
-  colour repeats it and never carries it alone.
+  colour repeats it and never carries it alone. A node that fails on several causes of its own names every state
+  that applies, in the order On hold, Changed since accepted, Not established; a defeater that stands is named
+  so first.
 - The count `inka eval` prints — established nodes out of all nodes — is always visible.
 - The review queue's states (unapproved, changed since accepted, approved by others, on hold, blocked) are the
   same validity function read from the approver's side, so a node's status and its place in the queue never

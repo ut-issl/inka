@@ -257,7 +257,8 @@ describe('the review of a project of format 2', () => {
 
   test('records a hold at once, with its reason, and leaves out the hold just placed', async () => {
     const user = userEvent.setup()
-    const fetcher = answer()
+    // The server names the record it wrote.
+    const fetcher = answer({ outcome: 'recorded', records: ['sha256:new'] })
     const before = format2()
     const after = format2()
     // The page read after the record has the reviewer's own new hold.
@@ -397,6 +398,61 @@ describe('the review of a project of format 2', () => {
     expect(sentAll(fetcher)).toEqual([
       { target: 'leaf', view_hash: HASH, side: 'pro', decision: { label: 'reattach', hold: 'sha256:ff', comment: null } },
     ])
+  })
+
+  test("a hold of the reviewer's own placed before is taken up like any other", async () => {
+    const user = userEvent.setup()
+    answer({ outcome: 'recorded', records: ['sha256:new'] })
+    const before = format2()
+    find(before, 'leaf').holds = [hold('sha256:old', 'iwata', 'placed last week')]
+    const after = format2()
+    find(after, 'leaf').holds = [
+      hold('sha256:old', 'iwata', 'placed last week'),
+      hold('sha256:new', 'iwata', 'not shown'),
+    ]
+    renderAt('/review/leaf', [before, after])
+
+    await user.type(screen.getByLabelText('Comment'), 'not shown')
+    await user.click(screen.getByRole('button', { name: 'Place hold' }))
+
+    const held = await screen.findByRole('region', { name: 'A hold in force on the node' })
+    expect(held).toHaveTextContent('by iwata on fiat:leaf: placed last week')
+    expect(held).not.toHaveTextContent('not shown')
+  })
+
+  test('a comment typed for a release goes with the hold to a reattachment, and back', async () => {
+    const user = userEvent.setup()
+    answer()
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff')]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    await user.type(screen.getByLabelText('Comment'), 'it belongs on the leaf')
+    await user.click(screen.getByRole('button', { name: 'Reattach hold' }))
+    expect(screen.getByLabelText('Comment')).toHaveValue('it belongs on the leaf')
+    await user.type(screen.getByLabelText('Comment'), ' after all')
+    await user.click(screen.getByRole('button', { name: 'Back' }))
+    expect(screen.getByLabelText('Comment')).toHaveValue('it belongs on the leaf after all')
+  })
+
+  test('a hold the reviewer abstained on, opened, still takes its operations and says so', () => {
+    const page = format2()
+    page.failing_holds = [failing('sha256:ff', { abstained: true })]
+    renderAt('/review/hold/sha256%3Aff', page)
+
+    expect(screen.getByText('You abstained on it: it stays listed while it stands.')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Release hold' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Reattach hold' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Abstain' })).toBeInTheDocument()
+  })
+
+  test('a node on neither side says so in its heading', () => {
+    const page = format2()
+    find(page, 'leaf').side = null
+    delete find(page, 'leaf').situation
+    renderAt('/review/leaf', page)
+
+    expect(screen.getByRole('article').querySelector('header')).toHaveTextContent('no side')
   })
 
   test('a lost branch is named as a hold that fails the overall result', () => {

@@ -43,8 +43,10 @@ describe('useView', () => {
     expect(result.current).toMatchObject({ message: expect.stringContaining('500') })
   })
 
-  test('reads the page again when the window comes back into focus', async () => {
-    const fetcher = vi.fn(() => Promise.resolve(Response.json({ kind: 'argument', ...snapshot([node('a')]) })))
+  test('reads a page of format 2 again when the window comes back into focus', async () => {
+    const page = snapshot([node('a')])
+    page.nodes[0]!.side = 'pro'
+    const fetcher = vi.fn(() => Promise.resolve(Response.json({ kind: 'argument', ...page })))
     vi.stubGlobal('fetch', fetcher)
 
     const { result } = renderHook(() => usePage('./api/page'))
@@ -52,6 +54,18 @@ describe('useView', () => {
     window.dispatchEvent(new Event('focus'))
 
     await waitFor(() => expect(fetcher).toHaveBeenCalledTimes(2))
+  })
+
+  test('reads a page of format 1 only when asked, as it always did', async () => {
+    const fetcher = vi.fn(() => Promise.resolve(Response.json({ kind: 'argument', ...snapshot([node('a')]) })))
+    vi.stubGlobal('fetch', fetcher)
+
+    const { result } = renderHook(() => usePage('./api/page'))
+    await waitFor(() => expect(result.current.state.status).toBe('ready'))
+    window.dispatchEvent(new Event('focus'))
+    await new Promise((settle) => setTimeout(settle, 20))
+
+    expect(fetcher).toHaveBeenCalledTimes(1)
   })
 
   test('ignores a response that arrives after unmount', async () => {

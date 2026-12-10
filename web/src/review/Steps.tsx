@@ -73,8 +73,8 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
   const [pending, setPending] = useState<Pending | null>(null)
   /** The holds gone through on this visit. */
   const [passed, setPassed] = useState<ReadonlySet<string>>(new Set())
-  /** The holds in force when the judgement was offered: the ones that were already there. */
-  const [before, setBefore] = useState<ReadonlySet<string>>(() => new Set((node?.holds ?? []).map((hold) => hold.id)))
+  /** The holds the reviewer placed in step 2, by the identifiers the server answered with: none was there before. */
+  const [placed, setPlaced] = useState<ReadonlySet<string>>(new Set())
   /** The page step 5 waits to be replaced, after asking for it again. */
   const [awaiting, setAwaiting] = useState<Snapshot | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
@@ -96,8 +96,7 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
       !hold.abstained &&
       !failing.has(hold.id) &&
       !passed.has(hold.id) &&
-      // The hold the reviewer has just placed is not one that was already there.
-      (before.has(hold.id) || hold.approver !== reviewer.approver),
+      !placed.has(hold.id),
   )
   const hold = toGoThrough[0]
 
@@ -117,7 +116,6 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
   const judge = async (judgement: Judgement, comment: string | null) => {
     if (!node || node.view_hash === null || !node.side) return
     const on = { id: node.id, hash: node.view_hash, side: node.side }
-    setBefore(new Set((node.holds ?? []).map((held) => held.id)))
     if (isApproval(judgement)) {
       setPending({ judgement, comment, hash: on.hash, side: on.side })
       toHolds()
@@ -126,6 +124,10 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
     const decision: DecisionData =
       judgement === 'abstain' ? { label: 'abstain', comment, hold: null } : { label: 'decline', comment: comment ?? '' }
     const response = await record(on, decision)
+    if (response.outcome === 'recorded') {
+      const written = response.records ?? []
+      setPlaced((last) => new Set([...last, ...written]))
+    }
     if (answered(response, `${judgementName(judgement).toLowerCase()} of ${targetOf(node)}`)) toHolds()
   }
 
@@ -349,14 +351,19 @@ export function Choices({
   choices,
   hint,
   more = [],
+  shared,
 }: {
   reviewer: ReviewerSession
   choices: readonly Choice[]
   hint: string
   /** Moves that record nothing, after the operations. */
   more?: ReadonlyArray<{ name: string; act: () => void }>
+  /** The comment, when the surface keeps it for more than these choices. */
+  shared?: { readonly comment: string; readonly setComment: (comment: string) => void }
 }) {
-  const [comment, setComment] = useState('')
+  const [own, setOwn] = useState('')
+  const comment = shared ? shared.comment : own
+  const setComment = shared ? shared.setComment : setOwn
   const [busy, setBusy] = useState(false)
   const commentId = useId()
   const hintId = useId()
