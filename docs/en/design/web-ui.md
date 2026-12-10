@@ -200,6 +200,10 @@ separate, recorded steps.
 - A hold is shown with the local view as it was stored when it was placed, whole; one placed on the text the
   node has now says so instead of repeating it, and one whose text is not stored says that.
 - Skip judgement gives none now and goes on to the holds; Skip target leaves the target as it is.
+- A decision given without a reason that the rules refuse only for want of one — the reviewer already has a
+  record on the target as it reads, such as the release of a hold placed on its text — shows the refusal and
+  asks for the reason, then is sent again with it, as `inka review` does. Nothing is recorded if no reason is
+  given.
 
 ### Words
 

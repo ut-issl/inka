@@ -23,7 +23,12 @@ test('a node is taken in order: the judgement, then the hold, then the accept', 
   await held.getByLabel('Comment').fill('the ground is given')
   await held.getByRole('button', { name: 'Release hold' }).click()
 
-  // Step 5: the accept, once the page is read again.
+  // Step 5: the release was a record of e2e's own on the ground as it reads,
+  // so the accept must say why, as `inka review` asks; then it is recorded.
+  const asked = page.getByRole('region', { name: 'A reason is needed' })
+  await expect(asked).toContainText('a further record must say why')
+  await asked.getByLabel('Comment').fill('the ground is checked')
+  await asked.getByRole('button', { name: 'Accept' }).click()
   await expect(page.getByText('Recorded accept of fiat:ground.')).toBeVisible()
   await expect(page.getByRole('navigation', { name: 'Review queue' })).not.toContainText('ground')
 })

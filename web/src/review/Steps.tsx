@@ -68,6 +68,15 @@ interface Pending {
 
 type Step = 'judge' | 'holds' | 'confirm'
 
+/** A decision that waits for the reason the server asked for. */
+interface Asked {
+  readonly message: string
+  /** The name of the operation, as its button says it. */
+  readonly name: string
+  readonly give: (comment: string) => Promise<void>
+  readonly drop: () => void
+}
+
 export function Steps({ snapshot, node, id, reviewer, record, reload, say, next, waiting }: StepsProps) {
   const [step, setStep] = useState<Step>('judge')
   const [pending, setPending] = useState<Pending | null>(null)
@@ -75,9 +84,16 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
   const [passed, setPassed] = useState<ReadonlySet<string>>(new Set())
   /** The holds the reviewer placed in step 2, by the identifiers the server answered with: none was there before. */
   const [placed, setPlaced] = useState<ReadonlySet<string>>(new Set())
+  /**
+   * A decision the server refused only for want of a reason — the reviewer
+   * already has a record on the target as it reads now — waiting for one,
+   * as `inka review` asks for it.
+   */
+  const [asked, setAsked] = useState<Asked | null>(null)
   /** The page step 5 waits to be replaced, after asking for it again. */
   const [awaiting, setAwaiting] = useState<Snapshot | null>(null)
   const heading = useRef<HTMLHeadingElement>(null)
+  const reasonHeading = useRef<HTMLHeadingElement>(null)
   /** The target as it was named when shown, which stays when the node is gone. */
   const [named] = useState(() => (node ? targetOf(node) : id))
 
@@ -85,6 +101,9 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
   useEffect(() => {
     heading.current?.focus()
   }, [step])
+  useEffect(() => {
+    if (asked) reasonHeading.current?.focus()
+  }, [asked])
 
   useEffect(() => {
     waiting(id, named, pending ? judgementName(pending.judgement).toLowerCase() : null)
@@ -123,12 +142,41 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
     }
     const decision: DecisionData =
       judgement === 'abstain' ? { label: 'abstain', comment, hold: null } : { label: 'decline', comment: comment ?? '' }
-    const response = await record(on, decision)
+    const response = await send(on, decision, judgementName(judgement))
     if (response.outcome === 'recorded') {
       const written = response.records ?? []
       setPlaced((last) => new Set([...last, ...written]))
     }
     if (answered(response, `${judgementName(judgement).toLowerCase()} of ${targetOf(node)}`)) toHolds()
+  }
+
+  /**
+   * Sends a decision; when it is refused only for want of a reason and gave
+   * none, asks for one and sends it again with it. Resolves with what came of
+   * it in the end: a decision whose reason is not given is the refusal.
+   */
+  const send = async (
+    on: { id: string; hash: string; side: Side } | null,
+    decision: DecisionData,
+    name: string,
+  ): Promise<DecisionResponse> => {
+    const response = await record(on, decision)
+    const unsaid = 'comment' in decision && decision.comment === null
+    if (response.outcome !== 'refused' || response.comment_required !== true || !unsaid) return response
+    return new Promise((settle) => {
+      setAsked({
+        message: response.message,
+        name,
+        give: async (comment) => {
+          setAsked(null)
+          settle(await send(on, { ...decision, comment } as DecisionData, name))
+        },
+        drop: () => {
+          setAsked(null)
+          settle(response)
+        },
+      })
+    })
   }
 
   /** Says what came of a request; `true` when it was recorded. */
@@ -159,7 +207,7 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
   }
 
   const abstainOn = async (held: HoldData, comment: string | null) => {
-    const response = await record(null, { label: 'abstain', hold: held.id, comment })
+    const response = await send(null, { label: 'abstain', hold: held.id, comment }, 'Abstain')
     if (answered(response, `abstain on ${held.id} (on ${held.target})`)) pass(held)
   }
 
@@ -197,14 +245,32 @@ export function Steps({ snapshot, node, id, reviewer, record, reload, say, next,
     if (!node.situation) return notRecorded(`${target} takes no decision now`)
     const left = node.holds?.length ?? 0
     if (left > 0) return notRecorded(`${left === 1 ? '1 hold remains' : `${left} holds remain`} on ${target}`)
-    const response = await record(
+    const response = await send(
       { id: node.id, hash: pending.hash, side: pending.side },
       { label: 'approve', comment: pending.comment },
+      judgementName(pending.judgement),
     )
     if (answered(response, `${name} of ${target}`)) {
       reset()
       next()
     }
+  }
+
+  if (asked) {
+    return (
+      <section className="steps" aria-label="A reason is needed">
+        <h3 ref={reasonHeading} tabIndex={-1} className="steps__heading">
+          A reason is needed
+        </h3>
+        <p role="alert">{neutralize(asked.message)}</p>
+        <Choices
+          reviewer={reviewer}
+          choices={[{ name: asked.name, reason: 'required', act: (comment) => asked.give(comment ?? '') }]}
+          hint="A further record of yours on this target must say why."
+          more={[{ name: 'Record nothing', act: asked.drop }]}
+        />
+      </section>
+    )
   }
 
   if (step === 'confirm') {

@@ -1838,7 +1838,7 @@ fn a_node_on_neither_side_is_blocked_in_the_queue_of_format_2_and_offered_in_for
     );
     // And a decision on it asked for all the same is refused, as it was.
     let response = approve_from_the_page(two.path(), "orphan");
-    let DecisionResponse::Refused { message } = response else {
+    let DecisionResponse::Refused { message, .. } = response else {
         panic!("expected a refusal, got {response:?}");
     };
     assert!(message.contains("is on neither side"), "{message}");

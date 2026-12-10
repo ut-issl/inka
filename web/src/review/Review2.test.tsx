@@ -223,6 +223,46 @@ describe('the review of a project of format 2', () => {
     expect(screen.queryByText(/was not recorded/)).not.toBeInTheDocument()
   })
 
+  test('asks for a reason when the accept after a release needs one, and sends it again with it', async () => {
+    // Arrange: the release of a hold on the text the node has now is a
+    // record of the reviewer's own on it, so the accept that follows must
+    // say why, as `inka review` asks it to.
+    const user = userEvent.setup()
+    const needsReason = {
+      outcome: 'refused',
+      message: '`iwata` already has a record on `leaf` as it reads now: a further record must say why, a comment is required',
+      comment_required: true,
+    }
+    const fetcher = vi.fn()
+    for (const body of [{ outcome: 'recorded', records: ['sha256:rel'] }, needsReason, { outcome: 'recorded', records: ['sha256:acc'] }]) {
+      fetcher.mockImplementationOnce(() => Promise.resolve(Response.json(body)))
+    }
+    vi.stubGlobal('fetch', fetcher)
+    const first = format2()
+    find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given', { same_as_now: true })]
+    const afterRelease = format2()
+    renderAt('/review/leaf', [first, afterRelease, structuredClone(afterRelease)])
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.type(screen.getByLabelText('Comment'), 'it is given')
+    await user.click(screen.getByRole('button', { name: 'Release hold' }))
+
+    // Assert: the refusal is shown, and the accept waits for its reason.
+    const asked = await screen.findByRole('region', { name: 'A reason is needed' })
+    expect(asked).toHaveTextContent('a further record must say why')
+    expect(within(asked).getByRole('button', { name: 'Accept' })).toBeDisabled()
+    await user.type(within(asked).getByLabelText('Comment'), 'checked with sato')
+    await user.click(within(asked).getByRole('button', { name: 'Accept' }))
+
+    await screen.findByText('Recorded accept of fiat:leaf.')
+    expect(sentAll(fetcher).map((body) => (body as { decision: unknown }).decision)).toEqual([
+      { label: 'release', hold: 'sha256:aa', comment: 'it is given' },
+      { label: 'approve', comment: null },
+      { label: 'approve', comment: 'checked with sato' },
+    ])
+  })
+
   test('records no accept while a hold is left in place, and says so', async () => {
     const user = userEvent.setup()
     const fetcher = answer()
