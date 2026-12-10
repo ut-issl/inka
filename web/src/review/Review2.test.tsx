@@ -587,9 +587,9 @@ describe('the review of a project of format 2', () => {
   })
 
   test.each([
-    ['the reason is not given', NEEDS_REASON],
-    ['the request fails', { outcome: 'failed', message: 'the disk is full' }],
-  ])('offers the judgement again when the accept is not recorded because %s', async (_why, refusal) => {
+    ['the reason is not given', NEEDS_REASON, true],
+    ['the request fails', { outcome: 'failed', message: 'the disk is full' }, false],
+  ])('offers the judgement again when the accept is not recorded because %s', async (_why, refusal, asksForReason) => {
     // Arrange
     const user = userEvent.setup()
     const fetcher = answers({ outcome: 'recorded' }, refusal)
@@ -602,13 +602,14 @@ describe('the review of a project of format 2', () => {
     await user.click(screen.getByRole('button', { name: 'Accept' }))
     await user.type(screen.getByLabelText('Comment'), 'given')
     await user.click(screen.getByRole('button', { name: 'Release hold' }))
-    const asked = await screen.findByRole('region', { name: /A reason is needed|Judgement/ })
-    if (within(asked).queryByRole('button', { name: 'Record nothing' })) {
+    if (asksForReason) {
+      const asked = await screen.findByRole('region', { name: 'A reason is needed' })
       await user.click(within(asked).getByRole('button', { name: 'Record nothing' }))
     }
 
     // Assert: what was said stays, the judgement is offered again, and
     // nothing is sent again or moved on from.
+    await screen.findByText(`Nothing was recorded: ${refusal.message}`)
     const judgement = await screen.findByRole('region', { name: 'Judgement' })
     expect(within(judgement).getByRole('button', { name: 'Accept' })).toBeEnabled()
     expect(screen.queryByText(/Reading the project again/)).not.toBeInTheDocument()
