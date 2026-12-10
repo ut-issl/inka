@@ -121,16 +121,29 @@ enum HistoryCheck {
     NotMade,
 }
 
-/// What to do about record files the working tree has with CRLF line
-/// endings, said once after the errors that name them. The order matters:
-/// with the attributes in place, git would commit the lines as they are.
+/// What is said once after the errors, when every one of them is a file the
+/// working tree has with CRLF line endings: what is wrong, what the files
+/// must be, and the lines that keep git from doing it again.
+///
+/// It names no command that stages, commits, deletes or checks out. Which of
+/// those is safe depends on how git is set up and on what in `records/` is
+/// not committed, and a wrong one stores CRLF lines in a commit or loses a
+/// record.
 const LINE_ENDINGS_HELP: &str = "\
-help: git wrote these files with CRLF line endings (`core.autocrlf`). To keep it from converting the records, in the project directory:
-  1. Commit the records that are not committed yet, before anything else: `git add records`, then `git commit`. git stores them with LF.
-  2. Put these two lines in `.gitattributes`, and commit it:
-       records/*.jsonl -text
-       records/views/** -text
-  3. Delete `records/` from the working tree, and get it back with `git checkout -- records`.
+help: nothing is missing from these files. They have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes.
+  Give them LF line endings again, in place. Do not stage or commit a record while a file has CRLF, and do not delete `records/`.
+  To keep git from converting them, `.gitattributes` in the project directory needs these two lines:
+      records/*.jsonl -text
+      records/views/** -text
+  The README has more, under \"Start your own project\".
+";
+
+/// What is said instead when something else is reported too: a line that
+/// is missing, a view that is changed. Nothing is to be staged before that
+/// is put back, or the loss would be committed.
+const LINE_ENDINGS_AND_MORE_HELP: &str = "\
+help: some of these files have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes, and something else is reported as well.
+  Put back what is missing or changed first. Do not stage or commit a record until `inka eval` reports line endings alone.
 ";
 
 /// Checks the records of a project of format 2 against the history
@@ -153,12 +166,18 @@ fn against_the_history(
         errors: Vec::new(),
         warnings: Vec::new(),
     };
-    let mut line_endings = false;
+    let mut help = None;
     let check = match history::check(project_dir, &DiskText) {
         Ok(missing) => {
-            line_endings = missing
-                .iter()
-                .any(|missing| missing.what == history::What::LineEndings);
+            let of_line_endings =
+                |missing: &history::Missing| missing.what == history::What::LineEndings;
+            if missing.iter().any(of_line_endings) {
+                help = Some(if missing.iter().all(of_line_endings) {
+                    LINE_ENDINGS_HELP
+                } else {
+                    LINE_ENDINGS_AND_MORE_HELP
+                });
+            }
             diagnostics.errors = missing
                 .iter()
                 .map(|missing| Error::unanchored(missing.to_string()))
@@ -173,8 +192,8 @@ fn against_the_history(
         }
     };
     render(&SourceMap::new(), &diagnostics, err, color)?;
-    if line_endings {
-        err.write_all(LINE_ENDINGS_HELP.as_bytes())?;
+    if let Some(help) = help {
+        err.write_all(help.as_bytes())?;
     }
     Ok(if diagnostics.errors.is_empty() {
         Ok(Some(check))

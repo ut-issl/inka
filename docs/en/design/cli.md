@@ -393,17 +393,23 @@ is not checked: nothing below is printed for one.
   - The path is the one the project was given by, with `records/` and what follows. The text of a line is
     never printed.
 - A file the working tree has with CRLF line endings where HEAD has LF is one error, and no line of it is
-  listed unless it is missing even with the carriage returns dropped:
+  listed unless it is missing even with each CRLF taken for LF:
   `error: records/alice.jsonl: the working tree has CRLF line endings where HEAD has LF: git's line-ending
-  conversion wrote the file so, and a record is compared byte for byte`. After the errors, what to do is
-  said once, under `help:`, in three steps whose order matters:
-  1. Commit the records that are not committed yet, before anything else: `git add records`, then
-     `git commit`. git stores them with LF. With the attributes of the next step in place first, it would
-     store the CRLF lines as they are, and they would be other lines than the ones committed before.
-  2. Put `records/*.jsonl -text` and `records/views/** -text` in `.gitattributes` in the project directory,
-     and commit it.
-  3. Delete `records/` from the working tree, and get it back with `git checkout -- records`: git writes
-     the files as they are committed. Nothing is lost, since step 1 committed what was not.
+  conversion wrote the file so, and a record is compared byte for byte`. A carriage return that no line feed
+  follows is no line ending: a last line that ends with one is a missing line. After the errors, `help:`
+  says once what is safe, and names no command that stages, commits, deletes or checks out:
+  - When every error is one of line endings: that nothing is missing, that the files must be given LF line
+    endings again in place, that no record is to be staged or committed while a file has CRLF and
+    `records/` is not to be deleted, and the two lines `.gitattributes` needs, `records/*.jsonl -text` and
+    `records/views/** -text`.
+  - When something else is reported too — a line that is missing, a view that is changed — only that it
+    must be put back first, and that no record is to be staged or committed until `inka eval` reports line
+    endings alone. Staging then would commit the loss, where the check of one step no longer sees it.
+  - Why no command: with the conversion off, `git add` stores the CRLF lines as they are, which rewrites
+    every committed line; and deleting `records/` to check it out again loses the record files git does not
+    track or ignores, which inka reads all the same.
+- What is at a record's path in the working tree and is no regular file — a pipe, a device — is not opened,
+  and counts as gone.
 - A commit that holds a symbolic link where the check looks is an error that names the path and the commit:
   `error: records/alice.jsonl: a symbolic link in HEAD: a record file committed as a symbolic link cannot be
   checked against the history; commit the file itself`, with `in parent commit 1a2b3c4` for a parent, and

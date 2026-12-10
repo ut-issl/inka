@@ -147,12 +147,18 @@ convert their line endings on checkout, which it does on a machine with `core.au
 the one git rule inka writes: `.inka.lock` is not ignored for you.
 
 A project that was made without these lines and is checked out with CRLF stops at `inka eval`, which
-names the files and says what to do. In the project directory, in this order:
+names the files. Nothing is missing from them; they have to get their LF line endings back:
 
-1. Commit the records that are not committed yet: `git add records`, then `git commit`. git stores
-   them with LF. Do this before the next step, or git stores the CRLF lines as they are.
-2. Put the two lines in `.gitattributes`, and commit it.
-3. Delete `records/` from the working tree and get it back with `git checkout -- records`.
+- Put the two lines in `.gitattributes` in the project directory.
+- Give every file `inka eval` names LF line endings again, in place, with a tool that changes line
+  endings and nothing else: an editor set to LF, or `dos2unix`. A record you have not committed yet
+  stays in its file.
+- Do not stage or commit a record while a file has CRLF: with the conversion off, git stores the CRLF
+  lines as they are, and every committed line is rewritten. Do not delete `records/` to check it out
+  again either: that loses the record files git does not track or ignores.
+- When `inka eval` reports a missing line or a changed view as well, put that back first.
+
+Run `inka eval` again; when it no longer names a file, commit as usual.
 
 ### 6. Evaluate and approve
 

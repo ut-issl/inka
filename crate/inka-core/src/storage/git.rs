@@ -28,7 +28,16 @@ use super::{Committed, Parent, Unread};
 /// directory git runs in: those `git rev-parse --local-env-vars` lists, but
 /// for the ones that only carry configuration, and the namespace of the
 /// refs. A history read with one of them set would be another repository's.
-const SELECTING: [&str; 13] = [
+///
+/// With them, the ceiling of the search for a repository, which hides the
+/// repository of a project below its top when it names that top; and the
+/// ways to read a path other than letter for letter, which git refuses
+/// beside the one this module asks for.
+const SELECTING: [&str; 17] = [
+    "GIT_CEILING_DIRECTORIES",
+    "GIT_GLOB_PATHSPECS",
+    "GIT_NOGLOB_PATHSPECS",
+    "GIT_ICASE_PATHSPECS",
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_IMPLICIT_WORK_TREE",
@@ -190,6 +199,20 @@ impl Place {
             .flat_map(|listed| listed.files.values().map(String::as_str))
             .collect();
         let contents = self.contents(&blobs)?;
+        // A file that is listed and not there is said of the commit that
+        // lists it: of this one first, which may have no parent at all.
+        let lacking = |listed: &Listed| {
+            listed
+                .files
+                .values()
+                .any(|blob| contents.get(blob.as_str()).is_none_or(Option::is_none))
+        };
+        if lacking(&head_files) {
+            return Err(unread);
+        }
+        if parent_files.iter().any(lacking) {
+            return Err(Unread::Parent);
+        }
         let mut ids = Vec::new();
         for parent in &parents {
             ids.push(self.short(parent)?);
@@ -200,7 +223,7 @@ impl Place {
                 .files
                 .iter()
                 .filter_map(|(path, blob)| {
-                    Some((path.clone(), contents.get(blob.as_str())?.clone()))
+                    Some((path.clone(), contents.get(blob.as_str())?.clone()?))
                 })
                 .collect()
         };
@@ -281,25 +304,68 @@ impl Place {
         Ok(listed)
     }
 
-    /// The content of each of `blobs`, read by one command.
+    /// The content of each of `blobs`, read by one command; none for one
+    /// that is not in the repository.
     fn contents<'b>(
         &self,
         blobs: &BTreeSet<&'b str>,
-    ) -> Result<BTreeMap<&'b str, Vec<u8>>, Unread> {
-        if blobs.is_empty() {
+    ) -> Result<BTreeMap<&'b str, Option<Vec<u8>>>, Unread> {
+        self.objects(blobs, "blob")
+    }
+
+    /// The content of each of `ids`, objects of `kind`, read by one command;
+    /// none for one that is not in the repository.
+    fn objects<'b>(
+        &self,
+        ids: &BTreeSet<&'b str>,
+        kind: &str,
+    ) -> Result<BTreeMap<&'b str, Option<Vec<u8>>>, Unread> {
+        if ids.is_empty() {
             return Ok(BTreeMap::new());
         }
-        let mut child = command(
-            &self.project,
-            &[OsStr::new("cat-file"), OsStr::new("--batch")],
-        )
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| Unread::NoGit)?;
+        let answered = self.batch("--batch", ids)?;
+        let mut contents = BTreeMap::new();
+        let mut rest: &[u8] = &answered;
+        for id in ids {
+            // `<id> <type> <size>`, the content, and a line feed; or
+            // `<id> missing`.
+            let end = rest
+                .iter()
+                .position(|&byte| byte == b'\n')
+                .ok_or(Unread::Parent)?;
+            let header = String::from_utf8_lossy(&rest[..end]);
+            let described = header
+                .strip_prefix(*id)
+                .and_then(|described| described.strip_prefix(' '))
+                .ok_or(Unread::Parent)?;
+            if described == "missing" {
+                contents.insert(*id, None);
+                rest = &rest[end + 1..];
+                continue;
+            }
+            let size: usize = described
+                .strip_prefix(kind)
+                .and_then(|described| described.strip_prefix(' '))
+                .and_then(|size| size.parse().ok())
+                .ok_or(Unread::Parent)?;
+            let content = rest.get(end + 1..end + 1 + size).ok_or(Unread::Parent)?;
+            contents.insert(*id, Some(content.to_owned()));
+            rest = rest.get(end + 2 + size..).ok_or(Unread::Parent)?;
+        }
+        Ok(contents)
+    }
+
+    /// What `git cat-file <mode>` answers when it is asked for each of
+    /// `ids` in turn.
+    fn batch(&self, mode: &str, ids: &BTreeSet<&str>) -> Result<Vec<u8>, Unread> {
+        let mut child = command(&self.project, &[OsStr::new("cat-file"), OsStr::new(mode)])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|_| Unread::NoGit)?;
         let mut asked = child.stdin.take().expect("the input is piped");
-        let ids: String = blobs.iter().flat_map(|blob| [blob, "\n"]).collect();
+        let ids: String = ids.iter().flat_map(|id| [id, "\n"]).collect();
         // Written beside the read: git answers while it is still being
         // asked.
         let asking = thread::spawn(move || -> io::Result<()> {
@@ -311,26 +377,7 @@ impl Place {
         if !output.status.success() || !matches!(asked, Ok(Ok(()))) {
             return Err(Unread::Parent);
         }
-
-        let mut contents = BTreeMap::new();
-        let mut rest: &[u8] = &output.stdout;
-        for blob in blobs {
-            // `<id> <type> <size>`, the content, and a line feed.
-            let end = rest
-                .iter()
-                .position(|&byte| byte == b'\n')
-                .ok_or(Unread::Parent)?;
-            let header = String::from_utf8_lossy(&rest[..end]);
-            let size: usize = header
-                .strip_prefix(*blob)
-                .and_then(|described| described.strip_prefix(" blob "))
-                .and_then(|size| size.parse().ok())
-                .ok_or(Unread::Parent)?;
-            let content = rest.get(end + 1..end + 1 + size).ok_or(Unread::Parent)?;
-            contents.insert(*blob, content.to_owned());
-            rest = rest.get(end + 2 + size..).ok_or(Unread::Parent)?;
-        }
-        Ok(contents)
+        Ok(output.stdout)
     }
 }
 

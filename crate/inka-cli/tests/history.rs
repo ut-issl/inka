@@ -77,8 +77,9 @@ impl Sandbox {
             ("GIT_CONFIG_GLOBAL", root.join("gitconfig")),
             ("GIT_CONFIG_SYSTEM", root.join("gitconfig")),
             ("GIT_CONFIG_NOSYSTEM", PathBuf::from("1")),
-            // No repository above the sandbox is found, wherever the
-            // temporary directory of the machine is.
+            // No repository above the sandbox is found by the git of the
+            // tests, wherever the temporary directory of the machine is.
+            // inka does not pass it on to the git it runs.
             ("GIT_CEILING_DIRECTORIES", root),
         ]
     }
@@ -896,6 +897,12 @@ fn the_variables_that_point_git_at_another_repository_do_not_move_the_check() {
             .env("GIT_COMMON_DIR", other.join(".git"))
             .env("GIT_NAMESPACE", "elsewhere")
             .env("GIT_PREFIX", "elsewhere/")
+            // The top of the project's repository as the ceiling of the
+            // search, which hides it from a project below it; and ways to
+            // read a path that git refuses beside the literal one.
+            .env("GIT_CEILING_DIRECTORIES", sandbox.repo())
+            .env("GIT_GLOB_PATHSPECS", "1")
+            .env("GIT_ICASE_PATHSPECS", "1")
             .args(["eval", ".", "--json"])
             .output()
             .expect("inka runs");
@@ -1019,15 +1026,21 @@ fn a_project_under_a_directory_whose_name_is_not_utf8_is_checked() {
         .stopped_on(&[of_head("alice.jsonl", 1)]);
 }
 
-/// What `inka eval` says once after the files it names for their line
-/// endings.
+/// What `inka eval` says once after the errors when every one of them is
+/// of line endings.
 const LINE_ENDINGS_HELP: &str = "\
-help: git wrote these files with CRLF line endings (`core.autocrlf`). To keep it from converting the records, in the project directory:
-  1. Commit the records that are not committed yet, before anything else: `git add records`, then `git commit`. git stores them with LF.
-  2. Put these two lines in `.gitattributes`, and commit it:
-       records/*.jsonl -text
-       records/views/** -text
-  3. Delete `records/` from the working tree, and get it back with `git checkout -- records`.
+help: nothing is missing from these files. They have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes.
+  Give them LF line endings again, in place. Do not stage or commit a record while a file has CRLF, and do not delete `records/`.
+  To keep git from converting them, `.gitattributes` in the project directory needs these two lines:
+      records/*.jsonl -text
+      records/views/** -text
+  The README has more, under \"Start your own project\".
+";
+
+/// What it says instead when something else is reported too.
+const LINE_ENDINGS_AND_MORE_HELP: &str = "\
+help: some of these files have CRLF line endings in the working tree where HEAD has LF, which git's line-ending conversion writes, and something else is reported as well.
+  Put back what is missing or changed first. Do not stage or commit a record until `inka eval` reports line endings alone.
 ";
 
 const CRLF: &str = "the working tree has CRLF line endings where HEAD has LF: git's line-ending \
@@ -1142,38 +1155,12 @@ fn a_converting_clone_of_a_project_with_the_attributes_evaluates() {
     assert_eq!(sandbox.evaluated_with(&clone, &[]), original);
 }
 
-#[test]
-fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_the_way_out() {
-    // Arrange: a project without the attributes, cloned with the conversion
-    // on, and one more record written in the clone and not committed.
-    let sandbox = committed();
-    let committed_views: Vec<String> = views(&sandbox.project())
-        .iter()
-        .map(|view| {
-            view.file_name()
-                .expect("a name")
-                .to_string_lossy()
-                .into_owned()
-        })
-        .collect();
-    let clone = clone_converting(&sandbox, "converted");
-    let records = clone.join("records").join("alice.jsonl");
-    let converted = fs::read(&records).expect("the records read");
-    assert!(
-        converted.windows(2).any(|pair| pair == b"\r\n"),
-        "the clone converts"
-    );
-    sandbox.accept(&clone, "alice", "root");
-    let lines = lines_of(&records);
-    assert_eq!(lines.len(), 3);
-
-    // Act
-    let evaluated = sandbox.evaluated_with(&clone, &[]);
-
-    // Assert: one error for each file, no line, and what to do, once.
+/// The errors of line endings for the record file of `alice` and for each
+/// of `views`, as `inka eval` prints them.
+fn errors_of_line_endings(views: &[String]) -> String {
     let mut errors = vec![format!("./records/alice.jsonl: {CRLF}")];
     errors.extend(
-        committed_views
+        views
             .iter()
             .map(|view| format!("./records/views/{view}: {CRLF}")),
     );
@@ -1181,47 +1168,177 @@ fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_the
         .iter()
         .map(|error| format!("error: {}\n", with_native_separators(error)))
         .collect();
+    errors.concat()
+}
+
+/// The names of the stored views of `project`, sorted.
+fn names_of_views(project: &Path) -> Vec<String> {
+    views(project)
+        .iter()
+        .map(|view| {
+            view.file_name()
+                .expect("a name")
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect()
+}
+
+/// Every file under `dir`, with its bytes.
+fn files_under(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut files = Vec::new();
+    for entry in fs::read_dir(dir).expect("the directory lists") {
+        let path = entry.expect("an entry").path();
+        if path.is_dir() {
+            files.extend(files_under(&path));
+        } else {
+            let content = fs::read(&path).expect("the file reads");
+            files.push((path, content));
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_what_is_safe() {
+    // The conversion git is set to when the records are committed at the
+    // end: with the attributes in place it changes nothing.
+    for at_the_commit in ["true", "input", "false"] {
+        // Arrange: a project without the attributes, cloned with the
+        // conversion on. In the clone, and not committed: one more record
+        // of alice, a record file git does not track, and one it ignores.
+        let sandbox = committed();
+        let committed_views = names_of_views(&sandbox.project());
+        let committed_lines = lines_of(&sandbox.records("alice"));
+        let clone = clone_converting(&sandbox, "converted");
+        let records = clone.join("records").join("alice.jsonl");
+        let converted = fs::read(&records).expect("the records read");
+        assert!(
+            converted.windows(2).any(|pair| pair == b"\r\n"),
+            "the clone converts"
+        );
+        sandbox.accept(&clone, "alice", "root");
+        sandbox.accept(&clone, "carol", "leaf");
+        fs::write(clone.join(".gitignore"), "records/dave.jsonl\n").expect("the rule writes");
+        sandbox.accept(&clone, "dave", "leaf");
+        let appended = lines_of(&records).remove(2);
+        let untracked = fs::read(clone.join("records").join("carol.jsonl")).expect("reads");
+        let ignored = fs::read(clone.join("records").join("dave.jsonl")).expect("reads");
+        let head = sandbox.git(&clone, &["rev-parse", "HEAD"]);
+
+        // Act
+        let evaluated = sandbox.evaluated_with(&clone, &[]);
+
+        // Assert: one error for each file git converted, no line, and
+        // after them what is wrong and what is safe, once.
+        assert_eq!(
+            evaluated.stderr,
+            format!(
+                "{EXPERIMENTAL}{}{LINE_ENDINGS_HELP}",
+                errors_of_line_endings(&committed_views)
+            )
+        );
+        assert_eq!(evaluated.stdout, "");
+        assert_eq!(evaluated.code, Some(1));
+
+        // Act: what it says, and no more. Every file under `records/` is
+        // given LF line endings in place, and the two lines are put in
+        // `.gitattributes`. Nothing is staged, committed, deleted or
+        // checked out.
+        for (path, content) in files_under(&clone.join("records")) {
+            let mut with_lf = Vec::with_capacity(content.len());
+            for (index, &byte) in content.iter().enumerate() {
+                if byte != b'\r' || content.get(index + 1) != Some(&b'\n') {
+                    with_lf.push(byte);
+                }
+            }
+            fs::write(path, with_lf).expect("the file writes");
+        }
+        fs::write(
+            clone.join(".gitattributes"),
+            "records/*.jsonl -text\nrecords/views/** -text\n",
+        )
+        .expect("the attributes write");
+
+        // Assert: the evaluation runs, and nothing is lost: the record of
+        // alice that was not committed, the file git does not track and
+        // the one it ignores are as they were, and no commit was made.
+        let evaluated = sandbox.evaluated_with(&clone, &[]);
+        assert!(evaluated.completed(), "{evaluated:?}");
+        assert_eq!(evaluated.stderr, EXPERIMENTAL);
+        let mut expected = committed_lines.clone();
+        expected.push(appended.clone());
+        assert_eq!(lines_of(&records), expected);
+        assert!(!fs::read(&records).expect("reads").contains(&b'\r'));
+        assert_eq!(
+            fs::read(clone.join("records").join("carol.jsonl")).expect("reads"),
+            untracked
+        );
+        assert_eq!(
+            fs::read(clone.join("records").join("dave.jsonl")).expect("reads"),
+            ignored
+        );
+        assert_eq!(sandbox.git(&clone, &["rev-parse", "HEAD"]), head);
+
+        // Act: now the records are committed, whatever git is set to.
+        sandbox.git_converting(&clone, at_the_commit, &["add", "--all"]);
+        sandbox.git_converting(
+            &clone,
+            at_the_commit,
+            &["commit", "--quiet", "-m", "the records of today"],
+        );
+
+        // Assert: the commit has the lines that were committed before,
+        // byte for byte, and the new one after them; no carriage return.
+        let stored = sandbox.git(
+            &clone,
+            &["cat-file", "blob", "HEAD:argued/records/alice.jsonl"],
+        );
+        assert!(!stored.contains('\r'), "{at_the_commit}");
+        assert_eq!(
+            stored.lines().collect::<Vec<_>>(),
+            expected.iter().map(String::as_str).collect::<Vec<_>>(),
+            "{at_the_commit}"
+        );
+        let evaluated = sandbox.evaluated_with(&clone, &[]);
+        assert!(evaluated.completed(), "{at_the_commit}: {evaluated:?}");
+        assert_eq!(evaluated.stderr, EXPERIMENTAL, "{at_the_commit}");
+    }
+}
+
+#[test]
+fn when_a_line_is_missing_too_nothing_is_said_of_staging_before_it_is_put_back() {
+    // Arrange: a clone made with the conversion on, where the second of the
+    // two committed records of alice is deleted.
+    let sandbox = committed();
+    let committed_views = names_of_views(&sandbox.project());
+    let clone = clone_converting(&sandbox, "converted");
+    let records = clone.join("records").join("alice.jsonl");
+    let content = fs::read_to_string(&records).expect("the records read");
+    let first: Vec<&str> = content.split_inclusive('\n').take(1).collect();
+    assert!(first[0].ends_with("\r\n"), "the clone converts");
+    fs::write(&records, first[0]).expect("the records write");
+
+    // Act
+    let evaluated = sandbox.evaluated_with(&clone, &[]);
+
+    // Assert: the line that is missing is named, before the line endings
+    // of its file; and the help is the one that asks for it back.
+    let missing = format!(
+        "error: {}\n",
+        with_native_separators(&of_head("alice.jsonl", 2))
+    );
     assert_eq!(
         evaluated.stderr,
-        format!("{EXPERIMENTAL}{}{LINE_ENDINGS_HELP}", errors.concat())
+        format!(
+            "{EXPERIMENTAL}{missing}{}{LINE_ENDINGS_AND_MORE_HELP}",
+            errors_of_line_endings(&committed_views)
+        )
     );
+    assert!(!evaluated.stderr.contains(".gitattributes"));
     assert_eq!(evaluated.stdout, "");
     assert_eq!(evaluated.code, Some(1));
-
-    // Act: the three steps, as they are printed.
-    sandbox.git_crlf(&clone, &["add", "records"]);
-    sandbox.git_crlf(&clone, &["commit", "--quiet", "-m", "the record of today"]);
-    fs::write(
-        clone.join(".gitattributes"),
-        "records/*.jsonl -text\nrecords/views/** -text\n",
-    )
-    .expect("the attributes write");
-    sandbox.git_crlf(&clone, &["add", ".gitattributes"]);
-    sandbox.git_crlf(
-        &clone,
-        &["commit", "--quiet", "-m", "no conversion of the records"],
-    );
-    fs::remove_dir_all(clone.join("records")).expect("the directory removes");
-    sandbox.git_crlf(&clone, &["checkout", "--", "records"]);
-
-    // Assert: the evaluation runs, the record that was not committed is
-    // there, and every line is as the commit has it.
-    let evaluated = sandbox.evaluated_with(&clone, &[]);
-    assert!(evaluated.completed(), "{evaluated:?}");
-    assert_eq!(evaluated.stderr, EXPERIMENTAL);
-    let content = fs::read(&records).expect("the records read");
-    assert!(!content.contains(&b'\r'));
-    let restored: Vec<String> = lines_of(&records);
-    assert_eq!(restored.len(), 3);
-    assert_eq!(restored[2], lines[2].trim_end_matches('\r'));
-    // And the commits made on the way removed nothing.
-    let since = sandbox.git(&clone, &["rev-parse", "HEAD~2"]);
-    assert_eq!(
-        sandbox
-            .git(&clone, &["rev-list", "--count", &format!("{since}..HEAD")])
-            .as_str(),
-        "2"
-    );
 }
 
 /// Commits, in the sandbox's repository, a symbolic link at `path` from the
@@ -1323,4 +1440,78 @@ fn a_record_file_that_is_a_link_in_the_working_tree_alone_is_compared_by_what_it
         of_parent("alice.jsonl", 2, &parent, FROM_HEAD),
         format!("./records/alice.jsonl: a symbolic link in HEAD: {LINKED_FILE}"),
     ]);
+}
+
+/// Takes the object `id` out of the sandbox's repository.
+fn remove_object(sandbox: &Sandbox, id: &str) {
+    let object = sandbox
+        .repo()
+        .join(".git")
+        .join("objects")
+        .join(&id[..2])
+        .join(&id[2..]);
+    // git keeps its objects read-only, which stops a removal on Windows.
+    let mut permissions = fs::metadata(&object)
+        .expect("the object is there")
+        .permissions();
+    #[allow(clippy::permissions_set_readonly_false)]
+    permissions.set_readonly(false);
+    fs::set_permissions(&object, permissions).expect("the permissions set");
+    fs::remove_file(&object).expect("the object removes");
+}
+
+#[test]
+fn a_file_that_cannot_be_read_is_said_of_the_commit_that_has_it() {
+    // Arrange: one commit, whose record file is taken out of the
+    // repository.
+    let sandbox = committed();
+    let of_head = sandbox.git(
+        &sandbox.repo(),
+        &["rev-parse", "HEAD:argued/records/alice.jsonl"],
+    );
+    remove_object(&sandbox, &of_head);
+
+    // Act / Assert: there is no parent, and none is named.
+    assert_eq!(
+        sandbox.evaluated().stderr,
+        format!("{EXPERIMENTAL}{NOT_CHECKED}: the commit at HEAD cannot be read\n")
+    );
+
+    // Arrange: two commits, and the record file of the first, which the
+    // second has with one more line, taken out.
+    let sandbox = committed();
+    let of_parent = sandbox.git(
+        &sandbox.repo(),
+        &["rev-parse", "HEAD:argued/records/alice.jsonl"],
+    );
+    sandbox.accept(&sandbox.project(), "alice", "root");
+    sandbox.commit("one more record");
+    remove_object(&sandbox, &of_parent);
+
+    // Act / Assert
+    assert_eq!(
+        sandbox.evaluated().stderr,
+        format!("{EXPERIMENTAL}{NOT_CHECKED}: a parent commit of HEAD cannot be read\n")
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_the_place_of_a_record_file_is_not_opened() {
+    // Arrange: the committed record file is replaced by a pipe nobody
+    // writes to, which a read would wait on for ever.
+    let sandbox = committed();
+    let records = sandbox.records("alice");
+    fs::remove_file(&records).expect("the file removes");
+    let made = Process::new("mkfifo")
+        .arg(&records)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success());
+
+    // Act / Assert: the evaluation ends, with the lines missing as those of
+    // a file that is gone.
+    sandbox
+        .evaluated()
+        .stopped_on(&[of_head("alice.jsonl", 1), of_head("alice.jsonl", 2)]);
 }

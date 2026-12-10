@@ -130,17 +130,22 @@ fn scaffold(
     // at the top of a repository shares the repository's. It is not
     // overwritten, and not a reason to refuse.
     let attributes = project_dir.join(ATTRIBUTES);
-    let attributes_left = match fs::read_to_string(&attributes) {
-        Ok(text) => {
-            let has = |rule: &str| text.lines().any(|line| line.trim() == rule);
-            (!(has(RECORDS_ATTRIBUTE) && has(VIEWS_ATTRIBUTE))).then(|| attributes.clone())
-        }
+    // The entry itself is looked at, and not what it leads to: a link to
+    // a file that is not there is an entry too, and is left as it is.
+    let attributes_left = match fs::symlink_metadata(&attributes) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             files.push((attributes, attributes_text()));
             None
         }
-        // There, and not text that can be read: left alone as well.
-        Err(_) => Some(attributes),
+        // There, of whatever kind: said, unless it is text that has the two
+        // lines already.
+        _ => {
+            let has_both = fs::read_to_string(&attributes).is_ok_and(|text| {
+                let has = |rule: &str| text.lines().any(|line| line.trim() == rule);
+                has(RECORDS_ATTRIBUTE) && has(VIEWS_ATTRIBUTE)
+            });
+            (!has_both).then_some(attributes)
+        }
     };
 
     let mut created = Vec::new();

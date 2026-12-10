@@ -803,12 +803,18 @@ record can be written.
     where HEAD has LF does not hold what HEAD has, and stops the evaluation;
     the bytes are compared, and no carriage return is dropped. Such a file is
     what git's line-ending conversion writes, and every line of it differs,
-    so it is reported once: when what HEAD has is all there once a carriage
-    return at the end of each line of the working tree is dropped — for a
-    stored view, before each line feed — the file is named with its line
-    endings, and the way out is given. A line that is missing even then is
-    listed as a line. The `.gitattributes` of a new project keeps git from
-    converting these files.
+    so it is reported once: when what HEAD has is all there once each CRLF of
+    the working tree is taken for LF, the file is named with its line
+    endings. A line that is missing even then is listed as a line, and so is
+    a line that ends with a carriage return no line feed follows. What is
+    said with it is only what is safe whatever git is set to: that the files
+    must have LF line endings again, the two attribute lines, and, when
+    something else is missing too, that it is put back before anything is
+    staged. No command that stages, commits or deletes is given. The
+    `.gitattributes` of a new project keeps git from converting these files.
+  - Files that are no files. What the working tree has at the path of a
+    record file or of a stored view and is no regular file — a pipe, a
+    device — is not opened, and counts as gone.
   - Symbolic links. A commit that holds a symbolic link where the check
     looks — at a record file, at a stored view, at `records/` or at
     `records/views/` — holds where the link leads and not the records, so

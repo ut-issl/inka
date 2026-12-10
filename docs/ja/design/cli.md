@@ -396,18 +396,24 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     the working tree`、または `the stored view of parent commit 1a2b3c4 is removed or changed in HEAD`。
     後者には `and in the working tree` が続くことがある。
   - パスは、プロジェクトを指定したパスに `records/` 以下を続けたものである。行の文面は出力しない。
-- HEAD では LF なのに作業ツリーでは CRLF になっているファイルは、1 件のエラーにする。CR を落としても
-  欠けている行だけを、行として列挙する。
+- HEAD では LF なのに作業ツリーでは CRLF になっているファイルは、1 件のエラーにする。CRLF を LF と
+  みなしても欠けている行だけを、行として列挙する。
   `error: records/alice.jsonl: the working tree has CRLF line endings where HEAD has LF: git's line-ending
-  conversion wrote the file so, and a record is compared byte for byte` である。エラーのあとに、直し方を
-  `help:` として 1 度だけ出力する。3 つの手順で、順序に意味がある。
-  1. まだコミットしていないレコードを、ほかの何よりも先にコミットする。`git add records` のあと
-     `git commit` である。git はそれらを LF で保存する。次の手順の属性を先に置くと、git は CRLF の行を
-     そのまま保存し、それらは以前にコミットされた行とは別の行になってしまう。
-  2. プロジェクトのディレクトリの `.gitattributes` に `records/*.jsonl -text` と
-     `records/views/** -text` を書き、コミットする。
-  3. 作業ツリーから `records/` を削除し、`git checkout -- records` で取り戻す。git はファイルを
-     コミットされたとおりに書く。手順 1 でコミットしてあるので、何も失われない。
+  conversion wrote the file so, and a record is compared byte for byte` である。LF が続かない CR は行末では
+  ない。最後の行がそのような CR で終わっていれば、欠けた行として扱う。エラーのあとに、`help:` として、
+  安全なことだけを 1 度出力する。ステージ、コミット、削除、checkout をするコマンドは示さない。
+  - すべてのエラーが改行のものであるとき: 欠けているものはないこと、ファイルをその場で LF の改行に
+    戻す必要があること、CRLF のファイルがあるうちはレコードをステージもコミットもせず、`records/` を
+    削除しないこと、そして `.gitattributes` に必要な 2 行 `records/*.jsonl -text` と
+    `records/views/** -text` を示す。
+  - ほかのもの(欠けた行、変更されたビュー)も報告されているとき: それを先に元に戻すこと、
+    `inka eval` が改行だけを報告するようになるまでレコードをステージもコミットもしないことだけを示す。
+    そこでステージすると、欠落がコミットされ、1 段の検査では見えなくなるからである。
+  - コマンドを示さない理由: 変換が無効のときの `git add` は CRLF の行をそのまま保存し、コミット済みの
+    すべての行を書き換えてしまう。また、checkout し直すために `records/` を削除すると、git が追跡して
+    いない、あるいは無視しているレコードのファイルが失われる。inka はそれらも読む。
+- 作業ツリーのレコードのパスにあるものが通常のファイルでないとき(パイプ、デバイス)は、開かず、
+  なくなったものとして扱う。
 - 検査が見る場所にシンボリックリンクを持っているコミットは、パスとコミットを示すエラーにする。
   `error: records/alice.jsonl: a symbolic link in HEAD: a record file committed as a symbolic link cannot be
   checked against the history; commit the file itself` である。親コミットのときは

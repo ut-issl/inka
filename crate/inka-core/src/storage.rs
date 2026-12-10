@@ -85,6 +85,20 @@ pub trait ReadText {
     /// directory that does not exist is [`io::ErrorKind::NotFound`].
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>>;
 
+    /// Whether what is at `path`, after following links, is a file whose
+    /// content [`ReadText::read`] gives without waiting on anything: a
+    /// regular file. A pipe or a device is not one, and neither is a
+    /// directory or nothing at all.
+    ///
+    /// A caller that is handed a path by something other than a listing
+    /// asks this before it reads, so that it never opens a pipe nobody
+    /// writes to. The default is `true`: a storage that holds nothing but
+    /// files lets the read answer.
+    fn is_file(&self, path: &Path) -> bool {
+        let _ = path;
+        true
+    }
+
     /// What the history of the project at `project` holds under `dir`, a
     /// directory named by its path inside the project: the files of `HEAD`,
     /// and the files of each parent commit of `HEAD`. Each file is given by
@@ -260,6 +274,10 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
 
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
         self.storage.list(dir)
+    }
+
+    fn is_file(&self, path: &Path) -> bool {
+        self.storage.is_file(path)
     }
 
     fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
@@ -601,6 +619,11 @@ impl ReadText for DiskText {
         Ok(entries)
     }
 
+    fn is_file(&self, path: &Path) -> bool {
+        // The entry is looked at and not opened.
+        fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+    }
+
     fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
         git::committed(project, dir)
     }
@@ -773,6 +796,11 @@ impl ReadText for WorkingTree {
 
     /// The history is not part of the state a write is conditional on: a
     /// commit changes no file of the working tree.
+    fn is_file(&self, path: &Path) -> bool {
+        // The entry is looked at and not opened.
+        fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
+    }
+
     fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
         git::committed(project, dir)
     }

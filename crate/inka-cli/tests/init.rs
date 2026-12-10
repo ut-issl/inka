@@ -221,3 +221,28 @@ fn git_attributes_that_have_the_lines_already_are_left_without_a_word() {
         attributes
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn git_attributes_that_are_a_link_to_nothing_are_an_entry_that_is_left() {
+    // Arrange: `.gitattributes` is a link to a file that is not there.
+    let dir = TempDir::new().expect("create a temp dir");
+    let link = dir.path().join(".gitattributes");
+    std::os::unix::fs::symlink("not-there", &link).expect("the link creates");
+
+    // Act & Assert: the project is made whole, the link is said and left.
+    inka()
+        .current_dir(dir.path())
+        .arg("init")
+        .assert()
+        .success()
+        .stdout("./argument\n./inka.toml\n./values.toml\n./argument/objective.inka\n")
+        .stderr(predicate::str::starts_with(
+            "warning: ./.gitattributes already exists and is left as it is; add ",
+        ));
+    assert_eq!(
+        fs::read_link(&link).expect("the link is there"),
+        std::path::Path::new("not-there")
+    );
+    inka().arg("check").arg(dir.path()).assert().success();
+}

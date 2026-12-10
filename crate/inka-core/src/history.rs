@@ -160,6 +160,16 @@ impl fmt::Display for Missing {
 pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, Unread> {
     let records_dir = project_dir.join(RECORDS_DIR);
     let committed = reader.committed(project_dir, Path::new(RECORDS_DIR))?;
+    // What the working tree has at a path the history names. Only a regular
+    // file is opened: a pipe in the place of a record file would be waited
+    // on for ever. Anything else there counts as gone, as a file that
+    // cannot be read does.
+    let in_tree = |path: &Path| -> Option<Vec<u8>> {
+        reader
+            .is_file(path)
+            .then(|| reader.read(path).ok())
+            .flatten()
+    };
     let mut missing = Vec::new();
     // What a commit holds as a symbolic link, where the check looks.
     let holders = committed
@@ -192,14 +202,14 @@ pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
             let found = match kind {
                 Kind::View if head == Some(before) => Vec::new(),
                 Kind::View => {
-                    let lacking = reader.read(path).ok().as_deref() != Some(before);
+                    let lacking = in_tree(path).as_deref() != Some(before);
                     vec![(What::View, from_working_tree(lacking))]
                 }
                 Kind::Records => {
                     let before = lines(before);
                     let from_head = lost(&before, &lines(head.unwrap_or_default()));
                     if from_head.contains(&true) {
-                        let tree = reader.read(path).unwrap_or_default();
+                        let tree = in_tree(path).unwrap_or_default();
                         lost_to_both(&before, &from_head, &lost(&before, &lines(&tree)))
                     } else {
                         Vec::new()
@@ -223,7 +233,7 @@ pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
         let Some(kind) = kind_of(&records_dir, path) else {
             continue;
         };
-        let tree = reader.read(path).ok();
+        let tree = in_tree(path);
         let tree = tree.as_deref();
         let found: Vec<What> = match kind {
             Kind::View if tree == Some(before) => Vec::new(),
@@ -233,9 +243,7 @@ pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
                 vec![What::LineEndings]
             }
             Kind::View => vec![What::View],
-            Kind::Records => {
-                lost_to_the_working_tree(&lines(before), &lines(tree.unwrap_or_default()))
-            }
+            Kind::Records => lost_to_the_working_tree(&lines(before), tree.unwrap_or_default()),
         };
         missing.extend(found.into_iter().map(|what| {
             (
@@ -256,29 +264,28 @@ pub fn check(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Missing>, 
 }
 
 /// What of `before`, the lines `HEAD` has in a record file, the working
-/// tree lacks, `now` being its lines.
+/// tree lacks, `now` being the content of its file.
 ///
 /// A line the working tree has with a carriage return at its end is another
 /// line, and missing. But a file git wrote with CRLF has every line so, and
-/// a line each would say nothing of why: when dropping that carriage return
-/// brings lines back, the line endings are named once for the file, and only
-/// the lines that are missing even then are listed.
-fn lost_to_the_working_tree(before: &[&[u8]], now: &[&[u8]]) -> Vec<What> {
+/// a line each would say nothing of why: when taking each CRLF for the LF
+/// git would store brings lines back, the line endings are named once for
+/// the file, and only the lines that are missing even then are listed. A
+/// carriage return that no line feed follows is no line ending, and is not
+/// taken away: a last line that ends with one is a changed line.
+fn lost_to_the_working_tree(before: &[&[u8]], now: &[u8]) -> Vec<What> {
     let listed = |lost: &[bool]| -> Vec<What> {
         (0..before.len())
             .filter(|index| lost[*index])
             .map(|index| What::Line(index + 1))
             .collect()
     };
-    let lost_as_it_is = lost(before, now);
+    let lost_as_it_is = lost(before, &lines(now));
     if !lost_as_it_is.contains(&true) {
         return Vec::new();
     }
-    let without: Vec<&[u8]> = now
-        .iter()
-        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
-        .collect();
-    let lost_without = lost(before, &without);
+    let without = without_carriage_returns(now);
+    let lost_without = lost(before, &lines(&without));
     let count = |lost: &[bool]| lost.iter().filter(|lost| **lost).count();
     if count(&lost_without) < count(&lost_as_it_is) {
         let mut found = listed(&lost_without);
@@ -799,6 +806,92 @@ mod tests {
             [
                 format!("project/records/alice.jsonl: {CRLF}"),
                 format!("project/records/views/ab.json: {CRLF}"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_carriage_return_at_the_end_of_a_file_without_a_line_feed_is_a_changed_line() {
+        // Arrange: the last line ends with a carriage return and no line
+        // feed, which no conversion of git writes.
+        let bare = project(Vec::new(), &[(ALICE, "one\n")], &[(ALICE, "one\r")]);
+        let last = project(
+            Vec::new(),
+            &[(ALICE, "one\ntwo\n")],
+            &[(ALICE, "one\r\ntwo\r")],
+        );
+        let converted = project(Vec::new(), &[(ALICE, "one\n")], &[(ALICE, "one\r\n")]);
+
+        // Act / Assert: the line is named, and the file's line endings only
+        // where a line feed follows.
+        assert_eq!(
+            checked(&bare),
+            [format!("project/records/alice.jsonl: line 1 {OF_HEAD}")]
+        );
+        assert_eq!(
+            checked(&last),
+            [
+                format!("project/records/alice.jsonl: line 2 {OF_HEAD}"),
+                format!("project/records/alice.jsonl: {CRLF}"),
+            ]
+        );
+        assert_eq!(
+            checked(&converted),
+            [format!("project/records/alice.jsonl: {CRLF}")]
+        );
+    }
+
+    /// A reader for which nothing is a regular file, and that fails the
+    /// test when a file is opened.
+    struct NoRegularFile<'s>(&'s InMemory);
+
+    impl ReadText for NoRegularFile<'_> {
+        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            panic!("{} was opened", path.display());
+        }
+
+        fn list(&self, dir: &Path) -> std::io::Result<Vec<crate::storage::Entry>> {
+            self.0.list(dir)
+        }
+
+        fn is_file(&self, _: &Path) -> bool {
+            false
+        }
+
+        fn committed(&self, project: &Path, dir: &Path) -> Result<Committed, Unread> {
+            self.0.committed(project, dir)
+        }
+    }
+
+    #[test]
+    fn what_is_no_regular_file_in_the_working_tree_is_not_opened_and_counts_as_gone() {
+        // Arrange: a parent and HEAD with a record file and a view, and a
+        // line HEAD lacks, so that every read of the working tree is asked
+        // for.
+        let storage = project(
+            vec![parent("1111111", &[(ALICE, "one\ntwo\n"), (VIEW, "{}\n")])],
+            &[(ALICE, "one\n")],
+            &[(ALICE, "one\ntwo\n"), (VIEW, "{}\n")],
+        );
+
+        // Act
+        let missing: Vec<String> = check(Path::new("project"), &NoRegularFile(&storage))
+            .expect("the history is read")
+            .iter()
+            .map(|missing| missing.to_string().replace('\\', "/"))
+            .collect();
+
+        // Assert
+        assert_eq!(
+            missing,
+            [
+                format!("project/records/alice.jsonl: line 1 {OF_HEAD}"),
+                "project/records/alice.jsonl: line 2 of parent commit 1111111 is missing from HEAD \
+                 and from the working tree"
+                    .to_owned(),
+                "project/records/views/ab.json: the stored view of parent commit 1111111 is \
+                 removed or changed in HEAD and in the working tree"
+                    .to_owned(),
             ]
         );
     }
