@@ -1244,10 +1244,13 @@ fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) 
     Ok(())
 }
 
-/// One line of a section: the target, and what its state adds to the heading.
+/// One line of a section: the target, and what its state adds to the heading;
+/// the lines of `more` follow it, under the detail: one for each further
+/// reason a blocked target is blocked for.
 struct Row {
     target: String,
     detail: Option<String>,
+    more: Vec<String>,
 }
 
 /// The targets of each of `groups` under a heading that names the state and
@@ -1294,6 +1297,14 @@ fn write_sections(
                 )?,
                 None => writeln!(out, "  {}", row.target)?,
             }
+            for line in &row.more {
+                writeln!(
+                    out,
+                    "  {}  {}",
+                    pad_str("", column, Alignment::Left, None),
+                    screen.dim().apply_to(line)
+                )?;
+            }
         }
     }
     Ok(())
@@ -1304,12 +1315,18 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         return queue
             .blocked
             .iter()
-            .map(|item| Row {
-                target: screen.target(item.mode, &item.id),
-                detail: Some(match held_line(&item.held_by) {
-                    Some(held) => format!("{}; {held}", blocked_line(&item.reason)),
-                    None => blocked_line(&item.reason),
-                }),
+            .map(|item| {
+                // One reason to a line, who holds it after the last.
+                let mut lines: Vec<String> = item.reasons.iter().map(blocked_line).collect();
+                if let (Some(held), Some(last)) = (held_line(&item.held_by), lines.last_mut()) {
+                    *last = format!("{last}; {held}");
+                }
+                let mut lines = lines.into_iter();
+                Row {
+                    target: screen.target(item.mode, &item.id),
+                    detail: lines.next(),
+                    more: lines.collect(),
+                }
             })
             .collect();
     }
@@ -1327,6 +1344,7 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
                 }
                 _ => detail,
             }),
+            more: Vec::new(),
         })
         .collect()
 }

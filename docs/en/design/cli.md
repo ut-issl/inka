@@ -173,6 +173,8 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   those of the queue, by the names of `web-ui.md`: unapproved, changed since accepted, approved by others, on
   hold. `inka review --list` heads its sections with the same names; a project of format 1 keeps calling an
   approval of an earlier text stale.
+- A blocked target is listed by `inka review --list`, and in the walk's prelude, with every reason it is blocked
+  for, one to a line under the first, in the order `inka eval` gives them, and who holds it after the last.
 - `[s]kip` at the judgement gives none now; the holds on the node are still gone through, each of which can be
   skipped too. `[q]uit` ends the session at any prompt that offers it.
 - Step 5 is for the target as the project reads after the holds: one that is gone from the argument by then,

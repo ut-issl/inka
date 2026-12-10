@@ -470,10 +470,12 @@ pub enum ReviewState {
     /// has yet to deal with a hold on the node; otherwise the state is
     /// shown for information.
     OnHold { by: Vec<String>, undecided: bool },
-    /// No decision can be recorded until something else changes. `held_by`
-    /// names who holds the node all the same, and is empty when no one does.
+    /// No decision can be recorded until something else changes, for every
+    /// reason in `reasons`, in the order of the queue (see
+    /// [`crate::review::BlockedItem::reasons`]). `held_by` names who holds
+    /// the node all the same, and is empty when no one does.
     Blocked {
-        reason: BlockedReason,
+        reasons: Vec<BlockedReason>,
         held_by: Vec<String>,
     },
 }
@@ -1276,7 +1278,7 @@ fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
         (
             item.id.as_str(),
             ReviewState::Blocked {
-                reason: item.reason.clone(),
+                reasons: item.reasons.clone(),
                 held_by: item.held_by.clone(),
             },
         )
@@ -2059,9 +2061,9 @@ mod tests {
         assert_eq!(
             debt.review,
             Some(ReviewState::Blocked {
-                reason: BlockedReason::UntilExpired {
+                reasons: vec![BlockedReason::UntilExpired {
                     until: "M1".to_owned(),
-                },
+                }],
                 held_by: Vec::new(),
             })
         );

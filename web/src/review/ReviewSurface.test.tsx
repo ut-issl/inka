@@ -37,7 +37,7 @@ function queued(): Snapshot {
     page.nodes.find((candidate) => candidate.id === id)!.review = review
   }
   set('vetoed', { state: 'declined', by: ['iwata'], ended_by: 'edit_or_retraction', undecided: false })
-  set('waiting', { state: 'blocked', reason: { cause: 'missing_evidence', target: 'tests/x.rs' }, held_by: [] })
+  set('waiting', { state: 'blocked', reasons: [{ cause: 'missing_evidence', target: 'tests/x.rs' }], held_by: [] })
   page.queue = {
     walk: ['leaf', 'other', 'root'],
     groups: [
@@ -88,7 +88,7 @@ describe('ReviewSurface', () => {
     )
     set('waiting', {
       state: 'blocked',
-      reason: { cause: 'missing_evidence', target: 'tests/x.rs' },
+      reasons: [{ cause: 'missing_evidence', target: 'tests/x.rs' }],
       held_by: ['iwata', 'sato'],
     })
     renderAt('/review', page)
@@ -105,6 +105,37 @@ describe('ReviewSurface', () => {
         'no imported test evidence provides `tests/x.rs`; on hold by iwata, sato until a release of the hold',
       ),
     ).toBeInTheDocument()
+  })
+
+  test('gives every reason a target is blocked for, one to a line, in the order of the page', () => {
+    // Arrange: a bind past its until whose evidence is not imported, held.
+    const page = queued()
+    page.nodes.find((candidate) => candidate.id === 'waiting')!.review = {
+      state: 'blocked',
+      reasons: [
+        { cause: 'until_expired', until: 'M1' },
+        { cause: 'missing_evidence', target: 'tests/x.rs' },
+      ],
+      held_by: ['iwata'],
+    }
+
+    // Act
+    renderAt('/review/waiting', page)
+
+    // Assert: in the queue and in the local view, a line for each reason,
+    // and who holds it after the last.
+    const lines = [
+      'approvals no longer count: the current phase is past until:M1',
+      'no imported test evidence provides `tests/x.rs`; on hold by iwata until a release of the hold',
+    ]
+    const queue = screen.getByRole('navigation', { name: 'Review queue' })
+    const entry = within(queue).getAllByRole('link').find((link) => link.textContent?.includes('waiting'))!
+    const detail = [...entry.querySelectorAll('.queue__detail')].map((line) => line.textContent)
+    expect(detail).toEqual(lines)
+    const local = [...screen.getByRole('article').querySelectorAll('.local__details li')].map(
+      (line) => line.textContent,
+    )
+    expect(local.slice(-2)).toEqual(lines)
   })
 
   test('says of a hold that fails the overall result what it is and why, with nothing left to decide', () => {

@@ -171,7 +171,7 @@ export function DefeaterForm({
         </>
       ) : null}
       {blocked ? (
-        <p className="decision__hint" role="status">
+        <p className="decision__hint decision__hint--lines" role="status">
           {neutralize(blocked)}
         </p>
       ) : null}

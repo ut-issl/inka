@@ -1549,7 +1549,7 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
         project.sent_review("carol", "tested"),
         serde_json::json!({
             "state": "blocked",
-            "reason": {"cause": "missing_evidence", "target": TEST_ID},
+            "reasons": [{"cause": "missing_evidence", "target": TEST_ID}],
             "held_by": ["bob"],
         })
     );
@@ -1575,9 +1575,9 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
         [BlockedItem {
             id: "tested".to_owned(),
             mode: inka_core::view::Mode::Bind,
-            reason: BlockedReason::MissingEvidence {
+            reasons: vec![BlockedReason::MissingEvidence {
                 target: TEST_ID.to_owned()
-            },
+            }],
             held_by: vec!["bob".to_owned()],
         }]
     );
@@ -1597,7 +1597,7 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
         [BlockedItem {
             id: "tested".to_owned(),
             mode: inka_core::view::Mode::Bind,
-            reason: BlockedReason::VeriqNotEvaluated,
+            reasons: vec![BlockedReason::VeriqNotEvaluated],
             held_by: vec!["bob".to_owned()],
         }]
     );
@@ -1660,7 +1660,7 @@ fn an_approval_counts_until_the_phase_of_its_node_has_passed_and_not_after() {
         [BlockedItem {
             id: "leaf".to_owned(),
             mode: inka_core::view::Mode::Fiat,
-            reason: expired(),
+            reasons: vec![expired()],
             held_by: Vec::new(),
         }]
     );
@@ -1700,7 +1700,7 @@ fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered(
         [BlockedItem {
             id: "leaf".to_owned(),
             mode: inka_core::view::Mode::Fiat,
-            reason: expired(),
+            reasons: vec![expired()],
             held_by: vec!["bob".to_owned()],
         }]
     );
@@ -1708,7 +1708,7 @@ fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered(
         project.sent_review("carol", "leaf"),
         serde_json::json!({
             "state": "blocked",
-            "reason": {"cause": "until_expired", "until": "M1"},
+            "reasons": [{"cause": "until_expired", "until": "M1"}],
             "held_by": ["bob"],
         })
     );
@@ -1744,7 +1744,7 @@ fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered(
         [BlockedItem {
             id: "branch".to_owned(),
             mode: inka_core::view::Mode::Structure,
-            reason: expired(),
+            reasons: vec![expired()],
             held_by: vec!["bob".to_owned()],
         }]
     );

@@ -397,8 +397,8 @@ fn a_defeater_with_a_deadline_that_has_passed_is_written_and_is_blocked_at_once(
     let page = page(&storage, "alice");
     assert_eq!(node(&page, "late")["review"]["state"], "blocked");
     assert_eq!(
-        node(&page, "late")["review"]["reason"]["cause"],
-        "until_expired"
+        node(&page, "late")["review"]["reasons"],
+        serde_json::json!([{"cause": "until_expired", "until": "M1"}])
     );
 }
 
