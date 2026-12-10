@@ -447,8 +447,13 @@ fn a_view_that_is_a_link_to_an_argument_file_is_not_rewritten_in_two_ways() {
 fn a_directory_of_views_that_links_lead_to_twice_is_listed_once() {
     // Arrange: below `records/views/`, two links at each level to the
     // directory of the next, and a view with CRLF at the bottom. Listing a
-    // directory each time a link leads to it would take 2^24 listings.
-    const LEVELS: usize = 24;
+    // directory each time a link leads to it would take 2^10 listings.
+    //
+    // The depth is bounded: the path of the view goes through a link at
+    // every level, and a system resolves only so many links in one path —
+    // macOS gives up after a few more than 16 here, where the temporary
+    // directory is itself reached through a link — and fails with a loop.
+    const LEVELS: usize = 10;
     let dir = project_of_format(2, &[]);
     let views = dir.path().join("records").join("views");
     fs::create_dir_all(&views).expect("create the views");
