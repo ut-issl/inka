@@ -20,7 +20,7 @@
  * surface, which is where decisions are taken.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useState } from 'react'
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels'
 import { Link, useNavigate, useParams } from 'react-router'
 
@@ -29,6 +29,8 @@ import { NodeReference } from '../components/NodeReference'
 import { Sidebar } from '../components/Sidebar'
 import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
+import { useNarrow } from '../hooks/useNarrow'
+import { isFormat2Page } from '../model/format2'
 import { DISCHARGE_MODES } from '../model/modes'
 import { graphPath, reviewPath } from '../paths'
 import { CardGraph } from './CardGraph'
@@ -65,13 +67,113 @@ export function GraphSurface({ snapshot, nodes }: Props) {
   // Counts the times the panes were resized, so the canvas frames its view again.
   const [resized, setResized] = useState(0)
 
+  // The narrow layout is that of a page of format 2; one of format 1 keeps its own.
+  const narrow = useNarrow() && isFormat2Page(snapshot)
+  const [drawer, setDrawer] = useState(false)
+  const drawerId = useId()
+  // Choosing a node closes the drawer.
+  useEffect(() => setDrawer(false), [selectedId])
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') clear()
+      if (event.key !== 'Escape') return
+      // Esc closes the drawer first, and then clears the selection.
+      if (drawer) setDrawer(false)
+      else clear()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [clear])
+  }, [clear, drawer])
+
+  const bar = (
+    <div className="graph-surface__bar">
+      {narrow ? (
+        <button
+          type="button"
+          className="button"
+          aria-expanded={drawer}
+          aria-controls={drawerId}
+          onClick={() => setDrawer(true)}
+        >
+          Queue and nodes
+        </button>
+      ) : null}
+      <button type="button" className="button" onClick={() => setExpanded(allExpanded(nodes))}>
+        Expand all
+      </button>
+      <button
+        type="button"
+        className="button"
+        onClick={() => setExpanded(selectedId === undefined ? new Set(roots) : revealing(nodes, new Set(roots), selectedId))}
+      >
+        Collapse all
+      </button>
+      <span className="graph-surface__count">
+        {visible.length} of {nodes.size} nodes shown
+      </span>
+      <ul className="legend" aria-label="Discharge modes">
+        {DISCHARGE_MODES.map((mode) => (
+          <li key={mode} className={`legend__mode legend__mode--${mode}`}>
+            {mode}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+  const graph = (
+    <CardGraph
+      nodes={nodes}
+      visible={visible}
+      expanded={expanded}
+      unreachable={unreachable}
+      selectedId={selectedId}
+      onToggle={toggle}
+      onSelect={select}
+      onClear={clear}
+      frame={resized}
+    />
+  )
+  const local = selected ? (
+    <section className="graph-surface__local" aria-label="Selected node">
+      <LocalView
+        node={selected}
+        nodes={nodes}
+        reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={graphPath(id)} />}
+        actions={
+          <>
+            <Link className="button" to={reviewPath(selected.id)}>
+              Open in review
+            </Link>
+            <button type="button" className="button" onClick={clear}>
+              Close
+            </button>
+          </>
+        }
+      />
+    </section>
+  ) : null
+
+  // On a narrow screen, in a project of format 2, the sidebar is the drawer
+  // the review surface has, the graph takes the whole width, and a selected
+  // node's local view lies over it. The graph itself is drawn as on a wide
+  // one, and is reached by pinching and dragging.
+  if (narrow) {
+    return (
+      <div className={`graph-surface graph-surface--narrow${drawer ? ' is-drawer-open' : ''}`}>
+        <div id={drawerId} className="graph-surface__drawer">
+          <button type="button" className="button" onClick={() => setDrawer(false)}>
+            Close
+          </button>
+          <Sidebar snapshot={snapshot} nodes={nodes} surface="graph" currentId={selectedId} />
+        </div>
+        <div className="graph-surface__main">
+          {bar}
+          {graph}
+        </div>
+        {local ? <div className="graph-surface__overlay">{local}</div> : null}
+      </div>
+    )
+  }
 
   return (
     <Group
@@ -88,61 +190,14 @@ export function GraphSurface({ snapshot, nodes }: Props) {
       </Panel>
       <Separator className="divider" aria-label="Resize the sidebar" />
       <Panel id="graph" className="graph-surface__main" minSize={280}>
-        <div className="graph-surface__bar">
-          <button type="button" className="button" onClick={() => setExpanded(allExpanded(nodes))}>
-            Expand all
-          </button>
-          <button
-            type="button"
-            className="button"
-            onClick={() => setExpanded(selectedId === undefined ? new Set(roots) : revealing(nodes, new Set(roots), selectedId))}
-          >
-            Collapse all
-          </button>
-          <span className="graph-surface__count">
-            {visible.length} of {nodes.size} nodes shown
-          </span>
-          <ul className="legend" aria-label="Discharge modes">
-            {DISCHARGE_MODES.map((mode) => (
-              <li key={mode} className={`legend__mode legend__mode--${mode}`}>
-                {mode}
-              </li>
-            ))}
-          </ul>
-        </div>
-        <CardGraph
-          nodes={nodes}
-          visible={visible}
-          expanded={expanded}
-          unreachable={unreachable}
-          selectedId={selectedId}
-          onToggle={toggle}
-          onSelect={select}
-          onClear={clear}
-          frame={resized}
-        />
+        {bar}
+        {graph}
       </Panel>
-      {selected ? (
+      {local ? (
         <>
           <Separator className="divider" aria-label="Resize the local view" />
           <Panel id="local" className="graph-surface__panel" defaultSize={460} minSize={300}>
-            <section className="graph-surface__local" aria-label="Selected node">
-          <LocalView
-            node={selected}
-            nodes={nodes}
-            reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={graphPath(id)} />}
-            actions={
-              <>
-                <Link className="button" to={reviewPath(selected.id)}>
-                  Open in review
-                </Link>
-                <button type="button" className="button" onClick={clear}>
-                  Close
-                </button>
-              </>
-            }
-          />
-            </section>
+            {local}
           </Panel>
         </>
       ) : null}

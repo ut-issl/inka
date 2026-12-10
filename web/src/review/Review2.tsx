@@ -12,7 +12,7 @@
  * that fail the overall result, each linked to its screen.
  */
 
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 
 import { LocalView } from '../components/LocalView'
@@ -26,6 +26,7 @@ import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
 import { failingHoldName, holdLine, remainingHolds, targetOf } from '../model/format2'
+import { useNarrow } from '../hooks/useNarrow'
 import { recordAboutHold, recordDecision } from '../model/session'
 import { whyAHoldFails } from '../model/wording'
 import { graphPath, holdPath, reviewPath } from '../paths'
@@ -177,6 +178,13 @@ export function Review2({
     if (main.current) main.current.scrollTop = 0
   }, [shownKey])
 
+  // On a narrow screen a hold being taken has the screen: the local view is
+  // folded away while it is on screen, and can be opened again.
+  const narrow = useNarrow()
+  const [holdOnScreen, setHoldOnScreen] = useState(false)
+  useEffect(() => setHoldOnScreen(false), [shownKey])
+  const folded = narrow && holdOnScreen
+
   // On a narrow screen the sidebar is a drawer over the local view, there
   // only while it is open. Choosing something in it, or Esc, closes it.
   const [drawer, setDrawer] = useState(false)
@@ -244,17 +252,19 @@ export function Review2({
         ) : current ? (
           <>
             <Progress walk={walk} currentId={current.id} moveOn={reviewer === null || !current.situation} />
-            <LocalView
-              node={current}
-              nodes={nodes}
-              reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={reviewPath(id)} />}
-              actions={
-                <Link className="button" to={graphPath(current.id)}>
-                  Show in graph
-                </Link>
-              }
-            />
-            {current.changed_since_approved ? <Difference changed={current.changed_since_approved} /> : null}
+            <Folded when={folded} target={`${current.mode}:${current.id}`}>
+              <LocalView
+                node={current}
+                nodes={nodes}
+                reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={reviewPath(id)} />}
+                actions={
+                  <Link className="button" to={graphPath(current.id)}>
+                    Show in graph
+                  </Link>
+                }
+              />
+              {current.changed_since_approved ? <Difference changed={current.changed_since_approved} /> : null}
+            </Folded>
             {reviewer === null || !current.situation ? <HoldsInForce node={current} /> : null}
           </>
         ) : currentId !== undefined ? (
@@ -277,6 +287,7 @@ export function Review2({
             waiting={waiting}
             released={released}
             failedReads={failedReads}
+            holding={setHoldOnScreen}
           />
         ) : null}
         {showingHold || currentId !== undefined ? null : toAsk.length === 0 ? (
@@ -288,6 +299,20 @@ export function Review2({
         ) : null}
       </section>
     </div>
+  )
+}
+
+/**
+ * The local view, or, while a hold has a narrow screen, the local view folded
+ * away under a line that opens it.
+ */
+function Folded({ when, target, children }: { when: boolean; target: string; children: ReactNode }) {
+  if (!when) return <>{children}</>
+  return (
+    <details className="local__folded">
+      <summary>{neutralize(`The local view of ${target}, folded while a hold is taken: open it to read it`)}</summary>
+      {children}
+    </details>
   )
 }
 

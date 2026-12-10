@@ -360,13 +360,18 @@ view being judged is read whole.
   it is open: a control at the top of the review opens it, and choosing an entry, its own control or Esc
   closes it.
 - The operations offered for the situation stay at the bottom edge of the screen, wherever the page is
-  scrolled to.
-- The whole local view is read by scrolling down. Nothing that is in plain sight on a wide screen moves behind
-  a tap or a sideways scroll: an approval binds to the local view, so none of it may be folded away.
+  scrolled to: the row of their buttons. The comment, the hints, the form of a defeater and the choice of a
+  node to reattach a hold to stay in the flow of the page.
+- The whole local view is read by scrolling down while it is judged. Nothing that is in plain sight on a wide
+  screen moves behind a tap or a sideways scroll: an approval binds to the local view, so none of it may be
+  folded away.
 - The holds on a node are shown one to a screen, each with who placed it, its comment and the text as it was,
-  and that screen takes the choice for that hold.
+  shown whole, and that screen takes the choice for that hold. While a hold has the screen, the local view of
+  the node, on which no judgement is then asked, is folded under a line that opens it.
 - A defeater can be written, and the local view with it is shown at once for the judgement to be made again.
 - The graph surface is not redesigned for a narrow screen: every card can be reached by pinching and dragging.
+  Its sidebar is the same drawer, the graph takes the whole width, and the local view of a selected node lies
+  over the graph until it is closed. Nothing moves behind a sideways scroll there either.
 
 ## Graph surface
 

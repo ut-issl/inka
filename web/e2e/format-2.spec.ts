@@ -92,9 +92,9 @@ async function noSidewaysScroll(page: Page) {
   expect(widths.page).toBeLessThanOrEqual(widths.view)
 }
 
-/** Holds that the operations offered are on screen. */
+/** Holds that the row of the operations offered is on screen. */
 async function operationsInSight(page: Page) {
-  const box = await page.getByRole('group', { name: 'Decision' }).boundingBox()
+  const box = await page.locator('.decision__actions--offered').boundingBox()
   expect(box).not.toBeNull()
   expect(box!.y + box!.height).toBeLessThanOrEqual(844 + 1)
   expect(box!.y).toBeGreaterThanOrEqual(0)
@@ -141,6 +141,9 @@ test.describe('at the width of a phone', () => {
       const held = page.getByRole('region', { name: 'A hold in force on the node' })
       await expect(held).toBeVisible()
       await expect(held).toContainText('on objective:root')
+      // The hold has the screen: the local view is folded away.
+      await expect(page.locator('details.local__folded')).not.toHaveAttribute('open')
+      await expect(page.getByRole('article')).toBeHidden()
       await operationsInSight(page)
       await noSidewaysScroll(page)
       await held.getByRole('button', { name: 'Skip hold' }).click()
@@ -177,7 +180,15 @@ test.describe('at the width of a phone', () => {
 
   test('every card of the graph can be reached at the width of a phone', async ({ page }) => {
     await page.goto('/#/graph')
+    await noSidewaysScroll(page)
+    // The sidebar is a drawer here too, and the graph has the width.
+    await expect(page.getByRole('navigation', { name: 'Review queue' })).toBeHidden()
+    await page.getByRole('button', { name: 'Queue and nodes' }).click()
+    await expect(page.getByRole('navigation', { name: 'Review queue' })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(page.getByRole('navigation', { name: 'Review queue' })).toBeHidden()
     await page.getByRole('button', { name: /expand all/i }).click()
+    await noSidewaysScroll(page)
     const canvas = page.locator('.react-flow')
     const cards = page.locator('.card')
     await expect(cards.first()).toBeVisible()

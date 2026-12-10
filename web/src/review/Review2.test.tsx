@@ -941,6 +941,37 @@ describe('the review of a project of format 2', () => {
     expect(surface).not.toHaveClass('is-drawer-open')
   })
 
+  test('on a narrow screen a hold has the screen: the local view is folded, and the hold shows its text', async () => {
+    // Arrange: a screen narrower than 720 pixels.
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      matches: true,
+      media,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    const user = userEvent.setup()
+    const page = format2()
+    find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given', { same_as_now: true })]
+    renderAt('/review/leaf', page)
+    expect(screen.getByRole('article')).toBeVisible()
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+
+    // Assert: the local view is folded under a line that opens it, and the
+    // hold shows the text it was placed on whole.
+    const folded = screen.getByText(/folded while a hold is taken/).closest('details')!
+    expect(folded).not.toHaveAttribute('open')
+    expect(folded).toContainElement(screen.getByRole('article'))
+    const held = screen.getByRole('region', { name: 'A hold in force on the node' })
+    expect(held).toHaveTextContent('the leaf as it was')
+    expect(held).not.toHaveTextContent('shown above')
+
+    // Leaving the hold gives the local view back.
+    await user.click(screen.getByRole('button', { name: 'Skip hold' }))
+    await waitFor(() => expect(screen.queryByText(/folded while a hold is taken/)).not.toBeInTheDocument())
+  })
+
   test('a node on neither side says so in its heading', () => {
     const page = format2()
     find(page, 'leaf').side = null

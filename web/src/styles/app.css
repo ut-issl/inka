@@ -997,23 +997,85 @@ a.reference:hover {
 
   /* Room below the content, so its end can be scrolled above the operations. */
   .review--format-2 .review__main {
-    padding-bottom: 55vh;
+    padding-bottom: 140px;
   }
 
-  .review--format-2 .steps .decision {
+  /* The row of the operations offered stays at the bottom edge; the comment,
+     the hints and the forms stay in the flow of the page. */
+  .review--format-2 .decision__actions--offered {
     position: fixed;
     inset: auto 0 0 0;
     z-index: 10;
-    max-width: none;
-    max-height: 50vh;
-    overflow: auto;
     margin: 0;
-    border-radius: 10px 10px 0 0;
+    padding: 8px;
+    background: var(--surface);
+    border-top: 1px solid var(--line);
     box-shadow: 0 -2px 8px rgb(15 23 42 / 0.15);
   }
 
   .review--format-2 .decision__actions {
     flex-wrap: wrap;
+  }
+
+  .local__folded {
+    max-width: 920px;
+    padding: 8px 12px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+
+  .local__folded > summary {
+    cursor: pointer;
+    font-size: 13px;
+  }
+
+  /* The graph surface: the sidebar is the same drawer, the graph takes the
+     whole width, and a selected node's local view lies over it. */
+  .graph-surface--narrow {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    padding: 8px;
+  }
+
+  .graph-surface--narrow .graph-surface__drawer {
+    display: none;
+  }
+
+  .graph-surface--narrow.is-drawer-open .graph-surface__drawer {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 8px;
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 20;
+    width: min(360px, 90vw);
+    padding: 8px;
+    background: var(--surface-soft);
+    box-shadow: 0 0 0 100vmax rgb(15 23 42 / 0.35);
+  }
+
+  .graph-surface--narrow .graph-surface__drawer > .button {
+    justify-self: start;
+  }
+
+  .graph-surface--narrow .graph-surface__bar {
+    flex-wrap: wrap;
+  }
+
+  .graph-surface__overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 15;
+    overflow: auto;
+    padding: 8px;
+    background: var(--surface-soft);
+  }
+
+  .graph-surface__overlay .local,
+  .graph-surface__overlay .local * {
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   /* Nothing of a local view moves behind a sideways scroll. */
