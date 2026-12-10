@@ -17,13 +17,22 @@ import { holdLine } from '../model/format2'
 import { neutralize } from '../text/neutralize'
 
 /** Who placed `hold`, on what and why, and the text it was placed on. */
-export function HoldCard({ hold, heading }: { hold: HoldData | FailingHold; heading?: string }) {
+export function HoldCard({
+  hold,
+  heading,
+  whole = false,
+}: {
+  hold: HoldData | FailingHold
+  heading?: string
+  /** Shows the text it was placed on even when it is the node's now, which is then out of sight. */
+  whole?: boolean
+}) {
   return (
     <section className="hold" aria-label={heading ?? `Hold ${neutralize(hold.id)}`}>
       {heading ? <h3 className="hold__name">{heading}</h3> : null}
       <p className="hold__id">{neutralize(hold.id)}</p>
       <p className="hold__line">{neutralize(holdLine(hold))}</p>
-      <HoldText hold={hold} />
+      <HoldText hold={hold} whole={whole} />
     </section>
   )
 }
@@ -32,8 +41,8 @@ export function HoldCard({ hold, heading }: { hold: HoldData | FailingHold; head
  * The text a hold was placed on: the node's own text now, said once; the
  * stored view, whole; or that it is not stored.
  */
-export function HoldText({ hold }: { hold: HoldData | FailingHold }) {
-  if ('same_as_now' in hold && hold.same_as_now) {
+export function HoldText({ hold, whole = false }: { hold: HoldData | FailingHold; whole?: boolean }) {
+  if (!whole && 'same_as_now' in hold && hold.same_as_now) {
     return <p className="hold__text-note">It was placed on the text the node has now, shown above.</p>
   }
   if (hold.text === null) {

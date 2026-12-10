@@ -226,7 +226,8 @@ function Destinations({
         Comment
       </label>
       <textarea id={commentId} rows={2} value={comment} onChange={(event) => setComment(event.target.value)} />
-      <div className="decision__actions">
+      {/* On a narrow screen, the row of the step that stays at the bottom edge. */}
+      <div className="decision__actions decision__actions--step">
         <button
           type="button"
           className="button"

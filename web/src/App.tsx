@@ -18,8 +18,8 @@ import type { Finding } from './generated/Finding'
 import type { ReviewerSession } from './generated/ReviewerSession'
 import type { Snapshot } from './generated/Snapshot'
 import { GraphSurface } from './graph/GraphSurface'
-import { useSessionState } from './hooks/useSession'
 import { isFormat2Page } from './model/format2'
+import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
 import { ReviewSurface } from './review/ReviewSurface'
 
@@ -96,7 +96,8 @@ function Masthead({
   // page of format 1 is drawn as it always was.
   const unsaid = !sessionKnown && isFormat2Page(snapshot)
   return (
-    <header className="masthead">
+    // A page of format 2 lays its masthead out for a narrow screen too.
+    <header className={`masthead${isFormat2Page(snapshot) ? ' masthead--format-2' : ''}`}>
       <span className="masthead__name">inka</span>
       <nav className="masthead__surfaces" aria-label="Surfaces">
         <NavLink to="/review" className="masthead__surface">

@@ -12,7 +12,7 @@
  * that fail the overall result, each linked to its screen.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link, useNavigate } from 'react-router'
 
 import { LocalView } from '../components/LocalView'
@@ -26,6 +26,8 @@ import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
 import { failingHoldName, holdLine, remainingHolds, targetOf } from '../model/format2'
+import { useDrawer } from '../hooks/useDrawer'
+import { useNarrow } from '../hooks/useNarrow'
 import { recordAboutHold, recordDecision } from '../model/session'
 import { whyAHoldFails } from '../model/wording'
 import { graphPath, holdPath, reviewPath } from '../paths'
@@ -177,10 +179,40 @@ export function Review2({
     if (main.current) main.current.scrollTop = 0
   }, [shownKey])
 
+  // On a narrow screen a hold being taken has the screen: the local view is
+  // folded away while it is on screen, and can be opened again.
+  const narrow = useNarrow()
+  const [holdOnScreen, setHoldOnScreen] = useState(false)
+  useEffect(() => setHoldOnScreen(false), [shownKey])
+  const folded = narrow && holdOnScreen
+  // Opened, it stays open while the holds of the same target are taken.
+  const [unfolded, setUnfolded] = useState(false)
+  useEffect(() => setUnfolded(false), [shownKey])
+
+  // On a narrow screen the sidebar is a drawer over the local view, there
+  // only while it is open. Choosing something in it, or Esc, closes it.
+  const drawer = useDrawer(shownKey)
+  const drawerId = useId()
+
   return (
-    <div className="review">
-      <Sidebar snapshot={snapshot} nodes={nodes} surface="review" currentId={current?.id} />
+    <div className={`review review--format-2${drawer.open ? ' is-drawer-open' : ''}`}>
+      <div id={drawerId} className="review__drawer" onClick={drawer.onChoose}>
+        <button ref={drawer.closer} type="button" className="button review__drawer-close" onClick={drawer.close}>
+          Close
+        </button>
+        <Sidebar snapshot={snapshot} nodes={nodes} surface="review" currentId={current?.id} />
+      </div>
       <section ref={main} className="review__main" aria-label="Review target">
+        <button
+          ref={drawer.opener}
+          type="button"
+          className="button review__drawer-open"
+          aria-expanded={drawer.open}
+          aria-controls={drawerId}
+          onClick={drawer.show}
+        >
+          Queue and nodes
+        </button>
         {/* Said once the server has said it records as nobody, not while it has yet to answer. */}
         {reviewer === null && sessionKnown ? (
           <p className="notice">This server was started without --as: it records nothing, and offers no operation.</p>
@@ -216,17 +248,24 @@ export function Review2({
         ) : current ? (
           <>
             <Progress walk={walk} currentId={current.id} moveOn={reviewer === null || !current.situation} />
-            <LocalView
-              node={current}
-              nodes={nodes}
-              reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={reviewPath(id)} />}
-              actions={
-                <Link className="button" to={graphPath(current.id)}>
-                  Show in graph
-                </Link>
-              }
-            />
-            {current.changed_since_approved ? <Difference changed={current.changed_since_approved} /> : null}
+            <Folded
+              when={folded}
+              open={unfolded}
+              onOpen={setUnfolded}
+              target={`${current.mode}:${current.id}`}
+            >
+              <LocalView
+                node={current}
+                nodes={nodes}
+                reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={reviewPath(id)} />}
+                actions={
+                  <Link className="button" to={graphPath(current.id)}>
+                    Show in graph
+                  </Link>
+                }
+              />
+              {current.changed_since_approved ? <Difference changed={current.changed_since_approved} /> : null}
+            </Folded>
             {reviewer === null || !current.situation ? <HoldsInForce node={current} /> : null}
           </>
         ) : currentId !== undefined ? (
@@ -249,6 +288,7 @@ export function Review2({
             waiting={waiting}
             released={released}
             failedReads={failedReads}
+            holding={setHoldOnScreen}
           />
         ) : null}
         {showingHold || currentId !== undefined ? null : toAsk.length === 0 ? (
@@ -260,6 +300,33 @@ export function Review2({
         ) : null}
       </section>
     </div>
+  )
+}
+
+/**
+ * The local view, or, while a hold has a narrow screen, the local view folded
+ * away under a line that opens it.
+ */
+function Folded({
+  when,
+  open,
+  onOpen,
+  target,
+  children,
+}: {
+  when: boolean
+  /** Whether the reader has opened it, which the surface keeps for the target. */
+  open: boolean
+  onOpen: (open: boolean) => void
+  target: string
+  children: ReactNode
+}) {
+  if (!when) return <>{children}</>
+  return (
+    <details className="local__folded" open={open} onToggle={(event) => onOpen(event.currentTarget.open)}>
+      <summary>{neutralize(`The local view of ${target}, folded while a hold is taken: open it to read it`)}</summary>
+      {children}
+    </details>
   )
 }
 

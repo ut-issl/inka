@@ -1,0 +1,19 @@
+{
+  "kind": "objective",
+  "description": "The reviewed claim holds.",
+  "deadline": null,
+  "comments": {},
+  "supporters": [
+    {
+      "description": "The ground is given.",
+      "comment": null
+    }
+  ],
+  "defeaters": [
+    {
+      "description": "The claim is too strong.",
+      "comment": null
+    }
+  ],
+  "interface_hash": null
+}

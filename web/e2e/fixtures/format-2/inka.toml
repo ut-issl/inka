@@ -1,8 +1,8 @@
 # A project of format 2 for the browser tests of a review
 # (`web/e2e/format-2.spec.ts`): an objective on one ground and one doubt.
 # Its records were made by inka and are committed with it: `alice`
-# registered the doubt in a session, and `bob` holds the ground. It checks
-# on its own, which CI holds it to.
+# registered the doubt in a session, `bob` holds the ground, and `bob` and
+# `carol` hold the root. It checks on its own, which CI holds it to.
 
 [project]
 name = "format-2-review"

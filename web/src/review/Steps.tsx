@@ -39,6 +39,7 @@ import {
 import { previewText } from '../model/session'
 import { reviewDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
+import { useNarrow } from '../hooks/useNarrow'
 import { DefeaterForm } from './DefeaterForm'
 import { HoldCard } from './HoldText'
 
@@ -58,6 +59,8 @@ export interface StepsProps {
   readonly say: (kind: 'recorded' | 'problem', message: string, note?: string) => void
   /** Moves on to the next target. */
   readonly next: () => void
+  /** Tells the surface whether a hold is on screen, which a narrow screen gives the screen to. */
+  readonly holding?: (showing: boolean) => void
   /** Tells the surface whether a judgement waits for the holds, so that leaving says it was dropped. */
   readonly waiting: (id: string, target: string, judgement: string | null) => void
   /**
@@ -91,7 +94,9 @@ export function Steps({
   waiting,
   released,
   failedReads = 0,
+  holding,
 }: StepsProps) {
+  const narrow = useNarrow()
   const [step, setStep] = useState<Step>('judge')
   const [pending, setPending] = useState<Pending | null>(null)
   /** The holds gone through on this visit. */
@@ -164,6 +169,14 @@ export function Steps({
       !placed.has(hold.id),
   )
   const hold = toGoThrough[0]
+  // A hold placed on the text the node has now, whose stored text did not
+  // load, has only the local view to show it by: that is then not folded.
+  const byTheLocalView = hold !== undefined && hold.same_as_now && hold.text === null
+  const showingHold =
+    step === 'holds' && hold !== undefined && !byTheLocalView && writing === null && asked === null
+  useEffect(() => {
+    holding?.(showingHold)
+  }, [holding, showingHold])
 
   // A new step, and each hold of step 3, is announced where the keyboard is:
   // the controls of the hold before are gone.
@@ -421,7 +434,8 @@ export function Steps({
             Your {judgementName(pending.judgement).toLowerCase()} is recorded once every hold on the node is released.
           </p>
         ) : null}
-        <HoldCard hold={hold} />
+        {/* On a narrow screen the local view is folded away: the hold shows its text whole. */}
+        <HoldCard hold={hold} whole={narrow && !byTheLocalView} />
         {after ? <p className="steps__note">{neutralize(after)}</p> : null}
         <Choices
           key={hold.id}
@@ -502,7 +516,7 @@ function Judging({
         </p>
       ) : null}
       {own && !changing ? (
-        <div className="decision__actions">
+        <div className="decision__actions decision__actions--step">
           <button type="button" className="button" onClick={() => setChanging(true)}>
             Change decision
           </button>
@@ -674,7 +688,8 @@ export function Choices({
       <p id={hintId} className="decision__hint">
         {hint}
       </p>
-      <div className="decision__actions">
+      {/* The operations of the step: on a narrow screen, the row that stays at the bottom edge. */}
+      <div className="decision__actions decision__actions--step">
         {choices.map((choice) => (
           <button
             key={choice.name}

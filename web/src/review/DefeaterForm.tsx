@@ -175,7 +175,8 @@ export function DefeaterForm({
           {neutralize(blocked)}
         </p>
       ) : null}
-      <div className="decision__actions">
+      {/* On a narrow screen, the row of the step that stays at the bottom edge. */}
+      <div className="decision__actions decision__actions--step">
         <button
           type="button"
           className="button"

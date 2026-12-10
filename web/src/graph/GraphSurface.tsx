@@ -20,7 +20,7 @@
  * surface, which is where decisions are taken.
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { type KeyboardEvent as KeyEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Group, Panel, Separator, useDefaultLayout } from 'react-resizable-panels'
 import { Link, useNavigate, useParams } from 'react-router'
 
@@ -29,6 +29,9 @@ import { NodeReference } from '../components/NodeReference'
 import { Sidebar } from '../components/Sidebar'
 import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
+import { useDrawer } from '../hooks/useDrawer'
+import { useNarrow } from '../hooks/useNarrow'
+import { isFormat2Page } from '../model/format2'
 import { DISCHARGE_MODES } from '../model/modes'
 import { graphPath, reviewPath } from '../paths'
 import { CardGraph } from './CardGraph'
@@ -65,13 +68,143 @@ export function GraphSurface({ snapshot, nodes }: Props) {
   // Counts the times the panes were resized, so the canvas frames its view again.
   const [resized, setResized] = useState(0)
 
+  // The narrow layout is that of a page of format 2; one of format 1 keeps its own.
+  const narrow = useNarrow() && isFormat2Page(snapshot)
+  // Choosing a node closes the drawer.
+  const drawer = useDrawer(selectedId)
+  const drawerId = useId()
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') clear()
+      // Esc closes the drawer first, which the drawer does, and then clears
+      // the selection.
+      if (event.key === 'Escape' && !drawer.open) clear()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [clear])
+  }, [clear, drawer.open])
+
+  // On a narrow screen the local view of a selected node covers the graph:
+  // it takes the keyboard while it is open, keeps it, and gives it back to
+  // where it was when it closes.
+  const overlay = useRef<HTMLDivElement>(null)
+  const before = useRef<HTMLElement | null>(null)
+  const covering = narrow && selectedId !== undefined
+  useEffect(() => {
+    if (!covering) return
+    if (document.activeElement instanceof HTMLElement && !overlay.current?.contains(document.activeElement)) {
+      before.current = document.activeElement
+    }
+    overlay.current?.focus()
+    return () => {
+      const back = before.current
+      before.current = null
+      if (back?.isConnected) back.focus()
+    }
+  }, [covering, selectedId])
+
+  const bar = (
+    <div className="graph-surface__bar">
+      {narrow ? (
+        <button
+          ref={drawer.opener}
+          type="button"
+          className="button"
+          aria-expanded={drawer.open}
+          aria-controls={drawerId}
+          onClick={drawer.show}
+        >
+          Queue and nodes
+        </button>
+      ) : null}
+      <button type="button" className="button" onClick={() => setExpanded(allExpanded(nodes))}>
+        Expand all
+      </button>
+      <button
+        type="button"
+        className="button"
+        onClick={() => setExpanded(selectedId === undefined ? new Set(roots) : revealing(nodes, new Set(roots), selectedId))}
+      >
+        Collapse all
+      </button>
+      <span className="graph-surface__count">
+        {visible.length} of {nodes.size} nodes shown
+      </span>
+      <ul className="legend" aria-label="Discharge modes">
+        {DISCHARGE_MODES.map((mode) => (
+          <li key={mode} className={`legend__mode legend__mode--${mode}`}>
+            {mode}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+  const graph = (
+    <CardGraph
+      nodes={nodes}
+      visible={visible}
+      expanded={expanded}
+      unreachable={unreachable}
+      selectedId={selectedId}
+      onToggle={toggle}
+      onSelect={select}
+      onClear={clear}
+      frame={resized}
+    />
+  )
+  const local = selected ? (
+    <section className="graph-surface__local" aria-label="Selected node">
+      <LocalView
+        node={selected}
+        nodes={nodes}
+        reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={graphPath(id)} />}
+        actions={
+          <>
+            <Link className="button" to={reviewPath(selected.id)}>
+              Open in review
+            </Link>
+            <button type="button" className="button" onClick={clear}>
+              Close
+            </button>
+          </>
+        }
+      />
+    </section>
+  ) : null
+
+  // On a narrow screen, in a project of format 2, the sidebar is the drawer
+  // the review surface has, the graph takes the whole width, and a selected
+  // node's local view lies over it. The graph itself is drawn as on a wide
+  // one, and is reached by pinching and dragging.
+  if (narrow) {
+    return (
+      <div className={`graph-surface graph-surface--narrow${drawer.open ? ' is-drawer-open' : ''}`}>
+        <div id={drawerId} className="graph-surface__drawer" onClick={drawer.onChoose} inert={covering}>
+          <button ref={drawer.closer} type="button" className="button" onClick={drawer.close}>
+            Close
+          </button>
+          <Sidebar snapshot={snapshot} nodes={nodes} surface="graph" currentId={selectedId} />
+        </div>
+        <div className="graph-surface__main" inert={covering}>
+          {bar}
+          {graph}
+        </div>
+        {local && selected ? (
+          <div
+            ref={overlay}
+            className="graph-surface__overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={`local-${selected.id}`}
+            tabIndex={-1}
+            onKeyDown={keepFocusIn}
+          >
+            {local}
+          </div>
+        ) : null}
+      </div>
+    )
+  }
 
   return (
     <Group
@@ -88,64 +221,40 @@ export function GraphSurface({ snapshot, nodes }: Props) {
       </Panel>
       <Separator className="divider" aria-label="Resize the sidebar" />
       <Panel id="graph" className="graph-surface__main" minSize={280}>
-        <div className="graph-surface__bar">
-          <button type="button" className="button" onClick={() => setExpanded(allExpanded(nodes))}>
-            Expand all
-          </button>
-          <button
-            type="button"
-            className="button"
-            onClick={() => setExpanded(selectedId === undefined ? new Set(roots) : revealing(nodes, new Set(roots), selectedId))}
-          >
-            Collapse all
-          </button>
-          <span className="graph-surface__count">
-            {visible.length} of {nodes.size} nodes shown
-          </span>
-          <ul className="legend" aria-label="Discharge modes">
-            {DISCHARGE_MODES.map((mode) => (
-              <li key={mode} className={`legend__mode legend__mode--${mode}`}>
-                {mode}
-              </li>
-            ))}
-          </ul>
-        </div>
-        <CardGraph
-          nodes={nodes}
-          visible={visible}
-          expanded={expanded}
-          unreachable={unreachable}
-          selectedId={selectedId}
-          onToggle={toggle}
-          onSelect={select}
-          onClear={clear}
-          frame={resized}
-        />
+        {bar}
+        {graph}
       </Panel>
-      {selected ? (
+      {local ? (
         <>
           <Separator className="divider" aria-label="Resize the local view" />
           <Panel id="local" className="graph-surface__panel" defaultSize={460} minSize={300}>
-            <section className="graph-surface__local" aria-label="Selected node">
-          <LocalView
-            node={selected}
-            nodes={nodes}
-            reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={graphPath(id)} />}
-            actions={
-              <>
-                <Link className="button" to={reviewPath(selected.id)}>
-                  Open in review
-                </Link>
-                <button type="button" className="button" onClick={clear}>
-                  Close
-                </button>
-              </>
-            }
-          />
-            </section>
+            {local}
           </Panel>
         </>
       ) : null}
     </Group>
   )
+}
+
+/** What a Tab can land on. */
+const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Keeps Tab and Shift+Tab inside the element that has the key: from its last control to its first, and back. */
+function keepFocusIn(event: KeyEvent<HTMLElement>) {
+  if (event.key !== 'Tab') return
+  const inside = [...event.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE)]
+  const first = inside[0]
+  const last = inside.at(-1)
+  if (!first || !last) {
+    event.preventDefault()
+    return
+  }
+  const at = document.activeElement
+  if (event.shiftKey && (at === first || at === event.currentTarget)) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && at === last) {
+    event.preventDefault()
+    first.focus()
+  }
 }

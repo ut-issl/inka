@@ -941,6 +941,166 @@ a.reference:hover {
   font-weight: 600;
 }
 
+/* ---- The review of format 2, wide and narrow ---------------------------------- */
+
+/* On a wide screen the drawer is the sidebar column, and opens and closes nothing. */
+.review__drawer {
+  display: grid;
+  min-height: 0;
+}
+
+.review__drawer-open,
+.review__drawer-close {
+  display: none;
+}
+
+/*
+ * Below 720px the review is one column: the sidebar is a drawer that lies over
+ * the local view only while it is open, the operations stay at the bottom edge
+ * of the screen, and the local view is read whole by scrolling down. The width
+ * alone decides it, wherever the page is opened from.
+ */
+@media (max-width: 719.98px) {
+  .masthead--format-2 {
+    flex-wrap: wrap;
+    gap: 8px 16px;
+  }
+
+  .review--format-2 {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 8px;
+  }
+
+  .review--format-2 .review__drawer {
+    display: none;
+  }
+
+  .review--format-2.is-drawer-open .review__drawer {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 8px;
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 20;
+    width: min(360px, 90vw);
+    padding: 8px;
+    background: var(--surface-soft);
+    box-shadow: 0 0 0 100vmax rgb(15 23 42 / 0.35);
+  }
+
+  .review--format-2 .review__drawer-open,
+  .review--format-2 .review__drawer-close {
+    display: inline-block;
+    justify-self: start;
+    margin-bottom: 8px;
+  }
+
+  /* Room below the content, so its end can be scrolled above the operations. */
+  .review--format-2 .review__main {
+    padding-bottom: 140px;
+  }
+
+  /* The row of buttons of the step on screen stays at the bottom edge: the
+     judgement's, Change decision's, the form of a defeater's and the
+     reattaching's. One step is on screen at a time, so one row is. The
+     comment, the hints and the fields of a form stay in the flow. */
+  .review--format-2 .decision__actions--step {
+    position: fixed;
+    inset: auto 0 0 0;
+    z-index: 10;
+    margin: 0;
+    padding: 8px;
+    background: var(--surface);
+    border-top: 1px solid var(--line);
+    box-shadow: 0 -2px 8px rgb(15 23 42 / 0.15);
+  }
+
+  .review--format-2 .decision__actions {
+    flex-wrap: wrap;
+  }
+
+  .local__folded {
+    max-width: 920px;
+    padding: 8px 12px;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+  }
+
+  .local__folded > summary {
+    cursor: pointer;
+    font-size: 13px;
+  }
+
+  /* The graph surface: the sidebar is the same drawer, the graph takes the
+     whole width, and a selected node's local view lies over it. */
+  .graph-surface--narrow {
+    display: grid;
+    grid-template-rows: minmax(0, 1fr);
+    padding: 8px;
+  }
+
+  .graph-surface--narrow .graph-surface__drawer {
+    display: none;
+  }
+
+  .graph-surface--narrow.is-drawer-open .graph-surface__drawer {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 8px;
+    position: fixed;
+    inset: 0 auto 0 0;
+    z-index: 20;
+    width: min(360px, 90vw);
+    padding: 8px;
+    background: var(--surface-soft);
+    box-shadow: 0 0 0 100vmax rgb(15 23 42 / 0.35);
+  }
+
+  .graph-surface--narrow .graph-surface__drawer > .button {
+    justify-self: start;
+  }
+
+  .graph-surface--narrow .graph-surface__bar {
+    flex-wrap: wrap;
+  }
+
+  .graph-surface__overlay {
+    position: fixed;
+    inset: 0;
+    z-index: 15;
+    overflow: auto;
+    padding: 8px;
+    background: var(--surface-soft);
+  }
+
+  /* Nothing of a local view, or of a hold shown whole, moves behind a
+     sideways scroll: a long word breaks anywhere. Whitespace is kept as each
+     part has it — a description's source, a comment's lines — and a block
+     of preformatted text wraps; only a pill, which is kept on one line on a
+     wide screen, may wrap here. */
+  .graph-surface__overlay .local,
+  .graph-surface__overlay .local *,
+  .review--format-2 .local,
+  .review--format-2 .local *,
+  .review--format-2 .hold,
+  .review--format-2 .hold * {
+    overflow-wrap: anywhere;
+  }
+
+  .graph-surface__overlay .local pre,
+  .review--format-2 .local pre,
+  .review--format-2 .hold pre,
+  .review--format-2 .difference__lines {
+    white-space: pre-wrap;
+  }
+
+  .graph-surface__overlay .local .pill,
+  .review--format-2 .local .pill {
+    white-space: normal;
+  }
+}
+
 /* ---- Sides and defeaters (format 2) ------------------------------------------ */
 
 /* Each side has a background of its own; the word pro or con carries the side. */

@@ -521,6 +521,11 @@ describe('the review of a project of format 2', () => {
     await user.click(screen.getByRole('button', { name: 'Reattach hold' }))
     const offered = screen.getByRole('list', { name: 'Nodes it can be reattached to' })
     expect(within(offered).getAllByRole('radio')).toHaveLength(1)
+    // The row of this step is the one a narrow screen keeps at the bottom edge.
+    const rows = document.querySelectorAll('.decision__actions--step')
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toHaveTextContent('Back')
+    expect(rows[0]).not.toContainElement(offered)
     await user.click(within(offered).getByRole('radio'))
     await user.click(screen.getByRole('button', { name: 'Reattach hold to fiat:leaf' }))
 
@@ -914,6 +919,174 @@ describe('the review of a project of format 2', () => {
     const listed = screen.getByRole('list', { name: 'defeaters' })
     expect(listed).toHaveTextContent('Defeater standing')
     expect(screen.getByRole('list', { name: 'supporters' })).not.toHaveTextContent('Defeater')
+  })
+
+  test('the sidebar is a drawer that opens, closes on Esc, and closes when a target is chosen', async () => {
+    // jsdom lays nothing out: what is held here is the state the narrow
+    // layout draws from; the layout itself is the browser tests'.
+    const user = userEvent.setup()
+    renderAt('/review/leaf', format2())
+    const surface = screen.getByRole('region', { name: 'Review target' }).parentElement!
+    const open = screen.getByRole('button', { name: 'Queue and nodes' })
+    expect(surface).not.toHaveClass('is-drawer-open')
+    expect(open).toHaveAttribute('aria-expanded', 'false')
+
+    await user.click(open)
+    expect(surface).toHaveClass('review--format-2', 'is-drawer-open')
+    expect(open).toHaveAttribute('aria-expanded', 'true')
+    await user.keyboard('{Escape}')
+    expect(surface).not.toHaveClass('is-drawer-open')
+
+    await user.click(open)
+    await user.click(within(screen.getByRole('navigation', { name: 'Review queue' })).getByText('doubt'))
+    await waitFor(() => expect(where()).toBe('/review/doubt'))
+    expect(surface).not.toHaveClass('is-drawer-open')
+    await user.click(open)
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(surface).not.toHaveClass('is-drawer-open')
+  })
+
+  test('the drawer takes the keyboard when it opens, gives it back when it closes, and closes on the entry shown', async () => {
+    const user = userEvent.setup()
+    renderAt('/review/leaf', format2())
+    const surface = screen.getByRole('region', { name: 'Review target' }).parentElement!
+    const open = screen.getByRole('button', { name: 'Queue and nodes' })
+
+    // Opened, its Close has the keyboard; Esc gives it back to the opener.
+    await user.click(open)
+    expect(screen.getByRole('button', { name: 'Close' })).toHaveFocus()
+    await user.keyboard('{Escape}')
+    expect(open).toHaveFocus()
+
+    // So does Close.
+    await user.click(open)
+    await user.click(screen.getByRole('button', { name: 'Close' }))
+    expect(open).toHaveFocus()
+
+    // Choosing the target already shown closes it too, and gives the
+    // keyboard back to the control rather than leaving it on the entry.
+    await user.click(open)
+    await user.click(within(screen.getByRole('navigation', { name: 'Review queue' })).getByText('leaf'))
+    expect(surface).not.toHaveClass('is-drawer-open')
+    expect(where()).toBe('/review/leaf')
+    expect(open).toHaveFocus()
+
+    // Another target chosen takes the keyboard to its first step.
+    await user.click(open)
+    await user.click(within(screen.getByRole('navigation', { name: 'Review queue' })).getByText('doubt'))
+    await waitFor(() => expect(where()).toBe('/review/doubt'))
+    expect(screen.getByRole('heading', { name: 'Judgement' })).toHaveFocus()
+  })
+
+  test('on a narrow screen a hold on the text the node has now, whose stored text is missing, leaves the local view open', async () => {
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      matches: true,
+      media,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    const user = userEvent.setup()
+    const page = format2()
+    find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given', { same_as_now: true, text: null })]
+    renderAt('/review/leaf', page)
+
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+
+    // The local view is the text it was placed on: it is not folded, and
+    // the hold points to it.
+    expect(screen.queryByText(/folded while a hold is taken/)).not.toBeInTheDocument()
+    expect(screen.getByRole('article')).toBeVisible()
+    const held = screen.getByRole('region', { name: 'A hold in force on the node' })
+    expect(held).toHaveTextContent('It was placed on the text the node has now, shown above.')
+    expect(held).not.toHaveTextContent('The text it was placed on is not stored.')
+  })
+
+  test('on a narrow screen a hold has the screen: the local view is folded, and the hold shows its text', async () => {
+    // Arrange: a screen narrower than 720 pixels.
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      matches: true,
+      media,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    const user = userEvent.setup()
+    const page = format2()
+    find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given', { same_as_now: true })]
+    renderAt('/review/leaf', page)
+    expect(screen.getByRole('article')).toBeVisible()
+
+    // Act
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+
+    // Assert: the local view is folded under a line that opens it, and the
+    // hold shows the text it was placed on whole.
+    const folded = screen.getByText(/folded while a hold is taken/).closest('details')!
+    expect(folded).not.toHaveAttribute('open')
+    expect(folded).toContainElement(screen.getByRole('article'))
+    const held = screen.getByRole('region', { name: 'A hold in force on the node' })
+    expect(held).toHaveTextContent('the leaf as it was')
+    expect(held).not.toHaveTextContent('shown above')
+
+    // Leaving the hold gives the local view back.
+    await user.click(screen.getByRole('button', { name: 'Skip hold' }))
+    await waitFor(() => expect(screen.queryByText(/folded while a hold is taken/)).not.toBeInTheDocument())
+  })
+
+  test('on a narrow screen the folded local view, once opened, stays open for the holds of the same target', async () => {
+    // Arrange: a narrow screen, two holds on the leaf and one on the root.
+    vi.stubGlobal('matchMedia', (media: string) => ({
+      matches: true,
+      media,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    }))
+    const user = userEvent.setup()
+    const page = format2()
+    find(page, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given'), hold('sha256:bb', 'abe', 'not checked')]
+    find(page, 'root').holds = [hold('sha256:cc', 'sato', 'too strong', { target: 'objective:root' })]
+    renderAt('/review/leaf', page)
+    await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
+    const folded = () => screen.getByText(/folded while a hold is taken/).closest('details')!
+
+    // Act: the reader opens it, and goes on to the next hold.
+    await user.click(screen.getByText(/folded while a hold is taken/))
+    await waitFor(() => expect(folded()).toHaveAttribute('open'))
+    await user.click(screen.getByRole('button', { name: 'Skip hold' }))
+
+    // Assert: the second hold of the leaf, with the local view still open.
+    expect(screen.getByRole('region', { name: 'A hold in force on the node' })).toHaveTextContent('not checked')
+    expect(folded()).toHaveAttribute('open')
+
+    // Another target starts folded again.
+    await user.click(within(screen.getByRole('navigation', { name: 'Review queue' })).getByText('root', { exact: true }))
+    await user.click(await screen.findByRole('button', { name: 'Skip judgement' }))
+    expect(screen.getByRole('region', { name: 'A hold in force on the node' })).toHaveTextContent('too strong')
+    expect(folded()).not.toHaveAttribute('open')
+  })
+
+  test('only the row of buttons of the step on screen is the one kept at the bottom edge', async () => {
+    const user = userEvent.setup()
+    const page = format2()
+    find(page, 'leaf').own = { label: 'accept', comment: 'fine' }
+    renderAt('/review/leaf', page)
+    const rows = () => document.querySelectorAll('.decision__actions--step')
+
+    // The row of Change decision.
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toHaveTextContent('Change decision')
+
+    // The row of the form a defeater is written in, and no other.
+    await user.click(screen.getByRole('button', { name: 'Raise defeater' }))
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toHaveTextContent('Write defeater')
+    // The fields of the form stay in the flow, out of the row.
+    expect(rows()[0]).not.toContainElement(screen.getByLabelText('Text'))
+
+    // The row of the judgement.
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Change decision' }))
+    expect(rows()).toHaveLength(1)
+    expect(rows()[0]).toHaveTextContent('Accept')
   })
 
   test('a node on neither side says so in its heading', () => {
