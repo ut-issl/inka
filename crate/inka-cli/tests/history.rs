@@ -1972,6 +1972,10 @@ fn since_reads_the_projects_repository_whatever_the_environment_names() {
         .inka(&sandbox.project())
         .env("GIT_DIR", other.join(".git"))
         .env("GIT_WORK_TREE", &other)
+        // The top of the project's repository as the ceiling of the search,
+        // and a way to read a path that git refuses beside the literal one.
+        .env("GIT_CEILING_DIRECTORIES", sandbox.repo())
+        .env("GIT_NOGLOB_PATHSPECS", "1")
         .args(["eval", ".", "--since", &base])
         .output()
         .expect("inka runs");
@@ -2146,4 +2150,32 @@ fn since_is_an_error_in_a_shallow_clone_cut_at_a_commit_that_changes_no_record()
             ),
         );
     }
+}
+
+#[test]
+fn since_names_the_commit_of_the_range_whose_file_cannot_be_read() {
+    // Arrange: two commits after the first, each with one more record, and
+    // the record file of the middle one taken out of the repository.
+    let sandbox = committed();
+    let base = sandbox.git(&sandbox.repo(), &["rev-parse", "HEAD"]);
+    sandbox.accept(&sandbox.project(), "alice", "root");
+    let middle = sandbox.commit("one more record");
+    let of_the_middle = sandbox.git(
+        &sandbox.repo(),
+        &["rev-parse", "HEAD:argued/records/alice.jsonl"],
+    );
+    sandbox.accept(&sandbox.project(), "bob", "leaf");
+    sandbox.hold("alice", "leaf", "not yet");
+    sandbox.commit("two more records");
+    remove_object(&sandbox, &of_the_middle);
+
+    // Act / Assert: an error that names that commit.
+    sandbox.refused_since(
+        &sandbox.project(),
+        &base,
+        &format!(
+            "the records cannot be checked since `{base}`: commit {middle} or a parent of it \
+             cannot be read"
+        ),
+    );
 }
