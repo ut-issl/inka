@@ -17,6 +17,7 @@ import { useId, useState } from 'react'
 import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
 import { groupHeading, reviewDetail } from '../model/wording'
+import { hungAsDefeaters } from '../graph/visibility'
 import { nodePath, type Surface } from '../paths'
 import { neutralize } from '../text/neutralize'
 import { NodeReference } from './NodeReference'
@@ -91,6 +92,7 @@ function Results({ wanted, snapshot, nodes, surface, currentId }: Props & { want
 function Queue({ snapshot, nodes, surface, currentId }: Props) {
   const groups = snapshot.queue.groups
   const format2 = isFormat2Page(snapshot)
+  const defeaters = hungAsDefeaters(nodes)
   const total = groups
     .filter((group) => group.state !== 'blocked')
     .reduce((sum, group) => sum + group.targets.length, 0)
@@ -120,6 +122,7 @@ function Queue({ snapshot, nodes, surface, currentId }: Props) {
                   >
                     <span className="queue__mode">{node.mode}:</span>
                     <span className="queue__id">{neutralize(id)}</span>
+                    {defeaters.has(id) ? <span className="nodes__role">defeater</span> : null}
                     {detail ? <span className="queue__detail">{neutralize(detail)}</span> : null}
                   </NodeReference>
                 </li>
@@ -143,6 +146,8 @@ interface ListProps {
 
 /** A list of nodes, each with its mode, its namespace and its status. */
 function NodeList({ label, heading, ids, nodes, surface, currentId }: ListProps) {
+  // A node hung as a defeater says so beside its id.
+  const defeaters = hungAsDefeaters(nodes)
   return (
     <nav className="nodes" aria-label={label}>
       <h3 className="nodes__heading">{heading}</h3>
@@ -163,6 +168,7 @@ function NodeList({ label, heading, ids, nodes, surface, currentId }: ListProps)
                   <span className="queue__mode">{node.mode}:</span>
                   <span className="queue__id">{neutralize(id)}</span>
                   <span className="nodes__namespace">{neutralize(node.namespace)}</span>
+                  {defeaters.has(id) ? <span className="nodes__role">defeater</span> : null}
                 </span>
                 <StatusBadge status={node.status} format2={isFormat2(node)} />
               </NodeReference>

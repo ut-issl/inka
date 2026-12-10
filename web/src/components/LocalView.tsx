@@ -19,9 +19,9 @@
  * exception is the exact spacing of a description, read in its source.
  *
  * A child's card also says where the child stands — its status, and when it
- * is blamed, why — as `inka review` does in the child's frame. A defeater's
- * card does not yet: what "stands" means for a node that argues against the
- * target is not what the status of a child says. The queue
+ * is blamed, why — as `inka review` does in the child's frame. In a project
+ * of format 2 a defeater's card says the same of it: whether it stands, as
+ * Defeater standing or Defeater resolved, with its symbol. The queue
  * offers a parent whatever state its children are in, and a blocked child is
  * never offered at all, so without this a reviewer could not tell why a
  * parent turned up before the claims under it. The status is not contract
@@ -56,7 +56,12 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
   const review = node.review
   const format2 = isFormat2(node)
   return (
-    <article className={`local local--${review?.state ?? 'settled'}`} aria-labelledby={`local-${node.id}`}>
+    <article
+      // In a project of format 2 each side has a background of its own; the
+      // word in the header says the side, and the background repeats it.
+      className={`local local--${review?.state ?? 'settled'}${format2 ? ` local--side-${node.side ?? 'none'}` : ''}`}
+      aria-labelledby={`local-${node.id}`}
+    >
       <header className="local__header">
         <h2 id={`local-${node.id}`} className="local__target">
           <span className="local__mode">{node.mode}:</span>
@@ -100,7 +105,10 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
           />
         ) : null}
         {/* Nothing is drawn for a node that lists no defeater: the field is absent. */}
-        {local.defeaters ? <Listed name="defeaters" list={local.defeaters} reference={reference} /> : null}
+        {/* Each defeater says whether it still stands, as a supporter says where it stands. */}
+        {local.defeaters ? (
+          <Listed name="defeaters" list={local.defeaters} nodes={format2 ? nodes : undefined} reference={reference} />
+        ) : null}
 
         {local.deadline ? (
           <>

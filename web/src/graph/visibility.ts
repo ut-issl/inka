@@ -40,6 +40,8 @@ export interface VisibleEdge {
   readonly target: string
   /** Whether the entry that lists the target carries a comment. */
   readonly commented: boolean
+  /** Whether the target is listed under the source's `defeaters:`: it argues against the source. */
+  readonly defeater: boolean
 }
 
 /**
@@ -58,10 +60,19 @@ export function visibleEdges(nodes: Nodes, visible: readonly string[], expanded:
     if (!node || !expanded.has(id)) return []
     const entries = [...(node.local.children?.entries ?? []), ...(node.local.defeaters?.entries ?? [])]
     const commented = new Set(entries.filter((entry) => entry.comment !== null).map((entry) => entry.id))
+    const defeaters = new Set((node.local.defeaters?.entries ?? []).map((entry) => entry.id))
     return node.children
       .filter((child) => shown.has(child))
-      .map((child) => ({ source: id, target: child, commented: commented.has(child) }))
+      .map((child) => ({ source: id, target: child, commented: commented.has(child), defeater: defeaters.has(child) }))
   })
+}
+
+/**
+ * The nodes hung as defeaters: those some node lists under its `defeaters:`.
+ * A node hung as a defeater is drawn apart from a supporting one.
+ */
+export function hungAsDefeaters(nodes: Nodes): Set<string> {
+  return new Set([...nodes.values()].flatMap((node) => (node.local.defeaters?.entries ?? []).map((entry) => entry.id)))
 }
 
 /** Every node that has children: the set that shows the whole graph. */

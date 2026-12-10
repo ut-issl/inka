@@ -26,6 +26,8 @@ export interface CardData extends Record<string, unknown> {
   readonly expanded: boolean
   /** Whether no objective reaches this root. */
   readonly unreachable: boolean
+  /** Whether a node lists this one under its `defeaters:`. */
+  readonly defeater?: boolean
   /** Whether this node's local view is open beside the graph. */
   readonly selected: boolean
   readonly onToggle: (id: string) => void
@@ -35,17 +37,19 @@ export interface CardData extends Record<string, unknown> {
 export type CardNode = Node<CardData, 'card'>
 
 export function Card({ data }: NodeProps<CardNode>) {
-  const { node, expanded, unreachable, selected, onToggle, onSelect } = data
+  const { node, expanded, unreachable, defeater = false, selected, onToggle, onSelect } = data
   const hasChildren = node.children.length > 0
   return (
     <div
-      className={`card card--${node.mode} card--${node.status.state} ${selected ? 'is-selected' : ''}`}
+      className={`card card--${node.mode} card--${node.status.state}${defeater ? ' card--defeater' : ''} ${selected ? 'is-selected' : ''}`}
       data-id={node.id}
       aria-current={selected ? 'true' : undefined}
     >
       {node.parents.length > 0 ? <Handle type="target" position={Position.Top} isConnectable={false} /> : null}
       <header className="card__header">
         <span className="card__mode">{node.mode}</span>
+        {/* A node hung as a defeater says so in words; its state follows. */}
+        {defeater ? <span className="card__role">defeater</span> : null}
         <StatusBadge status={node.status} format2={isFormat2(node)} />
       </header>
       <p className="card__name">
