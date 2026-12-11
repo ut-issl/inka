@@ -418,7 +418,7 @@ pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<St
         .map(|node| {
             let target = format!("{}:{}", node.mode.name(), node.id);
             let mut by: Vec<&str> = Vec::new();
-            for hold in node.holds.iter() {
+            for hold in &node.holds {
                 if !by.contains(&hold.approver.as_str()) {
                     by.push(&hold.approver);
                 }

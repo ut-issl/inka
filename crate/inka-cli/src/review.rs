@@ -573,7 +573,7 @@ struct InForce<'p> {
 fn holds_in_force<'p>(nodes: &'p [NodeData], failing: &[FailingHold]) -> Vec<InForce<'p>> {
     let mut found: Vec<InForce<'_>> = Vec::new();
     for node in nodes {
-        for hold in node.holds.iter() {
+        for hold in &node.holds {
             if failing.iter().any(|failing| failing.id == hold.id) {
                 continue;
             }

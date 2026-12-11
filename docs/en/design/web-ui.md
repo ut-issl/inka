@@ -152,8 +152,9 @@ The local view is the unit both surfaces present a node in. It is what an approv
   is not a cause a node fails on. The reasons `inka eval` gives follow, in its order: a deadline that has passed,
   then the evidence. A bind on veriq evidence lists its deadline first too: it takes records, so the deadline
   is what takes them away, and past it a dismissal of the bind no longer counts; `inka eval` gives the two in
-  the same order. The page carries the reasons as a list, `reasons`. The evidence blocks no target: a bind whose evidence is not there is offered with what it takes (see
-  [Words](#words)), and the page carries why its evidence is not there as `without_evidence`.
+  the same order. The page carries the reasons as a list, `reasons`. The evidence blocks no target: a bind
+  whose evidence is not there is offered with what it takes (see [Words](#words)), and the page carries why its
+  evidence is not there as `without_evidence`.
 - A target changed since accepted names who approved the earlier content; a target approved by others names
   who approved the current content; one on hold names who holds it.
 - Any queued target can also be opened directly; the queue's order is a recommendation, not a gate. Any node a
