@@ -22,10 +22,15 @@ The following loop runs against the dogfood project
 3. Edit a contract (description or a value) → exactly the affected acceptances
    stop counting and appear in blame as changed since accepted
 4. Accept again → clean again
-5. **One real CI bind becomes established**: `local_view_hash_sound` is bound
-   to an actual proptest file; editing the test invalidates the acceptance of
-   the bind, while implementation-only changes leave it intact and let CI
-   re-decide truth
+5. **One real CI bind becomes established**: `hash_vectors_replay` names the
+   test that replays the frozen hash golden vectors, and its evidence is what
+   the Rust adapter emitted from a test run and capsula delivered (#75).
+   Changing the test's contract body, its test-id or its required cases
+   invalidates the acceptance of the bind, while a new result for the same
+   interface, as after a change to the implementation only, keeps it and lets
+   CI re-decide truth. The plan first named `local_view_hash_sound`, bound to a
+   proptest file; that broad claim stays a fiat, and the bind is a narrow slice
+   of it
 
 Step 5 is the proof of concept for bind (machine truth / human validity).
 
@@ -47,8 +52,9 @@ Step 5 is the proof of concept for bind (machine truth / human validity).
   canonical-signing-bytes function (no signing yet). In format 1 these were
   the v1 records under `approvals/`; format 2 writes record v2 under
   `records/` (#412).
-- **`inka review` (CLI, no TUI)**: queue of targets without an acceptance or
-  changed since accepted; a per-target decision under `--as <reviewer>`,
+- **`inka review` (CLI, no TUI)**: queue of targets in five groups: not
+  accepted, changed since accepted, accepted by others, on hold, and blocked;
+  a per-target decision under `--as <reviewer>`,
   interactively or by a flag on a single target; append-only record writing.
   The queue and eval share one validity function. Format 1 had two labels,
   approve and decline (comment required); format 2 has `accept`, `resolved`,

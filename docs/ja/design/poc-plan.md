@@ -18,9 +18,13 @@
 3. 契約(description または値)を編集する → 影響を受けた受け入れだけが数えられなくなり、
    changed since accepted として blame に出る
 4. 受け入れ直す → clean に戻る
-5. **本物の CI bind が1本 established になる**: `local_view_hash_sound` を実在する
-   proptest ファイルに bind する。テストを編集すると bind の受け入れが失効し、実装だけの
-   変更では受け入れは無傷のまま CI が真実性を再判定する
+5. **本物の CI bind が1本 established になる**: `hash_vectors_replay` は、凍結した
+   ハッシュの golden vector を再生するテストを指し、その evidence は Rust アダプタが
+   テストの実行から出力し capsula が届けたものである(#75)。テストの契約本文、test-id、
+   必須ケースを変えると bind の受け入れが失効し、同じインターフェースへの新しい結果は、
+   実装だけを変えたときのように、受け入れを保ったまま CI が真実性を再判定する。
+   計画は当初 `local_view_hash_sound` を proptest ファイルに bind するとしていた。
+   その広い主張は fiat のまま残り、bind はその狭い一部である
 
 5 が bind(機械の真実性/人間の妥当性)のコンセプト証明にあたる。
 
@@ -38,7 +42,8 @@
 - **レコード**: `sig` を空にしたスキーマ、jsonl の読み書き、署名対象の正規化バイト列関数
   (署名はしない)。フォーマット 1 では `approvals/` の下の v1 レコードだった。フォーマット 2 は
   `records/` の下にレコード v2 を書く(#412)。
-- **`inka review`(CLI、TUI なし)**: 受け入れのない対象と changed since accepted の対象のキュー、
+- **`inka review`(CLI、TUI なし)**: not accepted、changed since accepted、accepted by others、on hold、
+  blocked の5つのグループに分けた対象のキュー、
   `--as <reviewer>` の下での対象ごとの判断。対話処理に加えて単一対象へのフラグによる非対話形を持つ。
   追記専用のレコード書き込み。キューと eval は1つの有効性判定関数を共有する。フォーマット 1 の
   ラベルは approve と decline(コメント必須)の2つだった。フォーマット 2 のラベルは `accept`・
