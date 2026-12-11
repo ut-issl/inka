@@ -1,9 +1,9 @@
 //! What an edit does to a view hash, end to end from source text.
 //!
 //! The unit tests in `hash.rs` fix the layout; these fix the promise the
-//! layout exists for. An approval survives exactly the edits that leave the
+//! layout exists for. An acceptance survives exactly the edits that leave the
 //! contract alone — renaming, retagging, editing comments, reordering — and
-//! nothing else, so the cost of re-approval stays proportional to what
+//! nothing else, so the cost of re-acceptance stays proportional to what
 //! actually changed.
 
 use std::collections::HashMap;
@@ -278,7 +278,7 @@ bind checked {
         "veriq: \"aocs.verify_detumble\"",
     );
 
-    // Act & Assert: where the evidence lives is not what was approved — the
+    // Act & Assert: where the evidence lives is not what was accepted — the
     // interface hash is what binds a bind to its evidence.
     assert_eq!(
         hash_of(&view_of(source, &[]), "checked"),
@@ -306,7 +306,7 @@ fiat leaf {
 ";
     let later = source.replace("until: M3", "until: M7");
 
-    // Act & Assert: an `until:` is a jointly-approved decline placed toward
+    // Act & Assert: an `until:` is a jointly-accepted decline placed toward
     // the future, so moving it is an edit to the contract.
     assert_ne!(
         hash_of(&view_of(source, &[]), "leaf"),

@@ -3,7 +3,7 @@
 //! Normalization sits between interpolation and everything downstream: a
 //! description is rendered, normalized once here, and only then displayed or
 //! hashed. Because both sides share this function, what a reviewer reads and
-//! what their approval is bound to cannot drift apart.
+//! what their acceptance is bound to cannot drift apart.
 //!
 //! The steps are fixed by `spec.md` and, once golden vectors land, frozen:
 //! NFC, CRLF/CR to LF, per-line trailing whitespace stripped, leading and
@@ -26,7 +26,7 @@ use unicode_normalization::UnicodeNormalization;
 /// comments, Unicode normalization state, indentation and trailing
 /// whitespace all remain content. This is deliberately weaker than
 /// [`description`] — the body is foreign source code, and the reviewer
-/// approves it as delivered.
+/// accepts it as delivered.
 #[must_use]
 pub fn evidence_body(text: &str) -> Cow<'_, str> {
     if text.contains("\r\n") {
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn keeps_internal_blank_lines_and_spacing_as_content() {
         // Arrange: paragraph breaks and a hanging indent are part of what was
-        // approved, so neither is collapsed.
+        // accepted, so neither is collapsed.
         let raw = "first\n\n\nsecond\n    third";
 
         assert_eq!(description(raw), "first\n\n\nsecond\n    third");

@@ -143,14 +143,14 @@ fn operation_of(
     Ok(match decision {
         Decision::Accept { target, comment } => {
             on_the_side(argument, target, Side::Pro)?;
-            Operation::Approve {
+            Operation::Accept {
                 target: target.clone(),
                 comment: comment.clone(),
             }
         }
         Decision::Resolved { target, comment } => {
             on_the_side(argument, target, Side::Con)?;
-            Operation::Approve {
+            Operation::Accept {
                 target: target.clone(),
                 comment: comment.clone(),
             }

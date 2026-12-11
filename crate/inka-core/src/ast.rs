@@ -240,7 +240,7 @@ pub struct Defeaters {
 /// types encode that constraint directly.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Deadline {
-    /// Phase after which approvals for this node no longer count.
+    /// Phase after which acceptances for this node no longer count.
     pub until: Spanned<String>,
     /// The comment attached to `until:`, which is where a deadline's
     /// rationale is written.

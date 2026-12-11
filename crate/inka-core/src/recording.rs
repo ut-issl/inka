@@ -11,7 +11,7 @@
 //! - While a hold that has not been released is in force on a node, an
 //!   accept or a resolved on it is not recorded. A hold and an abstain can
 //!   always be recorded.
-//! - An approval is an accept on a node of the pro side and a resolved on
+//! - An acceptance is an accept on a node of the pro side and a resolved on
 //!   one of the con side; the label is not the reviewer's to choose.
 //! - A release ends the hold it names, and nothing else ends one. With no
 //!   policy, anyone may release. An abstain may name a hold instead of
@@ -51,7 +51,7 @@ use crate::view::{ArgumentView, Mode, ViewNode};
 pub enum Operation {
     /// Agrees to the local view of the node named `target`: an accept on the
     /// pro side, a resolved on the con side.
-    Approve {
+    Accept {
         target: String,
         comment: Option<String>,
     },
@@ -680,7 +680,7 @@ pub fn covers(gap: &Uncovered) -> String {
 ///
 /// The view hash says which text was judged. It does not cover the side of
 /// the node, which follows from where the node is listed, and the side
-/// decides what an approval is — an accept or a resolved. A node that has
+/// decides what an acceptance is — an accept or a resolved. A node that has
 /// changed sides with its text untouched is therefore not the node that was
 /// judged either, and is held against the side that was shown as well.
 ///
@@ -705,7 +705,7 @@ impl From<Option<ViewHash>> for Expected {
     }
 }
 
-/// A hold in force on a node an approval was asked for, as a refusal names
+/// A hold in force on a node an acceptance was asked for, as a refusal names
 /// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoldInForce {
@@ -1262,7 +1262,7 @@ impl<S> State<'_, S> {
 
     /// A judgement of `label` on the node named `target`, with the local
     /// view it is made on: the record, the view's hash, and the view to
-    /// store. `label` of `None` is an approval, whose label is the side's.
+    /// store. `label` of `None` is an acceptance, whose label is the side's.
     fn judgement(
         &self,
         target: &str,
@@ -1296,7 +1296,7 @@ impl<S> State<'_, S> {
         }
         // Checked where the hash is, and answered the same way: the node on
         // the other side is not the one that was shown, and the label an
-        // approval would take there is not the one that was chosen.
+        // acceptance would take there is not the one that was chosen.
         if let Some(shown) = expected.side
             && node.side != Some(shown)
         {
@@ -1328,7 +1328,7 @@ impl<S> State<'_, S> {
                 current: view_hash,
             });
         }
-        let label = label.unwrap_or_else(|| Label::approval_on(side));
+        let label = label.unwrap_or_else(|| Label::acceptance_on(side));
         if matches!(label, Label::Hold | Label::Dismiss) && comment.is_none() {
             return Err(Refusal::CommentRequired { label }.into());
         }
@@ -1432,7 +1432,7 @@ pub fn apply<S: Storage>(
     // storage keeps one state for everything that goes through it, and
     // takes in what any operation writes through it: asked for its state at
     // the time of the write, it would answer with a state that includes a
-    // hold placed after the rules were applied, and the approval the hold
+    // hold placed after the rules were applied, and the acceptance the hold
     // forbids would be recorded. So the store is read into the state, the
     // state is held as it then is, and the rules read the store through
     // that: whatever is written from here on, through this storage or any
@@ -1453,7 +1453,7 @@ pub fn apply<S: Storage>(
 
     // Everything is decided before anything is written.
     let (views, written): (Vec<_>, Vec<Record>) = match operation {
-        Operation::Approve { target, comment } => {
+        Operation::Accept { target, comment } => {
             let (record, stored) = state.judgement(&target, None, comment, expected)?;
             (vec![(record.view_hash(), stored)], vec![record])
         }

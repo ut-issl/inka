@@ -6,9 +6,9 @@ import type { ListChange } from "./ListChange";
 import type { TextChange } from "./TextChange";
 
 /**
- * What differs between a local view a reviewer approved and the one the
+ * What differs between a local view a reviewer accepted and the one the
  * node has now: every item the view hash covers, each `null` or empty when
- * it did not change. The kind is not among them: an approval of a node of
+ * it did not change. The kind is not among them: an acceptance of a node of
  * another kind is not one of this node.
  */
 export type ViewDifference = {

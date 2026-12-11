@@ -78,7 +78,7 @@ const QUIT: Offer = offer("", 'q', "uit");
 /// The judgement chosen on a node in step 1.
 enum Judgement {
     /// An accept or a resolved, by the side: recorded in step 5.
-    Approve {
+    Accept {
         comment: Option<String>,
     },
     /// A hold, with its reason: recorded in step 2.
@@ -534,7 +534,7 @@ fn at_once(judgement: &Judgement, id: &str) -> Option<Operation> {
             target,
             comment: Some(comment.clone()),
         }),
-        Judgement::Approve { .. } | Judgement::None | Judgement::Quit => None,
+        Judgement::Accept { .. } | Judgement::None | Judgement::Quit => None,
         Judgement::Defeater(_) => unreachable!("a defeater is written before step 2"),
     }
 }
@@ -1411,7 +1411,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     remaining.push_front(id);
                 }
             } else {
-                // A record can settle more than its own target: an approval
+                // A record can settle more than its own target: an acceptance
                 // counts for every node with the same kind and local view.
                 let screen = self.screen();
                 let open: HashSet<&str> = self
@@ -1494,14 +1494,14 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 Holds::Done => {}
             }
             // Step 5: the accept or the resolved, when no hold is left.
-            let Judgement::Approve { comment } = judgement else {
+            let Judgement::Accept { comment } = judgement else {
                 return Ok(Flow::On);
             };
-            let label = shown.side.map_or(Label::Accept, Label::approval_on);
+            let label = shown.side.map_or(Label::Accept, Label::acceptance_on);
             // The holds were gone through on readings taken after the
-            // target was shown. What was recorded there stays; the approval
+            // target was shown. What was recorded there stays; the acceptance
             // is for the target as the last of them has it.
-            if let Some(why) = self.takes_no_approval(id) {
+            if let Some(why) = self.takes_no_acceptance(id) {
                 writeln!(
                     self.out,
                     "no {} recorded: {} {why}",
@@ -1548,7 +1548,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 )?;
                 return Ok(Flow::On);
             }
-            let operation = Operation::Approve {
+            let operation = Operation::Accept {
                 target: id.to_owned(),
                 comment,
             };
@@ -1562,10 +1562,10 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         }
     }
 
-    /// Why the reading in hand takes no approval of the target `id`, in
+    /// Why the reading in hand takes no acceptance of the target `id`, in
     /// words that follow its name: it is gone from the argument, or it is
     /// blocked. `None` when it takes one.
-    fn takes_no_approval(&self, id: &str) -> Option<String> {
+    fn takes_no_acceptance(&self, id: &str) -> Option<String> {
         if self.reading.argument.view.node(id).is_none() {
             return Some("is no longer in the argument".to_owned());
         }
@@ -1609,7 +1609,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// has just recorded on the node, which is not one that was already
     /// there. A hold that fails the overall result was asked about when
     /// the session started and is not asked about here; left in force, it
-    /// still keeps an approval from being recorded.
+    /// still keeps an acceptance from being recorded.
     ///
     /// `shown` is what the reviewer was shown of the node: a defeater a
     /// hold is turned into is written on the node as that, and on nothing
@@ -1650,7 +1650,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                         && !passed.contains(&hold.id)
                         // Under a filter, the holds it lists: those recorded
                         // on a node that carried every tag. One that is left
-                        // out here still keeps an approval from being
+                        // out here still keeps an acceptance from being
                         // recorded.
                         && crate::eval::carries(&hold.tags, &self.request.tags)
                 })
@@ -1878,7 +1878,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         };
         Ok(match chosen {
             'a' | 'r' => match reason(self)? {
-                Some(comment) => Judgement::Approve { comment },
+                Some(comment) => Judgement::Accept { comment },
                 None => Judgement::None,
             },
             'h' | 'n' => match self.required_comment("a hold must say why")? {
@@ -1941,7 +1941,7 @@ struct Shown {
 
 impl Shown {
     /// What a judgement on the target is held to: the hash that was on
-    /// screen, and the side, which decides what an approval is.
+    /// screen, and the side, which decides what an acceptance is.
     fn expected(&self) -> Expected {
         Expected {
             view_hash: self.hash,
@@ -1957,7 +1957,7 @@ fn hash_of(node: &NodeData) -> Option<ViewHash> {
 
 fn comment_of(operation: &Operation) -> Option<&String> {
     match operation {
-        Operation::Approve { comment, .. }
+        Operation::Accept { comment, .. }
         | Operation::Hold { comment, .. }
         | Operation::Abstain { comment, .. }
         | Operation::Dismiss { comment, .. }
@@ -1970,7 +1970,7 @@ fn comment_of(operation: &Operation) -> Option<&String> {
 
 fn with_comment(mut operation: Operation, reason: String) -> Operation {
     match &mut operation {
-        Operation::Approve { comment, .. }
+        Operation::Accept { comment, .. }
         | Operation::Hold { comment, .. }
         | Operation::Abstain { comment, .. }
         | Operation::Dismiss { comment, .. }
@@ -1982,7 +1982,7 @@ fn with_comment(mut operation: Operation, reason: String) -> Operation {
     operation
 }
 
-/// What changed in a local view since the reviewer approved it, item by
+/// What changed in a local view since the reviewer accepted it, item by
 /// item, each under its own label: the description and the comments line by
 /// line, the deadline and the interface hash as what was there and what is
 /// there now, and the entries of each list that are gone and that are new.

@@ -22,7 +22,7 @@ view_hash: string | null,
 /**
  * The side `target` was shown on: `pro` or `con`. The decision is
  * recorded only if the target is still on it: the view hash does not
- * cover the side, and the side decides whether an approval is an
+ * cover the side, and the side decides whether an acceptance is an
  * accept or a resolved. A decision on a node states it, and is refused
  * without it. A decision about a hold never carries it.
  */

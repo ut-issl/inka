@@ -313,7 +313,7 @@ fn rewriting_a_committed_line_stops_the_evaluation() {
     let records = sandbox.records("alice");
     let mut lines = lines_of(&records);
 
-    // Act: the first line is still a record, of another approval.
+    // Act: the first line is still a record, of another acceptance.
     assert!(lines[0].contains("\"accept\""), "{}", lines[0]);
     lines[0] = lines[0].replace("fiat:leaf", "fiat:other");
     write_lines(&records, &lines);

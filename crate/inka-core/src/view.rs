@@ -7,7 +7,7 @@
 //! position becomes impossible rather than merely unlikely.
 //!
 //! The view is a projection, not a second model. It carries no judgement, no
-//! approval or evaluation state, and no command-specific ordering: those
+//! acceptance or evaluation state, and no command-specific ordering: those
 //! belong to the passes and formatters on either side of it.
 //!
 //! Ordering is fixed here so no consumer has to re-derive it. Nodes follow the
@@ -21,7 +21,7 @@
 //! [`RenderedDescription`] blocks, so no `{$var}` can reach a consumer. They
 //! also arrive in the canonical form [`normalize::description`] defines, once,
 //! rather than each formatter dedenting for itself — and that is the same form
-//! hashing reads, so what a reviewer sees is what their approval is bound to.
+//! hashing reads, so what a reviewer sees is what their acceptance is bound to.
 //! Comments travel the same way: every comment attached to a block, a
 //! property, or a list entry is on the node, as the text hashing reads.
 //!
@@ -106,7 +106,7 @@ pub struct Evidence {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct Deadline {
-    /// Phase after which approvals for this node no longer count.
+    /// Phase after which acceptances for this node no longer count.
     pub until: String,
     /// Mode the node announces it will be promoted to.
     pub promote: Option<Mode>,

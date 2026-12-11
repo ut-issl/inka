@@ -81,10 +81,10 @@ impl Label {
         }
     }
 
-    /// The label an approval takes on a node of `side`: an accept on the
+    /// The label an acceptance takes on a node of `side`: an accept on the
     /// pro side, a resolved on the con side.
     #[must_use]
-    pub const fn approval_on(side: Side) -> Self {
+    pub const fn acceptance_on(side: Side) -> Self {
         match side {
             Side::Pro => Label::Accept,
             Side::Con => Label::Resolved,

@@ -1,7 +1,7 @@
 //! Extracting a test's contract body from its source file.
 //!
 //! The body is the test's own definition — attributes included — sliced
-//! verbatim from the file, so reviewers approve exactly what is written.
+//! verbatim from the file, so reviewers accept exactly what is written.
 //! Module paths resolve the way rustc resolves them: inline `mod` blocks,
 //! `name.rs` / `name/mod.rs` files and top-level `#[path]` overrides (a
 //! `#[path]`-loaded file is mod-rs-like: its children live next to it).

@@ -286,7 +286,7 @@ pub fn record_beside<S: Storage>(
     beside: &[(PathBuf, Vec<u8>)],
 ) -> Result<(), StoreError> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    // Held from the reads to the write, as in `approvals::append`: a storage
+    // Held from the reads to the write, as in `acceptances::append`: a storage
     // keeps one state for everything read through it, and two writes
     // through one storage at once could each take the other's for part of
     // what it had read.

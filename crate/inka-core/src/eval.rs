@@ -6,30 +6,30 @@
 //! external API is called, so the same repository state always evaluates the
 //! same way, on any machine.
 //!
-//! Which records count is asked of the counting rule, [`Counting`]: an approval is matched by kind and hash, and a hold is in force
+//! Which records count is asked of the counting rule, [`Counting`]: an acceptance is matched by kind and hash, and a hold is in force
 //! until it is released. The review-queue derivation asks the same rule, so
-//! it agrees with evaluation about which approvals are live. Expiry is hard:
-//! once the current phase is past a node's `until:`, no approval of that node
-//! counts — including approvals granted after the deadline — because an
-//! `until:` is a jointly-approved decline placed toward the future, and
+//! it agrees with evaluation about which acceptances are live. Expiry is hard:
+//! once the current phase is past a node's `until:`, no acceptance of that node
+//! counts — including acceptances granted after the deadline — because an
+//! `until:` is a jointly-accepted decline placed toward the future, and
 //! lifting it means editing the annotation, which changes the contract and
-//! demands fresh approval.
+//! demands fresh acceptance.
 //!
 //! The state of a node is a fixpoint over the DAG, computed leaves first,
 //! and decided by `good_state` for both sides of the argument: a node of the
-//! pro side is *established* when it is approved, nothing holds it, and every
+//! pro side is *established* when it is accepted, nothing holds it, and every
 //! node it lists — supporters and defeaters alike — is in a good state; a
-//! node of the con side is *defeated* when it is approved as resolved,
+//! node of the con side is *defeated* when it is accepted as resolved,
 //! nothing holds it, and at least one node it lists is in a good state. The
 //! evidence of a bind is one more thing it lists. A bind's current view hash
 //! is computed from the interface hash of the imported evidence its `test:`
-//! reference names, so approval staleness and evidence failure stay
+//! reference names, so acceptance staleness and evidence failure stay
 //! independent causes; a reference no loaded evidence provides is the
 //! per-bind missing-evidence cause, not an input error. veriq evidence is not
 //! evaluated yet.
 //!
 //! Blame lists only nodes whose failure cause is their own — a missing,
-//! stale, held, or expired approval, or missing/failed/incomplete evidence —
+//! stale, held, or expired acceptance, or missing/failed/incomplete evidence —
 //! never nodes failing solely through what they list. The node that is not
 //! in a good state is the finding; its ancestors are consequences.
 //!
@@ -96,12 +96,12 @@ impl PhaseOrder {
 /// How one node stands under the counting rule ([`Counting`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Standing {
-    /// At least one approval counts, and nothing stops the node.
+    /// At least one acceptance counts, and nothing stops the node.
     Satisfied {
-        /// Whose approvals count, sorted and deduplicated.
+        /// Whose acceptances count, sorted and deduplicated.
         approvers: Vec<String>,
         /// Those of them a review session can be: the approvers of the
-        /// counted approvals that are not signed. A session names its
+        /// counted acceptances that are not signed. A session names its
         /// approver without a signature, and a signed record under the same
         /// name is another approver's.
         sessions: Vec<String>,
@@ -114,14 +114,14 @@ pub(crate) enum Standing {
         reasons: Vec<BlameReason>,
         /// The node's `until:`, when it has expired as well: a hold stops a
         /// node whatever its deadline, and once the hold is released no
-        /// approval of the node would count.
+        /// acceptance of the node would count.
         expired: Option<String>,
     },
-    /// The node's `until:` has expired; no approval counts any more.
+    /// The node's `until:` has expired; no acceptance counts any more.
     Expired { until: String },
-    /// Approvals exist, but only for earlier content.
+    /// Acceptances exist, but only for earlier content.
     Stale { approvers: Vec<String> },
-    /// No approval was ever given.
+    /// No acceptance was ever given.
     Missing,
 }
 
@@ -183,7 +183,7 @@ pub enum BlameReason {
         comment: String,
         target: String,
     },
-    /// The node's `until:` has expired; no approval counts any more.
+    /// The node's `until:` has expired; no acceptance counts any more.
     UntilExpired { until: String },
     /// The node is a counterclaim that nothing can defeat as the argument
     /// is written: it lists nothing, and no evidence it rests on fails. It
@@ -350,7 +350,7 @@ pub enum EvalError {
 }
 
 /// Evaluates a whole argument against the records of its project, by the
-/// rule of [`crate::counting`], under which an approval is matched by kind
+/// rule of [`crate::counting`], under which an acceptance is matched by kind
 /// and hash and a hold is in force until it is released.
 ///
 /// Nodes are judged leaves first, so every parent reads settled verdicts.
@@ -427,7 +427,7 @@ fn evaluate_by(
 
 /// What a node says of itself, before what it lists is asked.
 struct Own {
-    /// The judgement on the node itself: an approval that counts, and
+    /// The judgement on the node itself: an acceptance that counts, and
     /// nothing in force against it.
     judgement: bool,
     /// Why the judgement fails, when it does.
@@ -569,7 +569,7 @@ fn assemble(
     }
 }
 
-/// Judges one node's own cause: whether its approval is satisfied, and the
+/// Judges one node's own cause: whether its acceptance is satisfied, and the
 /// blame reasons it carries itself.
 ///
 /// A bind is judged by [`judge_bind`]: its view hash depends on the imported
@@ -586,7 +586,7 @@ fn judge(
     }
 
     let current_hash = LocalView::of_node(view, node, None)?.view_hash();
-    let (judgement, reasons) = approval_verdict(rule.standing(node, current_hash)?);
+    let (judgement, reasons) = acceptance_verdict(rule.standing(node, current_hash)?);
     Ok(Own {
         judgement,
         reasons,
@@ -594,7 +594,7 @@ fn judge(
     })
 }
 
-/// Judges a bind: its approval, and apart from it the evidence it rests on,
+/// Judges a bind: its acceptance, and apart from it the evidence it rests on,
 /// which [`good_state`] reads as one more thing the bind lists.
 ///
 /// Without imported evidence for the `test:` reference there is no interface
@@ -609,7 +609,7 @@ fn judge(
 /// on it is read: the holds in force on it, and a dismissal. A bind of the
 /// con side dismissed on that text, with no hold in force on it, is
 /// defeated, as one whose test fails is with a resolved; nothing else is
-/// said of an approval, since none can be recorded on it.
+/// said of an acceptance, since none can be recorded on it.
 fn judge_bind(
     view: &ArgumentView,
     node: &ViewNode,
@@ -661,7 +661,7 @@ fn judge_bind(
             };
             let current_hash =
                 LocalView::of_node(view, node, Some(test.interface_hash))?.view_hash();
-            let (judgement, reasons) = approval_verdict(rule.standing(node, current_hash)?);
+            let (judgement, reasons) = acceptance_verdict(rule.standing(node, current_hash)?);
             let evidence_blame = evidence_reasons(test);
             Ok(Own {
                 judgement,
@@ -771,7 +771,7 @@ fn evidence_reasons(test: &TestEvidence) -> Vec<BlameReason> {
 }
 
 /// Maps a standing onto the shared (satisfied, blame) shape.
-fn approval_verdict(standing: Standing) -> (bool, Vec<BlameReason>) {
+fn acceptance_verdict(standing: Standing) -> (bool, Vec<BlameReason>) {
     match standing {
         Standing::Satisfied { .. } => (true, Vec::new()),
         Standing::Stopped { reasons, .. } => (false, reasons),
@@ -888,7 +888,7 @@ mod tests {
         .expect("a valid record")
     }
 
-    fn approve(kind: Mode, id: &str, hash: ViewHash, approver: &str) -> Record {
+    fn accept(kind: Mode, id: &str, hash: ViewHash, approver: &str) -> Record {
         record(kind, id, hash, approver, Label::Accept, None)
     }
 
@@ -911,11 +911,11 @@ mod tests {
         ])
     }
 
-    /// One approval per node, bound to the current hashes of `view`.
-    fn approve_all(view: &ArgumentView) -> Vec<Record> {
+    /// One acceptance per node, bound to the current hashes of `view`.
+    fn accept_all(view: &ArgumentView) -> Vec<Record> {
         view.nodes
             .iter()
-            .map(|node| approve(node.mode, &node.id, hash_of(view, &node.id), "iwata"))
+            .map(|node| accept(node.mode, &node.id, hash_of(view, &node.id), "iwata"))
             .collect()
     }
 
@@ -937,10 +937,10 @@ mod tests {
     }
 
     #[test]
-    fn a_fully_approved_argument_is_clean() {
+    fn a_fully_accepted_argument_is_clean() {
         // Arrange
         let view = chain();
-        let records = approve_all(&view);
+        let records = accept_all(&view);
 
         // Act
         let evaluation = evaluate(&view, &phases("M1"), &records, &EvidenceSet::default())
@@ -953,10 +953,10 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_approval_blames_only_the_node_itself() {
-        // Arrange: everyone approved except the leaf.
+    fn a_missing_acceptance_blames_only_the_node_itself() {
+        // Arrange: everyone accepted except the leaf.
         let view = chain();
-        let records: Vec<Record> = approve_all(&view)
+        let records: Vec<Record> = accept_all(&view)
             .into_iter()
             .filter(|record| record.target().id() != "leaf")
             .collect();
@@ -977,9 +977,9 @@ mod tests {
 
     #[test]
     fn editing_a_leaf_blames_the_leaf_and_its_direct_parent_only() {
-        // Arrange: approvals were granted against the original wording…
+        // Arrange: acceptances were granted against the original wording…
         let before = chain();
-        let records = approve_all(&before);
+        let records = accept_all(&before);
         // …and then the leaf's contract changed.
         let after = view(vec![
             node("branch", Mode::Structure, "the branch claim", &["leaf"]),
@@ -1003,9 +1003,9 @@ mod tests {
     }
 
     #[test]
-    fn an_expired_until_discounts_even_current_approvals() {
-        // Arrange: the leaf was approved toward M2, and the project moved on.
-        // A post-deadline approval is the same record set — an approval on the
+    fn an_expired_until_discounts_even_current_acceptances() {
+        // Arrange: the leaf was accepted toward M2, and the project moved on.
+        // A post-deadline acceptance is the same record set — an acceptance on the
         // current hash — and must not count either.
         let mut nodes = vec![
             node("leaf", Mode::Fiat, "holds until the freeze", &[]),
@@ -1016,7 +1016,7 @@ mod tests {
             promote: None,
         });
         let view = view(nodes);
-        let records = approve_all(&view);
+        let records = accept_all(&view);
 
         // Act
         let at_m2 = evaluate(&view, &phases("M2"), &records, &EvidenceSet::default())
@@ -1045,7 +1045,7 @@ mod tests {
         ]);
         let reasons_with = |evidence: &EvidenceSet| -> Vec<BlameReason> {
             // No records at all — the missing-evidence lookup returns before
-            // approval checking.
+            // acceptance checking.
             let evaluation =
                 evaluate(&view, &phases("M1"), &[], evidence).expect("evaluation runs");
             evaluation
@@ -1087,10 +1087,10 @@ mod tests {
     }
 
     #[test]
-    fn an_unapproved_objective_is_blamed_itself() {
+    fn an_not_accepted_objective_is_blamed_itself() {
         // Arrange: the children are all established; only the root is bare.
         let view = chain();
-        let records: Vec<Record> = approve_all(&view)
+        let records: Vec<Record> = accept_all(&view)
             .into_iter()
             .filter(|record| record.target().id() != "root")
             .collect();
@@ -1109,15 +1109,15 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_under_the_wrong_kind_does_not_count_and_is_not_stale() {
+    fn an_acceptance_under_the_wrong_kind_does_not_count_and_is_not_stale() {
         // Arrange: the record targets `fiat:branch`, but `branch` is a
-        // structure — re-moding a block stops old approvals from matching.
+        // structure — re-moding a block stops old acceptances from matching.
         let view = chain();
-        let mut records: Vec<Record> = approve_all(&view)
+        let mut records: Vec<Record> = accept_all(&view)
             .into_iter()
             .filter(|record| record.target().id() != "branch")
             .collect();
-        records.push(approve(
+        records.push(accept(
             Mode::Fiat,
             "branch",
             hash_of(&view, "branch"),

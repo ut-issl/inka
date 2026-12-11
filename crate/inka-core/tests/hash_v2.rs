@@ -2,7 +2,7 @@
 //!
 //! `hash.rs` fixes this for v1. Under format 2 a node's local view also holds
 //! its direct defeaters, so these fix the two promises that come with them:
-//! hanging a counterclaim from a node asks for that node to be approved again
+//! hanging a counterclaim from a node asks for that node to be accepted again
 //! and no other, and rewording a counterclaim asks for it and the nodes that
 //! list it, and stops there.
 

@@ -52,9 +52,9 @@ fn review(dir: &Path, approver: &str) -> Command {
     command
 }
 
-/// Records the approval a node of the side of `id` takes: a resolved on
+/// Records the acceptance a node of the side of `id` takes: a resolved on
 /// `doubt`, the node of the con side in these projects, an accept elsewhere.
-fn approve(dir: &Path, approver: &str, id: &str) -> assert_cmd::assert::Assert {
+fn accept(dir: &Path, approver: &str, id: &str) -> assert_cmd::assert::Assert {
     let flag = if id == "doubt" {
         "--resolved"
     } else {
@@ -86,15 +86,15 @@ fn views(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn an_approval_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() {
+fn an_acceptance_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() {
     // Arrange
     let dir = project();
 
     // Act: one node of the pro side, one of the con side.
-    approve(dir.path(), "alice", "leaf")
+    accept(dir.path(), "alice", "leaf")
         .success()
         .stdout("recorded accept of fiat:leaf in records/alice.jsonl\n");
-    approve(dir.path(), "alice", "doubt")
+    accept(dir.path(), "alice", "doubt")
         .success()
         .stdout("recorded resolved of fiat:doubt in records/alice.jsonl\n");
 
@@ -131,7 +131,7 @@ fn an_email_address_given_with_as_is_an_approver() {
     let email = "shun.iwata+inka@example.com";
 
     // Act: the name names the file, as it is written.
-    approve(dir.path(), email, "leaf").success().stdout(format!(
+    accept(dir.path(), email, "leaf").success().stdout(format!(
         "recorded accept of fiat:leaf in records/{email}.jsonl\n"
     ));
 
@@ -145,7 +145,7 @@ fn an_email_address_given_with_as_is_an_approver() {
         .failure()
         .stdout(predicate::str::contains("fiat:leaf").not());
     // A name a file cannot carry is refused, with the reason.
-    approve(dir.path(), "../alice", "leaf")
+    accept(dir.path(), "../alice", "leaf")
         .failure()
         .stderr(predicate::str::contains(
             "reviewer `../alice` cannot name a record file: it contains `/`",
@@ -155,7 +155,7 @@ fn an_email_address_given_with_as_is_an_approver() {
 #[test]
 fn a_name_entered_in_another_case_is_the_same_approver_with_one_file_and_both_spellings() {
     // Arrange: an argument of three nodes that say three things, and an
-    // approval under one spelling of an address.
+    // acceptance under one spelling of an address.
     let dir = project();
     fs::write(
         dir.path().join("argument/arg.inka"),
@@ -164,12 +164,12 @@ fn a_name_entered_in_another_case_is_the_same_approver_with_one_file_and_both_sp
          fiat other {\n    ```\n    taken as given too\n    ```\n}\n",
     )
     .expect("the argument writes");
-    approve(dir.path(), "alice@example.com", "leaf")
+    accept(dir.path(), "alice@example.com", "leaf")
         .success()
         .stdout("recorded accept of fiat:leaf in records/alice@example.com.jsonl\n");
 
     // Act: another under a second spelling.
-    approve(dir.path(), "Alice@Example.com", "other")
+    accept(dir.path(), "Alice@Example.com", "other")
         .success()
         // Said to be where it is: in the file the approver already has.
         .stdout("recorded accept of fiat:other in records/alice@example.com.jsonl\n");
@@ -210,7 +210,7 @@ fn a_name_entered_in_another_case_is_the_same_approver_with_one_file_and_both_sp
 
 #[test]
 fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
-    // Arrange: `leaf` approved and `other` declined under one spelling.
+    // Arrange: `leaf` accepted and `other` declined under one spelling.
     let dir = project();
     fs::write(
         dir.path().join("argument/arg.inka"),
@@ -219,7 +219,7 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
          fiat other {\n    ```\n    taken as given too\n    ```\n}\n",
     )
     .expect("the argument writes");
-    approve(dir.path(), "alice@example.com", "leaf").success();
+    accept(dir.path(), "alice@example.com", "leaf").success();
     review(dir.path(), "alice@example.com")
         .args(["other", "--hold", "--comment", "not given"])
         .assert()
@@ -237,7 +237,7 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
     let small = list("alice@example.com");
     let capital = list("Alice@Example.com");
 
-    // Assert: the same, to the byte. The approval is the session's own and
+    // Assert: the same, to the byte. The acceptance is the session's own and
     // is not offered back to it as another's; the name on the record is
     // shown as it was entered.
     assert_eq!(capital, small);
@@ -246,7 +246,7 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
         small.contains("fiat:other  by alice@example.com"),
         "{small}"
     );
-    // A session of another name is offered the approval, as another's.
+    // A session of another name is offered the acceptance, as another's.
     let another = list("alice@example.org");
     assert!(
         another.contains("Accepted by others (1)\n  fiat:leaf"),
@@ -307,7 +307,7 @@ fn records_are_read_whatever_is_wrong_with_the_stored_views_and_not_written() {
     // Arrange: sound records, written with their views; then the views
     // are taken away.
     let dir = project();
-    approve(dir.path(), "alice", "leaf").success();
+    accept(dir.path(), "alice", "leaf").success();
     let views_dir = dir.path().join("records/views");
     fs::remove_dir_all(&views_dir).expect("the views are removed");
     let read = |arguments: &[&str]| {
@@ -396,16 +396,16 @@ fn writing_a_record_stores_its_local_view_and_two_records_of_one_view_share_the_
     let dir = project();
 
     // Act: `leaf` and `twin` have the same local view; two approvers judge.
-    approve(dir.path(), "alice", "leaf").success();
+    accept(dir.path(), "alice", "leaf").success();
     // A second record of alice on the same kind and hash must say why.
-    approve(dir.path(), "alice", "twin")
+    accept(dir.path(), "alice", "twin")
         .failure()
         .stderr(predicate::str::contains("a comment is required"));
     review(dir.path(), "alice")
         .args(["twin", "--accept", "--comment", "the same text as leaf"])
         .assert()
         .success();
-    approve(dir.path(), "bob", "leaf").success();
+    accept(dir.path(), "bob", "leaf").success();
 
     // Assert: three records, one stored view, named after the hash they
     // share.
@@ -426,7 +426,7 @@ fn writing_a_record_stores_its_local_view_and_two_records_of_one_view_share_the_
     assert_eq!(view["description"], "taken as given");
 
     // A view of another kind, with its lists: the objective's.
-    approve(dir.path(), "alice", "root").success();
+    accept(dir.path(), "alice", "root").success();
     assert_eq!(views(dir.path()).len(), 2);
     let root_hash = lines(dir.path(), "alice")[2]["view_hash"]
         .as_str()
@@ -459,14 +459,14 @@ fn writing_a_record_stores_its_local_view_and_two_records_of_one_view_share_the_
 }
 
 #[test]
-fn approving_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_text() {
+fn accepting_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_text() {
     // Arrange
     let dir = project();
     for id in ["root", "leaf", "doubt", "answer"] {
-        approve(dir.path(), "alice", id).success();
+        accept(dir.path(), "alice", id).success();
     }
 
-    // Act & Assert: every record counts as an approval of its node.
+    // Act & Assert: every record counts as an acceptance of its node.
     review(dir.path(), "alice")
         .arg("--list")
         .assert()
@@ -507,11 +507,11 @@ fn approving_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_t
 
 #[test]
 fn check_reports_an_edited_stored_view_naming_the_file_and_eval_does_not_read_it() {
-    // Arrange: a recorded approval, then one word of the stored text edited
+    // Arrange: a recorded acceptance, then one word of the stored text edited
     // and a file that is not a view put beside it.
     let dir = project();
     for id in ["root", "leaf", "doubt", "answer"] {
-        approve(dir.path(), "alice", id).success();
+        accept(dir.path(), "alice", id).success();
     }
     let stored = views(dir.path());
     let edited = stored
@@ -604,7 +604,7 @@ fn a_v1_record_under_records_is_rejected_naming_the_version() {
         .code(1)
         .stdout("")
         .stderr(rejected());
-    approve(dir.path(), "bob", "leaf")
+    accept(dir.path(), "bob", "leaf")
         .failure()
         .stderr(rejected());
     assert!(!dir.path().join("records/bob.jsonl").exists());
@@ -612,10 +612,10 @@ fn a_v1_record_under_records_is_rejected_naming_the_version() {
 
 #[test]
 fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
-    // Arrange: everything approved, and `answer` held.
+    // Arrange: everything accepted, and `answer` held.
     let dir = project();
     for id in ["root", "leaf", "doubt", "answer"] {
-        approve(dir.path(), "alice", id).success();
+        accept(dir.path(), "alice", id).success();
     }
     review(dir.path(), "bob")
         .args(["answer", "--hold", "--comment", "it answers nothing"])
@@ -654,9 +654,9 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
     assert!(!removed.contains("answer"));
     fs::write(&path, removed).expect("writes");
 
-    // Assert: the node that listed it carries the hold, and an approval of
+    // Assert: the node that listed it carries the hold, and an acceptance of
     // it as it reads now is refused, naming the hold and who placed it.
-    approve(dir.path(), "alice", "doubt")
+    accept(dir.path(), "alice", "doubt")
         .failure()
         .stderr(predicate::str::contains(
             "`doubt` is on hold, and a resolved is not recorded on it until every hold on it \
@@ -688,10 +688,10 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
     )
     .expect("writes");
 
-    // Assert: nothing is on hold any more, and the approval is taken. The
+    // Assert: nothing is on hold any more, and the acceptance is taken. The
     // counterclaim now lists nothing, so it stands whatever is recorded on
     // it, and stops the root: removing an answer does not remove the doubt.
-    approve(dir.path(), "alice", "doubt").success();
+    accept(dir.path(), "alice", "doubt").success();
     inka()
         .arg("eval")
         .arg(dir.path())
@@ -709,7 +709,7 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
 #[test]
 fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     // Arrange: the root held, then replaced by another root under another
-    // name and with another text, which is approved.
+    // name and with another text, which is accepted.
     let dir = project();
     review(dir.path(), "bob")
         .args(["root", "--hold", "--comment", "too strong"])
@@ -721,8 +721,8 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
     )
     .expect("writes");
-    approve(dir.path(), "alice", "other").success();
-    approve(dir.path(), "alice", "leaf").success();
+    accept(dir.path(), "alice", "other").success();
+    accept(dir.path(), "alice", "leaf").success();
 
     // Act & Assert: every node is judged and established, the hold is named
     // with why it fails, and the run fails. The JSON report carries it too.
@@ -754,7 +754,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     assert_eq!(report["holds"][0]["fails"], true);
     assert_eq!(report["holds"][0]["in_force_on"], serde_json::json!([]));
 
-    // The review says so too. Alice has approved every node, so no target
+    // The review says so too. Alice has accepted every node, so no target
     // is hers to judge; the list does not say that nothing needs review,
     // and names the hold with its identifier and why it fails.
     let id = report["holds"][0]["id"].as_str().expect("an identifier");
@@ -792,11 +792,11 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
 
 #[test]
 fn eval_and_review_show_each_name_as_it_was_entered_and_count_the_two_as_one_approver() {
-    // Arrange: everything approved under one spelling of an address, and
+    // Arrange: everything accepted under one spelling of an address, and
     // `leaf` held under one spelling of another.
     let dir = project();
     for id in ["leaf", "answer", "doubt", "root"] {
-        approve(dir.path(), "alice@example.com", id).success();
+        accept(dir.path(), "alice@example.com", id).success();
     }
     review(dir.path(), "Bob@Example.com")
         .args(["leaf", "--hold", "--comment", "not given"])
@@ -818,7 +818,7 @@ fn eval_and_review_show_each_name_as_it_was_entered_and_count_the_two_as_one_app
         ));
 
     // The session of the other spelling of the approver has nothing left to
-    // approve; one of another name is shown the approvals under the name
+    // accept; one of another name is shown the acceptances under the name
     // they were entered with.
     review(dir.path(), "Alice@Example.com")
         .arg("--list")
@@ -1058,7 +1058,7 @@ fn a_node_no_objective_reaches_takes_no_record() {
     .expect("writes");
 
     // Act & Assert
-    approve(dir.path(), "alice", "orphan")
+    accept(dir.path(), "alice", "orphan")
         .failure()
         .stderr(predicate::str::contains("`orphan` is on neither side"));
     assert!(!dir.path().join("records").exists());

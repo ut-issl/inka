@@ -13,6 +13,6 @@ target: string, } | { "cause": "no_evidence_configured",
  */
 target: string, } | { "cause": "veriq_not_evaluated" } | { "cause": "until_expired",
 /**
- * The phase the node was approved toward.
+ * The phase the node was accepted toward.
  */
 until: string, } | { "cause": "on_neither_side" };

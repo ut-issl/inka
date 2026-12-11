@@ -1,27 +1,27 @@
-//! View hashes: the content-addressed identity of what an approver approved.
+//! View hashes: the content-addressed identity of what an approver accepted.
 //!
-//! An approval record names a target and a `view_hash`. Evaluation counts that
+//! An acceptance record names a target and a `view_hash`. Evaluation counts that
 //! record only while the hash it carries still equals the one recomputed from
 //! the current argument, so this module decides — for the whole system — which
-//! edits invalidate an approval and which do not.
+//! edits invalidate an acceptance and which do not.
 //!
 //! What a hash covers is deliberately *local*: a node's own contract text, its
 //! deadline annotation, the comments attached to it, and, for a decomposition,
 //! the contract text of its direct children with the comments on those child
 //! entries. Nothing at grandchild depth is included. Editing a leaf therefore
-//! invalidates that leaf's approval and its parents' structure approvals, and
-//! stops there: re-approval cost stays proportional to the edit.
+//! invalidates that leaf's acceptance and its parents' structure acceptances, and
+//! stops there: re-acceptance cost stays proportional to the edit.
 //!
 //! What is excluded is equally deliberate. IDs, tags, file comments, and the
 //! `test:` / `veriq:` reference strings are not contract content — an approver
 //! judged the claim, not its name, its filing, or where the evidence lives — so
-//! renaming a node or retagging it never asks anyone to approve again. A
-//! deadline *is* content: `until:` is a jointly-approved decline placed toward
+//! renaming a node or retagging it never asks anyone to accept again. A
+//! deadline *is* content: `until:` is a jointly-accepted decline placed toward
 //! the future, and moving it changes what was agreed. A comment is content
 //! too: it is presented with its element at review, so what it says is part of
-//! what was approved. Interpolation runs before
+//! what was accepted. Interpolation runs before
 //! all of this, so a hash never sees a `{$var}`: changing a value in
-//! `values.toml` changes the contract and invalidates exactly the approvals of
+//! `values.toml` changes the contract and invalidates exactly the acceptances of
 //! the nodes that interpolate it.
 //!
 //! # Layout
@@ -36,7 +36,7 @@
 //! Length prefixes make the encoding unambiguous: no concatenation of field
 //! contents can imitate a different one, so two distinct local views cannot
 //! share a preimage. Each kind then frames its own fields after a domain tag,
-//! which keeps a fiat and a structure with identical text apart. An approval
+//! which keeps a fiat and a structure with identical text apart. An acceptance
 //! is made knowing what argues against the node, so the node's direct
 //! defeaters are part of what it covers, in the same form as its supporters
 //! and no deeper:
@@ -92,7 +92,7 @@
 //! which read no defeaters, is no longer computed, and its golden vectors
 //! under `tests/golden/hash/v1/` stay as they were frozen. An incompatible
 //! change ships as a parallel layout with its own domain tags, so recorded
-//! approvals never silently change meaning.
+//! acceptances never silently change meaning.
 //!
 //! This layout is frozen by the golden vectors under `tests/golden/hash/v2/`.
 
@@ -113,7 +113,7 @@ const DIGEST_LEN: usize = 32;
 /// legible in a record rather than inferred from a hex length.
 const DIGEST_PREFIX: &str = "sha256:";
 
-/// The hash an approval record is bound to.
+/// The hash an acceptance record is bound to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ViewHash([u8; DIGEST_LEN]);
 
@@ -125,14 +125,14 @@ impl ViewHash {
     }
 }
 
-/// Displays as `sha256:<hex>`, the exact spelling an approval record stores.
+/// Displays as `sha256:<hex>`, the exact spelling an acceptance record stores.
 impl fmt::Display for ViewHash {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write_prefixed_hex(f, &self.0)
     }
 }
 
-/// Reads the `sha256:<hex>` spelling an approval record stores.
+/// Reads the `sha256:<hex>` spelling an acceptance record stores.
 impl FromStr for ViewHash {
     type Err = InvalidDigest;
 
@@ -154,9 +154,9 @@ impl Serialize for ViewHash {
 /// Supplied by the evidence provider, not computed here: what identifies an
 /// interface is the provider's business, and a bind's view hash only has to
 /// commit to whatever the provider named. Including it means editing the test
-/// a bind rests on invalidates the bind approval, while editing the
+/// a bind rests on invalidates the bind acceptance, while editing the
 /// implementation it exercises does not — CI is then free to re-decide truth
-/// without anyone re-approving validity.
+/// without anyone re-accepting validity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct InterfaceHash([u8; DIGEST_LEN]);
 
@@ -224,7 +224,7 @@ fn hex_digit(digit: u8) -> Option<u8> {
 #[error("expected a `sha256:<64 hex digits>` digest, found `{0}`")]
 pub struct InvalidDigest(pub String);
 
-/// Everything one approval covers, and nothing else.
+/// Everything one acceptance covers, and nothing else.
 ///
 /// The fields are private and each mode has its own constructor, so a local
 /// view that the language cannot produce — a fiat with children, a structure
@@ -525,7 +525,7 @@ impl<'a> LocalView<'a> {
                 preimage.interface(interface);
                 // The assumption slot: empty until assumption aggregation
                 // lands, and framed so that filling it is not a layout
-                // change that would invalidate every recorded bind approval.
+                // change that would invalidate every recorded bind acceptance.
                 preimage.list::<String>(&[]);
             }
             Discharge::Assertion => {}

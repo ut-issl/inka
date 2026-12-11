@@ -30,7 +30,7 @@ fn inka() -> Command {
 
 #[test]
 fn dogfood_project_establishes_its_first_real_bind() {
-    // Arrange & Act & Assert: the dogfood project carries one approved bind
+    // Arrange & Act & Assert: the dogfood project carries one accepted bind
     // backed by adapter-emitted, capsula-delivered evidence (#75); the rest
     // of the argument stays not accepted, so the verdict still blames and the
     // exit status stays non-zero.
@@ -81,7 +81,7 @@ fn each_failure_kind_is_blamed_on_the_failing_node_alone() {
 #[test]
 fn a_project_with_defeaters_evaluates_with_nothing_recorded_on_it() {
     // Act & Assert: the command answers for every block, the ones only a
-    // `defeaters:` list names included. Nothing is approved, so nothing is
+    // `defeaters:` list names included. Nothing is accepted, so nothing is
     // in a good state.
     let project = outside_the_repository(&local_fixture("defeaters"));
     inka()
@@ -95,9 +95,9 @@ fn a_project_with_defeaters_evaluates_with_nothing_recorded_on_it() {
 }
 
 #[test]
-fn a_fully_approved_project_is_clean_and_exits_zero() {
+fn a_fully_accepted_project_is_clean_and_exits_zero() {
     // Arrange
-    let project = approved_project();
+    let project = accepted_project();
 
     // Act & Assert
     inka()
@@ -112,7 +112,7 @@ fn a_fully_approved_project_is_clean_and_exits_zero() {
 #[test]
 fn the_json_report_matches_the_human_verdict() {
     // Arrange
-    let project = approved_project();
+    let project = accepted_project();
 
     // Act
     let assert = inka()
@@ -207,7 +207,7 @@ fn a_broken_argument_reports_diagnostics_and_no_verdict() {
 #[test]
 fn a_bind_established_through_loaded_evidence_evaluates_clean() {
     // Arrange: the manifest's [evidence] file carries a passing test, and the
-    // bind approval is bound to the interface-bearing view hash.
+    // bind acceptance is bound to the interface-bearing view hash.
     let project = evidence_project();
 
     // Act & Assert: the one new CLI behavior end to end — evidence loaded
@@ -291,7 +291,7 @@ fn accept(dir: &Path, ids: &[&str]) {
 /// Builds a two-node project in a temporary directory, outside the
 /// repository (see [`outside_the_repository`]), and accepts every node, the
 /// way a reviewer records it.
-fn approved_project() -> tempfile::TempDir {
+fn accepted_project() -> tempfile::TempDir {
     let temp = tempfile::tempdir().expect("a temporary directory");
     let dir = temp.path();
     std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");

@@ -1,20 +1,20 @@
-//! The review queue: which approval targets need a decision right now.
+//! The review queue: which acceptance targets need a decision right now.
 //!
-//! `inka review` walks every approval target — objective, structure, fiat and
+//! `inka review` walks every acceptance target — objective, structure, fiat and
 //! bind nodes alike — and asks the same question evaluation asks: does a valid
-//! approval cover the current content? The judgement is the counting rule
+//! acceptance cover the current content? The judgement is the counting rule
 //! [`crate::counting`] gives evaluation, so the queue and the evaluation can
-//! never disagree about which approvals are live.
+//! never disagree about which acceptances are live.
 //!
-//! A target enters the queue when it is missing an approval, when its
-//! approvals cover only earlier content, or when a hold is in force on it.
-//! The way out of a hold is its release, not another approval, so a held
+//! A target enters the queue when it is missing an acceptance, when its
+//! acceptances cover only earlier content, or when a hold is in force on it.
+//! The way out of a hold is its release, not another acceptance, so a held
 //! target is listed whoever reads the queue.
 //!
 //! The queue is one reviewer's: every reviewer is entitled to judge every
 //! target, whatever the others have said of it. A target someone else's
-//! approval already satisfies still enters the queue of a reviewer who has
-//! not approved its current content, and leaves it when they do. A target
+//! acceptance already satisfies still enters the queue of a reviewer who has
+//! not accepted its current content, and leaves it when they do. A target
 //! someone else holds is theirs to deal with until they have released the
 //! hold or abstained on it. Derived for no reviewer in particular, the queue
 //! holds exactly the targets evaluation blames, satisfied targets stay out,
@@ -22,8 +22,8 @@
 //!
 //! Some unestablished targets cannot be acted on from the queue at all: a bind
 //! whose evidence has not been delivered has no interface hash and therefore
-//! no current view hash to approve, a veriq bind is not evaluated yet, and a
-//! node whose `until:` has expired would not be helped by a new approval.
+//! no current view hash to accept, a veriq bind is not evaluated yet, and a
+//! node whose `until:` has expired would not be helped by a new acceptance.
 //! These are reported separately as blocked, never silently dropped.
 //!
 //! The queue runs from the leaves up, one subtree at a time: a node comes
@@ -110,7 +110,7 @@ impl QueueState {
         )
     }
 
-    /// Whether an approval of the target is offered where the target is
+    /// Whether an acceptance of the target is offered where the target is
     /// offered for a decision. It is not while a hold is in force on the
     /// target: the rules refuse an accept or a resolved there until every
     /// hold on it is released ([`recording::Refusal::OnHold`]), and a front
@@ -121,7 +121,7 @@ impl QueueState {
     /// is one a hold is in force on, placed by the same
     /// [`crate::counting::place`] the rule asks.
     #[must_use]
-    pub const fn offers_approval(&self) -> bool {
+    pub const fn offers_acceptance(&self) -> bool {
         !matches!(self, QueueState::OnHold { .. })
     }
 }
@@ -163,9 +163,9 @@ pub enum BlockedReason {
     },
     /// veriq evidence is not evaluated yet.
     VeriqNotEvaluated,
-    /// The node's `until:` has expired; no new approval would count.
+    /// The node's `until:` has expired; no new acceptance would count.
     UntilExpired {
-        /// The phase the node was approved toward.
+        /// The phase the node was accepted toward.
         until: String,
     },
     /// No objective reaches the node, so it is on neither side, and a record
@@ -203,8 +203,8 @@ pub struct ReviewQueue {
 
 /// Derives the review queue from the same inputs evaluation reads.
 ///
-/// `reviewer` is whose queue it is. A target the approvals of others satisfy
-/// is queued for a reviewer who has not approved its current content, as
+/// `reviewer` is whose queue it is. A target the acceptances of others satisfy
+/// is queued for a reviewer who has not accepted its current content, as
 /// [`QueueState::AcceptedByOthers`], and a target others hold is theirs to
 /// deal with until they have released the hold or abstained on it. With
 /// `None` no satisfied target is queued, no held target takes a decision, and
@@ -313,9 +313,9 @@ fn derive_queue_by(
                 approvers,
                 sessions,
             } => {
-                // Whether one of the approvals is the reviewer's own
+                // Whether one of the acceptances is the reviewer's own
                 // is asked of the identity of the session; the names
-                // of all who approved are for showing.
+                // of all who accepted are for showing.
                 if let Some(reviewer) = reviewer
                     && sessions
                         .iter()
@@ -345,7 +345,7 @@ fn derive_queue_by(
                     without_evidence.clone(),
                 );
             }
-            // The deadline first: past it no approval would count,
+            // The deadline first: past it no acceptance would count,
             // also once the hold is released, so the target is not
             // offered. It is blocked, and says who holds it.
             Standing::Stopped {
@@ -460,7 +460,7 @@ enum Resolution {
     Hashable(Option<InterfaceHash>),
     /// A bind of a project of format 2 whose evidence is not imported, for
     /// the reason given: hashed with its reference, it takes a hold, an
-    /// abstain and a dismissal, and no approval.
+    /// abstain and a dismissal, and no acceptance.
     WithoutEvidence(BlockedReason),
     Blocked(BlockedReason),
 }
@@ -561,7 +561,7 @@ pub enum PageError {
 /// page was computed from.
 ///
 /// `reviewer` is whose review queue the page carries (see [`derive_queue`]):
-/// a reviewer is also offered the targets only others have approved. `None`
+/// a reviewer is also offered the targets only others have accepted. `None`
 /// reads the queue that is the same for everyone.
 ///
 /// # Errors
@@ -643,7 +643,7 @@ pub(crate) struct Reviewed {
     pub abstained: HashSet<String>,
     /// The reviewer's last judgement on each node as it reads now, by id.
     pub own: HashMap<String, wire::OwnJudgement>,
-    /// The local view of each node as the reviewer last approved it, by id,
+    /// The local view of each node as the reviewer last accepted it, by id,
     /// when that is not the one it has now and they have not judged it as
     /// it reads now.
     pub accepted_before: HashMap<String, StoredView>,
@@ -1235,7 +1235,7 @@ mod tests {
         .expect("a valid record")
     }
 
-    fn approve(kind: Mode, id: &str, hash: ViewHash, approver: &str) -> Record {
+    fn accept(kind: Mode, id: &str, hash: ViewHash, approver: &str) -> Record {
         record(kind, id, hash, approver, v2::Label::Accept, None)
     }
 
@@ -1269,10 +1269,10 @@ mod tests {
         ])
     }
 
-    fn approve_all(view: &ArgumentView) -> Vec<Record> {
+    fn accept_all(view: &ArgumentView) -> Vec<Record> {
         view.nodes
             .iter()
-            .map(|node| approve(node.mode, &node.id, hash_of(view, &node.id), "iwata"))
+            .map(|node| accept(node.mode, &node.id, hash_of(view, &node.id), "iwata"))
             .collect()
     }
 
@@ -1281,10 +1281,10 @@ mod tests {
     }
 
     #[test]
-    fn a_fully_approved_argument_has_an_empty_queue() {
+    fn a_fully_accepted_argument_has_an_empty_queue() {
         // Arrange
         let view = chain();
-        let records = approve_all(&view);
+        let records = accept_all(&view);
 
         // Act
         let queue = derive_queue(
@@ -1401,9 +1401,9 @@ mod tests {
 
     #[test]
     fn satisfied_nodes_leave_the_order_of_the_rest_unchanged() {
-        // Arrange: the middle of the chain is approved, its neighbours not.
+        // Arrange: the middle of the chain is accepted, its neighbours not.
         let view = chain();
-        let records = vec![approve(
+        let records = vec![accept(
             Mode::Structure,
             "branch",
             hash_of(&view, "branch"),
@@ -1425,11 +1425,11 @@ mod tests {
     }
 
     #[test]
-    fn a_target_others_approved_is_queued_for_a_reviewer_who_has_not() {
-        // Arrange: iwata approved everything; sato has approved only the leaf.
+    fn a_target_others_accepted_is_queued_for_a_reviewer_who_has_not() {
+        // Arrange: iwata accepted everything; sato has accepted only the leaf.
         let view = chain();
-        let mut records = approve_all(&view);
-        records.push(approve(Mode::Fiat, "leaf", hash_of(&view, "leaf"), "sato"));
+        let mut records = accept_all(&view);
+        records.push(accept(Mode::Fiat, "leaf", hash_of(&view, "leaf"), "sato"));
         let queue_of = |reviewer: Option<&str>| {
             derive_queue(
                 &view,
@@ -1446,8 +1446,8 @@ mod tests {
         let iwata = queue_of(Some("iwata"));
         let nobody = queue_of(None);
 
-        // Assert: sato is offered what only iwata approved, and nothing they
-        // approved themselves; iwata and a queue without a reviewer see none.
+        // Assert: sato is offered what only iwata accepted, and nothing they
+        // accepted themselves; iwata and a queue without a reviewer see none.
         assert_eq!(queued_ids(&sato), ["branch", "root"]);
         assert!(sato.items.iter().all(|item| item.state
             == QueueState::AcceptedByOthers {
@@ -1458,15 +1458,15 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_of_earlier_content_does_not_count_as_the_reviewer_s_own() {
-        // Arrange: sato approved an earlier wording of the leaf, iwata the
+    fn an_acceptance_of_earlier_content_does_not_count_as_the_reviewer_s_own() {
+        // Arrange: sato accepted an earlier wording of the leaf, iwata the
         // current one.
         let view = chain();
         let old_hash = LocalView::fiat("an earlier wording", None).view_hash();
         let records = vec![
-            approve(Mode::Fiat, "leaf", old_hash, "sato"),
-            approve(Mode::Fiat, "leaf", hash_of(&view, "leaf"), "iwata"),
-            approve(Mode::Fiat, "leaf", hash_of(&view, "leaf"), "abe"),
+            accept(Mode::Fiat, "leaf", old_hash, "sato"),
+            accept(Mode::Fiat, "leaf", hash_of(&view, "leaf"), "iwata"),
+            accept(Mode::Fiat, "leaf", hash_of(&view, "leaf"), "abe"),
         ];
 
         // Act
@@ -1542,10 +1542,10 @@ mod tests {
 
     #[test]
     fn editing_a_description_returns_the_target_and_its_direct_parent_as_stale() {
-        // Arrange: approvals bound to the original wording, then the leaf's
+        // Arrange: acceptances bound to the original wording, then the leaf's
         // contract changes.
         let before = chain();
-        let records = approve_all(&before);
+        let records = accept_all(&before);
         let after = view(vec![
             node("branch", Mode::Structure, "the branch claim", &["leaf"]),
             node("leaf", Mode::Fiat, "taken as given, but edited", &[]),
@@ -1572,7 +1572,7 @@ mod tests {
 
     #[test]
     fn an_expired_target_is_blocked_not_queued() {
-        // Arrange: a new approval would not count past the deadline, so the
+        // Arrange: a new acceptance would not count past the deadline, so the
         // queue must not invite one.
         let mut nodes = vec![node("leaf", Mode::Fiat, "holds until the freeze", &[])];
         nodes[0].deadline = Some(Deadline {
@@ -1734,14 +1734,14 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_and_eval_agree_on_which_approvals_are_live() {
-        // Arrange: one stale approval, one live, one decline — the shared
+    fn the_queue_and_eval_agree_on_which_acceptances_are_live() {
+        // Arrange: one stale acceptance, one live, one decline — the shared
         // validity function must sort them the same way eval does.
         let view = chain();
         let old_hash = LocalView::fiat("an earlier wording", None).view_hash();
         let records = vec![
-            approve(Mode::Fiat, "leaf", old_hash, "iwata"),
-            approve(Mode::Structure, "branch", hash_of(&view, "branch"), "iwata"),
+            accept(Mode::Fiat, "leaf", old_hash, "iwata"),
+            accept(Mode::Structure, "branch", hash_of(&view, "branch"), "iwata"),
             hold(
                 Mode::Objective,
                 "root",

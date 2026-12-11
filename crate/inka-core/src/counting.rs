@@ -3,10 +3,10 @@
 //!
 //! Two things are decided here, and nowhere else.
 //!
-//! **Which approvals count for a node.** An approval is matched by content,
+//! **Which acceptances count for a node.** An acceptance is matched by content,
 //! not by name: it counts for a node when its kind and view hash are the
 //! node's, so a rename loses nothing and two nodes with the same local view
-//! share their approvals. Its label must fit the node's side — `accept` on
+//! share their acceptances. Its label must fit the node's side — `accept` on
 //! the pro side, `resolved` on the con side — and it must be its
 //! approver's last judgement on that target. A judgement is an accept, a
 //! resolved, a hold, or an abstain that refers to no hold; a release and an
@@ -336,7 +336,7 @@ impl<'a> Climb<'a> {
 /// Whether two records are from the same approver.
 ///
 /// The one place approvers are compared: the last judgement on a target, and
-/// whose approval is counted, both ask here. Two unsigned records are, when
+/// whose acceptance is counted, both ask here. Two unsigned records are, when
 /// their approver names are the same name: equal, the case of letters apart
 /// (see [`same_name`]). A signed record and an unsigned one never are,
 /// whatever the names, so a name that is merely given cannot replace a
@@ -382,10 +382,10 @@ pub fn abstained_on(records: &[Record], hold: RecordId, reviewer: &str) -> bool 
 /// `kind` that hashes to `hash`, on a node that is on `side`: the last one
 /// it recorded on that text, in the order of `records`.
 ///
-/// An approval is one for a side — an accept on the pro side, a resolved on
-/// the con side — and the last judgement is none when it is an approval for
+/// An acceptance is one for a side — an accept on the pro side, a resolved on
+/// the con side — and the last judgement is none when it is an acceptance for
 /// the other side: the node has changed side under the same text, and that
-/// approval does not count for it ([`Counting::standing`]). A dismissal is for
+/// acceptance does not count for it ([`Counting::standing`]). A dismissal is for
 /// the con side in the same way. An earlier judgement is not brought back
 /// in its place: the later record superseded it. A hold or an abstain is a
 /// judgement on either side.
@@ -405,14 +405,14 @@ pub fn own_judgement<'r>(
             && record.view_hash() == hash
     })?;
     let fits = match last.label() {
-        Label::Accept | Label::Resolved => Some(last.label()) == side.map(Label::approval_on),
+        Label::Accept | Label::Resolved => Some(last.label()) == side.map(Label::acceptance_on),
         Label::Dismiss => side == Some(Side::Con),
         Label::Hold | Label::Abstain | Label::Release => true,
     };
     fits.then_some(last)
 }
 
-/// The last approval — an accept or a resolved — a session under the name
+/// The last acceptance — an accept or a resolved — a session under the name
 /// `reviewer` has recorded on the node `id` of `kind` when its text was not
 /// the one that hashes to `hash`: what they agreed to before it changed.
 #[must_use]
@@ -581,7 +581,7 @@ impl Counting<'_> {
     /// How `node` stands, its current view hash being `hash`.
     pub(crate) fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError> {
         // A hold makes the judgement on its node fail, whatever else is
-        // recorded on it: no approval lifts it.
+        // recorded on it: no acceptance lifts it.
         let holds: Vec<&Record> = self.holds_on(node).collect();
         if !holds.is_empty() {
             return Ok(Standing::Stopped {
@@ -594,8 +594,8 @@ impl Counting<'_> {
             return Ok(Standing::Expired { until });
         }
 
-        // The label that is an approval on this node's side. A node no
-        // objective reaches is on neither, and nothing approves it. A bind
+        // The label that is an acceptance on this node's side. A node no
+        // objective reaches is on neither, and nothing accepts it. A bind
         // whose evidence is not imported takes none: only a dismissal, on
         // the con side, counts for it, as a resolved does for any other
         // counterclaim. Its text is another once the evidence is. A record
@@ -604,18 +604,18 @@ impl Counting<'_> {
         let fitting = if self.without_evidence.contains(&node.id) {
             (node.side == Some(Side::Con)).then_some(Label::Dismiss)
         } else {
-            node.side.map(Label::approval_on)
+            node.side.map(Label::acceptance_on)
         };
-        let approvals: Vec<&Record> = self
+        let acceptances: Vec<&Record> = self
             .last_judgements(node, hash)
             .into_iter()
             .filter(|record| Some(record.label()) == fitting)
             .collect();
-        if !approvals.is_empty() {
+        if !acceptances.is_empty() {
             return Ok(Standing::Satisfied {
-                approvers: names(approvals.iter().copied()),
+                approvers: names(acceptances.iter().copied()),
                 sessions: names(
-                    approvals
+                    acceptances
                         .iter()
                         .copied()
                         .filter(|record| of_a_session(record)),
@@ -623,8 +623,8 @@ impl Counting<'_> {
             });
         }
 
-        // What was approved under this node's name before its text changed:
-        // nothing that counts, and worth saying when asking for an approval.
+        // What was accepted under this node's name before its text changed:
+        // nothing that counts, and worth saying when asking for an acceptance.
         let earlier = self.records.iter().filter(|record| {
             matches!(record.label(), Label::Accept | Label::Resolved)
                 && record.target().kind() == node.mode

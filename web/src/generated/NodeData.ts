@@ -57,7 +57,7 @@ review: ReviewState | null,
 view_hash: string | null,
 /**
  * The node's local view: its description and everything else an
- * approval of it binds to.
+ * acceptance of it binds to.
  */
 local: LocalContent,
 /**
@@ -93,7 +93,7 @@ holds: Array<HoldData>,
  */
 own?: OwnJudgement,
 /**
- * The local view of the node as the page's reviewer last approved it,
+ * The local view of the node as the page's reviewer last accepted it,
  * when the node reads differently now and they have not judged it as
  * it reads: what a review shows the difference from. Left out
  * otherwise.

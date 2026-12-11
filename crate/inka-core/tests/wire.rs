@@ -118,7 +118,7 @@ fn statuses_agree_with_eval() {
 #[test]
 fn the_queue_agrees_with_review() {
     // Without a reviewer, and for one who has recorded nothing and so is
-    // offered every target the others approved.
+    // offered every target the others accepted.
     let cases = FIXTURES
         .into_iter()
         .flat_map(|name| [(name, None), (name, Some("a newcomer"))]);

@@ -104,7 +104,7 @@ fn record_of(approver: &str, argument: &Argument) -> String {
 /// Loads the project through `storage`, reads its records through it, and
 /// records iwata's accept of the leaf — after `meanwhile` has had its turn
 /// to change the project behind the core's back.
-fn approve_leaf_after<S: Storage>(
+fn accept_leaf_after<S: Storage>(
     storage: &S,
     dir: &Path,
     meanwhile: impl FnOnce(&Argument),
@@ -127,7 +127,7 @@ fn approve_leaf_after<S: Storage>(
         dir,
         &argument,
         Expected::default(),
-        Operation::Approve {
+        Operation::Accept {
             target: "leaf".to_owned(),
             comment: None,
         },
@@ -156,7 +156,7 @@ fn the_core_loads_records_and_reads_back_a_project_held_in_memory() {
 
     // Act: an accept, and the same accept again with a reason, which a
     // second record on the target must give.
-    let record = approve_leaf_after(&storage, project_dir(), |_| {}).expect("the record writes");
+    let record = accept_leaf_after(&storage, project_dir(), |_| {}).expect("the record writes");
 
     // Assert: the record is in the reviewer's file, and reads back.
     assert_eq!(record.label(), v2::Label::Accept);
@@ -238,7 +238,7 @@ fn an_argument_file_edited_after_the_load_stops_the_record_in_memory() {
     let edited = project_dir().join("argument/leaf.inka");
 
     // Act
-    let result = approve_leaf_after(&storage, project_dir(), |_| {
+    let result = accept_leaf_after(&storage, project_dir(), |_| {
         storage.put(&edited, LEAF.replace("given", "read"));
     });
 
@@ -257,7 +257,7 @@ fn a_values_file_edited_after_the_load_stops_the_record_in_memory() {
     let edited = project_dir().join("values.toml");
 
     // Act
-    let result = approve_leaf_after(&storage, project_dir(), |_| {
+    let result = accept_leaf_after(&storage, project_dir(), |_| {
         storage.put(&edited, "limit = 6\n");
     });
 
@@ -270,13 +270,13 @@ fn a_values_file_edited_after_the_load_stops_the_record_in_memory() {
 }
 
 #[test]
-fn a_new_approver_file_stops_an_approval_computed_without_it_in_memory() {
+fn a_new_approver_file_stops_an_acceptance_computed_without_it_in_memory() {
     // Arrange
     let storage = in_memory_project();
     let records_dir = project_dir().join(RECORDS_DIR);
 
     // Act
-    let result = approve_leaf_after(&storage, project_dir(), |argument| {
+    let result = accept_leaf_after(&storage, project_dir(), |argument| {
         storage.put(
             records_dir.join("suzuki.jsonl"),
             record_of("suzuki", argument),
@@ -296,10 +296,10 @@ fn an_argument_file_added_or_removed_after_the_load_stops_the_record_in_memory()
     let argument_dir = project_dir().join("argument");
 
     // Act
-    let after_adding = approve_leaf_after(&added, project_dir(), |_| {
+    let after_adding = accept_leaf_after(&added, project_dir(), |_| {
         added.put(argument_dir.join("new.inka"), LEAF.replace("leaf", "new"));
     });
-    let after_removing = approve_leaf_after(&removed, project_dir(), |_| {
+    let after_removing = accept_leaf_after(&removed, project_dir(), |_| {
         removed.remove(&argument_dir.join("root.inka"));
     });
 
@@ -346,7 +346,7 @@ fn the_working_tree_records_a_decision_and_leaves_only_its_lock_file_behind() {
     let storage = WorkingTree::new(dir.path());
 
     // Act
-    let record = approve_leaf_after(&storage, dir.path(), |_| {}).expect("the record writes");
+    let record = accept_leaf_after(&storage, dir.path(), |_| {}).expect("the record writes");
 
     // Assert: the records directory, the reviewer's file, and the view the
     // record names are all that was added to the project — no temporary
@@ -383,7 +383,7 @@ fn a_file_edited_after_the_load_stops_the_record_in_the_working_tree() {
 
     // Act
     let mut after_edit = Vec::new();
-    let result = approve_leaf_after(&storage, dir.path(), |_| {
+    let result = accept_leaf_after(&storage, dir.path(), |_| {
         fs::write(&edited, LEAF.replace("given", "read")).expect("the file is edited");
         after_edit = on_disk(dir.path());
     });
@@ -394,7 +394,7 @@ fn a_file_edited_after_the_load_stops_the_record_in_the_working_tree() {
 }
 
 #[test]
-fn a_new_approver_file_stops_an_approval_in_the_working_tree() {
+fn a_new_approver_file_stops_an_acceptance_in_the_working_tree() {
     // Arrange: the records directory exists when the project is read.
     let dir = working_tree_project();
     let records_dir = dir.path().join(RECORDS_DIR);
@@ -403,7 +403,7 @@ fn a_new_approver_file_stops_an_approval_in_the_working_tree() {
 
     // Act
     let mut after_adding = Vec::new();
-    let result = approve_leaf_after(&storage, dir.path(), |argument| {
+    let result = accept_leaf_after(&storage, dir.path(), |argument| {
         fs::write(
             records_dir.join("suzuki.jsonl"),
             record_of("suzuki", argument),
@@ -429,7 +429,7 @@ fn an_approver_file_removed_after_the_load_stops_the_record_in_the_working_tree(
 
     // Act
     let mut after_removing = Vec::new();
-    let result = approve_leaf_after(&storage, dir.path(), |_| {
+    let result = accept_leaf_after(&storage, dir.path(), |_| {
         fs::remove_file(&theirs).expect("the file is removed");
         after_removing = on_disk(dir.path());
     });
@@ -882,11 +882,11 @@ fn every_later_decision_through_a_reading_the_project_changed_under_fails_the_sa
     );
 
     // Act
-    let first = approve_leaf_after(&storage, dir.path(), |_| {
+    let first = accept_leaf_after(&storage, dir.path(), |_| {
         fs::write(&edited, "limit = 6\n").expect("the file is edited");
     });
-    let second = approve_leaf_after(&storage, dir.path(), |_| {});
-    let afresh = approve_leaf_after(&WorkingTree::new(dir.path()), dir.path(), |_| {});
+    let second = accept_leaf_after(&storage, dir.path(), |_| {});
+    let afresh = accept_leaf_after(&WorkingTree::new(dir.path()), dir.path(), |_| {});
 
     // Assert
     for result in [first, second] {

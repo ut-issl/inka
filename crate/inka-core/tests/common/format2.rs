@@ -184,18 +184,18 @@ impl Project {
     }
 
     /// An accept or a resolved, by the side of the node.
-    pub fn approve(&mut self, approver: &str, id: &str) -> Record {
+    pub fn accept(&mut self, approver: &str, id: &str) -> Record {
         self.record(
             approver,
-            Operation::Approve {
+            Operation::Accept {
                 target: id.to_owned(),
                 comment: None,
             },
         )
     }
 
-    /// Approves every node `approver` has no approval of as it reads now.
-    pub fn approve_all(&mut self, approver: &str) {
+    /// Accepts every node `approver` has no acceptance of as it reads now.
+    pub fn accept_all(&mut self, approver: &str) {
         let ids: Vec<String> = self
             .argument()
             .view
@@ -204,7 +204,7 @@ impl Project {
             .map(|node| node.id.clone())
             .collect();
         for id in ids {
-            self.approve(approver, &id);
+            self.accept(approver, &id);
         }
     }
 
