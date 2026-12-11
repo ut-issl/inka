@@ -7,7 +7,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "approvals_meaningful",
       "mode": "structure",
-      "namespace": "approval",
+      "namespace": "",
+      "file": "approval.inka",
       "description": "A recorded approve expresses a judgement the approver took on based solely on the local view, and does not degenerate into formal ritual",
       "tags": [],
       "root": false
@@ -17,7 +18,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "approver_unforgeable",
       "mode": "fiat",
-      "namespace": "audit",
+      "namespace": "",
+      "file": "audit.inka",
       "description": "Forging an approval record's approver is detected by verifying the record's signature (SSH signature (sshsig / ed25519))",
       "tags": [],
       "root": false,
@@ -34,7 +36,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "approvers_follow_norm",
       "mode": "fiat",
-      "namespace": "assumptions",
+      "namespace": "",
+      "file": "assumptions.inka",
       "description": "Approvers follow the norm: when a judgement required reading the subtree, either decline, or demand a revision that promotes what was learned into the children's contracts",
       "tags": [],
       "root": false
@@ -44,7 +47,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "assumptions_surfaced",
       "mode": "fiat",
-      "namespace": "truth-validity",
+      "namespace": "",
+      "file": "truth-validity.inka",
       "description": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the boundary bind approver as the total assumption set",
       "tags": [],
       "root": false,
@@ -58,7 +62,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "bind_validity_by_human",
       "mode": "fiat",
-      "namespace": "truth-validity",
+      "namespace": "",
+      "file": "truth-validity.inka",
       "description": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as a bind approval",
       "tags": [],
       "root": false
@@ -68,7 +73,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "browser_review_sound",
       "mode": "structure",
-      "namespace": "approval",
+      "namespace": "",
+      "file": "approval.inka",
       "description": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the approver the server was started as",
       "tags": [],
       "root": false,
@@ -81,7 +87,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "description_is_contract",
       "mode": "structure",
-      "namespace": "approval",
+      "namespace": "",
+      "file": "approval.inka",
       "description": "In a living argument, descriptions are maintained as contract sentences whose truth can be judged without reading the substructure",
       "tags": [],
       "root": false
@@ -91,7 +98,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "edit_cost_proportional",
       "mode": "structure",
-      "namespace": "editing",
+      "namespace": "",
+      "file": "editing.inka",
       "description": "For any text edit, the set of approvals that must be renewed coincides exactly with the range whose interface (local view) the edit changed",
       "tags": [],
       "root": false
@@ -101,7 +109,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "eval_reproducible",
       "mode": "fiat",
-      "namespace": "audit",
+      "namespace": "",
+      "file": "audit.inka",
       "description": "eval's input is repository content only; the result for a given commit is identical regardless of execution environment or time",
       "tags": [],
       "root": false,
@@ -115,7 +124,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "git_hosting_intact",
       "mode": "fiat",
-      "namespace": "assumptions",
+      "namespace": "",
+      "file": "assumptions.inka",
       "description": "The repository hosting infrastructure (git history and the CI execution environment) is not controlled by an attacker",
       "tags": [],
       "root": false
@@ -125,7 +135,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "hash_vectors_replay",
       "mode": "bind",
-      "namespace": "editing",
+      "namespace": "",
+      "file": "editing.inka",
       "description": "The frozen hash v1 golden vectors replay byte-for-byte on the current implementation",
       "tags": [],
       "root": false,
@@ -142,7 +153,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "id_not_in_contract",
       "mode": "fiat",
-      "namespace": "editing",
+      "namespace": "",
+      "file": "editing.inka",
       "description": "IDs and tags are not part of the contract: what an approver judged is the content, not its name",
       "tags": [],
       "root": false
@@ -152,7 +164,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "inka_ok",
       "mode": "objective",
-      "namespace": "objective",
+      "namespace": "",
+      "file": "objective.inka",
       "description": "A team adopting inka can maintain meaningful approvals and auditable records over a frequently edited argument, at a cost proportional to the size of each edit",
       "tags": [],
       "root": true
@@ -162,7 +175,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "invalidation_exact",
       "mode": "structure",
-      "namespace": "editing",
+      "namespace": "",
+      "file": "editing.inka",
       "description": "Editing a description invalidates only the node's own approvals and the structure approvals of all its direct parents",
       "tags": [],
       "root": false
@@ -172,7 +186,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "labels_cover_reality",
       "mode": "fiat",
-      "namespace": "approval",
+      "namespace": "",
+      "file": "approval.inka",
       "description": "The three labels approve / decline / cannot-take-responsibility express, without excess or gaps, the judgement states an approver can take:\n\n- **approve**: take it on (optionally reserved with an approver-side `until:<phase>`)\n- **decline**: refuse; a veto, with a reason comment required\n- **cannot-take-responsibility**: cannot take this on personally; a delegate may be named",
       "tags": [],
       "root": false,
@@ -185,7 +200,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "lint_flags_leaky_contracts",
       "mode": "fiat",
-      "namespace": "approval",
+      "namespace": "",
+      "file": "approval.inka",
       "description": "The LLM lint returns decline when the parent claim does not follow from the children's contracts, or when wording presupposes knowledge outside the local view",
       "tags": [],
       "root": false,
@@ -199,7 +215,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "local_view_binding",
       "mode": "fiat",
-      "namespace": "editing",
+      "namespace": "",
+      "file": "editing.inka",
       "description": "Every approval record is bound solely to a hash computed from the target's local view (its own description and those of its direct children) and does not depend on anything at grandchild depth or below",
       "tags": [],
       "root": false,
@@ -216,7 +233,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "local_view_hash_sound",
       "mode": "fiat",
-      "namespace": "editing",
+      "namespace": "",
+      "file": "editing.inka",
       "description": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes",
       "tags": [],
       "root": false,
@@ -233,7 +251,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "log_tamper_evident",
       "mode": "fiat",
-      "namespace": "audit",
+      "namespace": "",
+      "file": "audit.inka",
       "description": "Deleting or rewriting approval records (including suppressing a decline) is detected by reconciliation against the anchoring",
       "tags": [],
       "root": false,
@@ -247,7 +266,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "policy_is_reviewable",
       "mode": "fiat",
-      "namespace": "approval",
+      "namespace": "",
+      "file": "approval.inka",
       "description": "Which targets need how many approvals from whom is defined by policy text in the repository, and changes to approval criteria go through PR review",
       "tags": [],
       "root": false,
@@ -264,7 +284,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "queue_minimizes_friction",
       "mode": "fiat",
-      "namespace": "approval",
+      "namespace": "",
+      "file": "approval.inka",
       "description": "An approver is presented with only the unapproved or stale local views the policy demands of them, together with a diff against the local view they last approved",
       "tags": [],
       "root": false,
@@ -281,7 +302,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "records_auditable",
       "mode": "structure",
-      "namespace": "audit",
+      "namespace": "",
+      "file": "audit.inka",
       "description": "A third party can mechanically verify, for the approval state at any commit, who approved what, and under which policy and phase",
       "tags": [],
       "root": false
@@ -291,7 +313,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "surface_edits_free",
       "mode": "structure",
-      "namespace": "editing",
+      "namespace": "",
+      "file": "editing.inka",
       "description": "Renaming IDs and reordering child references never invalidate any approval",
       "tags": [],
       "root": false
@@ -301,7 +324,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "target_unswappable",
       "mode": "structure",
-      "namespace": "audit",
+      "namespace": "",
+      "file": "audit.inka",
       "description": "Swapping an approval record's target (pretending an approval covers different content) is detected by checking the view_hash",
       "tags": [],
       "root": false
@@ -311,7 +335,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "truth_validity_separated",
       "mode": "structure",
-      "namespace": "truth-validity",
+      "namespace": "",
+      "file": "truth-validity.inka",
       "description": "Whether a mechanically verifiable fact holds is removed from human approval; humans judge only validity — whether the verification is appropriate evidence for the proposition",
       "tags": [],
       "root": false
@@ -321,7 +346,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "verification_truth_by_machine",
       "mode": "fiat",
-      "namespace": "truth-validity",
+      "namespace": "",
+      "file": "truth-validity.inka",
       "description": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human approval",
       "tags": [],
       "root": false,
@@ -335,7 +361,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "web_binds_hash_on_screen",
       "mode": "fiat",
-      "namespace": "approval",
+      "namespace": "",
+      "file": "approval.inka",
       "description": "A decision made in the browser names the view hash that was displayed, and is recorded only if that is still the target's current hash",
       "tags": [],
       "root": false,
@@ -352,7 +379,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "web_identity_is_servers",
       "mode": "fiat",
-      "namespace": "approval",
+      "namespace": "",
+      "file": "approval.inka",
       "description": "The approver and the key id of a decision made in the browser are fixed when the server starts; no request can choose or change them",
       "tags": [],
       "root": false,
@@ -366,7 +394,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "web_only_own_pages_record",
       "mode": "fiat",
-      "namespace": "approval",
+      "namespace": "",
+      "file": "approval.inka",
       "description": "A server that records decisions listens on a loopback address only and accepts a decision only from a page it served for that run",
       "tags": [],
       "root": false,
@@ -380,7 +409,8 @@ expression: "export(\"dogfood\")"
     "data": {
       "id": "web_shows_whole_local_view",
       "mode": "fiat",
-      "namespace": "approval",
+      "namespace": "",
+      "file": "approval.inka",
       "description": "The Web UI offers a decision only under a target's whole local view, shown without any interaction and with nothing deeper; only the exact spacing of a description is read in its source",
       "tags": [],
       "root": false,

@@ -67,9 +67,12 @@ fiat <id> {
 - タグは自由語彙。check はタグについて何も言わない(タイポ検出はポリシーセレクタ側:
   存在しないタグにマッチするセレクタが warning)。
 - 名前空間: 区切りは `::`、`argument/` 配下のディレクトリから自動付与
-  (`argument/power/x.inka` → `power::<id>`)。直下のファイルは名前空間なし。
-  同一名前空間内の参照は接頭辞省略可。ID の中に `::` は書けない。ポリシーセレクタも
-  同記法(`power::*`)。`veriq:` 参照は Python の `module.function` 名のまま。
+  (`argument/power/x.inka` → `power::<id>`、`argument/power/eps/y.inka` → `power::eps::<id>`)。
+  直下のファイルは名前空間なし。`argument/` 配下のディレクトリ名は識別子でなければならない。
+  ID の中に `::` は書けない。`::` のない参照は自分と同じ名前空間のブロックだけを指す。`::` のある参照は
+  ルートからの完全な名前で、名前空間の中からルートのブロックを指すときは `::x` と書く。参照についての
+  指摘は、その参照を完全な名前で示す。ポリシーセレクタも同記法(`power::*`)。`veriq:` 参照は Python の
+  `module.function` 名のまま。
 - `test:` / `veriq:` 参照は check では形式検査のみ。実在と pass/fail は eval の仕事。
 
 ## コメント

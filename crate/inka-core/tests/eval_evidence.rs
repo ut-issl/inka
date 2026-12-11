@@ -73,6 +73,7 @@ fn bind_view() -> ArgumentView {
         id: BIND_ID.to_owned(),
         mode: Mode::Bind,
         namespace: "test".to_owned(),
+        file: String::new(),
         description: DESCRIPTION.to_owned(),
         tags: Vec::new(),
         evidence: Some(Evidence {

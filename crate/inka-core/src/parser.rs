@@ -514,10 +514,24 @@ impl<'a> Parser<'a> {
     }
 
     /// Parses one reference of a list: an identifier optionally qualified with
-    /// `::` namespace segments (`power::x`), collapsed into a single spanned
-    /// string exactly as written.
+    /// `::` namespace segments (`power::x`), or starting with `::` for a block
+    /// at the root (`::x`), collapsed into a single spanned string exactly as
+    /// written.
     fn parse_reference(&mut self, message: &str) -> Option<Spanned<String>> {
+        let root = match self.tokens.get(self.pos) {
+            Some(token) if matches!(token.value, TokenKind::DoubleColon) => {
+                self.pos += 1;
+                Some(token.span)
+            }
+            _ => None,
+        };
         let mut id = self.expect_ident(message)?;
+        if let Some(root) = root {
+            id = Spanned {
+                span: join(root, id.span),
+                value: format!("::{}", id.value),
+            };
+        }
         while matches!(self.peek_kind(), Some(TokenKind::DoubleColon)) {
             self.pos += 1;
             let segment = self.expect_ident("expected an identifier after `::`")?;

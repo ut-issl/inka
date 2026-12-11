@@ -16,9 +16,13 @@ import type { ViewDifference } from "./ViewDifference";
  */
 export type NodeData = { id: string, mode: Mode,
 /**
- * Until namespace resolution lands, the stem of the node's argument file.
+ * The namespace of the node (`power::eps`), or empty at the root.
  */
 namespace: string,
+/**
+ * The node's argument file, relative to `argument/` (`power/eps/wheels.inka`).
+ */
+file: string,
 /**
  * Tags without their leading `#`, in declaration order.
  */

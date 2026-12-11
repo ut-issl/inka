@@ -2496,6 +2496,7 @@ fiat leaf {
             id: "checked".to_owned(),
             mode: Mode::Bind,
             namespace: "arg".to_owned(),
+            file: String::new(),
             description: "checked by a solver".to_owned(),
             tags: Vec::new(),
             evidence: Some(Evidence {
@@ -2548,6 +2549,7 @@ fiat leaf {
             id: id.to_owned(),
             mode,
             namespace: "arg".to_owned(),
+            file: String::new(),
             description: description.to_owned(),
             tags: Vec::new(),
             evidence: None,
@@ -2662,6 +2664,7 @@ fiat leaf {
             id: "leaf".to_owned(),
             mode: Mode::Fiat,
             namespace: "arg".to_owned(),
+            file: String::new(),
             description: "taken as given".to_owned(),
             tags: Vec::new(),
             evidence: None,

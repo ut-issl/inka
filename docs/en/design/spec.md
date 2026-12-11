@@ -75,10 +75,15 @@ itself accepts any layout.
 - Tags are free vocabulary; `check` says nothing about them (typo detection
   belongs to policy selectors: a selector matching no existing tag warns).
 - Namespaces: `::` separator, assigned by directory under `argument/`
-  (`argument/power/x.inka` → `power::<id>`); root-level files are unnamespaced;
-  same-namespace references may omit the prefix; `::` cannot be written inside
-  an ID; policy selectors use the same notation (`power::*`); `veriq:`
-  references keep Python's dotted `module.function` names.
+  (`argument/power/x.inka` → `power::<id>`, `argument/power/eps/y.inka` →
+  `power::eps::<id>`); root-level files are unnamespaced; the name of a
+  directory under `argument/` must be an identifier; `::` cannot be written
+  inside an ID. A reference without `::` names a block of its own namespace
+  only; a reference with `::` is the full name from the root, and a block at
+  the root is written `::x` from inside a namespace. A finding about a
+  reference names it by its full name. Policy selectors use the same notation
+  (`power::*`); `veriq:` references keep Python's dotted `module.function`
+  names.
 - `test:` / `veriq:` references get a format check only at `check` time;
   existence and pass/fail are eval's job.
 

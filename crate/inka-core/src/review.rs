@@ -1404,6 +1404,7 @@ mod tests {
             id: id.to_owned(),
             mode,
             namespace: "test".to_owned(),
+            file: String::new(),
             description: description.to_owned(),
             tags: Vec::new(),
             evidence: match mode {

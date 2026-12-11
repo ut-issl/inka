@@ -460,8 +460,10 @@ the local view's contract content.
   clipped card — previews that node's mode, id, status and description. A preview never offers a decision, and
   nothing is reachable only through one.
 - **Holds by tag.** The holds in force can be listed by the tags their nodes carried when they were placed.
-- **Namespace.** A node's namespace is shown with its id wherever the node is named. Until namespace resolution
-  lands, a node's namespace is its argument-file stem.
+- **Namespace.** A node's namespace is shown with its id wherever the node is named: the namespace of the
+  specification (`spec.md`, DSL syntax), from the directories of its argument file under `argument/`, and none for
+  a node at the root. The argument file itself is carried separately, as `file`, for a grouping or a filter by
+  file.
 - **Links between surfaces.** A local view on the review surface can be located in the graph, and a queued
   node selected in the graph can be opened in the review surface.
 

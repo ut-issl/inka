@@ -109,7 +109,7 @@ pub enum LoadError {
     Evidence(#[from] EvidenceError),
     #[error("argument directory not found: {}", .path.display())]
     MissingArgumentDir { path: PathBuf },
-    #[error("subdirectories under argument/ are not supported: {}", .path.display())]
+    #[error("a directory under argument/ is a namespace, and its name is not an identifier: {}", .path.display())]
     UnsupportedSubdirectory { path: PathBuf },
     /// The sources were readable but their content is broken. Constructed
     /// only from a non-empty error batch: a stage that found no error keeps
@@ -266,11 +266,16 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
     let mut blocks = Vec::new();
     let mut errors = Vec::new();
     let mut source_warnings = Vec::new();
-    for path in argument_files(&project_dir.join("argument"), reader)? {
+    let argument_dir = project_dir.join("argument");
+    for path in argument_files(&argument_dir, reader)? {
         let text = read_file(&path, reader)?;
-        let parsed = lex_and_parse(&mut source_map, path, text);
+        let namespace = namespace_of(&argument_dir, &path);
+        let mut parsed = lex_and_parse(&mut source_map, path, text);
         if !manifest.project.format.has_defeaters() {
             errors.extend(parsed.blocks.iter().filter_map(defeaters_out_of_format));
+        }
+        for block in &mut parsed.blocks {
+            block.qualify(&namespace);
         }
         blocks.extend(parsed.blocks);
         errors.extend(parsed.errors);
@@ -373,18 +378,33 @@ pub fn format_project(
     })
 }
 
-/// Every `*.inka` directly under `argument/`, sorted by path.
+/// Every `*.inka` under `argument/`, in its subdirectories too, sorted by
+/// path. A subdirectory is a namespace (`argument/power/x.inka` is in
+/// `power`), so its name must be an identifier.
 fn argument_files(argument_dir: &Path, reader: &dyn ReadText) -> Result<Vec<PathBuf>, LoadError> {
+    let mut files = Vec::new();
+    collect_argument_files(argument_dir, argument_dir, reader, &mut files)?;
+    files.sort();
+    Ok(files)
+}
+
+fn collect_argument_files(
+    argument_dir: &Path,
+    dir: &Path,
+    reader: &dyn ReadText,
+    files: &mut Vec<PathBuf>,
+) -> Result<(), LoadError> {
     // No existence pre-check: listing directly and classifying the error
     // avoids reporting a directory that vanished in between as a plain read
     // failure, and matches how the manifest read is handled.
-    let mut entries = match reader.list(argument_dir) {
+    let mut entries = match reader.list(dir) {
         Ok(entries) => entries,
         Err(source)
-            if matches!(
-                source.kind(),
-                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-            ) =>
+            if dir == argument_dir
+                && matches!(
+                    source.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
         {
             return Err(LoadError::MissingArgumentDir {
                 path: argument_dir.to_path_buf(),
@@ -392,25 +412,51 @@ fn argument_files(argument_dir: &Path, reader: &dyn ReadText) -> Result<Vec<Path
         }
         Err(source) => {
             return Err(LoadError::Read {
-                path: argument_dir.to_path_buf(),
+                path: dir.to_path_buf(),
                 source,
             });
         }
     };
-    // Sorted before the subdirectory check as well, so which offender an
-    // error names never depends on the order the storage lists in.
+    // Sorted before descending, so which offender an error names never
+    // depends on the order the storage lists in.
     entries.sort();
-
-    let mut files = Vec::new();
     for Entry { path, kind } in entries {
         if kind == EntryKind::Directory {
-            return Err(LoadError::UnsupportedSubdirectory { path });
-        }
-        if path.extension().is_some_and(|ext| ext == "inka") {
+            let named = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(is_identifier);
+            if !named {
+                return Err(LoadError::UnsupportedSubdirectory { path });
+            }
+            collect_argument_files(argument_dir, &path, reader, files)?;
+        } else if path.extension().is_some_and(|ext| ext == "inka") {
             files.push(path);
         }
     }
-    Ok(files)
+    Ok(())
+}
+
+/// The namespace of an argument file: its directories under `argument/`,
+/// joined by `::`, or empty for a file at the root.
+fn namespace_of(argument_dir: &Path, path: &Path) -> String {
+    let relative = path.strip_prefix(argument_dir).unwrap_or(path);
+    relative
+        .parent()
+        .into_iter()
+        .flat_map(Path::components)
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect::<Vec<_>>()
+        .join("::")
+}
+
+/// Whether `name` is an identifier: `[A-Za-z_][A-Za-z0-9_-]*`.
+fn is_identifier(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    bytes
+        .next()
+        .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+        && bytes.all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
 }
 
 /// Registers one argument file and lexes/parses the map-owned copy of its
