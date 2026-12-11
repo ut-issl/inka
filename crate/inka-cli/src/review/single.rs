@@ -334,7 +334,7 @@ pub(super) fn places_line(records: &[Record]) -> Option<String> {
 
 /// The identifiers of the holds in force on `node`.
 fn held(node: &NodeData) -> impl Iterator<Item = &str> {
-    node.holds.iter().flatten().map(|hold| hold.id.as_str())
+    node.holds.iter().map(|hold| hold.id.as_str())
 }
 
 /// What is said after a release about each node of the con side the hold
@@ -380,12 +380,11 @@ pub(super) fn covering_on(page: &Snapshot, released: &str) -> Vec<String> {
     let on_nodes = page
         .nodes
         .iter()
-        .flat_map(|node| node.holds.iter().flatten())
+        .flat_map(|node| node.holds.iter())
         .map(|hold| (&hold.id, &hold.approver, &hold.target, &hold.comment));
     let failing = page
         .failing_holds
         .iter()
-        .flatten()
         .map(|hold| (&hold.id, &hold.approver, &hold.target, &hold.comment));
     let mut said: Vec<&str> = Vec::new();
     let mut lines = Vec::new();
@@ -419,12 +418,12 @@ pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<St
         .map(|node| {
             let target = format!("{}:{}", node.mode.name(), node.id);
             let mut by: Vec<&str> = Vec::new();
-            for hold in node.holds.iter().flatten() {
+            for hold in node.holds.iter() {
                 if !by.contains(&hold.approver.as_str()) {
                     by.push(&hold.approver);
                 }
             }
-            match node.holds.as_ref().map_or(0, Vec::len) {
+            match node.holds.len() {
                 0 => format!("no hold remains on {target}: it can be removed"),
                 1 => format!(
                     "1 hold remains on {target}: by {}",

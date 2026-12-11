@@ -47,7 +47,6 @@ use crate::graph::Side;
 use crate::hash::{LocalView, LocalViewError, ViewHash};
 use crate::manifest::PhasesSection;
 use crate::records::Records;
-use crate::review::EndedBy;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
 /// The declared phase order, resolved to ordinals for expiry comparison.
@@ -113,8 +112,6 @@ pub(crate) enum Standing {
         by: Vec<String>,
         /// What blame says of it, one reason per judgement.
         reasons: Vec<BlameReason>,
-        /// What ends the judgement.
-        ended_by: EndedBy,
         /// The node's `until:`, when it has expired as well: a hold stops a
         /// node whatever its deadline, and once the hold is released no
         /// approval of the node would count.
@@ -177,8 +174,6 @@ pub enum BlameReason {
     MissingApproval,
     /// Approvals exist, but only for earlier content.
     StaleApproval { approvers: Vec<String> },
-    /// A decline on the current content: a veto regardless of quorum.
-    Declined { by: String, comment: String },
     /// A hold that has not been released is in force on the node. `target`
     /// is where the hold was addressed, `<kind>:<id>`, which is another node
     /// when the hold reached this one through what it was placed on.
@@ -216,7 +211,6 @@ impl fmt::Display for BlameReason {
                 "approvals are stale: {} approved an earlier version",
                 approvers.join(", ")
             ),
-            BlameReason::Declined { by, comment } => write!(f, "declined by {by}: {comment}"),
             BlameReason::OnHold {
                 by,
                 comment,

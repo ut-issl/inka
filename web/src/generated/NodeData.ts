@@ -62,21 +62,18 @@ view_hash: string | null,
 local: LocalContent,
 /**
  * The side of the argument the node is on: `pro`, `con`, or `null` for
- * a node no objective reaches. Only a project of format 2 has sides:
- * the key is left out of the JSON for a project of format 1, whose page
- * is spelled as it was before the field existed.
+ * a node no objective reaches.
  */
-side?: Side | null,
+side: Side | null,
 /**
  * Which judgements the node takes, as its side and what it lists
  * decide: present exactly when a record can be made on the node as the
- * argument stands, in a project of format 2. Left out of the JSON for a
- * node that takes no record — blocked, or on neither side — and for
- * every node of a project of format 1.
+ * argument stands. Left out of the JSON for a node that takes no record
+ * — blocked, or on neither side.
  */
 situation?: Situation,
 /**
- * Why the evidence of a bind of a project of format 2 is not there:
+ * Why the evidence of a bind is not there:
  * its evidence is not imported, or is on veriq, which is not evaluated
  * yet. Such a bind is hashed with its reference, takes a hold, an
  * abstain and, on the con side, a dismissal, and no accept or
@@ -86,14 +83,13 @@ without_evidence?: BlockedReason,
 /**
  * The holds in force on the node, in the order they were recorded:
  * those placed on it, and those that came to it from a node that is
- * gone. Left out of the JSON for a project of format 1, which has no
- * holds.
+ * gone.
  */
-holds?: Array<HoldData>,
+holds: Array<HoldData>,
 /**
  * The judgement the page's reviewer has recorded on the node as it
- * reads now. Left out when they have recorded none, on a page read for
- * no reviewer, and for a project of format 1.
+ * reads now. Left out when they have recorded none, and on a page read
+ * for no reviewer.
  */
 own?: OwnJudgement,
 /**

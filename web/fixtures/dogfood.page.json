@@ -69,6 +69,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -106,6 +107,7 @@
         "description": "Forging an approval record's approver is detected by verifying the record's signature (SSH signature (sshsig / ed25519))",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M7",
           "until_comment": null,
@@ -150,6 +152,7 @@
         "description": "Approvers follow the norm: when a judgement required reading the subtree, either decline, or demand a revision that promotes what was learned into the children's contracts",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -187,6 +190,7 @@
         "description": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the boundary bind approver as the total assumption set",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M8",
           "until_comment": null,
@@ -231,6 +235,7 @@
         "description": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as a bind approval",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -297,6 +302,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -351,6 +357,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -405,6 +412,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -442,6 +450,7 @@
         "description": "eval's input is repository content only; the result for a given commit is identical regardless of execution environment or time",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M3",
           "until_comment": null,
@@ -486,6 +495,7 @@
         "description": "The repository hosting infrastructure (git history and the CI execution environment) is not controlled by an attacker",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -520,6 +530,7 @@
           "comment": null
         },
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -557,6 +568,7 @@
         "description": "IDs and tags are not part of the contract: what an approver judged is the content, not its name",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -621,6 +633,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -681,6 +694,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -718,6 +732,7 @@
         "description": "The three labels approve / decline / cannot-take-responsibility express, without excess or gaps, the judgement states an approver can take:\n\n- **approve**: take it on (optionally reserved with an approver-side `until:<phase>`)\n- **decline**: refuse; a veto, with a reason comment required\n- **cannot-take-responsibility**: cannot take this on personally; a delegate may be named",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -755,6 +770,7 @@
         "description": "The LLM lint returns decline when the parent claim does not follow from the children's contracts, or when wording presupposes knowledge outside the local view",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M9",
           "until_comment": null,
@@ -799,6 +815,7 @@
         "description": "Every approval record is bound solely to a hash computed from the target's local view (its own description and those of its direct children) and does not depend on anything at grandchild depth or below",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M3",
           "until_comment": "bind to the scenario test: approve, edit a grandchild, stays fresh",
@@ -845,6 +862,7 @@
         "description": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M2",
           "until_comment": "bind to the hash v1 golden vectors and proptests (first CI bind target)",
@@ -889,6 +907,7 @@
         "description": "Deleting or rewriting approval records (including suppressing a decline) is detected by reconciliation against the anchoring",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M7",
           "until_comment": null,
@@ -933,6 +952,7 @@
         "description": "Which targets need how many approvals from whom is defined by policy text in the repository, and changes to approval criteria go through PR review",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M3",
           "until_comment": null,
@@ -977,6 +997,7 @@
         "description": "An approver is presented with only the unapproved or stale local views the policy demands of them, together with a diff against the local view they last approved",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M4",
           "until_comment": null,
@@ -1056,6 +1077,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -1110,6 +1132,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -1158,6 +1181,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -1218,6 +1242,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -1255,6 +1280,7 @@
         "description": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human approval",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M8",
           "until_comment": null,
@@ -1299,6 +1325,7 @@
         "description": "A decision made in the browser names the view hash that was displayed, and is recorded only if that is still the target's current hash",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M4",
           "until_comment": null,
@@ -1343,6 +1370,7 @@
         "description": "The approver and the key id of a decision made in the browser are fixed when the server starts; no request can choose or change them",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M4",
           "until_comment": null,
@@ -1387,6 +1415,7 @@
         "description": "A server that records decisions listens on a loopback address only and accepts a decision only from a page it served for that run",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M4",
           "until_comment": null,
@@ -1431,6 +1460,7 @@
         "description": "The Web UI offers a decision only under a target's whole local view, shown without any interaction and with nothing deeper; only the exact spacing of a description is read in its source",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M4",
           "until_comment": null,
@@ -1550,6 +1580,9 @@
       }
     ]
   },
+  "unregistered": [],
+  "uncovered": [],
+  "failing_holds": [],
   "warnings": [],
   "deadlines": {
     "offered": [

@@ -230,7 +230,7 @@ fn a_twin_written_after_a_hold_is_found_and_covered_by_a_hold_of_the_session() {
         Some(format!("covers {hold} on structure:right").as_str())
     );
     assert_eq!(uncovered(&storage), []);
-    assert_eq!(page(&storage).get("uncovered"), None);
+    assert_eq!(page(&storage)["uncovered"], serde_json::json!([]));
     assert_eq!(
         apply(&storage, "carol", Operation::Cover, 3).expect("nothing to cover"),
         []

@@ -29,7 +29,6 @@ use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
 use crate::record::v2::{Label, Record, RecordId, same_name};
-use crate::review::EndedBy;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
 /// The current argument as a hold is placed in it: which ids exist, what
@@ -588,7 +587,6 @@ impl Counting<'_> {
             return Ok(Standing::Stopped {
                 by: names(holds.iter().copied()),
                 reasons: holds.into_iter().map(on_hold).collect(),
-                ended_by: EndedBy::Release,
                 expired: expired_deadline(node, self.phases)?,
             });
         }
@@ -651,18 +649,6 @@ impl Counting<'_> {
     /// hash. Empty when nobody does.
     pub(crate) fn held_by(&self, node: &ViewNode) -> Vec<String> {
         names(self.holds_on(node))
-    }
-
-    /// Whether `reviewer` has judged `node` at `hash`. The reviewer is the
-    /// approver a review session names itself as, which is an unsigned name.
-    pub(crate) fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool {
-        self.records.iter().any(|record| {
-            is_judgement(record)
-                && of_a_session(record)
-                && same_name(record.approver(), reviewer)
-                && record.target().kind() == node.mode
-                && record.view_hash() == hash
-        })
     }
 
     /// Whether a hold is in force on `node` that `reviewer` has yet to deal

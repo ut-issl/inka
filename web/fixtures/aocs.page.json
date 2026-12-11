@@ -39,6 +39,7 @@
           "comment": null
         },
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -106,6 +107,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -147,6 +149,7 @@
           "comment": null
         },
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -191,6 +194,7 @@
           "comment": null
         },
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -235,6 +239,7 @@
           "comment": null
         },
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -300,6 +305,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -338,6 +344,7 @@
         "description": "The disturbance torque model (gravity gradient, aerodynamic, solar radiation pressure, residual magnetic moment) envelopes the disturbances actually acting in the target orbit (500-600 km altitude)",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -375,6 +382,7 @@
         "description": "The detection conditions and transition sequence for attitude anomalies (rate exceedance, loss of attitude determination, wheel failure) guarantee safe-mode arrival within 10 min of detection",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "FM",
           "until_comment": null,
@@ -419,6 +427,7 @@
         "description": "The inertia tensor and mass properties used for control design deviate from the real vehicle within the control system's stability margins",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "FM",
           "until_comment": "promote to a veriq verification once the mass-properties test has measured the real vehicle",
@@ -486,6 +495,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -523,6 +533,7 @@
         "description": "The magnetorquer dipole moment provides sufficient control torque for B-dot control across the geomagnetic field strengths of the target orbit (500-600 km altitude)",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "FM",
           "until_comment": null,
@@ -604,6 +615,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -641,6 +653,7 @@
         "description": "The rate information required for detumbling remains available under gyro failure, from redundant sensing including estimation with coarse sun sensors and magnetometers",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -703,6 +716,7 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -740,6 +754,7 @@
         "description": "In the safe-mode configuration (all mission equipment off, sun angle within 30 deg), generated power exceeds the configuration's consumption under all orbit conditions including eclipse",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -781,6 +796,7 @@
           "comment": null
         },
         "children": null,
+        "defeaters": null,
         "deadline": null
       },
       "side": "pro",
@@ -821,6 +837,7 @@
         "description": "Periodic magnetorquer unloading has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "FM",
           "until_comment": null,
@@ -903,6 +920,9 @@
       }
     ]
   },
+  "unregistered": [],
+  "uncovered": [],
+  "failing_holds": [],
   "warnings": [],
   "deadlines": {
     "offered": [

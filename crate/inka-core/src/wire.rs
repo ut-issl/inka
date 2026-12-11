@@ -29,7 +29,6 @@ use crate::graph::Side;
 use crate::hash::{StoredEntry, StoredView, ViewHash};
 use crate::lines::LineDifference;
 use crate::local::LocalContent;
-use crate::manifest::Format;
 use crate::record::Timestamp;
 use crate::record::v2::{Frontend, Label, RecordId};
 use crate::recording::Refusal;
@@ -81,37 +80,23 @@ pub struct Snapshot {
     pub queue: QueueData,
     /// The defeaters of the source that are not registered: no hold names
     /// them (`spec.md`, Sides). A review session registers them when it
-    /// starts; until then `inka check` fails on them. `None`, and left out of
-    /// the JSON, when there is none, as for every project of format 1.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub unregistered: Option<Vec<String>>,
+    /// starts; until then `inka check` fails on them.
+    pub unregistered: Vec<String>,
     /// The places a hold stands on by its text and does not reach: a node
     /// that came to share its text after it was placed, under a node no
     /// record of it names (`spec.md`, Recording). A review session covers
-    /// them when it starts; until then `inka check` fails on them. `None`,
-    /// and left out of the JSON, when there is none, as for every project
-    /// of format 1.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub uncovered: Option<Vec<UncoveredPlace>>,
+    /// them when it starts; until then `inka check` fails on them.
+    pub uncovered: Vec<UncoveredPlace>,
     /// The holds that fail the overall result though no node is theirs to
     /// fail: each is in force on no node, or a path of its climb was lost.
     /// `inka eval` fails for them, and no target in the queue shows them, so
-    /// a review is told of them here. `None`, and left out of the JSON, when
-    /// there is none, as for every project of format 1, whose page is
-    /// spelled as it was before the field existed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub failing_holds: Option<Vec<FailingHold>>,
+    /// a review is told of them here.
+    pub failing_holds: Vec<FailingHold>,
     /// Suspicions raised while loading; the argument stands despite them.
     pub warnings: Vec<Finding>,
     /// The phases the `until:` of a defeater written from a review may
-    /// name, and those it may not. Only a project of format 2 has them: the
-    /// key is left out of the JSON for a project of format 1.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub deadlines: Option<Deadlines>,
+    /// name, and those it may not.
+    pub deadlines: Deadlines,
 }
 
 /// The phases a new defeater's `until:` may name, as `inka review` offers
@@ -254,21 +239,16 @@ pub struct NodeData {
     /// approval of it binds to.
     pub local: LocalContent,
     /// The side of the argument the node is on: `pro`, `con`, or `null` for
-    /// a node no objective reaches. Only a project of format 2 has sides:
-    /// the key is left out of the JSON for a project of format 1, whose page
-    /// is spelled as it was before the field existed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub side: Option<Option<Side>>,
+    /// a node no objective reaches.
+    pub side: Option<Side>,
     /// Which judgements the node takes, as its side and what it lists
     /// decide: present exactly when a record can be made on the node as the
-    /// argument stands, in a project of format 2. Left out of the JSON for a
-    /// node that takes no record — blocked, or on neither side — and for
-    /// every node of a project of format 1.
+    /// argument stands. Left out of the JSON for a node that takes no record
+    /// — blocked, or on neither side.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub situation: Option<Situation>,
-    /// Why the evidence of a bind of a project of format 2 is not there:
+    /// Why the evidence of a bind is not there:
     /// its evidence is not imported, or is on veriq, which is not evaluated
     /// yet. Such a bind is hashed with its reference, takes a hold, an
     /// abstain and, on the con side, a dismissal, and no accept or
@@ -278,14 +258,11 @@ pub struct NodeData {
     pub without_evidence: Option<BlockedReason>,
     /// The holds in force on the node, in the order they were recorded:
     /// those placed on it, and those that came to it from a node that is
-    /// gone. Left out of the JSON for a project of format 1, which has no
-    /// holds.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub holds: Option<Vec<HoldData>>,
+    /// gone.
+    pub holds: Vec<HoldData>,
     /// The judgement the page's reviewer has recorded on the node as it
-    /// reads now. Left out when they have recorded none, on a page read for
-    /// no reviewer, and for a project of format 1.
+    /// reads now. Left out when they have recorded none, and on a page read
+    /// for no reviewer.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub own: Option<OwnJudgement>,
@@ -492,16 +469,7 @@ pub enum ReviewState {
     /// Approvals cover the current content, but none is the reviewer's own.
     /// Only a page read for a reviewer carries it.
     ApprovedByOthers { approvers: Vec<String> },
-    /// A decline vetoes the current content: format 1 only. `ended_by` says
-    /// what ends it. `undecided` says whether the page's reviewer has yet
-    /// to judge that content and may still do so; otherwise the state is
-    /// shown for information.
-    Declined {
-        by: Vec<String>,
-        ended_by: EndedBy,
-        undecided: bool,
-    },
-    /// A hold is in force on the node: format 2 only. A release ends it;
+    /// A hold is in force on the node. A release ends it;
     /// neither an approval nor an edit does, and no approval is offered
     /// while it is in force. `undecided` says whether the page's reviewer
     /// has yet to deal with a hold on the node; otherwise the state is
@@ -517,16 +485,6 @@ pub enum ReviewState {
     },
 }
 
-/// What ends a decline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum EndedBy {
-    /// A decline is on the content it was made on: an edit of the target
-    /// leaves it behind, and so does retracting it.
-    EditOrRetraction,
-}
-
 /// The states the queue is grouped by, in the order it lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -535,7 +493,6 @@ pub enum ReviewGroup {
     Unapproved,
     Stale,
     ApprovedByOthers,
-    Declined,
     OnHold,
     Blocked,
 }
@@ -548,7 +505,6 @@ impl ReviewState {
             ReviewState::Unapproved => ReviewGroup::Unapproved,
             ReviewState::Stale { .. } => ReviewGroup::Stale,
             ReviewState::ApprovedByOthers { .. } => ReviewGroup::ApprovedByOthers,
-            ReviewState::Declined { .. } => ReviewGroup::Declined,
             ReviewState::OnHold { .. } => ReviewGroup::OnHold,
             ReviewState::Blocked { .. } => ReviewGroup::Blocked,
         }
@@ -630,7 +586,6 @@ pub struct Session {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ReviewerSession {
     pub approver: String,
-    pub key_id: String,
     /// Proof that a request comes from a page this server served for this
     /// run; sent back with every decision.
     pub token: String,
@@ -649,13 +604,11 @@ pub struct DecisionRequest {
     /// decision is recorded only if this is still the target's current
     /// hash. `null` exactly when `target` is.
     pub view_hash: Option<String>,
-    /// The side `target` was shown on, in a project of format 2: `pro` or
-    /// `con`. The decision is recorded only if the target is still on it:
-    /// the view hash does not cover the side, and the side decides whether
-    /// an approval is an accept or a resolved. A decision on a node of a
-    /// project of format 2 states it, and is refused without it. A project
-    /// of format 1 has no sides: there it is left out, and is refused when
-    /// it is given. A decision about a hold never carries it.
+    /// The side `target` was shown on: `pro` or `con`. The decision is
+    /// recorded only if the target is still on it: the view hash does not
+    /// cover the side, and the side decides whether an approval is an
+    /// accept or a resolved. A decision on a node states it, and is refused
+    /// without it. A decision about a hold never carries it.
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub side: Option<Side>,
@@ -760,12 +713,9 @@ pub enum DecisionResponse {
     /// The records of the decision were appended.
     Recorded {
         /// The identifiers of the records written, in the order they were
-        /// written, in a project of format 2: a hold placed now can be told
-        /// from one that was there before. Left out for a project of format
-        /// 1, whose answer is spelled as it was.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional))]
-        records: Option<Vec<String>>,
+        /// written: a hold placed now can be told from one that was there
+        /// before.
+        records: Vec<String>,
         /// The defeaters written into the argument, `<kind>:<id>`: the one a
         /// Raise wrote. Left out for every other decision.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -795,8 +745,8 @@ pub enum DecisionResponse {
     Failed {
         message: String,
         /// What a write of a defeater that failed part-way has left behind
-        /// and what to do, as `inka review` says it: in a project of format
-        /// 2, when not all of the write was put back. Left out otherwise.
+        /// and what to do, as `inka review` says it, when not all of the
+        /// write was put back. Left out otherwise.
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(optional))]
         note: Option<String>,
@@ -901,12 +851,10 @@ pub fn decide_with<S: Storage>(
         Ok(written) => DecisionResponse::Recorded {
             defeaters: raised.map(|id| vec![format!("{}:{id}", Mode::Fiat.name())]),
             records: match written {
-                records::Records::V2(written) => Some(
-                    written
-                        .iter()
-                        .map(|record| record.id().to_string())
-                        .collect(),
-                ),
+                records::Records::V2(written) => written
+                    .iter()
+                    .map(|record| record.id().to_string())
+                    .collect(),
             },
         },
         Err(
@@ -1141,13 +1089,13 @@ pub(crate) fn snapshot(
                 status,
                 review: review.get(node.id.as_str()).cloned(),
                 local: LocalContent::of(view, node),
-                side: (view.format == Format::V2).then_some(node.side),
-                situation: (view.format == Format::V2 && takes_record.contains(node.id.as_str()))
+                side: node.side,
+                situation: takes_record
+                    .contains(node.id.as_str())
                     .then(|| situation_of(node, without.is_some()))
                     .flatten(),
                 without_evidence: without,
-                holds: (view.format == Format::V2)
-                    .then(|| holds_on(&node.id, view_hash, evaluation, reviewed)),
+                holds: holds_on(&node.id, view_hash, evaluation, reviewed),
                 view_hash,
                 own: reviewed.own.get(&node.id).cloned(),
                 approved_before: reviewed.approved_before.get(&node.id).cloned(),
@@ -1168,25 +1116,21 @@ pub(crate) fn snapshot(
             .map(|&index| view.nodes[index].id.clone())
             .collect(),
         queue: queue_data(queue),
-        unregistered: Some(reviewed.unregistered.clone()).filter(|ids| !ids.is_empty()),
-        uncovered: Some(
-            reviewed
-                .uncovered
-                .iter()
-                .zip(&reviewed.not_stored)
-                .map(|(gap, &text_not_stored)| UncoveredPlace {
-                    hold: gap.hold.to_string(),
-                    node: format!("{}:{}", gap.kind.name(), gap.node),
-                    listers: gap.listers.clone(),
-                    text_not_stored,
-                })
-                .collect::<Vec<_>>(),
-        )
-        .filter(|places| !places.is_empty()),
-        failing_holds: Some(failing_holds(view, evaluation, reviewed, targets))
-            .filter(|holds| !holds.is_empty()),
+        unregistered: reviewed.unregistered.clone(),
+        uncovered: reviewed
+            .uncovered
+            .iter()
+            .zip(&reviewed.not_stored)
+            .map(|(gap, &text_not_stored)| UncoveredPlace {
+                hold: gap.hold.to_string(),
+                node: format!("{}:{}", gap.kind.name(), gap.node),
+                listers: gap.listers.clone(),
+                text_not_stored,
+            })
+            .collect(),
+        failing_holds: failing_holds(view, evaluation, reviewed, targets),
         warnings: warning_findings(source_map, warnings),
-        deadlines: (view.format == Format::V2).then(|| Deadlines::of(&argument.manifest.phases)),
+        deadlines: Deadlines::of(&argument.manifest.phases),
     }
 }
 
@@ -1320,11 +1264,6 @@ fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
             QueueState::ApprovedByOthers { approvers } => ReviewState::ApprovedByOthers {
                 approvers: approvers.clone(),
             },
-            QueueState::Declined { by, undecided } => ReviewState::Declined {
-                by: by.clone(),
-                ended_by: EndedBy::EditOrRetraction,
-                undecided: *undecided,
-            },
             QueueState::OnHold { by, undecided } => ReviewState::OnHold {
                 by: by.clone(),
                 undecided: *undecided,
@@ -1355,7 +1294,6 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
                         QueueState::Missing => ReviewGroup::Unapproved,
                         QueueState::Stale { .. } => ReviewGroup::Stale,
                         QueueState::ApprovedByOthers { .. } => ReviewGroup::ApprovedByOthers,
-                        QueueState::Declined { .. } => ReviewGroup::Declined,
                         QueueState::OnHold { .. } => ReviewGroup::OnHold,
                     }
             })
@@ -1369,7 +1307,6 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
             ReviewGroup::ApprovedByOthers,
             of(ReviewGroup::ApprovedByOthers),
         ),
-        (ReviewGroup::Declined, of(ReviewGroup::Declined)),
         (ReviewGroup::OnHold, of(ReviewGroup::OnHold)),
         (
             ReviewGroup::Blocked,

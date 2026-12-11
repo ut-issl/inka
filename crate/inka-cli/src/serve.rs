@@ -273,9 +273,6 @@ impl Recording {
     fn session(&self) -> ReviewerSession {
         ReviewerSession {
             approver: self.approver.clone(),
-            // An unsigned record names no key: the session's is the
-            // approver's name, as the page has always been told.
-            key_id: self.approver.clone(),
             token: self.token.clone(),
         }
     }
@@ -1035,7 +1032,7 @@ mod tests {
         let session: serde_json::Value =
             serde_json::from_str(&body_of(response).await).expect("the session is JSON");
         assert_eq!(session["reviewer"]["approver"], "iwata");
-        assert_eq!(session["reviewer"]["key_id"], "iwata");
+        assert_eq!(session["reviewer"].get("key_id"), None);
         assert_eq!(session["reviewer"]["token"], TOKEN);
     }
 
@@ -1932,7 +1929,6 @@ mod tests {
 
         assert_eq!(first.token.len(), 64);
         assert_ne!(first.token, second.token);
-        assert_eq!(first.session().key_id, "iwata");
     }
 
     #[tokio::test]
