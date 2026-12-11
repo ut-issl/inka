@@ -1,7 +1,7 @@
 # inka — Web UI
 
 Invariants the Web UI holds. It is one application with two surfaces, built on the same shared model as every
-other output: a **review surface**, where an approver walks the review queue and records decisions as
+other output: a **review surface**, where an reviewer walks the review queue and records decisions as
 `inka review` does, and a **graph surface**, where the whole argument is explored.
 Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/web-ui/).
 
@@ -119,7 +119,7 @@ The local view is the unit both surfaces present a node in. It is what an accept
   so first.
 - The count `inka eval` prints — established nodes out of all nodes — is always visible.
 - The review queue's states (not accepted, changed since accepted, accepted by others, on hold, blocked) are the
-  same validity function read from the approver's side, so a node's status and its place in the queue never
+  same validity function read from the reviewer's side, so a node's status and its place in the queue never
   disagree.
 
 ## Contract text
@@ -166,7 +166,7 @@ The local view is the unit both surfaces present a node in. It is what an accept
   leaves the page in hand on screen, says so in one line with why, and the next focus reads it again. When the
   reading before an accept or a resolved fails, nothing is recorded, the page says so, and the judgement is
   offered again.
-- A server started without an approver shows everything a recording one shows and offers no operation, and
+- A server started without an reviewer shows everything a recording one shows and offers no operation, and
   says in one sentence that it was started without `--as`.
 - The defeaters of the source that no hold registers yet are named on the page, with what registers them: a
   review session, when it starts.
@@ -277,11 +277,11 @@ say: the page carries it for every node a record can be made on.
 A decision recorded in the browser is the record `inka review` writes: the same fields, the same file, made by
 the same code. Only the `frontend` field tells them apart, and it is there to do so (`spec.md`, Identity).
 
-- **Who records.** Under `inka serve`, the approver is fixed when the server starts: the approver of the
+- **Who records.** Under `inka serve`, the reviewer is fixed when the server starts: the reviewer of the
   certificate on the device, or, with no valid certificate, the name given with `--as`, whose records are
-  unsigned. Opened directly in a browser, the approver is the account that logged in, and every record is
+  unsigned. Opened directly in a browser, the reviewer is the account that logged in, and every record is
   signed; a visitor who has not logged in gets a read-only page. The page shows who it records as at all times,
-  by display name with the approver name beside it, and cannot choose or change it.
+  by display name with the reviewer name beside it, and cannot choose or change it.
 - **Not verified is said.** A judgement from an unsigned record is marked as not verified wherever it is shown,
   and every judgement is shown with the front end it was made in. A record the policy does not count is listed
   as such, with the reason. This comes with signed records: until a record can be signed, every record is
@@ -309,7 +309,7 @@ the same code. Only the `frontend` field tells them apart, and it is there to do
 ## Raising a defeater
 
 Raise defeater, Answer defeater and Turn into defeater write to the argument, under the same conditions as a
-decision: the same approver, and a current view of the block being written next to.
+decision: the same reviewer, and a current view of the block being written next to.
 
 - The new defeater is written directly after the block it argues against, and its id is added to that block's
   `defeaters:`. Nothing else in the source changes, and the result is in the canonical layout.
@@ -371,8 +371,8 @@ with GitHub.
 - **Not onto a branch that moved.** If the branch has advanced past the commit that was read, nothing is
   committed: the page reads the latest content and shows which held judgements are on targets whose content
   changed.
-- **One open pull request per approver.** Of the pull requests made by sending from `main`, at most one per
-  approver is open; a later sending adds a commit to it. Records are appended to one file per approver, so two
+- **One open pull request per reviewer.** Of the pull requests made by sending from `main`, at most one per
+  reviewer is open; a later sending adds a commit to it. Records are appended to one file per reviewer, so two
   such pull requests would always conflict.
 - **Provided by the inka project.** The inka project provides one set of the application, the login function
   and the GitHub App, and a project uses that set. Running a set of one's own is not offered: the login

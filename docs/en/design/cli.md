@@ -19,7 +19,7 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 
 ## One decision on the command line
 
-`inka review --as <approver>` with the flag of a decision records that one decision and exits. No page is
+`inka review --as <reviewer>` with the flag of a decision records that one decision and exits. No page is
 shown for it, and the record says so: its `frontend` is `review-args`, the value of the one front end in
 which a record can be made without a person looking at a page (`spec.md`, Identity).
 
@@ -57,7 +57,7 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   imported, and `shown` is on the pro side `` — or `is no bind`, or `has its evidence`.
 - A comment the rules require is asked for by the rules, not by the parser: `--hold`, `--release` or
   `--dismiss` without `--comment` is refused with the rule's sentence and exits with 1, like every other
-  refusal. So is any further record on a target the approver has already judged: a decision can be changed,
+  refusal. So is any further record on a target the reviewer has already judged: a decision can be changed,
   and the reason is kept.
 
 ### Naming a hold
@@ -75,7 +75,7 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 - One line for each record written, on standard output:
   `recorded <label> of <kind>:<id> in <store>/<file>.jsonl`. The file is the one the record is in, which may
-  spell the approver's name in another case than it was given in (`spec.md`, Records).
+  spell the reviewer's name in another case than it was given in (`spec.md`, Records).
 - A record about a hold names the hold, and in brackets what the hold was placed on:
   `recorded release of <hold> (on <kind>:<id>) in <store>/<file>.jsonl`. An abstain on a hold reads the same
   way, with `abstain`.
@@ -108,13 +108,13 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 ## The interactive walk
 
-`inka review --as <approver>` with no flag of a decision walks the review on a terminal. A record made in it
+`inka review --as <reviewer>` with no flag of a decision walks the review on a terminal. A record made in it
 has the `frontend` value `review`.
 
 ### When a session starts
 
 - A session writes, before anything is shown, a hold on every defeater of the source that is not registered
-  (`spec.md`, Sides), under the approver of the session, with the comment `registered from source`, and prints
+  (`spec.md`, Sides), under the reviewer of the session, with the comment `registered from source`, and prints
   a line for each: `registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl`. All of
   them are written together or not at all. A session started again writes nothing more.
 - Each defeater that is not registered gets a hold of its own, also when two of them have the same kind and
@@ -131,7 +131,7 @@ has the `frontend` value `review`.
   server that cannot listen registers nothing. Started read-only it writes nothing and warns of the
   defeaters that are not registered.
 - After the registrations, a session covers each place a hold stands on, by its text or by its id after an
-  edit, and does not reach (`spec.md`, Recording): a hold on the node, under the approver of the session, with the comment
+  edit, and does not reach (`spec.md`, Recording): a hold on the node, under the reviewer of the session, with the comment
   `covers <hold> on <lister>`, and a line for each:
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`.
   All of them are written together or not at all, and a session started again writes nothing more.
@@ -412,7 +412,7 @@ names them all.
 | `id` | The identifier of the hold record, `sha256:` and 64 hex digits, which a release names it by |
 | `target` | What it was placed on when it was recorded, `<kind>:<id>` |
 | `view_hash` | The hash of the local view it was placed on |
-| `approver` | Who placed it |
+| `approver` | The reviewer who placed it |
 | `comment` | Why: the reviewer's instruction to the author of the argument |
 | `tags` | The tags the node carried when the hold was recorded |
 | `in_force_on` | The ids of the nodes it is in force on now, in the order of the argument; empty when there is none |

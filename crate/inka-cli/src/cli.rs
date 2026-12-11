@@ -76,8 +76,8 @@ pub enum Command {
         /// directory.
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Who is reviewing; records append to `records/<approver>.jsonl`.
-        #[arg(long = "as", value_name = "APPROVER")]
+        /// Who is reviewing; records append to `records/<reviewer>.jsonl`.
+        #[arg(long = "as", value_name = "REVIEWER")]
         approver: String,
         /// Show the review queue and exit.
         #[arg(long, conflicts_with_all = ["target", "decision", "on", "to", "comment"])]
@@ -131,10 +131,10 @@ pub enum Command {
         /// embedded in this binary.
         #[arg(long)]
         assets: Option<PathBuf>,
-        /// Record decisions made in the browser as this approver, appending to
-        /// `records/<approver>.jsonl`. Without it the server is read-only.
+        /// Record decisions made in the browser as this reviewer, appending to
+        /// `records/<reviewer>.jsonl`. Without it the server is read-only.
         /// A recording server listens on a loopback address only.
-        #[arg(long = "as", value_name = "APPROVER", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        #[arg(long = "as", value_name = "REVIEWER", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         approver: Option<String>,
     },
 }

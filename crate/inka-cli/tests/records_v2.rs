@@ -148,7 +148,7 @@ fn an_email_address_given_with_as_is_an_approver() {
     approve(dir.path(), "../alice", "leaf")
         .failure()
         .stderr(predicate::str::contains(
-            "approver `../alice` cannot name a record file: it contains `/`",
+            "reviewer `../alice` cannot name a record file: it contains `/`",
         ));
 }
 
