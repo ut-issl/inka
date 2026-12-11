@@ -34,7 +34,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::argument::Argument;
-use crate::counting::{Current, place, same_approver};
+use crate::counting::{Current, held_nodes, place, same_approver};
 use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
@@ -43,7 +43,7 @@ use crate::manifest::Format;
 use crate::record::v2::{Label, Record, RecordFields, RecordId};
 use crate::record::{Target, Timestamp};
 use crate::records;
-use crate::review::{DecideError, Reviewer, ancestors, current_local};
+use crate::review::{DecideError, Reviewer, ancestors_of, current_local};
 use crate::storage::{Pinned, Storage};
 use crate::view::{ArgumentView, Mode, ViewNode};
 
@@ -476,17 +476,11 @@ pub fn unregistered(
             let of_it: Vec<&&Record> = holds
                 .iter()
                 .filter(|hold| {
-                    hold.target().id() == node.id
+                    held_nodes(hold).contains(node.id.as_str())
                         || (hold.target().kind() == node.mode && hold.view_hash() == hash)
                 })
                 .collect();
-            let names = |lister: &str| {
-                of_it.iter().any(|hold| {
-                    hold.ancestors()
-                        .iter()
-                        .any(|[from, to]| from == lister && to == hold.target().id())
-                })
-            };
+            let names = |lister: &str| of_it.iter().any(|hold| names_lister(hold, lister));
             view.edges
                 .iter()
                 .filter(|edge| edge.child == node.id)
@@ -570,13 +564,7 @@ pub fn uncovered(
         if of_text.iter().all(|hold| place(hold, &current).fails()) {
             continue;
         }
-        let names = |lister: &str| {
-            of_text.iter().any(|hold| {
-                hold.ancestors()
-                    .iter()
-                    .any(|[from, to]| from == lister && to == hold.target().id())
-            })
-        };
+        let names = |lister: &str| of_text.iter().any(|hold| names_lister(hold, lister));
         let mut listers: Vec<String> = Vec::new();
         for edge in view.edges.iter().filter(|edge| edge.child == node.id) {
             let Some(lister) = view.node(&edge.parent) else {
@@ -597,6 +585,16 @@ pub fn uncovered(
         }
     }
     found
+}
+
+/// Whether `hold` records the edge from `lister` to a node it is for
+/// ([`held_nodes`]): the first step of its recorded ancestry from that
+/// node, which a climb takes when the node is gone.
+fn names_lister(hold: &Record, lister: &str) -> bool {
+    let starts = held_nodes(hold);
+    hold.ancestors()
+        .iter()
+        .any(|[from, to]| from == lister && starts.contains(to.as_str()))
 }
 
 /// The comment of the hold a session places to cover `gap`: which hold it
@@ -848,13 +846,7 @@ impl<S> State<'_, S> {
             if !is_twin {
                 continue;
             }
-            let named = |lister: &str| {
-                holds.iter().any(|hold| {
-                    hold.ancestors()
-                        .iter()
-                        .any(|[from, to]| from == lister && to == hold.target().id())
-                })
-            };
+            let named = |lister: &str| holds.iter().any(|hold| names_lister(hold, lister));
             let elsewhere = self
                 .view
                 .edges
@@ -1053,11 +1045,32 @@ impl<S> State<'_, S> {
         let mut views = Vec::new();
         let mut written: Vec<Record> = Vec::new();
         for gap in uncovered(self.view, self.evidence, &self.existing) {
-            let (record, stored) = self.judgement(
+            // The hold records the ancestry of every node of its text, not
+            // only the twin's: it is for each of them, and reaches each of
+            // their listers, so that a release of the hold it covers leaves
+            // no place for it to cover in turn.
+            let hash = self
+                .view
+                .node(&gap.node)
+                .and_then(|node| current_local(self.view, node, self.evidence).ok())
+                .map(|local| local.view_hash());
+            let of_text: Vec<&str> = self
+                .view
+                .nodes
+                .iter()
+                .filter(|node| node.mode == gap.kind && node.id != gap.node)
+                .filter(|node| {
+                    current_local(self.view, node, self.evidence)
+                        .is_ok_and(|local| Some(local.view_hash()) == hash)
+                })
+                .map(|node| node.id.as_str())
+                .collect();
+            let (record, stored) = self.judgement_reaching(
                 &gap.node,
                 Some(Label::Hold),
                 Some(covers(&gap)),
                 Expected::default(),
+                &of_text,
             )?;
             if !views.iter().any(|(hash, _)| *hash == record.view_hash()) {
                 views.push((record.view_hash(), stored));
@@ -1139,6 +1152,20 @@ impl<S> State<'_, S> {
         comment: Option<String>,
         expected: Expected,
     ) -> Result<(Record, crate::hash::StoredView), DecideError> {
+        self.judgement_reaching(target, label, comment, expected, &[])
+    }
+
+    /// [`State::judgement`], whose record also records the ancestry of each
+    /// node of `also`: a hold that is for those nodes as well
+    /// ([`held_nodes`]).
+    fn judgement_reaching(
+        &self,
+        target: &str,
+        label: Option<Label>,
+        comment: Option<String>,
+        expected: Expected,
+        also: &[&str],
+    ) -> Result<(Record, crate::hash::StoredView), DecideError> {
         let node = self.node(target)?;
         // What was shown is the hash and the side, both or neither. A side
         // alone says nothing of the text that was judged, and is not taken
@@ -1197,7 +1224,7 @@ impl<S> State<'_, S> {
             label,
             comment,
             re: None,
-            ancestors: ancestors(self.view, &node.id),
+            ancestors: ancestors_of(self.view, &[&[node.id.as_str()], also].concat()),
             tags: node.tags.clone(),
         })?;
         if matches!(label, Label::Accept | Label::Resolved) {

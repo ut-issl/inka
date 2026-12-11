@@ -158,10 +158,11 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   [Recording](#recording)): a defeater lives in the source, where it can be
   removed without a trace, so each one is mirrored by a record. A hold record
   that counts (see [Identity](#identity)), released or not, is a hold *of* a
-  defeater when it either is addressed to its id or holds a text whose kind
+  defeater when it either is for its id (see
+  [Evaluation semantics](#evaluation-semantics)) or holds a text whose kind
   and hash equal the defeater's. A defeater is registered when, for each node
-  that lists it now, some hold of it records the edge from that node to the
-  node the hold is addressed to. A rename that
+  that lists it now, some hold of it records the edge from that node to a
+  node the hold is for. A rename that
   leaves the text alone therefore keeps the registration, and a released hold
   stays released. A defeater whose id and text have both changed is a new
   defeater as far as the records can tell, and is registered again.
@@ -392,7 +393,9 @@ Limits:
   abstain declines to judge; required on a release, otherwise `null` unless the
   abstain is on a hold), `ancestors` (the edges above the target when the
   record was written: a list of `[lister, listed]` id pairs, from the nodes
-  that listed the target up to the roots), `tags` (the tags
+  that listed the target up to the roots; a hold that covers a place another
+  hold does not reach records the edges above every node of its text, see
+  [Recording](#recording)), `tags` (the tags
   the target carried then), `approver`, `timestamp` (RFC3339 UTC; eval reads
   it only to compare it with the validity of the record's certificate, never
   with a clock), `phase` (current phase at the time of the
@@ -494,11 +497,15 @@ UI alike.
   covered when a review session starts, in every front end. A *place* is a
   node of a side and a node that lists it. It is covered when an unreleased
   hold of the node's kind and view hash records the edge from that lister to
-  the node the hold is addressed to, as a registration is (see
-  [Sides](#sides)); a released hold covers nothing, since it lands nowhere.
-  For each node with a place that is not covered, the session writes a hold
-  addressed to that node, with the node's own `ancestors`, under the approver
-  of the session, with the comment `covers <hold> on <kind>:<id>`: the
+  a node the hold is for, as a registration is (see [Sides](#sides)); a
+  released hold covers nothing, since it lands nowhere. For each node with a
+  place that is not covered, the session writes a hold addressed to that
+  node, under the approver of the session, with the comment
+  `covers <hold> on <kind>:<id>`. Its `ancestors` are the edges above every
+  node of its kind and view hash, not that node's alone: the hold is *for*
+  each of those nodes (see [Evaluation semantics](#evaluation-semantics)),
+  so it reaches each of their listers at once, and a release of the hold it
+  covers leaves no place for it to cover in turn. The comment names the
   earliest unreleased hold of the text, and each lister it did not reach,
   separated by commas. It is a hold of its own: a release of the hold it covers
   does not end it, and it ends by its own release. While it stands it is in
@@ -724,12 +731,17 @@ record can be written.
 - A hold is in force from the record that places it until a release that
   refers to it, regardless of quorum. The nodes it is in force on are the
   following, taken together:
-  1. the *successors* of the held node: the node with the id the hold was
-     addressed to, whatever its text has become, and every node whose kind and
-     hash equal the held text;
+  1. the *successors* of the held nodes: each held node that exists,
+     whatever its text has become, and every node whose kind and hash equal
+     the held text. A hold is *for* its held nodes: the node it was addressed
+     to, and every node its `ancestors` name as listed and never as listing.
+     A record names only the node it is addressed to in this way, since its
+     ancestry is the edges above that node, except a hold that covers a place
+     another hold does not reach (see [Recording](#recording)), whose
+     ancestry is that of every node of its text;
   2. the nodes found by climbing the recorded `ancestors`, branch by branch.
-     Starting at the held node, for each node that listed it when the hold was
-     recorded: if that lister still exists and lists none of the held node's
+     Starting at each held node, for each node that listed it when the hold
+     was recorded: if that lister still exists and lists none of the
      successors, the hold is in force on the lister, and the branch ends; if
      the lister still exists and lists one, the branch ends with nothing
      added; if the lister is gone, the climb continues from it in the same

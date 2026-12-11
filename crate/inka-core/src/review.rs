@@ -693,6 +693,9 @@ pub(crate) struct Reviewed {
     pub hashes: HashMap<String, ViewHash>,
     /// The defeaters of the source that no hold registers, by id.
     pub unregistered: Vec<String>,
+    /// The places an unreleased hold stands on by its text and does not
+    /// reach.
+    pub uncovered: Vec<crate::recording::Uncovered>,
     /// The local view each unreleased hold was placed on, by the identifier
     /// of the hold: the view stored beside the records when the hold was
     /// written. A hold whose view is not stored, or is stored and cannot be
@@ -840,6 +843,7 @@ fn reviewed(
     };
     found.unregistered =
         crate::recording::unregistered(&argument.view, &argument.evidence, records);
+    found.uncovered = crate::recording::uncovered(&argument.view, &argument.evidence, records);
     let held = holds_by_id(records);
     for hold in &evaluation.holds {
         let Some(record) = held.get(&hold.id) else {
@@ -1168,16 +1172,18 @@ pub fn written_label(view: &ArgumentView, node: &ViewNode, decision: &Decision) 
     }
 }
 
-/// The edges above `id` in `view`: `[lister, listed]` id pairs, from the
-/// nodes that list `id` up to the roots.
+/// The edges above each of `ids` in `view`: `[lister, listed]` id pairs,
+/// from the nodes that list them up to the roots. A record's ancestry is
+/// that of the node it is addressed to; a hold that covers a place another
+/// hold does not reach records that of every node of its text.
 ///
-/// Nearest first: the edges into `id`, then the edges into the nodes that
-/// list it, and so on, each edge once, and the edges of one step sorted by
-/// lister and then listed. Edges of both lists are edges above a node.
-pub(crate) fn ancestors(view: &ArgumentView, id: &str) -> Vec<[String; 2]> {
+/// Nearest first: the edges into `ids`, then the edges into the nodes that
+/// list them, and so on, each edge once, and the edges of one step sorted
+/// by lister and then listed. Edges of both lists are edges above a node.
+pub(crate) fn ancestors_of(view: &ArgumentView, ids: &[&str]) -> Vec<[String; 2]> {
     let mut found: Vec<[String; 2]> = Vec::new();
-    let mut reached: HashSet<&str> = HashSet::from([id]);
-    let mut step: Vec<&str> = vec![id];
+    let mut reached: HashSet<&str> = ids.iter().copied().collect();
+    let mut step: Vec<&str> = ids.to_vec();
     while !step.is_empty() {
         let mut edges: Vec<(&str, &str)> = view
             .edges

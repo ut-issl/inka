@@ -1192,6 +1192,31 @@ describe('the review of a project of format 2', () => {
     expect(screen.getByRole('note')).toHaveTextContent('A defeater is not registered: doubt.')
   })
 
+  test('says which places a hold does not reach, and what covers them', () => {
+    const page = format2()
+    page.uncovered = [{ hold: 'sha256:aa', node: 'fiat:twin', listers: ['structure:right'] }]
+    // A read-only server: a recording one covers them as it starts.
+    renderAt('/review/leaf', page, false)
+
+    const note = screen.getByRole('note', { name: 'Places a hold does not reach' })
+    expect(note).toHaveTextContent('A hold does not reach a place its text stands')
+    expect(note).toHaveTextContent('hold sha256:aa does not cover fiat:twin under structure:right')
+
+    // A second page, without the key, adds no notice of its own.
+    renderAt('/review/leaf', format2(), false)
+    expect(screen.queryAllByRole('note', { name: 'Places a hold does not reach' })).toHaveLength(1)
+  })
+
+  test.each(PAYLOADS)('shows %s as text in the places a hold does not reach', (_name, payload) => {
+    const page = format2()
+    page.uncovered = [{ hold: payload, node: payload, listers: [payload, payload] }]
+    renderAt('/review/leaf', page, false)
+
+    const note = screen.getByRole('note', { name: 'Places a hold does not reach' })
+    expectInert(note)
+    expect(note.textContent).toContain(payload.split('\n')[0])
+  })
+
   test('shows what changed since the reviewer approved, line by line, below the local view', () => {
     const page = format2()
     find(page, 'leaf').changed_since_approved = {

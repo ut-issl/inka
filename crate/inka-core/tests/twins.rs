@@ -196,6 +196,16 @@ fn a_twin_written_after_a_hold_is_found_and_covered_by_a_hold_of_the_session() {
         }]
     );
 
+    // The page names it, as it names a defeater that is not registered.
+    assert_eq!(
+        page(&storage)["uncovered"],
+        serde_json::json!([{
+            "hold": hold.to_string(),
+            "node": "fiat:twin",
+            "listers": ["structure:right"],
+        }])
+    );
+
     // Act: a session of carol's covers it.
     let written = apply(&storage, "carol", Operation::Cover, 2).expect("covered");
 
@@ -207,17 +217,24 @@ fn a_twin_written_after_a_hold_is_found_and_covered_by_a_hold_of_the_session() {
     assert_eq!(cover.label(), Label::Hold);
     assert_eq!(cover.approver(), "carol");
     assert_eq!(cover.target().to_string(), "fiat:twin");
-    assert!(
-        cover
-            .ancestors()
-            .iter()
-            .any(|[from, to]| from == "right" && to == "twin")
-    );
+    // Its ancestry is that of every node of its text: the twin's, and the
+    // leaf's, so it is for both and reaches both their listers.
+    for edge in [["right", "twin"], ["left", "leaf"]] {
+        assert!(
+            cover
+                .ancestors()
+                .iter()
+                .any(|[from, to]| [from.as_str(), to.as_str()] == edge),
+            "{edge:?}: {:?}",
+            cover.ancestors()
+        );
+    }
     assert_eq!(
         cover.comment(),
         Some(format!("covers {hold} on structure:right").as_str())
     );
     assert_eq!(uncovered(&storage), []);
+    assert_eq!(page(&storage).get("uncovered"), None);
     assert_eq!(
         apply(&storage, "carol", Operation::Cover, 3).expect("nothing to cover"),
         []
@@ -286,13 +303,32 @@ fn releasing_the_covered_hold_leaves_the_hold_that_covers_it_in_force() {
     );
     assert_eq!(holds_on(&storage, "twin"), std::slice::from_ref(&covering));
     assert_eq!(holds_on(&storage, "leaf"), [covering]);
-    // Nothing is left to cover: the hold that stands is carol's, and it
-    // names the twin's lister. The leaf's lister is named by no hold in
-    // force now, so a session covers it in turn.
-    let left = uncovered(&storage);
-    assert_eq!(left.len(), 1, "{left:?}");
-    assert_eq!(left[0].node, "leaf");
-    assert_eq!(left[0].listers, ["structure:left"]);
+    // Nothing is left to cover: carol's hold names the listers of both
+    // nodes of its text, so a session writes no hold that covers hers.
+    assert_eq!(uncovered(&storage), []);
+    assert_eq!(
+        apply(&storage, "dave", Operation::Cover, 4).expect("nothing to cover"),
+        []
+    );
+
+    // And when the leaf is taken out, carol's hold lands on `left`, which
+    // listed it, as bob's would have.
+    storage.put(
+        source(),
+        argument(true)
+            .replace("supporters: leaf", "supporters: other")
+            .replace(
+                "fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n",
+                "",
+            ),
+    );
+    assert_eq!(
+        holds_on(&storage, "left"),
+        [(
+            "carol".to_owned(),
+            format!("covers {hold} on structure:right")
+        )]
+    );
 }
 
 #[test]
