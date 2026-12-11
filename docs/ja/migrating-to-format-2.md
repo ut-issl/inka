@@ -12,20 +12,26 @@ format 1 is no longer read: write `format = 2` in inka.toml, write `supporters:`
 
 ## 形式 1 のプロジェクト
 
-次の順で行う。`inka review` はマニフェストを読むので、マニフェストが形式 2 を指定してからでないと動かない。
+次の順で行う。`inka review` はマニフェストを読むので、マニフェストが形式 2 を指定し、ほかの版の inka を指定しなくなってからで
+ないと動かない。
 
-1. **形式を指定する。**
+1. **マニフェストが版を指定していれば、更新する。**
+   `[project] inka-version` で古いリリースを指定したマニフェストは、ほかの何かを読む前に、そのことで拒否される。
+   エラーは `the project uses inka <old>, and this is inka <new>: …` となる。
+   このキーを、動かす inka の版、つまり `inka --version` が表示するものに書き換える。
+   キーがないマニフェストは変えなくてよい。
+2. **形式を指定する。**
    `inka.toml` の `[project]` に `format = 2` と書く。
    キーがないマニフェストも形式 2 だが、指定しておけば、プロジェクトが何を前提にしているかが分かる。
-2. **リストの名前を変える。**
+3. **リストの名前を変える。**
    `argument/` の下のすべての `*.inka` で、`children:` を `supporters:` に書き換える。
    `children:` はいまは構文エラーなので、`inka fmt` では直せない。プロパティ名の置換で直せる。
    そのあと `inka check` が通るか、残っているものを示す。
-3. **defeater があれば登録する。**
+4. **defeater があれば登録する。**
    すでに `defeaters:` を書いているプロジェクトでは、最初の `inka review --as <reviewer>` か
    `inka serve --as <reviewer>` のセッションがそれらを登録する。
    それまでは、`inka check` がそれぞれで失敗する。
-4. **レビューし直す。**
+5. **レビューし直す。**
    `approvals/` の下の形式 1 のレコードは読まれない。
    そのハッシュは v1 のレイアウトのもので、形式 2 は計算しないので、引き継ぐことはできない。
    `inka review --as <reviewer>` で、`records/` の下にレコードを作り直す。walk はレビューの順に、すべての対象を示す。
@@ -34,10 +40,10 @@ format 1 is no longer read: write `format = 2` in inka.toml, write `supporters:`
    | 形式 1 | 形式 2 |
    | --- | --- |
    | `<node> --approve` | pro 側なら `<node> --accept`、con 側なら `<node> --resolved` |
-   | `<node> --decline --comment <text>` | `<node> --hold --comment <text>`。終わらせるのは `--release <hold>` |
+   | `<node> --decline --comment <text>` | `<node> --hold --comment <text>`。終えるのは `--release <hold> --comment <text>` |
    | `--key-id <id>` | なし。コマンドラインで作るレコードには署名がない |
 
-5. **`approvals/` を片付ける。**
+6. **`approvals/` を片付ける。**
    inka はこのディレクトリを読まず、言及もしない。
    削除してもよいし、形式 1 で承認されたものの履歴として残してもよい。どちらでも git の履歴には残る。
 
