@@ -561,3 +561,74 @@ fn a_rewrite_takes_the_lock_of_the_project_and_a_check_or_a_formatted_project_do
     assert!(!checked.path().join(".inka.lock").exists());
     assert!(!formatted.path().join(".inka.lock").exists());
 }
+
+const POLICY_UNFORMATTED: &str =
+    "// The policy.\n\nrole   lead {bob,alice}\naccept * { require: role(lead) }\n";
+const POLICY_FORMATTED: &str =
+    "// The policy.\n\nrole lead { bob, alice }\n\naccept * {\n    require: role(lead)\n}\n";
+
+#[test]
+fn check_lists_an_unformatted_policy_file_in_the_project_root() {
+    // Arrange
+    let dir = project(&[("done.inka", FORMATTED)]);
+    fs::write(dir.path().join("project.inkapolicy"), POLICY_UNFORMATTED).expect("write the policy");
+
+    // Act & Assert
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .failure()
+        .stdout(common::with_native_separators("./project.inkapolicy\n"))
+        .stderr("");
+    let after = fs::read_to_string(dir.path().join("project.inkapolicy")).expect("read back");
+    assert_eq!(after, POLICY_UNFORMATTED);
+}
+
+#[test]
+fn fmt_lays_out_a_policy_file_keeping_its_order_and_comments() {
+    // Arrange
+    let dir = project(&[("done.inka", FORMATTED)]);
+    fs::write(dir.path().join("project.inkapolicy"), POLICY_UNFORMATTED).expect("write the policy");
+
+    // Act
+    inka()
+        .arg("fmt")
+        .arg(dir.path())
+        .assert()
+        .success()
+        .stdout("")
+        .stderr("");
+
+    // Assert
+    let after = fs::read_to_string(dir.path().join("project.inkapolicy")).expect("read back");
+    assert_eq!(after, POLICY_FORMATTED);
+    inka()
+        .args(["fmt", "--check"])
+        .arg(dir.path())
+        .assert()
+        .success();
+}
+
+#[test]
+fn a_policy_file_that_does_not_parse_is_reported_and_left_alone() {
+    // Arrange
+    let dir = project(&[("leaf.inka", UNFORMATTED)]);
+    let broken = "role lead { bob alice }\n";
+    fs::write(dir.path().join("project.inkapolicy"), broken).expect("write the policy");
+
+    // Act
+    inka()
+        .arg("fmt")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "expected `,` or `}`, found `alice`",
+        ));
+
+    // Assert
+    let after = fs::read_to_string(dir.path().join("project.inkapolicy")).expect("read back");
+    assert_eq!(after, broken);
+    assert_eq!(read(&dir, "leaf.inka"), FORMATTED);
+}
