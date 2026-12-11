@@ -1619,8 +1619,31 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         );
         assert_eq!(every_content(&reading), before);
     }
-    // A label that is not the one of the side stated is refused, and writes
-    // nothing: an accept is for the pro side.
+    // With the side the target is on now, it is recorded.
+    assert!(matches!(
+        answer(&reading_of(&storage), &approval(r#","side":"con""#)),
+        DecisionResponse::Recorded { .. }
+    ));
+}
+
+#[test]
+fn a_label_that_does_not_name_the_side_shown_is_refused_and_writes_nothing() {
+    // Arrange: the leaf is on the con side, as the page showed it.
+    let storage = project(2, AS_DEFEATER);
+    let hash = hash_of(&storage, "leaf").to_string();
+    let before = every_content(&storage);
+    let answer = |storage: &InMemory, request: &str| {
+        wire::decide_with(
+            storage,
+            Path::new(PROJECT),
+            "alice",
+            serde_json::from_str(request).expect("a request"),
+            instant(1),
+        )
+    };
+
+    // Act & Assert
+    // An accept is for the pro side.
     let reading = reading_of(&storage);
     let mismatched = format!(
         r#"{{"target":"leaf","view_hash":"{hash}","side":"con","decision":{{"label":"accept","comment":null}}}}"#
@@ -1649,11 +1672,6 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         }
     );
     assert_eq!(every_content(&reading), before);
-    // With the side the target is on now, it is recorded.
-    assert!(matches!(
-        answer(&reading_of(&storage), &approval(r#","side":"con""#)),
-        DecisionResponse::Recorded { .. }
-    ));
 }
 
 #[test]
