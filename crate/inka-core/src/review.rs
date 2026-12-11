@@ -279,9 +279,10 @@ pub fn derive_queue_records(
 }
 
 /// Every reason `node`, which takes no record, is blocked for: on neither
-/// side first, then as `inka eval` gives them — a bind on veriq evidence for
-/// that alone, one on test evidence that is not there for a deadline that
-/// has passed too, first.
+/// side first, then a deadline that has passed, then the evidence that is
+/// not there. A bind on veriq evidence of a project of format 1 is blocked
+/// for that alone, as `inka eval` gives it; one of format 2 takes records,
+/// so its deadline is said as any other's.
 fn blocked_reasons(
     node: &crate::view::ViewNode,
     neither_side: bool,
@@ -293,8 +294,7 @@ fn blocked_reasons(
         reasons.push(BlockedReason::OnNeitherSide);
     }
     match resolution {
-        Resolution::Blocked(reason @ BlockedReason::VeriqNotEvaluated)
-        | Resolution::WithoutEvidence(reason @ BlockedReason::VeriqNotEvaluated) => {
+        Resolution::Blocked(reason @ BlockedReason::VeriqNotEvaluated) => {
             reasons.push(reason);
         }
         Resolution::Blocked(reason) | Resolution::WithoutEvidence(reason) => {
@@ -345,12 +345,12 @@ fn derive_queue_by(
             Resolution::Hashable(interface) => (interface, None),
             Resolution::WithoutEvidence(reason) => (None, Some(reason)),
         };
-        // What blocks it is said with the evidence that is not there, after
-        // the deadline, as `inka eval` gives them; a bind on veriq evidence
-        // for that alone, as `inka eval` gives it.
+        // What blocks it is said first, then the evidence that is not
+        // there. A bind on veriq evidence too: it takes records, so its
+        // deadline is what takes them away, though `inka eval` does not
+        // judge that deadline.
         let blocked_for = |first: BlockedReason| -> Vec<BlockedReason> {
             match &without_evidence {
-                Some(BlockedReason::VeriqNotEvaluated) => vec![BlockedReason::VeriqNotEvaluated],
                 Some(reason) => vec![first, reason.clone()],
                 None => vec![first],
             }
@@ -2140,17 +2140,20 @@ mod tests {
             ]
         );
         assert_eq!(reasons("given"), [BlockedReason::OnNeitherSide, expired()]);
+        // A bind on veriq evidence takes records in format 2: its deadline
+        // is what takes them away, and is said before the evidence.
         assert_eq!(
             reasons("orphan_calc"),
             [
                 BlockedReason::OnNeitherSide,
+                expired(),
                 BlockedReason::VeriqNotEvaluated
             ]
         );
     }
 
     #[test]
-    fn a_veriq_bind_past_its_until_is_blocked_as_not_evaluated_alone() {
+    fn a_veriq_bind_past_its_until_is_blocked_for_its_deadline_then_its_evidence() {
         // Arrange: a bind on veriq evidence, on the pro side, past until:M1.
         let mut calc = node("calc", Mode::Bind, "verified by calc", &[]);
         calc.evidence = Some(Evidence {
@@ -2169,9 +2172,18 @@ mod tests {
         let queue = derive_queue(&view, &phases("M2"), &[], &EvidenceSet::default(), None)
             .expect("the queue derives");
 
-        // Assert: as `inka eval` gives it, which does not judge the
-        // deadline of a bind on veriq evidence.
-        assert_eq!(queue.blocked[0].reasons, [BlockedReason::VeriqNotEvaluated]);
+        // Assert: a bind on veriq evidence takes records in format 2, so
+        // its deadline is what blocks it, said first, then the evidence.
+        // `inka eval` does not judge that deadline.
+        assert_eq!(
+            queue.blocked[0].reasons,
+            [
+                BlockedReason::UntilExpired {
+                    until: "M1".to_owned(),
+                },
+                BlockedReason::VeriqNotEvaluated
+            ]
+        );
     }
 
     #[test]

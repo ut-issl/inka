@@ -56,8 +56,9 @@
   フラグを示す。
 - 証拠がない bind(取り込んだテストの証拠のどれもそのテストを持たない、または veriq の証拠がまだ評価されて
   いない bind)は、`--hold` と `--abstain` を受け取り、反対の立場では `--dismiss` も受け取る(`spec.md` の
-  「立場」)。その bind への `--accept` と `--resolved` は、証拠がない理由を示して拒否する。
-  `` `shown` takes no accept now: no imported test evidence provides `t::shown` `` である。ほかのノードへの
+  「立場」)。その bind の立場に合う承認のフラグ(賛成の立場では `--accept`、反対の立場では `--resolved`)は、
+  証拠がない理由を示して拒否する。`` `shown` takes no accept now: no imported test evidence provides
+  `t::shown` `` である。もう一方のフラグは、ほかのノードと同じく、まず立場について拒否する。ほかのノードへの
   `--dismiss` は、dismiss が何のためのものかと、そのノードがそうした bind でない理由を示して拒否する。
   `` `shown` cannot be dismissed: a dismissal sets aside a bind of the con side whose evidence is not
   imported, and `shown` is on the pro side `` である。理由は `is no bind` や `has its evidence` のことも
@@ -185,13 +186,17 @@
   立場は言葉で示し、色はそれを繰り返すだけである。状態はキューの状態で、`web-ui.md` の名前で示す。
   unapproved、changed since accepted、approved by others、on hold である。`inka review --list` の節の
   見出しも同じ名前を使う。フォーマット 1 のプロジェクトでは、以前の文面への承認を引き続き stale と呼ぶ。
-- 証拠がない bind は、ほかと同じ対象であり、blocked ではない。見出しは状態のあとにそのことを示す。
+- 形式 2 の bind は、証拠がないことだけでは blocked にならない。ほかの点で判断できる bind(立場があり、
+  `until:` を過ぎていない bind)は、ほかと同じ対象であり、見出しは状態のあとにそのことを示す。
   `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` である。見出しの下の 1 行が、
   blocked の理由と同じ言葉で、その理由を示す。`` no imported test evidence provides `t::contrary` `` である。
   `inka review --list` も、対象の行の下に同じことを示す。`` evidence not there: no imported test evidence
   provides `t::contrary` `` である。
 - blocked の対象は、`inka review --list` と walk の冒頭の一覧に、blocked になっている理由をすべて、最初の
-  理由の下に 1 行に 1 つずつ、`inka eval` と同じ順で示し、最後の理由のあとに hold を記録した人を示す。
+  理由の下に 1 行に 1 つずつ、どちらの立場でもないことを先に、そのあとを `inka eval` と同じ順(過ぎた期限、証拠)で示し、
+  最後の理由のあとに hold を記録した人を示す。形式 2 の veriq の証拠による bind も、ほかと同じく、期限を
+  証拠より先に示す。その bind はレコードを受け取るので、それを取り上げるのは期限だからである。
+  `inka eval` は veriq の証拠による bind の期限を判断せず、示さない。
   `--all` の walk には冒頭の一覧がなく、blocked の対象は walk しないので、そこには理由を示さない。理由は
   `inka review --list` が示す。手順 5 で blocked と分かった対象は、どちらの場合も、理由とともに、いまは
   判断できないと示す。
@@ -259,7 +264,10 @@
 | ノードに適用されている hold | `re[l]ease hold`、`a[b]stain`、`[t]urn into defeater` |
 | レビューする人が現在の内容をすでに判断した対象 | `[c]hange decision` と、`raise [d]efeater` か `answer [d]efeater` |
 
-証拠がない bind は、その立場の、証拠がない bind の行にだけ当てはまり、ほかの行には当てはまらない。
+証拠がない bind では、その立場の、証拠がない bind の行が、その立場のほかのノードの行の代わりになる。
+立場によらない行は、ほかのノードと同じく当てはまる。レビューする人が現在の内容をすでに判断した bind
+(`--all` で辿る、dismiss した bind を含む)は、まず `[c]hange decision` を表示し、Change decision は
+その bind の行の言葉を表示する。
 
 選択肢を表示するプロンプトでは、どれも最後に `[s]kip` と `[q]uit` が続く。たとえば
 `[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >` である。

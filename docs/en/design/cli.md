@@ -55,8 +55,10 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   flag a node of that side takes.
 - A bind whose evidence is not there — no imported test evidence provides its test, or its veriq evidence is
   not evaluated — takes `--hold` and `--abstain`, and, on the con side, `--dismiss` (`spec.md`, Sides).
-  `--accept` and `--resolved` on it are refused with why its evidence is not there:
-  `` `shown` takes no accept now: no imported test evidence provides `t::shown` ``. `--dismiss` on any other
+  The flag of an approval that fits its side — `--accept` on the pro side, `--resolved` on the con side — is
+  refused with why its evidence is not there:
+  `` `shown` takes no accept now: no imported test evidence provides `t::shown` ``. The other is refused for
+  the side first, as on any node. `--dismiss` on any other
   node is refused with what a dismissal is for and why the node is not such a bind:
   `` `shown` cannot be dismissed: a dismissal sets aside a bind of the con side whose evidence is not
   imported, and `shown` is on the pro side `` — or `is no bind`, or `has its evidence`.
@@ -180,13 +182,17 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   those of the queue, by the names of `web-ui.md`: unapproved, changed since accepted, approved by others, on
   hold. `inka review --list` heads its sections with the same names; a project of format 1 keeps calling an
   approval of an earlier text stale.
-- A bind whose evidence is not there is a target like any other, not a blocked one. Its header says so after
+- Evidence that is not there does not block a bind of format 2 by itself. A bind that is otherwise
+  reviewable — on a side, its `until:` not passed — is a target like any other, and its header says so after
   its state — `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` — and a line under the
   header says why, in the words of a blocked reason: `` no imported test evidence provides `t::contrary` ``.
   `inka review --list` says the same under the target's line: `` evidence not there: no imported test
   evidence provides `t::contrary` ``.
 - A blocked target is listed by `inka review --list`, and in the walk's prelude, with every reason it is blocked
-  for, one to a line under the first, in the order `inka eval` gives them, and who holds it after the last. With
+  for, one to a line under the first — on neither side first, then in the order `inka eval` gives them, a
+  deadline that has passed, then the evidence — and who holds it after the last. A bind on veriq evidence of format 2 lists
+  its deadline before the evidence too, as any other: it takes records, so the deadline is what takes them
+  away. `inka eval` does not judge the deadline of a bind on veriq evidence, and does not give it. With
   `--all` the walk has no such prelude, and a blocked target is not walked, so its reasons are not given there:
   `inka review --list` gives them. A target that turns out blocked at step 5 is said to take no decision now,
   with its reasons, either way.
@@ -255,7 +261,10 @@ A key means one thing wherever it is offered.
 | A hold in force on the node | `re[l]ease hold`, `a[b]stain`, `[t]urn into defeater` |
 | A target the reviewer has judged as it reads | `[c]hange decision`, and `raise [d]efeater` or `answer [d]efeater` |
 
-A bind whose evidence is not there is in the row of its side for such a bind, and in no other.
+For a bind whose evidence is not there, the row of its side for such a bind takes the place of the row of its
+side for any other node. The rows that are not about a node's side apply as they do to any node: a bind the
+reviewer has judged as it reads, a dismissed one with `--all` among them, offers `[c]hange decision` first, and
+Change decision offers the words of the bind's row.
 
 `[s]kip` and `[q]uit` follow on every prompt that offers choices, as in
 `[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >`.

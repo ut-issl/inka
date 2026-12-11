@@ -767,8 +767,10 @@ record can be written.
     until something is hung from it and that something is in a good state.
     A bind is the one exception to "lists nothing": its evidence is a ground
     it rests on, so a con-side bind whose evidence fails is defeated by a
-    `resolved` alone. That evidence is imported: a con-side
-    bind with none is a `check` error (see [Sides](#sides)).
+    `resolved` alone. A con-side bind whose evidence is not imported is
+    defeated by a `dismiss` alone, once no hold is in force on it (see
+    [Sides](#sides)); until then, or once its evidence is imported, it is
+    as any other bind.
   - One established answer defeats a counterclaim; so does one defeated
     ground, and so does the failing evidence of a counterclaim that is a
     bind. The other nodes it lists need not be in a good state.

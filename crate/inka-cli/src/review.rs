@@ -6223,6 +6223,52 @@ fiat leaf {
     }
 
     #[test]
+    fn a_pro_side_bind_without_its_evidence_takes_a_hold_or_an_abstain_and_no_accept_in_the_walk() {
+        // Arrange: the root rests on a bind whose evidence is not imported.
+        let argument = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: shown\n}\n\n\
+             bind shown {\n    ```\n    a test shows it\n    ```\n    test: \"t::shown\"\n}\n";
+        let dir = project_of_format_2(argument);
+
+        // Act: at the bind, try an accept and a dismissal, then place a
+        // hold, and leave.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"a\ni\nh\nnot shown yet\nq\n",
+            &mut tick,
+        );
+
+        // Assert: neither an accept nor a dismissal is offered or taken;
+        // the hold is recorded.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains("bind:shown ── pro ── unapproved ── evidence not there"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit > "),
+            "{transcript}"
+        );
+        let at_the_bind = transcript
+            .split("objective:root")
+            .next()
+            .expect("the bind comes first");
+        assert!(!at_the_bind.contains("[a]ccept"), "{transcript}");
+        assert!(!transcript.contains("d[i]smiss"), "{transcript}");
+        assert_eq!(
+            transcript.matches("please answer h, b, d, s or q").count(),
+            2,
+            "{transcript}"
+        );
+        assert_eq!(labels_of(dir.path(), "alice"), ["hold"], "{transcript}");
+
+        // And an abstain, by another reviewer.
+        let (outcome, transcript, err) = run_session("bob", dir.path(), b"b\n\nq\n", &mut tick);
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert_eq!(labels_of(dir.path(), "bob"), ["abstain"], "{transcript}");
+    }
+
+    #[test]
     fn a_counterclaim_without_its_evidence_is_said_so_and_takes_a_dismissal_in_the_walk() {
         // Arrange: the root is argued against by a bind whose evidence is
         // not imported.
