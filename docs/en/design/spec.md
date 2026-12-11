@@ -770,7 +770,9 @@ record can be written.
     `resolved` alone. A con-side bind whose evidence is not imported is
     defeated by a `dismiss` alone, once no hold is in force on it (see
     [Sides](#sides)); until then, or once its evidence is imported, it is
-    as any other bind.
+    as any other bind. While it stands for want of its evidence, eval
+    blames it for the evidence that is not there and for the holds on it,
+    not for listing nothing: a dismissal, or the evidence, can defeat it.
   - One established answer defeats a counterclaim; so does one defeated
     ground, and so does the failing evidence of a counterclaim that is a
     bind. The other nodes it lists need not be in a good state.

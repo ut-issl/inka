@@ -687,6 +687,11 @@ struct EvidenceVerdict {
     fails: bool,
     /// What blame says of evidence that does not match.
     reasons: Vec<BlameReason>,
+    /// The evidence is not there: not imported, or not evaluated. A
+    /// counterclaim that rests on it can still be defeated — by its
+    /// evidence once it is there, or in format 2 by a dismissal — so it is
+    /// not one that nothing could defeat.
+    not_there: bool,
 }
 
 /// The ids a node lists, supporters and defeaters alike.
@@ -718,10 +723,17 @@ fn good_state(side: Option<Side>, own: Own, listed: &[bool]) -> (bool, Vec<Blame
     let mut reasons = own.reasons;
     let condition = if side == Some(Side::Con) {
         let evidence_fails = own.evidence.as_ref().is_some_and(|evidence| evidence.fails);
+        let evidence_not_there = own
+            .evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.not_there);
         let one_is_enough = listed.contains(&true) || evidence_fails;
         // An or over nothing fails. That is the counterclaim's own cause,
-        // not one of a node it lists: there is none.
-        if !one_is_enough && listed.is_empty() {
+        // not one of a node it lists: there is none. A bind whose evidence
+        // is not there is not such a counterclaim: why its evidence is not
+        // there is among its reasons already, and a dismissal or the
+        // evidence can still defeat it.
+        if !one_is_enough && listed.is_empty() && !evidence_not_there {
             reasons.push(BlameReason::DefeaterStanding);
         }
         // Evidence that does not match is no fault of a counterclaim.
@@ -857,6 +869,7 @@ fn judge_bind(
             matches: false,
             fails: false,
             reasons: Vec::new(),
+            not_there: true,
         }),
     };
     let Some(reference) = node.evidence.as_ref() else {
@@ -904,6 +917,7 @@ fn judge_bind(
                         .iter()
                         .any(|reason| matches!(reason, BlameReason::EvidenceFailed { .. })),
                     reasons: evidence_blame,
+                    not_there: false,
                 }),
             })
         }
@@ -960,6 +974,7 @@ fn without_evidence(
             matches: false,
             fails: dismissed,
             reasons: Vec::new(),
+            not_there: true,
         }),
     })
 }

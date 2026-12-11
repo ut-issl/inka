@@ -551,11 +551,26 @@ fn evaluation(storage: &InMemory) -> Evaluation {
 }
 
 #[test]
-fn a_dismissed_counterclaim_is_blamed_for_nothing() {
-    // Arrange: both counterclaims registered, their holds released, and
-    // dismissed.
+fn a_counterclaim_without_its_evidence_is_blamed_for_the_evidence_and_a_dismissed_one_for_nothing()
+{
+    // Arrange: both counterclaims registered and their holds released.
     let storage = project();
     registered_and_released(&storage);
+
+    // Assert: each is blamed for its evidence alone. It lists nothing, but
+    // a dismissal can defeat it, so it is not said that nothing could.
+    let standing = evaluation(&storage);
+    for (id, why) in [
+        (
+            "contrary",
+            "no imported test evidence provides `t::contrary`",
+        ),
+        ("calc", "veriq evidence is not evaluated yet"),
+    ] {
+        assert_eq!(reasons_of(&standing, id), [why], "{id}");
+    }
+
+    // Arrange: both dismissed.
     for (second, id) in [(10, "contrary"), (11, "calc")] {
         apply(
             &storage,
@@ -586,23 +601,26 @@ fn a_dismissed_counterclaim_is_blamed_for_nothing() {
         12,
     )
     .expect("a hold");
-    let held = evaluation(&storage);
-    let reasons: Vec<String> = held
-        .blame
-        .iter()
-        .find(|blame| blame.node == "contrary")
-        .expect("blamed")
-        .reasons
-        .iter()
-        .map(ToString::to_string)
-        .collect();
     assert_eq!(
-        reasons[..2],
+        reasons_of(&evaluation(&storage), "contrary"),
         [
             "on hold by carol, placed on bind:contrary: it can be gathered",
             "no imported test evidence provides `t::contrary`",
         ]
     );
+}
+
+/// The reasons `id` is blamed for, in the words of `inka eval`.
+fn reasons_of(evaluated: &Evaluation, id: &str) -> Vec<String> {
+    evaluated
+        .blame
+        .iter()
+        .find(|blame| blame.node == id)
+        .unwrap_or_else(|| panic!("`{id}` is blamed: {:?}", evaluated.blame))
+        .reasons
+        .iter()
+        .map(ToString::to_string)
+        .collect()
 }
 
 #[test]
