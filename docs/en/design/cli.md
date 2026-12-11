@@ -190,9 +190,10 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   evidence provides `t::contrary` ``.
 - A blocked target is listed by `inka review --list`, and in the walk's prelude, with every reason it is blocked
   for, one to a line under the first — on neither side first, then in the order `inka eval` gives them, a
-  deadline that has passed, then the evidence — and who holds it after the last. A bind on veriq evidence of format 2 lists
-  its deadline before the evidence too, as any other: it takes records, so the deadline is what takes them
-  away. `inka eval` does not judge the deadline of a bind on veriq evidence, and does not give it. With
+  deadline that has passed, then the evidence — and who holds it after the last. A bind on veriq evidence of
+  format 2 lists its deadline before the evidence too, as any other: it takes records, so the deadline is what
+  takes them away. `inka eval` does not give the deadline of a bind on veriq evidence as a reason, but the
+  deadline still counts in its evaluation: past it, a dismissal of the bind no longer counts. With
   `--all` the walk has no such prelude, and a blocked target is not walked, so its reasons are not given there:
   `inka review --list` gives them. A target that turns out blocked at step 5 is said to take no decision now,
   with its reasons, either way.

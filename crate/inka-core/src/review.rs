@@ -347,8 +347,8 @@ fn derive_queue_by(
         };
         // What blocks it is said first, then the evidence that is not
         // there. A bind on veriq evidence too: it takes records, so its
-        // deadline is what takes them away, though `inka eval` does not
-        // judge that deadline.
+        // deadline is what takes them away. `inka eval` does not give that
+        // deadline as a reason, though past it a dismissal no longer counts.
         let blocked_for = |first: BlockedReason| -> Vec<BlockedReason> {
             match &without_evidence {
                 Some(reason) => vec![first, reason.clone()],
@@ -2174,7 +2174,7 @@ mod tests {
 
         // Assert: a bind on veriq evidence takes records in format 2, so
         // its deadline is what blocks it, said first, then the evidence.
-        // `inka eval` does not judge that deadline.
+        // `inka eval` does not give that deadline as a reason.
         assert_eq!(
             queue.blocked[0].reasons,
             [

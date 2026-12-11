@@ -360,9 +360,10 @@ pub fn abstained_on(records: &[Record], hold: RecordId, reviewer: &str) -> bool 
 /// An approval is one for a side — an accept on the pro side, a resolved on
 /// the con side — and the last judgement is none when it is an approval for
 /// the other side: the node has changed side under the same text, and that
-/// approval does not count for it ([`Rule::standing`]). An earlier
-/// judgement is not brought back in its place: the later record superseded
-/// it. A hold or an abstain is a judgement on either side.
+/// approval does not count for it ([`Rule::standing`]). A dismissal is for
+/// the con side in the same way. An earlier judgement is not brought back
+/// in its place: the later record superseded it. A hold or an abstain is a
+/// judgement on either side.
 #[must_use]
 pub fn own_judgement<'r>(
     records: &'r [Record],
@@ -378,8 +379,12 @@ pub fn own_judgement<'r>(
             && record.target().kind() == kind
             && record.view_hash() == hash
     })?;
-    let approval = matches!(last.label(), Label::Accept | Label::Resolved);
-    (!approval || Some(last.label()) == side.map(Label::approval_on)).then_some(last)
+    let fits = match last.label() {
+        Label::Accept | Label::Resolved => Some(last.label()) == side.map(Label::approval_on),
+        Label::Dismiss => side == Some(Side::Con),
+        Label::Hold | Label::Abstain | Label::Release => true,
+    };
+    fits.then_some(last)
 }
 
 /// The last approval — an accept or a resolved — a session under the name

@@ -666,3 +666,100 @@ fn an_accept_or_a_resolved_written_by_hand_on_a_bind_without_its_evidence_counts
     assert_eq!(node(&sent, "shown")["review"]["state"], "unapproved");
     assert_eq!(node(&sent, "contrary")["review"]["state"], "unapproved");
 }
+
+#[test]
+fn a_dismissal_is_no_judgement_of_the_reviewer_once_the_bind_is_on_the_pro_side() {
+    // Arrange: bob dismisses the counterclaim, and holds it too, after
+    // carol's registration hold is released; carol abstains on it.
+    let storage = project();
+    registered_and_released(&storage);
+    apply(
+        &storage,
+        "bob",
+        dismiss("contrary", Some("the evidence cannot be gathered")),
+        10,
+    )
+    .expect("a dismissal");
+    apply(
+        &storage,
+        "carol",
+        Operation::Abstain {
+            target: "contrary".to_owned(),
+            comment: Some("not mine to judge".to_owned()),
+        },
+        11,
+    )
+    .expect("an abstain");
+    assert_eq!(
+        node(&page(&storage, "bob"), "contrary")["own"]["label"],
+        "dismiss"
+    );
+
+    // Act: the bind, its text unchanged, moves from `defeaters:` to
+    // `supporters:`: the same hash, on the pro side now.
+    storage.put(
+        Path::new(PROJECT).join("argument").join("a.inka"),
+        ARGUMENT.replace(
+            "supporters: leaf\n    defeaters:\n        contrary,\n        calc",
+            "supporters: leaf, contrary\n    defeaters:\n        calc",
+        ),
+    );
+
+    // Assert: the dismissal is not bob's judgement on the pro side, so no
+    // Change decision is asked of him first. Carol's abstain stays hers, on
+    // either side.
+    let for_bob = page(&storage, "bob");
+    assert_eq!(node(&for_bob, "contrary")["side"], "pro");
+    assert_eq!(node(&for_bob, "contrary").get("own"), None);
+    assert_eq!(
+        node(&page(&storage, "carol"), "contrary")["own"]["label"],
+        "abstain"
+    );
+}
+
+#[test]
+fn a_dismissal_of_a_veriq_bind_no_longer_counts_past_its_deadline() {
+    // Arrange: two phases, and the bind on veriq evidence toward M1; its
+    // registration hold released, and dismissed in M1.
+    let in_phase = |current: &str| {
+        manifest(false).replace(
+            "order = [\"M1\"]\ncurrent = \"M1\"",
+            &format!("order = [\"M1\", \"M2\"]\ncurrent = \"{current}\""),
+        )
+    };
+    let storage = project();
+    storage.put(Path::new(PROJECT).join("inka.toml"), in_phase("M1"));
+    storage.put(
+        Path::new(PROJECT).join("argument").join("a.inka"),
+        ARGUMENT.replace(
+            "veriq: \"calc/contrary\"\n}",
+            "veriq: \"calc/contrary\"\n    until: M1\n}",
+        ),
+    );
+    registered_and_released(&storage);
+    apply(
+        &storage,
+        "bob",
+        dismiss("calc", Some("the analysis cannot be run")),
+        10,
+    )
+    .expect("a dismissal");
+    assert_eq!(
+        node(&page(&storage, "bob"), "calc")["status"]["state"],
+        "defeater_resolved"
+    );
+
+    // Act: the project moves on to M2.
+    storage.put(Path::new(PROJECT).join("inka.toml"), in_phase("M2"));
+
+    // Assert: expiry is hard, for a dismissal as for any approval: the
+    // counterclaim stands again, for its evidence.
+    assert_eq!(
+        node(&page(&storage, "bob"), "calc")["status"]["state"],
+        "defeater_standing"
+    );
+    assert!(
+        reasons_of(&evaluation(&storage), "calc")
+            .contains(&"veriq evidence is not evaluated yet".to_owned())
+    );
+}
