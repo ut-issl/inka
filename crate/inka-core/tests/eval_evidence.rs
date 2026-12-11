@@ -11,9 +11,9 @@ use std::path::PathBuf;
 
 use inka_core::eval::{BlameReason, Evaluation, evaluate_records};
 use inka_core::evidence::{self, EvidenceSet};
+use inka_core::graph::Side;
 use inka_core::hash::LocalView;
 use inka_core::manifest::PhasesSection;
-use inka_core::graph::Side;
 use inka_core::record::Target;
 use inka_core::record::v2::{Frontend, Label, Record, RecordFields};
 use inka_core::records::Records;
@@ -382,13 +382,13 @@ fn a_veriq_bind_stays_unevaluated() {
         target: "aocs.verify_detumble".to_owned(),
     });
 
-    let evaluation =
-        evaluate_records(
-            &view,
-            &phases(),
-            &Records::V2(Vec::new()),
-            &EvidenceSet::default(),
-        ).expect("evaluation runs");
+    let evaluation = evaluate_records(
+        &view,
+        &phases(),
+        &Records::V2(Vec::new()),
+        &EvidenceSet::default(),
+    )
+    .expect("evaluation runs");
 
     assert!(!bind_established(&evaluation));
     assert_eq!(bind_reasons(&evaluation), [BlameReason::VeriqNotEvaluated]);
@@ -412,7 +412,8 @@ fn the_same_body_under_a_different_test_id_stales_the_approval() {
     });
     let records = [approval_for(BODY_A, &["default"])];
 
-    let evaluation = evaluate_records(&view, &phases(), &Records::V2(records.to_vec()), &evidence).expect("evaluation runs");
+    let evaluation = evaluate_records(&view, &phases(), &Records::V2(records.to_vec()), &evidence)
+        .expect("evaluation runs");
 
     assert!(!bind_established(&evaluation));
     assert_eq!(

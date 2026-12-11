@@ -1293,5 +1293,4 @@ mod tests {
             EvalError::Cycle
         );
     }
-
 }

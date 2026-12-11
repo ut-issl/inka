@@ -150,12 +150,12 @@ fn node_element<'v>(view: &'v ArgumentView, node: &'v ViewNode) -> Element<'v> {
             root: view.roots.iter().any(|root| root == &node.id),
             evidence: node.evidence.as_ref().map(evidence_data),
             deadline: node.deadline.as_ref().map(deadline_data),
-            comments: comments_data(view, node),
+            comments: comments_data(node),
         },
     }
 }
 
-fn comments_data<'v>(view: &ArgumentView, node: &'v ViewNode) -> BTreeMap<&'static str, &'v str> {
+fn comments_data(node: &ViewNode) -> BTreeMap<&'static str, &str> {
     let comments = &node.comments;
     comments
         .block

@@ -276,4 +276,3 @@ fn the_vector_set_covers_all_four_kinds_with_and_without_defeaters() {
         "every hash kind needs a vector without defeaters and one with them"
     );
 }
-

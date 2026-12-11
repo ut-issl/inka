@@ -1039,5 +1039,4 @@ mod tests {
             .collect();
         assert_eq!(paths, ["project/records/alice.jsonl"]);
     }
-
 }

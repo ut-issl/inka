@@ -9,12 +9,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use inka_core::records::StoreError;
 use inka_core::argument::load_argument_with;
 use inka_core::format::format_source;
 use inka_core::graph::Side;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::records::StoreError;
 use inka_core::records::{self, Records};
 use inka_core::review::{
     self, DecideError, Expected, Operation, Raise, RaiseError, Refusal, Reviewer,

@@ -1398,8 +1398,7 @@ fn a_view_that_could_not_be_written_leaves_no_file_and_is_stored_on_the_next_try
 
 /// The stored form of a fiat, to break one way at a time.
 fn stored_fiat() -> StoredView {
-    LocalView::fiat("taken as given", None)
-        .stored()
+    LocalView::fiat("taken as given", None).stored()
 }
 
 #[test]
@@ -2163,8 +2162,7 @@ fn a_view_that_does_not_hash_to_the_name_it_is_given_is_not_published() {
     let dir = in_memory_store();
     let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
-    let other = LocalView::fiat("something else", None)
-        .stored();
+    let other = LocalView::fiat("something else", None).stored();
     let entry = record(RecordFields {
         view_hash: hash,
         ..fields("iwata")
@@ -2255,8 +2253,7 @@ fn a_file_under_the_name_of_a_view_that_is_not_that_view_stops_the_record_too() 
     let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
     let view_path = view_path(dir, hash);
-    let other = LocalView::fiat("something else", None)
-        .stored();
+    let other = LocalView::fiat("something else", None).stored();
     let other_text = serde_json::to_string_pretty(&other).expect("JSON");
     storage.put(&view_path, other_text.clone());
 

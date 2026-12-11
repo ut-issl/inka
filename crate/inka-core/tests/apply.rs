@@ -8,12 +8,12 @@
 
 use std::path::{Path, PathBuf};
 
-use inka_core::records::StoreError;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::hash::{LocalView, StoredView, ViewHash};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::records::StoreError;
 use inka_core::records::{self, Records, VIEWS_DIR};
 use inka_core::review::{self, DecideError, Expected, Operation, Refusal, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};

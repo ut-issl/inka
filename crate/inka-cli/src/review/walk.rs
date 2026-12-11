@@ -214,7 +214,6 @@ pub(super) fn run(
     match register(
         project_dir,
         &request.approver,
-        request.key_id.as_deref(),
         Frontend::Review,
         &(session.now)(),
     ) {
@@ -324,8 +323,7 @@ impl std::fmt::Display for StartFailed {
 /// `project_dir` that is not registered, and then on each place a hold
 /// stands on by its text and does not reach, as `approver`, and returns a
 /// line for each. Nothing is written, and nothing returned, when every
-/// defeater is registered and every place covered, or when the project is
-/// of format 1, which has none.
+/// defeater is registered and every place covered.
 ///
 /// # Errors
 ///
@@ -335,7 +333,6 @@ impl std::fmt::Display for StartFailed {
 pub fn register(
     project_dir: &Path,
     approver: &str,
-    key_id: Option<&str>,
     frontend: Frontend,
     timestamp: &inka_core::record::Timestamp,
 ) -> Result<Vec<String>, StartFailed> {
@@ -357,7 +354,6 @@ pub fn register(
         storage: &storage,
         approvals_dir: &store,
         approver,
-        key_id,
         phase: &argument.manifest.phases.current,
         frontend,
     };
@@ -377,9 +373,7 @@ pub fn register(
             timestamp.clone(),
         )
         .map_err(|error| error.to_string())?;
-        let Records::V2(written) = written else {
-            return Ok(Vec::new());
-        };
+        let Records::V2(written) = written;
         Ok(written
             .iter()
             .map(|record| {
@@ -433,21 +427,18 @@ pub(super) fn started(
 
 /// The places of the project at `project_dir` that an unreleased hold
 /// stands on by its text and does not reach: those a session covers when
-/// it starts. None for a project of format 1, and none when the project
-/// itself does not load, which `inka check` reports for itself.
+/// it starts. None when the project itself does not load, which `inka
+/// check` reports for itself.
 ///
 /// # Errors
 ///
-/// Returns what is wrong with the record store of a project of format 2
-/// when its records do not read.
+/// Returns what is wrong with the record store when its records do not
+/// read.
 pub fn uncovered(project_dir: &Path) -> Result<Vec<Uncovered>, String> {
     let Ok(argument) = inka_core::argument::load_argument(project_dir) else {
         return Ok(Vec::new());
     };
     let format = argument.view.format;
-    if format == Format::V1 {
-        return Ok(Vec::new());
-    }
     let store = records::store_dir(project_dir, format);
     match records::load(&store, format) {
         Ok(Records::V2(recorded)) => {
@@ -469,7 +460,6 @@ pub fn uncovered(project_dir: &Path) -> Result<Vec<Uncovered>, String> {
                     .collect(),
             )
         }
-        Ok(Records::V1(_)) => Ok(Vec::new()),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -499,32 +489,25 @@ impl Uncovered {
 }
 
 /// The defeaters of the project at `project_dir` that are not registered,
-/// by id: those a session would place a hold on when it starts. None for a
-/// project of format 1, which has no defeaters, and none when the project
-/// itself does not load, which `inka check` reports for itself.
+/// by id: those a session would place a hold on when it starts. None when
+/// the project itself does not load, which `inka check` reports for itself.
 ///
 /// # Errors
 ///
-/// Returns what is wrong with the record store of a project of format 2
-/// when its records do not read: which defeaters they register is then not
+/// Returns what is wrong with the record store when its records do not
+/// read: which defeaters they register is then not
 /// known, and is not taken to be all of them.
 pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
     let Ok(argument) = inka_core::argument::load_argument(project_dir) else {
         return Ok(Vec::new());
     };
     let format = argument.view.format;
-    // A project of format 1 has no defeaters: its store is not read for
-    // them, and what is wrong with it is not this check's to find.
-    if format == Format::V1 {
-        return Ok(Vec::new());
-    }
     match records::load(&records::store_dir(project_dir, format), format) {
         Ok(Records::V2(recorded)) => Ok(core_review::unregistered(
             &argument.view,
             &argument.evidence,
             &recorded,
         )),
-        Ok(Records::V1(_)) => Ok(Vec::new()),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -614,7 +597,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 &queue,
                 &[Group::OnHold, Group::Blocked],
                 true,
-                Format::V2,
                 screen,
                 self.out,
             )?;
@@ -924,7 +906,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     }
                     return Ok(Tried::Recorded(records));
                 }
-                Ok(Records::V1(_)) => unreachable!("the walk is of a project of format 2"),
                 // A further record of this reviewer on the target must say
                 // why. Nothing was written: the reason is asked for, and
                 // the same operation is tried again with it.
@@ -1137,7 +1118,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             timestamp,
         );
         match outcome {
-            Ok(Records::V1(_)) => unreachable!("the walk is of a project of format 2"),
             Ok(Records::V2(records)) => {
                 let screen = self.screen();
                 let attacked = self
@@ -1805,7 +1785,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 let group = Group::of(&item.state);
                 Heading {
                     side: node.side,
-                    state: group.name(Format::V2),
+                    state: group.name(),
                     group,
                     detail: state_detail(&item.state),
                     without_evidence: data.without_evidence.clone(),

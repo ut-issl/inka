@@ -1285,7 +1285,13 @@ mod tests {
         evidence: &EvidenceSet,
         reviewer: Option<&str>,
     ) -> Result<ReviewQueue, EvalError> {
-        derive_queue_records(view, phases, &Records::V2(records.to_vec()), evidence, reviewer)
+        derive_queue_records(
+            view,
+            phases,
+            &Records::V2(records.to_vec()),
+            evidence,
+            reviewer,
+        )
     }
 
     /// objective root → structure branch → fiat leaf.
@@ -1788,14 +1794,13 @@ mod tests {
             None,
         )
         .expect("the queue derives");
-        let evaluation =
-            crate::eval::evaluate_records(
-                &view,
-                &phases("M1"),
-                &Records::V2(records.clone()),
-                &EvidenceSet::default(),
-            )
-                .expect("evaluation runs");
+        let evaluation = crate::eval::evaluate_records(
+            &view,
+            &phases("M1"),
+            &Records::V2(records.clone()),
+            &EvidenceSet::default(),
+        )
+        .expect("evaluation runs");
 
         // Assert: branch is satisfied in both; leaf stale, root declined, and
         // eval blames exactly the queued targets.

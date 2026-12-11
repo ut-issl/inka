@@ -436,14 +436,12 @@ impl<'a> LocalView<'a> {
             Mode::Fiat => Self::fiat(&node.description, deadline),
             Mode::Bind => match (interface, &node.evidence) {
                 (Some(interface), _) => Self::bind(&node.description, deadline, interface),
-                (None, Some(reference)) => {
-                    Self::bind_without_evidence(
-                        &node.description,
-                        deadline,
-                        reference.kind,
-                        &reference.target,
-                    )
-                }
+                (None, Some(reference)) => Self::bind_without_evidence(
+                    &node.description,
+                    deadline,
+                    reference.kind,
+                    &reference.target,
+                ),
                 (None, _) => {
                     return Err(LocalViewError::MissingInterfaceHash {
                         id: node.id.clone(),
@@ -537,7 +535,6 @@ impl<'a> LocalView<'a> {
 
         ViewHash(Sha256::digest(preimage.finish()).into())
     }
-
 }
 
 /// The components a v2 view hash is computed from, as they are stored beside
@@ -766,9 +763,7 @@ fn canonical_comments(comments: Option<&NodeComments>) -> Vec<String> {
             comments
                 .properties
                 .iter()
-                .map(|(property, text): (&Property, _)| {
-                    format!("{}:{text}", property.name())
-                }),
+                .map(|(property, text): (&Property, _)| format!("{}:{text}", property.name())),
         )
         .collect();
     canonical.sort_unstable();
@@ -1348,5 +1343,4 @@ mod tests {
         // Assert
         assert_eq!(distinct.len(), hashes.len());
     }
-
 }

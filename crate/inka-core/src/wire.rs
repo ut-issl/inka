@@ -23,7 +23,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::records::StoreError;
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
@@ -35,6 +34,7 @@ use crate::record::Timestamp;
 use crate::record::v2::{Frontend, Label, RecordId};
 use crate::recording::Refusal;
 use crate::records;
+use crate::records::StoreError;
 use crate::review::{
     self, BlockedReason, DecideError, Expected, Operation, QueueState, ReviewQueue, Reviewed,
     Reviewer, current_hash,
@@ -1539,8 +1539,15 @@ mod tests {
                 comment: Some(comment.to_owned()),
             },
         };
-        crate::recording::apply(reviewer, view, evidence, Expected::default(), operation, timestamp)
-            .map(|_| ())
+        crate::recording::apply(
+            reviewer,
+            view,
+            evidence,
+            Expected::default(),
+            operation,
+            timestamp,
+        )
+        .map(|_| ())
     }
 
     const MANIFEST: &str = "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n";
@@ -2252,11 +2259,11 @@ mod tests {
         let dir = diamond();
         let shown = hash_on_screen(dir.path(), "lonely");
         let approve = || DecisionData::Approve { comment: None };
-        let refusal =
-            |request: DecisionRequest| match decide(dir.path(), "iwata", request, stamp()) {
-                DecisionResponse::Refused { message, .. } => message,
-                other => panic!("expected a refusal, got {other:?}"),
-            };
+        let refusal = |request: DecisionRequest| match decide(dir.path(), "iwata", request, stamp())
+        {
+            DecisionResponse::Refused { message, .. } => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
 
         // Act & Assert
         assert_eq!(
