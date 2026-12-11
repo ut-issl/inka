@@ -696,6 +696,10 @@ pub(crate) struct Reviewed {
     /// The places an unreleased hold stands on by its text and does not
     /// reach.
     pub uncovered: Vec<crate::recording::Uncovered>,
+    /// For each of `uncovered`, in the same order, whether no session can
+    /// cover it: the holds stand on the node by its id, and the stored view
+    /// of the text they hold is not in the store.
+    pub not_stored: Vec<bool>,
     /// The local view each unreleased hold was placed on, by the identifier
     /// of the hold: the view stored beside the records when the hold was
     /// written. A hold whose view is not stored, or is stored and cannot be
@@ -844,6 +848,14 @@ fn reviewed(
     found.unregistered =
         crate::recording::unregistered(&argument.view, &argument.evidence, records);
     found.uncovered = crate::recording::uncovered(&argument.view, &argument.evidence, records);
+    found.not_stored = found
+        .uncovered
+        .iter()
+        .map(|gap| {
+            gap.held_text
+                .is_some_and(|(_, hash)| stored(hash).is_none())
+        })
+        .collect();
     let held = holds_by_id(records);
     for hold in &evaluation.holds {
         let Some(record) = held.get(&hold.id) else {

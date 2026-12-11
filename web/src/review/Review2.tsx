@@ -396,17 +396,30 @@ function Unregistered({ ids }: { ids: readonly string[] }) {
  */
 function Uncovered({ places }: { places: readonly UncoveredPlace[] }) {
   if (places.length === 0) return null
+  const reach = places.length === 1 ? 'A hold does not reach a place' : `Holds do not reach ${places.length} places`
+  const coverable = places.filter((place) => place.text_not_stored !== true).length
+  const notStored = places.length - coverable
   return (
     <div className="notice" role="note" aria-label="Places a hold does not reach">
       <p>
-        {places.length === 1 ? 'A hold does not reach a place' : `Holds do not reach ${places.length} places`} its
-        text stands; `inka review`, or `inka serve` with --as, covers{' '}
-        {places.length === 1 ? 'it' : 'them'} with a hold of its own when it starts.
+        {coverable > 0
+          ? `${reach} its text stands; \`inka review\`, or \`inka serve\` with --as, covers ${
+              coverable === 1 ? 'it' : 'them'
+            } with a hold of its own when it starts.`
+          : `${reach} its text stands.`}
+        {notStored > 0
+          ? ' No session can cover a place marked “text not stored”: the text its hold was placed on is not in the ' +
+            'store. Restore that stored view, or release the hold.'
+          : null}
       </p>
       <ul>
-        {places.map((place) => (
-          <li key={`${place.hold} ${place.node}`}>
-            {neutralize(`hold ${place.hold} does not cover ${place.node} under ${place.listers.join(', ')}`)}
+        {places.map((place, index) => (
+          <li key={`${index} ${place.hold} ${place.node}`}>
+            {neutralize(
+              `hold ${place.hold} does not cover ${place.node} under ${place.listers.join(', ')}${
+                place.text_not_stored === true ? ' (text not stored)' : ''
+              }`,
+            )}
           </li>
         ))}
       </ul>

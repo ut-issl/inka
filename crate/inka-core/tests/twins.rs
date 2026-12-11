@@ -660,9 +660,19 @@ fn a_hold_by_id_whose_text_is_not_stored_is_told_of_and_not_covered() {
     // Act: a session.
     let written = apply(&storage, "carol", Operation::Cover, 2).expect("nothing written");
 
-    // Assert: nothing is written, and the place is still told of.
+    // Assert: nothing is written, and the place is still told of, on the
+    // page too, which says that no session can cover it.
     assert_eq!(written, []);
     assert_eq!(uncovered(&storage).len(), 1);
+    assert_eq!(
+        page(&storage)["uncovered"],
+        serde_json::json!([{
+            "hold": hold.to_string(),
+            "node": "fiat:leaf",
+            "listers": ["structure:right"],
+            "text_not_stored": true,
+        }])
+    );
 }
 
 #[test]
@@ -729,4 +739,95 @@ fn holds_of_two_texts_on_one_node_are_covered_by_a_hold_for_each_text() {
     );
     assert_ne!(written[0].view_hash(), written[1].view_hash());
     assert_eq!(uncovered(&storage), []);
+}
+
+#[test]
+fn a_hold_by_id_is_covered_with_the_ancestry_of_a_node_that_keeps_the_held_text_too() {
+    // Arrange: `keeper`, under `side`, has the leaf's text. Bob holds the
+    // leaf, which writes a hold for each place; the leaf is then edited and
+    // moved under `right`, while `keeper` keeps the held text.
+    let storage = project();
+    let three = |leaf: &str, left: &str, right: &str| {
+        format!(
+            "objective root {{\n    ```\n    the claim\n    ```\n    supporters: left, right, side\n}}\n\n\
+             structure left {{\n    ```\n    the left half\n    ```\n    supporters: {left}\n}}\n\n\
+             structure right {{\n    ```\n    the right half\n    ```\n    supporters: {right}\n}}\n\n\
+             structure side {{\n    ```\n    the side\n    ```\n    supporters: keeper\n}}\n\n\
+             fiat leaf {{\n    ```\n    {leaf}\n    ```\n}}\n\n\
+             fiat other {{\n    ```\n    something else\n    ```\n}}\n\n\
+             fiat keeper {{\n    ```\n    taken as given\n    ```\n}}\n"
+        )
+    };
+    storage.put(source(), three("taken as given", "leaf", "other"));
+    let held = apply(
+        &storage,
+        "bob",
+        Operation::Hold {
+            target: "leaf".to_owned(),
+            comment: Some("not given at all".to_owned()),
+        },
+        1,
+    )
+    .expect("a hold");
+    assert_eq!(held.len(), 2, "a hold for the leaf and for keeper");
+    let on_leaf = held[0].id();
+    storage.put(
+        source(),
+        three("taken as given, edited", "other", "other, leaf"),
+    );
+
+    // Act: carol's session covers the leaf's place under `right`.
+    let written = apply(&storage, "carol", Operation::Cover, 2).expect("covered");
+
+    // Assert: one hold, with the held text, recording the ancestry of the
+    // leaf and of `keeper`, the other node of that text.
+    assert_eq!(written.len(), 1, "{written:?}");
+    let cover = &written[0];
+    assert_eq!(cover.target().to_string(), "fiat:leaf");
+    assert_eq!(cover.view_hash(), held[0].view_hash());
+    for edge in [["right", "leaf"], ["side", "keeper"]] {
+        assert!(
+            cover
+                .ancestors()
+                .iter()
+                .any(|[from, to]| [from.as_str(), to.as_str()] == edge),
+            "{edge:?}: {:?}",
+            cover.ancestors()
+        );
+    }
+
+    // Act: bob releases both his holds, and `keeper` is taken out.
+    for (second, hold) in (3..).zip(&held) {
+        apply(
+            &storage,
+            "bob",
+            Operation::Release {
+                hold: hold.id(),
+                comment: Some("given after all".to_owned()),
+            },
+            second,
+        )
+        .expect("a release");
+    }
+    storage.put(
+        source(),
+        three("taken as given, edited", "other", "other, leaf")
+            .replace(
+                "structure side {\n    ```\n    the side\n    ```\n    supporters: keeper\n}\n\n",
+                "structure side {\n    ```\n    the side\n    ```\n    supporters: other\n}\n\n",
+            )
+            .replace(
+                "\n\nfiat keeper {\n    ```\n    taken as given\n    ```\n}\n",
+                "\n",
+            ),
+    );
+
+    // Assert: carol's hold reaches `side`, which listed `keeper`.
+    assert_eq!(
+        holds_on(&storage, "side"),
+        [(
+            "carol".to_owned(),
+            format!("covers {on_leaf} on structure:right")
+        )]
+    );
 }

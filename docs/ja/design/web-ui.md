@@ -174,6 +174,11 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   2 つのノードのどちらにも hold が届いていないときは、2 つを同じ行にコンマで区切って示す。
   `hold <id> does not cover fiat:twin under structure:a, structure:b` である。read-only のサーバーは
   示すだけで、覆わない。
+- id によってノードに適用されている hold の場所で、その文面が保存されていないものは、どのセッションも
+  覆えない(`spec.md` の「記録」)。その行の末尾には `(text not stored)` を付け、notice は、セッションが
+  覆うとは言わずに、そのことを示す。`No session can cover a place marked “text not stored”: the text its hold
+  was placed on is not in the store. Restore that stored view, or release the hold.` である。セッションが
+  覆うと言うのは、覆える場所があるときだけである。
 
 ### 全体の結果を不合格にしている hold を最初に表示する
 

@@ -170,6 +170,12 @@ pub struct UncoveredPlace {
     /// The nodes that list it and that no unreleased hold of its text
     /// names, each `<kind>:<id>`.
     pub listers: Vec<String>,
+    /// No session can cover it: the holds stand on the node by its id, and
+    /// the stored view of the text they hold is not in the store. Left out
+    /// of the JSON when a session can.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub text_not_stored: bool,
 }
 
 /// A hold that has not been released and fails the overall result.
@@ -1179,10 +1185,12 @@ pub(crate) fn snapshot(
             reviewed
                 .uncovered
                 .iter()
-                .map(|gap| UncoveredPlace {
+                .zip(&reviewed.not_stored)
+                .map(|(gap, &text_not_stored)| UncoveredPlace {
                     hold: gap.hold.to_string(),
                     node: format!("{}:{}", gap.kind.name(), gap.node),
                     listers: gap.listers.clone(),
+                    text_not_stored,
                 })
                 .collect::<Vec<_>>(),
         )

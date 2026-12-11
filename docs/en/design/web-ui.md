@@ -177,6 +177,11 @@ The local view is the unit both surfaces present a node in. It is what an approv
   reaches neither of two nodes that list it,
   they are on the one line, separated by commas: `hold <id> does not cover fiat:twin under structure:a,
   structure:b`. A read-only server shows them and covers nothing.
+- A place of holds that stand on a node by its id, whose text is not stored, is one no session can cover
+  (`spec.md`, Recording). Its line ends with `(text not stored)`, and the notice says so instead of promising it
+  to a session: `No session can cover a place marked “text not stored”: the text its hold was placed on is not in
+  the store. Restore that stored view, or release the hold.` It promises a session only for the places one can
+  cover.
 
 ### Holds that fail the overall result come first
 
