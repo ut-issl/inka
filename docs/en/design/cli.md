@@ -93,6 +93,10 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   When none remains it says so, and that the node can be removed:
   `no hold remains on fiat:doubt: it can be removed`. Such a node can be taken out of the argument without
   leaving a hold without a target only once every hold on it is released.
+- After the release of a hold that a session covered (`spec.md`, Recording), one more line for each hold that
+  covers it says that it remains, since it is a hold of its own:
+  `hold sha256:… by carol remains on fiat:twin: it was placed to cover the released hold on structure:right, and
+  is released on its own`.
 
 ### Reattaching a hold
 
@@ -134,6 +138,17 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   `inka serve` started with `--as` is a session and registers as it starts, once it has its address: a
   server that cannot listen registers nothing. Started read-only it writes nothing and warns of the
   defeaters that are not registered.
+- After the registrations, a session covers each place a hold stands on by its text and does not reach
+  (`spec.md`, Recording): a hold on the node, under the approver of the session, with the comment
+  `covers <hold> on <lister>`, and a line for each:
+  `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`.
+  All of them are written together or not at all, and a session started again writes nothing more.
+  `inka serve` started with `--as` covers as it registers. Started read-only it writes nothing and warns of
+  each place: `` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
+  writes nothing: start `inka review`, or `inka serve` with --as, to cover it ``.
+- `inka check` fails on each such place and names it:
+  `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
+  `inka review` to cover it ``.
 - `inka check` fails on a defeater that is not registered and names it:
   `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it ``. When the
   records do not read, which defeaters they register is not known: the check fails with what is wrong with

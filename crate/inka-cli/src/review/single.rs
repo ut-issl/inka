@@ -156,9 +156,12 @@ pub(super) fn run(
         .map_err(|error| error.to_string())?;
     let operation = operation_of(context, argument, decision)?;
     // Where a hold about to be released is in force, read before it ends.
-    let released_on = match &operation {
-        Operation::Release { hold, .. } => in_force_on(context, argument, *hold),
-        _ => Vec::new(),
+    let (released, released_on) = match &operation {
+        Operation::Release { hold, .. } => (
+            Some(hold.to_string()),
+            in_force_on(context, argument, *hold),
+        ),
+        _ => (None, Vec::new()),
     };
 
     let timestamp = (session.now)();
@@ -183,7 +186,12 @@ pub(super) fn run(
             .chain(places_line(records))
             .collect(),
     };
-    lines.extend(remaining_holds(project_dir, context.approver, &released_on));
+    lines.extend(remaining_holds(
+        project_dir,
+        context.approver,
+        released.as_deref(),
+        &released_on,
+    ));
     Ok(lines)
 }
 
@@ -411,10 +419,15 @@ fn held(node: &NodeData) -> impl Iterator<Item = &str> {
 ///
 /// The project is read again for it, as it is after the release. Nothing is
 /// said when that reading has no page: the release is recorded all the same.
-fn remaining_holds(project_dir: &Path, approver: &str, released_on: &[String]) -> Vec<String> {
-    if released_on.is_empty() {
+fn remaining_holds(
+    project_dir: &Path,
+    approver: &str,
+    released: Option<&str>,
+    released_on: &[String],
+) -> Vec<String> {
+    let Some(released) = released else {
         return Vec::new();
-    }
+    };
     let storage = WorkingTree::new(project_dir);
     let Ok(argument) = load_argument_with(project_dir, &storage) else {
         return Vec::new();
@@ -423,7 +436,37 @@ fn remaining_holds(project_dir: &Path, approver: &str, released_on: &[String]) -
     let Ok(page) = core_review::page(&argument, &store, &storage, Some(approver)) else {
         return Vec::new();
     };
-    remaining_on(&page.snapshot.nodes, released_on)
+    let mut lines = remaining_on(&page.snapshot.nodes, released_on);
+    lines.extend(covering_on(&page.snapshot.nodes, released));
+    lines
+}
+
+/// What is said after the hold `released` is released about each hold that
+/// a session placed to cover it ([`core_review::covers`]): that it remains.
+/// Such a hold is one of its own, and a release of the hold it covered does
+/// not end it.
+pub(super) fn covering_on(nodes: &[NodeData], released: &str) -> Vec<String> {
+    let covering = format!("covers {released} on ");
+    let mut said: Vec<&str> = Vec::new();
+    let mut lines = Vec::new();
+    for hold in nodes.iter().flat_map(|node| node.holds.iter().flatten()) {
+        let Some(listers) = hold.comment.strip_prefix(&covering) else {
+            continue;
+        };
+        if said.contains(&hold.id.as_str()) {
+            continue;
+        }
+        said.push(&hold.id);
+        lines.push(format!(
+            "hold {} by {} remains on {}: it was placed to cover the released hold on {}, and \
+             is released on its own",
+            hold.id,
+            sanitize(&hold.approver),
+            sanitize(&hold.target),
+            sanitize(listers)
+        ));
+    }
+    lines
 }
 
 /// As [`remaining_holds`], of the nodes of a page that was read already:

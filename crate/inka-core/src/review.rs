@@ -66,7 +66,7 @@ use crate::wire::{self, Snapshot};
 
 pub use crate::recording::{
     Expected, Operation, RAISED_IN_REVIEW, REGISTERED_FROM_SOURCE, Raise, RaiseError, Refusal,
-    unregistered,
+    Uncovered, covers, uncovered, unregistered,
 };
 
 /// Why a target needs a decision.
@@ -1304,8 +1304,9 @@ fn judge<S: Storage>(
         | Operation::Release { .. }
         | Operation::Reattach { .. }
         | Operation::Raise(_) => return Err(Refusal::Format1.into()),
-        // A project of format 1 has no defeaters to register.
-        Operation::Register => return Ok(Records::V1(Vec::new())),
+        // A project of format 1 has no defeaters to register, and no holds
+        // to cover.
+        Operation::Register | Operation::Cover => return Ok(Records::V1(Vec::new())),
     };
     // A project of format 1 has no sides: one that is stated belongs to
     // nothing, and is not taken as if it had been read.

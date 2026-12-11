@@ -35,7 +35,7 @@ use inka_core::storage::WorkingTree;
 use inka_core::view::Mode;
 use inka_core::wire::{Deadlines, FailingHold, HoldData, NodeData, Status, ViewDifference};
 
-use super::single::{line_v2, places_line, remaining_on};
+use super::single::{covering_on, line_v2, places_line, remaining_on};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, every_hold, fail,
     frame, has_changed, holds_in_force as holds_of_the_page, listed, narrowed, prompt_comment,
@@ -279,9 +279,11 @@ pub(super) fn run(
 }
 
 /// Writes the hold a session places on each defeater of the project at
-/// `project_dir` that is not registered, as `approver`, and returns a line
-/// for each. Nothing is written, and nothing returned, when every defeater
-/// is registered, or when the project is of format 1, which has none.
+/// `project_dir` that is not registered, and then on each place a hold
+/// stands on by its text and does not reach, as `approver`, and returns a
+/// line for each. Nothing is written, and nothing returned, when every
+/// defeater is registered and every place covered, or when the project is
+/// of format 1, which has none.
 ///
 /// # Errors
 ///
@@ -308,32 +310,78 @@ pub fn register(
         phase: &argument.manifest.phases.current,
         frontend,
     };
-    let written = core_review::apply(
-        &reviewer,
-        project_dir,
-        &argument,
-        None,
-        Operation::Register,
-        timestamp,
-    )
-    .map_err(|error| error.to_string())?;
-    let Records::V2(written) = written else {
-        return Ok(Vec::new());
-    };
     let file = format!(
         "{}/{}.jsonl",
         records::store_name(format),
         records::file_stem(&store, format, approver)
     );
-    Ok(written
-        .iter()
-        .map(|record| {
-            format!(
-                "registered {} from source: recorded a hold on it in {file}",
-                sanitize(&record.target().to_string())
-            )
-        })
-        .collect())
+    let mut lines = Vec::new();
+    // The defeaters first: a registration hold may itself name a place a
+    // hold of its text stands, and is not covered twice.
+    for (operation, timestamp) in [
+        (Operation::Register, timestamp.clone()),
+        (Operation::Cover, timestamp),
+    ] {
+        let covering = matches!(operation, Operation::Cover);
+        let written = core_review::apply(
+            &reviewer,
+            project_dir,
+            &argument,
+            None,
+            operation,
+            timestamp,
+        )
+        .map_err(|error| error.to_string())?;
+        let Records::V2(written) = written else {
+            return Ok(Vec::new());
+        };
+        lines.extend(written.iter().map(|record| {
+            let target = sanitize(&record.target().to_string());
+            match record
+                .comment()
+                .and_then(|comment| comment.strip_prefix("covers "))
+            {
+                Some(covered) if covering => {
+                    let (hold, listers) = covered.split_once(" on ").unwrap_or((covered, ""));
+                    format!(
+                        "covered {target} under {} for hold {hold}: recorded a hold on it in \
+                         {file}",
+                        sanitize(listers)
+                    )
+                }
+                _ => format!("registered {target} from source: recorded a hold on it in {file}"),
+            }
+        }));
+    }
+    Ok(lines)
+}
+
+/// The places of the project at `project_dir` that an unreleased hold
+/// stands on by its text and does not reach: those a session covers when
+/// it starts. None for a project of format 1, and none when the project
+/// itself does not load, which `inka check` reports for itself.
+///
+/// # Errors
+///
+/// Returns what is wrong with the record store of a project of format 2
+/// when its records do not read.
+pub fn uncovered(project_dir: &Path) -> Result<Vec<core_review::Uncovered>, String> {
+    let Ok(argument) = inka_core::argument::load_argument(project_dir) else {
+        return Ok(Vec::new());
+    };
+    let format = argument.view.format;
+    if format == Format::V1 {
+        return Ok(Vec::new());
+    }
+    match records::load(&records::store_dir(project_dir, format), format) {
+        Ok(Records::V2(recorded)) => Ok(core_review::uncovered(
+            &argument.view,
+            &argument.evidence,
+            &recorded,
+        )),
+        Ok(Records::V1(_)) => Ok(Vec::new()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// The defeaters of the project at `project_dir` that are not registered,
@@ -714,9 +762,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         loop {
             // Where a hold about to be released is in force, read before
             // it ends.
-            let released_on = match &operation {
-                Operation::Release { hold, .. } => self.in_force_on(&hold.to_string()),
-                _ => Vec::new(),
+            let (released, released_on) = match &operation {
+                Operation::Release { hold, .. } => {
+                    (Some(hold.to_string()), self.in_force_on(&hold.to_string()))
+                }
+                _ => (None, Vec::new()),
             };
             let timestamp = (self.session.now)();
             let outcome = core_review::apply(
@@ -752,6 +802,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     // that the two agree.
                     for line in remaining_on(&self.reading.page.snapshot.nodes, &released_on) {
                         writeln!(self.out, "{line}")?;
+                    }
+                    if let Some(released) = &released {
+                        for line in covering_on(&self.reading.page.snapshot.nodes, released) {
+                            writeln!(self.out, "{line}")?;
+                        }
                     }
                     return Ok(Tried::Recorded(records));
                 }
@@ -1820,7 +1875,7 @@ fn comment_of(operation: &Operation) -> Option<&String> {
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => comment.as_ref(),
-        Operation::Register | Operation::Raise(_) => None,
+        Operation::Register | Operation::Cover | Operation::Raise(_) => None,
     }
 }
 
@@ -1833,7 +1888,7 @@ fn with_comment(mut operation: Operation, reason: String) -> Operation {
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => *comment = Some(reason),
-        Operation::Register | Operation::Raise(_) => {}
+        Operation::Register | Operation::Cover | Operation::Raise(_) => {}
     }
     operation
 }

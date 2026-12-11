@@ -75,7 +75,7 @@ mod single;
 mod walk;
 
 pub use single::Decision;
-pub use walk::{register, unregistered};
+pub use walk::{register, uncovered, unregistered};
 
 /// What one `inka review` invocation was asked to do.
 #[derive(Debug)]
@@ -6336,6 +6336,134 @@ fiat leaf {
             labels_of(dir.path(), "alice"),
             ["hold", "dismiss"],
             "{transcript}"
+        );
+    }
+
+    /// The root rests on `left` and `right`; `left` on `leaf`, `right` on
+    /// `other` and, when `twin`, on a fiat of the same text as `leaf`.
+    fn halves(twin: bool) -> String {
+        let right = if twin { "other, twin" } else { "other" };
+        let mut text = format!(
+            "objective root {{\n    ```\n    the claim\n    ```\n    supporters: left, right\n}}\n\n\
+             structure left {{\n    ```\n    the left half\n    ```\n    supporters: leaf\n}}\n\n\
+             structure right {{\n    ```\n    the right half\n    ```\n    supporters: {right}\n}}\n\n\
+             fiat leaf {{\n    ```\n    taken as given\n    ```\n}}\n\n\
+             fiat other {{\n    ```\n    something else\n    ```\n}}\n"
+        );
+        if twin {
+            text.push_str("\nfiat twin {\n    ```\n    taken as given\n    ```\n}\n");
+        }
+        text
+    }
+
+    /// Runs one decision given on the command line, as `approver`.
+    fn run_single(approver: &str, dir: &Path, decision: Decision) -> (Outcome, String, String) {
+        let request = Request {
+            approver: approver.to_owned(),
+            key_id: None,
+            tags: Vec::new(),
+            action: Action::Single { decision },
+        };
+        let mut input = Cursor::new(Vec::new());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        (
+            outcome,
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        )
+    }
+
+    /// The identifier of each record of `approver` in `dir`.
+    fn ids_of(dir: &Path, approver: &str) -> Vec<String> {
+        fs::read_to_string(dir.join(format!("records/{approver}.jsonl")))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                inka_core::record::v2::Record::from_line(line)
+                    .expect("a record")
+                    .id()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_twin_a_hold_does_not_reach_is_told_by_check_covered_by_a_session_and_outlives_the_release()
+    {
+        // Arrange: bob's hold on the leaf, then a twin of the leaf written
+        // under `right`.
+        let dir = project_of_format_2(&halves(false));
+        let (outcome, said, err) = run_single(
+            "bob",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
+        let hold = ids_of(dir.path(), "bob").remove(0);
+        fs::write(dir.path().join("argument/arg.inka"), halves(true)).expect("writes");
+
+        // Act & Assert: `inka check` tells of the place, and fails.
+        let (passes, said) = checked(dir.path());
+        assert!(!passes, "{said}");
+        assert!(
+            said.contains(&format!(
+                "hold {hold} does not cover `fiat:twin` under `structure:right`: no hold names it \
+                 there; start `inka review` to cover it"
+            )),
+            "{said}"
+        );
+
+        // Act: a session of carol's starts, and is left at once.
+        let (outcome, transcript, err) = run_session("carol", dir.path(), b"q\n", &mut tick);
+
+        // Assert: it covered the place with a hold of carol's, said so, and
+        // the project checks.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.starts_with(&format!(
+                "covered fiat:twin under structure:right for hold {hold}: recorded a hold on it in \
+                 records/carol.jsonl\n"
+            )),
+            "{transcript}"
+        );
+        let cover = ids_of(dir.path(), "carol").remove(0);
+        assert_eq!(
+            records_of(dir.path(), "carol")[0]["comment"],
+            format!("covers {hold} on structure:right")
+        );
+        let (passes, said) = checked(dir.path());
+        assert!(passes, "{said}");
+
+        // Act: bob releases his hold.
+        let (outcome, said, err) = run_single(
+            "bob",
+            dir.path(),
+            Decision::Release {
+                hold: hold.clone(),
+                comment: Some("it is given now".to_owned()),
+            },
+        );
+
+        // Assert: carol's hold remains, and the review says so.
+        assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
+        assert!(
+            said.contains(&format!(
+                "hold {cover} by carol remains on fiat:twin: it was placed to cover the released \
+                 hold on structure:right, and is released on its own\n"
+            )),
+            "{said}"
         );
     }
 

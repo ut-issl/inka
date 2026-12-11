@@ -161,18 +161,33 @@ fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) ->
                 )];
             }
         };
-        if missing.is_empty() {
-            return Vec::new();
+        let mut warnings = Vec::new();
+        if !missing.is_empty() {
+            let count = match missing.len() {
+                1 => "1 defeater is".to_owned(),
+                count => format!("{count} defeaters are"),
+            };
+            warnings.push(format!(
+                "warning: {count} not registered: {}; a read-only server writes nothing: start \
+                 `inka review`, or `inka serve` with --as, to register them",
+                missing.join(", ")
+            ));
         }
-        let count = match missing.len() {
-            1 => "1 defeater is".to_owned(),
-            count => format!("{count} defeaters are"),
-        };
-        return vec![format!(
-            "warning: {count} not registered: {}; a read-only server writes nothing: start \
-             `inka review`, or `inka serve` with --as, to register them",
-            missing.join(", ")
-        )];
+        // What a session covers, said as `inka check` says it. A store that
+        // does not read was said above.
+        if let Ok(gaps) = crate::review::uncovered(project_dir) {
+            for gap in gaps {
+                warnings.push(format!(
+                    "warning: hold {} does not cover {}:{} under {}; a read-only server writes \
+                     nothing: start `inka review`, or `inka serve` with --as, to cover it",
+                    gap.hold,
+                    gap.kind.name(),
+                    gap.node,
+                    gap.listers.join(", ")
+                ));
+            }
+        }
+        return warnings;
     };
     match crate::review::register(
         project_dir,
@@ -1121,6 +1136,107 @@ mod tests {
             .lines()
             .map(|line| serde_json::from_str(line).expect("a record is JSON"))
             .collect()
+    }
+
+    #[test]
+    fn a_recording_server_covers_a_twin_a_hold_does_not_reach_and_a_read_only_one_warns() {
+        // Arrange: a project of format 2 whose root rests on `left` and
+        // `right`; bob holds the leaf under `left`, and then a twin of the
+        // leaf is written under `right`.
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        std::fs::create_dir(dir.path().join("argument")).expect("creates");
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"twins\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        )
+        .expect("writes");
+        let source = |twin: &str| {
+            format!(
+                "objective root {{\n    ```\n    the claim\n    ```\n    supporters: left, right\n}}\n\n\
+                 structure left {{\n    ```\n    the left half\n    ```\n    supporters: leaf\n}}\n\n\
+                 structure right {{\n    ```\n    the right half\n    ```\n    supporters: other{twin}\n}}\n\n\
+                 fiat leaf {{\n    ```\n    taken as given\n    ```\n}}\n\n\
+                 fiat other {{\n    ```\n    something else\n    ```\n}}\n"
+            )
+        };
+        std::fs::write(dir.path().join("argument/a.inka"), source("")).expect("writes");
+        let storage = inka_core::storage::WorkingTree::new(dir.path());
+        let argument =
+            inka_core::argument::load_argument_with(dir.path(), &storage).expect("it loads");
+        let store = inka_core::records::store_dir(dir.path(), argument.view.format);
+        let reviewer = inka_core::review::Reviewer {
+            storage: &storage,
+            approvals_dir: &store,
+            approver: "bob",
+            key_id: None,
+            phase: &argument.manifest.phases.current,
+            frontend: inka_core::record::v2::Frontend::ReviewArgs,
+        };
+        inka_core::review::apply(
+            &reviewer,
+            dir.path(),
+            &argument,
+            None,
+            inka_core::review::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+            crate::review::now(),
+        )
+        .expect("a hold");
+        let hold = inka_core::record::v2::Record::from_line(
+            std::fs::read_to_string(dir.path().join("records/bob.jsonl"))
+                .expect("reads")
+                .trim_end(),
+        )
+        .expect("a record")
+        .id();
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            source(", twin") + "\nfiat twin {\n    ```\n    taken as given\n    ```\n}\n",
+        )
+        .expect("writes");
+
+        // Act & Assert: a read-only server writes nothing, and says what a
+        // session would cover.
+        assert_eq!(
+            defeaters_at_start(dir.path(), None),
+            [format!(
+                "warning: hold {hold} does not cover fiat:twin under structure:right; a read-only \
+                 server writes nothing: start `inka review`, or `inka serve` with --as, to cover \
+                 it"
+            )]
+        );
+        assert_eq!(
+            records_of(dir.path(), "iwata"),
+            [] as [serde_json::Value; 0]
+        );
+
+        // Act: a server that records starts.
+        let said = defeaters_at_start(
+            dir.path(),
+            Some(&ReviewerOptions {
+                approver: "iwata".to_owned(),
+                key_id: None,
+            }),
+        );
+
+        // Assert: the place is covered with a hold of the server's reviewer.
+        assert_eq!(
+            said,
+            [format!(
+                "inka serve: covered fiat:twin under structure:right for hold {hold}: recorded a \
+                 hold on it in records/iwata.jsonl"
+            )]
+        );
+        let written = records_of(dir.path(), "iwata");
+        assert_eq!(written.len(), 1);
+        assert_eq!(
+            written[0]["comment"],
+            format!("covers {hold} on structure:right")
+        );
+        assert_eq!(written[0]["frontend"], "serve");
+        assert_eq!(defeaters_at_start(dir.path(), None), [] as [String; 0]);
     }
 
     #[test]

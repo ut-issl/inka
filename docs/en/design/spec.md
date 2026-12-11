@@ -487,8 +487,26 @@ UI alike.
   record is a hold of its own: each is in force on every node of that text,
   and each ends by its own release. A node whose text stands nowhere else gets
   one record, and so does one whose twin is listed by the same node, which
-  lists the text while either stays. A twin that appears after the hold was
-  placed is not covered.
+  lists the text while either stays.
+- A node that comes to share the text of a hold after the hold was placed —
+  a twin written later under another node, the node listed somewhere new, or
+  a hold recorded before the rule above on a node that had twins — is
+  covered when a review session starts, in every front end. A *place* is a
+  node of a side and a node that lists it. It is covered when an unreleased
+  hold of the node's kind and view hash records the edge from that lister to
+  the node the hold is addressed to, as a registration is (see
+  [Sides](#sides)); a released hold covers nothing, since it lands nowhere.
+  For each node with a place that is not covered, the session writes a hold
+  addressed to that node, with the node's own `ancestors`, under the approver
+  of the session, with the comment `covers <hold> on <kind>:<id>`: the
+  earliest unreleased hold of the text, and each lister it did not reach,
+  separated by commas. It is a hold of its own: a release of the hold it covers
+  does not end it, and it ends by its own release. While it stands it is in
+  force on every node of its text, as any hold is, and the review says so
+  when the hold it covers is released. A place is not asked about while every
+  unreleased hold of its text fails the overall result: such a hold is
+  released, reattached or abstained on first. `check` fails on a place that
+  is not covered.
 - A hold ends only by a release that refers to it. An accept, a resolved, an
   abstain or a new hold does not end a hold, even from the approver who placed
   it. Who may release is decided by policy; with no policy, anyone may. A
