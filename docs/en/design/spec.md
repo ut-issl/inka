@@ -476,6 +476,8 @@ Format 3 uses the hash v3. It is the hash v2 with the tags of the node added.
 Format 3 uses the record v3. It is the record v2, with these differences.
 
 - `v` is 3. A record on a node refers to a hash v3.
+- The field `approver` is named `reviewer`. Record v2 keeps `approver`, which
+  its golden vectors fix.
 - A record can target a *part* of the policy (see
   [Policy language](policy-language.md), Reviewing the policy): the target is
   `"policy:<part>"`, where the part is `role:<name>`, `phases`, `current`,
