@@ -328,6 +328,40 @@ fn a_project_that_imports_no_evidence_is_told_apart_from_evidence_that_lacks_the
 }
 
 #[test]
+fn the_loader_counts_a_named_file_as_configured_even_when_it_holds_no_test() {
+    // Arrange: through the loader a project uses, an `[evidence]` section
+    // that names no file, and one that names a file of no tests.
+    let scratch = Scratch::new("empty-loadings");
+    let none = evidence::load_files(&scratch.dir, &[], &inka_core::storage::DiskText)
+        .expect("no file loads");
+    fs::write(scratch.dir.join("empty.json"), r#"{"v": 1, "tests": []}"#)
+        .expect("the evidence file should be writable");
+    let empty = evidence::load_files(
+        &scratch.dir,
+        &[PathBuf::from("empty.json")],
+        &inka_core::storage::DiskText,
+    )
+    .expect("a file of no tests loads");
+
+    // Act & Assert: `files = []` imports no test evidence.
+    assert!(!none.configured());
+    assert_eq!(
+        bind_reasons(&run(&[], &none)),
+        [BlameReason::NoEvidenceConfigured {
+            target: TEST_ID.to_owned()
+        }]
+    );
+    // A named file imports evidence, which lacks the test.
+    assert!(empty.configured());
+    assert_eq!(
+        bind_reasons(&run(&[], &empty)),
+        [BlameReason::MissingEvidence {
+            target: TEST_ID.to_owned()
+        }]
+    );
+}
+
+#[test]
 fn a_veriq_bind_stays_unevaluated() {
     let mut view = bind_view();
     view.nodes[0].evidence = Some(Evidence {
