@@ -18,7 +18,7 @@ use std::fmt::Write as _;
 use sha2::{Digest, Sha256};
 
 use super::ast::{
-    Atom, Declaration, DeclarationKind, Entry, Expr, Filter, Policy, Role, Rule, Target,
+    Atom, Declaration, DeclarationKind, Entry, Expr, Filter, Part, Policy, Role, Rule, Target,
 };
 use super::print;
 use crate::hash::ViewHash;
@@ -146,7 +146,9 @@ fn sort(policy: &Policy) -> Policy {
             }),
             DeclarationKind::Phases(_) | DeclarationKind::Current(_) => String::new(),
         };
-        (rank, key)
+        // Two declarations with the same key are told apart by their whole
+        // text, comment included, so that swapping them changes nothing.
+        (rank, key, print::declaration(declaration))
     });
     Policy {
         comment: None,
@@ -160,9 +162,13 @@ fn sort_role(role: &mut Role) {
 }
 
 fn sort_rule(rule: &mut Rule) {
-    if let Target::Nodes(selector) = &mut rule.target.value {
-        selector.tags.sort_by(|a, b| a.value.cmp(&b.value));
-        sort_entries(&mut selector.except, print::pattern);
+    match &mut rule.target.value {
+        Target::Nodes(selector) => {
+            selector.tags.sort_by(|a, b| a.value.cmp(&b.value));
+            sort_entries(&mut selector.except, print::pattern);
+        }
+        Target::Policy(Some(Part::Rule { tags, .. })) => tags.sort(),
+        Target::Policy(_) => {}
     }
     rule.held.sort_by(|a, b| a.value.cmp(&b.value));
     if let Some(require) = &mut rule.require {
@@ -178,8 +184,10 @@ fn sort_rule(rule: &mut Rule) {
     }
 }
 
+/// Sorts entries by their text, and entries of the same text by their
+/// comments, so that swapping two of them changes nothing.
 fn sort_entries<T>(entries: &mut [Entry<T>], text: impl Fn(&T) -> String) {
-    entries.sort_by_cached_key(|entry| text(&entry.value));
+    entries.sort_by_cached_key(|entry| (text(&entry.value), entry.comment.clone()));
 }
 
 /// Writes out `role(r)` as `role(r, 1)`, flattens `and` inside `and` and `or`
