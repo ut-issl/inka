@@ -3048,7 +3048,7 @@ fiat leaf {
     fn walked(approver: &str, dir: &Path, answers: &str) -> String {
         let (outcome, transcript, err) = session(approver, dir, false, answers);
         assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
-        // Only the warning that the format is experimental is reported.
+        // Nothing that is an error is reported.
         assert!(!err.contains("error"), "{transcript}{err}");
         transcript
     }

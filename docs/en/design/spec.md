@@ -196,12 +196,12 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 - `inka.toml`: `[project] name`; `[phases] order` (total order) + `current`
   (validated against order); `[values] files`; and the version of inka the
   project uses (see [Front ends](#front-ends)). Unknown keys are rejected.
-- `[project] format` names the layout of the project's hashes and records: 1,
-  the hash v1 and the record v1, or 2, the ones this document describes.
-  Without the key the format is 1. Format 2 is being built a piece at a time
-  and is experimental until it is complete: `check` says so for a project that
-  names it. Any other value is an error. The key goes away with format 1, when
-  format 2 becomes the only one.
+- `[project] format` names the layout of the project's hashes and records.
+  There is one, 2, the one this document describes, and a project without the
+  key is of it; `inka init` writes `format = 2`. A project that names format 1
+  does not load: the error says how to move it — write `supporters:` where the
+  argument says `children:`, make the records again under `records/` with
+  `inka review`, and write `format = 2`. Any other value is an error.
 - The argument is read by convention: every `*.inka` under `argument/`.
 - Records live under `records/`: one `<name>.jsonl` per approver, and the
   stored local views in `views/` (see [Records](#records-v2)). The repository
@@ -939,7 +939,6 @@ record can be written.
     and when `git` cannot be run. A shallow clone that holds the parents of
     HEAD is checked like any other. A HEAD that names a commit that cannot
     be read is not a repository without commits.
-  - Format 1. The records of a project of format 1 are not checked.
 - The check in eval covers one step, from the parents of HEAD to HEAD and the
   working tree. A line removed in an earlier commit is not seen by it.
   `inka eval --since <commit>` makes the same check for every commit from the
@@ -968,7 +967,6 @@ record can be written.
     that were there before, and nothing is compared with them: keeping a
     shared branch from being rewritten is left to the branch protection of
     the hosting service.
-  - Format 1. `--since` is refused on a project of format 1.
 - A shared record is a line in a commit on a shared branch. Its finality rests
   on git and on the branch protection of the hosting service.
 

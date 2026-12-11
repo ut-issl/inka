@@ -436,10 +436,9 @@ names them all.
 
 ## Records against the history
 
-`inka eval` holds the records of a project of format 2 against the git history before it reads them: what
-each parent commit of HEAD has under `records/` must still be in HEAD, and what HEAD has must be in the
-working tree (`spec.md`, Evaluation semantics). No other command makes the check, and a project of format 1
-is not checked: nothing below is printed for one.
+`inka eval` holds the records of a project against the git history before it reads them: what each parent
+commit of HEAD has under `records/` must still be in HEAD, and what HEAD has must be in the working tree
+(`spec.md`, Evaluation semantics). No other command makes the check.
 
 - Everything that is missing is one `error:` line on standard error, in the order of the files and of the
   lines. Nothing is printed on standard output, and the command exits with 1.
@@ -506,8 +505,7 @@ is not checked: nothing below is printed for one.
     this system`
   - ``warning: the records were not checked against the history: `git` cannot be run``, when `git` is not
     on the path
-- `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`. The key
-  is left out for a project of format 1.
+- `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`.
 
 ### A range of commits, with `--since`
 
@@ -545,8 +543,6 @@ This is what CI runs over the commits of a pull request, on a full clone:
 - `--since` goes with `--json` and with `--tag`. `inka eval --json` then has `history_range`, after
   `history_check`, with the short ids of the commit the range starts after and of the one it ends with:
   `{"since": "1a2b3c4", "head": "9f8e7d6"}`. The key is left out without `--since`.
-- On a project of format 1 the flag is refused: ``error: a project of format 1 has no records to check
-  against the history: `--since` is for a project of format 2``.
 - The range check compares the commits that are there. A branch that was rewritten by a rebase or a force
   push no longer has the commits it had, so what they held is not compared with anything: that is left to
   the branch protection of the hosting service.
