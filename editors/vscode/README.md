@@ -22,7 +22,11 @@ language server. The server provides:
   block reachable on both sides has no hint, and the `check` error on it says
   why;
 - read-only code lenses with every block's state (established, or the reason
-  it is not), refreshed when the records under `records/` change on disk;
+  it is not), refreshed when the records under `records/` change on disk.
+  The extension watches files in the workspace folders only: open the
+  project directory, the one holding `inka.toml`, and not `argument/` alone,
+  or a change on disk to `records/`, `inka.toml`, the values or the
+  evidence beside it refreshes neither the lenses nor the diagnostics;
 - document formatting (Format Document) with exactly the output of
   `inka fmt`; a document that does not parse, or whose project's manifest or
   values cannot be loaded, is left as it is. Formatting on save is not turned
