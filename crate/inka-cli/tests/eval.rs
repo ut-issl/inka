@@ -12,15 +12,6 @@ use std::path::{Path, PathBuf};
 use assert_cmd::Command;
 use predicates::prelude::*;
 
-use inka_core::approvals;
-use inka_core::evidence;
-use inka_core::graph::Graph;
-use inka_core::hash::LocalView;
-use inka_core::project::load_project;
-use inka_core::record::{Record, RecordFields, Target};
-use inka_core::storage::WorkingTree;
-use inka_core::view::ArgumentView;
-
 mod common;
 use common::{local_fixture, workspace_fixture};
 
@@ -88,7 +79,7 @@ fn a_project_with_defeaters_evaluates_with_nothing_recorded_on_it() {
         .failure()
         .code(1)
         .stdout(predicate::str::starts_with("established 0/11\n"))
-        .stderr(predicate::str::contains("project format 2 is experimental"));
+        .stderr("");
 }
 
 #[test]
@@ -264,39 +255,25 @@ fn evidence_project(name: &str) -> PathBuf {
     )
     .expect("the evidence should be writable");
 
-    let project = load_project(&dir)
-        .result
-        .expect("the fixture project should load");
-    let graph = Graph::build(&project.blocks).expect("the fixture graph should build");
-    let view = ArgumentView::build(&graph, &project.source_map);
-    let interface = evidence::interface_hash(EVIDENCE_TEST_ID, EVIDENCE_BODY, &["default"]);
-    for node in &view.nodes {
-        let bind_interface = (node.mode == inka_core::view::Mode::Bind).then_some(interface);
-        let hash = LocalView::of_node(&view, node, bind_interface)
-            .expect("fixture nodes should be hashable")
-            .view_hash();
-        let record = Record::approve(
-            RecordFields {
-                target: Target::new(node.mode, &node.id).expect("a valid target"),
-                view_hash: hash,
-                approver: "iwata".to_owned(),
-                key_id: "iwata-2026".to_owned(),
-                timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
-                phase: "M1".to_owned(),
-                until: None,
-                policy_hash: None,
-            },
-            None,
-        )
-        .expect("a valid record");
-        approvals::append(&WorkingTree::new(&dir), &dir.join("approvals"), &record)
-            .expect("the record should be appendable");
-    }
+    accept(&dir, &["tested", "root"]);
     dir
 }
 
-/// Builds a two-node project under `CARGO_TARGET_TMPDIR` and approves every
-/// node against its current view hash, the way the recording command will.
+/// Records iwata's accept of each of `ids`, through the binary, as one
+/// decision given on the command line each.
+fn accept(dir: &Path, ids: &[&str]) {
+    for id in ids {
+        inka()
+            .args(["review", "--path"])
+            .arg(dir)
+            .args(["--as", "iwata", id, "--accept"])
+            .assert()
+            .success();
+    }
+}
+
+/// Builds a two-node project under `CARGO_TARGET_TMPDIR` and accepts every
+/// node, the way a reviewer records it.
 fn approved_project(name: &str) -> PathBuf {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("eval-{name}"));
     // A fresh directory per run: a leftover approvals file from an earlier
@@ -318,31 +295,6 @@ fn approved_project(name: &str) -> PathBuf {
     )
     .expect("the argument should be writable");
 
-    let project = load_project(&dir)
-        .result
-        .expect("the fixture project should load");
-    let graph = Graph::build(&project.blocks).expect("the fixture graph should build");
-    let view = ArgumentView::build(&graph, &project.source_map);
-    for node in &view.nodes {
-        let hash = LocalView::of_node(&view, node, None)
-            .expect("fixture nodes should be hashable")
-            .view_hash();
-        let record = Record::approve(
-            RecordFields {
-                target: Target::new(node.mode, &node.id).expect("a valid target"),
-                view_hash: hash,
-                approver: "iwata".to_owned(),
-                key_id: "iwata-2026".to_owned(),
-                timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
-                phase: "M1".to_owned(),
-                until: None,
-                policy_hash: None,
-            },
-            None,
-        )
-        .expect("a valid record");
-        approvals::append(&WorkingTree::new(&dir), &dir.join("approvals"), &record)
-            .expect("the record should be appendable");
-    }
+    accept(&dir, &["leaf", "root"]);
     dir
 }

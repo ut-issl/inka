@@ -1876,10 +1876,6 @@ fn a_decision_whose_view_cannot_be_stored_appends_no_record() {
     assert!(path.is_file());
 }
 
-const WITH_AN_ORPHAN: &str = "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
-     fiat leaf {\n    ```\n    given\n    ```\n}\n\n\
-     fiat orphan {\n    ```\n    reached by nothing\n    ```\n}\n";
-
 /// The identifier of the first hold the page gives on the node `id`.
 fn first_hold_on(dir: &Path, id: &str) -> String {
     let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {

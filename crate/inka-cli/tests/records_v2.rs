@@ -125,7 +125,7 @@ fn an_approval_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() {
 }
 
 #[test]
-fn an_email_address_given_with_as_is_an_approver_under_format_2_only() {
+fn an_email_address_given_with_as_is_an_approver() {
     // Arrange
     let dir = project();
     let email = "shun.iwata+inka@example.com";
@@ -150,25 +150,6 @@ fn an_email_address_given_with_as_is_an_approver_under_format_2_only() {
         .stderr(predicate::str::contains(
             "approver `../alice` cannot name a record file: it contains `/`",
         ));
-
-    // A project of format 1 keeps the rule it had: no `@` in a name.
-    let manifest = dir.path().join("inka.toml");
-    let text = fs::read_to_string(&manifest).expect("reads");
-    fs::write(&manifest, text.replace("format = 2\n", "")).expect("writes");
-    fs::write(
-        dir.path().join("argument/arg.inka"),
-        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-    )
-    .expect("writes");
-    review(dir.path(), email)
-        .args(["leaf", "--approve"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "must be non-empty and usable as a file name",
-        ));
-    assert!(!dir.path().join("approvals").exists());
 }
 
 #[test]

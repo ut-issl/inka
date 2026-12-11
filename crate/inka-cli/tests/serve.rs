@@ -326,11 +326,11 @@ fn a_recording_server_says_who_it_records_as() {
     // Nothing is decided here, so the fixture is not written to.
     let server = Server::start_with(&workspace_fixture("aocs"), &["--as", "iwata"]);
 
-    // A project of format 1: the file is the approver's name as given.
+    // The file is the approver's name, folded to lower case.
     assert!(
         server
             .startup
-            .contains("inka serve: recording decisions as `iwata` in approvals/iwata.jsonl\n"),
+            .contains("inka serve: recording decisions as `iwata` in records/iwata.jsonl\n"),
         "{}",
         server.startup
     );

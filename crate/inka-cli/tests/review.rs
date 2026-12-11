@@ -14,7 +14,7 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 
 mod common;
-use common::{local_fixture, workspace_fixture};
+use common::workspace_fixture;
 
 /// A fresh `inka` command bound to the crate's built binary.
 fn inka() -> Command {

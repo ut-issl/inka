@@ -11,7 +11,6 @@ use lsp_types::{
 };
 
 use inka_core::approvals::{self, APPROVALS_DIR};
-use inka_core::eval::evaluate;
 use inka_core::graph::Graph;
 use inka_core::hash::LocalView;
 use inka_core::project::load_project;
