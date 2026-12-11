@@ -24,6 +24,7 @@ nav = [
     { "Test Evidence" = "design/test-evidence.md" },
     { "Web UI" = "design/web-ui.md" },
     { "Command Line" = "design/cli.md" },
+    { "Policy Language" = "design/policy-language.md" },
     { "Open Questions" = "design/open-questions.md" },
   ] },
 ]

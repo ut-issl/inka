@@ -24,6 +24,7 @@ nav = [
     { "テスト証拠" = "design/test-evidence.md" },
     { "Web UI" = "design/web-ui.md" },
     { "コマンドライン" = "design/cli.md" },
+    { "ポリシー言語" = "design/policy-language.md" },
     { "未決事項" = "design/open-questions.md" },
   ] },
 ]
