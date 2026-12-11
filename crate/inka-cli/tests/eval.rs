@@ -130,6 +130,41 @@ fn the_json_report_matches_the_human_verdict() {
 }
 
 #[test]
+fn a_project_that_imports_no_test_evidence_is_said_so_in_the_report() {
+    // Act: the fixture, of format 1, names no evidence file; `unestablished`
+    // names one that lacks a test, and keeps its words.
+    let assert = inka()
+        .current_dir(local_fixture("no-evidence"))
+        .args(["eval", "."])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr("");
+
+    // Assert
+    let stdout = String::from_utf8(assert.get_output().stdout.clone())
+        .expect("the report should be valid UTF-8");
+    insta::assert_snapshot!(stdout);
+}
+
+#[test]
+fn the_json_report_names_a_project_that_imports_no_test_evidence_apart() {
+    // Act
+    let assert = inka()
+        .current_dir(local_fixture("no-evidence"))
+        .args(["eval", "--json", "."])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr("");
+
+    // Assert: its own cause, not `missing_evidence`.
+    let stdout = String::from_utf8(assert.get_output().stdout.clone())
+        .expect("the report should be valid UTF-8");
+    insta::assert_snapshot!(stdout);
+}
+
+#[test]
 fn the_json_report_spells_every_blame_cause() {
     // Act: the fixture exercises every blame cause the JSON contract has —
     // missing, stale, declined, expired, missing/failed/incomplete evidence,

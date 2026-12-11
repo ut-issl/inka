@@ -7,6 +7,10 @@ export type BlockedReason = { "cause": "missing_evidence",
 /**
  * The `test:` reference no loaded evidence provides.
  */
+target: string, } | { "cause": "no_evidence_configured",
+/**
+ * The `test:` reference nothing provides.
+ */
 target: string, } | { "cause": "veriq_not_evaluated" } | { "cause": "until_expired",
 /**
  * The phase the node was approved toward.

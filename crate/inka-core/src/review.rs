@@ -178,10 +178,16 @@ pub enum EndedBy {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "cause", rename_all = "snake_case")]
 pub enum BlockedReason {
-    /// No imported evidence provides the bind's `test:` reference, so there
-    /// is no interface hash and no current view hash to decide on.
+    /// No imported evidence provides the bind's `test:` reference, in a
+    /// project that imports test evidence, so there is no interface hash.
     MissingEvidence {
         /// The `test:` reference no loaded evidence provides.
+        target: String,
+    },
+    /// The project imports no test evidence, so nothing provides the bind's
+    /// `test:` reference and there is no interface hash.
+    NoEvidenceConfigured {
+        /// The `test:` reference nothing provides.
         target: String,
     },
     /// veriq evidence is not evaluated yet.
@@ -569,7 +575,10 @@ fn plain_interface_hash(node: &ViewNode, evidence: &EvidenceSet) -> Result<Resol
         EvidenceKind::Veriq => Resolution::Blocked(BlockedReason::VeriqNotEvaluated),
         EvidenceKind::Test => match evidence.get(&reference.target) {
             Some(test) => Resolution::Hashable(Some(test.interface_hash)),
-            None => Resolution::Blocked(BlockedReason::MissingEvidence {
+            None if evidence.configured() => Resolution::Blocked(BlockedReason::MissingEvidence {
+                target: reference.target.clone(),
+            }),
+            None => Resolution::Blocked(BlockedReason::NoEvidenceConfigured {
                 target: reference.target.clone(),
             }),
         },
@@ -1024,6 +1033,9 @@ pub fn blocked_words(reason: &BlockedReason) -> String {
         BlockedReason::MissingEvidence { target } => {
             format!("no imported test evidence provides `{target}`")
         }
+        BlockedReason::NoEvidenceConfigured { target } => {
+            format!("the project imports no test evidence: nothing provides `{target}`")
+        }
         BlockedReason::VeriqNotEvaluated => "veriq evidence is not evaluated yet".to_owned(),
         BlockedReason::UntilExpired { until } => {
             format!("approvals no longer count: the current phase is past until:{until}")
@@ -1041,6 +1053,10 @@ fn unhashable(id: &str, reason: &BlockedReason) -> String {
         }
         BlockedReason::MissingEvidence { target } => format!(
             "bind `{id}` has no imported evidence for `{target}`; deliver the evidence first"
+        ),
+        BlockedReason::NoEvidenceConfigured { target } => format!(
+            "bind `{id}` has no imported evidence for `{target}`: the project imports no test \
+             evidence; configure it under `[evidence]` first"
         ),
         BlockedReason::UntilExpired { until } => {
             format!("`{id}` is past until:{until}; no approval of it counts")
@@ -1595,11 +1611,12 @@ mod tests {
             node("root", Mode::Objective, "the root claim", &["bound"]),
         ]);
         let storage = InMemory::new();
-        let decide_on = |target: &str| {
+        let configured = EvidenceSet::configured_without_tests();
+        let decide_with = |evidence: &EvidenceSet, target: &str| {
             decide(
                 &reviewer(&storage),
                 &view,
-                &EvidenceSet::default(),
+                evidence,
                 target,
                 None,
                 approval(),
@@ -1611,12 +1628,18 @@ mod tests {
 
         // Act & Assert
         assert_eq!(
-            decide_on("absent"),
+            decide_with(&configured, "absent"),
             "no block named `absent` in the argument"
         );
         assert_eq!(
-            decide_on("bound"),
+            decide_with(&configured, "bound"),
             "bind `bound` has no imported evidence for `tests/x.rs`; deliver the evidence first"
+        );
+        // The project imports no test evidence at all.
+        assert_eq!(
+            decide_with(&EvidenceSet::default(), "bound"),
+            "bind `bound` has no imported evidence for `tests/x.rs`: the project imports no test \
+             evidence; configure it under `[evidence]` first"
         );
     }
 
@@ -2067,10 +2090,16 @@ mod tests {
 
     #[test]
     fn a_bind_without_imported_evidence_is_blocked() {
-        // Arrange & Act
+        // Arrange & Act: the project imports evidence that lacks the test.
         let view = view(vec![node("tested", Mode::Bind, "checked in CI", &[])]);
-        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
-            .expect("the queue derives");
+        let queue = derive_queue(
+            &view,
+            &phases("M1"),
+            &[],
+            &EvidenceSet::configured_without_tests(),
+            None,
+        )
+        .expect("the queue derives");
 
         // Assert: no interface hash, so nothing to decide on.
         assert_eq!(queue.items, []);
@@ -2084,6 +2113,22 @@ mod tests {
                 }],
                 held_by: Vec::new(),
             }]
+        );
+
+        // A project that imports no test evidence is blocked for that, in
+        // other words.
+        let none = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
+            .expect("the queue derives");
+        let reason = &none.blocked[0].reasons[0];
+        assert_eq!(
+            *reason,
+            BlockedReason::NoEvidenceConfigured {
+                target: "tests/x.rs".to_owned(),
+            }
+        );
+        assert_eq!(
+            blocked_words(reason),
+            "the project imports no test evidence: nothing provides `tests/x.rs`"
         );
     }
 
@@ -2134,7 +2179,7 @@ mod tests {
             [
                 BlockedReason::OnNeitherSide,
                 expired(),
-                BlockedReason::MissingEvidence {
+                BlockedReason::NoEvidenceConfigured {
                     target: "tests/x.rs".to_owned(),
                 },
             ]
@@ -2210,7 +2255,7 @@ mod tests {
                     BlockedReason::UntilExpired {
                         until: "M1".to_owned(),
                     },
-                    BlockedReason::MissingEvidence {
+                    BlockedReason::NoEvidenceConfigured {
                         target: "tests/x.rs".to_owned(),
                     },
                 ],

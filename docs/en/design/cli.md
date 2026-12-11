@@ -188,6 +188,12 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   header says why, in the words of a blocked reason: `` no imported test evidence provides `t::contrary` ``.
   `inka review --list` says the same under the target's line: `` evidence not there: no imported test
   evidence provides `t::contrary` ``.
+- A bind whose test no imported evidence provides is said so in one of two ways, wherever the reason is given:
+  `` no imported test evidence provides `t::shown` `` when the project imports evidence that lacks the test, and
+  `` the project imports no test evidence: nothing provides `t::shown` `` when its `[evidence]` section names no
+  file (`test-evidence.md`). In a project of format 1, where such a bind is blocked, an approval of it is refused
+  with what to do: `` bind `shown` has no imported evidence for `t::shown`: the project imports no test evidence;
+  configure it under `[evidence]` first ``, or `; deliver the evidence first` when evidence is imported.
 - A blocked target is listed by `inka review --list`, and in the walk's prelude, with every reason it is blocked
   for, one to a line under the first — on neither side first, then in the order `inka eval` gives them, a
   deadline that has passed, then the evidence — and who holds it after the last. A bind on veriq evidence of

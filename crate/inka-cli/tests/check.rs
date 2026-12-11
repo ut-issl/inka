@@ -387,7 +387,7 @@ fn a_bind_without_evidence_is_no_error_on_the_con_side_nor_under_defeaters() {
         .assert()
         .failure()
         .stderr(predicate::str::contains(
-            "`shown` takes no accept now: no imported test evidence provides `t::shown`",
+            "`shown` takes no accept now: the project imports no test evidence: nothing provides `t::shown`",
         ));
     // The counterclaim can be dismissed, with a reason; the bind that
     // supports the root cannot.
@@ -426,7 +426,7 @@ fn a_bind_without_evidence_is_no_error_on_the_con_side_nor_under_defeaters() {
         .assert()
         .code(1)
         .stdout(predicate::str::contains(
-            "bind:shown: no imported test evidence provides `t::shown`",
+            "bind:shown: the project imports no test evidence: nothing provides `t::shown`",
         ))
         .stdout(predicate::str::contains(
             "bind:contrary: on hold by alice, placed on bind:contrary: registered from source",
@@ -457,6 +457,35 @@ fn a_bind_whose_evidence_is_imported_is_left_to_the_registration_check() {
         );
     }
     assert!(!said.contains("`shown`"), "{said}");
+
+    // The project imports evidence, which lacks the test of `shown`: that is
+    // what is said, and not that it imports none.
+    let lacks = "no imported test evidence provides `t::shown`";
+    inka()
+        .current_dir(dir.path())
+        .args(["eval", "."])
+        .assert()
+        .code(1)
+        .stdout(predicate::str::contains(format!("bind:shown: {lacks}")))
+        .stdout(predicate::str::contains("imports no test evidence").not());
+    inka()
+        .current_dir(dir.path())
+        .args(["review", "--path", ".", "--as", "alice", "--list"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!(
+            "evidence not there: {lacks}"
+        )));
+    inka()
+        .current_dir(dir.path())
+        .args([
+            "review", "--path", ".", "--as", "alice", "shown", "--accept",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(format!(
+            "`shown` takes no accept now: {lacks}"
+        )));
 }
 
 #[test]
@@ -479,7 +508,7 @@ fn a_bind_without_evidence_that_only_supports_a_claim_checks_under_either_format
             .assert()
             .code(1)
             .stdout(predicate::str::contains(
-                "bind:shown: no imported test evidence provides `t::shown`",
+                "bind:shown: the project imports no test evidence: nothing provides `t::shown`",
             ));
     }
 }

@@ -1896,6 +1896,10 @@ fn blocked_line(reason: &BlockedReason) -> String {
         BlockedReason::MissingEvidence { target } => {
             format!("no imported test evidence provides `{}`", sanitize(target))
         }
+        BlockedReason::NoEvidenceConfigured { target } => format!(
+            "the project imports no test evidence: nothing provides `{}`",
+            sanitize(target)
+        ),
         BlockedReason::VeriqNotEvaluated => "veriq evidence is not evaluated yet".to_owned(),
         BlockedReason::OnNeitherSide => {
             "no objective reaches it, so it is on neither side and takes no record".to_owned()
@@ -3035,6 +3039,26 @@ fiat leaf {
         assert!(
             transcript.contains("  ║ taken    as given ║\n"),
             "{transcript:?}"
+        );
+    }
+
+    #[test]
+    fn the_test_id_of_a_bind_without_evidence_reaches_the_terminal_without_escapes() {
+        // Arrange: a test id with an escape sequence and a right-to-left
+        // override, as the source may carry it.
+        let target = "t::\u{1b}[31mred\u{202E}::x".to_owned();
+
+        // Act: both ways a bind is without its evidence.
+        let lacks = blocked_line(&BlockedReason::MissingEvidence {
+            target: target.clone(),
+        });
+        let none = blocked_line(&BlockedReason::NoEvidenceConfigured { target });
+
+        // Assert: the words differ, and neither carries a control.
+        assert_eq!(lacks, "no imported test evidence provides `t::[31mred::x`");
+        assert_eq!(
+            none,
+            "the project imports no test evidence: nothing provides `t::[31mred::x`"
         );
     }
 
@@ -6215,8 +6239,8 @@ fiat leaf {
         assert!(
             transcript.contains(&format!(
                 "no accept recorded: bind:tested takes no decision now:\n  approvals no longer \
-                 count: the current phase is past until:M0\n  no imported test evidence provides \
-                 `{test}`\n"
+                 count: the current phase is past until:M0\n  the project imports no test \
+                 evidence: nothing provides `{test}`\n"
             )),
             "{transcript}"
         );
@@ -6297,7 +6321,9 @@ fiat leaf {
             "{transcript}"
         );
         assert!(
-            transcript.contains("   no imported test evidence provides `t::contrary`\n"),
+            transcript.contains(
+                "   the project imports no test evidence: nothing provides `t::contrary`\n"
+            ),
             "{transcript}"
         );
         assert!(

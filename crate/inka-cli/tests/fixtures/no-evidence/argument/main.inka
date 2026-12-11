@@ -1,0 +1,13 @@
+objective root {
+    ```
+    the mission succeeds
+    ```
+    supporters: tested
+}
+
+bind tested {
+    ```
+    the margin holds
+    ```
+    test: "tests/margin.rs::holds"
+}

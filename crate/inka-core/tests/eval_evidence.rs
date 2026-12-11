@@ -289,8 +289,14 @@ fn a_new_failing_run_keeps_the_approval_valid_and_reports_both_causes_independen
 
 #[test]
 fn an_absent_test_id_is_missing_evidence_not_an_input_error() {
-    // Table row: referenced evidence is absent.
-    let evaluation = run(&[], &EvidenceSet::default());
+    // Table row: referenced evidence is absent from the evidence imported.
+    let scratch = Scratch::new("absent-test-id");
+    let other = scratch.evidence_for(
+        "tests/other.rs::another",
+        BODY_A,
+        &[r#"{"case": "default", "outcome": "pass"}"#],
+    );
+    let evaluation = run(&[], &other);
 
     assert!(!bind_established(&evaluation));
     assert_eq!(
@@ -298,6 +304,26 @@ fn an_absent_test_id_is_missing_evidence_not_an_input_error() {
         [BlameReason::MissingEvidence {
             target: TEST_ID.to_owned()
         }]
+    );
+}
+
+#[test]
+fn a_project_that_imports_no_evidence_is_told_apart_from_evidence_that_lacks_the_test() {
+    // Table row: no evidence file is configured at all.
+    let evaluation = run(&[], &EvidenceSet::default());
+
+    assert!(!bind_established(&evaluation));
+    let reasons = bind_reasons(&evaluation);
+    assert_eq!(
+        reasons,
+        [BlameReason::NoEvidenceConfigured {
+            target: TEST_ID.to_owned()
+        }]
+    );
+    // And the data for a program names the cause apart.
+    assert_eq!(
+        serde_json::to_value(&reasons[0]).expect("a reason serializes"),
+        serde_json::json!({"cause": "no_evidence_configured", "target": TEST_ID})
     );
 }
 

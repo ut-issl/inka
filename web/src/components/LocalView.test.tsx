@@ -56,10 +56,19 @@ describe('LocalView', () => {
       defeater('target', 'doubt', payload),
     ])
     const find = (id: string) => hostile.nodes.find((candidate) => candidate.id === id)!
-    find('bound').status = { state: 'blamed', reasons: [{ cause: 'missing_evidence', target: payload }] }
+    find('bound').status = {
+      state: 'blamed',
+      reasons: [
+        { cause: 'missing_evidence', target: payload },
+        { cause: 'no_evidence_configured', target: payload },
+      ],
+    }
     find('bound').review = {
       state: 'blocked',
-      reasons: [{ cause: 'missing_evidence', target: payload }],
+      reasons: [
+        { cause: 'missing_evidence', target: payload },
+        { cause: 'no_evidence_configured', target: payload },
+      ],
       held_by: [payload],
     }
     find('declined').status = { state: 'blamed', reasons: [{ cause: 'declined', by: 'iwata', comment: payload }] }
@@ -319,6 +328,16 @@ describe('LocalView', () => {
     const [zeta, alpha] = within(screen.getByRole('region', { name: 'Contract content' })).getAllByRole('listitem')
     expect(within(zeta!).getByText('blamed')).toBeInTheDocument()
     expect(within(zeta!).getByText('no imported test evidence provides `tests/zeta.rs`')).toBeInTheDocument()
+    // A child of a project that imports no test evidence is said to, in
+    // other words.
+    nodes.set('zeta', {
+      ...nodes.get('zeta')!,
+      status: { state: 'blamed', reasons: [{ cause: 'no_evidence_configured', target: 'tests/zeta.rs' }] },
+    })
+    render(<LocalView node={parent} nodes={nodes} />)
+    expect(
+      screen.getByText('the project imports no test evidence: nothing provides `tests/zeta.rs`'),
+    ).toBeInTheDocument()
     expect(within(alpha!).getByText('not established')).toBeInTheDocument()
     expect(within(alpha!).getByText('2 nodes below it are blamed')).toBeInTheDocument()
   })

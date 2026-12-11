@@ -101,7 +101,7 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   それを並べているノードをまだ未確立にしているかどうかを表す。
 - established でないノードは次のどちらかであり、両者は区別して示す: *blame されている*(自身の原因で失敗
   しており、原因は `inka eval` と同じ呼び方で示す: 承認なし、Changed since accepted、On hold、
-  Defeater standing、`until:` 失効、証拠なし、証拠が fail)か、下にあるものが established でないためだけに
+  Defeater standing、`until:` 失効、証拠なし、証拠の取り込みなし、証拠が fail)か、下にあるものが established でないためだけに
   established でないか。
 - 宛先のノードが消えた hold は、どこに一覧されるときも Hold without a target と呼ぶ。
 - hold は、どのノードにも適用されていないとき、または経路の 1 つを失ったとき(hold されたノードを並べていた

@@ -104,7 +104,7 @@ The local view is the unit both surfaces present a node in. It is what an approv
   con-side node is Defeater standing or Defeater resolved: whether it still stops the node it hangs from.
 - A node that is not established is one of two things, and the two are told apart: *blamed* — it fails through a
   cause of its own, named as `inka eval` names it (no approval, Changed since accepted, On hold, Defeater
-  standing, `until:` expired, evidence missing, evidence failed) — or unestablished only because something
+  standing, `until:` expired, evidence missing, no evidence imported, evidence failed) — or unestablished only because something
   below it is.
 - A hold whose own node is gone is named Hold without a target, wherever it is listed.
 - A hold fails the overall result when it is in force on no node, or when one of its branches was lost: the
