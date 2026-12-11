@@ -2028,6 +2028,18 @@ impl inka_core::storage::Storage for LeavesTheSource<'_> {
         self.0.state()
     }
 
+    fn take_in(&self, state: &mut Self::State, read: inka_core::storage::Read<'_>) {
+        self.0.take_in(state, read);
+    }
+
+    fn take_in_written(
+        &self,
+        state: &mut Self::State,
+        files: &[inka_core::storage::FileWrite<'_>],
+    ) {
+        self.0.take_in_written(state, files);
+    }
+
     fn write(
         &self,
         _: &Self::State,
@@ -2084,4 +2096,204 @@ fn a_defeater_whose_write_failed_part_way_is_answered_with_what_it_left_and_what
         note.contains("inka review --path project --as carol --list"),
         "{note}"
     );
+}
+
+/// A storage over `inner` that, once an operation has pinned its state and
+/// goes on reading through it, finds the file at `path` other than it is:
+/// as if it were changed right then, and put back before the write. A pinned
+/// state takes in the reads made through it, which is how this one knows.
+struct ChangesWhileRead<'s> {
+    inner: &'s InMemory,
+    path: PathBuf,
+    instead: &'static str,
+    pinned: std::cell::Cell<bool>,
+}
+
+impl ReadText for ChangesWhileRead<'_> {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        let outcome = self.inner.read(path);
+        if self.pinned.get() && path == self.path {
+            return Ok(self.instead.as_bytes().to_vec());
+        }
+        outcome
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<inka_core::storage::Entry>> {
+        self.inner.list(dir)
+    }
+}
+
+impl inka_core::storage::Storage for ChangesWhileRead<'_> {
+    type State = inka_core::storage::ReadState;
+
+    fn state(&self) -> Self::State {
+        self.inner.state()
+    }
+
+    fn write(
+        &self,
+        state: &Self::State,
+        files: &[inka_core::storage::FileWrite<'_>],
+    ) -> Result<(), inka_core::storage::WriteError> {
+        self.inner.write(state, files)
+    }
+
+    fn take_in(&self, state: &mut Self::State, read: inka_core::storage::Read<'_>) {
+        self.pinned.set(true);
+        self.inner.take_in(state, read);
+    }
+
+    fn take_in_written(
+        &self,
+        state: &mut Self::State,
+        files: &[inka_core::storage::FileWrite<'_>],
+    ) {
+        self.inner.take_in_written(state, files);
+    }
+}
+
+#[test]
+fn a_defeater_whose_values_read_otherwise_while_it_is_written_is_not_written() {
+    // Arrange: the project has a value, which the defeater's text names.
+    let storage = project(2, ARGUMENT);
+    storage.put(
+        Path::new(PROJECT).join("inka.toml"),
+        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = [\"values.toml\"]\n",
+    );
+    let values = Path::new(PROJECT).join("values.toml");
+    storage.put(&values, "mass = \"12 kg\"\n");
+    let shown = hash_of(&storage, "leaf").to_string();
+    let reading = reading_of(&storage);
+    let before = every_content(&reading);
+    // The values read otherwise while the defeater is built, and are back
+    // as they were by the time it is written.
+    let changing = ChangesWhileRead {
+        inner: &reading,
+        path: values,
+        instead: "mass = \"13 kg\"\n",
+        pinned: std::cell::Cell::new(false),
+    };
+
+    // Act
+    let response = wire::decide_with(
+        &changing,
+        Path::new(PROJECT),
+        "carol",
+        None,
+        DecisionRequest {
+            target: Some("leaf".to_owned()),
+            view_hash: Some(shown),
+            side: Some(Side::Pro),
+            decision: DecisionData::Raise {
+                id: "overreach".to_owned(),
+                description: "The mass of {$mass} is beyond its ground.".to_owned(),
+                until: None,
+                from_hold: None,
+            },
+        },
+        instant(1),
+    );
+
+    // Assert: nothing is written, so no hold names the view of a text the
+    // source would not render.
+    assert_eq!(response, DecisionResponse::Changed);
+    assert_eq!(every_content(&reading), before);
+}
+
+/// A storage over `inner` on which the stored view at `path` is rewritten
+/// right after a write has read it, and before that write commits.
+struct RewritesAfterReading<'s> {
+    inner: &'s InMemory,
+    path: PathBuf,
+}
+
+impl ReadText for RewritesAfterReading<'_> {
+    fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+        let outcome = self.inner.read(path);
+        if path == self.path {
+            self.inner.put(path, "{}\n");
+        }
+        outcome
+    }
+
+    fn list(&self, dir: &Path) -> std::io::Result<Vec<inka_core::storage::Entry>> {
+        self.inner.list(dir)
+    }
+}
+
+impl inka_core::storage::Storage for RewritesAfterReading<'_> {
+    type State = inka_core::storage::ReadState;
+
+    fn state(&self) -> Self::State {
+        self.inner.state()
+    }
+
+    fn write(
+        &self,
+        state: &Self::State,
+        files: &[inka_core::storage::FileWrite<'_>],
+    ) -> Result<(), inka_core::storage::WriteError> {
+        self.inner.write(state, files)
+    }
+
+    fn take_in(&self, state: &mut Self::State, read: inka_core::storage::Read<'_>) {
+        self.inner.take_in(state, read);
+    }
+
+    fn take_in_written(
+        &self,
+        state: &mut Self::State,
+        files: &[inka_core::storage::FileWrite<'_>],
+    ) {
+        self.inner.take_in_written(state, files);
+    }
+}
+
+#[test]
+fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
+    // Arrange: alice's approval of the leaf has stored its view; bob is
+    // to place a hold on the same view.
+    let storage = project(2, ARGUMENT);
+    let (approved, storage) = send(
+        &storage,
+        "alice",
+        Some("leaf"),
+        DecisionData::Approve { comment: None },
+        1,
+    );
+    assert!(
+        matches!(approved, DecisionResponse::Recorded { .. }),
+        "{approved:?}"
+    );
+    let hash = hash_of(&storage, "leaf");
+    let view = every_file(&storage)
+        .into_iter()
+        .find(|path| path.starts_with(Path::new(PROJECT).join("records").join(VIEWS_DIR)))
+        .expect("the view is stored");
+    let reading = reading_of(&storage);
+    let rewriting = RewritesAfterReading {
+        inner: &reading,
+        path: view,
+    };
+
+    // Act
+    let response = wire::decide_with(
+        &rewriting,
+        Path::new(PROJECT),
+        "bob",
+        None,
+        DecisionRequest {
+            target: Some("leaf".to_owned()),
+            view_hash: Some(hash.to_string()),
+            side: Some(Side::Pro),
+            decision: DecisionData::Decline {
+                comment: "not given".to_owned(),
+            },
+        },
+        instant(2),
+    );
+
+    // Assert: no record names a view whose file no longer holds it.
+    assert_eq!(response, DecisionResponse::Changed);
+    assert_eq!(lines(&reading, "bob"), Vec::<String>::new());
 }

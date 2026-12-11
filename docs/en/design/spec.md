@@ -245,6 +245,11 @@ Guarantees:
   and writes nothing.
 - A write is conditional on what was read. Under the lock, everything the
   operation read is read again, and nothing is written when any of it differs.
+  That includes what the operation goes on reading after it has checked what it
+  writes — the source and the values a new block's view is built from, a stored
+  view it finds already there — and a file it read twice with different
+  content, even one put back since: the view a record names is then always the
+  view of what the write commits.
 - Each file is replaced whole: it is written to a staging file beside it and
   renamed over it, so a reader sees the old content or the new and never a part
   of either.

@@ -333,6 +333,41 @@ pub trait Storage: ReadText {
     /// [`WriteError::Left`] when it could not be written and what had been
     /// written before the failure could not all be put back.
     fn write(&self, state: &Self::State, files: &[FileWrite<'_>]) -> Result<(), WriteError>;
+
+    /// Takes into `state` what `read`, made through this storage, found, as
+    /// a read is taken into the state of the storage itself: the first
+    /// reading of a path is kept, and a later one that differs makes the
+    /// state one that matches nothing.
+    ///
+    /// This is how a state held apart from the storage — [`Pinned`] — keeps
+    /// covering what an operation goes on reading through it.
+    fn take_in(&self, state: &mut Self::State, read: Read<'_>);
+
+    /// Brings `state` up to a write of `files` that just succeeded through
+    /// this storage, as the storage brings its own state up to it after
+    /// [`Storage::write`]: what the write itself did is taken in, and
+    /// anything else found changed meanwhile makes the state one that
+    /// matches nothing.
+    ///
+    /// This is how a state held apart from the storage — [`Pinned`] — can
+    /// write again after its own write.
+    fn take_in_written(&self, state: &mut Self::State, files: &[FileWrite<'_>]);
+}
+
+/// One read made through a storage, with what it found: what
+/// [`Storage::take_in`] takes into a state.
+#[derive(Debug, Clone, Copy)]
+pub enum Read<'a> {
+    /// The content of the file at `path`.
+    File {
+        path: &'a Path,
+        outcome: &'a io::Result<Vec<u8>>,
+    },
+    /// The entries of the directory at `path`.
+    Directory {
+        path: &'a Path,
+        outcome: &'a io::Result<Vec<Entry>>,
+    },
 }
 
 /// One file to write: its path and its whole new content.
@@ -343,8 +378,9 @@ pub struct FileWrite<'a> {
 }
 
 /// A storage whose state is held at what had been read when the value was
-/// made: every write through it is conditional on that state, whatever is
-/// read or written through the underlying storage afterwards.
+/// made, and at what is read through it afterwards: every write through it
+/// is conditional on that, whatever else is read or written through the
+/// underlying storage meanwhile.
 ///
 /// An operation that checks and then writes makes one after its checks and
 /// writes through it. A storage keeps one state for everything read through
@@ -352,10 +388,17 @@ pub struct FileWrite<'a> {
 /// record another operation writes through the same storage between the
 /// check and the write would become part of the state the write is
 /// conditional on, and go unnoticed.
+///
+/// What the operation reads through it after that — a source it builds the
+/// view of a new block from, the values files it renders it with, a stored
+/// view it validates — is taken in too: a file that reads otherwise than it
+/// did, even one that is put back before the write, makes the write answer
+/// that the project changed, so a record never names a view of content the
+/// write does not commit.
 #[derive(Debug)]
 pub struct Pinned<'a, S: Storage> {
     storage: &'a S,
-    state: S::State,
+    state: Mutex<S::State>,
 }
 
 impl<'a, S: Storage> Pinned<'a, S> {
@@ -365,18 +408,39 @@ impl<'a, S: Storage> Pinned<'a, S> {
     pub fn new(storage: &'a S) -> Self {
         Self {
             storage,
-            state: storage.state(),
+            state: Mutex::new(storage.state()),
         }
+    }
+
+    fn held(&self) -> MutexGuard<'_, S::State> {
+        // A plain record of reads, as the state of a storage is.
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl<S: Storage> ReadText for Pinned<'_, S> {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        self.storage.read(path)
+        let outcome = self.storage.read(path);
+        self.storage.take_in(
+            &mut self.held(),
+            Read::File {
+                path,
+                outcome: &outcome,
+            },
+        );
+        outcome
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
-        self.storage.list(dir)
+        let outcome = self.storage.list(dir);
+        self.storage.take_in(
+            &mut self.held(),
+            Read::Directory {
+                path: dir,
+                outcome: &outcome,
+            },
+        );
+        outcome
     }
 
     fn is_file(&self, path: &Path) -> bool {
@@ -406,11 +470,26 @@ impl<S: Storage> Storage for Pinned<'_, S> {
     type State = S::State;
 
     fn state(&self) -> S::State {
-        self.state.clone()
+        self.held().clone()
     }
 
+    /// Writes through the underlying storage and, when that succeeds, takes
+    /// the write into the held state, so that the same value can write
+    /// again. Only this write is taken in: the state of the underlying
+    /// storage, which may hold what another operation wrote meanwhile, is
+    /// not.
     fn write(&self, state: &S::State, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
-        self.storage.write(state, files)
+        self.storage.write(state, files)?;
+        self.storage.take_in_written(&mut self.held(), files);
+        Ok(())
+    }
+
+    fn take_in(&self, state: &mut S::State, read: Read<'_>) {
+        self.storage.take_in(state, read);
+    }
+
+    fn take_in_written(&self, state: &mut S::State, files: &[FileWrite<'_>]) {
+        self.storage.take_in_written(state, files);
     }
 }
 
@@ -601,6 +680,15 @@ impl ReadState {
             != seen
         {
             self.inconsistent.get_or_insert_with(|| dir.to_owned());
+        }
+    }
+
+    /// Notes what `read` found, as [`ReadState::saw_file`] and
+    /// [`ReadState::saw_directory`] do.
+    fn take_in(&mut self, read: Read<'_>) {
+        match read {
+            Read::File { path, outcome } => self.saw_file(path, outcome),
+            Read::Directory { path, outcome } => self.saw_directory(path, outcome),
         }
     }
 
@@ -964,6 +1052,14 @@ impl Storage for WorkingTree {
 
     fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
         self.write_on(state, files, &Disk)
+    }
+
+    fn take_in(&self, state: &mut ReadState, read: Read<'_>) {
+        state.take_in(read);
+    }
+
+    fn take_in_written(&self, state: &mut ReadState, files: &[FileWrite<'_>]) {
+        state.wrote(files, &DiskText);
     }
 }
 
@@ -1779,6 +1875,14 @@ impl Storage for InMemory {
         self.seen().clone()
     }
 
+    fn take_in(&self, state: &mut ReadState, read: Read<'_>) {
+        state.take_in(read);
+    }
+
+    fn take_in_written(&self, state: &mut ReadState, files: &[FileWrite<'_>]) {
+        state.wrote(files, &*self.files());
+    }
+
     fn write(&self, state: &ReadState, files: &[FileWrite<'_>]) -> Result<(), WriteError> {
         // Holding the files from the check to the last write is what makes
         // the two one step here.
@@ -1834,6 +1938,168 @@ mod tests {
             }
         }
         found
+    }
+
+    /// Reads `values` through `storage`, pins it, reads `values` again
+    /// after `change` gave it other content and before `restore` put it
+    /// back, and writes `record` through the pin.
+    fn written_after_a_read_back<S: Storage>(
+        storage: &S,
+        values: &Path,
+        record: &Path,
+        change: &dyn Fn(&str),
+    ) -> Result<(), WriteError> {
+        storage.read(values).expect("the file reads");
+        let pinned = Pinned::new(storage);
+        change("b");
+        pinned.read(values).expect("the file reads");
+        change("a");
+        pinned.write(&pinned.state(), &write(record, "{}\n{}\n"))
+    }
+
+    #[test]
+    fn a_pinned_write_on_a_working_tree_is_conditional_on_what_is_read_through_it_after_the_pin() {
+        // Arrange
+        let dir = tree();
+        let values = dir.path().join("argument/a.inka");
+        let record = dir.path().join("approvals/iwata.jsonl");
+        let storage = WorkingTree::new(dir.path());
+
+        // Act: the file reads otherwise after the pin, and is put back
+        // before the write.
+        let written = written_after_a_read_back(&storage, &values, &record, &|content| {
+            fs::write(&values, content).expect("the file is written");
+        });
+
+        // Assert
+        assert!(
+            matches!(&written, Err(WriteError::Changed { path }) if *path == values),
+            "{written:?}"
+        );
+        assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n");
+    }
+
+    #[test]
+    fn a_pinned_write_in_memory_is_conditional_on_what_is_read_through_it_after_the_pin() {
+        // Arrange
+        let storage = InMemory::new();
+        let values = Path::new("project/argument/a.inka");
+        let record = Path::new("project/approvals/iwata.jsonl");
+        storage.put(values, "a");
+        storage.put(record, "{}\n");
+
+        // Act
+        let written = written_after_a_read_back(&storage, values, record, &|content| {
+            storage.put(values, content);
+        });
+
+        // Assert
+        assert!(
+            matches!(&written, Err(WriteError::Changed { path }) if path == values),
+            "{written:?}"
+        );
+        assert_eq!(storage.get(record).expect("held"), b"{}\n");
+    }
+
+    /// Lists `dir` through `storage`, pins it, lists `dir` again through
+    /// the pin after `add` put a file in it and before `remove` took it out,
+    /// and writes `record` through the pin.
+    fn written_after_a_listing_back<S: Storage>(
+        storage: &S,
+        dir: &Path,
+        record: &Path,
+        add: &dyn Fn(),
+        remove: &dyn Fn(),
+    ) -> Result<(), WriteError> {
+        storage.list(dir).expect("the directory lists");
+        let pinned = Pinned::new(storage);
+        add();
+        pinned.list(dir).expect("the directory lists");
+        remove();
+        pinned.write(&pinned.state(), &write(record, "{}\n{}\n"))
+    }
+
+    #[test]
+    fn a_pinned_write_on_a_working_tree_is_conditional_on_what_is_listed_through_it_after_the_pin()
+    {
+        // Arrange
+        let dir = tree();
+        let argument = dir.path().join("argument");
+        let added = argument.join("b.inka");
+        let record = dir.path().join("approvals/iwata.jsonl");
+        let storage = WorkingTree::new(dir.path());
+
+        // Act: the directory lists otherwise after the pin, and is put back
+        // before the write.
+        let written = written_after_a_listing_back(
+            &storage,
+            &argument,
+            &record,
+            &|| fs::write(&added, "b").expect("the file is written"),
+            &|| fs::remove_file(&added).expect("the file is removed"),
+        );
+
+        // Assert
+        assert!(
+            matches!(&written, Err(WriteError::Changed { path }) if *path == argument),
+            "{written:?}"
+        );
+        assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n");
+    }
+
+    #[test]
+    fn a_pinned_write_in_memory_is_conditional_on_what_is_listed_through_it_after_the_pin() {
+        // Arrange
+        let storage = InMemory::new();
+        let argument = Path::new("project/argument");
+        let added = argument.join("b.inka");
+        let record = Path::new("project/approvals/iwata.jsonl");
+        storage.put(argument.join("a.inka"), "a");
+        storage.put(record, "{}\n");
+
+        // Act
+        let written = written_after_a_listing_back(
+            &storage,
+            argument,
+            record,
+            &|| storage.put(&added, "b"),
+            &|| storage.remove(&added),
+        );
+
+        // Assert
+        assert!(
+            matches!(&written, Err(WriteError::Changed { path }) if path == argument),
+            "{written:?}"
+        );
+        assert_eq!(storage.get(record).expect("held"), b"{}\n");
+    }
+
+    #[test]
+    fn a_pinned_write_still_ignores_what_another_writer_writes_through_the_storage() {
+        // Arrange: the reason a state is held at the pin. A record another
+        // operation writes through the same storage after the pin is not
+        // taken into the pinned state.
+        let memory = InMemory::new();
+        let record = Path::new("project/approvals/iwata.jsonl");
+        let other = Path::new("project/approvals/sato.jsonl");
+        memory.put(record, "{}\n");
+        memory.put(other, "{}\n");
+        memory.read(record).expect("the file reads");
+        memory.read(other).expect("the file reads");
+        let pinned = Pinned::new(&memory);
+
+        // Act: another writer appends through the storage itself.
+        memory
+            .write(&memory.state(), &write(other, "{}\n{}\n"))
+            .expect("nothing changed");
+        let written = pinned.write(&pinned.state(), &write(record, "{}\n{}\n"));
+
+        // Assert: the pinned write is refused, as it was before reads were
+        // taken in.
+        assert!(
+            matches!(&written, Err(WriteError::Changed { path }) if path == other),
+            "{written:?}"
+        );
     }
 
     #[test]
