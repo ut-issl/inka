@@ -1,0 +1,301 @@
+# The example policy of `policy-language.md`: roles with tags and accounts, phases, rules on the policy
+# and on nodes, a hold rule and a release rule.
+
+policy = """
+// Who holds which role. A role can be in charge of tags.
+role power-lead for #power { alice, bob }
+role thermal-lead for #thermal { "carol@example.com" }
+role safety { erin, id(github:583231) }
+role chief { dave }
+
+phases { draft, pdr, cdr, qualified }
+current pdr
+
+// Every part of this policy is approved by the chief.
+accept policy {
+    require: role(chief)
+}
+
+// Who the power leads are is settled by the chief together with a power lead.
+accept policy role power-lead {
+    require: role(power-lead)
+}
+
+// Advancing the phase needs the chief and the safety role.
+accept policy current {
+    require: role(chief) and role(safety)
+}
+
+// Two approvers, one of them a power lead, for every structure tagged #power except the heritage design.
+accept structure * #power except heritage_bus {
+    require: any(2) and role(power-lead)
+}
+
+// A node joining two subsystems is accepted by either of them.
+accept * #power #thermal {
+    require: role(power-lead) or role(thermal-lead)
+}
+
+// From CDR on, every node carries an approval given at CDR or later, signed and made while looking at a page.
+accept * when phase >= cdr {
+    require: any(1)
+    only: fresh(cdr), signed, frontend(browser, serve, review)
+}
+
+// No fiat is accepted from CDR on.
+accept fiat * when phase >= cdr {
+    require: forbidden
+}
+
+// A defeater on a #safety node is resolved, or dismissed, by the safety role.
+resolved * #safety {
+    require: role(safety)
+}
+
+// A hold is released by the approver who placed it, by whoever is in charge of a tag of a node it is in force
+// on, or by whoever is in charge of a tag it was recorded with.
+release * {
+    require: holder or owner(node) or owner(hold)
+}
+
+// An unsigned hold does not stop a #safety node.
+hold * #safety {
+    only: signed
+}
+"""
+
+canonical = """
+role chief { dave }
+
+// Who holds which role. A role can be in charge of tags.
+role power-lead for #power { alice, bob }
+
+role safety { erin, id(github:583231) }
+
+role thermal-lead for #thermal { "carol@example.com" }
+
+phases { draft, pdr, cdr, qualified }
+
+current pdr
+
+// A node joining two subsystems is accepted by either of them.
+accept * #power #thermal {
+    require: role(power-lead, 1) or role(thermal-lead, 1)
+}
+
+// From CDR on, every node carries an approval given at CDR or later, signed and made while looking at a page.
+accept * when phase >= cdr {
+    require: any(1)
+    only: fresh(cdr), frontend(browser, review, serve), signed
+}
+
+// No fiat is accepted from CDR on.
+accept fiat * when phase >= cdr {
+    require: forbidden
+}
+
+// Advancing the phase needs the chief and the safety role.
+accept policy current {
+    require: role(chief, 1) and role(safety, 1)
+}
+
+// Who the power leads are is settled by the chief together with a power lead.
+accept policy role power-lead {
+    require: role(power-lead, 1)
+}
+
+// Every part of this policy is approved by the chief.
+accept policy {
+    require: role(chief, 1)
+}
+
+// Two approvers, one of them a power lead, for every structure tagged #power except the heritage design.
+accept structure * #power except heritage_bus {
+    require: any(2) and role(power-lead, 1)
+}
+
+// An unsigned hold does not stop a #safety node.
+hold * #safety {
+    only: signed
+}
+
+// A hold is released by the approver who placed it, by whoever is in charge of a tag of a node it is in force
+// on, or by whoever is in charge of a tag it was recorded with.
+release * {
+    require: holder or owner(hold) or owner(node)
+}
+
+// A defeater on a #safety node is resolved, or dismissed, by the safety role.
+resolved * #safety {
+    require: role(safety, 1)
+}
+"""
+
+version = "sha256:aa10df3278a90e3bceb172ff19f7ad3a0d16f5ef0727b02d8752395529475307"
+
+[[parts]]
+name = "role:chief"
+text = """
+role chief { dave }
+"""
+hash = "sha256:ef44f93219051f14179cd71c8c500a93c1bafe0204aeb83e292d36625d6c0b37"
+
+[[parts]]
+name = "role:power-lead"
+text = """
+// Who holds which role. A role can be in charge of tags.
+role power-lead for #power { alice, bob }
+"""
+hash = "sha256:17d6ea275b71f0ba984f6e3df19d2abac5eb2b2d2ef06346f585230d1c6a9792"
+
+[[parts]]
+name = "role:safety"
+text = """
+role safety { erin, id(github:583231) }
+"""
+hash = "sha256:90d789dfd6668cef629ad5465fc790977d255df4256a77bceff8c29d61bb06c0"
+
+[[parts]]
+name = "role:thermal-lead"
+text = """
+role thermal-lead for #thermal { "carol@example.com" }
+"""
+hash = "sha256:34856752d90926d9f3d3dc52724ec2b50c0e9e31645f038c799fcc08f55d8305"
+
+[[parts]]
+name = "phases"
+text = """
+phases { draft, pdr, cdr, qualified }
+"""
+hash = "sha256:adabb7fe0fafb8de79f87f76daa1b2e600dfb6a875308a1a83d35f1ea5bc9fda"
+
+[[parts]]
+name = "current"
+text = """
+current pdr
+"""
+hash = "sha256:66f91af2fe498876df5c53ff03a4ce47911d924b703117eb47f151db020745dd"
+
+[[parts]]
+name = "rule:accept * #power #thermal"
+text = """
+// A node joining two subsystems is accepted by either of them.
+accept * #power #thermal {
+    require: role(power-lead, 1) or role(thermal-lead, 1)
+}
+"""
+hash = "sha256:0632b5474b3cb8fa1e9e4320df5d772beba07cb1c37c205b6d6434caa5ddf538"
+
+[[parts]]
+name = "rule:accept * when phase >= cdr"
+text = """
+// From CDR on, every node carries an approval given at CDR or later, signed and made while looking at a page.
+accept * when phase >= cdr {
+    require: any(1)
+    only: fresh(cdr), frontend(browser, review, serve), signed
+}
+"""
+hash = "sha256:71e6ce997dcf5e2c0293d4f7eb95c3f7c2e2640631af12ed7a128e1d81479abd"
+
+[[parts]]
+name = "rule:accept fiat * when phase >= cdr"
+text = """
+// No fiat is accepted from CDR on.
+accept fiat * when phase >= cdr {
+    require: forbidden
+}
+"""
+hash = "sha256:cfa87a900fafbfed915be17d67f3bf2874db19b23b2997ae198ea368333916d8"
+
+[[parts]]
+name = "rule:accept policy current"
+text = """
+// Advancing the phase needs the chief and the safety role.
+accept policy current {
+    require: role(chief, 1) and role(safety, 1)
+}
+"""
+hash = "sha256:e6045c2630360eed391b18938d27b3681301b99ccb5eedc5b81ba330a36ede31"
+
+[[parts]]
+name = "rule:accept policy role power-lead"
+text = """
+// Who the power leads are is settled by the chief together with a power lead.
+accept policy role power-lead {
+    require: role(power-lead, 1)
+}
+"""
+hash = "sha256:9d5dda83318b379804dc886b57c9dd3a5893877a4c8bbcadc6a4308025c90789"
+
+[[parts]]
+name = "rule:accept policy"
+text = """
+// Every part of this policy is approved by the chief.
+accept policy {
+    require: role(chief, 1)
+}
+"""
+hash = "sha256:deaf70ee049ada7973b2e6d488b731301b4a36297376275f0faefeba81b08815"
+
+[[parts]]
+name = "rule:accept structure * #power except heritage_bus"
+text = """
+// Two approvers, one of them a power lead, for every structure tagged #power except the heritage design.
+accept structure * #power except heritage_bus {
+    require: any(2) and role(power-lead, 1)
+}
+"""
+hash = "sha256:3dbaf5fe28342111b636ec220fb65d15c4ece0988825f3279c34c64d3f8b0ebe"
+
+[[parts]]
+name = "rule:hold * #safety"
+text = """
+// An unsigned hold does not stop a #safety node.
+hold * #safety {
+    only: signed
+}
+"""
+hash = "sha256:efa56cd1fca9be05c22c3b801b4a4458d981fd5deabd72b75d7e046b0d35a070"
+
+[[parts]]
+name = "rule:release *"
+text = """
+// A hold is released by the approver who placed it, by whoever is in charge of a tag of a node it is in force
+// on, or by whoever is in charge of a tag it was recorded with.
+release * {
+    require: holder or owner(hold) or owner(node)
+}
+"""
+hash = "sha256:f9414e9fed603c7178e0bd7dc2403f36b1158817eb538c404464257b42322682"
+
+[[parts]]
+name = "rule:resolved * #safety"
+text = """
+// A defeater on a #safety node is resolved, or dismissed, by the safety role.
+resolved * #safety {
+    require: role(safety, 1)
+}
+"""
+hash = "sha256:ee8de37505a2870a5128462096f6cb88baa97ca27ac33312d05d90be27f9bb61"
+
+[[parts]]
+name = "list"
+text = """
+role chief
+role power-lead
+role safety
+role thermal-lead
+phases
+current
+accept * #power #thermal
+accept * when phase >= cdr
+accept fiat * when phase >= cdr
+accept policy current
+accept policy role power-lead
+accept policy
+accept structure * #power except heritage_bus
+hold * #safety
+release *
+resolved * #safety
+"""
+hash = "sha256:219a06a653d939677b0bb7fbe3c2811e4a00466c6a9a22e3678e2fc8dae28d18"
