@@ -150,11 +150,9 @@ The local view is the unit both surfaces present a node in. It is what an approv
   listed with what resolves them and offer no decision: every reason a target is blocked for, one to a line, and
   who holds it after the last. That it is on neither side comes first; `inka eval` does not report it, since it
   is not a cause a node fails on. The reasons `inka eval` gives follow, in its order: a deadline that has passed,
-  then the evidence. A bind on veriq evidence of format 2 lists its deadline first too: it takes records, so
-  the deadline is what takes them away, and past it a dismissal of the bind no longer counts; `inka eval` gives
-  the two in the same order. In format 1 such a bind is blocked for its evidence alone. The page carries the
-  reasons as a list, `reasons`, in both formats. In a project of format 2 the
-  evidence blocks no target: a bind whose evidence is not there is offered with what it takes (see
+  then the evidence. A bind on veriq evidence lists its deadline first too: it takes records, so the deadline
+  is what takes them away, and past it a dismissal of the bind no longer counts; `inka eval` gives the two in
+  the same order. The page carries the reasons as a list, `reasons`. The evidence blocks no target: a bind whose evidence is not there is offered with what it takes (see
   [Words](#words)), and the page carries why its evidence is not there as `without_evidence`.
 - A target changed since accepted names who approved the earlier content; a target approved by others names
   who approved the current content; one on hold names who holds it.

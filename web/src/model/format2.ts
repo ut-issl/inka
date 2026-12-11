@@ -1,14 +1,11 @@
 /**
- * The words of a review of format 2, as `inka review` words them.
+ * The words of a review, as `inka review` words them.
  *
  * What a node takes as a judgement, whether a hold is in force on it and
  * every other thing that carries meaning arrive from the server; this only
  * names them. The names of the operations and of the states are those of
  * `web-ui.md` (Words, Node status), so that a reviewer who knows the terminal
  * recognises them here.
- *
- * A project of format 1 has none of this: its page carries no side, and its
- * screens keep the words they always had.
  */
 
 import type { BlameReason } from '../generated/BlameReason'
@@ -16,18 +13,7 @@ import type { FailingHold } from '../generated/FailingHold'
 import type { HoldData } from '../generated/HoldData'
 import type { NodeData } from '../generated/NodeData'
 import type { Situation } from '../generated/Situation'
-import type { Snapshot } from '../generated/Snapshot'
 import type { Status } from '../generated/Status'
-
-/** Whether `node` is of a project of format 2: only such a page gives a node its side. */
-export function isFormat2(node: NodeData): boolean {
-  return node.side !== undefined
-}
-
-/** Whether the page is of a project of format 2. */
-export function isFormat2Page(snapshot: Snapshot): boolean {
-  return snapshot.nodes.some(isFormat2)
-}
 
 /** A judgement a node takes, by what it is recorded as. */
 export type Judgement = 'accept' | 'resolved' | 'hold' | 'not_resolved' | 'abstain' | 'dismiss'

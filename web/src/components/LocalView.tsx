@@ -19,8 +19,8 @@
  * exception is the exact spacing of a description, read in its source.
  *
  * A child's card also says where the child stands — its status, and when it
- * is blamed, why — as `inka review` does in the child's frame. In a project
- * of format 2 a defeater's card says the same of it: whether it stands, as
+ * is blamed, why — as `inka review` does in the child's frame. A
+ * defeater's card says the same of it: whether it stands, as
  * Defeater standing or Defeater resolved, with its symbol. The queue
  * offers a parent whatever state its children are in, and a blocked child is
  * never offered at all, so without this a reviewer could not tell why a
@@ -35,7 +35,7 @@ import type { ReactNode } from 'react'
 
 import type { ChildrenContent } from '../generated/ChildrenContent'
 import type { NodeData } from '../generated/NodeData'
-import { EVIDENCE_NOT_THERE, isFormat2 } from '../model/format2'
+import { EVIDENCE_NOT_THERE } from '../model/format2'
 import { blockedReason, childStatusDetail, reviewDetailLines, statusDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
 import { Description } from './Description'
@@ -54,12 +54,11 @@ interface Props {
 export function LocalView({ node, nodes, reference = plainReference, actions }: Props) {
   const local = node.local
   const review = node.review
-  const format2 = isFormat2(node)
   return (
     <article
-      // In a project of format 2 each side has a background of its own; the
-      // word in the header says the side, and the background repeats it.
-      className={`local local--${review?.state ?? 'settled'}${format2 ? ` local--side-${node.side ?? 'none'}` : ''}`}
+      // Each side has a background of its own; the word in the header says
+      // the side, and the background repeats it.
+      className={`local local--${review?.state ?? 'settled'} local--side-${node.side ?? 'none'}`}
       aria-labelledby={`local-${node.id}`}
     >
       <header className="local__header">
@@ -68,11 +67,9 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
           <span className="local__id">{neutralize(node.id)}</span>
         </h2>
         {/* The side is a word; what Accept and a hold mean depends on it. */}
-        {format2 ? (
-          <span className={`local__side local__side--${node.side ?? 'none'}`}>{node.side ?? 'no side'}</span>
-        ) : null}
-        <StatusBadge status={node.status} format2={format2} />
-        {review ? <ReviewBadge state={review} format2={format2} /> : null}
+        <span className={`local__side local__side--${node.side ?? 'none'}`}>{node.side ?? 'no side'}</span>
+        <StatusBadge status={node.status} />
+        {review ? <ReviewBadge state={review} /> : null}
         {/* A bind whose evidence is not there says so as a state of its own. */}
         {node.without_evidence ? <span className="pill pill--without-evidence">{EVIDENCE_NOT_THERE}</span> : null}
         <span className="local__namespace">{neutralize(node.namespace)}</span>
@@ -103,7 +100,7 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
 
         {local.children ? (
           <Listed
-            name={format2 ? 'supporters' : 'children'}
+            name="supporters"
             list={local.children}
             nodes={nodes}
             reference={reference}
@@ -112,7 +109,7 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
         {/* Nothing is drawn for a node that lists no defeater: the field is absent. */}
         {/* Each defeater says whether it still stands, as a supporter says where it stands. */}
         {local.defeaters ? (
-          <Listed name="defeaters" list={local.defeaters} nodes={format2 ? nodes : undefined} reference={reference} />
+          <Listed name="defeaters" list={local.defeaters} nodes={nodes} reference={reference} />
         ) : null}
 
         {local.deadline ? (
@@ -199,7 +196,7 @@ function plainReference(id: string): ReactNode {
 
 /** A child's status beside its id, spelled out. */
 function ChildStatus({ child }: { child: NodeData | undefined }) {
-  return child ? <StatusBadge status={child.status} format2={isFormat2(child)} /> : null
+  return child ? <StatusBadge status={child.status} /> : null
 }
 
 /**

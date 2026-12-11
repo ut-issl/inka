@@ -1,6 +1,6 @@
 /**
  * Whether the screen is narrow: narrower than 720 CSS pixels, the width at
- * which the review of format 2 is laid out in one column. The width alone
+ * which the review is laid out in one column. The width alone
  * decides it, wherever the page is opened from; the style sheet draws the
  * same line (`styles/app.css`).
  */

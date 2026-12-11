@@ -24,14 +24,6 @@ const page = snapshot([
 const parent = page.nodes.find((candidate) => candidate.id === 'parent')!
 
 describe('LocalView', () => {
-  test('a node of format 1 has no side, no background of a side and lists its children as it did', () => {
-    render(<LocalView node={parent} />)
-
-    const view = screen.getByRole('article')
-    expect(view.className).not.toContain('local--side')
-    expect(view.querySelector('.local__side')).toBeNull()
-    expect(screen.getByRole('list', { name: 'children' })).toBeInTheDocument()
-  })
 
   test.each(PAYLOADS)('shows %s as text wherever the argument or a record can put it', (_name, payload) => {
     // Arrange: the payload in every description, comment, evidence target
@@ -71,13 +63,11 @@ describe('LocalView', () => {
       ],
       held_by: [payload],
     }
-    find('declined').status = { state: 'blamed', reasons: [{ cause: 'declined', by: 'iwata', comment: payload }] }
-    find('declined').review = {
-      state: 'declined',
-      by: ['iwata'],
-      ended_by: 'edit_or_retraction',
-      undecided: false,
+    find('declined').status = {
+      state: 'blamed',
+      reasons: [{ cause: 'on_hold', by: 'iwata', comment: payload, target: 'fiat:declined' }],
     }
+    find('declined').review = { state: 'on_hold', by: ['iwata'], undecided: false }
     const nodes = new Map(hostile.nodes.map((each) => [each.id, each]))
 
     for (const id of ['target', 'bound', 'declined']) {
@@ -88,18 +78,6 @@ describe('LocalView', () => {
       expectInert(container)
       unmount()
     }
-  })
-
-  test('shows the comment of a record as the text it is', () => {
-    const comment = '<img src="https://outside.invalid/x.png" onerror="steal()"> [x](javascript:steal())'
-    const hostile = snapshot([node('declined', { mode: 'fiat' })])
-    const declined = hostile.nodes[0]!
-    declined.status = { state: 'blamed', reasons: [{ cause: 'declined', by: 'iwata', comment }] }
-
-    const { container } = render(<LocalView node={declined} />)
-
-    expect(screen.getByText(`declined by iwata: ${comment}`)).toBeInTheDocument()
-    expectInert(container)
   })
 
   test('shows who holds a node, why and where the hold was placed as the text it is', () => {
@@ -129,18 +107,18 @@ describe('LocalView', () => {
     resolved.status = { state: 'defeater_resolved' }
 
     const first = render(<LocalView node={standing} />)
-    expect(screen.getByText('defeater standing')).toBeInTheDocument()
+    expect(screen.getByText('Defeater standing')).toBeInTheDocument()
     expect(screen.getByText(/^the counterclaim stands/)).toBeInTheDocument()
     first.unmount()
 
     const second = render(<LocalView node={waiting} />)
-    expect(screen.getByText('defeater standing')).toBeInTheDocument()
+    expect(screen.getByText('Defeater standing')).toBeInTheDocument()
     expect(screen.getByText('nothing it lists defeats it yet')).toBeInTheDocument()
     second.unmount()
 
     render(<LocalView node={resolved} />)
-    expect(screen.getByText('defeater resolved')).toBeInTheDocument()
-    expect(screen.queryByText('established')).not.toBeInTheDocument()
+    expect(screen.getByText('Defeater resolved')).toBeInTheDocument()
+    expect(screen.queryByText('Established')).not.toBeInTheDocument()
   })
 
   test('shows a comment of the argument as the text it is', () => {
@@ -157,7 +135,7 @@ describe('LocalView', () => {
     render(<LocalView node={parent} />)
 
     expect(screen.getByRole('heading', { name: 'structure:parent' })).toBeInTheDocument()
-    expect(screen.getByText('blamed')).toBeInTheDocument()
+    expect(screen.getByText('Not established')).toBeInTheDocument()
     expect(screen.getByText('unapproved')).toBeInTheDocument()
     expect(screen.getByText('no approval covers the current content')).toBeInTheDocument()
   })
@@ -171,7 +149,7 @@ describe('LocalView', () => {
       '// shared with the thermal argument',
       'The pointing budget closes.',
       '// one per error source',
-      'children:',
+      'supporters:',
       'zeta contract',
       '// the dominant term',
       'alpha contract',
@@ -239,7 +217,7 @@ describe('LocalView', () => {
     const order = [
       'The margin is ten percent.',
       '// what it rests on',
-      'children:',
+      'supporters:',
       'ground contract',
       '// raised at the design review',
       'defeaters:',
@@ -252,8 +230,8 @@ describe('LocalView', () => {
     expect(order.every((position) => position >= 0)).toBe(true)
     expect([...order].sort((a, b) => a - b)).toEqual(order)
     // The two lists are told apart by their names, in words.
-    expect(screen.getByRole('list', { name: 'children' })).toHaveTextContent('ground contract')
-    expect(screen.getByRole('list', { name: 'children' })).not.toHaveTextContent('never measured')
+    expect(screen.getByRole('list', { name: 'supporters' })).toHaveTextContent('ground contract')
+    expect(screen.getByRole('list', { name: 'supporters' })).not.toHaveTextContent('never measured')
   })
 
   test('shows a defeater on a node that lists nothing else', () => {
@@ -270,8 +248,8 @@ describe('LocalView', () => {
   })
 
   test('draws nothing for the defeaters of a node that has none', () => {
-    // The page of a project of format 1 has no such field at all.
-    expect(parent.local).not.toHaveProperty('defeaters')
+    // The page says so with `null`.
+    expect(parent.local.defeaters).toBeNull()
 
     render(<LocalView node={parent} />)
 
@@ -326,7 +304,7 @@ describe('LocalView', () => {
     render(<LocalView node={parent} nodes={nodes} />)
 
     const [zeta, alpha] = within(screen.getByRole('region', { name: 'Contract content' })).getAllByRole('listitem')
-    expect(within(zeta!).getByText('blamed')).toBeInTheDocument()
+    expect(within(zeta!).getByText('Not established')).toBeInTheDocument()
     expect(within(zeta!).getByText('no imported test evidence provides `tests/zeta.rs`')).toBeInTheDocument()
     // A child of a project that imports no test evidence is said to, in
     // other words.
@@ -338,14 +316,14 @@ describe('LocalView', () => {
     expect(
       screen.getByText('the project imports no test evidence: nothing provides `tests/zeta.rs`'),
     ).toBeInTheDocument()
-    expect(within(alpha!).getByText('not established')).toBeInTheDocument()
+    expect(within(alpha!).getByText('Not established')).toBeInTheDocument()
     expect(within(alpha!).getByText('2 nodes below it are blamed')).toBeInTheDocument()
   })
 
-  test('says who declined a structure child and not why, and quotes the comment on any other', () => {
+  test('says who holds a structure child and not why, and quotes the comment on any other', () => {
     const declined: NodeData['status'] = {
       state: 'blamed',
-      reasons: [{ cause: 'declined', by: 'sato', comment: 'the split is wrong' }],
+      reasons: [{ cause: 'on_hold', by: 'sato', comment: 'the split is wrong', target: 'structure:zeta' }],
     }
     const nodes = new Map(page.nodes.map((candidate) => [candidate.id, candidate]))
     nodes.set('zeta', { ...nodes.get('zeta')!, mode: 'structure', status: declined })
@@ -354,8 +332,10 @@ describe('LocalView', () => {
     render(<LocalView node={parent} nodes={nodes} />)
 
     const [zeta, alpha] = within(screen.getByRole('region', { name: 'Contract content' })).getAllByRole('listitem')
-    expect(within(zeta!).getByText('declined by sato')).toBeInTheDocument()
-    expect(within(alpha!).getByText('declined by sato: the split is wrong')).toBeInTheDocument()
+    expect(within(zeta!).getByText('on hold by sato')).toBeInTheDocument()
+    expect(
+      within(alpha!).getByText('on hold by sato, placed on structure:zeta: the split is wrong'),
+    ).toBeInTheDocument()
   })
 
   test('gives an established child its status and nothing more', () => {
@@ -365,7 +345,7 @@ describe('LocalView', () => {
     render(<LocalView node={parent} nodes={nodes} />)
 
     const [zeta] = within(screen.getByRole('region', { name: 'Contract content' })).getAllByRole('listitem')
-    expect(within(zeta!).getByText('established')).toBeInTheDocument()
+    expect(within(zeta!).getByText('Established')).toBeInTheDocument()
     expect(zeta!.querySelector('.local__child-status')).toBeNull()
   })
 

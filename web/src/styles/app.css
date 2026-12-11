@@ -16,7 +16,7 @@
   --state-blocked: #64748b;
   --state-established: #15803d;
   --id: #1d4ed8;
-  /* The sides of format 2: each a background of its own, and an ink that
+  /* The sides: each a background of its own, and an ink that
      reads on it (contrast above 4.5:1 on both backgrounds and on white). */
   --pro-surface: #eef4ff;
   --pro-ink: #1e3a8a;
@@ -49,7 +49,7 @@ body {
   height: 100vh;
 }
 
-/* A page of format 2 that could not be read again says so under the masthead. */
+/* A page that could not be read again says so under the masthead. */
 .shell--stale {
   grid-template-rows: auto auto minmax(0, 1fr);
 }
@@ -154,7 +154,7 @@ a.reference:hover {
   color: var(--state-blocked);
 }
 
-/* A bind of format 2 whose evidence is not there: the hue of a blocked target. */
+/* A bind whose evidence is not there: the hue of a blocked target. */
 .pill--without-evidence {
   color: var(--state-blocked);
 }
@@ -172,7 +172,6 @@ a.reference:hover {
   color: var(--state-established);
 }
 
-.pill--review-declined,
 .pill--review-on_hold {
   color: var(--state-declined);
 }
@@ -316,10 +315,6 @@ a.reference:hover {
   color: var(--state-established);
 }
 
-.queue__heading--declined {
-  color: var(--state-declined);
-}
-
 .queue__heading--blocked {
   color: var(--state-blocked);
 }
@@ -436,18 +431,6 @@ a.reference:hover {
   cursor: not-allowed;
 }
 
-.button--approve {
-  border-color: var(--state-established);
-  color: var(--state-established);
-  font-weight: 600;
-}
-
-.button--decline {
-  border-color: var(--state-declined);
-  color: var(--state-declined);
-  font-weight: 600;
-}
-
 .outcome {
   max-width: 920px;
   margin: 0 0 10px;
@@ -493,7 +476,6 @@ a.reference:hover {
   --state: var(--state-established);
 }
 
-.local--declined,
 .local--on_hold {
   --state: var(--state-declined);
 }
@@ -951,7 +933,7 @@ a.reference:hover {
   font-weight: 600;
 }
 
-/* ---- The review of format 2, wide and narrow ---------------------------------- */
+/* ---- The review, wide and narrow ---------------------------------- */
 
 /* On a wide screen the drawer is the sidebar column, and opens and closes nothing. */
 .review__drawer {
@@ -1111,7 +1093,7 @@ a.reference:hover {
   }
 }
 
-/* ---- Sides and defeaters (format 2) ------------------------------------------ */
+/* ---- Sides and defeaters ------------------------------------------ */
 
 /* Each side has a background of its own; the word pro or con carries the side. */
 .local--side-pro {
@@ -1292,7 +1274,7 @@ a.reference:hover {
   color: var(--ink-soft, inherit);
 }
 
-/* ---- Review of format 2 ---------------------------------------------------- */
+/* ---- Review ---------------------------------------------------- */
 
 .local__side {
   font-size: 12px;
