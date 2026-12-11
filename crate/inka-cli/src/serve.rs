@@ -194,16 +194,36 @@ fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) ->
         &reviewer.approver,
         reviewer.key_id.as_deref(),
         inka_core::record::v2::Frontend::Serve,
-        crate::review::now(),
+        &crate::review::now(),
     ) {
         Ok(lines) => lines
             .into_iter()
             .map(|line| format!("inka serve: {line}"))
             .collect(),
-        Err(message) => vec![format!(
-            "warning: the defeaters of the source are not registered: {message}"
-        )],
+        Err(failed) => started_in_part(&failed),
     }
+}
+
+/// What a recording server says when its start could not finish: what was
+/// written before the step that failed, which stays written, and a warning
+/// for the step.
+fn started_in_part(failed: &crate::review::StartFailed) -> Vec<String> {
+    let warning = match failed.step {
+        crate::review::StartStep::Registering => format!(
+            "warning: the defeaters of the source are not registered: {}",
+            failed.message
+        ),
+        crate::review::StartStep::Covering => format!(
+            "warning: the places a hold does not reach are not covered: {}",
+            failed.message
+        ),
+    };
+    failed
+        .done
+        .iter()
+        .map(|line| format!("inka serve: {line}"))
+        .chain([warning])
+        .collect()
 }
 
 /// The identity `--as` and `--key-id` give a recording server.
@@ -1237,6 +1257,27 @@ mod tests {
         );
         assert_eq!(written[0]["frontend"], "serve");
         assert_eq!(defeaters_at_start(dir.path(), None), [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_server_whose_covering_fails_at_start_still_says_what_it_registered() {
+        let said = started_in_part(&crate::review::StartFailed {
+            done: vec![
+                "registered fiat:doubt from source: recorded a hold on it in \
+                        records/iwata.jsonl"
+                    .to_owned(),
+            ],
+            step: crate::review::StartStep::Covering,
+            message: "the store changed".to_owned(),
+        });
+        assert_eq!(
+            said,
+            [
+                "inka serve: registered fiat:doubt from source: recorded a hold on it in \
+                 records/iwata.jsonl",
+                "warning: the places a hold does not reach are not covered: the store changed",
+            ]
+        );
     }
 
     #[test]

@@ -354,3 +354,137 @@ fn a_hold_that_fails_the_overall_result_is_not_covered_in_its_place() {
     // Act & Assert: no further hold is asked for beside it.
     assert_eq!(uncovered(&storage), []);
 }
+
+#[test]
+fn a_hold_covering_a_nested_twin_keeps_the_place_above_the_held_node_covered_after_its_release() {
+    // Arrange: the root rests on `upper`, which rests on `base`; bob holds
+    // `upper`. Then `lower`, of the same text as `upper`, is put between
+    // them: `upper` lists `lower`, which lists `base`. Both structures read
+    // "the half" over one entry of "the half", so they share a hash, and
+    // bob's hold stays on `upper`'s text.
+    let storage = project();
+    let nested = |lower: bool| {
+        let middle = if lower {
+            "structure upper {\n    ```\n    the half\n    ```\n    supporters: lower\n}\n\n\
+             structure lower {\n    ```\n    the half\n    ```\n    supporters: base\n}\n\n"
+        } else {
+            "structure upper {\n    ```\n    the half\n    ```\n    supporters: base\n}\n\n"
+        };
+        format!(
+            "objective root {{\n    ```\n    the claim\n    ```\n    supporters: upper\n}}\n\n\
+             {middle}fiat base {{\n    ```\n    the half\n    ```\n}}\n"
+        )
+    };
+    storage.put(source(), nested(false));
+    let hold = apply(
+        &storage,
+        "bob",
+        Operation::Hold {
+            target: "upper".to_owned(),
+            comment: Some("not a half".to_owned()),
+        },
+        1,
+    )
+    .expect("a hold")[0]
+        .id();
+    storage.put(source(), nested(true));
+    let found = uncovered(&storage);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].node, "lower");
+
+    // Act: carol's session covers `lower`; then bob releases his hold.
+    apply(&storage, "carol", Operation::Cover, 2).expect("covered");
+    apply(
+        &storage,
+        "bob",
+        Operation::Release {
+            hold,
+            comment: Some("it is a half".to_owned()),
+        },
+        3,
+    )
+    .expect("a release");
+
+    // Assert: carol's hold records the edge from the root to `upper`, and
+    // that place stays covered: no session has more to write.
+    assert_eq!(uncovered(&storage), []);
+
+    // And when `upper` is taken away, the root listing `lower` in its place,
+    // carol's hold lands on the root, which listed `upper`.
+    storage.put(
+        source(),
+        nested(true)
+            .replace("supporters: upper", "supporters: lower")
+            .replace(
+                "structure upper {\n    ```\n    the half\n    ```\n    supporters: lower\n}\n\n",
+                "",
+            ),
+    );
+    assert!(
+        holds_on(&storage, "root")
+            .iter()
+            .all(|(by, _)| by != "carol"),
+        "the root lists a node of the text, so the hold is in force there and not on the root"
+    );
+}
+
+#[test]
+fn a_hold_covering_a_twin_two_steps_below_a_node_of_its_text_covers_that_node_as_well() {
+    // Arrange: the root rests on `upper`, `upper` on `mid`, `mid` on
+    // `lower`; `upper` and `lower` share a text, and bob holds `upper`
+    // before `lower` is written. A hold covering `lower` names the root
+    // above `upper` only through `mid`, which could stay when `upper` goes.
+    let storage = project();
+    let chain = |lower: bool| {
+        let (mid, lower) = if lower {
+            (
+                "structure mid {\n    ```\n    the middle\n    ```\n    supporters: lower\n}\n\n",
+                "structure lower {\n    ```\n    the half\n    ```\n    supporters: base\n}\n\n",
+            )
+        } else {
+            (
+                "structure mid {\n    ```\n    the middle\n    ```\n    supporters: base\n}\n\n",
+                "",
+            )
+        };
+        format!(
+            "objective root {{\n    ```\n    the claim\n    ```\n    supporters: upper\n}}\n\n\
+             structure upper {{\n    ```\n    the half\n    ```\n    supporters: mid\n}}\n\n\
+             {mid}{lower}fiat base {{\n    ```\n    the middle\n    ```\n}}\n"
+        )
+    };
+    storage.put(source(), chain(false));
+    let hold = apply(
+        &storage,
+        "bob",
+        Operation::Hold {
+            target: "upper".to_owned(),
+            comment: Some("not a half".to_owned()),
+        },
+        1,
+    )
+    .expect("a hold")[0]
+        .id();
+    storage.put(source(), chain(true));
+    assert_eq!(uncovered(&storage).len(), 1);
+
+    // Act: carol's session covers `lower`, and bob releases his hold.
+    apply(&storage, "carol", Operation::Cover, 2).expect("covered");
+    apply(
+        &storage,
+        "bob",
+        Operation::Release {
+            hold,
+            comment: Some("it is a half".to_owned()),
+        },
+        3,
+    )
+    .expect("a release");
+
+    // Assert: the root's place above `upper` is asked about again: no hold
+    // in force would land on the root if `upper` went and `mid` stayed.
+    let found = uncovered(&storage);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].node, "upper");
+    assert_eq!(found[0].listers, ["objective:root"]);
+}

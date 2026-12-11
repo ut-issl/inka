@@ -75,7 +75,7 @@ mod single;
 mod walk;
 
 pub use single::Decision;
-pub use walk::{register, uncovered, unregistered};
+pub use walk::{StartFailed, StartStep, register, uncovered, unregistered};
 
 /// What one `inka review` invocation was asked to do.
 #[derive(Debug)]
@@ -6465,6 +6465,97 @@ fiat leaf {
             )),
             "{said}"
         );
+    }
+
+    #[test]
+    fn a_covering_hold_that_stands_on_no_node_is_still_said_to_remain_after_the_release() {
+        // Arrange: bob's hold on the leaf, a twin under `right`, and carol's
+        // session covering it.
+        let dir = project_of_format_2(&halves(false));
+        run_single(
+            "bob",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+        );
+        let hold = ids_of(dir.path(), "bob").remove(0);
+        fs::write(dir.path().join("argument/arg.inka"), halves(true)).expect("writes");
+        run_session("carol", dir.path(), b"q\n", &mut tick);
+        let cover = ids_of(dir.path(), "carol").remove(0);
+
+        // The argument is rewritten: the root is renamed, and neither node
+        // of the text is left, nor any node that listed one. Carol's hold
+        // stands on no node: it fails the overall result.
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            "objective top {\n    ```\n    the claim\n    ```\n    supporters: other\n}\n\n\
+             fiat other {\n    ```\n    something else\n    ```\n}\n",
+        )
+        .expect("writes");
+
+        // Act: bob releases his hold.
+        let (outcome, said, err) = run_single(
+            "bob",
+            dir.path(),
+            Decision::Release {
+                hold: hold.clone(),
+                comment: Some("it is given now".to_owned()),
+            },
+        );
+
+        // Assert: carol's hold is said to remain, once.
+        assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
+        let line = format!(
+            "hold {cover} by carol remains on fiat:twin: it was placed to cover the released hold \
+             on structure:right, and is released on its own\n"
+        );
+        assert_eq!(said.matches(&line).count(), 1, "{said}");
+    }
+
+    #[test]
+    fn the_registrations_written_at_the_start_are_said_when_the_covering_then_fails() {
+        // Arrange: the registration writes and says one line; the covering
+        // fails.
+        let mut steps = Vec::new();
+
+        // Act
+        let failed = walk::started(|operation| {
+            steps.push(format!("{operation:?}"));
+            match operation {
+                inka_core::review::Operation::Register => {
+                    Ok(vec!["registered fiat:doubt from source".to_owned()])
+                }
+                _ => Err("the store changed".to_owned()),
+            }
+        })
+        .expect_err("the covering fails");
+
+        // Assert: both steps were taken, in order, and what the first wrote
+        // is kept, with the step that failed and why.
+        assert_eq!(steps, ["Register", "Cover"]);
+        assert_eq!(failed.done, ["registered fiat:doubt from source"]);
+        assert_eq!(failed.step, walk::StartStep::Covering);
+        assert_eq!(
+            failed.to_string(),
+            "the places a hold does not reach are not covered: the store changed"
+        );
+
+        // A registration that fails takes no further step and says nothing
+        // more than before.
+        let mut covered = false;
+        let failed = walk::started(|operation| {
+            if matches!(operation, inka_core::review::Operation::Register) {
+                return Err("the project does not check".to_owned());
+            }
+            covered = true;
+            Ok(Vec::new())
+        })
+        .expect_err("the registration fails");
+        assert!(!covered);
+        assert_eq!(failed.done, [] as [String; 0]);
+        assert_eq!(failed.to_string(), "the project does not check");
     }
 
     #[test]

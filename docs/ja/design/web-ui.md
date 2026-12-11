@@ -169,9 +169,11 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
 - どの hold にも登録されていないソースの defeater を、何が登録するか(開始時のレビューセッション)とともに
   ページに示す。
 - hold が文面によって適用されていながら届いていない場所(`spec.md` の「記録」)も、何がそれを覆うか
-  (開始時のレビューセッション、または `--as` を付けた `inka serve`)とともにページに示す。それぞれ
-  `hold <id> does not cover <kind>:<id> under <kind>:<id>` と示す。read-only のサーバーは示すだけで、
-  覆わない。
+  (開始時のレビューセッション、または `--as` を付けた `inka serve`)とともに、ノードごとに 1 行で
+  ページに示す。1 行は `hold <id> does not cover <kind>:<id> under <kind>:<id>` である。ノードを並べている
+  2 つのノードのどちらにも hold が届いていないときは、2 つを同じ行にコンマで区切って示す。
+  `hold <id> does not cover fiat:twin under structure:a, structure:b` である。read-only のサーバーは
+  示すだけで、覆わない。
 
 ### 全体の結果を不合格にしている hold を最初に表示する
 

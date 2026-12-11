@@ -497,8 +497,11 @@ UI alike.
   covered when a review session starts, in every front end. A *place* is a
   node of a side and a node that lists it. It is covered when an unreleased
   hold of the node's kind and view hash records the edge from that lister to
-  a node the hold is for, as a registration is (see [Sides](#sides)); a
-  released hold covers nothing, since it lands nowhere. For each node with a
+  a node the hold is for, as a registration is (see [Sides](#sides)), or the
+  edge from that lister to the node itself when the node lists a node the
+  hold is for: a twin listed by a node of its own text, which a climb from
+  the twin passes through. A released hold covers nothing, since it lands
+  nowhere. For each node with a
   place that is not covered, the session writes a hold addressed to that
   node, under the approver of the session, with the comment
   `covers <hold> on <kind>:<id>`. Its `ancestors` are the edges above every

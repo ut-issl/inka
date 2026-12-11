@@ -480,7 +480,11 @@ pub fn unregistered(
                         || (hold.target().kind() == node.mode && hold.view_hash() == hash)
                 })
                 .collect();
-            let names = |lister: &str| of_it.iter().any(|hold| names_lister(hold, lister));
+            let names = |lister: &str| {
+                of_it
+                    .iter()
+                    .any(|hold| names_lister(hold, lister, &node.id))
+            };
             view.edges
                 .iter()
                 .filter(|edge| edge.child == node.id)
@@ -564,7 +568,11 @@ pub fn uncovered(
         if of_text.iter().all(|hold| place(hold, &current).fails()) {
             continue;
         }
-        let names = |lister: &str| of_text.iter().any(|hold| names_lister(hold, lister));
+        let names = |lister: &str| {
+            of_text
+                .iter()
+                .any(|hold| names_lister(hold, lister, &node.id))
+        };
         let mut listers: Vec<String> = Vec::new();
         for edge in view.edges.iter().filter(|edge| edge.child == node.id) {
             let Some(lister) = view.node(&edge.parent) else {
@@ -587,14 +595,28 @@ pub fn uncovered(
     found
 }
 
-/// Whether `hold` records the edge from `lister` to a node it is for
-/// ([`held_nodes`]): the first step of its recorded ancestry from that
-/// node, which a climb takes when the node is gone.
-fn names_lister(hold: &Record, lister: &str) -> bool {
+/// Whether `hold` names the place of `node`, a node of its text, under
+/// `lister`: it records the edge from `lister` to a node it is for
+/// ([`held_nodes`]), the first step of its recorded ancestry from that node,
+/// or the edge from `lister` to `node` where `node` lists a node it is for.
+///
+/// A climb takes the first when the node is gone. The second is one step
+/// further up, which a hold covering a nested twin records — a twin listed
+/// by a node of its own text — and which a climb from the twin takes when
+/// `node` is gone: the twin's lister is `node`, and above it `lister`. With
+/// another node between them that stays, the climb ends at that node, so
+/// an edge further up names nothing.
+fn names_lister(hold: &Record, lister: &str, node: &str) -> bool {
     let starts = held_nodes(hold);
-    hold.ancestors()
-        .iter()
-        .any(|[from, to]| from == lister && starts.contains(to.as_str()))
+    let edges = hold.ancestors();
+    let lists_a_start = || {
+        edges
+            .iter()
+            .any(|[from, to]| from == node && starts.contains(to.as_str()))
+    };
+    edges.iter().any(|[from, to]| {
+        from == lister && (starts.contains(to.as_str()) || (to == node && lists_a_start()))
+    })
 }
 
 /// The comment of the hold a session places to cover `gap`: which hold it
@@ -846,7 +868,11 @@ impl<S> State<'_, S> {
             if !is_twin {
                 continue;
             }
-            let named = |lister: &str| holds.iter().any(|hold| names_lister(hold, lister));
+            let named = |lister: &str| {
+                holds
+                    .iter()
+                    .any(|hold| names_lister(hold, lister, &node.id))
+            };
             let elsewhere = self
                 .view
                 .edges

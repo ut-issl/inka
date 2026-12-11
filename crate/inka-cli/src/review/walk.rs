@@ -216,14 +216,22 @@ pub(super) fn run(
         &request.approver,
         request.key_id.as_deref(),
         Frontend::Review,
-        (session.now)(),
+        &(session.now)(),
     ) {
         Ok(lines) => {
             for line in lines {
                 writeln!(out, "{line}")?;
             }
         }
-        Err(message) => return fail(&message, err, color),
+        // What was written before the step that failed is said all the
+        // same: it stays written, and a session started again would not
+        // say it.
+        Err(failed) => {
+            for line in &failed.done {
+                writeln!(out, "{line}")?;
+            }
+            return fail(&failed.to_string(), err, color);
+        }
     }
     let Some(reading) = read_again(project_dir, request, err, color)? else {
         return Ok(Outcome::Failed);
@@ -278,6 +286,40 @@ pub(super) fn run(
     })
 }
 
+/// What a session does when it starts, and how far it came when it could
+/// not finish: the lines of what was written before the step that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartFailed {
+    /// The lines of what was written, which stays written.
+    pub done: Vec<String>,
+    /// The step that failed.
+    pub step: StartStep,
+    /// Why.
+    pub message: String,
+}
+
+/// A step of what a session does when it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartStep {
+    /// The holds on the defeaters that are not registered.
+    Registering,
+    /// The holds on the places a hold does not reach.
+    Covering,
+}
+
+impl std::fmt::Display for StartFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.step {
+            StartStep::Registering => f.write_str(&self.message),
+            StartStep::Covering => write!(
+                f,
+                "the places a hold does not reach are not covered: {}",
+                self.message
+            ),
+        }
+    }
+}
+
 /// Writes the hold a session places on each defeater of the project at
 /// `project_dir` that is not registered, and then on each place a hold
 /// stands on by its text and does not reach, as `approver`, and returns a
@@ -288,20 +330,29 @@ pub(super) fn run(
 /// # Errors
 ///
 /// Returns what is to be said when the project or its records do not read,
-/// or the holds could not be written.
+/// or the holds could not be written, with the lines of the holds that
+/// were written before: the registrations stay when the covering fails.
 pub fn register(
     project_dir: &Path,
     approver: &str,
     key_id: Option<&str>,
     frontend: Frontend,
-    timestamp: inka_core::record::Timestamp,
-) -> Result<Vec<String>, String> {
+    timestamp: &inka_core::record::Timestamp,
+) -> Result<Vec<String>, StartFailed> {
+    let before = |message: String| StartFailed {
+        done: Vec::new(),
+        step: StartStep::Registering,
+        message,
+    };
     let storage = WorkingTree::new(project_dir);
-    let argument = inka_core::argument::load_argument_with(project_dir, &storage)
-        .map_err(|_| "the project does not check; run `inka check` to see why".to_owned())?;
+    let argument =
+        inka_core::argument::load_argument_with(project_dir, &storage).map_err(|_| {
+            before("the project does not check; run `inka check` to see why".to_owned())
+        })?;
     let format = argument.view.format;
     let store = records::store_dir(project_dir, format);
-    core_review::check_store(&store, format, &storage).map_err(|error| error.to_string())?;
+    core_review::check_store(&store, format, &storage)
+        .map_err(|error| before(error.to_string()))?;
     let reviewer = Reviewer {
         storage: &storage,
         approvals_dir: &store,
@@ -315,13 +366,7 @@ pub fn register(
         records::store_name(format),
         records::file_stem(&store, format, approver)
     );
-    let mut lines = Vec::new();
-    // The defeaters first: a registration hold may itself name a place a
-    // hold of its text stands, and is not covered twice.
-    for (operation, timestamp) in [
-        (Operation::Register, timestamp.clone()),
-        (Operation::Cover, timestamp),
-    ] {
+    started(|operation| {
         let covering = matches!(operation, Operation::Cover);
         let written = core_review::apply(
             &reviewer,
@@ -329,31 +374,61 @@ pub fn register(
             &argument,
             None,
             operation,
-            timestamp,
+            timestamp.clone(),
         )
         .map_err(|error| error.to_string())?;
         let Records::V2(written) = written else {
             return Ok(Vec::new());
         };
-        lines.extend(written.iter().map(|record| {
-            let target = sanitize(&record.target().to_string());
-            match record
-                .comment()
-                .and_then(|comment| comment.strip_prefix("covers "))
-            {
-                Some(covered) if covering => {
-                    let (hold, listers) = covered.split_once(" on ").unwrap_or((covered, ""));
-                    format!(
-                        "covered {target} under {} for hold {hold}: recorded a hold on it in \
-                         {file}",
-                        sanitize(listers)
-                    )
+        Ok(written
+            .iter()
+            .map(|record| {
+                let target = sanitize(&record.target().to_string());
+                match record
+                    .comment()
+                    .and_then(|comment| comment.strip_prefix("covers "))
+                {
+                    Some(covered) if covering => {
+                        let (hold, listers) = covered.split_once(" on ").unwrap_or((covered, ""));
+                        format!(
+                            "covered {target} under {} for hold {hold}: recorded a hold on it \
+                             in {file}",
+                            sanitize(listers)
+                        )
+                    }
+                    _ => {
+                        format!("registered {target} from source: recorded a hold on it in {file}")
+                    }
                 }
-                _ => format!("registered {target} from source: recorded a hold on it in {file}"),
-            }
-        }));
+            })
+            .collect())
+    })
+}
+
+/// The steps of a session's start, in order, each through `step`, which
+/// writes what the operation asks for and returns a line for each record:
+/// the defeaters first, since a registration hold may itself name a place a
+/// hold of its text stands, which is then not covered twice. What a step
+/// wrote stays written, and is said, when a later one fails.
+pub(super) fn started(
+    mut step: impl FnMut(Operation) -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, StartFailed> {
+    let mut done = step(Operation::Register).map_err(|message| StartFailed {
+        done: Vec::new(),
+        step: StartStep::Registering,
+        message,
+    })?;
+    match step(Operation::Cover) {
+        Ok(lines) => {
+            done.extend(lines);
+            Ok(done)
+        }
+        Err(message) => Err(StartFailed {
+            done,
+            step: StartStep::Covering,
+            message,
+        }),
     }
-    Ok(lines)
 }
 
 /// The places of the project at `project_dir` that an unreleased hold
@@ -804,7 +879,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                         writeln!(self.out, "{line}")?;
                     }
                     if let Some(released) = &released {
-                        for line in covering_on(&self.reading.page.snapshot.nodes, released) {
+                        for line in covering_on(&self.reading.page.snapshot, released) {
                             writeln!(self.out, "{line}")?;
                         }
                     }

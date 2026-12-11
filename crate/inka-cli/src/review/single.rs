@@ -23,7 +23,7 @@ use inka_core::record::v2::{Label, Record, RecordId};
 use inka_core::records::{self, Records};
 use inka_core::review::{self as core_review, Operation, Reviewer};
 use inka_core::storage::WorkingTree;
-use inka_core::wire::{NodeData, Status};
+use inka_core::wire::{NodeData, Snapshot, Status};
 
 use super::{ReviewLabel, Screen, Session, recorded_line, sanitize};
 
@@ -437,7 +437,7 @@ fn remaining_holds(
         return Vec::new();
     };
     let mut lines = remaining_on(&page.snapshot.nodes, released_on);
-    lines.extend(covering_on(&page.snapshot.nodes, released));
+    lines.extend(covering_on(&page.snapshot, released));
     lines
 }
 
@@ -445,24 +445,37 @@ fn remaining_holds(
 /// a session placed to cover it ([`core_review::covers`]): that it remains.
 /// Such a hold is one of its own, and a release of the hold it covered does
 /// not end it.
-pub(super) fn covering_on(nodes: &[NodeData], released: &str) -> Vec<String> {
+///
+/// The holds are those in force on a node of the page, and those that fail
+/// the overall result: a covering hold whose nodes and their listers are
+/// all gone stands on no node, and remains all the same. Each is said once.
+pub(super) fn covering_on(page: &Snapshot, released: &str) -> Vec<String> {
     let covering = format!("covers {released} on ");
+    let on_nodes = page
+        .nodes
+        .iter()
+        .flat_map(|node| node.holds.iter().flatten())
+        .map(|hold| (&hold.id, &hold.approver, &hold.target, &hold.comment));
+    let failing = page
+        .failing_holds
+        .iter()
+        .flatten()
+        .map(|hold| (&hold.id, &hold.approver, &hold.target, &hold.comment));
     let mut said: Vec<&str> = Vec::new();
     let mut lines = Vec::new();
-    for hold in nodes.iter().flat_map(|node| node.holds.iter().flatten()) {
-        let Some(listers) = hold.comment.strip_prefix(&covering) else {
+    for (id, approver, target, comment) in on_nodes.chain(failing) {
+        let Some(listers) = comment.strip_prefix(&covering) else {
             continue;
         };
-        if said.contains(&hold.id.as_str()) {
+        if said.contains(&id.as_str()) {
             continue;
         }
-        said.push(&hold.id);
+        said.push(id);
         lines.push(format!(
-            "hold {} by {} remains on {}: it was placed to cover the released hold on {}, and \
+            "hold {id} by {} remains on {}: it was placed to cover the released hold on {}, and \
              is released on its own",
-            hold.id,
-            sanitize(&hold.approver),
-            sanitize(&hold.target),
+            sanitize(approver),
+            sanitize(target),
             sanitize(listers)
         ));
     }
