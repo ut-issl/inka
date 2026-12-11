@@ -17,6 +17,7 @@ structure invalidation_exact {
     ```
     supporters:
         local_view_binding,
+        hold_survives_edits,
         local_view_hash_sound,
         hash_vectors_replay
 }
@@ -28,6 +29,12 @@ fiat local_view_binding {
     // bind to the scenario test: accept, edit a supporter of a supporter, stays fresh
     until: M3
     promote: bind
+}
+
+fiat hold_survives_edits {
+    ```
+    A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection
+    ```
 }
 
 fiat local_view_hash_sound {

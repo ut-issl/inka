@@ -1,7 +1,7 @@
 {
   "kind": "argument",
   "established": 1,
-  "total": 30,
+  "total": 31,
   "nodes": [
     {
       "id": "approvals_meaningful",
@@ -377,8 +377,8 @@
         "invalidation_exact",
         "surface_edits_free"
       ],
-      "below": 6,
-      "blamed_below": 5,
+      "below": 7,
+      "blamed_below": 6,
       "status": {
         "state": "blamed",
         "reasons": [
@@ -538,6 +538,44 @@
       "holds": []
     },
     {
+      "id": "hold_survives_edits",
+      "mode": "fiat",
+      "namespace": "editing",
+      "tags": [],
+      "root": false,
+      "parents": [
+        "invalidation_exact"
+      ],
+      "children": [],
+      "below": 0,
+      "blamed_below": 0,
+      "status": {
+        "state": "blamed",
+        "reasons": [
+          {
+            "cause": "missing_acceptance"
+          }
+        ]
+      },
+      "review": {
+        "state": "not_accepted"
+      },
+      "view_hash": "sha256:4a9b577b3e147674e9d1b3744f018c596eb433c607ddab8d9f00af25a5418982",
+      "local": {
+        "id": "hold_survives_edits",
+        "mode": "fiat",
+        "comment": null,
+        "description": "A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection",
+        "evidence": null,
+        "children": null,
+        "defeaters": null,
+        "deadline": null
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
+    },
+    {
       "id": "id_not_in_contract",
       "mode": "fiat",
       "namespace": "editing",
@@ -588,8 +626,8 @@
         "records_auditable",
         "truth_validity_separated"
       ],
-      "below": 29,
-      "blamed_below": 28,
+      "below": 30,
+      "blamed_below": 29,
       "status": {
         "state": "blamed",
         "reasons": [
@@ -651,11 +689,12 @@
       ],
       "children": [
         "local_view_binding",
+        "hold_survives_edits",
         "local_view_hash_sound",
         "hash_vectors_replay"
       ],
-      "below": 3,
-      "blamed_below": 2,
+      "below": 4,
+      "blamed_below": 3,
       "status": {
         "state": "blamed",
         "reasons": [
@@ -667,7 +706,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:b623ca79553bd1fb022a0fb9230b4826741e55441ccae2985ca192d703211090",
+      "view_hash": "sha256:9b67d66e3f181ccdc953c4af211febe914164da636d288f1cedec6ea9a240b52",
       "local": {
         "id": "invalidation_exact",
         "mode": "structure",
@@ -681,6 +720,11 @@
               "id": "local_view_binding",
               "comment": null,
               "description": "Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper"
+            },
+            {
+              "id": "hold_survives_edits",
+              "comment": null,
+              "description": "A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection"
             },
             {
               "id": "local_view_hash_sound",
@@ -1488,6 +1532,7 @@
     "edit_cost_proportional",
     "invalidation_exact",
     "hash_vectors_replay",
+    "hold_survives_edits",
     "labels_cover_reality",
     "lint_flags_leaky_contracts",
     "local_view_binding",
@@ -1514,6 +1559,7 @@
   "queue": {
     "walk": [
       "local_view_binding",
+      "hold_survives_edits",
       "local_view_hash_sound",
       "invalidation_exact",
       "id_not_in_contract",
@@ -1548,6 +1594,7 @@
         "state": "not_accepted",
         "targets": [
           "local_view_binding",
+          "hold_survives_edits",
           "local_view_hash_sound",
           "invalidation_exact",
           "id_not_in_contract",

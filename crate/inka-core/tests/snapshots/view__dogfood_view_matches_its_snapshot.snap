@@ -263,6 +263,25 @@ ArgumentView {
             },
         },
         ViewNode {
+            id: "hold_survives_edits",
+            mode: Fiat,
+            namespace: "editing",
+            description: "A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection",
+            tags: [],
+            evidence: None,
+            deadline: None,
+            children: [],
+            defeaters: [],
+            side: Some(
+                Pro,
+            ),
+            comments: NodeComments {
+                block: None,
+                properties: {},
+                children: {},
+            },
+        },
+        ViewNode {
             id: "id_not_in_contract",
             mode: Fiat,
             namespace: "editing",
@@ -315,6 +334,7 @@ ArgumentView {
             deadline: None,
             children: [
                 "local_view_binding",
+                "hold_survives_edits",
                 "local_view_hash_sound",
                 "hash_vectors_replay",
             ],
@@ -828,6 +848,11 @@ ArgumentView {
         ViewEdge {
             parent: "invalidation_exact",
             child: "local_view_binding",
+            kind: Supporter,
+        },
+        ViewEdge {
+            parent: "invalidation_exact",
+            child: "hold_survives_edits",
             kind: Supporter,
         },
         ViewEdge {
