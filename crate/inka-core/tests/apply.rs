@@ -12,10 +12,10 @@ use inka_core::approvals::StoreError;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::hash::{LocalView, StoredView, ViewHash};
+use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::record::{Label as LabelV1, Timestamp};
 use inka_core::records::{self, Records, VIEWS_DIR};
-use inka_core::review::{self, DecideError, Decision, Expected, Operation, Refusal, Reviewer};
+use inka_core::review::{self, DecideError, Expected, Operation, Refusal, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
@@ -1623,33 +1623,6 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         answer(&reading_of(&storage), &approval(r#","side":"con""#)),
         DecisionResponse::Recorded { .. }
     ));
-    let old = project(
-        1,
-        "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-    );
-    let hash = hash_of(&old, "leaf");
-    let request = format!(
-        r#"{{"target":"leaf","view_hash":"{hash}","decision":{{"label":"approve","comment":null}}}}"#
-    );
-    assert!(matches!(
-        answer(&reading_of(&old), &request),
-        DecisionResponse::Recorded { .. }
-    ));
-    // A project of format 1 has no sides: a request that states one there
-    // is refused, and writes nothing.
-    let with_a_side = request.replace(r#","decision""#, r#","side":"pro","decision""#);
-    let reading = reading_of(&old);
-    assert_eq!(
-        answer(&reading, &with_a_side),
-        DecisionResponse::Refused {
-            comment_required: None,
-            message: "a project of format 1 has no sides: `side` does not belong in a decision \
-                      on it"
-                .to_owned()
-        }
-    );
-    assert_eq!(every_content(&reading), every_content(&old));
 }
 
 #[test]

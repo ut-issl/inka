@@ -35,7 +35,7 @@ pub fn lenses(root: &Path, project: &Project, file: FileId) -> Option<Vec<CodeLe
         Ok(records) => records,
         // A record store that cannot be read is one loud lens, not a guess:
         // judging without the records would misreport every node.
-        Err(error) => return Some(vec![note(format!("approvals unreadable: {error}"))]),
+        Err(error) => return Some(vec![note(format!("records unreadable: {error}"))]),
     };
     let evaluation =
         evaluate_records(&view, &project.manifest.phases, &records, &project.evidence).ok()?;

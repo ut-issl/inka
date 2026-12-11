@@ -78,14 +78,15 @@ fn leaf_hash(argument: &Argument) -> ViewHash {
     leaf.expect("the leaf is queued").current_hash
 }
 
-/// A line another approver's file would hold: here, a hold on the leaf.
-fn hold_by(approver: &str, argument: &Argument) -> String {
+/// A line another approver's file would hold: here, an accept of the leaf,
+/// which stops no accept of iwata's by what it says.
+fn record_of(approver: &str, argument: &Argument) -> String {
     let record = v2::Record::new(v2::RecordFields {
         target: Target::new(Mode::Fiat, "leaf").expect("a valid target"),
         view_hash: leaf_hash(argument),
         side: Side::Pro,
-        label: v2::Label::Hold,
-        comment: Some("not before the review board".to_owned()),
+        label: v2::Label::Accept,
+        comment: None,
         re: None,
         ancestors: vec![["root".to_owned(), "leaf".to_owned()]],
         tags: Vec::new(),
@@ -272,7 +273,7 @@ fn a_values_file_edited_after_the_load_stops_the_record_in_memory() {
 }
 
 #[test]
-fn a_new_approver_file_with_a_veto_in_it_stops_an_approval_computed_without_it_in_memory() {
+fn a_new_approver_file_stops_an_approval_computed_without_it_in_memory() {
     // Arrange
     let storage = in_memory_project();
     let records_dir = project_dir().join(RECORDS_DIR);
@@ -281,7 +282,7 @@ fn a_new_approver_file_with_a_veto_in_it_stops_an_approval_computed_without_it_i
     let result = approve_leaf_after(&storage, project_dir(), |argument| {
         storage.put(
             records_dir.join("suzuki.jsonl"),
-            hold_by("suzuki", argument),
+            record_of("suzuki", argument),
         );
     });
 
@@ -396,7 +397,7 @@ fn a_file_edited_after_the_load_stops_the_record_in_the_working_tree() {
 }
 
 #[test]
-fn a_new_approver_file_with_a_veto_in_it_stops_an_approval_in_the_working_tree() {
+fn a_new_approver_file_stops_an_approval_in_the_working_tree() {
     // Arrange: the records directory exists when the project is read.
     let dir = working_tree_project();
     let records_dir = dir.path().join(RECORDS_DIR);
@@ -408,7 +409,7 @@ fn a_new_approver_file_with_a_veto_in_it_stops_an_approval_in_the_working_tree()
     let result = approve_leaf_after(&storage, dir.path(), |argument| {
         fs::write(
             records_dir.join("suzuki.jsonl"),
-            hold_by("suzuki", argument),
+            record_of("suzuki", argument),
         )
         .expect("the file is added");
         after_adding = on_disk(dir.path());
@@ -826,7 +827,7 @@ fn a_decision_from_a_page_answers_changed_when_another_approver_s_file_gains_a_l
     let request = request(&files);
     let argument = load_argument_with(project_dir(), &in_memory_project()).expect("it loads");
     let theirs = project_dir().join("records/suzuki.jsonl");
-    let before = hold_by("suzuki", &argument);
+    let before = record_of("suzuki", &argument);
     files.put(&theirs, before.clone());
     let storage = EditedBeforeWrite {
         inner: &files,
@@ -975,7 +976,7 @@ fn a_decision_from_a_page_answers_changed_when_a_record_is_written_through_its_o
     let argument = load_argument_with(project_dir(), &fresh).expect("the project loads");
     let own = project_dir().join("records/iwata.jsonl");
     let theirs = project_dir().join("records/suzuki.jsonl");
-    let before = hold_by("suzuki", &argument);
+    let before = record_of("suzuki", &argument);
     files.put(&theirs, before.clone());
     let storage = WrittenThroughAfterTheCheck {
         inner: &files,
@@ -999,16 +1000,16 @@ fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded(
     let storage = in_memory_project();
     let request = request(&in_memory_project());
 
-    // Act
-    let first = wire::decide_with(
-        &storage,
-        project_dir(),
-        "iwata",
-        None,
-        request.clone(),
-        now(),
-    );
-    let second = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+    let again = DecisionRequest {
+        decision: DecisionData::Approve {
+            comment: Some("still given".to_owned()),
+        },
+        ..request.clone()
+    };
+
+    // Act: the second, on a target iwata has judged, says why.
+    let first = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+    let second = wire::decide_with(&storage, project_dir(), "iwata", None, again, now());
 
     // Assert
     assert!(matches!(first, DecisionResponse::Recorded { .. }));

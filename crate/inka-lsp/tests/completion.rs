@@ -139,10 +139,15 @@ fn a_block_body_offers_the_properties_its_mode_still_lacks() {
     // Act
     let items = complete(&client, 2, &uri, Position::new(5, 4));
 
-    // Assert: until: is there; test:/veriq: remain, inserted with a colon.
-    assert_eq!(labels(&items), ["test", "veriq"]);
-    let Some(CompletionTextEdit::Edit(edit)) = &items[0].text_edit else {
-        panic!("expected a text edit, got {:?}", items[0].text_edit);
+    // Assert: until: is there; defeaters:/test:/veriq: remain, inserted
+    // with a colon.
+    assert_eq!(labels(&items), ["defeaters", "test", "veriq"]);
+    let test = items
+        .iter()
+        .find(|item| item.label == "test")
+        .expect("test is offered");
+    let Some(CompletionTextEdit::Edit(edit)) = &test.text_edit else {
+        panic!("expected a text edit, got {:?}", test.text_edit);
     };
     assert_eq!(edit.new_text, "test: ");
     client.shutdown();
@@ -158,8 +163,8 @@ fn a_structure_is_offered_supporters_and_not_its_earlier_name() {
     // Act
     let items = complete(&client, 2, &uri, Position::new(4, 4));
 
-    // Assert: no `children`, and no `defeaters` under format 1.
-    assert_eq!(labels(&items), ["supporters", "until"]);
+    // Assert: no `children`.
+    assert_eq!(labels(&items), ["defeaters", "supporters", "until"]);
     client.shutdown();
 }
 
@@ -177,7 +182,7 @@ fn a_block_that_has_its_supporters_is_not_offered_them_again() {
     let items = complete(&client, 2, &uri, Position::new(5, 4));
 
     // Assert: the block has its supporters.
-    assert_eq!(labels(&items), ["until"]);
+    assert_eq!(labels(&items), ["defeaters", "until"]);
     client.shutdown();
 }
 

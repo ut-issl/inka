@@ -4,10 +4,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use inka_core::approvals::{self, APPROVALS_DIR};
 use inka_core::argument::load_argument;
-use inka_core::eval::evaluate;
-use inka_core::review::{QueueState, derive_queue};
+use inka_core::eval::evaluate_records;
+use inka_core::records;
+use inka_core::review::{QueueState, derive_queue_records};
 use inka_core::wire::{Page, ReviewGroup, Snapshot, Status, page};
 
 mod common;
@@ -73,8 +73,10 @@ fn statuses_agree_with_eval() {
         // Arrange
         let dir = fixture_dir(name);
         let argument = load_argument(&dir).expect("the fixture loads");
-        let records = approvals::load_dir(&dir.join(APPROVALS_DIR)).expect("the records load");
-        let evaluation = evaluate(
+        let format = argument.view.format;
+        let records =
+            records::load(&records::store_dir(&dir, format), format).expect("the records load");
+        let evaluation = evaluate_records(
             &argument.view,
             &argument.manifest.phases,
             &records,
@@ -124,8 +126,10 @@ fn the_queue_agrees_with_review() {
         // Arrange
         let dir = fixture_dir(name);
         let argument = load_argument(&dir).expect("the fixture loads");
-        let records = approvals::load_dir(&dir.join(APPROVALS_DIR)).expect("the records load");
-        let queue = derive_queue(
+        let format = argument.view.format;
+        let records =
+            records::load(&records::store_dir(&dir, format), format).expect("the records load");
+        let queue = derive_queue_records(
             &argument.view,
             &argument.manifest.phases,
             &records,
