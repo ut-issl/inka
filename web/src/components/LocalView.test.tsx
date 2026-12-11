@@ -59,7 +59,7 @@ describe('LocalView', () => {
     find('bound').status = { state: 'blamed', reasons: [{ cause: 'missing_evidence', target: payload }] }
     find('bound').review = {
       state: 'blocked',
-      reason: { cause: 'missing_evidence', target: payload },
+      reasons: [{ cause: 'missing_evidence', target: payload }],
       held_by: [payload],
     }
     find('declined').status = { state: 'blamed', reasons: [{ cause: 'declined', by: 'iwata', comment: payload }] }

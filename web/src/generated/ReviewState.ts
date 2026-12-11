@@ -5,4 +5,4 @@ import type { EndedBy } from "./EndedBy";
 /**
  * Why a node is in the review queue.
  */
-export type ReviewState = { "state": "unapproved" } | { "state": "stale", approvers: Array<string>, } | { "state": "approved_by_others", approvers: Array<string>, } | { "state": "declined", by: Array<string>, ended_by: EndedBy, undecided: boolean, } | { "state": "on_hold", by: Array<string>, undecided: boolean, } | { "state": "blocked", reason: BlockedReason, held_by: Array<string>, };
+export type ReviewState = { "state": "unapproved" } | { "state": "stale", approvers: Array<string>, } | { "state": "approved_by_others", approvers: Array<string>, } | { "state": "declined", by: Array<string>, ended_by: EndedBy, undecided: boolean, } | { "state": "on_hold", by: Array<string>, undecided: boolean, } | { "state": "blocked", reasons: Array<BlockedReason>, held_by: Array<string>, };

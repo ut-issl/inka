@@ -358,6 +358,11 @@ a.reference:hover {
   font-size: 12px;
 }
 
+/* A hint of several lines, one reason to a line. */
+.decision__hint--lines {
+  white-space: pre-line;
+}
+
 .progress {
   display: flex;
   align-items: center;

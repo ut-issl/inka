@@ -49,7 +49,9 @@ use serde::Serialize;
 use crate::approvals::{self, StoreError};
 use crate::argument::Argument;
 use crate::counting;
-use crate::eval::{EvalError, Evaluation, PhaseOrder, Rule, Standing, evaluate_records, rule_of};
+use crate::eval::{
+    EvalError, Evaluation, PhaseOrder, Rule, Standing, evaluate_records, expired_deadline, rule_of,
+};
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash};
@@ -197,8 +199,10 @@ pub struct BlockedItem {
     pub id: String,
     /// The node's mode.
     pub mode: Mode,
-    /// Why no decision can be recorded.
-    pub reason: BlockedReason,
+    /// Every reason no decision can be recorded, never none: that it is on
+    /// neither side first, then in the order `inka eval` gives them — the
+    /// deadline before the evidence.
+    pub reasons: Vec<BlockedReason>,
     /// Who holds the target, sorted and deduplicated: a hold is in force on
     /// a target whether or not a decision can be recorded on it. Empty when
     /// none is, as it always is under format 1.
@@ -266,7 +270,7 @@ pub fn derive_queue_records(
 ) -> Result<ReviewQueue, EvalError> {
     let order = PhaseOrder::new(phases)?;
     let rule = rule_of(view, &order, records, evidence)?;
-    derive_queue_by(view, evidence, reviewer, rule.as_ref())
+    derive_queue_by(view, evidence, reviewer, rule.as_ref(), &order)
 }
 
 fn derive_queue_by(
@@ -274,28 +278,51 @@ fn derive_queue_by(
     evidence: &EvidenceSet,
     reviewer: Option<&str>,
     rule: &dyn Rule,
+    order: &PhaseOrder,
 ) -> Result<ReviewQueue, EvalError> {
     let mut queue = ReviewQueue::default();
     for node in leaves_first(view) {
-        // What `decide` would refuse is not offered for a decision.
-        if view.format == Format::V2 && node.side.is_none() {
+        // What `decide` would refuse is not offered for a decision: a node
+        // on neither side, and one without a hash, with every reason it is
+        // blocked for.
+        let neither_side = view.format == Format::V2 && node.side.is_none();
+        let resolution = interface_hash(node, evidence)?;
+        if neither_side || matches!(resolution, Resolution::Blocked(_)) {
+            let mut reasons = Vec::new();
+            if neither_side {
+                reasons.push(BlockedReason::OnNeitherSide);
+            }
+            match resolution {
+                // As `inka eval` gives them: a bind on veriq evidence is
+                // blocked for that alone; one on test evidence that is not
+                // there, for a deadline that has passed too, first.
+                Resolution::Blocked(reason @ BlockedReason::VeriqNotEvaluated) => {
+                    reasons.push(reason);
+                }
+                Resolution::Blocked(reason) => {
+                    if let Some(until) = expired_deadline(node, order)? {
+                        reasons.push(BlockedReason::UntilExpired { until });
+                    }
+                    reasons.push(reason);
+                }
+                Resolution::Hashable(_) => {
+                    if let Some(until) = expired_deadline(node, order)? {
+                        reasons.push(BlockedReason::UntilExpired { until });
+                    }
+                }
+            }
+            // A target without a hash takes no record, and a hold on it is
+            // in force all the same: it is shown, not offered.
             queue.blocked.push(BlockedItem {
                 id: node.id.clone(),
                 mode: node.mode,
-                reason: BlockedReason::OnNeitherSide,
+                reasons,
                 held_by: rule.held_by(node),
             });
             continue;
         }
-        match interface_hash(node, evidence)? {
-            // A target without a hash takes no record, and a hold on it is
-            // in force all the same: it is shown, not offered.
-            Resolution::Blocked(reason) => queue.blocked.push(BlockedItem {
-                id: node.id.clone(),
-                mode: node.mode,
-                reason,
-                held_by: rule.held_by(node),
-            }),
+        match resolution {
+            Resolution::Blocked(_) => unreachable!("a node without a hash is blocked above"),
             Resolution::Hashable(interface) => {
                 let current_hash = LocalView::of_node(view, node, interface)?.view_hash();
                 match rule.standing(node, current_hash)? {
@@ -334,7 +361,7 @@ fn derive_queue_by(
                     } => queue.blocked.push(BlockedItem {
                         id: node.id.clone(),
                         mode: node.mode,
-                        reason: BlockedReason::UntilExpired { until },
+                        reasons: vec![BlockedReason::UntilExpired { until }],
                         held_by: by,
                     }),
                     Standing::Stopped { by, ended_by, .. } => {
@@ -360,7 +387,7 @@ fn derive_queue_by(
                     Standing::Expired { until } => queue.blocked.push(BlockedItem {
                         id: node.id.clone(),
                         mode: node.mode,
-                        reason: BlockedReason::UntilExpired { until },
+                        reasons: vec![BlockedReason::UntilExpired { until }],
                         held_by: Vec::new(),
                     }),
                 }
@@ -1931,9 +1958,9 @@ mod tests {
             [BlockedItem {
                 id: "leaf".to_owned(),
                 mode: Mode::Fiat,
-                reason: BlockedReason::UntilExpired {
+                reasons: vec![BlockedReason::UntilExpired {
                     until: "M2".to_owned(),
-                },
+                }],
                 held_by: Vec::new(),
             }]
         );
@@ -1953,9 +1980,129 @@ mod tests {
             [BlockedItem {
                 id: "tested".to_owned(),
                 mode: Mode::Bind,
-                reason: BlockedReason::MissingEvidence {
+                reasons: vec![BlockedReason::MissingEvidence {
+                    target: "tests/x.rs".to_owned(),
+                }],
+                held_by: Vec::new(),
+            }]
+        );
+    }
+
+    #[test]
+    fn a_node_on_neither_side_is_blocked_for_that_first_and_then_for_every_other_reason() {
+        // Arrange: in a project of format 2, in M2, two nodes no objective
+        // reaches and that are past until:M1 — a bind without its evidence
+        // and a fiat — and a bind on veriq evidence that is.
+        let deadline = || {
+            Some(Deadline {
+                until: "M1".to_owned(),
+                promote: None,
+            })
+        };
+        let mut tested = node("tested", Mode::Bind, "checked in CI", &[]);
+        tested.deadline = deadline();
+        let mut given = node("given", Mode::Fiat, "taken as given", &[]);
+        given.deadline = deadline();
+        let mut orphan_calc = node("orphan_calc", Mode::Bind, "verified by calc", &[]);
+        orphan_calc.evidence = Some(Evidence {
+            kind: EvidenceKind::Veriq,
+            target: "calc/margin".to_owned(),
+        });
+        orphan_calc.deadline = deadline();
+        let mut view = view(vec![tested, given, orphan_calc]);
+        view.format = crate::manifest::Format::V2;
+
+        // Act
+        let queue = derive_queue(&view, &phases("M2"), &[], &EvidenceSet::default(), None)
+            .expect("the queue derives");
+
+        // Assert: on neither side first, then as `inka eval` gives them; a
+        // bind on veriq evidence for that alone, not for its deadline.
+        let reasons = |id: &str| -> Vec<BlockedReason> {
+            queue
+                .blocked
+                .iter()
+                .find(|item| item.id == id)
+                .expect("blocked")
+                .reasons
+                .clone()
+        };
+        let expired = || BlockedReason::UntilExpired {
+            until: "M1".to_owned(),
+        };
+        assert_eq!(
+            reasons("tested"),
+            [
+                BlockedReason::OnNeitherSide,
+                expired(),
+                BlockedReason::MissingEvidence {
                     target: "tests/x.rs".to_owned(),
                 },
+            ]
+        );
+        assert_eq!(reasons("given"), [BlockedReason::OnNeitherSide, expired()]);
+        assert_eq!(
+            reasons("orphan_calc"),
+            [
+                BlockedReason::OnNeitherSide,
+                BlockedReason::VeriqNotEvaluated
+            ]
+        );
+    }
+
+    #[test]
+    fn a_veriq_bind_past_its_until_is_blocked_as_not_evaluated_alone() {
+        // Arrange: a bind on veriq evidence, on the pro side, past until:M1.
+        let mut calc = node("calc", Mode::Bind, "verified by calc", &[]);
+        calc.evidence = Some(Evidence {
+            kind: EvidenceKind::Veriq,
+            target: "calc/margin".to_owned(),
+        });
+        calc.deadline = Some(Deadline {
+            until: "M1".to_owned(),
+            promote: None,
+        });
+        calc.side = Some(Side::Pro);
+        let mut view = view(vec![calc]);
+        view.format = crate::manifest::Format::V2;
+
+        // Act
+        let queue = derive_queue(&view, &phases("M2"), &[], &EvidenceSet::default(), None)
+            .expect("the queue derives");
+
+        // Assert: as `inka eval` gives it, which does not judge the
+        // deadline of a bind on veriq evidence.
+        assert_eq!(queue.blocked[0].reasons, [BlockedReason::VeriqNotEvaluated]);
+    }
+
+    #[test]
+    fn a_bind_past_its_until_without_imported_evidence_is_blocked_for_both_in_the_order_of_eval() {
+        // Arrange: a bind toward M1, in M2, whose evidence is not imported.
+        let mut nodes = vec![node("tested", Mode::Bind, "checked in CI", &[])];
+        nodes[0].deadline = Some(Deadline {
+            until: "M1".to_owned(),
+            promote: None,
+        });
+        let view = view(nodes);
+
+        // Act
+        let queue = derive_queue(&view, &phases("M2"), &[], &EvidenceSet::default(), None)
+            .expect("the queue derives");
+
+        // Assert: the deadline, then the evidence, as `inka eval` gives them.
+        assert_eq!(
+            queue.blocked,
+            [BlockedItem {
+                id: "tested".to_owned(),
+                mode: Mode::Bind,
+                reasons: vec![
+                    BlockedReason::UntilExpired {
+                        until: "M1".to_owned(),
+                    },
+                    BlockedReason::MissingEvidence {
+                        target: "tests/x.rs".to_owned(),
+                    },
+                ],
                 held_by: Vec::new(),
             }]
         );
@@ -1981,7 +2128,7 @@ mod tests {
             [BlockedItem {
                 id: "calc".to_owned(),
                 mode: Mode::Bind,
-                reason: BlockedReason::VeriqNotEvaluated,
+                reasons: vec![BlockedReason::VeriqNotEvaluated],
                 held_by: Vec::new(),
             }]
         );

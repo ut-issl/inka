@@ -16,7 +16,7 @@ import { useId, useState } from 'react'
 
 import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
-import { groupHeading, reviewDetail } from '../model/wording'
+import { groupHeading, reviewDetailLines } from '../model/wording'
 import { hungAsDefeaters } from '../graph/visibility'
 import { nodePath, type Surface } from '../paths'
 import { neutralize } from '../text/neutralize'
@@ -110,7 +110,7 @@ function Queue({ snapshot, nodes, surface, currentId }: Props) {
             {group.targets.map((id) => {
               const node = nodes.get(id)
               if (!node) return null
-              const detail = node.review ? reviewDetail(node.review) : null
+              const detail = node.review ? reviewDetailLines(node.review) : []
               return (
                 <li key={id}>
                   <NodeReference
@@ -123,7 +123,11 @@ function Queue({ snapshot, nodes, surface, currentId }: Props) {
                     <span className="queue__mode">{node.mode}:</span>
                     <span className="queue__id">{neutralize(id)}</span>
                     {defeaters.has(id) ? <span className="nodes__role">defeater</span> : null}
-                    {detail ? <span className="queue__detail">{neutralize(detail)}</span> : null}
+                    {detail.map((line) => (
+                      <span key={line} className="queue__detail">
+                        {neutralize(line)}
+                      </span>
+                    ))}
                   </NodeReference>
                 </li>
               )

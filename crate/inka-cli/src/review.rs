@@ -1244,10 +1244,13 @@ fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) 
     Ok(())
 }
 
-/// One line of a section: the target, and what its state adds to the heading.
+/// One line of a section: the target, and what its state adds to the heading;
+/// the lines of `more` follow it, under the detail: one for each further
+/// reason a blocked target is blocked for.
 struct Row {
     target: String,
     detail: Option<String>,
+    more: Vec<String>,
 }
 
 /// The targets of each of `groups` under a heading that names the state and
@@ -1294,6 +1297,14 @@ fn write_sections(
                 )?,
                 None => writeln!(out, "  {}", row.target)?,
             }
+            for line in &row.more {
+                writeln!(
+                    out,
+                    "  {}  {}",
+                    pad_str("", column, Alignment::Left, None),
+                    screen.dim().apply_to(line)
+                )?;
+            }
         }
     }
     Ok(())
@@ -1304,12 +1315,18 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         return queue
             .blocked
             .iter()
-            .map(|item| Row {
-                target: screen.target(item.mode, &item.id),
-                detail: Some(match held_line(&item.held_by) {
-                    Some(held) => format!("{}; {held}", blocked_line(&item.reason)),
-                    None => blocked_line(&item.reason),
-                }),
+            .map(|item| {
+                // One reason to a line, who holds it after the last.
+                let mut lines: Vec<String> = item.reasons.iter().map(blocked_line).collect();
+                if let (Some(held), Some(last)) = (held_line(&item.held_by), lines.last_mut()) {
+                    *last = format!("{last}; {held}");
+                }
+                let mut lines = lines.into_iter();
+                Row {
+                    target: screen.target(item.mode, &item.id),
+                    detail: lines.next(),
+                    more: lines.collect(),
+                }
             })
             .collect();
     }
@@ -1327,6 +1344,7 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
                 }
                 _ => detail,
             }),
+            more: Vec::new(),
         })
         .collect()
 }
@@ -6087,6 +6105,75 @@ fiat leaf {
                 "no accept recorded: fiat:leaf takes no decision now: approvals no longer \
                  count: the current phase is past until:M0\n"
             ),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_target_blocked_for_two_reasons_while_its_holds_are_gone_through_says_both() {
+        // Arrange: a bind given until M0, the current phase, whose evidence
+        // is imported, and bob holds it. While alice, who chose to accept
+        // it, is releasing the hold, the project moves on to M1 and its
+        // evidence is taken away.
+        let test = "tests/margin.rs::holds";
+        let dir = project_of_format_2(&format!(
+            "objective root {{\n    ```\n    the root claim\n    ```\n    supporters: tested\n}}\n\n\
+             bind tested {{\n    ```\n    the margin holds\n    ```\n    test: \"{test}\"\n    until: M0\n}}\n"
+        ));
+        in_phase(dir.path(), "M0");
+        let manifest = dir.path().join("inka.toml");
+        let without_evidence = fs::read_to_string(&manifest).expect("the manifest reads");
+        fs::write(
+            &manifest,
+            format!("{without_evidence}\n[evidence]\nfiles = [\"evidence.json\"]\n"),
+        )
+        .expect("the manifest writes");
+        fs::write(
+            dir.path().join("evidence.json"),
+            format!(
+                r#"{{"v": 1, "tests": [{{"id": "{test}", "body": "fn holds() {{}}", "executions": [{{"case": "default", "outcome": "pass"}}]}}]}}"#
+            ),
+        )
+        .expect("the evidence writes");
+        record_from_elsewhere(
+            dir.path(),
+            "bob",
+            inka_core::recording::Operation::Hold {
+                target: "tested".to_owned(),
+                comment: Some("not shown".to_owned()),
+            },
+            "2026-11-02T00:00:00Z",
+        );
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(&manifest, &without_evidence).expect("the manifest writes");
+                in_phase(dir.path(), "M1");
+            }
+            tick()
+        };
+
+        // Act: accept the bind and release its hold with a reason — again
+        // when the project is shown to have changed under the first try.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"a\nl\nit is given\nl\nit is given\nq\n",
+            &mut now,
+        );
+
+        // Assert: the release stays, no accept is submitted, and both
+        // reasons are said, each on a line of its own.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(!err.contains("error:"), "{err}");
+        assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
+        assert!(
+            transcript.contains(&format!(
+                "no accept recorded: bind:tested takes no decision now:\n  approvals no longer \
+                 count: the current phase is past until:M0\n  no imported test evidence provides \
+                 `{test}`\n"
+            )),
             "{transcript}"
         );
     }

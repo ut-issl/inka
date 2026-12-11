@@ -26,9 +26,11 @@
       },
       "review": {
         "state": "blocked",
-        "reason": {
-          "cause": "veriq_not_evaluated"
-        },
+        "reasons": [
+          {
+            "cause": "veriq_not_evaluated"
+          }
+        ],
         "held_by": []
       },
       "view_hash": null,
@@ -129,9 +131,11 @@
       },
       "review": {
         "state": "blocked",
-        "reason": {
-          "cause": "veriq_not_evaluated"
-        },
+        "reasons": [
+          {
+            "cause": "veriq_not_evaluated"
+          }
+        ],
         "held_by": []
       },
       "view_hash": null,
@@ -171,9 +175,11 @@
       },
       "review": {
         "state": "blocked",
-        "reason": {
-          "cause": "veriq_not_evaluated"
-        },
+        "reasons": [
+          {
+            "cause": "veriq_not_evaluated"
+          }
+        ],
         "held_by": []
       },
       "view_hash": null,
@@ -213,9 +219,11 @@
       },
       "review": {
         "state": "blocked",
-        "reason": {
-          "cause": "veriq_not_evaluated"
-        },
+        "reasons": [
+          {
+            "cause": "veriq_not_evaluated"
+          }
+        ],
         "held_by": []
       },
       "view_hash": null,
@@ -727,9 +735,11 @@
       },
       "review": {
         "state": "blocked",
-        "reason": {
-          "cause": "veriq_not_evaluated"
-        },
+        "reasons": [
+          {
+            "cause": "veriq_not_evaluated"
+          }
+        ],
         "held_by": []
       },
       "view_hash": null,

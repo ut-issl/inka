@@ -961,6 +961,45 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
 }
 
 #[test]
+fn review_lists_a_bind_past_its_until_without_evidence_with_both_reasons_one_to_a_line() {
+    // Arrange: a bind toward M0, in M1, whose evidence is not imported.
+    let test = "tests/margin.rs::holds";
+    let dir = project_with(&format!(
+        "objective root {{\n    ```\n    the root claim\n    ```\n    supporters: tested\n}}\n\n\
+         bind tested {{\n    ```\n    the margin holds\n    ```\n    test: \"{test}\"\n    until: M0\n}}\n"
+    ));
+    let manifest = dir.path().join("inka.toml");
+    let in_m0 = fs::read_to_string(&manifest).expect("reads");
+    fs::write(
+        &manifest,
+        in_m0.replace("current = \"M0\"", "current = \"M1\""),
+    )
+    .expect("writes");
+
+    // Act / Assert: the deadline, then the evidence, as `inka eval` gives
+    // them, each on a line of its own.
+    review(dir.path(), "alice")
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(format!(
+            "Blocked (1)\n  bind:tested  approvals no longer count: the current phase is past \
+             until:M0\n               no imported test evidence provides `{test}`\n"
+        )));
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains(
+            "approvals no longer count: the current phase is past until:M0",
+        ))
+        .stdout(predicate::str::contains(format!(
+            "no imported test evidence provides `{test}`"
+        )));
+}
+
+#[test]
 fn review_lists_a_held_bind_without_its_evidence_as_blocked_and_on_hold() {
     // Arrange: a bind whose evidence is delivered, held by bob.
     let test = "tests/margin.rs::holds";

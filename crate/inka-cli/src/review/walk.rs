@@ -1407,20 +1407,27 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         if self.reading.argument.view.node(id).is_none() {
             return Some("is no longer in the argument".to_owned());
         }
-        self.blocked(id)
-            .map(|reason| format!("takes no decision now: {}", blocked_line(reason)))
+        // One reason on the line, or each on a line of its own below it.
+        self.blocked(id).map(|reasons| match reasons {
+            [reason] => format!("takes no decision now: {}", blocked_line(reason)),
+            _ => reasons
+                .iter()
+                .fold("takes no decision now:".to_owned(), |said, reason| {
+                    format!("{said}\n  {}", blocked_line(reason))
+                }),
+        })
     }
 
-    /// Why the reading in hand lists the target `id` as blocked, when it
-    /// does.
-    fn blocked(&self, id: &str) -> Option<&BlockedReason> {
+    /// Every reason the reading in hand lists the target `id` as blocked
+    /// for, when it does.
+    fn blocked(&self, id: &str) -> Option<&[BlockedReason]> {
         self.reading
             .page
             .queue
             .blocked
             .iter()
             .find(|blocked| blocked.id == id)
-            .map(|blocked| &blocked.reason)
+            .map(|blocked| blocked.reasons.as_slice())
     }
 
     /// The holds in force on the node `id` in the reading in hand.

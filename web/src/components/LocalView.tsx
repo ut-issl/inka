@@ -36,7 +36,7 @@ import type { ReactNode } from 'react'
 import type { ChildrenContent } from '../generated/ChildrenContent'
 import type { NodeData } from '../generated/NodeData'
 import { isFormat2 } from '../model/format2'
-import { childStatusDetail, reviewDetail, statusDetail } from '../model/wording'
+import { childStatusDetail, reviewDetailLines, statusDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
 import { Description } from './Description'
 import { ReviewBadge, StatusBadge } from './StatusBadge'
@@ -79,7 +79,9 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
         {statusDetail(node.status).map((detail) => (
           <li key={detail}>{neutralize(detail)}</li>
         ))}
-        {review && reviewDetail(review) ? <li>{neutralize(reviewDetail(review) as string)}</li> : null}
+        {review
+          ? reviewDetailLines(review).map((line) => <li key={`review ${line}`}>{neutralize(line)}</li>)
+          : null}
       </ul>
 
       <section className="local__contract" aria-label="Contract content">

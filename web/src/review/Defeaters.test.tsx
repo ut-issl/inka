@@ -352,7 +352,7 @@ describe('a defeater written from the review', () => {
     find(blocked, 'leaf').view_hash = null
     find(blocked, 'leaf').review = {
       state: 'blocked',
-      reason: { cause: 'missing_evidence', target: 'mass-test' },
+      reasons: [{ cause: 'missing_evidence', target: 'mass-test' }],
       held_by: [],
     }
     render(<Harness pages={[page(FIRST), blocked]} />)

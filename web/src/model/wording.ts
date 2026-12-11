@@ -146,27 +146,41 @@ export function groupHeading(group: ReviewGroup, format2 = false): string {
   }
 }
 
-/** What a review state says beyond its name, as `inka review` words it. */
-export function reviewDetail(state: ReviewState): string | null {
+/**
+ * What a review state says beyond its name, as `inka review` words it, one
+ * line to an item: a blocked target has a line for each reason it is blocked
+ * for, in the order the page gives them, and who holds it after the last.
+ */
+export function reviewDetailLines(state: ReviewState): string[] {
   switch (state.state) {
     case 'unapproved':
-      return null
+      return []
     case 'stale':
-      return `${state.approvers.join(', ')} approved an earlier version`
+      return [`${state.approvers.join(', ')} approved an earlier version`]
     case 'approved_by_others':
-      return `by ${state.approvers.join(', ')}`
+      return [`by ${state.approvers.join(', ')}`]
     case 'declined':
-      return `by ${state.by.join(', ')} (edit or retract to resolve)`
+      return [`by ${state.by.join(', ')} (edit or retract to resolve)`]
     case 'on_hold':
       // Nothing in the page writes a release yet, so no control is named.
-      return `by ${state.by.join(', ')} (until a release of the hold; neither an approval nor an edit ends it)`
-    case 'blocked':
+      return [`by ${state.by.join(', ')} (until a release of the hold; neither an approval nor an edit ends it)`]
+    case 'blocked': {
       // A hold is in force on a target whether or not a record can be made
       // on it, so it is said beside what blocks the target.
-      return state.held_by.length === 0
-        ? blockedReason(state.reason)
-        : `${blockedReason(state.reason)}; on hold by ${state.held_by.join(', ')} until a release of the hold`
+      const lines = state.reasons.map(blockedReason)
+      const last = lines.length - 1
+      if (state.held_by.length > 0 && last >= 0) {
+        lines[last] = `${lines[last]}; on hold by ${state.held_by.join(', ')} until a release of the hold`
+      }
+      return lines
+    }
   }
+}
+
+/** The same, as one text: its lines joined by line breaks; `null` when it says nothing. */
+export function reviewDetail(state: ReviewState): string | null {
+  const lines = reviewDetailLines(state)
+  return lines.length === 0 ? null : lines.join('\n')
 }
 
 /**
