@@ -1628,7 +1628,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
 
 #[test]
 fn a_label_that_does_not_name_the_side_shown_is_refused_and_writes_nothing() {
-    // Arrange: the leaf is on the con side, as the page showed it.
+    // Arrange: first the leaf is on the con side, as the page showed it.
     let storage = project(2, AS_DEFEATER);
     let hash = hash_of(&storage, "leaf").to_string();
     let before = every_content(&storage);
@@ -1657,8 +1657,11 @@ fn a_label_that_does_not_name_the_side_shown_is_refused_and_writes_nothing() {
         }
     );
     assert_eq!(every_content(&reading), before);
-    // And a resolved is for the con side: one stated on the pro side, with
-    // the hash that was shown, is refused before anything is read.
+    // And a resolved is for the con side: one on a leaf that is on the pro
+    // side, with the hash that was shown, is refused all the same.
+    let storage = project(2, AS_SUPPORTER);
+    let hash = hash_of(&storage, "leaf").to_string();
+    let before = every_content(&storage);
     let reading = reading_of(&storage);
     let mismatched = format!(
         r#"{{"target":"leaf","view_hash":"{hash}","side":"pro","decision":{{"label":"resolved","comment":null}}}}"#
