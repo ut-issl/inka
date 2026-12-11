@@ -780,6 +780,31 @@ mod tests {
     }
 
     #[test]
+    fn children_is_no_list_and_does_not_stand_for_supporters() {
+        // No block ids after the earlier name, nor after an entry of it.
+        for after in ["children:", "children: a,"] {
+            let found = at_end(&format!("{HEAD}    {after}"));
+            assert!(
+                !matches!(found, Some(Context::Entry { .. })),
+                "{after}: {found:?}"
+            );
+        }
+
+        // On the next line, `supporters` is still offered: the earlier name
+        // does not rule it out.
+        let Some(Context::Property { mode, present }) =
+            at_end(&format!("{HEAD}    children: a\n    "))
+        else {
+            panic!("a property is expected on the next line");
+        };
+        let offered: Vec<String> = property_names(mode, &present, Format::V2)
+            .into_iter()
+            .map(|candidate| candidate.label)
+            .collect();
+        assert!(offered.contains(&"supporters".to_owned()), "{offered:?}");
+    }
+
+    #[test]
     fn a_child_without_a_comma_may_be_followed_by_a_property() {
         let text = format!("{HEAD}    supporters: a\n    ");
         assert_eq!(at_end(&text), property(Mode::Structure, &["supporters"]));
