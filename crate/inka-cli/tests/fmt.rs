@@ -138,8 +138,8 @@ fn fmt_refuses_children_naming_supporters_and_writes_nothing() {
 
 #[test]
 fn fmt_lays_defeaters_out_whatever_the_format_of_the_project() {
-    // Arrange: the scratch project is of format 1, where `check` rejects
-    // `defeaters:`; how the file is laid out does not depend on that.
+    // Arrange: how the file is laid out does not depend on the format the
+    // project names.
     let source = "fiat a {\ndefeaters: b, // why b\n c\nuntil: P1\n```\na\n```\n}\n";
     let dir = project(&[("main.inka", source)]);
 

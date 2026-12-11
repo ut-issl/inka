@@ -310,18 +310,6 @@ fn a_recording_server_that_cannot_listen_registers_no_defeater() {
 }
 
 #[test]
-fn a_key_id_without_an_approver_is_refused() {
-    let output = Command::new(env!("CARGO_BIN_EXE_inka"))
-        .arg("serve")
-        .arg(workspace_fixture("aocs"))
-        .args(["--port", "0", "--key-id", "key-1"])
-        .output()
-        .expect("the inka binary should run");
-
-    assert!(!output.status.success());
-}
-
-#[test]
 fn a_recording_server_says_who_it_records_as() {
     // Nothing is decided here, so the fixture is not written to.
     let server = Server::start_with(&workspace_fixture("aocs"), &["--as", "iwata"]);

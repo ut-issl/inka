@@ -35,9 +35,7 @@
 //! (`block`) and on its properties (keyed by property name), and a supporter
 //! edge carries the comment on its entry. Both are omitted when there is
 //! none; a defeater edge carries the comment on its entry the same way. The
-//! comment on the `supporters:` property is keyed `children` in a project of
-//! format 1, the name the property had when this shape was fixed, and
-//! `supporters` in a project of format 2.
+//! comment on the `supporters:` property is keyed `supporters`.
 //!
 //! Two properties consumers rely on: node elements come in the view's sorted
 //! block-ID order, and edge elements come parent by parent in each parent's
@@ -580,7 +578,7 @@ mod tests {
         let json = to_json(&view).expect("the view should serialize");
         let elements: Vec<Value> = serde_json::from_str(&json).expect("valid JSON");
 
-        // Assert: `supporters`, where a project of format 1 says `children`.
+        // Assert: each comment under the name of its property.
         let comments = &data_of(&elements[0])["comments"];
         assert_eq!(comments["supporters"], "one per hazard");
         assert_eq!(comments["defeaters"], "what argues against it");

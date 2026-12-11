@@ -223,9 +223,8 @@ help: some of these files have CRLF line endings in the working tree where HEAD 
   Put back what is missing or changed first. Do not stage or commit a record until `inka eval` reports line endings alone.
 ";
 
-/// Checks the records of a project of format 2 against the history
-/// (`inka_core::history`). A project of format 1 is not checked, and nothing
-/// is said of it.
+/// Checks the records of the project against the history
+/// (`inka_core::history`).
 ///
 /// Everything a commit holds that is missing after it is an error on `err`,
 /// and the evaluation stops: the outcome to return is the `Err`. A history
@@ -484,8 +483,7 @@ struct JsonReport<'e> {
     /// The counts of the whole argument, whatever is listed below.
     established: usize,
     total: usize,
-    /// Whether the records were checked against the history. Left out for a
-    /// project of format 1, whose records are not.
+    /// Whether the records were checked against the history.
     #[serde(skip_serializing_if = "Option::is_none")]
     history_check: Option<HistoryCheck>,
     /// The range `--since` had checked before that. Left out without it.
@@ -497,8 +495,7 @@ struct JsonReport<'e> {
     filter: Option<JsonFilter<'e>>,
     nodes: &'e [&'e NodeStatus],
     blame: &'e [&'e Blame],
-    /// One entry for each hold in force. Left out when there is none, as
-    /// for every project of format 1.
+    /// One entry for each hold in force. Left out when there is none.
     #[serde(skip_serializing_if = "<[ShownHold<'_>]>::is_empty")]
     holds: &'e [ShownHold<'e>],
 }

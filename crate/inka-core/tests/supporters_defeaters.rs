@@ -12,8 +12,7 @@ use inka_core::argument::{RejectionCause, load_argument};
 use inka_core::graph::{self, EdgeKind, Graph, Side};
 use inka_core::project::{LoadError, Project, load_project};
 
-/// A manifest of the given format; `None` leaves the key out, which is
-/// format 1.
+/// A manifest of the given format; `None` leaves the key out.
 fn manifest(format: Option<u8>) -> String {
     let format = format.map_or_else(String::new, |format| format!("format = {format}\n"));
     format!(

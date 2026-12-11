@@ -564,8 +564,7 @@ pub fn approver_name(name: &str) -> Result<(), ApproverNameError> {
 ///
 /// The one place two such names are compared. Nothing is folded when a name
 /// is stored: a record keeps its approver as entered, and its identifier
-/// covers the name as written. A v1 record's approver is compared exactly,
-/// and not here.
+/// covers the name as written.
 #[must_use]
 pub fn same_name(one: &str, other: &str) -> bool {
     one.eq_ignore_ascii_case(other)

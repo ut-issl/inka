@@ -290,7 +290,7 @@ mod tests {
 
     /// The calendar judgement moved to jiff; this pins it, date by date,
     /// against the hand-rolled rules it replaced, so a jiff upgrade cannot
-    /// silently shift what the frozen v1 record format accepts.
+    /// silently shift what a record accepts.
     #[test]
     fn the_calendar_judgement_matches_the_frozen_hand_rolled_rules() {
         fn frozen_is_leap_year(year: u32) -> bool {

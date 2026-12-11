@@ -892,7 +892,7 @@ fn a_watched_change_nudges_a_refresh_capable_client() {
     // Act: an approval record appears on disk.
     approve_all(temp.path(), "alice");
     client.notify::<DidChangeWatchedFiles>(serde_json::json!({
-        "changes": [{ "uri": uri_of(&temp.path().join("approvals/alice.jsonl")), "type": 1 }]
+        "changes": [{ "uri": uri_of(&temp.path().join("records/alice.jsonl")), "type": 1 }]
     }));
 
     // Assert: the server asks this client to re-request its lenses, as a

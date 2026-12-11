@@ -906,8 +906,7 @@ fn write_shown(
             out,
         )?;
     }
-    // The lists under the names the project's format gives them: the
-    // supporters are `children:` in a project of format 1.
+    // The lists under the names the DSL gives them.
     if let Some(children) = &content.children {
         let name = Property::Supporters.name();
         write_list(name, children, statuses, screen, out)?;
@@ -4259,11 +4258,6 @@ fiat leaf {
         assert!(!passes, "{said}");
         assert!(said.contains("records"), "{said}");
         assert!(said.contains("alice.jsonl"), "{said}");
-
-        // A project of format 1 has no defeaters, and nothing to say here.
-        let old = scenario_project();
-        assert!(checked(old.path()).0);
-        assert_eq!(unregistered(old.path()), Ok(Vec::new()));
     }
 
     #[test]
