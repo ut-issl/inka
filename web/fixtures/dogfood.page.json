@@ -667,7 +667,7 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:3b02619e1495a564c697e3ca4f5153b1299ea02996cb361560049636733fa81a",
+      "view_hash": "sha256:b623ca79553bd1fb022a0fb9230b4826741e55441ccae2985ca192d703211090",
       "local": {
         "id": "invalidation_exact",
         "mode": "structure",
@@ -680,7 +680,7 @@
             {
               "id": "local_view_binding",
               "comment": null,
-              "description": "Every record is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper"
+              "description": "Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper"
             },
             {
               "id": "local_view_hash_sound",
@@ -807,12 +807,12 @@
       "review": {
         "state": "not_accepted"
       },
-      "view_hash": "sha256:67380816d9f567bee2b094dd5278f92b86dcda5a580b0466da090a5db152acc3",
+      "view_hash": "sha256:8df0d24128ba720a22a3bc3b3e1f5eca2f8154d2e1f5b89d2604932753753fad",
       "local": {
         "id": "local_view_binding",
         "mode": "fiat",
         "comment": null,
-        "description": "Every record is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper",
+        "description": "Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper",
         "evidence": null,
         "children": null,
         "defeaters": null,

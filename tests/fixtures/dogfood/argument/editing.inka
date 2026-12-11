@@ -23,7 +23,7 @@ structure invalidation_exact {
 
 fiat local_view_binding {
     ```
-    Every record is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper
+    Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper
     ```
     // bind to the scenario test: accept, edit a supporter of a supporter, stays fresh
     until: M3

@@ -200,7 +200,7 @@ expression: "export(\"dogfood\")"
       "id": "local_view_binding",
       "mode": "fiat",
       "namespace": "editing",
-      "description": "Every record is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper",
+      "description": "Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper",
       "tags": [],
       "root": false,
       "deadline": {
