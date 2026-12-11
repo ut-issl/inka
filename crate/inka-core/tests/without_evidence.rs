@@ -578,7 +578,7 @@ fn a_counterclaim_without_its_evidence_is_blamed_for_the_evidence_and_a_dismisse
     for (id, why) in [
         (
             "contrary",
-            "no imported test evidence provides `t::contrary`",
+            "the project imports no test evidence: nothing provides `t::contrary`",
         ),
         ("calc", "veriq evidence is not evaluated yet"),
     ] {
