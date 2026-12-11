@@ -641,7 +641,7 @@ fn code_lenses_follow_the_approval_state() {
     let client = Client::start();
     let uri = uri_of(&a);
 
-    // Act & Assert: unapproved, the objective is blamed for itself.
+    // Act & Assert: not accepted, the objective is blamed for itself.
     let lenses = request_lenses(&client, 2, &uri);
     assert_eq!(lenses.len(), 1);
     assert_eq!(
@@ -650,7 +650,7 @@ fn code_lenses_follow_the_approval_state() {
     );
     assert_eq!(
         lens_title(&lenses[0]),
-        "✗ no approval covers the current content"
+        "✗ no acceptance covers the current content"
     );
 
     // Both nodes approved, both files read established.
@@ -700,7 +700,12 @@ fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defea
                 target: Some(node.id.clone()),
                 view_hash: Some(hash.to_string()),
                 side: node.side,
-                decision: inka_core::wire::DecisionData::Approve { comment: None },
+                decision: match node.side {
+                    Some(inka_core::graph::Side::Con) => {
+                        inka_core::wire::DecisionData::Resolved { comment: None }
+                    }
+                    _ => inka_core::wire::DecisionData::Accept { comment: None },
+                },
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
         );
@@ -731,7 +736,7 @@ fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defea
     // text. The root lists `leaf`, whose text did not change: its approval
     // stands, and it fails only through what it lists. The answer is as it
     // was.
-    let stale = "✗ approvals are stale: alice approved an earlier version";
+    let stale = "✗ changed since accepted: alice accepted an earlier version";
     assert_eq!(
         titles(3),
         [
@@ -787,12 +792,13 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
     let a = temp.path().join("argument/a.inka");
     std::fs::write(&a, argued("it was never given")).expect("a.inka");
     for id in ["root", "leaf", "doubt", "answer"] {
-        decide_v2(
-            temp.path(),
-            "alice",
-            id,
-            DecisionData::Approve { comment: None },
-        );
+        // The counterclaim is on the con side, and takes a resolved.
+        let decision = if id == "doubt" {
+            DecisionData::Resolved { comment: None }
+        } else {
+            DecisionData::Accept { comment: None }
+        };
+        decide_v2(temp.path(), "alice", id, decision);
     }
     let client = Client::start();
     let uri = uri_of(&a);
@@ -810,7 +816,7 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
         temp.path(),
         "bob",
         "root",
-        DecisionData::Decline {
+        DecisionData::Hold {
             comment: "the goal is too wide".to_owned(),
         },
     );
@@ -990,7 +996,12 @@ fn approve_all(root: &Path, approver: &str) {
                 target: Some(node.id.clone()),
                 view_hash: Some(hash.to_string()),
                 side: node.side,
-                decision: inka_core::wire::DecisionData::Approve { comment: None },
+                decision: match node.side {
+                    Some(inka_core::graph::Side::Con) => {
+                        inka_core::wire::DecisionData::Resolved { comment: None }
+                    }
+                    _ => inka_core::wire::DecisionData::Accept { comment: None },
+                },
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
         );

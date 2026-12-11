@@ -1631,7 +1631,7 @@ fn a_decision_from_the_served_page_is_a_v2_record_that_names_that_front_end() {
             target: Some("leaf".to_owned()),
             view_hash: Some(hash.to_string()),
             side: leaf.side,
-            decision: DecisionData::Approve { comment: None },
+            decision: DecisionData::Accept { comment: None },
         },
         "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
     );
@@ -1702,7 +1702,7 @@ fn approve_from_the_page_as(
             target: Some(target.to_owned()),
             view_hash: Some(hash.to_string()),
             side: node.side,
-            decision: DecisionData::Approve { comment: None },
+            decision: DecisionData::Accept { comment: None },
         },
         "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
     )
@@ -1837,7 +1837,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
             target: Some("other".to_owned()),
             view_hash: Some(hash.to_string()),
             side: other.side,
-            decision: DecisionData::Decline {
+            decision: DecisionData::Hold {
                 comment: "not given".to_owned(),
             },
         },
@@ -1900,8 +1900,8 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
     // it was entered on the records.
     assert_eq!(
         review_of("alice@example.org", "leaf"),
-        Some(ReviewState::ApprovedByOthers {
-            approvers: vec!["alice@example.com".to_owned()]
+        Some(ReviewState::AcceptedByOthers {
+            by: vec!["alice@example.com".to_owned()]
         })
     );
     let state = review_of("alice@example.org", "other");
@@ -1958,7 +1958,7 @@ fn an_approval_made_on_the_other_side_is_not_shown_as_the_judgement_on_the_node(
     // and asks her for one, as the queue does.
     let (label, review) = own("leaf");
     assert_eq!(label, None);
-    assert_eq!(review, Some(wire::ReviewState::Unapproved));
+    assert_eq!(review, Some(wire::ReviewState::NotAccepted));
 }
 
 #[test]

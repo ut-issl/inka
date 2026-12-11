@@ -32,7 +32,7 @@ fn inka() -> Command {
 fn dogfood_project_establishes_its_first_real_bind() {
     // Arrange & Act & Assert: the dogfood project carries one approved bind
     // backed by adapter-emitted, capsula-delivered evidence (#75); the rest
-    // of the argument stays unapproved, so the verdict still blames and the
+    // of the argument stays not accepted, so the verdict still blames and the
     // exit status stays non-zero.
     let project = outside_the_repository(&workspace_fixture("dogfood"));
     inka()
@@ -61,7 +61,7 @@ fn path_defaults_to_the_current_directory() {
 fn each_failure_kind_is_blamed_on_the_failing_node_alone() {
     // Act: the fixture holds one node per failure kind — missing, stale,
     // on hold, expired, and binds with missing, failing and incomplete
-    // evidence plus the veriq stub — under one unapproved objective.
+    // evidence plus the veriq stub — under one not accepted objective.
     // The held leaf also has a current accept, which the hold outweighs.
     let project = outside_the_repository(&local_fixture("unestablished"));
     let assert = inka()

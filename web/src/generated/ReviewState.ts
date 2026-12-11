@@ -4,4 +4,4 @@ import type { BlockedReason } from "./BlockedReason";
 /**
  * Why a node is in the review queue.
  */
-export type ReviewState = { "state": "unapproved" } | { "state": "stale", approvers: Array<string>, } | { "state": "approved_by_others", approvers: Array<string>, } | { "state": "on_hold", by: Array<string>, undecided: boolean, } | { "state": "blocked", reasons: Array<BlockedReason>, held_by: Array<string>, };
+export type ReviewState = { "state": "not_accepted" } | { "state": "changed_since_accepted", by: Array<string>, } | { "state": "accepted_by_others", by: Array<string>, } | { "state": "on_hold", by: Array<string>, undecided: boolean, } | { "state": "blocked", reasons: Array<BlockedReason>, held_by: Array<string>, };

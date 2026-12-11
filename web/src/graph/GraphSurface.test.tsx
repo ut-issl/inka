@@ -73,7 +73,7 @@ describe('GraphSurface', () => {
     renderAt('/graph/branch')
 
     const panel = screen.getByRole('region', { name: 'Selected node' })
-    expect(within(panel).queryByRole('button', { name: /approve|decline/i })).toBeNull()
+    expect(within(panel).queryByRole('button', { name: /accept|hold|abstain|defeater/i })).toBeNull()
     expect(within(panel).queryByRole('form')).toBeNull()
   })
 })

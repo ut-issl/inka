@@ -385,7 +385,7 @@ Limits:
   `dismiss`, on a con-side bind whose evidence is not imported, sets the
   counterclaim aside because its evidence cannot be gathered, and says why. A
   sixth, `release`, states no judgement: it ends the hold it refers to. An
-  *approval* is an accept or a resolved; a dismiss counts as a resolved does
+  *acceptance* is an accept or a resolved; a dismiss counts as a resolved does
   (see [Evaluation semantics](#evaluation-semantics)).
 - Fields: `v` (=2), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
   bind | fiat; where the record was addressed when it was written),
@@ -460,7 +460,7 @@ UI alike.
   changes their login name becomes a new approver as well; what they recorded
   before stands, and can no longer be replaced. Wherever these rules speak of
   an approver — the last judgement, the comment required on a second record,
-  `holder`, the count of approvals — this is what is compared. One record file
+  `holder`, the count of acceptances — this is what is compared. One record file
   can hold the records of more than one approver.
 - Two records have the *same target* when they are from the same approver and
   their kind and view hash are equal. A judgement on the same node after its
@@ -541,7 +541,7 @@ UI alike.
 - A hold ends only by a release that refers to it. An accept, a resolved, an
   abstain or a new hold does not end a hold, even from the approver who placed
   it. Who may release is decided by policy; with no policy, anyone may. A
-  policy rule for a release uses the predicates of approval rules and `holder`,
+  policy rule for a release uses the predicates of acceptance rules and `holder`,
   the approver who placed the hold.
 - A hold that fails the overall result — it is in force on no node, or one of
   its branches was lost (see [Evaluation semantics](#evaluation-semantics)) —
@@ -614,7 +614,7 @@ the key on the device, sign records with that key.
 - Records that do not count. A policy can say that unsigned records do not
   count, and it can limit the front ends whose records count. A record such a
   policy leaves out counts for nothing, whatever its label: not as an
-  approval, not as a hold, not as a release, and not as the registration of a
+  acceptance, not as a hold, not as a release, and not as the registration of a
   defeater. A hold is no exception, since otherwise anyone could stop a
   project that requires signatures by giving a name. Records left out are
   listed by eval and by the review, each with the reason; none is dropped
@@ -631,8 +631,8 @@ the key on the device, sign records with that key.
   the same `target`, `view_hash`, `side`, `comment`, `ancestors` and `tags`,
   under the approver of the certificate; the original line is left as it is.
   The signer takes the hold on as their own judgement, because the name on an
-  unsigned record cannot be verified. Approvals, releases and abstains are not
-  signed again: an approval is given afresh on the local view.
+  unsigned record cannot be verified. Acceptances, releases and abstains are
+  not signed again: an acceptance is given afresh on the local view.
 - The front end of a record. A record names the front end it was made in (see
   [Front ends](#front-ends)), in its `frontend` field. There are four values:
   the Web UI opened directly in a browser, the Web UI served by `inka serve`,
@@ -728,22 +728,22 @@ record can be written.
 - Only records that count are evaluated: a record the policy leaves out for
   being unsigned or for its front end (see [Identity](#identity)) is listed and
   otherwise ignored, whatever its label.
-- An approval counts for a node iff: its kind and view_hash equal the node's
+- An acceptance counts for a node iff: its kind and view_hash equal the node's
   (the id in the record is not compared, so a rename loses nothing and two
-  nodes with the same local view share their approvals); its label fits the
+  nodes with the same local view share their acceptances); its label fits the
   node's side (`accept` on the pro side, `resolved` or `dismiss` on the con
   side); it
   is its approver's last judgement on that target (see
   [Recording](#recording): a release or an abstain on a hold written later does
   not displace it); and the node's `until:` has not expired (compared via the
   declared phase order). **Expiry is hard**:
-  once the current phase is past `until:`, no approval of that node counts —
-  including approvals granted after the deadline. An `until:` is a
-  jointly-approved hold placed toward the future; lifting it requires editing
-  the annotation, which changes the contract and demands fresh approval.
-  An approval of a bind is of its interface as well: while the bind's evidence
+  once the current phase is past `until:`, no acceptance of that node counts —
+  including acceptances granted after the deadline. An `until:` is a
+  jointly-accepted hold placed toward the future; lifting it requires editing
+  the annotation, which changes the contract and demands a fresh acceptance.
+  An acceptance of a bind is of its interface as well: while the bind's evidence
   is not imported its view hash is that of its reference, which no accept or
-  resolved is recorded on, so none counts for it; an approval counts again
+  resolved is recorded on, so none counts for it; an acceptance counts again
   when evidence of the same interface is imported.
 - A `dismiss` counts as a `resolved` does: it defeats the con-side bind it is
   on while no hold is in force on the bind, the registration hold included.
@@ -796,7 +796,7 @@ record can be written.
 
   good state = the judgement on the node itself ∧ the condition on what it lists
 
-  - The judgement on the node itself: a satisfied approval of its local view
+  - The judgement on the node itself: a satisfied acceptance of its local view
     (`accept` on the pro side, `resolved` on the con side) and no hold
     in force on the node.
   - The condition on what it lists, supporters and defeaters alike: a
@@ -813,12 +813,12 @@ record can be written.
   A claim stands only when all that supports it stands and nothing against it
   does; a counterclaim falls as soon as one ground it rests on falls or one
   answer to it stands. What follows from the rule, without further rules:
-  - A fiat that lists nothing is established by its approval alone: an and
+  - A fiat that lists nothing is established by its acceptance alone: an and
     over nothing holds. Each root's wording is agreed inside inka like any
     other contract.
   - A defeater that lists nothing cannot be defeated, whatever is recorded on
     it: an or over nothing fails. So a defeater stops the node it hangs from
-    from the moment it is written, with or without an approval of its own,
+    from the moment it is written, with or without an acceptance of its own,
     until something is hung from it and that something is in a good state.
     A bind is the one exception to "lists nothing": its evidence is a ground
     it rests on, so a con-side bind whose evidence fails is defeated by a
@@ -836,7 +836,7 @@ record can be written.
     is, in an or position it is not when another listed node is in a good
     state. A hold that stops nothing above it is still in force on its node,
     still listed, and still needs a release to end.
-  - A node past its `until:` has no approval that counts, so it is not in a
+  - A node past its `until:` has no acceptance that counts, so it is not in a
     good state: an expired defeater can no longer be defeated and goes on
     blocking.
 - A defeater removed from the source, taken out of a `defeaters:` list, or
@@ -854,15 +854,15 @@ record can be written.
   Unlisting a held node can therefore stop a node that was not stopped while
   it listed it — a held answer beside an established one, say. That errs on
   the safe side, and the release that clears it says why the node was dropped.
-- Adding a defeater to a node expires that node's own approvals and no other
+- Adding a defeater to a node expires that node's own acceptances and no other
   record; every hold stays in force.
-- An argument with unapproved nodes, holds in force and undefeated defeaters
+- An argument with nodes not accepted, holds in force and undefeated defeaters
   still evaluates. blame lists only nodes whose failure cause is their own
-  (missing / stale / on hold / defeater standing / expired / evidence
-  mismatch), not nodes failing solely through the nodes they list. A hold
-  whose addressed node is gone is listed with the node it is now in force on.
-  One that fails the overall result is listed on its own until it is released
-  or reattached, also after a reviewer has abstained on it.
+  (no acceptance / changed since accepted / on hold / defeater standing /
+  expired / evidence mismatch), not nodes failing solely through the nodes
+  they list. A hold whose addressed node is gone is listed with the node it is
+  now in force on. One that fails the overall result is listed on its own until
+  it is released or reattached, also after a reviewer has abstained on it.
 - What eval reads: the working tree and the git history reachable from HEAD,
   and nothing else — no clock, no network. Signatures are verified with the
   issuer keys that ship with inka. A commit's ancestors are part of

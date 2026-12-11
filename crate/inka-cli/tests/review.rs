@@ -136,8 +136,8 @@ fn editing_a_description_returns_the_target_and_its_direct_parent_as_stale() {
         .stdout(predicate::str::starts_with("2 targets need review\n"))
         .stdout(predicate::str::contains(
             "Changed since accepted (2)\n  \
-             fiat:leaf         alice approved an earlier version\n  \
-             structure:branch  alice approved an earlier version\n",
+             fiat:leaf         alice accepted an earlier version\n  \
+             structure:branch  alice accepted an earlier version\n",
         ))
         .stdout(predicate::str::contains("root").not());
 }
@@ -179,7 +179,7 @@ fn a_target_another_reviewer_approved_is_still_queued_for_the_next_one() {
     // and not the leaf he approved himself; alice has nothing left.
     list("bob").stdout(
         "2 targets need review\n\n\
-         Approved by others (2)\n  \
+         Accepted by others (2)\n  \
          structure:branch  by alice\n  \
          objective:root    by alice\n",
     );
@@ -380,10 +380,10 @@ fn a_piped_queue_is_coloured_only_when_asked() {
     let always = list("always");
 
     // Assert: a pipe gets no escape sequences unless colour is forced, and
-    // forcing it yellows the unapproved heading without changing the text.
+    // forcing it yellows the not accepted heading without changing the text.
     assert!(!auto.contains('\u{1b}'), "{auto:?}");
     assert!(
-        always.contains("\u{1b}[33m\u{1b}[1mUnapproved (3)\u{1b}[0m"),
+        always.contains("\u{1b}[33m\u{1b}[1mNot accepted (3)\u{1b}[0m"),
         "{always:?}"
     );
     assert_eq!(console::strip_ansi_codes(&always), auto);
@@ -463,7 +463,7 @@ fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no
         .success()
         .stdout(predicate::str::starts_with("1 target needs review\n"))
         .stdout(predicate::str::contains(
-            "fiat:leaf  alice approved an earlier version\n",
+            "fiat:leaf  alice accepted an earlier version\n",
         ))
         .stdout(predicate::str::contains("root").not())
         .stdout(predicate::str::contains("doubt").not());

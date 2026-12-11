@@ -9,7 +9,7 @@ test('opens on the first target of the walk, with the queue beside it', async ({
   await page.goto('/')
 
   const queue = page.getByRole('navigation', { name: 'Review queue' })
-  await expect(queue.getByRole('heading').first()).toContainText('Unapproved')
+  await expect(queue.getByRole('heading').first()).toContainText('Not accepted')
   await expect(page.getByRole('heading', { level: 2 })).toBeVisible()
   await expect(page.getByText(/^Target 1 of \d+/)).toBeVisible()
   await expect(page.getByText(/^established \d+\/17$/)).toBeVisible()

@@ -4,16 +4,16 @@ expression: stdout
 ---
 established 0/9
 blame:
-  structure:branch: no approval covers the current content
-  fiat:expired_leaf: approvals no longer count: the current phase is past until:M2
-  bind:failing: no approval covers the current content
+  structure:branch: no acceptance covers the current content
+  fiat:expired_leaf: acceptances no longer count: the current phase is past until:M2
+  bind:failing: no acceptance covers the current content
   bind:failing: required executions failed: default
   fiat:held_leaf: on hold by sato, placed on fiat:held_leaf: the margin calculation omits thermal losses
-  fiat:leaf: approvals are stale: iwata approved an earlier version
+  fiat:leaf: changed since accepted: iwata accepted an earlier version
   bind:modelled: veriq evidence is not evaluated yet
-  bind:partial: no approval covers the current content
+  bind:partial: no acceptance covers the current content
   bind:partial: required executions were skipped, cancelled or missing: macos, windows
-  objective:root: no approval covers the current content
+  objective:root: no acceptance covers the current content
   bind:tested: no imported test evidence provides `tests/hash_props.rs`
 holds:
   sha256:cf9e5f03c057a55b484642eee0e874b987be8d8850c4455eac79409837941d7e by sato on fiat:held_leaf: the margin calculation omits thermal losses (in force on held_leaf)

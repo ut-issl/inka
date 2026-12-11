@@ -570,7 +570,7 @@ mod tests {
             blame: vec![Blame {
                 node: "root".to_owned(),
                 mode: Mode::Objective,
-                reasons: vec![BlameReason::MissingApproval],
+                reasons: vec![BlameReason::MissingAcceptance],
             }],
             holds: Vec::new(),
         }
@@ -589,7 +589,7 @@ mod tests {
         let text = String::from_utf8(out).expect("the report is UTF-8");
         assert_eq!(
             text,
-            "established 1/2\nblame:\n  objective:root: no approval covers the current content\n"
+            "established 1/2\nblame:\n  objective:root: no acceptance covers the current content\n"
         );
     }
 
@@ -683,6 +683,9 @@ mod tests {
         assert_eq!(json["nodes"][1]["id"], "root");
         assert_eq!(json["nodes"][1]["established"], false);
         assert_eq!(json["blame"][0]["node"], "root");
-        assert_eq!(json["blame"][0]["reasons"][0]["cause"], "missing_approval");
+        assert_eq!(
+            json["blame"][0]["reasons"][0]["cause"],
+            "missing_acceptance"
+        );
     }
 }

@@ -43,7 +43,7 @@ describe('the narrow screen', () => {
 
   test('breaks a long word of a hold shown whole, its stored text included', () => {
     const wraps = narrowRules().find(
-      (rule) => rule.selectors.includes('.review--format-2 .hold *') && /overflow-wrap:\s*anywhere/.test(rule.body),
+      (rule) => rule.selectors.includes('.review .hold *') && /overflow-wrap:\s*anywhere/.test(rule.body),
     )
     expect(wraps).toBeDefined()
   })

@@ -71,21 +71,21 @@ pub use crate::recording::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum QueueState {
     /// No record targets this node at all.
-    Missing,
-    /// Approvals exist, but only for earlier content.
-    Stale {
-        /// Who approved an earlier version, sorted and deduplicated.
-        approvers: Vec<String>,
+    NotAccepted,
+    /// Acceptances exist, but only for earlier content.
+    ChangedSinceAccepted {
+        /// Who accepted an earlier version, sorted and deduplicated.
+        by: Vec<String>,
     },
-    /// Approvals cover the current content, but none of them is the
+    /// Acceptances cover the current content, but none of them is the
     /// reviewer's own. Evaluation is satisfied; the reviewer has still not
     /// judged the target.
-    ApprovedByOthers {
-        /// Who approved the current content, sorted and deduplicated.
-        approvers: Vec<String>,
+    AcceptedByOthers {
+        /// Who accepted the current content, sorted and deduplicated.
+        by: Vec<String>,
     },
     /// A hold is in force on the target. It stays until a release names
-    /// it; neither an approval nor an edit of the target ends it.
+    /// it; neither an acceptance nor an edit of the target ends it.
     OnHold {
         /// Who holds the target, sorted and deduplicated.
         by: Vec<String>,
@@ -205,7 +205,7 @@ pub struct ReviewQueue {
 ///
 /// `reviewer` is whose queue it is. A target the approvals of others satisfy
 /// is queued for a reviewer who has not approved its current content, as
-/// [`QueueState::ApprovedByOthers`], and a target others hold is theirs to
+/// [`QueueState::AcceptedByOthers`], and a target others hold is theirs to
 /// deal with until they have released the hold or abstained on it. With
 /// `None` no satisfied target is queued, no held target takes a decision, and
 /// the
@@ -324,7 +324,7 @@ fn derive_queue_by(
                     queue.push_item(
                         node,
                         current_hash,
-                        QueueState::ApprovedByOthers { approvers },
+                        QueueState::AcceptedByOthers { by: approvers },
                         without_evidence.clone(),
                     );
                 }
@@ -333,7 +333,7 @@ fn derive_queue_by(
                 queue.push_item(
                     node,
                     current_hash,
-                    QueueState::Missing,
+                    QueueState::NotAccepted,
                     without_evidence.clone(),
                 );
             }
@@ -341,7 +341,7 @@ fn derive_queue_by(
                 queue.push_item(
                     node,
                     current_hash,
-                    QueueState::Stale { approvers },
+                    QueueState::ChangedSinceAccepted { by: approvers },
                     without_evidence.clone(),
                 );
             }
@@ -646,7 +646,7 @@ pub(crate) struct Reviewed {
     /// The local view of each node as the reviewer last approved it, by id,
     /// when that is not the one it has now and they have not judged it as
     /// it reads now.
-    pub approved_before: HashMap<String, StoredView>,
+    pub accepted_before: HashMap<String, StoredView>,
     /// What differs between that view and the one the node has now, by id.
     pub differences: HashMap<String, wire::ViewDifference>,
 }
@@ -811,13 +811,13 @@ fn reviewed(
                 },
             );
         } else if let Some(view) =
-            counting::approved_before(records, node.mode, &node.id, hash, reviewer)
+            counting::accepted_before(records, node.mode, &node.id, hash, reviewer)
                 .and_then(|record| stored(record.view_hash()))
         {
             if let Some(changed) = difference(&view, &argument.view, node, &argument.evidence) {
                 found.differences.insert(node.id.clone(), changed);
             }
-            found.approved_before.insert(node.id.clone(), view);
+            found.accepted_before.insert(node.id.clone(), view);
         }
     }
     found
@@ -947,7 +947,7 @@ pub fn blocked_words(reason: &BlockedReason) -> String {
         }
         BlockedReason::VeriqNotEvaluated => "veriq evidence is not evaluated yet".to_owned(),
         BlockedReason::UntilExpired { until } => {
-            format!("approvals no longer count: the current phase is past until:{until}")
+            format!("acceptances no longer count: the current phase is past until:{until}")
         }
         BlockedReason::OnNeitherSide => {
             "no objective reaches it, so it is on neither side and takes no record".to_owned()
@@ -968,7 +968,7 @@ fn unhashable(id: &str, reason: &BlockedReason) -> String {
              evidence; configure it under `[evidence]` first"
         ),
         BlockedReason::UntilExpired { until } => {
-            format!("`{id}` is past until:{until}; no approval of it counts")
+            format!("`{id}` is past until:{until}; no acceptance of it counts")
         }
         BlockedReason::OnNeitherSide => format!(
             "`{id}` is on neither side: no objective reaches it, so nothing can be recorded on it"
@@ -1314,7 +1314,7 @@ mod tests {
             queue
                 .items
                 .iter()
-                .all(|item| item.state == QueueState::Missing)
+                .all(|item| item.state == QueueState::NotAccepted)
         );
         assert_eq!(queue.items[0].current_hash, hash_of(&view, "leaf"));
         assert_eq!(queue.blocked, []);
@@ -1450,8 +1450,8 @@ mod tests {
         // approved themselves; iwata and a queue without a reviewer see none.
         assert_eq!(queued_ids(&sato), ["branch", "root"]);
         assert!(sato.items.iter().all(|item| item.state
-            == QueueState::ApprovedByOthers {
-                approvers: vec!["iwata".to_owned()],
+            == QueueState::AcceptedByOthers {
+                by: vec!["iwata".to_owned()],
             }));
         assert_eq!(iwata, ReviewQueue::default());
         assert_eq!(nobody, ReviewQueue::default());
@@ -1486,8 +1486,8 @@ mod tests {
                 id: "leaf".to_owned(),
                 mode: Mode::Fiat,
                 current_hash: hash_of(&view, "leaf"),
-                state: QueueState::ApprovedByOthers {
-                    approvers: vec!["abe".to_owned(), "iwata".to_owned()],
+                state: QueueState::AcceptedByOthers {
+                    by: vec!["abe".to_owned(), "iwata".to_owned()],
                 },
                 without_evidence: None,
             }
@@ -1565,8 +1565,8 @@ mod tests {
         // Assert: exactly the leaf and its direct parent come back, as Stale.
         assert_eq!(queued_ids(&queue), ["leaf", "branch"]);
         assert!(queue.items.iter().all(|item| item.state
-            == QueueState::Stale {
-                approvers: vec!["iwata".to_owned()],
+            == QueueState::ChangedSinceAccepted {
+                by: vec!["iwata".to_owned()],
             }));
     }
 

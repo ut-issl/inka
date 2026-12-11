@@ -10,9 +10,9 @@
   --child: #22c55e;
   --focus: #6366f1;
   /* The hue of each state; the state is always written out as well. */
-  --state-unapproved: #a16207;
-  --state-stale: #a21caf;
-  --state-declined: #b91c1c;
+  --state-not-accepted: #a16207;
+  --state-changed: #a21caf;
+  --state-held: #b91c1c;
   --state-blocked: #64748b;
   --state-established: #15803d;
   --id: #1d4ed8;
@@ -147,7 +147,7 @@ a.reference:hover {
 
 .pill--status-blamed,
 .pill--status-defeater_standing {
-  color: var(--state-declined);
+  color: var(--state-held);
 }
 
 .pill--status-unestablished {
@@ -159,21 +159,21 @@ a.reference:hover {
   color: var(--state-blocked);
 }
 
-.pill--review-unapproved {
-  color: var(--state-unapproved);
+.pill--review-not_accepted {
+  color: var(--state-not-accepted);
 }
 
-.pill--review-stale {
-  color: var(--state-stale);
+.pill--review-changed_since_accepted {
+  color: var(--state-changed);
 }
 
-/* Established by the approvals of others: the hue of an established node. */
-.pill--review-approved_by_others {
+/* Established by the acceptances of others: the hue of an established node. */
+.pill--review-accepted_by_others {
   color: var(--state-established);
 }
 
 .pill--review-on_hold {
-  color: var(--state-declined);
+  color: var(--state-held);
 }
 
 .pill--review-blocked {
@@ -302,16 +302,16 @@ a.reference:hover {
   font-weight: 700;
 }
 
-.queue__heading--unapproved {
-  color: var(--state-unapproved);
+.queue__heading--not_accepted {
+  color: var(--state-not-accepted);
 }
 
-.queue__heading--stale {
-  color: var(--state-stale);
+.queue__heading--changed_since_accepted {
+  color: var(--state-changed);
 }
 
-/* Established by the approvals of others: the hue of an established node. */
-.queue__heading--approved_by_others {
+/* Established by the acceptances of others: the hue of an established node. */
+.queue__heading--accepted_by_others {
   color: var(--state-established);
 }
 
@@ -447,8 +447,8 @@ a.reference:hover {
 }
 
 .outcome--problem {
-  border-color: var(--state-declined);
-  color: var(--state-declined);
+  border-color: var(--state-held);
+  color: var(--state-held);
 }
 
 /* ---- Local view ---------------------------------------------------------- */
@@ -463,21 +463,21 @@ a.reference:hover {
   font-size: 14px;
 }
 
-.local--unapproved {
-  --state: var(--state-unapproved);
+.local--not_accepted {
+  --state: var(--state-not-accepted);
 }
 
-.local--stale {
-  --state: var(--state-stale);
+.local--changed_since_accepted {
+  --state: var(--state-changed);
 }
 
-/* Established by the approvals of others: the hue of an established node. */
-.local--approved_by_others {
+/* Established by the acceptances of others: the hue of an established node. */
+.local--accepted_by_others {
   --state: var(--state-established);
 }
 
 .local--on_hold {
-  --state: var(--state-declined);
+  --state: var(--state-held);
 }
 
 .local--blocked {
@@ -610,7 +610,7 @@ a.reference:hover {
 
 .local__child-status--blamed,
 .local__child-status--defeater_standing {
-  color: var(--state-declined);
+  color: var(--state-held);
 }
 
 .local__child-status--unestablished {
@@ -878,7 +878,7 @@ a.reference:hover {
 
 .card__unreachable {
   margin: 0 0 4px;
-  color: var(--state-declined);
+  color: var(--state-held);
   font-size: 12px;
   font-weight: 600;
 }
@@ -953,21 +953,21 @@ a.reference:hover {
  * alone decides it, wherever the page is opened from.
  */
 @media (max-width: 719.98px) {
-  .masthead--format-2 {
+  .masthead {
     flex-wrap: wrap;
     gap: 8px 16px;
   }
 
-  .review--format-2 {
+  .review {
     grid-template-columns: minmax(0, 1fr);
     padding: 8px;
   }
 
-  .review--format-2 .review__drawer {
+  .review .review__drawer {
     display: none;
   }
 
-  .review--format-2.is-drawer-open .review__drawer {
+  .review.is-drawer-open .review__drawer {
     display: grid;
     grid-template-rows: auto minmax(0, 1fr);
     gap: 8px;
@@ -980,15 +980,15 @@ a.reference:hover {
     box-shadow: 0 0 0 100vmax rgb(15 23 42 / 0.35);
   }
 
-  .review--format-2 .review__drawer-open,
-  .review--format-2 .review__drawer-close {
+  .review .review__drawer-open,
+  .review .review__drawer-close {
     display: inline-block;
     justify-self: start;
     margin-bottom: 8px;
   }
 
   /* Room below the content, so its end can be scrolled above the operations. */
-  .review--format-2 .review__main {
+  .review .review__main {
     padding-bottom: 140px;
   }
 
@@ -996,7 +996,7 @@ a.reference:hover {
      judgement's, Change decision's, the form of a defeater's and the
      reattaching's. One step is on screen at a time, so one row is. The
      comment, the hints and the fields of a form stay in the flow. */
-  .review--format-2 .decision__actions--step {
+  .review .decision__actions--step {
     position: fixed;
     inset: auto 0 0 0;
     z-index: 10;
@@ -1007,7 +1007,7 @@ a.reference:hover {
     box-shadow: 0 -2px 8px rgb(15 23 42 / 0.15);
   }
 
-  .review--format-2 .decision__actions {
+  .review .decision__actions {
     flex-wrap: wrap;
   }
 
@@ -1073,22 +1073,22 @@ a.reference:hover {
      wide screen, may wrap here. */
   .graph-surface__overlay .local,
   .graph-surface__overlay .local *,
-  .review--format-2 .local,
-  .review--format-2 .local *,
-  .review--format-2 .hold,
-  .review--format-2 .hold * {
+  .review .local,
+  .review .local *,
+  .review .hold,
+  .review .hold * {
     overflow-wrap: anywhere;
   }
 
   .graph-surface__overlay .local pre,
-  .review--format-2 .local pre,
-  .review--format-2 .hold pre,
-  .review--format-2 .difference__lines {
+  .review .local pre,
+  .review .hold pre,
+  .review .difference__lines {
     white-space: pre-wrap;
   }
 
   .graph-surface__overlay .local .pill,
-  .review--format-2 .local .pill {
+  .review .local .pill {
     white-space: normal;
   }
 }
@@ -1156,7 +1156,7 @@ a.reference:hover {
 /* On these four backgrounds the lighter inks are darkened, each in its own
    hue, so that every text on them reads at 4.5:1 or more (WCAG 2), measured
    on pro, con, standing and resolved: muted and blocked 5.61, 5.67, 5.28,
-   5.65; unapproved 6.21, 6.28, 5.83, 6.25; established 6.46, 6.53, 6.07,
+   5.65; not accepted 6.21, 6.28, 5.83, 6.25; established 6.46, 6.53, 6.07,
    6.51. The other inks already do: ink 15.20 and above, id 5.71, stale
    5.38, declined 5.51, the sides' inks 6.22, the key of a comment 4.85 on
    pro and 4.91 on con. */
@@ -1166,7 +1166,7 @@ a.reference:hover {
 .card--defeater_resolved {
   --muted: #556275;
   --state-blocked: #556275;
-  --state-unapproved: #854d0e;
+  --state-not-accepted: #854d0e;
   --state-established: #166534;
 }
 
@@ -1189,8 +1189,8 @@ a.reference:hover {
 }
 
 .pill--status-defeater_standing {
-  background: var(--state-declined);
-  border-color: var(--state-declined);
+  background: var(--state-held);
+  border-color: var(--state-held);
   color: #ffffff;
 }
 
@@ -1314,7 +1314,7 @@ a.reference:hover {
   padding: 10px 14px;
   background: var(--surface);
   border: 1px solid var(--line);
-  border-left: 4px solid var(--state-declined);
+  border-left: 4px solid var(--state-held);
   border-radius: 8px;
 }
 
@@ -1376,7 +1376,7 @@ a.reference:hover {
 }
 
 .difference__line--removed {
-  color: var(--state-declined);
+  color: var(--state-held);
 }
 
 .difference__line--added {

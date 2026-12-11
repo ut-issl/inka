@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use clap::{ArgGroup, Parser, Subcommand, ValueEnum};
 
-/// Structured argumentation with accountable approvals.
+/// Structured argumentation with accountable acceptances.
 #[derive(Debug, Parser)]
 #[command(name = "inka", version, about)]
 pub struct Cli {
@@ -65,7 +65,7 @@ pub enum Command {
         #[arg(long, value_name = "COMMIT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         since: Option<String>,
     },
-    /// Review approval targets: list the queue, walk it interactively, or
+    /// Review the targets: list the queue, walk it interactively, or
     /// record one decision on one target.
     #[command(group = ArgGroup::new("decision").args([
         "accept", "resolved", "hold", "abstain", "dismiss", "release", "reattach",

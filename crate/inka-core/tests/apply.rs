@@ -535,22 +535,27 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
         storage = after;
         (response, reading_of(&storage))
     };
-    let approve = || DecisionData::Approve { comment: None };
+    let approve = || DecisionData::Accept { comment: None };
 
-    // An approval is an accept on the pro side and a resolved on the con
-    // side; a decline is a hold.
+    // An accept on the pro side and a resolved on the con side; a hold.
     assert!(matches!(
         step("alice", Some("leaf"), approve(), 1).0,
         DecisionResponse::Recorded { .. }
     ));
     assert!(matches!(
-        step("alice", Some("doubt"), approve(), 2).0,
+        step(
+            "alice",
+            Some("doubt"),
+            DecisionData::Resolved { comment: None },
+            2
+        )
+        .0,
         DecisionResponse::Recorded { .. }
     ));
     let (response, now) = step(
         "bob",
         Some("answer"),
-        DecisionData::Decline {
+        DecisionData::Hold {
             comment: "it answers nothing".to_owned(),
         },
         3,
@@ -632,10 +637,10 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
     };
 
     // A rule: an approval of a node on hold.
-    let message = refused_with(Some("leaf"), DecisionData::Approve { comment: None });
+    let message = refused_with(Some("leaf"), DecisionData::Accept { comment: None });
     assert!(message.starts_with("`leaf` is on hold"), "{message}");
     // A decision on a node that names no node.
-    let message = refused_with(None, DecisionData::Approve { comment: None });
+    let message = refused_with(None, DecisionData::Accept { comment: None });
     assert_eq!(
         message,
         "a decision on a node names the node and the view hash that was shown"
@@ -686,7 +691,7 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
             target: Some("answer".to_owned()),
             view_hash: Some(placed.view_hash().to_string()),
             side: Some(Side::Pro),
-            decision: DecisionData::Approve { comment: None },
+            decision: DecisionData::Accept { comment: None },
         },
         instant(7),
     );
@@ -1506,7 +1511,7 @@ fn a_request_that_states_a_side_and_no_view_hash_is_refused_and_writes_nothing()
     let storage = project(2, AS_DEFEATER);
     let before = every_content(&storage);
     let reading = reading_of(&storage);
-    let request = r#"{"target":"leaf","view_hash":null,"side":"con","decision":{"label":"approve","comment":null}}"#;
+    let request = r#"{"target":"leaf","view_hash":null,"side":"con","decision":{"label":"accept","comment":null}}"#;
 
     // Act
     let answer = wire::decide_with(
@@ -1545,9 +1550,15 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
             instant(1),
         )
     };
+    // The label is the one of the side stated: a resolved on the con side.
     let approval = |side: &str| {
+        let label = if side.contains("\"con\"") {
+            "resolved"
+        } else {
+            "accept"
+        };
         format!(
-            r#"{{"target":"leaf","view_hash":"{hash}"{side},"decision":{{"label":"approve","comment":null}}}}"#
+            r#"{{"target":"leaf","view_hash":"{hash}"{side},"decision":{{"label":"{label}","comment":null}}}}"#
         )
     };
 
@@ -1594,7 +1605,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     }
     // So are a decline and an abstain on a node.
     for decision in [
-        r#"{"label":"decline","comment":"why"}"#,
+        r#"{"label":"hold","comment":"why"}"#,
         r#"{"label":"abstain","comment":null}"#,
     ] {
         let request = format!(r#"{{"target":"leaf","view_hash":"{hash}","decision":{decision}}}"#);
@@ -1608,6 +1619,21 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         );
         assert_eq!(every_content(&reading), before);
     }
+    // A label that is not the one of the side stated is refused, and writes
+    // nothing: an accept is for the pro side.
+    let reading = reading_of(&storage);
+    let mismatched = format!(
+        r#"{{"target":"leaf","view_hash":"{hash}","side":"con","decision":{{"label":"accept","comment":null}}}}"#
+    );
+    assert_eq!(
+        answer(&reading, &mismatched),
+        DecisionResponse::Refused {
+            comment_required: None,
+            message: "`leaf` was shown on the con side, which takes resolved, not accept"
+                .to_owned()
+        }
+    );
+    assert_eq!(every_content(&reading), before);
     // With the side the target is on now, it is recorded.
     assert!(matches!(
         answer(&reading_of(&storage), &approval(r#","side":"con""#)),
@@ -1638,14 +1664,14 @@ fn an_accept_after_a_release_on_the_same_text_is_refused_for_want_of_a_reason_an
         &storage,
         "carol",
         Some("leaf"),
-        DecisionData::Approve { comment: None },
+        DecisionData::Accept { comment: None },
         3,
     );
     let (accepted, _) = send(
         &storage,
         "carol",
         Some("leaf"),
-        DecisionData::Approve {
+        DecisionData::Accept {
             comment: Some("checked".to_owned()),
         },
         4,
@@ -2076,7 +2102,7 @@ fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
         &storage,
         "alice",
         Some("leaf"),
-        DecisionData::Approve { comment: None },
+        DecisionData::Accept { comment: None },
         1,
     );
     assert!(
@@ -2103,7 +2129,7 @@ fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
             target: Some("leaf".to_owned()),
             view_hash: Some(hash.to_string()),
             side: Some(Side::Pro),
-            decision: DecisionData::Decline {
+            decision: DecisionData::Hold {
                 comment: "not given".to_owned(),
             },
         },

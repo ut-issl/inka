@@ -6,7 +6,7 @@
  * cannot disagree about what the project says.
  *
  * On a server started without an approver the whole application is read-only.
- * On one that records, the review surface can append one approval record per
+ * On one that records, the review surface can append one record per
  * decision — the only thing the Web UI can change. Nothing here edits the
  * argument, the values, the evidence, or an existing record.
  */
@@ -95,7 +95,7 @@ function Masthead({
   const unsaid = !sessionKnown
   return (
     // The masthead is laid out for a narrow screen too.
-    <header className="masthead masthead--format-2">
+    <header className="masthead">
       <span className="masthead__name">inka</span>
       <nav className="masthead__surfaces" aria-label="Surfaces">
         <NavLink to="/review" className="masthead__surface">
@@ -117,7 +117,7 @@ function Masthead({
       <span className="masthead__count">
         established {snapshot.established}/{snapshot.total}
         {/* Every node carries its status, but the argument does not pass while such a hold stands. */}
-        {(snapshot.failing_holds ?? []).length > 0 ? ' · the argument does not pass' : null}
+        {snapshot.failing_holds.length > 0 ? ' · the argument does not pass' : null}
       </span>
     </header>
   )

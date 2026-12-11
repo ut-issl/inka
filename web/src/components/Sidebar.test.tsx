@@ -19,7 +19,7 @@ function page(): Snapshot {
   ])
   built.nodes.find((candidate) => candidate.id === 'sensor')!.status = { state: 'established' }
   built.nodes.find((candidate) => candidate.id === 'sensor')!.review = null
-  built.queue = { walk: ['budget', 'root'], groups: [{ state: 'unapproved', targets: ['budget', 'root'] }] }
+  built.queue = { walk: ['budget', 'root'], groups: [{ state: 'not_accepted', targets: ['budget', 'root'] }] }
   return built
 }
 

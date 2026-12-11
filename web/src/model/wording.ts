@@ -70,14 +70,14 @@ export function childStatusDetail(child: NodeData): string[] {
 /** One cause a node fails on its own, as `inka eval` reports it. */
 export function blameReason(reason: BlameReason): string {
   switch (reason.cause) {
-    case 'missing_approval':
-      return 'no approval covers the current content'
-    case 'stale_approval':
-      return `approvals are stale: ${reason.approvers.join(', ')} approved an earlier version`
+    case 'missing_acceptance':
+      return 'no acceptance covers the current content'
+    case 'changed_since_accepted':
+      return `changed since accepted: ${reason.by.join(', ')} accepted an earlier version`
     case 'on_hold':
       return `on hold by ${reason.by}, placed on ${reason.target}: ${reason.comment}`
     case 'until_expired':
-      return `approvals no longer count: the current phase is past until:${reason.until}`
+      return `acceptances no longer count: the current phase is past until:${reason.until}`
     case 'missing_evidence':
       return `no imported test evidence provides \`${reason.target}\``
     case 'no_evidence_configured':
@@ -94,16 +94,18 @@ export function blameReason(reason: BlameReason): string {
 }
 
 /**
- * A review state as a target's header spells it: an approval of an earlier
+ * A review state as a target's header spells it: an acceptance of an earlier
  * text is named as `web-ui.md` names it.
  */
 export function reviewLabel(state: ReviewState): string {
   switch (state.state) {
-    case 'approved_by_others':
-      return 'approved by others'
+    case 'not_accepted':
+      return 'not accepted'
+    case 'accepted_by_others':
+      return 'accepted by others'
     case 'on_hold':
       return 'on hold'
-    case 'stale':
+    case 'changed_since_accepted':
       return 'changed since accepted'
     default:
       return state.state
@@ -113,12 +115,12 @@ export function reviewLabel(state: ReviewState): string {
 /** A queue section's heading, by the names of `web-ui.md`. */
 export function groupHeading(group: ReviewGroup): string {
   switch (group) {
-    case 'unapproved':
-      return 'Unapproved'
-    case 'stale':
+    case 'not_accepted':
+      return 'Not accepted'
+    case 'changed_since_accepted':
       return 'Changed since accepted'
-    case 'approved_by_others':
-      return 'Approved by others'
+    case 'accepted_by_others':
+      return 'Accepted by others'
     case 'on_hold':
       return 'On hold'
     case 'blocked':
@@ -133,15 +135,15 @@ export function groupHeading(group: ReviewGroup): string {
  */
 export function reviewDetailLines(state: ReviewState): string[] {
   switch (state.state) {
-    case 'unapproved':
+    case 'not_accepted':
       return []
-    case 'stale':
-      return [`${state.approvers.join(', ')} approved an earlier version`]
-    case 'approved_by_others':
-      return [`by ${state.approvers.join(', ')}`]
+    case 'changed_since_accepted':
+      return [`${state.by.join(', ')} accepted an earlier version`]
+    case 'accepted_by_others':
+      return [`by ${state.by.join(', ')}`]
     case 'on_hold':
       // Nothing in the page writes a release yet, so no control is named.
-      return [`by ${state.by.join(', ')} (until a release of the hold; neither an approval nor an edit ends it)`]
+      return [`by ${state.by.join(', ')} (until a release of the hold; neither an acceptance nor an edit ends it)`]
     case 'blocked': {
       // A hold is in force on a target whether or not a record can be made
       // on it, so it is said beside what blocks the target.
@@ -178,7 +180,7 @@ export function blockedReason(reason: BlockedReason): string {
     case 'veriq_not_evaluated':
       return 'veriq evidence is not evaluated yet'
     case 'until_expired':
-      return `approvals no longer count: the current phase is past until:${reason.until}`
+      return `acceptances no longer count: the current phase is past until:${reason.until}`
     case 'on_neither_side':
       return 'no objective reaches it, so it is on neither side and takes no record'
   }

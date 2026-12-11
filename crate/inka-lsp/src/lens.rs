@@ -2,9 +2,9 @@
 //! currently established, straight from evaluation's judgement.
 //!
 //! A lens is informational — its command is empty, so clicking does nothing.
-//! Approval records are read from disk, not through the overlay store: an
-//! editor session edits the argument, while records are appended by `inka
-//! approve` outside it. The server asks clients that support it to re-request
+//! Records are read from disk, not through the overlay store: an editor
+//! session edits the argument, while records are appended by `inka review`
+//! outside it. The server asks clients that support it to re-request
 //! lenses when a watched file changes (see the server's refresh request).
 
 use std::collections::HashMap;
@@ -112,14 +112,14 @@ mod tests {
         let blame = Blame {
             node: "leaf".to_owned(),
             mode: Mode::Fiat,
-            reasons: vec![BlameReason::MissingApproval],
+            reasons: vec![BlameReason::MissingAcceptance],
         };
 
         // Act & Assert
         assert_eq!(title(true, None), "✓ established");
         assert_eq!(
             title(false, Some(&blame)),
-            "✗ no approval covers the current content"
+            "✗ no acceptance covers the current content"
         );
         assert_eq!(title(false, None), "✗ a child is not established");
     }

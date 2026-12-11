@@ -1,5 +1,5 @@
 /**
- * A node's local view: what an approval of the node binds to, and so what a
+ * A node's local view: what an acceptance of the node binds to, and so what a
  * reviewer reads.
  *
  * The content and its order are the server's (`LocalContent`), the same that
@@ -9,7 +9,7 @@
  * the comment attached to it.
  *
  * The defeaters are contract content like the children: in a project whose
- * view hash covers them, an approval binds to their descriptions and to the
+ * view hash covers them, an acceptance binds to their descriptions and to the
  * comments on their entries, so they are on screen wherever they are there. A
  * node without any shows nothing for them.
  *
@@ -25,7 +25,7 @@
  * offers a parent whatever state its children are in, and a blocked child is
  * never offered at all, so without this a reviewer could not tell why a
  * parent turned up before the claims under it. The status is not contract
- * content: no approval binds to it, and it is set apart inside the card.
+ * content: no acceptance binds to it, and it is set apart inside the card.
  *
  * Below the contract content, and set apart from it, comes what only helps
  * to move around: the node's parents, and whatever the surface adds.
@@ -122,7 +122,7 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
         ) : null}
       </section>
 
-      {/* Supplementary: not part of what an approval binds to, and drawn apart from it. */}
+      {/* Supplementary: not part of what an acceptance binds to, and drawn apart from it. */}
       {node.parents.length > 0 || actions ? (
         <aside className="local__context" aria-label="Supplementary navigation">
           {node.parents.length > 0 ? (

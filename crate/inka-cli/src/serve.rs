@@ -849,7 +849,7 @@ mod tests {
                 target: Some("leaf".to_owned()),
                 view_hash: Some(hash.to_owned()),
                 side: Some(inka_core::graph::Side::Pro),
-                decision: inka_core::wire::DecisionData::Approve { comment: None },
+                decision: inka_core::wire::DecisionData::Accept { comment: None },
             },
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
         );
@@ -946,7 +946,7 @@ mod tests {
 
     fn approval(target: &str, view_hash: &str) -> String {
         format!(
-            r#"{{"target":"{target}","view_hash":"{view_hash}","side":"pro","decision":{{"label":"approve","comment":null}}}}"#
+            r#"{{"target":"{target}","view_hash":"{view_hash}","side":"pro","decision":{{"label":"accept","comment":null}}}}"#
         )
     }
 
@@ -1490,13 +1490,17 @@ mod tests {
         let dir = project_of_format_2();
         // What came of a decision; the records it wrote are named beside it.
         let recorded = serde_json::json!("recorded");
-        let approve = || serde_json::json!({"label": "approve", "comment": null});
+        let approve = |label: &str| serde_json::json!({"label": label, "comment": null});
 
-        // Act & Assert: an approval is an accept on the pro side and a
-        // resolved on the con side.
-        for id in ["leaf", "answer", "doubt"] {
+        // Act & Assert: an accept on the pro side and a resolved on the con
+        // side.
+        for (id, label) in [
+            ("leaf", "accept"),
+            ("answer", "accept"),
+            ("doubt", "resolved"),
+        ] {
             assert_eq!(
-                decide_as("iwata", dir.path(), Some(id), approve()).await["outcome"],
+                decide_as("iwata", dir.path(), Some(id), approve(label)).await["outcome"],
                 recorded,
                 "{id}"
             );
@@ -1519,7 +1523,7 @@ mod tests {
 
         // A decline is a hold: the page says the node is on hold, by whom,
         // and gives the hold with the text it was placed on.
-        let hold = serde_json::json!({"label": "decline", "comment": "not given at all"});
+        let hold = serde_json::json!({"label": "hold", "comment": "not given at all"});
         let placed = decide_as("sato", dir.path(), Some("leaf"), hold).await;
         assert_eq!(placed["outcome"], recorded);
         let page = page_for("abe", dir.path()).await;
@@ -1550,10 +1554,10 @@ mod tests {
         let sent = page.to_string();
         assert!(!sent.contains("declined"), "{sent}");
 
-        // An approval of a node on hold is refused, with what is missing,
+        // An accept of a node on hold is refused, with what is missing,
         // and writes nothing.
         let before = records_of(dir.path(), "abe");
-        let refused = decide_as("abe", dir.path(), Some("leaf"), approve()).await;
+        let refused = decide_as("abe", dir.path(), Some("leaf"), approve("accept")).await;
         assert_eq!(refused["outcome"], "refused");
         assert!(
             refused["message"]
@@ -1629,7 +1633,7 @@ mod tests {
         // Assert: the leaf is still sato's to judge, and nobody else's.
         assert_eq!(
             for_sato,
-            serde_json::json!({"state": "approved_by_others", "approvers": ["iwata"]})
+            serde_json::json!({"state": "accepted_by_others", "by": ["iwata"]})
         );
         assert_eq!(for_iwata, serde_json::Value::Null);
         assert_eq!(for_nobody, serde_json::Value::Null);
@@ -1642,7 +1646,7 @@ mod tests {
         let app = recording(dir.path());
         let hash = hash_of(app.clone(), "leaf").await;
         let body = format!(
-            r#"{{"target":"leaf","view_hash":"{hash}","side":"pro","approver":"mallory","key_id":"mallory","decision":{{"label":"approve","comment":null}}}}"#
+            r#"{{"target":"leaf","view_hash":"{hash}","side":"pro","approver":"mallory","key_id":"mallory","decision":{{"label":"accept","comment":null}}}}"#
         );
 
         // Act
@@ -1737,7 +1741,7 @@ mod tests {
         let app = recording(dir.path());
         let hash = hash_of(app.clone(), "leaf").await;
         let body = format!(
-            r#"{{"target":"leaf","view_hash":"{hash}","side":"pro","decision":{{"label":"decline","comment":" "}}}}"#
+            r#"{{"target":"leaf","view_hash":"{hash}","side":"pro","decision":{{"label":"hold","comment":" "}}}}"#
         );
 
         // Act

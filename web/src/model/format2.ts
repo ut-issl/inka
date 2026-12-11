@@ -59,14 +59,14 @@ export function needsReason(judgement: Judgement): boolean {
  */
 export const EVIDENCE_NOT_THERE = 'Evidence not there'
 
-/** Whether a judgement is an approval, which waits for every hold on the node to be released. */
-export function isApproval(judgement: Judgement): boolean {
+/** Whether a judgement is an acceptance, which waits for every hold on the node to be released. */
+export function isAcceptance(judgement: Judgement): boolean {
   return judgement === 'accept' || judgement === 'resolved'
 }
 
 /**
  * The status of a node by the names of `web-ui.md`, every one that applies:
- * a node on hold, one whose approvals are of an earlier text, and one that
+ * a node on hold, one whose acceptances are of an earlier text, and one that
  * fails through any other cause of its own, in that order. A defeater that
  * stands is named so first, then the causes of its own it stands for.
  */
@@ -89,8 +89,8 @@ export function statusName(status: Status): string {
 function causeNames(reasons: readonly BlameReason[], others: boolean): string[] {
   const names: string[] = []
   if (reasons.some((reason) => reason.cause === 'on_hold')) names.push('On hold')
-  if (reasons.some((reason) => reason.cause === 'stale_approval')) names.push('Changed since accepted')
-  if (others && reasons.some((reason) => reason.cause !== 'on_hold' && reason.cause !== 'stale_approval')) {
+  if (reasons.some((reason) => reason.cause === 'changed_since_accepted')) names.push('Changed since accepted')
+  if (others && reasons.some((reason) => reason.cause !== 'on_hold' && reason.cause !== 'changed_since_accepted')) {
     names.push('Not established')
   }
   return names
@@ -129,7 +129,7 @@ function holders(holds: readonly HoldData[]): string {
  */
 export function remainingHolds(node: NodeData): string | null {
   if (node.status.state !== 'defeater_standing') return null
-  const holds = node.holds ?? []
+  const holds = node.holds
   const target = targetOf(node)
   switch (holds.length) {
     case 0:
@@ -146,7 +146,7 @@ export function remainingHolds(node: NodeData): string | null {
  */
 export function remainingAfter(node: NodeData, hold: HoldData): string | null {
   if (node.status.state !== 'defeater_standing') return null
-  const others = (node.holds ?? []).filter((other) => other.id !== hold.id)
+  const others = node.holds.filter((other) => other.id !== hold.id)
   const target = targetOf(node)
   switch (others.length) {
     case 0:

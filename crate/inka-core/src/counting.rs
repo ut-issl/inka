@@ -416,7 +416,7 @@ pub fn own_judgement<'r>(
 /// `reviewer` has recorded on the node `id` of `kind` when its text was not
 /// the one that hashes to `hash`: what they agreed to before it changed.
 #[must_use]
-pub fn approved_before<'r>(
+pub fn accepted_before<'r>(
     records: &'r [Record],
     kind: Mode,
     id: &str,

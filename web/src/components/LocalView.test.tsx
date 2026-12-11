@@ -136,8 +136,8 @@ describe('LocalView', () => {
 
     expect(screen.getByRole('heading', { name: 'structure:parent' })).toBeInTheDocument()
     expect(screen.getByText('Not established')).toBeInTheDocument()
-    expect(screen.getByText('unapproved')).toBeInTheDocument()
-    expect(screen.getByText('no approval covers the current content')).toBeInTheDocument()
+    expect(screen.getByText('not accepted')).toBeInTheDocument()
+    expect(screen.getByText('no acceptance covers the current content')).toBeInTheDocument()
   })
 
   test('shows the content in the order `inka review` prints it', () => {

@@ -63,7 +63,10 @@ fn a_defeater_with_no_approval_stops_the_node_it_hangs_from() {
     assert_eq!(blamed(&evaluation), ["doubt"]);
     assert_eq!(
         reasons(&evaluation, "doubt"),
-        [BlameReason::MissingApproval, BlameReason::DefeaterStanding]
+        [
+            BlameReason::MissingAcceptance,
+            BlameReason::DefeaterStanding
+        ]
     );
 }
 
@@ -109,7 +112,7 @@ fn a_counterclaim_is_not_defeated_with_any_one_of_the_three_missing() {
     assert_eq!(good(&evaluation), ["answer", "leaf"]);
     assert_eq!(
         reasons(&evaluation, "doubt"),
-        [BlameReason::MissingApproval]
+        [BlameReason::MissingAcceptance]
     );
 
     // A hold on it.
@@ -463,7 +466,7 @@ fn a_defeater_past_its_until_is_never_defeated_and_goes_on_stopping() {
     // Act: the phase moves past the deadline.
     project.phase("M2");
 
-    // Assert: no approval of it counts any more, so it is not defeated.
+    // Assert: no acceptance of it counts any more, so it is not defeated.
     let evaluation = project.evaluate();
     assert_eq!(good(&evaluation), ["answer", "leaf"]);
     assert_eq!(
@@ -581,8 +584,8 @@ fn adding_a_defeater_expires_that_nodes_own_approval_and_no_other_record() {
     let evaluation = project.evaluate();
     assert_eq!(
         reasons(&evaluation, "leaf"),
-        [BlameReason::StaleApproval {
-            approvers: vec!["alice".to_owned()]
+        [BlameReason::ChangedSinceAccepted {
+            by: vec!["alice".to_owned()]
         }]
     );
     assert_eq!(reasons(&evaluation, "root"), []);
@@ -592,7 +595,7 @@ fn adding_a_defeater_expires_that_nodes_own_approval_and_no_other_record() {
 
 #[test]
 fn a_partly_reviewed_argument_evaluates_with_a_reason_for_each_node_that_has_one() {
-    // Arrange: an approved leaf, an unapproved one, a held one, a
+    // Arrange: an approved leaf, a not accepted one, a held one, a
     // counterclaim that stands, one that is defeated, and a root over all.
     let mut project = Project::new(&[
         block(
@@ -629,16 +632,22 @@ fn a_partly_reviewed_argument_evaluates_with_a_reason_for_each_node_that_has_one
     // Each node whose cause is its own has it named.
     assert_eq!(
         reasons(&evaluation, "unreviewed"),
-        [BlameReason::MissingApproval]
+        [BlameReason::MissingAcceptance]
     );
     assert_eq!(on_hold(&evaluation), ["held"]);
     assert_eq!(
         reasons(&evaluation, "standing"),
-        [BlameReason::MissingApproval, BlameReason::DefeaterStanding]
+        [
+            BlameReason::MissingAcceptance,
+            BlameReason::DefeaterStanding
+        ]
     );
     // The root fails by its own cause too — nobody approved it — and would
     // not be named if that were not so.
-    assert_eq!(reasons(&evaluation, "root"), [BlameReason::MissingApproval]);
+    assert_eq!(
+        reasons(&evaluation, "root"),
+        [BlameReason::MissingAcceptance]
+    );
     assert_eq!(
         blamed(&evaluation),
         ["held", "root", "standing", "unreviewed"]
