@@ -87,7 +87,6 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
     }
     match written {
         Records::V2(records) => records,
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     }
 }
 

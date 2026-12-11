@@ -47,7 +47,7 @@ use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use console::{Alignment, Style, measure_text_width, pad_str};
-use inka_core::approvals::StoreError;
+use inka_core::records::StoreError;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::eval::BlameReason;
 use inka_core::graph::Side;
@@ -5383,7 +5383,7 @@ fiat leaf {
 
     #[test]
     fn a_write_that_was_not_all_put_back_tells_the_reviewer_only_what_is_known() {
-        use inka_core::approvals::StoreError;
+        use inka_core::records::StoreError;
 
         let raise = |from_hold: Option<&str>| core_review::Raise {
             on: "leaf".to_owned(),
@@ -5501,7 +5501,7 @@ fiat leaf {
 
     #[test]
     fn a_record_file_left_behind_makes_the_note_say_that_the_records_may_be_there() {
-        use inka_core::approvals::StoreError;
+        use inka_core::records::StoreError;
 
         let hold = format!("sha256:{}", "a".repeat(64));
         let raise = |from_hold: bool| core_review::Raise {
@@ -5573,7 +5573,7 @@ fiat leaf {
 
     #[test]
     fn the_commands_of_the_note_name_the_project_and_never_release_first() {
-        use inka_core::approvals::StoreError;
+        use inka_core::records::StoreError;
 
         let hold = format!("sha256:{}", "a".repeat(64));
         let raise = core_review::Raise {

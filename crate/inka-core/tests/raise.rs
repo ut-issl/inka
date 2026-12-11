@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use inka_core::approvals::StoreError;
+use inka_core::records::StoreError;
 use inka_core::argument::load_argument_with;
 use inka_core::format::format_source;
 use inka_core::graph::Side;
@@ -122,7 +122,6 @@ fn raise(
     keep(storage, &reading);
     written.map(|written| match written {
         Records::V2(records) => records,
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     })
 }
 
@@ -153,7 +152,6 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
     keep(storage, &reading);
     match written {
         Records::V2(mut records) => records.remove(0),
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     }
 }
 

@@ -102,7 +102,6 @@ fn apply(
     )
     .map(|written| match written {
         Records::V2(written) => written,
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     });
     for path in files(storage, Path::new(PROJECT)) {
         project.put(&path, storage.get(&path).expect("held"));
@@ -115,10 +114,7 @@ fn uncovered(storage: &InMemory) -> Vec<review::Uncovered> {
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let Records::V2(recorded) =
-        records::load_with(&store, argument.view.format, &reading).expect("the store reads")
-    else {
-        panic!("a project of format 2 has v2 records");
-    };
+        records::load_with(&store, argument.view.format, &reading).expect("the store reads");
     review::uncovered(&argument.view, &argument.evidence, &recorded)
 }
 
@@ -518,10 +514,7 @@ fn the_hold(storage: &InMemory, id: RecordId) -> Record {
     let store = records::store_dir(Path::new(PROJECT), inka_core::manifest::Format::V2);
     let Records::V2(recorded) =
         records::load_with(&store, inka_core::manifest::Format::V2, &reading)
-            .expect("the store reads")
-    else {
-        panic!("v2 records");
-    };
+            .expect("the store reads");
     recorded
         .into_iter()
         .find(|record| record.id() == id)

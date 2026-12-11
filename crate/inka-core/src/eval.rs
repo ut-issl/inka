@@ -935,10 +935,6 @@ mod tests {
         record(kind, id, hash, approver, Label::Accept, None)
     }
 
-    fn hold(kind: Mode, id: &str, hash: ViewHash, approver: &str, comment: &str) -> Record {
-        record(kind, id, hash, approver, Label::Hold, Some(comment))
-    }
-
     /// Evaluates `view` against `records`.
     fn evaluate(
         view: &ArgumentView,

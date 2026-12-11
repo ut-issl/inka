@@ -8,7 +8,7 @@
 
 use std::path::{Path, PathBuf};
 
-use inka_core::approvals::StoreError;
+use inka_core::records::StoreError;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::hash::{LocalView, StoredView, ViewHash};
