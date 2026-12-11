@@ -185,7 +185,7 @@ mod tests {
     fn a_checked_project_loads_to_its_view() {
         // Arrange
         let dir = project(
-            "objective root {\n    ```\n    the claim\n    ```\n    children:\n        leaf\n}\n\n\
+            "objective root {\n    ```\n    the claim\n    ```\n    supporters:\n        leaf\n}\n\n\
              fiat leaf {\n    ```\n    given\n    ```\n}\n",
         );
 
@@ -218,7 +218,7 @@ mod tests {
     fn an_undefined_child_is_rejected_at_the_graph_stage() {
         // Arrange
         let dir = project(
-            "objective root {\n    ```\n    the claim\n    ```\n    children:\n        absent\n}\n",
+            "objective root {\n    ```\n    the claim\n    ```\n    supporters:\n        absent\n}\n",
         );
 
         // Act

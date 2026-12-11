@@ -1,21 +1,16 @@
 //! `supporters:` and `defeaters:` end to end, from a project directory.
 //!
 //! The unit tests beside the parser, the formatter and the graph fix each
-//! piece. These fix what a project sees: `children:` still means
-//! `supporters:` and costs no approval, `defeaters:` is there under format 2
-//! only, and the edges of both lists reach the view.
+//! piece. These fix what a project sees: `children:` is an error that names
+//! `supporters:`, `defeaters:` is there under format 2 only, and the edges of
+//! both lists reach the view.
 
 use std::fs;
 use std::path::Path;
 
 use inka_core::argument::{RejectionCause, load_argument};
 use inka_core::graph::{self, EdgeKind, Graph, Side};
-use inka_core::hash::{InterfaceHash, LocalView};
 use inka_core::project::{LoadError, Project, load_project};
-use inka_core::view::ArgumentView;
-
-/// Stands in for a real evidence provider.
-const INTERFACE: InterfaceHash = InterfaceHash::from_bytes([0x11; 32]);
 
 /// A manifest of the given format; `None` leaves the key out, which is
 /// format 1.
@@ -39,23 +34,6 @@ fn loaded(dir: &Path) -> Project {
     load_project(dir)
         .result
         .unwrap_or_else(|error| panic!("the project should load: {error}"))
-}
-
-/// Every node's id and view hash, in the view's order.
-fn hashes(dir: &Path) -> Vec<(String, String)> {
-    let project = loaded(dir);
-    let graph = Graph::build(&project.blocks).expect("the graph builds");
-    let view = ArgumentView::build(&graph, &project.source_map);
-    view.nodes
-        .iter()
-        .map(|node| {
-            let hash = LocalView::of_node(&view, node, Some(INTERFACE))
-                .expect("a local view")
-                .view_hash()
-                .to_string();
-            (node.id.clone(), hash)
-        })
-        .collect()
 }
 
 /// An argument that puts everything the hash reads around its lists: a
@@ -97,50 +75,29 @@ fiat thermal {
 ";
 
 #[test]
-fn supporters_and_children_give_the_same_hash_under_format_1() {
-    // Arrange: the same argument under the two names of the list.
+fn children_is_an_error_naming_supporters() {
+    // Arrange: the argument with `children:`, the earlier name of the list.
     let with_children = WITH_SUPPORTERS.replace("supporters:", "children:");
     assert_ne!(with_children, WITH_SUPPORTERS);
-    let new = project(None, WITH_SUPPORTERS);
-    let old = project(None, &with_children);
-
-    // Act
-    let new_hashes = hashes(new.path());
-    let old_hashes = hashes(old.path());
-
-    // Assert: every node, so an approval of either spelling counts for both.
-    assert_eq!(new_hashes.len(), 4);
-    assert_eq!(new_hashes, old_hashes);
-}
-
-#[test]
-fn children_is_warned_about_by_check_and_by_nothing_else() {
-    // Arrange
-    let with_children = WITH_SUPPORTERS.replace("supporters:", "children:");
     let dir = project(None, &with_children);
 
     // Act
     let outcome = load_project(dir.path());
-    let project = outcome.result.expect("the project loads");
-    let findings = graph::check(&project);
-    let argument = load_argument(dir.path()).expect("the argument is presentable");
 
-    // Assert: one warning per list, naming the new property, at the keyword.
-    // It is `check`'s to report: the load and the argument every command
-    // presents carry no warning.
-    assert_eq!(outcome.warnings, []);
-    assert_eq!(argument.warnings, []);
-    assert!(!findings.has_errors(), "{findings:?}");
-    assert_eq!(findings.warnings.len(), 2, "{:?}", findings.warnings);
-    for warning in &findings.warnings {
-        assert!(
-            warning.message.contains("`supporters:`"),
-            "{}",
-            warning.message
-        );
-        let span = warning.span.expect("anchored");
-        assert_eq!(&with_children[span.start..span.end], "children");
-    }
+    // Assert: the project does not load; each list is an error that names
+    // the property to write, at the keyword.
+    let Err(LoadError::Invalid { errors, .. }) = outcome.result else {
+        panic!("the project does not load");
+    };
+    let named: Vec<&str> = errors
+        .iter()
+        .map(|error| error.message.as_str())
+        .filter(|message| message.contains("children"))
+        .collect();
+    assert_eq!(
+        named, ["`children:` is no longer read: write `supporters:`"; 2],
+        "{errors:?}"
+    );
 }
 
 #[test]

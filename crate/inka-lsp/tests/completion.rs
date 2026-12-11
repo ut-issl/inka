@@ -50,7 +50,7 @@ fn project() -> (tempfile::TempDir, Uri) {
 }
 
 #[test]
-fn children_offer_the_other_blocks_while_the_list_is_unfinished() {
+fn supporters_offer_the_other_blocks_while_the_list_is_unfinished() {
     // Arrange: a trailing comma — the text does not parse.
     let (_temp, uri) = project();
     let client = Client::start();
@@ -164,19 +164,19 @@ fn a_structure_is_offered_supporters_and_not_its_earlier_name() {
 }
 
 #[test]
-fn a_block_written_with_children_is_not_offered_supporters() {
+fn a_block_that_has_its_supporters_is_not_offered_them_again() {
     // Arrange
     let (_temp, uri) = project();
     let client = Client::start();
     client.open(
         &uri,
-        "structure s {\n    ```\n    ok\n    ```\n    children: half\n    \n}\n",
+        "structure s {\n    ```\n    ok\n    ```\n    supporters: half\n    \n}\n",
     );
 
     // Act
     let items = complete(&client, 2, &uri, Position::new(5, 4));
 
-    // Assert: the block has its supporters, under their earlier name.
+    // Assert: the block has its supporters.
     assert_eq!(labels(&items), ["until"]);
     client.shutdown();
 }

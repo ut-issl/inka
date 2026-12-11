@@ -117,33 +117,23 @@ fn the_fixtures_with_defeaters_are_formatted() {
 }
 
 #[test]
-fn fmt_rewrites_children_to_supporters_and_leaves_the_rest_alone() {
-    // Arrange: a file in the canonical layout but for the name of the list.
-    let with = |keyword: &str| {
-        format!(
-            "objective root {{\n    ```\n    the root claim\n    ```\n    // one per hazard\n    \
-             {keyword}:\n        // the first\n        a,\n        b\n}}\n\n\
-             structure a {{\n    ```\n    a\n    ```\n    {keyword}: b\n}}\n\n\
-             fiat b {{\n    ```\n    b\n    ```\n}}\n"
-        )
-    };
-    let dir = project(&[("main.inka", &with("children"))]);
+fn fmt_refuses_children_naming_supporters_and_writes_nothing() {
+    // Arrange: a file that writes the list under its earlier name.
+    let source = "objective root {\n    ```\n    the root claim\n    ```\n    children: a\n}\n\n\
+                  fiat a {\n    ```\n    a\n    ```\n}\n";
+    let dir = project(&[("main.inka", source)]);
 
-    // Act & Assert: `--check` lists the file, and `fmt` rewrites the name.
+    // Act & Assert: the file does not parse, which is said; nothing is
+    // rewritten.
     inka()
-        .current_dir(dir.path())
-        .args(["fmt", "--check"])
-        .assert()
-        .failure()
-        .stdout(common::with_native_separators("./argument/main.inka\n"));
-    inka().arg("fmt").arg(dir.path()).assert().success();
-    assert_eq!(read(&dir, "main.inka"), with("supporters"));
-    inka()
-        .args(["fmt", "--check"])
+        .arg("fmt")
         .arg(dir.path())
         .assert()
-        .success()
-        .stdout("");
+        .failure()
+        .stderr(predicate::str::contains(
+            "`children:` is no longer read: write `supporters:`",
+        ));
+    assert_eq!(read(&dir, "main.inka"), source);
 }
 
 #[test]

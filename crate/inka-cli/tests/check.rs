@@ -165,22 +165,21 @@ fn two_blocks(keyword: &str) -> String {
 }
 
 #[test]
-fn an_argument_written_with_children_still_checks_with_a_warning_naming_supporters() {
-    // Arrange
+fn an_argument_written_with_children_fails_the_check_naming_supporters() {
+    // Arrange: `children:`, the earlier name of `supporters:`.
     let dir = scratch(None, &two_blocks("children"));
 
-    // Act & Assert: accepted, and told what the property is called now.
+    // Act & Assert: refused, and told what to write instead, at the keyword.
     inka()
         .current_dir(dir.path())
         .args(["--color", "never", "check", "."])
         .assert()
-        .success()
-        .stdout("")
-        .stderr(predicate::str::contains("Warning"))
+        .failure()
+        .code(1)
         .stderr(predicate::str::contains(
-            "`children:` is now written `supporters:`",
+            "`children:` is no longer read: write `supporters:`",
         ))
-        // Where the warning points, in the separators of the machine: a
+        // Where the error points, in the separators of the machine: a
         // diagnostic names the file as the operating system writes it.
         .stderr(predicate::str::contains(common::with_native_separators(
             "./argument/main.inka:5:5",
@@ -206,43 +205,7 @@ fn an_argument_written_with_supporters_checks_clean_under_either_format() {
         .arg(format_2.path())
         .assert()
         .success()
-        .stderr(predicate::str::contains("children").not())
         .stderr(predicate::str::contains("project format 2 is experimental"));
-}
-
-#[test]
-fn children_is_warned_about_under_format_2_as_well() {
-    // Arrange
-    let dir = scratch(Some(2), &two_blocks("children"));
-
-    // Act & Assert
-    inka()
-        .arg("check")
-        .arg(dir.path())
-        .assert()
-        .success()
-        .stderr(predicate::str::contains(
-            "`children:` is now written `supporters:`",
-        ));
-}
-
-#[test]
-fn a_block_with_both_supporters_and_children_fails_the_check() {
-    // Arrange
-    let argument =
-        two_blocks("supporters").replace("supporters: a", "supporters: a\n    children: a");
-    let dir = scratch(None, &argument);
-
-    // Act & Assert
-    inka()
-        .arg("check")
-        .arg(dir.path())
-        .assert()
-        .failure()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "a block cannot have both `supporters:` and `children:`",
-        ));
 }
 
 #[test]

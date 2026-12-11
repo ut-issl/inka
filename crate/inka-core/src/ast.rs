@@ -303,8 +303,7 @@ pub enum SourceRef {
 pub struct ObjectiveBlock<D = Description> {
     pub common: BlockCommon<D>,
     pub deadline: Option<ObjectiveDeadline>,
-    /// The entries of `supporters:`, which a block may still spell
-    /// `children:`; the tree does not keep which spelling was used.
+    /// The entries of `supporters:`.
     pub supporters: Vec<ListEntry>,
     /// The comment attached to the `supporters:` property.
     pub supporters_comment: Option<Comment>,
@@ -315,8 +314,7 @@ pub struct ObjectiveBlock<D = Description> {
 pub struct StructureBlock<D = Description> {
     pub common: BlockCommon<D>,
     pub deadline: Option<Deadline>,
-    /// The entries of `supporters:`, which a block may still spell
-    /// `children:`; the tree does not keep which spelling was used.
+    /// The entries of `supporters:`.
     pub supporters: Vec<ListEntry>,
     /// The comment attached to the `supporters:` property.
     pub supporters_comment: Option<Comment>,

@@ -522,7 +522,7 @@ fn a_flag_of_the_other_format_is_refused_in_one_sentence_and_writes_nothing() {
     let second = project();
     let first = project_of(
         1,
-        "objective root {\n    ```\n    the root claim\n    ```\n    children: leaf\n}\n\n\
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
     );
     let id = format!("sha256:{}", "0".repeat(64));

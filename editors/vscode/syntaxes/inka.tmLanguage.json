@@ -50,7 +50,7 @@
     },
     {
       "name": "keyword.other.annotation.inka",
-      "match": "\\b(supporters|defeaters|children|until|promote|test|veriq)(?=\\s*:)"
+      "match": "\\b(supporters|defeaters|until|promote|test|veriq)(?=\\s*:)"
     },
     {
       "name": "entity.name.tag.inka",

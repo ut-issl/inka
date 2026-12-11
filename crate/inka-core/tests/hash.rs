@@ -83,13 +83,13 @@ objective root #safety {
   ```
   the satellite survives its first orbit
   ```
-  children: branch, leaf
+  supporters: branch, leaf
 }
 structure branch {
   ```
   power holds through eclipse
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -109,13 +109,13 @@ objective survival #mission #reviewed {
   ```
   the satellite survives its first orbit
   ```
-  children: power, battery
+  supporters: power, battery
 }
 structure power {
   ```
   power holds through eclipse
   ```
-  children: battery
+  supporters: battery
 }
 fiat battery {
   ```
@@ -140,8 +140,8 @@ fn a_comment_changes_only_the_hash_of_the_node_it_is_attached_to() {
         "// Shared with the thermal argument.\nstructure branch {",
     );
     let on_entry = ARGUMENT.replace(
-        "children: branch, leaf",
-        "children: branch, leaf // Listed directly as well.",
+        "supporters: branch, leaf",
+        "supporters: branch, leaf // Listed directly as well.",
     );
     let base = view_of(ARGUMENT, &[]);
 
@@ -168,7 +168,7 @@ fn a_comment_changes_only_the_hash_of_the_node_it_is_attached_to() {
 #[test]
 fn reordering_a_children_list_leaves_every_hash_alone() {
     // Arrange
-    let reordered = ARGUMENT.replace("children: branch, leaf", "children: leaf, branch");
+    let reordered = ARGUMENT.replace("supporters: branch, leaf", "supporters: leaf, branch");
 
     // Act & Assert
     assert_eq!(
@@ -201,13 +201,13 @@ objective root {
   ```
   the satellite survives its first orbit
   ```
-  children: branch
+  supporters: branch
 }
 structure branch {
   ```
   power holds through eclipse
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -238,7 +238,7 @@ objective root {
   ```
   detumbling completes within {$limit}
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -264,7 +264,7 @@ objective root {
   ```
   the claim
   ```
-  children: checked
+  supporters: checked
 }
 bind checked {
   ```
@@ -294,7 +294,7 @@ objective root {
   ```
   the claim
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```

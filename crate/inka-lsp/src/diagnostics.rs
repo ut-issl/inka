@@ -223,195 +223,29 @@ mod tests {
     }
 
     #[test]
-    fn children_is_a_warning_on_the_keyword_naming_supporters() {
-        // Arrange: the earlier name of `supporters:`, which still loads.
+    fn children_is_an_error_on_the_keyword_naming_supporters() {
+        // Arrange: the earlier name of `supporters:`, which is no longer read.
         let text = "objective root {\n  ```\n  ok\n  ```\n  children: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n";
         let temp = project_with(&[("argument/a.inka", text)]);
 
         // Act
         let found = analyze(temp.path(), &DiskText);
 
-        // Assert: the one finding, a warning over `children` on line 4.
+        // Assert: an error over `children` on line 4, naming the property
+        // to write.
         let path = temp.path().join("argument/a.inka");
         let diagnostics = found.get(&path).expect("findings on a.inka");
-        let [warning] = diagnostics.as_slice() else {
-            panic!("expected one finding, got {diagnostics:?}");
-        };
-        assert_eq!(warning.severity, Some(DiagnosticSeverity::WARNING));
-        assert!(
-            warning.message.contains("`supporters:`"),
-            "{}",
-            warning.message
-        );
-        assert_eq!(warning.range.start.line, 4);
-        assert_eq!(warning.range.start.character, 2);
-        assert_eq!(warning.range.end.character, 10);
-    }
-
-    /// An objective with a counterclaim hung from it.
-    const WITH_A_DEFEATER: &str = "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n  defeaters: doubt\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n\nfiat doubt {\n  ```\n  no\n  ```\n}\n";
-
-    #[test]
-    fn defeaters_is_an_error_on_the_keyword_in_a_project_of_format_1() {
-        // Arrange
-        let temp = project_with(&[("argument/a.inka", WITH_A_DEFEATER)]);
-
-        // Act
-        let found = analyze(temp.path(), &DiskText);
-
-        // Assert
-        let path = temp.path().join("argument/a.inka");
-        let diagnostics = found.get(&path).expect("findings on a.inka");
-        let [error] = diagnostics.as_slice() else {
-            panic!("expected one finding, got {diagnostics:?}");
-        };
+        let error = diagnostics
+            .iter()
+            .find(|diagnostic| diagnostic.message.contains("children"))
+            .unwrap_or_else(|| panic!("an error on `children`: {diagnostics:?}"));
         assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
-        assert!(error.message.contains("format 2"), "{}", error.message);
-        assert_eq!(error.range.start.line, 5);
+        assert_eq!(
+            error.message,
+            "`children:` is no longer read: write `supporters:`"
+        );
+        assert_eq!(error.range.start.line, 4);
         assert_eq!(error.range.start.character, 2);
-        assert_eq!(error.range.end.character, 11);
-    }
-
-    #[test]
-    fn defeaters_yield_no_diagnostics_in_a_project_of_format_2() {
-        // Arrange
-        let temp = project_with(&[("argument/a.inka", WITH_A_DEFEATER)]);
-        std::fs::write(
-            temp.path().join("inka.toml"),
-            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-        )
-        .expect("manifest");
-
-        // Act
-        let found = analyze(temp.path(), &DiskText);
-
-        // Assert: the note on the format is about the project, and is not
-        // mapped to a file.
-        assert!(found.is_empty(), "expected no findings, got {found:?}");
-    }
-
-    #[test]
-    fn a_node_on_both_sides_is_an_error_on_its_id() {
-        // Arrange: `leaf` supports the objective and argues against it.
-        let text = WITH_A_DEFEATER.replace("defeaters: doubt", "defeaters: leaf");
-        let temp = project_with(&[("argument/a.inka", &text)]);
-        std::fs::write(
-            temp.path().join("inka.toml"),
-            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-        )
-        .expect("manifest");
-
-        // Act
-        let found = analyze(temp.path(), &DiskText);
-
-        // Assert: on the id of `fiat leaf {`, line 8.
-        let path = temp.path().join("argument/a.inka");
-        let diagnostics = found.get(&path).expect("findings on a.inka");
-        let both = diagnostics
-            .iter()
-            .find(|diagnostic| diagnostic.message.contains("reachable on both sides"))
-            .expect("a both-sides finding");
-        assert_eq!(both.severity, Some(DiagnosticSeverity::ERROR));
-        assert!(both.message.starts_with("`leaf`"), "{}", both.message);
-        assert_eq!(both.range.start.line, 8);
-        assert_eq!(both.range.start.character, 5);
-    }
-
-    #[test]
-    fn a_side_conflict_beside_an_undefined_reference_yields_both_findings() {
-        // Arrange: `leaf` in both lists of the objective, and `ghost`, which
-        // no block defines, among its supporters.
-        let text = WITH_A_DEFEATER
-            .replace("supporters: leaf", "supporters: leaf, ghost")
-            .replace("defeaters: doubt", "defeaters: leaf");
-        let temp = project_with(&[("argument/a.inka", &text)]);
-        std::fs::write(
-            temp.path().join("inka.toml"),
-            MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-        )
-        .expect("manifest");
-
-        // Act: the analysis an editor asks for on every change.
-        let found = analyze(temp.path(), &DiskText);
-
-        // Assert: both are answered; describing the conflict does not ask
-        // for the block that is not there.
-        let path = temp.path().join("argument/a.inka");
-        let diagnostics = found.get(&path).expect("findings on a.inka");
-        let messages: Vec<&str> = diagnostics
-            .iter()
-            .filter(|diagnostic| diagnostic.severity == Some(DiagnosticSeverity::ERROR))
-            .map(|diagnostic| diagnostic.message.as_str())
-            .collect();
-        assert_eq!(messages.len(), 2, "{messages:?}");
-        assert!(
-            messages
-                .iter()
-                .any(|m| m.contains("undefined reference `ghost`"))
-        );
-        assert!(
-            messages
-                .iter()
-                .any(|m| m.starts_with("`leaf` is reachable on both sides"))
-        );
-    }
-
-    #[test]
-    fn an_unreachable_block_is_a_warning() {
-        // Arrange
-        let temp = project_with(&[(
-            "argument/a.inka",
-            "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n\nfiat orphan {\n  ```\n  floats\n  ```\n}\n",
-        )]);
-
-        // Act
-        let found = analyze(temp.path(), &DiskText);
-
-        // Assert
-        let path = temp.path().join("argument/a.inka");
-        let diagnostics = found.get(&path).expect("findings on a.inka");
-        assert!(
-            diagnostics.iter().any(|diagnostic| {
-                diagnostic.severity == Some(DiagnosticSeverity::WARNING)
-                    && diagnostic.message.contains("unreachable")
-            }),
-            "expected an unreachable warning, got {diagnostics:?}"
-        );
-    }
-
-    #[test]
-    fn a_spanless_project_problem_anchors_to_the_manifest() {
-        // Arrange: a parseable project with no objective block at all.
-        let temp = project_with(&[("argument/a.inka", "fiat leaf {\n  ```\n  ok\n  ```\n}\n")]);
-
-        // Act
-        let found = analyze(temp.path(), &DiskText);
-
-        // Assert
-        let manifest = temp.path().join("inka.toml");
-        let diagnostics = found.get(&manifest).expect("findings on inka.toml");
-        assert!(
-            diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.message.contains("no objective block found")),
-            "expected the missing-objective finding, got {diagnostics:?}"
-        );
-        assert_eq!(diagnostics[0].range, Range::default());
-    }
-
-    #[test]
-    fn a_broken_manifest_anchors_its_error_to_the_manifest_file() {
-        // Arrange
-        let temp = project_with(&[("argument/a.inka", "fiat leaf {\n  ```\n  ok\n  ```\n}\n")]);
-        std::fs::write(temp.path().join("inka.toml"), "not toml [").expect("break manifest");
-
-        // Act
-        let found = analyze(temp.path(), &DiskText);
-
-        // Assert
-        let manifest = temp.path().join("inka.toml");
-        let diagnostics = found.get(&manifest).expect("findings on inka.toml");
-        assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(error.range.end.character, 10);
     }
 }

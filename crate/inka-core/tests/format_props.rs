@@ -87,9 +87,6 @@ struct GenBlock {
     fence_length: usize,
     info: Option<&'static str>,
     supporters: Vec<&'static str>,
-    /// Whether the supporters are written under the earlier name,
-    /// `children:`.
-    earlier_name: bool,
     /// Empty when the block has no `defeaters:`.
     defeaters: Vec<&'static str>,
     until: bool,
@@ -113,36 +110,26 @@ fn block() -> impl Strategy<Value = GenBlock> {
         3usize..=4,
         prop::option::of(prop::sample::select(INFO_STRINGS)),
         prop::collection::vec(prop::sample::select(vec!["a", "b", "ns::c", "d"]), 1..4),
-        any::<bool>(),
         prop::collection::vec(prop::sample::select(vec!["x", "ns::y", "z"]), 0..3),
         any::<bool>(),
     )
         .prop_map(
-            |(
-                kind,
-                tags,
-                description,
-                fence_length,
-                info,
-                supporters,
-                earlier_name,
-                defeaters,
-                until,
-            )| GenBlock {
-                // A promotion is only valid with a deadline.
-                until: until
-                    || matches!(
-                        kind,
-                        Kind::Objective { promote: true } | Kind::Fiat { promote: Some(_) }
-                    ),
-                kind,
-                tags,
-                description,
-                fence_length,
-                info,
-                supporters,
-                earlier_name,
-                defeaters,
+            |(kind, tags, description, fence_length, info, supporters, defeaters, until)| {
+                GenBlock {
+                    // A promotion is only valid with a deadline.
+                    until: until
+                        || matches!(
+                            kind,
+                            Kind::Objective { promote: true } | Kind::Fiat { promote: Some(_) }
+                        ),
+                    kind,
+                    tags,
+                    description,
+                    fence_length,
+                    info,
+                    supporters,
+                    defeaters,
+                }
             },
         )
 }
@@ -315,12 +302,7 @@ fn properties(block: &GenBlock) -> Vec<Property> {
     let mut properties = vec![Property::Description];
     match block.kind {
         Kind::Objective { .. } | Kind::Structure => {
-            let name = if block.earlier_name {
-                "children"
-            } else {
-                "supporters"
-            };
-            properties.push(list(name, &block.supporters));
+            properties.push(list("supporters", &block.supporters));
         }
         Kind::Bind { veriq } => {
             let key = if veriq { "veriq" } else { "test" };

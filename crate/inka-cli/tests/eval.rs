@@ -271,7 +271,7 @@ fn evidence_project(name: &str) -> PathBuf {
     std::fs::write(
         dir.join("argument").join("main.inka"),
         format!(
-            "objective root {{\n  ```\n  the mission succeeds\n  ```\n  children: tested\n}}\n\n\
+            "objective root {{\n  ```\n  the mission succeeds\n  ```\n  supporters: tested\n}}\n\n\
              bind tested {{\n  ```\n  the hash survives a round trip\n  ```\n  test: \"{EVIDENCE_TEST_ID}\"\n}}\n"
         ),
     )
@@ -334,7 +334,7 @@ fn approved_project(name: &str) -> PathBuf {
     .expect("the manifest should be writable");
     std::fs::write(
         dir.join("argument").join("main.inka"),
-        "objective root {\n  ```\n  the mission succeeds\n  ```\n  children: leaf\n}\n\n\
+        "objective root {\n  ```\n  the mission succeeds\n  ```\n  supporters: leaf\n}\n\n\
          fiat leaf {\n  ```\n  taken as given\n  ```\n}\n",
     )
     .expect("the argument should be writable");
