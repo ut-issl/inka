@@ -2,14 +2,18 @@ objective mission {
     ```
     the probe returns its samples
     ```
-    supporters: power, link
+    supporters:
+        power,
+        link
 }
 
 structure power {
     ```
     the probe has power for the whole cruise
     ```
-    supporters: array, battery
+    supporters:
+        array,
+        battery
     defeaters: shading
 }
 

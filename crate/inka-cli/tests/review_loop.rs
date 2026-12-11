@@ -92,11 +92,8 @@ fn a_rename_that_leaves_the_text_alone_loses_no_acceptance() {
     // Arrange: `array` is called `solar_array`, its text as it was.
     let dir = copy();
     edit_argument(dir.path(), |text| {
-        text.replace(
-            "supporters: array, battery",
-            "supporters: solar_array, battery",
-        )
-        .replace("fiat array {", "fiat solar_array {")
+        text.replace("\n        array,\n", "\n        solar_array,\n")
+            .replace("fiat array {", "fiat solar_array {")
     });
 
     // Act
