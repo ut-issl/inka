@@ -144,6 +144,12 @@ jobs:
         # Every test binary runs even after one fails, so one run lists every
         # failure of an operating system.
         run: cargo test --workspace --locked --no-fail-fast
+        env:
+          # The tests of the group of a replaced file need a second group of
+          # the runner user's; without one they would skip, and pass without
+          # having run. On Linux and macOS they must run: a runner without a
+          # second group fails here. Windows has no groups to keep.
+          INKA_REQUIRE_SECOND_GROUP: ${{ matrix.os != 'windows-latest' && '1' || '' }}
 
   inka-format:
     name: Check inka format
