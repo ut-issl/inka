@@ -34,7 +34,7 @@ format 1 is no longer read: write `format = 2` in inka.toml, write `supporters:`
    | 形式 1 | 形式 2 |
    | --- | --- |
    | `<node> --approve` | pro 側なら `<node> --accept`、con 側なら `<node> --resolved` |
-   | `<node> --decline --comment <text>` | `<node> --hold --comment <text>`。終わらせるのは `--release <hold> --comment <text>` |
+   | `<node> --decline --comment <text>` | `<node> --hold --comment <text>`。終わらせるのは `--release <hold>` |
    | `--key-id <id>` | なし。コマンドラインで作るレコードには署名がない |
 
 5. **`approvals/` を片付ける。**

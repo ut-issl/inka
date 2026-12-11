@@ -36,7 +36,7 @@ Do the steps in this order: `inka review` reads the manifest, so it runs only on
    | Format 1 | Format 2 |
    | --- | --- |
    | `<node> --approve` | `<node> --accept` on the pro side, `<node> --resolved` on the con side |
-   | `<node> --decline --comment <text>` | `<node> --hold --comment <text>`, ended by `--release <hold> --comment <text>` |
+   | `<node> --decline --comment <text>` | `<node> --hold --comment <text>`, ended by `--release <hold>` and a comment |
    | `--key-id <id>` | none: a record made on the command line is unsigned |
 
 5. **Retire `approvals/`.**
