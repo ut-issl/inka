@@ -56,3 +56,38 @@ pub fn canon(
     }
     Ok(Outcome::Ok)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A writer that refuses every write.
+    struct Broken;
+
+    impl Write for Broken {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("refused"))
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_failed_write_is_returned_as_an_error() {
+        // Arrange
+        let dir = tempfile::TempDir::new().expect("create a temp dir");
+        let path = dir.path().join("project.inkapolicy");
+        std::fs::write(&path, "role lead { bob }\n").expect("write the policy");
+
+        // Act
+        let actual = canon(&path, false, &mut Broken, &mut Vec::new(), false);
+
+        // Assert
+        assert_eq!(
+            actual.expect_err("the write should fail").to_string(),
+            "refused"
+        );
+    }
+}

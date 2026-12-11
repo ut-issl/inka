@@ -795,4 +795,90 @@ accept * {
         );
         assert_eq!(print::policy(&parse_clean(&printed).policy, false), printed);
     }
+
+    #[test]
+    fn swapping_equal_rules_or_entries_with_different_comments_changes_nothing() {
+        // Arrange
+        let first = "\
+// One.
+accept * { require: any(1) }
+// Two.
+accept * { require: any(1) }
+role r {
+    // First.
+    alice,
+    // Second.
+    alice
+}
+";
+        let swapped = "\
+// Two.
+accept * { require: any(1) }
+// One.
+accept * { require: any(1) }
+role r {
+    // Second.
+    alice,
+    // First.
+    alice
+}
+";
+
+        // Act & Assert
+        assert_eq!(canon(first).version, canon(swapped).version);
+    }
+
+    #[test]
+    fn sorts_the_tags_of_a_rule_on_the_policy() {
+        // Act & Assert
+        assert_eq!(
+            canon("accept policy rule * #z #a { require: any(1) }").version,
+            canon("accept policy rule * #a #z { require: any(1) }").version
+        );
+    }
+
+    #[test]
+    fn prints_every_part_selector_and_reads_it_back() {
+        // Arrange
+        let input = "\
+accept policy {
+    require: any(1)
+}
+
+accept policy role * {
+    require: any(1)
+}
+
+accept policy role lead {
+    require: any(1)
+}
+
+accept policy phases {
+    require: any(1)
+}
+
+accept policy current {
+    require: any(1)
+}
+
+accept policy list {
+    require: any(1)
+}
+
+accept policy rule {
+    require: any(1)
+}
+
+accept policy rule heritage_bus #power #eps {
+    require: any(1)
+}
+";
+
+        // Act
+        let printed = print::policy(&parse_clean(input).policy, false);
+
+        // Assert
+        assert_eq!(printed, input);
+        assert_eq!(print::policy(&parse_clean(&printed).policy, false), printed);
+    }
 }
