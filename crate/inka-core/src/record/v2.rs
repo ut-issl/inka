@@ -59,6 +59,12 @@ pub enum Label {
     Abstain,
     /// States no judgement: ends the hold `re` names, and says why.
     Release,
+    /// On a bind of the con side whose evidence is not imported: the
+    /// evidence cannot be gathered, so the counterclaim is set aside, and
+    /// says why. It counts as a resolved does, on that text only: once the
+    /// evidence is imported the bind's text is another, and the test result
+    /// decides.
+    Dismiss,
 }
 
 impl Label {
@@ -71,6 +77,7 @@ impl Label {
             Label::Hold => "hold",
             Label::Abstain => "abstain",
             Label::Release => "release",
+            Label::Dismiss => "dismiss",
         }
     }
 
@@ -340,7 +347,7 @@ impl Record {
     fn validate_label(&self) -> Result<(), RecordError> {
         let label = self.label;
         match (label, self.side) {
-            (Label::Accept, Side::Con) | (Label::Resolved, Side::Pro) => {
+            (Label::Accept, Side::Con) | (Label::Resolved | Label::Dismiss, Side::Pro) => {
                 return Err(RecordError::LabelOnWrongSide {
                     label,
                     side: self.side,
@@ -350,12 +357,13 @@ impl Record {
         }
         match (label, self.re.is_some()) {
             (Label::Release, false) => return Err(RecordError::ReleaseWithoutRe),
-            (Label::Accept | Label::Resolved | Label::Hold, true) => {
+            (Label::Accept | Label::Resolved | Label::Hold | Label::Dismiss, true) => {
                 return Err(RecordError::UnexpectedRe { label });
             }
             _ => {}
         }
-        if matches!(label, Label::Hold | Label::Release) && self.comment.is_none() {
+        if matches!(label, Label::Hold | Label::Release | Label::Dismiss) && self.comment.is_none()
+        {
             return Err(RecordError::MissingComment { label });
         }
         Ok(())

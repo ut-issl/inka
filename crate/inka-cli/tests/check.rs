@@ -277,6 +277,7 @@ fn defeaters_on_a_block_of_every_mode_are_taken_and_are_to_be_registered() {
         "drag_model_valid",
         "drag_underestimated",
         "leak_rate_unknown",
+        "margin_covers_solar_maximum",
         "test_at_room_temperature",
         "valve_sticks",
     ]
@@ -337,19 +338,8 @@ fn deliver(dir: &std::path::Path, tests: &[&str]) {
     }
 }
 
-/// What the check says of a bind that is no counterclaim's business to
-/// leave unfinished, `place` being why the rule applies to it.
-fn unfinished(id: &str, place: &str, test: &str) -> String {
-    format!(
-        "bind `{id}` cannot be reviewed yet, and {place}: no test evidence is imported for \
-         `{test}`, so it has no view hash and no record can be made on it. Deliver the evidence, \
-         or write the block as a `fiat` until it is there; a `fiat` can say with `until:` and \
-         `promote: bind` that it becomes a bind"
-    )
-}
-
 #[test]
-fn a_bind_without_evidence_fails_the_check_on_the_con_side_and_under_defeaters() {
+fn a_bind_without_evidence_is_no_error_on_the_con_side_nor_under_defeaters() {
     // Arrange: no evidence is imported for any of the four binds.
     let dir = scratch(Some(2), BINDS);
 
@@ -361,39 +351,75 @@ fn a_bind_without_evidence_fails_the_check_on_the_con_side_and_under_defeaters()
         .expect("inka runs");
     let said = String::from_utf8(output.stderr).expect("UTF-8");
 
-    // Assert: the counterclaim, the ground of a counterclaim and the answer
-    // to one are each an error, anchored at the block; the bind that only
-    // supports the root is not.
+    // Assert: no bind is an error for its evidence. The defeaters, those
+    // without evidence among them, are hashed and are named as not
+    // registered, like every other defeater.
     assert_eq!(output.status.code(), Some(1), "{said}");
-    for (id, place, test) in [
-        ("contrary", "it is a counterclaim", "t::contrary"),
-        ("ground", "it is on the side of a counterclaim", "t::ground"),
-        (
-            "answer",
-            "it is listed under `defeaters:`, where every node carries a hold from the moment \
-             it exists",
-            "t::answer",
-        ),
-    ] {
-        assert!(said.contains(&unfinished(id, place, test)), "{id}: {said}");
+    assert!(!said.contains("cannot be reviewed yet"), "{said}");
+    for id in ["answer", "contrary", "doubt"] {
+        assert!(
+            said.contains(&format!("defeater `{id}` is not registered")),
+            "{id}: {said}"
+        );
     }
-    assert_eq!(said.matches("cannot be reviewed yet").count(), 6, "{said}");
-    assert!(!said.contains("bind `shown`"), "{said}");
-    assert!(
-        said.contains(&common::with_native_separators("argument/main.inka:")),
-        "{said}"
-    );
-    // None of them is named as a defeater that is not registered: there is
-    // nothing a hold could be placed on. The structure is.
-    assert!(!said.contains("defeater `contrary`"), "{said}");
-    assert!(!said.contains("defeater `answer`"), "{said}");
-    assert!(
-        said.contains("defeater `doubt` is not registered"),
-        "{said}"
-    );
+    assert!(!said.contains("`shown`"), "{said}");
 
-    // The evaluation of such a project is not stopped by this: it runs, and
-    // says what is not established.
+    // A hold on each registers it, also on a bind without its evidence,
+    // and the project then checks. An accept of such a bind is refused.
+    for id in ["contrary", "doubt", "answer"] {
+        inka()
+            .current_dir(dir.path())
+            .args(["review", "--path", ".", "--as", "alice", id, "--hold"])
+            .args(["--comment", "registered from source"])
+            .assert()
+            .success();
+    }
+    inka()
+        .current_dir(dir.path())
+        .args(["check", "."])
+        .assert()
+        .success();
+    inka()
+        .current_dir(dir.path())
+        .args([
+            "review", "--path", ".", "--as", "alice", "shown", "--accept",
+        ])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "`shown` takes no accept now: no imported test evidence provides `t::shown`",
+        ));
+    // The counterclaim can be dismissed, with a reason; the bind that
+    // supports the root cannot.
+    inka()
+        .current_dir(dir.path())
+        .args([
+            "review",
+            "--path",
+            ".",
+            "--as",
+            "bob",
+            "contrary",
+            "--dismiss",
+        ])
+        .args(["--comment", "the evidence cannot be gathered"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "recorded dismiss of bind:contrary",
+        ));
+    inka()
+        .current_dir(dir.path())
+        .args(["review", "--path", ".", "--as", "bob", "shown", "--dismiss"])
+        .args(["--comment", "cannot be gathered"])
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "`shown` cannot be dismissed: a dismissal sets aside a bind of the con side whose \
+             evidence is not imported, and `shown` is on the pro side",
+        ));
+
+    // The evaluation says what is not established, and why.
     inka()
         .current_dir(dir.path())
         .args(["eval", "."])
@@ -403,7 +429,7 @@ fn a_bind_without_evidence_fails_the_check_on_the_con_side_and_under_defeaters()
             "bind:shown: no imported test evidence provides `t::shown`",
         ))
         .stdout(predicate::str::contains(
-            "bind:contrary: no imported test evidence provides `t::contrary`",
+            "bind:contrary: on hold by alice, placed on bind:contrary: registered from source",
         ));
 }
 

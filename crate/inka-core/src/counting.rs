@@ -30,6 +30,7 @@ use crate::eval::{
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
+use crate::manifest::Format;
 use crate::record::v2::{Label, Record, RecordId, same_name};
 use crate::review::EndedBy;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
@@ -81,8 +82,9 @@ impl Current {
     }
 }
 
-/// The current view hash of `node`, or `None` when it has none: a bind whose
-/// evidence is not delivered, or is not evaluated.
+/// The current view hash of `node`, or `None` when it has none: a bind of a
+/// project of format 1 whose evidence is not delivered, or is not evaluated.
+/// Under format 2 such a bind is hashed with its reference.
 fn hash_of(
     view: &ArgumentView,
     node: &ViewNode,
@@ -96,6 +98,7 @@ fn hash_of(
             .and_then(|reference| evidence.get(&reference.target));
         match delivered {
             Some(test) => Some(test.interface_hash),
+            None if view.format == Format::V2 => None,
             None => return Ok(None),
         }
     } else {
@@ -357,9 +360,10 @@ pub fn abstained_on(records: &[Record], hold: RecordId, reviewer: &str) -> bool 
 /// An approval is one for a side — an accept on the pro side, a resolved on
 /// the con side — and the last judgement is none when it is an approval for
 /// the other side: the node has changed side under the same text, and that
-/// approval does not count for it ([`Rule::standing`]). An earlier
-/// judgement is not brought back in its place: the later record superseded
-/// it. A hold or an abstain is a judgement on either side.
+/// approval does not count for it ([`Rule::standing`]). A dismissal is for
+/// the con side in the same way. An earlier judgement is not brought back
+/// in its place: the later record superseded it. A hold or an abstain is a
+/// judgement on either side.
 #[must_use]
 pub fn own_judgement<'r>(
     records: &'r [Record],
@@ -375,8 +379,12 @@ pub fn own_judgement<'r>(
             && record.target().kind() == kind
             && record.view_hash() == hash
     })?;
-    let approval = matches!(last.label(), Label::Accept | Label::Resolved);
-    (!approval || Some(last.label()) == side.map(Label::approval_on)).then_some(last)
+    let fits = match last.label() {
+        Label::Accept | Label::Resolved => Some(last.label()) == side.map(Label::approval_on),
+        Label::Dismiss => side == Some(Side::Con),
+        Label::Hold | Label::Abstain | Label::Release => true,
+    };
+    fits.then_some(last)
 }
 
 /// The last approval — an accept or a resolved — a session under the name
@@ -404,7 +412,7 @@ pub fn approved_before<'r>(
 /// or an abstain that refers to no hold.
 fn is_judgement(record: &Record) -> bool {
     match record.label() {
-        Label::Accept | Label::Resolved | Label::Hold => true,
+        Label::Accept | Label::Resolved | Label::Hold | Label::Dismiss => true,
         Label::Abstain => record.re().is_none(),
         Label::Release => false,
     }
@@ -426,6 +434,10 @@ pub(crate) struct Counting<'a> {
     holds: Vec<InForce<'a>>,
     /// The holds in force on each node, as indices into `holds`.
     on: HashMap<String, Vec<usize>>,
+    /// The binds of a project of format 2 whose evidence is not imported:
+    /// hashed with their reference, they take no accept and no resolved,
+    /// and only a dismissal agrees to one of them, on the con side.
+    without_evidence: HashSet<String>,
 }
 
 impl<'a> Counting<'a> {
@@ -469,6 +481,12 @@ impl<'a> Counting<'a> {
             order: current.ids,
             holds,
             on,
+            without_evidence: view
+                .nodes
+                .iter()
+                .filter(|node| crate::review::without_evidence(view, node, evidence).is_some())
+                .map(|node| node.id.clone())
+                .collect(),
         })
     }
 
@@ -552,8 +570,17 @@ impl Rule for Counting<'_> {
         }
 
         // The label that is an approval on this node's side. A node no
-        // objective reaches is on neither, and nothing approves it.
-        let fitting = node.side.map(Label::approval_on);
+        // objective reaches is on neither, and nothing approves it. A bind
+        // whose evidence is not imported takes none: only a dismissal, on
+        // the con side, counts for it, as a resolved does for any other
+        // counterclaim. Its text is another once the evidence is. A record
+        // the front ends would have refused — one written by hand or by
+        // another tool — counts for nothing either way.
+        let fitting = if self.without_evidence.contains(&node.id) {
+            (node.side == Some(Side::Con)).then_some(Label::Dismiss)
+        } else {
+            node.side.map(Label::approval_on)
+        };
         let approvals: Vec<&Record> = self
             .last_judgements(node, hash)
             .into_iter()

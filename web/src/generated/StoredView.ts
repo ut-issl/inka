@@ -2,6 +2,7 @@
 import type { Deadline } from "./Deadline";
 import type { Mode } from "./Mode";
 import type { StoredEntry } from "./StoredEntry";
+import type { StoredEvidence } from "./StoredEvidence";
 
 /**
  * The components a v2 view hash is computed from, as they are stored beside
@@ -46,4 +47,10 @@ defeaters: Array<StoredEntry>,
 /**
  * A bind's evidence interface hash, as `sha256:<hex>`; `null` otherwise.
  */
-interface_hash: string | null, };
+interface_hash: string | null,
+/**
+ * The reference of a bind whose evidence is not imported, which its
+ * hash is made with in place of an interface hash. Absent on every
+ * other view, so a stored view of anything else reads as it always did.
+ */
+evidence?: StoredEvidence, };

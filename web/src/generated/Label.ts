@@ -3,4 +3,4 @@
 /**
  * What a record states.
  */
-export type Label = "accept" | "resolved" | "hold" | "abstain" | "release";
+export type Label = "accept" | "resolved" | "hold" | "abstain" | "release" | "dismiss";

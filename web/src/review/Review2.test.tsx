@@ -193,10 +193,12 @@ describe('the review of a project of format 2', () => {
     ['pro', ['Accept', 'Place hold', 'Abstain', 'Raise defeater']],
     ['con_without_shape', ['Place hold', 'Abstain', 'Answer defeater']],
     ['con_with_shape', ['Mark resolved', 'Not resolved', 'Abstain', 'Answer defeater']],
+    ['pro_without_evidence', ['Place hold', 'Abstain', 'Raise defeater']],
+    ['con_without_evidence', ['Place hold', 'Abstain', 'Dismiss', 'Answer defeater']],
   ] as const)('a node in the situation %s offers the words of that situation', (situation, offered) => {
     const page = format2()
     find(page, 'leaf').situation = situation
-    find(page, 'leaf').side = situation === 'pro' ? 'pro' : 'con'
+    find(page, 'leaf').side = situation.startsWith('pro') ? 'pro' : 'con'
     renderAt('/review/leaf', page)
 
     const decision = screen.getByRole('group', { name: 'Decision' })
@@ -346,6 +348,62 @@ describe('the review of a project of format 2', () => {
 
     expect(await screen.findByText('no accept recorded: fiat:leaf is no longer in the argument')).toBeInTheDocument()
     expect(sentAll(fetcher)).toHaveLength(1)
+  })
+
+  test('a bind whose evidence is not there says so in its heading, and why', () => {
+    const page = format2()
+    const leaf = find(page, 'leaf')
+    leaf.mode = 'bind'
+    leaf.situation = 'pro_without_evidence'
+    leaf.without_evidence = { cause: 'missing_evidence', target: 't::shown' }
+    renderAt('/review/leaf', page)
+
+    const article = screen.getByRole('article')
+    expect(article.querySelector('header')).toHaveTextContent('Evidence not there')
+    expect(article).toHaveTextContent('no imported test evidence provides `t::shown`')
+    expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
+
+    // A node whose evidence is there says nothing of it.
+    renderAt('/review/root', format2())
+    expect(screen.getAllByRole('article').at(-1)!.querySelector('header')).not.toHaveTextContent('Evidence not there')
+  })
+
+  test('records a dismissal only with its reason', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer({ outcome: 'recorded', records: ['sha256:new'] })
+    const page = format2()
+    const doubt = find(page, 'doubt')
+    doubt.mode = 'bind'
+    doubt.situation = 'con_without_evidence'
+    doubt.without_evidence = { cause: 'veriq_not_evaluated' }
+    renderAt('/review/doubt', [page, format2()])
+
+    expect(screen.getByRole('button', { name: 'Dismiss' })).toBeDisabled()
+    await user.type(screen.getByLabelText('Comment'), 'the unit was scrapped')
+    await user.click(screen.getByRole('button', { name: 'Dismiss' }))
+
+    await screen.findByText('Recorded dismiss of bind:doubt.')
+    expect(sentAll(fetcher)).toEqual([
+      {
+        target: 'doubt',
+        view_hash: HASH,
+        side: 'con',
+        decision: { label: 'dismiss', comment: 'the unit was scrapped' },
+      },
+    ])
+  })
+
+  test('a hold placed on a bind whose evidence was not there shows the reference its text was hashed with', () => {
+    const page = format2()
+    page.failing_holds = [
+      failing('sha256:held', {
+        target: 'bind:gone',
+        text: { ...stored('a test shows it'), kind: 'bind', evidence: { kind: 'test', reference: 't::shown' } },
+      }),
+    ]
+    renderAt('/review/hold/sha256:held', page)
+
+    expect(screen.getByText('test: "t::shown" (evidence not there)')).toBeInTheDocument()
   })
 
   test('records a hold at once, with its reason, and leaves out the hold just placed', async () => {
@@ -1165,7 +1223,13 @@ describe('the review of a project of format 2', () => {
     page.unregistered = [payload]
     const leaf = find(page, 'leaf')
     leaf.own = { label: 'accept', comment: payload }
-    leaf.holds = [hold(payload, payload, payload, { target: payload, text: stored(payload) })]
+    leaf.holds = [
+      hold(payload, payload, payload, {
+        target: payload,
+        text: { ...stored(payload), evidence: { kind: 'test', reference: payload } },
+      }),
+    ]
+    leaf.without_evidence = { cause: 'missing_evidence', target: payload }
     leaf.changed_since_approved = {
       description: { before: payload, now: payload, lines: { kind: 'lines', lines: [{ change: 'added', text: payload }] } },
       deadline: null,

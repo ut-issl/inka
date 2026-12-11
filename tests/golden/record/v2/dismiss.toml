@@ -1,0 +1,7 @@
+# A dismissal: on a bind of the con side whose evidence is not imported, it
+# sets the counterclaim aside because the evidence cannot be gathered, and
+# says why. Its view hash is that of `hash/v2/bind-without-test-evidence.toml`,
+# the text the bind has while its evidence is not there.
+line = "{\"v\":2,\"target\":\"bind:firing_falls_short\",\"view_hash\":\"sha256:d7d0162d17c5547762956bb39377461c86cbcad76eedcdc39b8015be39ed5bd9\",\"side\":\"con\",\"label\":\"dismiss\",\"comment\":\"the qualification unit was scrapped before it was fired\",\"re\":null,\"ancestors\":[[\"thrust_sufficient\",\"firing_falls_short\"]],\"tags\":[\"propulsion\"],\"approver\":\"tanaka\",\"timestamp\":\"2026-12-11T08:30:00Z\",\"phase\":\"M3\",\"until\":null,\"policy_hash\":null,\"frontend\":\"review\",\"key_id\":null,\"sig\":null,\"cert\":null}"
+canonical = "{\"ancestors\":[[\"thrust_sufficient\",\"firing_falls_short\"]],\"approver\":\"tanaka\",\"comment\":\"the qualification unit was scrapped before it was fired\",\"frontend\":\"review\",\"key_id\":null,\"label\":\"dismiss\",\"phase\":\"M3\",\"policy_hash\":null,\"re\":null,\"side\":\"con\",\"tags\":[\"propulsion\"],\"target\":\"bind:firing_falls_short\",\"timestamp\":\"2026-12-11T08:30:00Z\",\"until\":null,\"v\":2,\"view_hash\":\"sha256:d7d0162d17c5547762956bb39377461c86cbcad76eedcdc39b8015be39ed5bd9\"}"
+id = "sha256:2031a79d82831cb01a132af97784fb836bfcbeb644858dcde5fdb40d7edd0e3b"

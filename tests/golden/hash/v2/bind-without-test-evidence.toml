@@ -1,0 +1,16 @@
+# A bind whose `test:` evidence is not imported: in place of the interface
+# hash, an empty field, then the kind `test` and the string of the reference
+# as fields. The text is that of `bind-evidence.toml`, whose hash this can
+# never be. The vector has no `interface_hash`: the `[evidence]` table holds
+# the `kind` and the `reference` the layout hashes in its place.
+kind = "bind"
+description = "the qualification firing reaches the rated impulse"
+normalized = "the qualification firing reaches the rated impulse"
+view_hash = "sha256:d7d0162d17c5547762956bb39377461c86cbcad76eedcdc39b8015be39ed5bd9"
+
+[evidence]
+kind = "test"
+reference = "tests/firing.rs::reaches_the_rated_impulse"
+
+[comments]
+test = "the firing of the flight unit"

@@ -155,6 +155,11 @@ pub struct QueueItem {
     pub current_hash: ViewHash,
     /// Why the target is queued.
     pub state: QueueState,
+    /// Why the evidence the target rests on is not there, for a bind of a
+    /// project of format 2 whose evidence is not imported: it takes a hold,
+    /// an abstain and, on the con side, a dismissal, and no accept or
+    /// resolved. `None` for every other target.
+    pub without_evidence: Option<BlockedReason>,
 }
 
 /// What ends a judgement against a target.
@@ -273,6 +278,40 @@ pub fn derive_queue_records(
     derive_queue_by(view, evidence, reviewer, rule.as_ref(), &order)
 }
 
+/// Every reason `node`, which takes no record, is blocked for: on neither
+/// side first, then a deadline that has passed, then the evidence that is
+/// not there. A bind on veriq evidence of a project of format 1 is blocked
+/// for that alone, as `inka eval` gives it; one of format 2 takes records,
+/// so its deadline is said as any other's.
+fn blocked_reasons(
+    node: &crate::view::ViewNode,
+    neither_side: bool,
+    resolution: Resolution,
+    order: &PhaseOrder,
+) -> Result<Vec<BlockedReason>, EvalError> {
+    let mut reasons = Vec::new();
+    if neither_side {
+        reasons.push(BlockedReason::OnNeitherSide);
+    }
+    match resolution {
+        Resolution::Blocked(reason @ BlockedReason::VeriqNotEvaluated) => {
+            reasons.push(reason);
+        }
+        Resolution::Blocked(reason) | Resolution::WithoutEvidence(reason) => {
+            if let Some(until) = expired_deadline(node, order)? {
+                reasons.push(BlockedReason::UntilExpired { until });
+            }
+            reasons.push(reason);
+        }
+        Resolution::Hashable(_) => {
+            if let Some(until) = expired_deadline(node, order)? {
+                reasons.push(BlockedReason::UntilExpired { until });
+            }
+        }
+    }
+    Ok(reasons)
+}
+
 fn derive_queue_by(
     view: &ArgumentView,
     evidence: &EvidenceSet,
@@ -286,124 +325,130 @@ fn derive_queue_by(
         // on neither side, and one without a hash, with every reason it is
         // blocked for.
         let neither_side = view.format == Format::V2 && node.side.is_none();
-        let resolution = interface_hash(node, evidence)?;
+        let resolution = interface_hash(node, evidence, view.format)?;
         if neither_side || matches!(resolution, Resolution::Blocked(_)) {
-            let mut reasons = Vec::new();
-            if neither_side {
-                reasons.push(BlockedReason::OnNeitherSide);
-            }
-            match resolution {
-                // As `inka eval` gives them: a bind on veriq evidence is
-                // blocked for that alone; one on test evidence that is not
-                // there, for a deadline that has passed too, first.
-                Resolution::Blocked(reason @ BlockedReason::VeriqNotEvaluated) => {
-                    reasons.push(reason);
-                }
-                Resolution::Blocked(reason) => {
-                    if let Some(until) = expired_deadline(node, order)? {
-                        reasons.push(BlockedReason::UntilExpired { until });
-                    }
-                    reasons.push(reason);
-                }
-                Resolution::Hashable(_) => {
-                    if let Some(until) = expired_deadline(node, order)? {
-                        reasons.push(BlockedReason::UntilExpired { until });
-                    }
-                }
-            }
             // A target without a hash takes no record, and a hold on it is
             // in force all the same: it is shown, not offered.
             queue.blocked.push(BlockedItem {
                 id: node.id.clone(),
                 mode: node.mode,
-                reasons,
+                reasons: blocked_reasons(node, neither_side, resolution, order)?,
                 held_by: rule.held_by(node),
             });
             continue;
         }
-        match resolution {
+        // A bind of format 2 whose evidence is not imported is hashed with
+        // its reference: a target like any other, which says why its
+        // evidence is not there.
+        let (interface, without_evidence) = match resolution {
             Resolution::Blocked(_) => unreachable!("a node without a hash is blocked above"),
-            Resolution::Hashable(interface) => {
-                let current_hash = LocalView::of_node(view, node, interface)?.view_hash();
-                match rule.standing(node, current_hash)? {
-                    Standing::Satisfied {
-                        approvers,
-                        sessions,
-                    } => {
-                        // Whether one of the approvals is the reviewer's own
-                        // is asked of the identity of the session; the names
-                        // of all who approved are for showing.
-                        if let Some(reviewer) = reviewer
-                            && sessions
-                                .iter()
-                                .all(|approver| !rule.same_name(approver, reviewer))
-                        {
-                            queue.push_item(
-                                node,
-                                current_hash,
-                                QueueState::ApprovedByOthers { approvers },
-                            );
-                        }
-                    }
-                    Standing::Missing => {
-                        queue.push_item(node, current_hash, QueueState::Missing);
-                    }
-                    Standing::Stale { approvers } => {
-                        queue.push_item(node, current_hash, QueueState::Stale { approvers });
-                    }
-                    // The deadline first: past it no approval would count,
-                    // also once the hold is released, so the target is not
-                    // offered. It is blocked, and says who holds it.
-                    Standing::Stopped {
-                        by,
-                        expired: Some(until),
-                        ..
-                    } => queue.blocked.push(BlockedItem {
-                        id: node.id.clone(),
-                        mode: node.mode,
-                        reasons: vec![BlockedReason::UntilExpired { until }],
-                        held_by: by,
-                    }),
-                    Standing::Stopped { by, ended_by, .. } => {
-                        let state = match ended_by {
-                            EndedBy::EditOrRetraction => QueueState::Declined {
-                                by,
-                                undecided: reviewer.is_some_and(|reviewer| {
-                                    !rule.judged(node, current_hash, reviewer)
-                                }),
-                            },
-                            // A target on hold stays with a reviewer who
-                            // has neither released nor abstained on each
-                            // hold in force on it.
-                            EndedBy::Release => QueueState::OnHold {
-                                by,
-                                undecided: reviewer.is_some_and(|reviewer| {
-                                    rule.holds_to_deal_with(node, reviewer)
-                                }),
-                            },
-                        };
-                        queue.push_item(node, current_hash, state);
-                    }
-                    Standing::Expired { until } => queue.blocked.push(BlockedItem {
-                        id: node.id.clone(),
-                        mode: node.mode,
-                        reasons: vec![BlockedReason::UntilExpired { until }],
-                        held_by: Vec::new(),
-                    }),
+            Resolution::Hashable(interface) => (interface, None),
+            Resolution::WithoutEvidence(reason) => (None, Some(reason)),
+        };
+        // What blocks it is said first, then the evidence that is not
+        // there. A bind on veriq evidence too: it takes records, so its
+        // deadline is what takes them away, and past it a dismissal no
+        // longer counts. `inka eval` gives the two in the same order.
+        let blocked_for = |first: BlockedReason| -> Vec<BlockedReason> {
+            match &without_evidence {
+                Some(reason) => vec![first, reason.clone()],
+                None => vec![first],
+            }
+        };
+        let current_hash = LocalView::of_node(view, node, interface)?.view_hash();
+        match rule.standing(node, current_hash)? {
+            Standing::Satisfied {
+                approvers,
+                sessions,
+            } => {
+                // Whether one of the approvals is the reviewer's own
+                // is asked of the identity of the session; the names
+                // of all who approved are for showing.
+                if let Some(reviewer) = reviewer
+                    && sessions
+                        .iter()
+                        .all(|approver| !rule.same_name(approver, reviewer))
+                {
+                    queue.push_item(
+                        node,
+                        current_hash,
+                        QueueState::ApprovedByOthers { approvers },
+                        without_evidence.clone(),
+                    );
                 }
             }
+            Standing::Missing => {
+                queue.push_item(
+                    node,
+                    current_hash,
+                    QueueState::Missing,
+                    without_evidence.clone(),
+                );
+            }
+            Standing::Stale { approvers } => {
+                queue.push_item(
+                    node,
+                    current_hash,
+                    QueueState::Stale { approvers },
+                    without_evidence.clone(),
+                );
+            }
+            // The deadline first: past it no approval would count,
+            // also once the hold is released, so the target is not
+            // offered. It is blocked, and says who holds it.
+            Standing::Stopped {
+                by,
+                expired: Some(until),
+                ..
+            } => queue.blocked.push(BlockedItem {
+                id: node.id.clone(),
+                mode: node.mode,
+                reasons: blocked_for(BlockedReason::UntilExpired { until }),
+                held_by: by,
+            }),
+            Standing::Stopped { by, ended_by, .. } => {
+                let state = match ended_by {
+                    EndedBy::EditOrRetraction => QueueState::Declined {
+                        by,
+                        undecided: reviewer
+                            .is_some_and(|reviewer| !rule.judged(node, current_hash, reviewer)),
+                    },
+                    // A target on hold stays with a reviewer who
+                    // has neither released nor abstained on each
+                    // hold in force on it.
+                    EndedBy::Release => QueueState::OnHold {
+                        by,
+                        undecided: reviewer
+                            .is_some_and(|reviewer| rule.holds_to_deal_with(node, reviewer)),
+                    },
+                };
+                queue.push_item(node, current_hash, state, without_evidence.clone());
+            }
+            Standing::Expired { until } => queue.blocked.push(BlockedItem {
+                id: node.id.clone(),
+                mode: node.mode,
+                reasons: blocked_for(BlockedReason::UntilExpired { until }),
+                held_by: Vec::new(),
+            }),
         }
     }
     Ok(queue)
 }
 
 impl ReviewQueue {
-    fn push_item(&mut self, node: &ViewNode, current_hash: ViewHash, state: QueueState) {
+    fn push_item(
+        &mut self,
+        node: &ViewNode,
+        current_hash: ViewHash,
+        state: QueueState,
+        without_evidence: Option<BlockedReason>,
+    ) {
         self.items.push(QueueItem {
             id: node.id.clone(),
             mode: node.mode,
             current_hash,
             state,
+            without_evidence,
         });
     }
 }
@@ -470,13 +515,45 @@ fn listed_by(node: &ViewNode) -> impl Iterator<Item = &str> {
 /// Whether a node's current hash can be computed, and with which interface.
 enum Resolution {
     Hashable(Option<InterfaceHash>),
+    /// A bind of a project of format 2 whose evidence is not imported, for
+    /// the reason given: hashed with its reference, it takes a hold, an
+    /// abstain and a dismissal, and no approval.
+    WithoutEvidence(BlockedReason),
     Blocked(BlockedReason),
 }
 
 /// Resolves the interface hash a node's view hash folds in, mirroring how
-/// evaluation treats binds: delivered test evidence hashes, anything else is
-/// blocked rather than guessed.
-fn interface_hash(node: &ViewNode, evidence: &EvidenceSet) -> Result<Resolution, EvalError> {
+/// evaluation treats binds: delivered test evidence hashes; anything else is
+/// hashed with its reference in a project of format 2, and blocked rather
+/// than guessed in a project of format 1.
+fn interface_hash(
+    node: &ViewNode,
+    evidence: &EvidenceSet,
+    format: Format,
+) -> Result<Resolution, EvalError> {
+    Ok(match plain_interface_hash(node, evidence)? {
+        Resolution::Blocked(reason) if format == Format::V2 => Resolution::WithoutEvidence(reason),
+        resolution => resolution,
+    })
+}
+
+/// Why the evidence of `node`, a bind of a project of format 2, is not
+/// there; `None` for a node whose evidence is imported, for a node that is
+/// not a bind, and for every node of a project of format 1.
+pub(crate) fn without_evidence(
+    view: &ArgumentView,
+    node: &ViewNode,
+    evidence: &EvidenceSet,
+) -> Option<BlockedReason> {
+    match interface_hash(node, evidence, view.format) {
+        Ok(Resolution::WithoutEvidence(reason)) => Some(reason),
+        _ => None,
+    }
+}
+
+/// [`interface_hash`] as format 1 reads it: evidence that is not there
+/// blocks the node.
+fn plain_interface_hash(node: &ViewNode, evidence: &EvidenceSet) -> Result<Resolution, EvalError> {
     if node.mode != Mode::Bind {
         return Ok(Resolution::Hashable(None));
     }
@@ -939,6 +1016,24 @@ pub enum DecideError {
     Store(#[from] StoreError),
 }
 
+/// The words of a reason a target is blocked for, as every front end says
+/// it: `inka eval`, `inka review --list` and the page.
+#[must_use]
+pub fn blocked_words(reason: &BlockedReason) -> String {
+    match reason {
+        BlockedReason::MissingEvidence { target } => {
+            format!("no imported test evidence provides `{target}`")
+        }
+        BlockedReason::VeriqNotEvaluated => "veriq evidence is not evaluated yet".to_owned(),
+        BlockedReason::UntilExpired { until } => {
+            format!("approvals no longer count: the current phase is past until:{until}")
+        }
+        BlockedReason::OnNeitherSide => {
+            "no objective reaches it, so it is on neither side and takes no record".to_owned()
+        }
+    }
+}
+
 fn unhashable(id: &str, reason: &BlockedReason) -> String {
     match reason {
         BlockedReason::VeriqNotEvaluated => {
@@ -981,8 +1076,10 @@ pub(crate) fn current_local<'a>(
     node: &'a ViewNode,
     evidence: &EvidenceSet,
 ) -> Result<LocalView<'a>, DecideError> {
-    let interface = match interface_hash(node, evidence).map_err(local_view_error)? {
+    let interface = match interface_hash(node, evidence, view.format).map_err(local_view_error)? {
         Resolution::Hashable(interface) => interface,
+        // Hashed with its reference.
+        Resolution::WithoutEvidence(_) => None,
         Resolution::Blocked(reason) => {
             return Err(DecideError::Unhashable {
                 id: node.id.clone(),
@@ -1186,6 +1283,7 @@ fn judge<S: Storage>(
             .into());
         }
         Operation::Abstain { .. }
+        | Operation::Dismiss { .. }
         | Operation::AbstainOnHold { .. }
         | Operation::Release { .. }
         | Operation::Reattach { .. }
@@ -1762,6 +1860,7 @@ mod tests {
                 state: QueueState::ApprovedByOthers {
                     approvers: vec!["abe".to_owned(), "iwata".to_owned()],
                 },
+                without_evidence: None,
             }
         );
     }
@@ -2041,17 +2140,20 @@ mod tests {
             ]
         );
         assert_eq!(reasons("given"), [BlockedReason::OnNeitherSide, expired()]);
+        // A bind on veriq evidence takes records in format 2: its deadline
+        // is what takes them away, and is said before the evidence.
         assert_eq!(
             reasons("orphan_calc"),
             [
                 BlockedReason::OnNeitherSide,
+                expired(),
                 BlockedReason::VeriqNotEvaluated
             ]
         );
     }
 
     #[test]
-    fn a_veriq_bind_past_its_until_is_blocked_as_not_evaluated_alone() {
+    fn a_veriq_bind_past_its_until_is_blocked_for_its_deadline_then_its_evidence() {
         // Arrange: a bind on veriq evidence, on the pro side, past until:M1.
         let mut calc = node("calc", Mode::Bind, "verified by calc", &[]);
         calc.evidence = Some(Evidence {
@@ -2070,9 +2172,18 @@ mod tests {
         let queue = derive_queue(&view, &phases("M2"), &[], &EvidenceSet::default(), None)
             .expect("the queue derives");
 
-        // Assert: as `inka eval` gives it, which does not judge the
-        // deadline of a bind on veriq evidence.
-        assert_eq!(queue.blocked[0].reasons, [BlockedReason::VeriqNotEvaluated]);
+        // Assert: a bind on veriq evidence takes records in format 2, so
+        // its deadline is what blocks it, said first, then the evidence.
+        // `inka eval` gives the two in the same order.
+        assert_eq!(
+            queue.blocked[0].reasons,
+            [
+                BlockedReason::UntilExpired {
+                    until: "M1".to_owned(),
+                },
+                BlockedReason::VeriqNotEvaluated
+            ]
+        );
     }
 
     #[test]

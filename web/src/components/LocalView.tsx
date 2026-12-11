@@ -35,8 +35,8 @@ import type { ReactNode } from 'react'
 
 import type { ChildrenContent } from '../generated/ChildrenContent'
 import type { NodeData } from '../generated/NodeData'
-import { isFormat2 } from '../model/format2'
-import { childStatusDetail, reviewDetailLines, statusDetail } from '../model/wording'
+import { EVIDENCE_NOT_THERE, isFormat2 } from '../model/format2'
+import { blockedReason, childStatusDetail, reviewDetailLines, statusDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
 import { Description } from './Description'
 import { ReviewBadge, StatusBadge } from './StatusBadge'
@@ -73,6 +73,8 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
         ) : null}
         <StatusBadge status={node.status} format2={format2} />
         {review ? <ReviewBadge state={review} format2={format2} /> : null}
+        {/* A bind whose evidence is not there says so as a state of its own. */}
+        {node.without_evidence ? <span className="pill pill--without-evidence">{EVIDENCE_NOT_THERE}</span> : null}
         <span className="local__namespace">{neutralize(node.namespace)}</span>
       </header>
       <ul className="local__details">
@@ -82,6 +84,7 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
         {review
           ? reviewDetailLines(review).map((line) => <li key={`review ${line}`}>{neutralize(line)}</li>)
           : null}
+        {node.without_evidence ? <li>{neutralize(blockedReason(node.without_evidence))}</li> : null}
       </ul>
 
       <section className="local__contract" aria-label="Contract content">

@@ -1244,6 +1244,11 @@ fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) 
     Ok(())
 }
 
+/// The state a bind of a project of format 2 whose evidence is not imported
+/// is in, beside its place in the queue: it takes a hold, an abstain and, on
+/// the con side, a dismissal, and no accept or resolved.
+const EVIDENCE_NOT_THERE: &str = "evidence not there";
+
 /// One line of a section: the target, and what its state adds to the heading;
 /// the lines of `more` follow it, under the detail: one for each further
 /// reason a blocked target is blocked for.
@@ -1336,15 +1341,29 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         .filter(|item| Group::of(&item.state) == group)
         // The prelude lists what the walk will not prompt on.
         .filter(|item| !(prelude && item.state.takes_decision()))
-        .map(|item| Row {
-            target: screen.target(item.mode, &item.id),
-            detail: state_detail(&item.state).map(|detail| match &item.state {
+        .map(|item| {
+            let detail = state_detail(&item.state).map(|detail| match &item.state {
                 QueueState::Declined { .. } if prelude => {
                     format!("{detail} ({DECLINE_ENDS})")
                 }
                 _ => detail,
-            }),
-            more: Vec::new(),
+            });
+            // A bind whose evidence is not there says so, and why, on a line
+            // of its own.
+            let evidence = item
+                .without_evidence
+                .as_ref()
+                .map(|reason| format!("{EVIDENCE_NOT_THERE}: {}", blocked_line(reason)));
+            let (detail, more) = match (detail, evidence) {
+                (Some(detail), Some(evidence)) => (Some(detail), vec![evidence]),
+                (None, evidence) => (evidence, Vec::new()),
+                (detail, None) => (detail, Vec::new()),
+            };
+            Row {
+                target: screen.target(item.mode, &item.id),
+                detail,
+                more,
+            }
         })
         .collect()
 }
@@ -1376,6 +1395,7 @@ fn write_target(
         state: group.name(Format::V1),
         group,
         detail: state_detail(&item.state),
+        without_evidence: None,
     };
     write_shown(
         node,
@@ -1399,6 +1419,9 @@ struct Heading {
     group: Group,
     /// What the state says beyond its name.
     detail: Option<String>,
+    /// Why the evidence of a bind of a project of format 2 is not there:
+    /// said as a state of its own after the queue's, with why under it.
+    without_evidence: Option<BlockedReason>,
 }
 
 /// [`write_target`] under the heading given.
@@ -1421,8 +1444,19 @@ fn write_shown(
             rule.apply_to("──")
         )
     });
+    // A bind whose evidence is not there says so as a state of its own.
+    let evidence = heading
+        .without_evidence
+        .as_ref()
+        .map_or_else(String::new, |_| {
+            format!(
+                "{} {} ",
+                rule.apply_to("──"),
+                screen.group(Group::Blocked).apply_to(EVIDENCE_NOT_THERE)
+            )
+        });
     let header = format!(
-        "{} [{position}/{total}] {} {} {side}{} ",
+        "{} [{position}/{total}] {} {} {side}{} {evidence}",
         rule.apply_to("──"),
         screen.target(node.mode, &node.id),
         rule.apply_to("──"),
@@ -1432,6 +1466,13 @@ fn write_shown(
     writeln!(out, "\n{header}{}", rule.apply_to("─".repeat(fill)))?;
     if let Some(detail) = &heading.detail {
         writeln!(out, "   {}", screen.group(group).apply_to(detail))?;
+    }
+    if let Some(reason) = &heading.without_evidence {
+        writeln!(
+            out,
+            "   {}",
+            screen.group(Group::Blocked).apply_to(blocked_line(reason))
+        )?;
     }
     writeln!(out)?;
 
@@ -2471,6 +2512,7 @@ fiat leaf {
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
             state: QueueState::Missing,
+            without_evidence: None,
         };
         let view = ArgumentView {
             nodes: vec![node.clone()],
@@ -2538,6 +2580,7 @@ fiat leaf {
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
             state: QueueState::Missing,
+            without_evidence: None,
         };
         let mut out = Vec::new();
         write_target(node, &item, 1, 1, view, &Statuses::new(), PLAIN, &mut out)
@@ -2629,6 +2672,7 @@ fiat leaf {
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
             state: QueueState::Missing,
+            without_evidence: None,
         };
         let view = ArgumentView {
             nodes: vec![node.clone()],
@@ -6174,6 +6218,97 @@ fiat leaf {
                  count: the current phase is past until:M0\n  no imported test evidence provides \
                  `{test}`\n"
             )),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_pro_side_bind_without_its_evidence_takes_a_hold_or_an_abstain_and_no_accept_in_the_walk() {
+        // Arrange: the root rests on a bind whose evidence is not imported.
+        let argument = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: shown\n}\n\n\
+             bind shown {\n    ```\n    a test shows it\n    ```\n    test: \"t::shown\"\n}\n";
+        let dir = project_of_format_2(argument);
+
+        // Act: at the bind, try an accept and a dismissal, then place a
+        // hold, and leave.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"a\ni\nh\nnot shown yet\nq\n",
+            &mut tick,
+        );
+
+        // Assert: neither an accept nor a dismissal is offered or taken;
+        // the hold is recorded.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains("bind:shown ── pro ── unapproved ── evidence not there"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit > "),
+            "{transcript}"
+        );
+        let at_the_bind = transcript
+            .split("objective:root")
+            .next()
+            .expect("the bind comes first");
+        assert!(!at_the_bind.contains("[a]ccept"), "{transcript}");
+        assert!(!transcript.contains("d[i]smiss"), "{transcript}");
+        assert_eq!(
+            transcript.matches("please answer h, b, d, s or q").count(),
+            2,
+            "{transcript}"
+        );
+        assert_eq!(labels_of(dir.path(), "alice"), ["hold"], "{transcript}");
+
+        // And an abstain, by another reviewer.
+        let (outcome, transcript, err) = run_session("bob", dir.path(), b"b\n\nq\n", &mut tick);
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert_eq!(labels_of(dir.path(), "bob"), ["abstain"], "{transcript}");
+    }
+
+    #[test]
+    fn a_counterclaim_without_its_evidence_is_said_so_and_takes_a_dismissal_in_the_walk() {
+        // Arrange: the root is argued against by a bind whose evidence is
+        // not imported.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: contrary\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             bind contrary {\n    ```\n    a test shows the contrary\n    ```\n    test: \"t::contrary\"\n}\n",
+        );
+
+        // Act: the session registers it, with a hold of alice's own; skip
+        // the leaf; then, at the bind, change the decision to a dismissal,
+        // with a reason, and leave.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"s\nc\ni\nthe evidence cannot be gathered\nq\n",
+            &mut tick,
+        );
+
+        // Assert: the header says its evidence is not there, and why; the
+        // judgements offered are those it takes, with d[i]smiss; the
+        // dismissal is recorded after the registration hold.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains("bind:contrary ── con ── on hold ── evidence not there"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("   no imported test evidence provides `t::contrary`\n"),
+            "{transcript}"
+        );
+        assert!(
+            transcript
+                .contains("place [h]old  a[b]stain  d[i]smiss  answer [d]efeater  [s]kip  [q]uit"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("[r]esolved"), "{transcript}");
+        assert_eq!(
+            labels_of(dir.path(), "alice"),
+            ["hold", "dismiss"],
             "{transcript}"
         );
     }

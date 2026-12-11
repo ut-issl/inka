@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use inka_core::hash::{ChildContract, InterfaceHash, LocalView};
 use inka_core::manifest::Format;
 use inka_core::normalize;
-use inka_core::view::{Deadline, Mode, NodeComments, Property};
+use inka_core::view::{Deadline, EvidenceKind, Mode, NodeComments, Property};
 use serde::Deserialize;
 
 mod common;
@@ -39,11 +39,22 @@ struct Vector {
     defeaters: Vec<Entry>,
     /// The evidence interface hash; bind vectors only.
     interface_hash: Option<String>,
+    /// The reference of evidence that is not imported, in place of an
+    /// interface hash; bind vectors only.
+    evidence: Option<Reference>,
     #[serde(default)]
     annotations: Annotations,
     #[serde(default)]
     comments: Comments,
     view_hash: String,
+}
+
+/// The reference of a bind's evidence: its kind and its string.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    kind: String,
+    reference: String,
 }
 
 /// One list entry: the listed node's contract text and the comment on the
@@ -173,11 +184,27 @@ fn local_view<'a>(
             );
             if vector.kind == Kind::Fiat {
                 LocalView::fiat(&vector.description, deadline)
+            } else if let Some(evidence) = &vector.evidence {
+                assert!(
+                    vector.interface_hash.is_none(),
+                    "a bind vector records an interface hash or a reference, not both"
+                );
+                let kind = match evidence.kind.as_str() {
+                    "test" => EvidenceKind::Test,
+                    "veriq" => EvidenceKind::Veriq,
+                    other => panic!("`{other}` is not a kind of evidence"),
+                };
+                LocalView::bind_without_evidence(
+                    &vector.description,
+                    deadline,
+                    kind,
+                    &evidence.reference,
+                )
             } else {
                 let interface: InterfaceHash = vector
                     .interface_hash
                     .as_deref()
-                    .expect("a bind vector records an interface hash")
+                    .expect("a bind vector records an interface hash or a reference")
                     .parse()
                     .expect("a recorded interface hash should be a `sha256:<hex>` digest");
                 LocalView::bind(&vector.description, deadline, interface)

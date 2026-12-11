@@ -4,4 +4,4 @@
  * What a node takes as a judgement: the situation the words of a review
  * follow (`web-ui.md`, Words).
  */
-export type Situation = "pro" | "con_without_shape" | "con_with_shape";
+export type Situation = "pro" | "con_without_shape" | "con_with_shape" | "pro_without_evidence" | "con_without_evidence";

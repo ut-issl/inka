@@ -34,6 +34,7 @@
 | 2 | Place hold | `<node> --hold --comment <text>` |
 | 2 | ノードへの Abstain | `<node> --abstain [--comment <text>]` |
 | 2 | hold への Abstain | `--abstain --on <hold> [--comment <text>]` |
+| 2 | Dismiss | `<node> --dismiss --comment <text>` |
 | 2 | Release hold | `--release <hold> --comment <text>` |
 | 2 | Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
 
@@ -53,7 +54,17 @@
 - ラベルは、ノードの立場と別には選べない。反対の立場のノードへの `--accept` と、賛成の立場のノードへの
   `--resolved` は拒否する。メッセージは、ノードがどちらの立場にあるかと、その立場のノードが受け取る
   フラグを示す。
-- 規則が求めるコメントは、引数の解析ではなく規則が求める。`--comment` のない `--hold` と `--release` は、
+- 証拠がない bind(取り込んだテストの証拠のどれもそのテストを持たない、または veriq の証拠がまだ評価されて
+  いない bind)は、`--hold` と `--abstain` を受け取り、反対の立場では `--dismiss` も受け取る(`spec.md` の
+  「立場」)。その bind の立場に合う承認のフラグ(賛成の立場では `--accept`、反対の立場では `--resolved`)は、
+  証拠がない理由を示して拒否する。`` `shown` takes no accept now: no imported test evidence provides
+  `t::shown` `` である。もう一方のフラグは、ほかのノードと同じく、まず立場について拒否する。ほかのノードへの
+  `--dismiss` は、dismiss が何のためのものかと、そのノードがそうした bind でない理由を示して拒否する。
+  `` `shown` cannot be dismissed: a dismissal sets aside a bind of the con side whose evidence is not
+  imported, and `shown` is on the pro side `` である。理由は `is no bind` や `has its evidence` のことも
+  ある。
+- 規則が求めるコメントは、引数の解析ではなく規則が求める。`--comment` のない `--hold`、`--release`、
+  `--dismiss` は、
   ほかの拒否と同じく、規則の文で拒否し、終了コード 1 で終了する。承認者がすでに判断した対象への
   さらなるレコードも同じである。判断は変更でき、その理由は残る。
 
@@ -131,12 +142,10 @@
   `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it `` である。
   レコードが読めないときは、どの defeater が登録されているかがわからない。その場合、check は、ストアの
   何が問題かを示して失敗する。
-- `inka check` は、テストの証拠が取り込まれていない bind が、反対の立場にあるか、`defeaters:` に
-  並べられているとき(`spec.md` の「立場」)、そのブロックの位置でエラーにする。この bind には
-  レコードを書けないので、登録する defeater としては名前を示さない。エラーは bind とテストの名前を
-  示し、証拠を届けるか、ブロックを `fiat` として書くように伝える。`inka eval` と `inka review` は、
-  登録されていない defeater のときと同じく、このエラーでは止まらない。その bind は、確立していない
-  ものとして報告し、blocked として一覧する。
+- 証拠がない bind は、どちらの立場でも `check` のエラーではない(`spec.md` の「立場」)。参照で
+  ハッシュされるので、セッションはほかの defeater と同じくそれを登録し、登録されていなければ
+  `inka check` がその名前を示す。`inka eval` は、賛成の立場のものを確立していないと報告し、反対の
+  立場のものを、dismiss されるか、証拠が決着をつけるまで成り立つと報告する。
 
 ### 全体の結果を不合格にしている hold を最初に表示する
 
@@ -177,8 +186,19 @@
   立場は言葉で示し、色はそれを繰り返すだけである。状態はキューの状態で、`web-ui.md` の名前で示す。
   unapproved、changed since accepted、approved by others、on hold である。`inka review --list` の節の
   見出しも同じ名前を使う。フォーマット 1 のプロジェクトでは、以前の文面への承認を引き続き stale と呼ぶ。
+- 形式 2 の bind は、証拠がないことだけでは blocked にならない。ほかの点で判断できる bind(立場があり、
+  `until:` を過ぎていない bind)は、ほかと同じ対象であり、見出しは状態のあとにそのことを示す。
+  `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` である。見出しの下の 1 行が、
+  blocked の理由と同じ言葉で、その理由を示す。`` no imported test evidence provides `t::contrary` `` である。
+  `inka review --list` も、対象の行の下に同じことを示す。`` evidence not there: no imported test evidence
+  provides `t::contrary` `` である。
 - blocked の対象は、`inka review --list` と walk の冒頭の一覧に、blocked になっている理由をすべて、最初の
-  理由の下に 1 行に 1 つずつ、`inka eval` と同じ順で示し、最後の理由のあとに hold を記録した人を示す。
+  理由の下に 1 行に 1 つずつ、どちらの立場でもないことを先に、そのあとを `inka eval` と同じ順(過ぎた期限、証拠)で示し、
+  最後の理由のあとに hold を記録した人を示す。形式 2 の veriq の証拠による bind も、ほかと同じく、期限を
+  証拠より先に示す。その bind はレコードを受け取るので、それを取り上げるのは期限だからである。
+  期限を過ぎると、その bind への dismiss は数えられなくなる。`inka eval` も、この 2 つを同じ順で示す。
+  形式 1 のプロジェクトでは、veriq の証拠による bind は、証拠の理由だけで blocked になり、`inka eval` はその期限を
+  示さない。
   `--all` の walk には冒頭の一覧がなく、blocked の対象は walk しないので、そこには理由を示さない。理由は
   `inka review --list` が示す。手順 5 で blocked と分かった対象は、どちらの場合も、理由とともに、いまは
   判断できないと示す。
@@ -231,6 +251,7 @@
 | Raise defeater | `raise [d]efeater` | `d` |
 | Answer defeater | `answer [d]efeater` | `d` |
 | Turn into defeater | `[t]urn into defeater` | `t` |
+| Dismiss | `d[i]smiss` | `i` |
 | (次へ進む) | `[s]kip` | `s` |
 | (セッションを終える) | `[q]uit` | `q` |
 
@@ -240,8 +261,15 @@
 | 賛成の立場のノード | `[a]ccept`、`place [h]old`、`a[b]stain`、`raise [d]efeater` |
 | 反対の立場で、何も並べておらず、bind でもないノード | `place [h]old`、`a[b]stain`、`answer [d]efeater` |
 | 反対の立場で、何かを並べているノード、または bind | `mark [r]esolved`、`[n]ot resolved`、`a[b]stain`、`answer [d]efeater` |
+| 賛成の立場で、証拠がない bind | `place [h]old`、`a[b]stain`、`raise [d]efeater` |
+| 反対の立場で、証拠がない bind | `place [h]old`、`a[b]stain`、`d[i]smiss`、`answer [d]efeater` |
 | ノードに適用されている hold | `re[l]ease hold`、`a[b]stain`、`[t]urn into defeater` |
 | レビューする人が現在の内容をすでに判断した対象 | `[c]hange decision` と、`raise [d]efeater` か `answer [d]efeater` |
+
+証拠がない bind では、その立場の、証拠がない bind の行が、その立場のほかのノードの行の代わりになる。
+立場によらない行は、ほかのノードと同じく当てはまる。レビューする人が現在の内容をすでに判断した bind
+(`--all` で辿る、dismiss した bind を含む)は、まず `[c]hange decision` を表示し、Change decision は
+その bind の行の言葉を表示する。
 
 選択肢を表示するプロンプトでは、どれも最後に `[s]kip` と `[q]uit` が続く。たとえば
 `[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >` である。
@@ -257,6 +285,8 @@
   答えなしで終わったプロンプトについては、何も記録しない。
 
 - Not resolved は hold を記録する。Place hold も同じである。どちらも理由を尋ねる。
+- Dismiss は、hold と同じくすぐに `dismiss` を記録し、理由を尋ねる。`a dismissal must say why` である。
+  dismiss が数えられるのは、ノードに適用されている hold がなくなってからである。
 - レビューする人が現在の内容をすでに判断した対象は、その判断とともに表示する。
   `your judgement: accept` である。選べるのは Change decision で、ノードの場面の言葉を表示し、理由を
   尋ねる。
@@ -338,7 +368,7 @@
 - `--all` がなければ、辿るのは、レビューする人の判断をまだ受け付ける対象である。未承認、承認後に変更あり、ほかの人が
   承認したもの、そして hold があって、その hold をレビューする人が解除も abstain もしていないものである。
 - `inka review --all` は、レコードを書けるすべてのノードを、レビューの順に辿る。レビューする人がすでに
-  判断したものも含む。blocked の対象(証拠がない、または期限を過ぎた対象)は含まない。
+  判断したものも含む。blocked の対象(期限を過ぎた対象、またはどちらの立場でもない対象)は含まない。
   セッションの途中で blocked になった対象も、判断を尋ねない。レビューする人のキューにない対象は、そのノードのステータスの下に表示する。
   このフラグを受け取るのは形式 2 のプロジェクトだけである。
 - `--all` で辿っているあいだに書いた defeater は、辿りはじめたときにはなかった対象である。次に、

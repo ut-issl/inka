@@ -72,12 +72,23 @@ impl Mode {
 }
 
 /// The scheme of a bind block's evidence reference.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "lowercase")]
 pub enum EvidenceKind {
     Veriq,
     Test,
+}
+
+impl EvidenceKind {
+    /// The property the reference is written with, without its colon.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            EvidenceKind::Veriq => "veriq",
+            EvidenceKind::Test => "test",
+        }
+    }
 }
 
 /// A bind block's machine-verifiable evidence target.

@@ -60,7 +60,7 @@ use crate::counting::Counting;
 use crate::evidence::{EvidenceSet, Outcome, TestEvidence};
 use crate::graph::Side;
 use crate::hash::{LocalView, LocalViewError, ViewHash};
-use crate::manifest::PhasesSection;
+use crate::manifest::{Format, PhasesSection};
 use crate::record::{Label, Record};
 use crate::records::Records;
 use crate::review::EndedBy;
@@ -687,6 +687,11 @@ struct EvidenceVerdict {
     fails: bool,
     /// What blame says of evidence that does not match.
     reasons: Vec<BlameReason>,
+    /// The evidence is not there: not imported, or not evaluated. A
+    /// counterclaim that rests on it can still be defeated — by its
+    /// evidence once it is there, or in format 2 by a dismissal — so it is
+    /// not one that nothing could defeat.
+    not_there: bool,
 }
 
 /// The ids a node lists, supporters and defeaters alike.
@@ -718,10 +723,17 @@ fn good_state(side: Option<Side>, own: Own, listed: &[bool]) -> (bool, Vec<Blame
     let mut reasons = own.reasons;
     let condition = if side == Some(Side::Con) {
         let evidence_fails = own.evidence.as_ref().is_some_and(|evidence| evidence.fails);
+        let evidence_not_there = own
+            .evidence
+            .as_ref()
+            .is_some_and(|evidence| evidence.not_there);
         let one_is_enough = listed.contains(&true) || evidence_fails;
         // An or over nothing fails. That is the counterclaim's own cause,
-        // not one of a node it lists: there is none.
-        if !one_is_enough && listed.is_empty() {
+        // not one of a node it lists: there is none. A bind whose evidence
+        // is not there is not such a counterclaim: why its evidence is not
+        // there is among its reasons already, and a dismissal or the
+        // evidence can still defeat it.
+        if !one_is_enough && listed.is_empty() && !evidence_not_there {
             reasons.push(BlameReason::DefeaterStanding);
         }
         // Evidence that does not match is no fault of a counterclaim.
@@ -834,6 +846,13 @@ fn judge(
 /// as both expired and missing its evidence, and an unknown `until:` phase
 /// fails loudly whether or not the evidence has been delivered. veriq
 /// references stay unevaluated.
+///
+/// In a project of format 2 such a bind has a hash all the same, made with
+/// its reference ([`LocalView::bind_without_evidence`]), so what is recorded
+/// on it is read: the holds in force on it, and a dismissal. A bind of the
+/// con side dismissed on that text, with no hold in force on it, is
+/// defeated, as one whose test fails is with a resolved; nothing else is
+/// said of an approval, since none can be recorded on it.
 fn judge_bind(
     view: &ArgumentView,
     node: &ViewNode,
@@ -850,6 +869,7 @@ fn judge_bind(
             matches: false,
             fails: false,
             reasons: Vec::new(),
+            not_there: true,
         }),
     };
     let Some(reference) = node.evidence.as_ref() else {
@@ -860,6 +880,13 @@ fn judge_bind(
         }
         .into());
     };
+    let delivered = match reference.kind {
+        EvidenceKind::Veriq => None,
+        EvidenceKind::Test => evidence.get(&reference.target),
+    };
+    if delivered.is_none() && view.format == Format::V2 {
+        return without_evidence(view, node, reference, rule);
+    }
     match reference.kind {
         EvidenceKind::Veriq => {
             let mut reasons = rule.without_hash(node);
@@ -890,10 +917,65 @@ fn judge_bind(
                         .iter()
                         .any(|reason| matches!(reason, BlameReason::EvidenceFailed { .. })),
                     reasons: evidence_blame,
+                    not_there: false,
                 }),
             })
         }
     }
+}
+
+/// [`judge_bind`] for a bind of a project of format 2 whose evidence is not
+/// imported: judged on the hash made with its reference. Its reasons are the
+/// holds in force on it, a deadline that has passed, then the evidence. A
+/// bind on veriq evidence too: it takes records, so past its deadline a
+/// dismissal of it no longer counts, and the deadline is said before the
+/// evidence, as the queue says it. Format 1 does not say it.
+fn without_evidence(
+    view: &ArgumentView,
+    node: &ViewNode,
+    reference: &crate::view::Evidence,
+    rule: &dyn Rule,
+) -> Result<Own, EvalError> {
+    let hash = LocalView::of_node(view, node, None)?.view_hash();
+    let veriq = reference.kind == EvidenceKind::Veriq;
+    let (dismissed, mut reasons) = match rule.standing(node, hash)? {
+        Standing::Satisfied { .. } => (true, Vec::new()),
+        Standing::Stopped {
+            mut reasons,
+            expired,
+            ..
+        } => {
+            if let Some(until) = expired {
+                reasons.push(BlameReason::UntilExpired { until });
+            }
+            (false, reasons)
+        }
+        Standing::Expired { until } => (false, vec![BlameReason::UntilExpired { until }]),
+        Standing::Stale { .. } | Standing::Missing => (false, Vec::new()),
+    };
+    // A dismissal that counts sets the evidence aside: the bind is blamed
+    // for none, as a con-side bind whose test fails is not.
+    if !dismissed {
+        reasons.push(if veriq {
+            BlameReason::VeriqNotEvaluated
+        } else {
+            BlameReason::MissingEvidence {
+                target: reference.target.clone(),
+            }
+        });
+    }
+    Ok(Own {
+        judgement: dismissed,
+        reasons,
+        // Not read, so it neither matches nor fails; dismissed, it stands
+        // for evidence that fails, which defeats a counterclaim.
+        evidence: Some(EvidenceVerdict {
+            matches: false,
+            fails: dismissed,
+            reasons: Vec::new(),
+            not_there: true,
+        }),
+    })
 }
 
 /// Folds nonpass executions into blame: failures and skipped/cancelled/

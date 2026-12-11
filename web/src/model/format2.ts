@@ -30,13 +30,17 @@ export function isFormat2Page(snapshot: Snapshot): boolean {
 }
 
 /** A judgement a node takes, by what it is recorded as. */
-export type Judgement = 'accept' | 'resolved' | 'hold' | 'not_resolved' | 'abstain'
+export type Judgement = 'accept' | 'resolved' | 'hold' | 'not_resolved' | 'abstain' | 'dismiss'
 
 /** The judgements of each situation, in the order they are offered (`web-ui.md`, Words). */
 export const JUDGEMENTS: Readonly<Record<Situation, readonly Judgement[]>> = {
   pro: ['accept', 'hold', 'abstain'],
   con_without_shape: ['hold', 'abstain'],
   con_with_shape: ['resolved', 'not_resolved', 'abstain'],
+  // A bind whose evidence is not there takes nothing that agrees to it; a
+  // counterclaim of that kind can be dismissed.
+  pro_without_evidence: ['hold', 'abstain'],
+  con_without_evidence: ['hold', 'abstain', 'dismiss'],
 }
 
 /** The name of a judgement, as it is offered. */
@@ -52,13 +56,22 @@ export function judgementName(judgement: Judgement): string {
       return 'Not resolved'
     case 'abstain':
       return 'Abstain'
+    case 'dismiss':
+      return 'Dismiss'
   }
 }
 
-/** Whether a judgement must say why: a hold always does. */
+/** Whether a judgement must say why: a hold and a dismissal always do. */
 export function needsReason(judgement: Judgement): boolean {
-  return judgement === 'hold' || judgement === 'not_resolved'
+  return judgement === 'hold' || judgement === 'not_resolved' || judgement === 'dismiss'
 }
+
+/**
+ * The state of a bind whose evidence is not there, said beside its status
+ * in its heading: it takes a hold, an abstain and, on the con side, a
+ * dismissal, and no accept or resolved.
+ */
+export const EVIDENCE_NOT_THERE = 'Evidence not there'
 
 /** Whether a judgement is an approval, which waits for every hold on the node to be released. */
 export function isApproval(judgement: Judgement): boolean {

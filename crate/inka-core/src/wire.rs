@@ -245,6 +245,14 @@ pub struct NodeData {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub situation: Option<Situation>,
+    /// Why the evidence of a bind of a project of format 2 is not there:
+    /// its evidence is not imported, or is on veriq, which is not evaluated
+    /// yet. Such a bind is hashed with its reference, takes a hold, an
+    /// abstain and, on the con side, a dismissal, and no accept or
+    /// resolved. Left out of the JSON for every other node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub without_evidence: Option<BlockedReason>,
     /// The holds in force on the node, in the order they were recorded:
     /// those placed on it, and those that came to it from a node that is
     /// gone. Left out of the JSON for a project of format 1, which has no
@@ -286,6 +294,12 @@ pub enum Situation {
     /// A node of the con side that lists a supporter or a defeater, or is a
     /// bind: Mark resolved, Not resolved, Abstain.
     ConWithShape,
+    /// A bind of the pro side whose evidence is not there: Place hold,
+    /// Abstain. No accept, until the evidence is.
+    ProWithoutEvidence,
+    /// A bind of the con side whose evidence is not there: Not resolved,
+    /// Abstain, Dismiss. No resolved, until the evidence is.
+    ConWithoutEvidence,
 }
 
 /// What differs between a local view a reviewer approved and the one the
@@ -646,6 +660,10 @@ pub enum DecisionData {
     /// Ends the hold with the record identifier `hold`; it must say why.
     /// Format 2 only.
     Release { hold: String, comment: String },
+    /// Sets aside the target, a bind of the con side whose evidence is not
+    /// imported, because the evidence cannot be gathered; it must say why.
+    /// Format 2 only.
+    Dismiss { comment: String },
     /// Places the hold with the record identifier `hold`, which fails the
     /// overall result, on the target: a new hold there, and a release of
     /// the old one. Format 2 only.
@@ -964,6 +982,10 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), Strin
             comment: Some(comment),
         },
         DecisionData::Abstain { comment, .. } => Operation::Abstain { target, comment },
+        DecisionData::Dismiss { comment } => Operation::Dismiss {
+            target,
+            comment: Some(comment),
+        },
         DecisionData::Reattach { hold, comment } => Operation::Reattach {
             hold: hold_named(&hold)?,
             to: target,
@@ -1077,6 +1099,7 @@ pub(crate) fn snapshot(
             );
             let below = relations.below(index);
             let view_hash = current_hash(view, node, evidence).ok();
+            let without = review::without_evidence(view, node, evidence);
             let blamed_below = below
                 .iter()
                 .filter(|&&below| blame.contains_key(view.nodes[below].id.as_str()))
@@ -1102,8 +1125,9 @@ pub(crate) fn snapshot(
                 local: LocalContent::of(view, node),
                 side: (view.format == Format::V2).then_some(node.side),
                 situation: (view.format == Format::V2 && takes_record.contains(node.id.as_str()))
-                    .then(|| situation_of(node))
+                    .then(|| situation_of(node, without.is_some()))
                     .flatten(),
+                without_evidence: without,
                 holds: (view.format == Format::V2)
                     .then(|| holds_on(&node.id, view_hash, evaluation, reviewed)),
                 view_hash,
@@ -1196,9 +1220,11 @@ fn failing_holds(
 
 /// The judgements `node`, one a record can be made on, takes; `None` for a
 /// node on neither side, which takes none.
-fn situation_of(node: &crate::view::ViewNode) -> Option<Situation> {
+fn situation_of(node: &crate::view::ViewNode, without_evidence: bool) -> Option<Situation> {
     Some(match node.side? {
+        Side::Pro if without_evidence => Situation::ProWithoutEvidence,
         Side::Pro => Situation::Pro,
+        Side::Con if without_evidence => Situation::ConWithoutEvidence,
         Side::Con if review::takes_resolved(node) => Situation::ConWithShape,
         Side::Con => Situation::ConWithoutShape,
     })

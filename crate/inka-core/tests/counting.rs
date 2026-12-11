@@ -1542,20 +1542,20 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
         })
     );
 
-    // Act: the evidence is taken away. The bind has no interface hash, and
-    // so no view hash.
+    // Act: the evidence is taken away. The bind is hashed with its
+    // reference now.
     project.deliver(None);
     assert_eq!(
         project.sent_review("carol", "tested"),
         serde_json::json!({
-            "state": "blocked",
-            "reasons": [{"cause": "missing_evidence", "target": TEST_ID}],
-            "held_by": ["bob"],
+            "state": "on_hold",
+            "by": ["bob"],
+            "undecided": true,
         })
     );
 
-    // Assert: on hold, and missing its evidence — both. The queue cannot
-    // offer it, and says who holds it all the same.
+    // Assert: on hold, and missing its evidence — both. The queue offers it
+    // as on hold, and says why its evidence is not there.
     assert_eq!(
         blamed_for(&project.evaluate(), "tested"),
         [
@@ -1565,50 +1565,44 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
             }
         ]
     );
-    let queue = project.queue(Some("alice"));
-    assert!(
-        queue.items.iter().all(|item| item.id != "tested"),
-        "{queue:?}"
-    );
+    let in_queue = |project: &Project| -> (QueueState, Option<BlockedReason>) {
+        let queue = project.queue(Some("alice"));
+        assert_eq!(queue.blocked, []);
+        let item = queue
+            .items
+            .into_iter()
+            .find(|item| item.id == "tested")
+            .expect("queued");
+        (item.state, item.without_evidence)
+    };
+    let (state, without) = in_queue(&project);
+    assert!(matches!(state, QueueState::OnHold { .. }), "{state:?}");
     assert_eq!(
-        queue.blocked,
-        [BlockedItem {
-            id: "tested".to_owned(),
-            mode: inka_core::view::Mode::Bind,
-            reasons: vec![BlockedReason::MissingEvidence {
-                target: TEST_ID.to_owned()
-            }],
-            held_by: vec!["bob".to_owned()],
-        }]
+        without,
+        Some(BlockedReason::MissingEvidence {
+            target: TEST_ID.to_owned()
+        })
     );
 
     // Act: the bind under the same id now names veriq evidence, which is
     // not evaluated.
     project.write(&bound("veriq: \"margin.verify\""));
 
-    // Assert: the same, for the other way a bind has no hash.
+    // Assert: the same, for the other way a bind's evidence is not there.
     assert_eq!(
         blamed_for(&project.evaluate(), "tested"),
         [on_hold_by_bob, BlameReason::VeriqNotEvaluated]
     );
-    let queue = project.queue(Some("alice"));
-    assert_eq!(
-        queue.blocked,
-        [BlockedItem {
-            id: "tested".to_owned(),
-            mode: inka_core::view::Mode::Bind,
-            reasons: vec![BlockedReason::VeriqNotEvaluated],
-            held_by: vec!["bob".to_owned()],
-        }]
-    );
+    let (state, without) = in_queue(&project);
+    assert!(matches!(state, QueueState::OnHold { .. }), "{state:?}");
+    assert_eq!(without, Some(BlockedReason::VeriqNotEvaluated));
 
-    // A bind nobody holds is blocked with no one named.
+    // A bind nobody holds is offered for a judgement.
     let mut free = Project::new(&bound(&test));
     free.approve("alice", "root");
-    assert_eq!(
-        free.queue(Some("alice")).blocked[0].held_by,
-        [] as [String; 0]
-    );
+    let (state, without) = in_queue(&free);
+    assert_eq!(state, QueueState::Missing);
+    assert!(without.is_some());
 }
 
 // --- A deadline that has passed ---------------------------------------------

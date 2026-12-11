@@ -1,0 +1,26 @@
+# A bind on `veriq:` evidence, which is not evaluated yet: the kind `veriq`
+# and the string of the reference in place of the interface hash, then the
+# assumption list and the defeater entries, as for any bind. The text is
+# that of `bind-defeaters.toml`. The vector has no `interface_hash`: the
+# `[evidence]` table holds the `kind` and the `reference` the layout hashes
+# in its place.
+kind = "bind"
+description = "the propellant margin covers the drag at solar maximum"
+normalized = "the propellant margin covers the drag at solar maximum"
+view_hash = "sha256:9bb949cbedf3f4048716c68e06a895d4a804200cd6149396de9cad7f247fe0c3"
+
+[evidence]
+kind = "veriq"
+reference = "margins/propellant"
+
+[annotations]
+until = "FM"
+
+[comments]
+block = "computed, not measured"
+defeaters = "what the analysis leaves out"
+veriq = "the margin analysis"
+
+[[defeaters]]
+description = "the analysis assumes a constant ballistic coefficient"
+comment = "true only while the panels track the sun"

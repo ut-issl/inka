@@ -77,14 +77,16 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   その structure を並べているノードの局所ビューはそれらを表示しない。そこに引用すると、並べている
   ノードの内容への指摘のように読めてしまう。コメントはその structure 自身の局所ビューで読む。
 - そのノード自身に適用されている hold は、局所ビューとともに、局所ビューから区別して示す。示すのは、
-  記録した人、コメント、hold が記録されたときの文面である。宛先のノードが消えて、現在このノードに
+  記録した人、コメント、hold が記録されたときの文面である。そのとき証拠がなかった bind の文面には、
+  ハッシュに使った参照を、証拠がなかったことを添えて示す。宛先のノードが消えて、現在このノードに
   適用されている hold は、どのノードに記録されたものかを示す。hold は契約内容ではない。
 - レビューする人が以前の文面を承認したノードには、承認した文面からの変更を示す。
 - ビューハッシュに入るものはすべて、ホバーもクリックも入れ子の枠内のスクロールもなしに画面に出ている:
   操作を介してしか読めない契約内容を作らない。唯一の例外は description の正確な字面(Markdown として
   描画すると畳まれる空白と改行)であり、これは description のソースで読む(後述「契約テキスト」節)。
 - ヘッダは対象(`<mode>:<id>`)、その立場(pro か con)、そのステータス(後述「ノードのステータス」節)を
-  示し、キュー内の対象にはレビュー状態も示す。ヘッダの文字は `pro` と `con` のままで、訳さない。`pro` は
+  示し、キュー内の対象にはレビュー状態も示す。証拠がない bind は、ヘッダに Evidence not there と示し、
+  その下に、`inka review` が blocked の理由を示すのと同じ言葉で理由を示す。ヘッダの文字は `pro` と `con` のままで、訳さない。`pro` は
   賛成の立場、`con` は反対の立場である。どの目標からも届かず、立場のないノードには `no side` と示す。
 - 判断の対象のノードの立場は、見落とせないようにする: ヘッダの文字に加えて、反対の立場のノードの局所ビューは、
   賛成の立場のノードの局所ビューと背景が違う。立場ごとに、それぞれの背景色を持つ。Accept、Mark resolved、hold が何を意味するかは立場によって
@@ -145,7 +147,12 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   判断の操作は表示しない。blocked になっている理由はすべて、1 行に 1 つずつ示し、最後の理由のあとに hold を
   記録した人を示す。どちらの立場でもないことを先に示す。これはノードが成り立たない原因ではないので、
   `inka eval` は示さない。そのあとに `inka eval` が示す理由を、その順(期限が過ぎたこと、次に証拠)で示す。
-  ページは理由を、両方の形式で、リスト `reasons` として持つ。
+  形式 2 の veriq の証拠による bind も、期限を先に示す。その bind はレコードを受け取るので、それを取り上げるのは
+  期限だからである。期限を過ぎると、その bind への dismiss は数えられなくなる。`inka eval` も、この 2 つを
+  同じ順で示す。形式 1 では、そうした bind は証拠の理由だけで blocked になる。
+  ページは理由を、両方の形式で、リスト `reasons` として持つ。形式 2 のプロジェクトでは、証拠は対象を
+  blocked にしない。証拠がない bind は、受け取る操作とともに表示する(後述「言葉」節)。ページは、証拠が
+  ない理由を `without_evidence` として持つ。
 - 承認後に変更ありの対象には以前の内容を承認した人を、他者が承認済みの対象には現在の内容を承認した人を、hold の
   ある対象には hold を記録した人を示す。
 - キュー内の任意の対象を直接開くこともできる。キューの順序は推奨であって、強制ではない。レコードを記録
@@ -222,8 +229,13 @@ Hold that fails the overall result と呼ぶ。それぞれを、記録した人
 | 賛成の立場のノード | Accept、Place hold、Abstain、Raise defeater |
 | 反対の立場で、まだ何も並べておらず、bind でもないノード | Place hold、Abstain、Answer defeater |
 | 反対の立場で、supporter か defeater を並べているノード、または bind | Mark resolved、Not resolved、Abstain、Answer defeater |
+| 賛成の立場で、証拠がない bind | Place hold、Abstain、Raise defeater |
+| 反対の立場で、証拠がない bind | Place hold、Abstain、Dismiss、Answer defeater |
 | ノードに適用されている hold | Release hold、Abstain、Turn into defeater |
 | レビューする人が現在の内容に対してすでに判断した対象 | Change decision、および Raise defeater か Answer defeater |
+
+証拠がない bind では、その立場の、証拠がない bind の行が、その立場のほかのノードの行の代わりになる。
+レビューする人が現在の内容をすでに判断した bind は、ほかの対象と同じく Change decision を表示する。
 
 これらは `inka review` の言葉である(`cli.md` の「言葉とキー」)。ノードがどの場面にあるかは core が
 決める。ページは、レコードを記録できるすべてのノードについて、それを持っている。
@@ -234,6 +246,10 @@ Hold that fails the overall result と呼ぶ。それぞれを、記録した人
   1 つが成り立つときである。supporter の 1 つが退けられている、defeater の 1 つが established である、
   bind の証拠が pass していない。
 - Not resolved は hold を、Mark resolved は `resolved` を、Accept は `accept` を記録する。
+- 証拠がない bind は、Accept も Mark resolved も受け取らない。証拠が届くまでは、同意する対象がないから
+  である。そうした bind のうち反対の立場のものでは、Dismiss が、hold と同じくすぐに `dismiss` を記録し、
+  理由を尋ねる。証拠を集められないことを理由に、反論を退けるものである。ノードに適用されている hold が
+  なくなってから、証拠が取り込まれるまでのあいだ、Mark resolved と同じように数える。
 - そのほかの操作の名前は、Change decision、Release hold、Raise defeater(このノードに defeater を書く)、
   Answer defeater(defeater の `defeaters:` に新しい defeater を書く)、Turn into defeater(hold から
   defeater を書き、その hold を解除する)、Reattach hold(宛先を失った hold を、選んだノードに付け直す)

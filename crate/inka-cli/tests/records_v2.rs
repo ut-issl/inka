@@ -1000,7 +1000,7 @@ fn review_lists_a_bind_past_its_until_without_evidence_with_both_reasons_one_to_
 }
 
 #[test]
-fn review_lists_a_held_bind_without_its_evidence_as_blocked_and_on_hold() {
+fn review_lists_a_held_bind_without_its_evidence_as_on_hold_and_says_its_evidence_is_not_there() {
     // Arrange: a bind whose evidence is delivered, held by bob.
     let test = "tests/margin.rs::holds";
     let dir = project_with(&format!(
@@ -1039,15 +1039,18 @@ fn review_lists_a_held_bind_without_its_evidence_as_blocked_and_on_hold() {
     // Act: the evidence is taken away, and with it the bind's hash.
     fs::write(&manifest, without_evidence).expect("writes");
 
-    // Assert: blocked for its evidence, and still said to be on hold.
+    // Assert: still on hold, and said to be without its evidence: it is no
+    // longer blocked, since it takes a hold and an abstain.
     review(dir.path(), "alice")
         .arg("--list")
         .assert()
         .success()
         .stdout(predicate::str::contains(format!(
-            "Blocked (1)\n  bind:tested  no imported test evidence provides `{test}`; on hold by \
-             bob until a release of the hold\n"
+            "On hold (1)\n  bind:tested  by bob (until a release of the hold; neither an \
+             approval nor an edit ends it)\n               evidence not there: no imported test \
+             evidence provides `{test}`\n"
         )))
+        .stdout(predicate::str::contains("Blocked").not())
         .stdout(predicate::str::contains("Declined").not());
     inka()
         .arg("eval")

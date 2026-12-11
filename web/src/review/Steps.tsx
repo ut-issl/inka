@@ -241,7 +241,11 @@ export function Steps({
       return
     }
     const decision: DecisionData =
-      judgement === 'abstain' ? { label: 'abstain', comment, hold: null } : { label: 'decline', comment: comment ?? '' }
+      judgement === 'abstain'
+        ? { label: 'abstain', comment, hold: null }
+        : judgement === 'dismiss'
+          ? { label: 'dismiss', comment: comment ?? '' }
+          : { label: 'decline', comment: comment ?? '' }
     const response = await send(on, decision, judgementName(judgement))
     if (response.outcome === 'recorded') {
       const written = response.records ?? []

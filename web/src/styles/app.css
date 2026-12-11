@@ -154,6 +154,11 @@ a.reference:hover {
   color: var(--state-blocked);
 }
 
+/* A bind of format 2 whose evidence is not there: the hue of a blocked target. */
+.pill--without-evidence {
+  color: var(--state-blocked);
+}
+
 .pill--review-unapproved {
   color: var(--state-unapproved);
 }

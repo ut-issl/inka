@@ -174,19 +174,18 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   - A defeater that a further node comes to list, and one whose lister is
     renamed, is listed by a node no hold names: it is registered again, with
     a further hold.
-- An unfinished counterclaim cannot exist. A bind for which no test evidence
-  is imported has no view hash (see [Hashing](#hashing-v2)), so no record can
-  be made on it: no hold, and no `resolved`. Such a bind is a `check` error
-  when it is on the con side, where it would stop what it hangs from with
-  nothing that could be recorded against it, and when a `defeaters:` list
-  names it, on either side, since every node listed there carries a hold from
-  the moment it exists. A counterclaim, a ground of one or an answer to one
-  that rests on a test that has not been delivered is written as a `fiat`
-  until it has: a fiat is hashed by its text, and can say with `until:` and
-  `promote: bind` that it becomes a bind. A bind whose evidence is imported
-  has a hash whatever its executions say, and is no error. A pro-side bind
-  that no `defeaters:` list names is not an error either: eval says it is not
-  established.
+- A bind whose evidence is not imported — no imported test evidence provides
+  its test, or its veriq evidence is not evaluated — is hashed with its
+  reference in place of its interface (see [Hashing](#hashing-v2)), so records
+  can be made on it as on any other node. It takes a hold and an abstain, on
+  either side, so it is registered as a defeater like any other from the
+  moment a `defeaters:` list names it. It takes no `accept` and no
+  `resolved`: until the evidence is there, there is nothing to agree to. On
+  the con side it takes a `dismiss` (see [Records](#records-v2)), which sets
+  the counterclaim aside because its evidence cannot be gathered. Such a bind
+  is no `check` error, on either side: eval says a pro-side one is not
+  established, and a con-side one stands until it is dismissed or its
+  evidence settles it.
 
 ## Project layout
 
@@ -342,11 +341,23 @@ Limits:
   - structure = tag ‖ desc ‖ annotations ‖ comments ‖ supporter entries ‖
     defeater entries
   - fiat = tag ‖ desc ‖ annotations ‖ comments ‖ defeater entries
-  - bind = tag ‖ desc ‖ annotations ‖ comments ‖ interface_hash (raw 32 bytes)
-    ‖ assumption list (empty until assumption aggregation lands; the slot
-    exists so filling it later is not a layout change) ‖ defeater entries
-- Excluded from hashes: IDs, tags, file comments, `test:` / `veriq:` reference
-  strings, and the side of the node. Included: deadline annotations and every
+  - bind = tag ‖ desc ‖ annotations ‖ comments ‖ interface ‖ assumption list
+    (empty until assumption aggregation lands; the slot exists so filling it
+    later is not a layout change) ‖ defeater entries
+
+    The interface is the interface hash, its raw 32 bytes as a field, when the
+    bind's evidence is imported. When it is not, the interface is an empty
+    field followed by the kind of the reference (`test` or `veriq`) and the
+    reference string, each as a field. An interface hash is never empty, so
+    the two forms never give the same bytes, and the bind has another hash
+    once its evidence is imported. The vectors
+    `tests/golden/hash/v2/bind-without-test-evidence.toml` and
+    `bind-without-veriq-evidence.toml` fix this form, with the reference
+    under `[evidence]` in place of `interface_hash`, and
+    `tests/golden/record/v2/dismiss.toml` is a `dismiss` on the first.
+- Excluded from hashes: IDs, tags, file comments, the `test:` / `veriq:`
+  reference string of a bind whose evidence is imported, and the side of the
+  node. Included: deadline annotations and every
   other comment. Interpolation happens before normalization and hashing —
   hashes never see placeholders.
 - Consequences of the layout: adding a defeater to a node changes that node's
@@ -358,20 +369,24 @@ Limits:
 
 ## Records (v2)
 
-- Labels. Four state a judgement. `accept` and `resolved` agree to the shape
+- Labels. Five state a judgement. `accept` and `resolved` agree to the shape
   of the argument in the local view — it fails to stand if one of its
   defeaters stands, and if one of its supporters is missing — and say nothing
   of the state of the nodes it lists: `accept`, on a pro-side node, that the
   claim follows from its supporters taken together; `resolved`, on a
   con-side node, that every ground listed is one the counterclaim cannot
   do without and every answer listed, once established, answers it. `hold`
-  refuses that agreement, on either side, and `abstain` states no judgement. A
-  fifth, `release`, states no judgement: it ends the hold it refers to. An
-  *approval* is an accept or a resolved.
+  refuses that agreement, on either side, and `abstain` states no judgement.
+  `dismiss`, on a con-side bind whose evidence is not imported, sets the
+  counterclaim aside because its evidence cannot be gathered, and says why. A
+  sixth, `release`, states no judgement: it ends the hold it refers to. An
+  *approval* is an accept or a resolved; a dismiss counts as a resolved does
+  (see [Evaluation semantics](#evaluation-semantics)).
 - Fields: `v` (=2), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
   bind | fiat; where the record was addressed when it was written),
   `view_hash` (`"sha256:<hex>"`), `side` (pro | con, as it was when the
-  record was written), `label` (accept | resolved | hold | abstain | release),
+  record was written), `label` (accept | resolved | hold | abstain | dismiss |
+  release),
   `comment`, `re` (the identifier of the hold a release ends, or of the hold an
   abstain declines to judge; required on a release, otherwise `null` unless the
   abstain is on a hold), `ancestors` (the edges above the target when the
@@ -408,7 +423,9 @@ Limits:
   to `records/views/<hash in hex>.json`. The file holds the components the
   hash is computed from — the kind, which selects the domain tag; the node's
   own description, deadline annotations and comments; the description and
-  comment of each supporter and defeater entry; a bind's interface hash — so
+  comment of each supporter and defeater entry; a bind's interface hash, or,
+  for a bind whose evidence is not imported, the kind and the string of its
+  reference under `evidence` — so
   the hash recomputed from a file equals its name.
   The directory is add-only, and eval does not read it. The stored text
   contains values after interpolation; removing them from the argument does
@@ -423,8 +440,8 @@ UI alike.
   the device. With no valid certificate, `inka review` and `inka serve` write
   an unsigned record under the name given with `--as` (see
   [Identity](#identity)).
-- A comment is required on a hold, on a release, and on any record whose
-  target already has a record from the same approver. A first accept and a
+- A comment is required on a hold, on a release, on a dismiss, and on any
+  record whose target already has a record from the same approver. A first accept and a
   first abstain need none.
 - Two records are from the *same approver* in one of two ways. Two signed
   records are, when the approver name, the provider and the account number in
@@ -441,14 +458,20 @@ UI alike.
 - Two records have the *same target* when they are from the same approver and
   their kind and view hash are equal. A judgement on the same node after its
   text has changed is not on the same target.
-- A *judgement on a node* is an accept, a resolved, a hold, or an abstain
-  without `re`. A release and an abstain with `re` are about a hold, not about
+- A *judgement on a node* is an accept, a resolved, a hold, a dismiss, or an
+  abstain without `re`. A release and an abstain with `re` are about a hold, not about
   the node: they neither replace the approver's judgement on the node nor count
   as one.
 - While a node has a hold in force, an accept or a resolved on it is not
   recorded. A hold and an abstain can always be recorded.
-- An abstain replaces the approver's earlier accept or resolved on the same
-  target. An abstain with `re` says "I do not judge whether this hold should be
+- A bind whose evidence is not imported takes no accept and no resolved: the
+  refusal says why its evidence is not there. A dismiss is recorded on a
+  con-side bind whose evidence is not imported and on no other node, by
+  anyone, with a reason; like a hold, it is recorded whatever holds are in
+  force, and it counts only once none is (see
+  [Evaluation semantics](#evaluation-semantics)).
+- An abstain replaces the approver's earlier accept, resolved or dismiss on
+  the same target. An abstain with `re` says "I do not judge whether this hold should be
   released": the hold stays in force, and the review does not ask the same
   approver about that hold again until it is released, even when the text of
   its node changes.
@@ -483,8 +506,8 @@ UI alike.
 - No operation makes a judgement not to have happened. A correction is a
   further record with a reason.
 - Each defeater carries a hold from the moment it exists. A hold needs a view
-  hash, which is why a bind listed under `defeaters:` must have its evidence
-  imported (see [Sides](#sides)). A defeater written
+  hash, which every node has: a bind whose evidence is not imported is hashed
+  with its reference (see [Hashing](#hashing-v2)). A defeater written
   through the review receives the reviewer's hold with the comment
   `raised in review`. A review session, in every front end, writes when it
   starts a hold on every defeater in the source that is not registered (see
@@ -658,7 +681,8 @@ record can be written.
 - An approval counts for a node iff: its kind and view_hash equal the node's
   (the id in the record is not compared, so a rename loses nothing and two
   nodes with the same local view share their approvals); its label fits the
-  node's side (`accept` on the pro side, `resolved` on the con side); it
+  node's side (`accept` on the pro side, `resolved` or `dismiss` on the con
+  side); it
   is its approver's last judgement on that target (see
   [Recording](#recording): a release or an abstain on a hold written later does
   not displace it); and the node's `until:` has not expired (compared via the
@@ -668,8 +692,16 @@ record can be written.
   jointly-approved hold placed toward the future; lifting it requires editing
   the annotation, which changes the contract and demands fresh approval.
   An approval of a bind is of its interface as well: while the bind's evidence
-  is not imported it has no view hash and no approval counts for it, and the
-  approval counts again when evidence of the same interface is imported.
+  is not imported its view hash is that of its reference, which no accept or
+  resolved is recorded on, so none counts for it; an approval counts again
+  when evidence of the same interface is imported.
+- A `dismiss` counts as a `resolved` does: it defeats the con-side bind it is
+  on while no hold is in force on the bind, the registration hold included.
+  It is of the text without the evidence: once the evidence is imported, the
+  bind has another hash, the dismissal no longer counts, and the bind is
+  resolved, or not, on what its evidence says. A hold placed on the bind while
+  its evidence was not there stays in force, as every hold does, until it is
+  released.
 - A hold is in force from the record that places it until a release that
   refers to it, regardless of quorum. The nodes it is in force on are the
   following, taken together:
@@ -735,8 +767,12 @@ record can be written.
     until something is hung from it and that something is in a good state.
     A bind is the one exception to "lists nothing": its evidence is a ground
     it rests on, so a con-side bind whose evidence fails is defeated by a
-    `resolved` alone. That evidence is imported: a con-side
-    bind with none is a `check` error (see [Sides](#sides)).
+    `resolved` alone. A con-side bind whose evidence is not imported is
+    defeated by a `dismiss` alone, once no hold is in force on it (see
+    [Sides](#sides)); until then, or once its evidence is imported, it is
+    as any other bind. While it stands for want of its evidence, eval
+    blames it for the evidence that is not there and for the holds on it,
+    not for listing nothing: a dismissal, or the evidence, can defeat it.
   - One established answer defeats a counterclaim; so does one defeated
     ground, and so does the failing evidence of a counterclaim that is a
     bind. The other nodes it lists need not be in a good state.

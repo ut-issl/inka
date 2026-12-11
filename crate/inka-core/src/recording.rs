@@ -68,6 +68,14 @@ pub enum Operation {
         target: String,
         comment: Option<String>,
     },
+    /// Sets aside the counterclaim named `target`, a bind of the con side
+    /// whose evidence is not imported, because the evidence cannot be
+    /// gathered; says why. It counts as its resolved does, on the text the
+    /// bind has while its evidence is not there.
+    Dismiss {
+        target: String,
+        comment: Option<String>,
+    },
     /// States no judgement on whether `hold` should be released.
     AbstainOnHold {
         hold: RecordId,
@@ -609,6 +617,21 @@ pub enum Refusal {
     /// A side was stated in a project of format 1, which has none.
     #[error("a project of format 1 has no sides: `side` does not belong in a decision on it")]
     SideInFormat1,
+    /// An accept or a resolved on a bind whose evidence is not imported:
+    /// what it would agree to is not there yet.
+    #[error("`{id}` takes no {} now: {}", .label.name(), crate::review::blocked_words(.reason))]
+    WithoutEvidence {
+        id: String,
+        label: Label,
+        reason: crate::review::BlockedReason,
+    },
+    /// A dismissal of a node that is not a bind of the con side whose
+    /// evidence is not imported.
+    #[error(
+        "`{id}` cannot be dismissed: a dismissal sets aside a bind of the con side whose \
+         evidence is not imported, and `{id}` {why}"
+    )]
+    NotDismissable { id: String, why: &'static str },
 }
 
 fn article(label: Label) -> String {
@@ -931,6 +954,42 @@ impl<S> State<'_, S> {
         Ok((views, written))
     }
 
+    /// Whether `node`, on `side`, takes `label` as its evidence stands: a
+    /// bind whose evidence is not imported takes a hold and an abstain, and,
+    /// on the con side, a dismissal; nothing that agrees to it. A dismissal
+    /// is taken by such a bind only.
+    fn fits_the_evidence(
+        &self,
+        node: &crate::view::ViewNode,
+        side: Side,
+        label: Label,
+    ) -> Result<(), Refusal> {
+        let without = crate::review::without_evidence(self.view, node, self.evidence);
+        match (label, without) {
+            (Label::Accept | Label::Resolved, Some(reason)) => Err(Refusal::WithoutEvidence {
+                id: node.id.clone(),
+                label,
+                reason,
+            }),
+            (Label::Dismiss, without) => {
+                let why = if node.mode != crate::view::Mode::Bind {
+                    "is no bind"
+                } else if side != Side::Con {
+                    "is on the pro side"
+                } else if without.is_none() {
+                    "has its evidence"
+                } else {
+                    return Ok(());
+                };
+                Err(Refusal::NotDismissable {
+                    id: node.id.clone(),
+                    why,
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// A judgement of `label` on the node named `target`, with the local
     /// view it is made on: the record, the view's hash, and the view to
     /// store. `label` of `None` is an approval, whose label is the side's.
@@ -986,9 +1045,10 @@ impl<S> State<'_, S> {
             });
         }
         let label = label.unwrap_or_else(|| Label::approval_on(side));
-        if matches!(label, Label::Hold) && comment.is_none() {
+        if matches!(label, Label::Hold | Label::Dismiss) && comment.is_none() {
             return Err(Refusal::CommentRequired { label }.into());
         }
+        self.fits_the_evidence(node, side, label)?;
         // The record first, so that one that is already in the store is
         // told so whatever has been recorded since.
         let record = self.candidate(Said {
@@ -1123,6 +1183,11 @@ pub fn apply<S: Storage>(
             // share with this one.
             let holds = state.for_each_place(record, comment.as_ref())?;
             (vec![(holds[0].view_hash(), stored)], holds)
+        }
+        Operation::Dismiss { target, comment } => {
+            let (record, stored) =
+                state.judgement(&target, Some(Label::Dismiss), comment, expected)?;
+            (vec![(record.view_hash(), stored)], vec![record])
         }
         Operation::Abstain { target, comment } => {
             let (record, stored) =
