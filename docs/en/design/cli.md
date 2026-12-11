@@ -23,26 +23,19 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 shown for it, and the record says so: its `frontend` is `review-args`, the value of the one front end in
 which a record can be made without a person looking at a page (`spec.md`, Identity).
 
-### Flags follow the format of the project
+### Flags
 
-| Format | Decision | Arguments |
-| --- | --- | --- |
-| 1 | Approve | `<node> --approve [--comment <text>]` |
-| 1 | Decline | `<node> --decline --comment <text>` |
-| 2 | Accept | `<node> --accept [--comment <text>]` |
-| 2 | Mark resolved | `<node> --resolved [--comment <text>]` |
-| 2 | Place hold | `<node> --hold --comment <text>` |
-| 2 | Abstain, on a node | `<node> --abstain [--comment <text>]` |
-| 2 | Abstain, on a hold | `--abstain --on <hold> [--comment <text>]` |
-| 2 | Dismiss | `<node> --dismiss --comment <text>` |
-| 2 | Release hold | `--release <hold> --comment <text>` |
-| 2 | Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
+| Decision | Arguments |
+| --- | --- |
+| Accept | `<node> --accept [--comment <text>]` |
+| Mark resolved | `<node> --resolved [--comment <text>]` |
+| Place hold | `<node> --hold --comment <text>` |
+| Abstain, on a node | `<node> --abstain [--comment <text>]` |
+| Abstain, on a hold | `--abstain --on <hold> [--comment <text>]` |
+| Dismiss | `<node> --dismiss --comment <text>` |
+| Release hold | `--release <hold> --comment <text>` |
+| Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
 
-- A project of format 1 takes `--approve` and `--decline`, as it always has. A project of format 2 takes the
-  other flags and only those.
-- A flag of the other format is refused in one sentence, the same for every such flag, and nothing is written:
-  `` `--approve` is a flag of format 1; this project is of format 2 ``. No flag is translated into one of the
-  other format.
 - `--hold` only ever places a hold. A hold that already exists is named by the flag of what is done with it:
   `--release <hold>`, `--abstain --on <hold>`, `--reattach <hold>`. A decision about a hold names no node.
 - A hold on a node whose text stands in other places — nodes of the same kind and view hash under other
@@ -115,9 +108,8 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 ## The interactive walk
 
-`inka review --as <approver>` with no flag of a decision walks the review on a terminal. In a project of
-format 1 it is the walk it has always been: `[a]pprove  [d]ecline  [s]kip  [q]uit`. What follows is the walk of
-a project of format 2. A record made in it has the `frontend` value `review`.
+`inka review --as <approver>` with no flag of a decision walks the review on a terminal. A record made in it
+has the `frontend` value `review`.
 
 ### When a session starts
 
@@ -201,9 +193,8 @@ a project of format 2. A record made in it has the `frontend` value `review`.
 - The header names the place in the walk, the target, its side and its state:
   `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it. The states are
   those of the queue, by the names of `web-ui.md`: unapproved, changed since accepted, approved by others, on
-  hold. `inka review --list` heads its sections with the same names; a project of format 1 keeps calling an
-  approval of an earlier text stale.
-- Evidence that is not there does not block a bind of format 2 by itself. A bind that is otherwise
+  hold. `inka review --list` heads its sections with the same names.
+- Evidence that is not there does not block a bind by itself. A bind that is otherwise
   reviewable — on a side, its `until:` not passed — is a target like any other, and its header says so after
   its state — `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` — and a line under the
   header says why, in the words of a blocked reason: `` no imported test evidence provides `t::contrary` ``.
@@ -212,16 +203,13 @@ a project of format 2. A record made in it has the `frontend` value `review`.
 - A bind whose test no imported evidence provides is said so in one of two ways, wherever the reason is given:
   `` no imported test evidence provides `t::shown` `` when the project imports evidence that lacks the test, and
   `` the project imports no test evidence: nothing provides `t::shown` `` when its `[evidence]` section names no
-  file (`test-evidence.md`). In a project of format 1, where such a bind is blocked, an approval of it is refused
-  with what to do: `` bind `shown` has no imported evidence for `t::shown`: the project imports no test evidence;
-  configure it under `[evidence]` first ``, or `; deliver the evidence first` when evidence is imported.
+  file (`test-evidence.md`).
 - A blocked target is listed by `inka review --list`, and in the walk's prelude, with every reason it is blocked
   for, one to a line under the first — on neither side first, then in the order `inka eval` gives them, a
-  deadline that has passed, then the evidence — and who holds it after the last. A bind on veriq evidence of
-  format 2 lists its deadline before the evidence too, as any other: it takes records, so the deadline is what
-  takes them away, and past it a dismissal of the bind no longer counts. `inka eval` gives the two in the same
-  order. In a project of format 1 a bind on veriq evidence is blocked for its evidence alone, and `inka eval`
-  does not give its deadline. With `--all` the walk has no such prelude, and a blocked target is not walked, so
+  deadline that has passed, then the evidence — and who holds it after the last. A bind on veriq evidence
+  lists its deadline before the evidence too, as any other: it takes records, so the deadline is what takes
+  them away, and past it a dismissal of the bind no longer counts. `inka eval` gives the two in the same order.
+  With `--all` the walk has no such prelude, and a blocked target is not walked, so
   its reasons are not given there: `inka review --list` gives them. A target that turns out blocked at step 5 is
   said to take no decision now, with its reasons, either way.
 - `[s]kip` at the judgement gives none now; the holds on the node are still gone through, each of which can be
@@ -254,8 +242,6 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   the view hash does not cover the side, and the side decides whether an approval is an accept or a resolved.
   When the project has changed since — by an edit, or by a record someone else wrote — nothing is recorded,
   that is said, and the target is shown again as it reads now. That is not a failure.
-- A session is of a project of format 2. When the project turns out to be of another format at any reading,
-  the session ends there with an error, and nothing more is recorded.
 
 ### Words and keys
 
@@ -392,7 +378,7 @@ Change decision offers the words of the bind's row.
 - `inka review --all` walks every node a record can be made on, in the order of the review, those the reviewer
   has judged among them. A blocked target — one whose deadline has passed, or that is on neither side — is
   not among them, and one that becomes blocked during the session is not offered. A target that is not
-  in the reviewer's queue is shown under the status of its node. Only a project of format 2 takes the flag.
+  in the reviewer's queue is shown under the status of its node.
 - A defeater raised during a walk with `--all` is a target that was not there when the walk started: it is
   walked next, before the targets that were to follow. The walk writes no defeater that is blocked from the
   start, since it offers no deadline that has passed. The core takes such a deadline when it is asked
