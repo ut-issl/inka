@@ -8,7 +8,7 @@ expression: "export(\"dogfood\")"
       "id": "approvals_meaningful",
       "mode": "structure",
       "namespace": "approval",
-      "description": "A recorded approve expresses a judgement the approver took on based solely on the local view, and does not degenerate into formal ritual",
+      "description": "A recorded accept expresses a judgement the reviewer took on based solely on the local view, and does not degenerate into formal ritual",
       "tags": [],
       "root": false
     }
@@ -18,7 +18,7 @@ expression: "export(\"dogfood\")"
       "id": "approver_unforgeable",
       "mode": "fiat",
       "namespace": "audit",
-      "description": "Forging an approval record's approver is detected by verifying the record's signature (SSH signature (sshsig / ed25519))",
+      "description": "Forging the reviewer of a record is detected by verifying the record's signature (SSH signature (sshsig / ed25519))",
       "tags": [],
       "root": false,
       "deadline": {
@@ -26,7 +26,7 @@ expression: "export(\"dogfood\")"
         "promote": "bind"
       },
       "comments": {
-        "block": "approver_unforgeable is the value-interpolation example; sig_scheme is defined\nin values.toml. Contracts are hashed after interpolation, so changing the value\nprecisely invalidates this approval and the parent's structure approval."
+        "block": "approver_unforgeable is the value-interpolation example; sig_scheme is defined\nin values.toml. Contracts are hashed after interpolation, so changing the value\nprecisely invalidates the acceptances of this node and of the structure that lists it."
       }
     }
   },
@@ -35,7 +35,7 @@ expression: "export(\"dogfood\")"
       "id": "approvers_follow_norm",
       "mode": "fiat",
       "namespace": "assumptions",
-      "description": "Approvers follow the norm: when a judgement required reading the subtree, either decline, or demand a revision that promotes what was learned into the children's contracts",
+      "description": "Reviewers follow the norm: when a judgement required reading the subtree, either hold, or demand a revision that promotes what was learned into the supporters' contracts",
       "tags": [],
       "root": false
     }
@@ -45,7 +45,7 @@ expression: "export(\"dogfood\")"
       "id": "assumptions_surfaced",
       "mode": "fiat",
       "namespace": "truth-validity",
-      "description": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the boundary bind approver as the total assumption set",
+      "description": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the reviewer of the boundary bind as the total assumption set",
       "tags": [],
       "root": false,
       "deadline": {
@@ -59,7 +59,7 @@ expression: "export(\"dogfood\")"
       "id": "bind_validity_by_human",
       "mode": "fiat",
       "namespace": "truth-validity",
-      "description": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as a bind approval",
+      "description": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as the acceptance of a bind",
       "tags": [],
       "root": false
     }
@@ -69,7 +69,7 @@ expression: "export(\"dogfood\")"
       "id": "browser_review_sound",
       "mode": "structure",
       "namespace": "approval",
-      "description": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the approver the server was started as",
+      "description": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the reviewer the server was started as",
       "tags": [],
       "root": false,
       "comments": {
@@ -92,7 +92,7 @@ expression: "export(\"dogfood\")"
       "id": "edit_cost_proportional",
       "mode": "structure",
       "namespace": "editing",
-      "description": "For any text edit, the set of approvals that must be renewed coincides exactly with the range whose interface (local view) the edit changed",
+      "description": "For any text edit, the set of acceptances that must be renewed coincides exactly with the range whose interface (local view) the edit changed",
       "tags": [],
       "root": false
     }
@@ -143,7 +143,7 @@ expression: "export(\"dogfood\")"
       "id": "id_not_in_contract",
       "mode": "fiat",
       "namespace": "editing",
-      "description": "IDs and tags are not part of the contract: what an approver judged is the content, not its name",
+      "description": "IDs and tags are not part of the contract: what a reviewer judged is the content, not its name",
       "tags": [],
       "root": false
     }
@@ -153,7 +153,7 @@ expression: "export(\"dogfood\")"
       "id": "inka_ok",
       "mode": "objective",
       "namespace": "objective",
-      "description": "A team adopting inka can maintain meaningful approvals and auditable records over a frequently edited argument, at a cost proportional to the size of each edit",
+      "description": "A team adopting inka can maintain meaningful acceptances and auditable records over a frequently edited argument, at a cost proportional to the size of each edit",
       "tags": [],
       "root": true
     }
@@ -163,7 +163,7 @@ expression: "export(\"dogfood\")"
       "id": "invalidation_exact",
       "mode": "structure",
       "namespace": "editing",
-      "description": "Editing a description invalidates only the node's own approvals and the structure approvals of all its direct parents",
+      "description": "Editing a description invalidates only the node's own acceptances and the acceptances of every node that lists it",
       "tags": [],
       "root": false
     }
@@ -173,7 +173,7 @@ expression: "export(\"dogfood\")"
       "id": "labels_cover_reality",
       "mode": "fiat",
       "namespace": "approval",
-      "description": "The three labels approve / decline / cannot-take-responsibility express, without excess or gaps, the judgement states an approver can take:\n\n- **approve**: take it on (optionally reserved with an approver-side `until:<phase>`)\n- **decline**: refuse; a veto, with a reason comment required\n- **cannot-take-responsibility**: cannot take this on personally; a delegate may be named",
+      "description": "The record labels express, without excess or gaps, what a reviewer can record on a local view:\n\n- **accept**: on a pro-side node, agree that the claim follows from its supporters taken together (optionally reserved with a reviewer-side `until:<phase>`)\n- **resolved**: on a con-side node, agree that every ground listed is one the counterclaim cannot do without and every answer listed, once established, answers it\n- **hold**: refuse that agreement, on either side, with a reason comment required; it stays in force until a release names it\n- **abstain**: state no judgement\n- **dismiss**: on a con-side bind whose evidence is not imported, set the counterclaim aside because its evidence cannot be gathered, with a reason\n- **release**: end the hold it names, with a reason; it states no judgement",
       "tags": [],
       "root": false,
       "comments": {
@@ -186,7 +186,7 @@ expression: "export(\"dogfood\")"
       "id": "lint_flags_leaky_contracts",
       "mode": "fiat",
       "namespace": "approval",
-      "description": "The LLM lint returns decline when the parent claim does not follow from the children's contracts, or when wording presupposes knowledge outside the local view",
+      "description": "The LLM lint flags a node when its claim does not follow from its supporters' contracts, or when wording presupposes knowledge outside the local view",
       "tags": [],
       "root": false,
       "deadline": {
@@ -200,7 +200,7 @@ expression: "export(\"dogfood\")"
       "id": "local_view_binding",
       "mode": "fiat",
       "namespace": "editing",
-      "description": "Every approval record is bound solely to a hash computed from the target's local view (its own description and those of its direct children) and does not depend on anything at grandchild depth or below",
+      "description": "Every record is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper",
       "tags": [],
       "root": false,
       "deadline": {
@@ -208,7 +208,7 @@ expression: "export(\"dogfood\")"
         "promote": "bind"
       },
       "comments": {
-        "until": "bind to the scenario test: approve, edit a grandchild, stays fresh"
+        "until": "bind to the scenario test: accept, edit a supporter of a supporter, stays fresh"
       }
     }
   },
@@ -234,7 +234,7 @@ expression: "export(\"dogfood\")"
       "id": "log_tamper_evident",
       "mode": "fiat",
       "namespace": "audit",
-      "description": "Deleting or rewriting approval records (including suppressing a decline) is detected by reconciliation against the anchoring",
+      "description": "Deleting or rewriting records (including suppressing a hold) is detected by reconciliation against the anchoring",
       "tags": [],
       "root": false,
       "deadline": {
@@ -248,7 +248,7 @@ expression: "export(\"dogfood\")"
       "id": "policy_is_reviewable",
       "mode": "fiat",
       "namespace": "approval",
-      "description": "Which targets need how many approvals from whom is defined by policy text in the repository, and changes to approval criteria go through PR review",
+      "description": "Which targets need how many acceptances from whom is defined by policy text in the repository, and changes to the acceptance criteria go through PR review",
       "tags": [],
       "root": false,
       "deadline": {
@@ -265,7 +265,7 @@ expression: "export(\"dogfood\")"
       "id": "queue_minimizes_friction",
       "mode": "fiat",
       "namespace": "approval",
-      "description": "An approver is presented with only the unapproved or stale local views the policy demands of them, together with a diff against the local view they last approved",
+      "description": "A reviewer is presented with only the not-accepted or changed-since-accepted local views the policy demands of them, together with a diff against the local view they last accepted",
       "tags": [],
       "root": false,
       "deadline": {
@@ -273,7 +273,7 @@ expression: "export(\"dogfood\")"
         "promote": "bind"
       },
       "comments": {
-        "block": "Bind once the approve session lands."
+        "block": "Bind once the review session lands."
       }
     }
   },
@@ -282,7 +282,7 @@ expression: "export(\"dogfood\")"
       "id": "records_auditable",
       "mode": "structure",
       "namespace": "audit",
-      "description": "A third party can mechanically verify, for the approval state at any commit, who approved what, and under which policy and phase",
+      "description": "A third party can mechanically verify, for the records at any commit, who recorded which judgement on what, and under which policy and phase",
       "tags": [],
       "root": false
     }
@@ -292,7 +292,7 @@ expression: "export(\"dogfood\")"
       "id": "surface_edits_free",
       "mode": "structure",
       "namespace": "editing",
-      "description": "Renaming IDs and reordering child references never invalidate any approval",
+      "description": "Renaming IDs and reordering list entries never invalidate any acceptance",
       "tags": [],
       "root": false
     }
@@ -302,7 +302,7 @@ expression: "export(\"dogfood\")"
       "id": "target_unswappable",
       "mode": "structure",
       "namespace": "audit",
-      "description": "Swapping an approval record's target (pretending an approval covers different content) is detected by checking the view_hash",
+      "description": "Swapping a record's target (pretending an acceptance covers different content) is detected by checking the view_hash",
       "tags": [],
       "root": false
     }
@@ -312,7 +312,7 @@ expression: "export(\"dogfood\")"
       "id": "truth_validity_separated",
       "mode": "structure",
       "namespace": "truth-validity",
-      "description": "Whether a mechanically verifiable fact holds is removed from human approval; humans judge only validity — whether the verification is appropriate evidence for the proposition",
+      "description": "Whether a mechanically verifiable fact holds is removed from human judgement; humans judge only validity — whether the verification is appropriate evidence for the proposition",
       "tags": [],
       "root": false
     }
@@ -322,7 +322,7 @@ expression: "export(\"dogfood\")"
       "id": "verification_truth_by_machine",
       "mode": "fiat",
       "namespace": "truth-validity",
-      "description": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human approval",
+      "description": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human acceptance",
       "tags": [],
       "root": false,
       "deadline": {
@@ -353,7 +353,7 @@ expression: "export(\"dogfood\")"
       "id": "web_identity_is_servers",
       "mode": "fiat",
       "namespace": "approval",
-      "description": "The approver and the key id of a decision made in the browser are fixed when the server starts; no request can choose or change them",
+      "description": "The reviewer of a decision made in the browser is fixed when the server starts; no request can choose or change it",
       "tags": [],
       "root": false,
       "deadline": {

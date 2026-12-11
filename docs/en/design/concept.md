@@ -5,12 +5,12 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 
 ## Problem
 
-Assurance arguments for iteratively developed systems rot. Approvals are
+Assurance arguments for iteratively developed systems rot. Sign-offs are
 ceremonies attached to documents; when something changes, either everything is
 treated as invalidated or nothing is; an objection is forgotten once the text it
 was raised on is edited; and the records are not machine-checkable.
-inka makes the argument, its approvals, its objections, and their invalidation
-*code*: text in a repository, evaluated by a pure function.
+inka makes the argument, its acceptances, its objections, and their
+invalidation *code*: text in a repository, evaluated by a pure function.
 
 ## Core ideas
 
@@ -19,27 +19,28 @@ inka makes the argument, its approvals, its objections, and their invalidation
    three modes, declared as the block keyword: `structure` (decomposed into
    supporters), `bind` (bound to machine-verifiable evidence), or `fiat`
    (accepted without argument; it has no supporters). An argument has one or
-   more `objective` roots; each root's wording is itself an approvable
-   contract — agreement on every root is recorded inside inka like everything
-   else. Modes map one-to-one onto approval targets.
+   more `objective` roots; each root's wording is itself a contract to be
+   accepted — agreement on every root is recorded inside inka like everything
+   else. Modes map one-to-one onto the kinds of record targets.
 
-2. **Approvals bind to the local view.** The local view of a node is its own
+2. **Acceptances bind to the local view.** The local view of a node is its own
    rendered description + deadline annotations + the comments attached to it
    and to its entries + the descriptions of its direct supporters and of its
    direct defeaters — nothing deeper. Every record stores a hash of that view,
-   and an approval counts for a node when its kind and hash equal the node's.
-   Consequences: editing a description invalidates exactly the node's own
-   approvals and those of the nodes that list it, nothing else; adding a
-   defeater to a node invalidates that node's approvals only; renames and
+   and an acceptance counts for a node when its kind and hash equal the
+   node's. Consequences: editing a description invalidates exactly the node's
+   own acceptances and those of the nodes that list it, nothing else; adding a
+   defeater to a node invalidates that node's acceptances only; renames and
    reordering invalidate nothing (IDs and tags are not part of the contract),
-   and two nodes with the same local view share their approvals; re-approval
-   cost is proportional to the diff. A comment is a note on the element it is
-   attached to and is shown at review, so it is contract content.
+   and two nodes with the same local view share their acceptances; the cost of
+   accepting again is proportional to the diff. A comment is a note on the
+   element it is attached to and is shown at review, so it is contract
+   content.
 
 3. **Truth and validity are separated.** Whether evidence *passes* is machine
    truth, re-established by re-executing the evidence; eval only reconciles
    recorded results. Whether that evidence is *appropriate* for the proposition
-   is human validity — the bind approval. Assumptions the evidence relies on
+   is human validity — the acceptance of the bind. Assumptions the evidence relies on
    aggregate through interfaces and surface at the evidence boundary.
 
 4. **A counterclaim is a node in the tree.** A node may list *defeaters*:
@@ -69,7 +70,7 @@ inka makes the argument, its approvals, its objections, and their invalidation
    raised on. No quorum overrides a hold, and nothing but a release ends one.
    The good state of a node — `established` on the pro side, *defeated* on
    the con side — is a fixpoint over the DAG, decided by one rule: the
-   judgement on the node itself (an approval, and no hold in force on it) ∧
+   judgement on the node itself (an acceptance, and no hold in force on it) ∧
    the condition on the nodes it lists. That condition is an **and** on the
    pro side — every supporter and every defeater it lists is in a good
    state, and a bind's evidence passes — and an **or** on the con side:
@@ -94,18 +95,18 @@ inka makes the argument, its approvals, its objections, and their invalidation
    claim are written as separate defeaters of it, and since nodes are referred
    to by id, the structure they share is written once.
 
-6. **Policy is reviewable text.** Which targets need whose approvals, and who
-   may release a hold, is written as selectors (mode × id/namespace/`#tag`) and
-   predicates (`any`, `role`, `including`, `not-author`, `fresh`, `forbidden`,
-   `holder`, …). Phases have a declared total order; `fresh` compares recorded
-   phases, never timestamps. Deadline annotations let authors declare debt that
-   expires: `until: <phase>` on any node, its rationale written as a comment on
-   it, plus `promote:` (which only ever accompanies an `until:`) to name the
-   successor mode — `structure` or `bind` on a fiat, `structure` only on the
-   objective. Expiry is hard — past the deadline no approval of the node
-   counts, even freshly granted ones — so keeping things as they are requires
-   visibly editing the annotation (a contract change), never silent
-   re-approval.
+6. **Policy is reviewable text.** Which targets need whose acceptances, and
+   who may release a hold, is written as selectors (mode × id/namespace/`#tag`)
+   and predicates (`any`, `role`, `including`, `not-author`, `fresh`,
+   `forbidden`, `holder`, …). Phases have a declared total order; `fresh`
+   compares recorded phases, never timestamps. Deadline annotations let authors
+   declare debt that expires: `until: <phase>` on any node, its rationale
+   written as a comment on it, plus `promote:` (which only ever accompanies an
+   `until:`) to name the successor mode — `structure` or `bind` on a fiat,
+   `structure` only on the objective. Expiry is hard — past the deadline no
+   acceptance of the node counts, even freshly granted ones — so keeping things
+   as they are requires visibly editing the annotation (a contract change),
+   never a silent new acceptance.
 
 7. **Values are contracts too.** `{$var}` in descriptions resolves from a TOML
    file; contracts are hashed *after* interpolation, so changing one requirement
@@ -128,11 +129,11 @@ inka makes the argument, its approvals, its objections, and their invalidation
    certificate for a key that stays on their device; a signed record carries
    that certificate, so it can be verified offline against the issuer's public
    key that ships with inka. The repository holds no table of keys, and inka
-   does not decide who may be an approver: that is left to whoever controls
+   does not decide who may be a reviewer: that is left to whoever controls
    what gets into the repository. A record can also be written unsigned, under
    a name that is merely given; it is shown as not verified, and a project's
-   policy can say that such records do not count — as an approval, as a hold,
-   or as a release alike. What needs "now" — an expired certificate, a stopped
+   policy can say that such records do not count — as an acceptance, as a
+   hold, or as a release alike. What needs "now" — an expired certificate, a stopped
    key — is checked online, before a shared branch, not by eval.
 
 10. **A review is one thing, whichever front end it is held in.** A reviewer
@@ -155,7 +156,7 @@ or `structure` when decomposed. A structure or bind whose grounds feel weak
 carries a commented `until:` as an obligation to revise its supporters or
 source by the deadline. Because a node binds only to the descriptions of the
 nodes it lists, neither a supporter's mode change nor its annotations ever
-invalidate the parent's approval.
+invalidate the acceptance of the node that lists it.
 
 An objection follows the same path. It starts as a hold with a free-text
 comment. When it is a claim about the system rather than about the wording, it
