@@ -5,7 +5,7 @@ expression: stdout
 {
   "established": 0,
   "total": 2,
-  "history_check": "made",
+  "history_check": "not made",
   "nodes": [
     {
       "id": "root",
