@@ -182,11 +182,13 @@ pub struct NodeComments {
 pub struct ViewNode {
     pub id: String,
     pub mode: Mode,
-    /// Namespace the node belongs to.
-    ///
-    /// Until namespace resolution lands this is the stem of the argument file
-    /// the block was parsed from, which is what the Web UI invariants specify.
+    /// The namespace the node belongs to: the directories of its argument
+    /// file under `argument/`, joined by `::` (`power::eps`), or empty for a
+    /// node at the root. The id is already qualified with it.
     pub namespace: String,
+    /// The argument file the block was parsed from, relative to `argument/`
+    /// and written with `/` (`power/eps/wheels.inka`).
+    pub file: String,
     /// Contract text with every `{$var}` already replaced.
     pub description: String,
     /// Tags without their leading `#`, in declaration order.
@@ -313,7 +315,8 @@ fn project_node(graph: &Graph<'_>, source_map: &SourceMap, node: NodeId) -> View
     ViewNode {
         id: common.id.value.clone(),
         mode: mode_of(block),
-        namespace: namespace_of(source_map, block),
+        namespace: namespace_of(&common.id.value),
+        file: file_of(source_map, block, &common.id.value),
         description: normalize::description(common.description.rendered()),
         tags: common.tags.iter().map(|tag| tag.value.clone()).collect(),
         evidence: evidence_of(block),
@@ -394,17 +397,27 @@ fn mode_of(block: &Block<RenderedDescription>) -> Mode {
     }
 }
 
-/// The stem of the argument file the block was parsed from.
-///
-/// A block always comes from a file the map registered, so the fallbacks below
-/// are unreachable in practice; they keep an odd path (no stem, or one that is
-/// not valid UTF-8) from costing the whole projection.
-fn namespace_of(source_map: &SourceMap, block: &Block<RenderedDescription>) -> String {
-    source_map
-        .file(block.common().span.file_id)
-        .and_then(|file| file.path.file_stem())
-        .map(|stem| stem.to_string_lossy().into_owned())
-        .unwrap_or_default()
+/// The namespace of a node: the part of its qualified id before the last
+/// `::`, or empty at the root.
+fn namespace_of(id: &str) -> String {
+    id.rsplit_once("::")
+        .map_or_else(String::new, |(namespace, _)| namespace.to_owned())
+}
+
+/// The argument file of a block, relative to `argument/`: the file name
+/// under the directories its namespace names. Lossy conversions keep an odd
+/// path (not valid UTF-8) from costing the whole projection.
+fn file_of(source_map: &SourceMap, block: &Block<RenderedDescription>, id: &str) -> String {
+    let depth = id.matches("::").count();
+    let Some(file) = source_map.file(block.common().span.file_id) else {
+        return String::new();
+    };
+    let components: Vec<String> = file
+        .path
+        .components()
+        .map(|component| component.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    components[components.len().saturating_sub(depth + 1)..].join("/")
 }
 
 fn evidence_of(block: &Block<RenderedDescription>) -> Option<Evidence> {
@@ -595,10 +608,44 @@ fiat a_leaf {
     }
 
     #[test]
-    fn names_the_argument_file_stem_as_the_namespace() {
+    fn a_node_at_the_root_has_no_namespace_and_names_its_file() {
         let view = view_of("argument/pointing.inka", TREE, &HashMap::new());
 
-        assert!(view.nodes.iter().all(|node| node.namespace == "pointing"));
+        assert!(view.nodes.iter().all(|node| node.namespace.is_empty()));
+        assert!(view.nodes.iter().all(|node| node.file == "pointing.inka"));
+    }
+
+    #[test]
+    fn a_namespaced_node_names_its_namespace_and_its_file_under_argument() {
+        // Arrange: the loader qualifies ids with their namespace.
+        let mut source_map = SourceMap::new();
+        let source = "fiat leaf {\n```\nleaf\n```\n}\n";
+        let file_id = source_map.add_file(
+            "project/argument/power/eps/wheels.inka".into(),
+            source.to_owned(),
+        );
+        let tokens = Lexer::new(file_id, source).lex().expect("the source lexes");
+        let blocks: Vec<Block<RenderedDescription>> = parse(file_id, &tokens)
+            .blocks
+            .into_iter()
+            .map(|mut block| {
+                block.qualify("power::eps");
+                let rendered = interpolate(&block.common().description, &HashMap::new())
+                    .expect("the source interpolates");
+                block.with_description(rendered)
+            })
+            .collect();
+        let graph = Graph::build(&blocks).expect("the graph builds");
+
+        // Act
+        let view = ArgumentView::build(&graph, &source_map);
+
+        // Assert
+        let node = view
+            .node("power::eps::leaf")
+            .expect("the node is qualified");
+        assert_eq!(node.namespace, "power::eps");
+        assert_eq!(node.file, "power/eps/wheels.inka");
     }
 
     #[test]

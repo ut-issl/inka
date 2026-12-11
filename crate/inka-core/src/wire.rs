@@ -203,8 +203,10 @@ pub struct OwnJudgement {
 pub struct NodeData {
     pub id: String,
     pub mode: Mode,
-    /// Until namespace resolution lands, the stem of the node's argument file.
+    /// The namespace of the node (`power::eps`), or empty at the root.
     pub namespace: String,
+    /// The node's argument file, relative to `argument/` (`power/eps/wheels.inka`).
+    pub file: String,
     /// Tags without their leading `#`, in declaration order.
     pub tags: Vec<String>,
     /// Whether the node is one of [`Snapshot::roots`].
@@ -1108,6 +1110,7 @@ pub(crate) fn snapshot(
                 id: node.id.clone(),
                 mode: node.mode,
                 namespace: node.namespace.clone(),
+                file: node.file.clone(),
                 tags: node.tags.clone(),
                 root: roots.contains(node.id.as_str()),
                 parents: relations.parents[index]

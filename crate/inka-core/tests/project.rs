@@ -363,42 +363,128 @@ fn reports_missing_argument_directory() {
 }
 
 #[test]
-fn rejects_subdirectories_under_argument() {
+fn rejects_a_subdirectory_whose_name_is_not_an_identifier() {
     // Arrange
     let project = TempProject::new("argument-subdir");
     project.write("inka.toml", MANIFEST_WITHOUT_VALUES);
     project.write("argument/a.inka", PLAIN_FIAT_BLOCK);
-    project.subdir("argument/nested");
+    project.subdir("argument/2nested");
 
     // Act
     let error = load_project(&project.root)
         .result
-        .expect_err("argument/ subdirectory should fail");
+        .expect_err("a directory that is no identifier should fail");
 
     // Assert
     assert!(matches!(error, LoadError::UnsupportedSubdirectory { .. }));
-    assert!(error.to_string().contains("nested"));
+    assert!(error.to_string().contains("2nested"));
 }
 
 #[test]
-fn reports_the_first_subdirectory_in_path_order() {
+fn reports_the_first_unnamed_subdirectory_in_path_order() {
     // Arrange: two offenders — the reported one must not depend on OS
     // directory-iteration order.
     let project = TempProject::new("argument-subdirs-sorted");
     project.write("inka.toml", MANIFEST_WITHOUT_VALUES);
-    project.subdir("argument/z-sub");
-    project.subdir("argument/a-sub");
+    project.subdir("argument/9-sub");
+    project.subdir("argument/1-sub");
 
     // Act
     let error = load_project(&project.root)
         .result
-        .expect_err("argument/ subdirectory should fail");
+        .expect_err("a directory that is no identifier should fail");
 
     // Assert
     assert!(
-        error.to_string().contains("a-sub"),
+        error.to_string().contains("1-sub"),
         "expected the first subdirectory in sorted order, got: {error}"
     );
+}
+
+#[test]
+fn a_subdirectory_is_a_namespace_of_the_ids_it_defines_and_references() {
+    // Arrange: a root objective lists a namespaced structure by its full
+    // name; inside the namespace a supporter is named without its prefix,
+    // a nested one with its full name, and the root fiat with `::`.
+    let project = TempProject::new("argument-namespaces");
+    project.write("inka.toml", MANIFEST_WITHOUT_VALUES);
+    project.write(
+        "argument/root.inka",
+        "objective goal {\n```\ngoal\n```\nsupporters: power::bus_ok\n}\n\nfiat shared {\n```\nshared\n```\n}\n",
+    );
+    project.write(
+        "argument/power/bus.inka",
+        "structure bus_ok {\n```\nbus\n```\nsupporters: cells, power::eps::regulator, ::shared\n}\n\nfiat cells {\n```\ncells\n```\n}\n",
+    );
+    project.write(
+        "argument/power/eps/regulator.inka",
+        "fiat regulator {\n```\nregulator\n```\n}\n\nfiat cells {\n```\nanother cells\n```\n}\n",
+    );
+
+    // Act
+    let project = load_project(&project.root)
+        .result
+        .expect("the project loads");
+    let graph = inka_core::graph::Graph::build(&project.blocks).expect("the graph builds");
+
+    // Assert
+    let mut ids: Vec<&str> = project
+        .blocks
+        .iter()
+        .map(|block| block.common().id.value.as_str())
+        .collect();
+    ids.sort_unstable();
+    assert_eq!(
+        ids,
+        [
+            "goal",
+            "power::bus_ok",
+            "power::cells",
+            "power::eps::cells",
+            "power::eps::regulator",
+            "shared"
+        ]
+    );
+    let bus = graph
+        .node("power::bus_ok")
+        .expect("the structure is a node");
+    let children: Vec<&str> = graph
+        .children(bus)
+        .into_iter()
+        .map(|node| graph.id(node))
+        .collect();
+    assert_eq!(
+        children,
+        ["power::cells", "power::eps::regulator", "shared"]
+    );
+}
+
+#[test]
+fn an_unqualified_reference_names_its_own_namespace_only() {
+    // Arrange: `shared` is at the root, so `shared` from inside `power` is
+    // undefined.
+    let project = TempProject::new("argument-namespace-scope");
+    project.write("inka.toml", MANIFEST_WITHOUT_VALUES);
+    project.write(
+        "argument/root.inka",
+        "objective goal {\n```\ngoal\n```\nsupporters: power::bus_ok\n}\n\nfiat shared {\n```\nshared\n```\n}\n",
+    );
+    project.write(
+        "argument/power/bus.inka",
+        "structure bus_ok {\n```\nbus\n```\nsupporters: shared\n}\n",
+    );
+
+    // Act
+    let project = load_project(&project.root)
+        .result
+        .expect("the project loads");
+    let Err(errors) = inka_core::graph::Graph::build(&project.blocks) else {
+        panic!("a dangling reference should fail the graph");
+    };
+
+    // Assert
+    let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
+    assert_eq!(messages, ["undefined reference `power::shared`"]);
 }
 
 #[test]

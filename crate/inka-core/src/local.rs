@@ -181,6 +181,7 @@ mod tests {
             id: id.to_owned(),
             mode,
             namespace: "test".to_owned(),
+            file: String::new(),
             description: format!("{id} holds"),
             tags: Vec::new(),
             evidence: None,

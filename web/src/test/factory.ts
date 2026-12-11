@@ -31,6 +31,7 @@ interface NodeSpec {
   readonly id: string
   readonly mode: Mode
   readonly namespace: string
+  readonly file: string
   readonly description: string
   readonly tags: string[]
   readonly root: boolean
@@ -64,6 +65,7 @@ export function node(id: string, overrides: NodeOverrides = {}): Spec {
     id,
     mode: 'structure',
     namespace: 'root',
+    file: 'root.inka',
     description: `${id} description`,
     tags: [],
     root: false,
@@ -99,6 +101,7 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
       id,
       mode: spec.mode,
       namespace: spec.namespace,
+      file: spec.file,
       tags: spec.tags,
       root: spec.root,
       parents: sorted.filter((parent) => listed.some((entry) => entry.source === parent && entry.target === id)),
