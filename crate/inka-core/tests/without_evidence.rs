@@ -753,13 +753,17 @@ fn a_dismissal_of_a_veriq_bind_no_longer_counts_past_its_deadline() {
     storage.put(Path::new(PROJECT).join("inka.toml"), in_phase("M2"));
 
     // Assert: expiry is hard, for a dismissal as for any approval: the
-    // counterclaim stands again, for its evidence.
+    // counterclaim stands again. `inka eval` says why, the deadline first,
+    // then the evidence, in the order of the queue.
     assert_eq!(
         node(&page(&storage, "bob"), "calc")["status"]["state"],
         "defeater_standing"
     );
-    assert!(
-        reasons_of(&evaluation(&storage), "calc")
-            .contains(&"veriq evidence is not evaluated yet".to_owned())
+    assert_eq!(
+        reasons_of(&evaluation(&storage), "calc"),
+        [
+            "approvals no longer count: the current phase is past until:M1",
+            "veriq evidence is not evaluated yet",
+        ]
     );
 }

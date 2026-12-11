@@ -192,11 +192,11 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   for, one to a line under the first — on neither side first, then in the order `inka eval` gives them, a
   deadline that has passed, then the evidence — and who holds it after the last. A bind on veriq evidence of
   format 2 lists its deadline before the evidence too, as any other: it takes records, so the deadline is what
-  takes them away. `inka eval` does not give the deadline of a bind on veriq evidence as a reason, but the
-  deadline still counts in its evaluation: past it, a dismissal of the bind no longer counts. With
-  `--all` the walk has no such prelude, and a blocked target is not walked, so its reasons are not given there:
-  `inka review --list` gives them. A target that turns out blocked at step 5 is said to take no decision now,
-  with its reasons, either way.
+  takes them away, and past it a dismissal of the bind no longer counts. `inka eval` gives the two in the same
+  order. In a project of format 1 a bind on veriq evidence is blocked for its evidence alone, and `inka eval`
+  does not give its deadline. With `--all` the walk has no such prelude, and a blocked target is not walked, so
+  its reasons are not given there: `inka review --list` gives them. A target that turns out blocked at step 5 is
+  said to take no decision now, with its reasons, either way.
 - `[s]kip` at the judgement gives none now; the holds on the node are still gone through, each of which can be
   skipped too. `[q]uit` ends the session at any prompt that offers it.
 - Step 5 is for the target as the project reads after the holds: one that is gone from the argument by then,

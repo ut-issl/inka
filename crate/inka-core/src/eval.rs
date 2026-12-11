@@ -925,10 +925,11 @@ fn judge_bind(
 }
 
 /// [`judge_bind`] for a bind of a project of format 2 whose evidence is not
-/// imported: judged on the hash made with its reference. Its reasons are
-/// those it has without that hash — the holds in force on it, a deadline
-/// that has passed, then the evidence — as before it had one; a bind on
-/// veriq evidence is not judged by its deadline, as before.
+/// imported: judged on the hash made with its reference. Its reasons are the
+/// holds in force on it, a deadline that has passed, then the evidence. A
+/// bind on veriq evidence too: it takes records, so past its deadline a
+/// dismissal of it no longer counts, and the deadline is said before the
+/// evidence, as the queue says it. Format 1 does not say it.
 fn without_evidence(
     view: &ArgumentView,
     node: &ViewNode,
@@ -944,15 +945,13 @@ fn without_evidence(
             expired,
             ..
         } => {
-            if let Some(until) = expired.filter(|_| !veriq) {
+            if let Some(until) = expired {
                 reasons.push(BlameReason::UntilExpired { until });
             }
             (false, reasons)
         }
-        Standing::Expired { until } if !veriq => (false, vec![BlameReason::UntilExpired { until }]),
-        Standing::Expired { .. } | Standing::Stale { .. } | Standing::Missing => {
-            (false, Vec::new())
-        }
+        Standing::Expired { until } => (false, vec![BlameReason::UntilExpired { until }]),
+        Standing::Stale { .. } | Standing::Missing => (false, Vec::new()),
     };
     // A dismissal that counts sets the evidence aside: the bind is blamed
     // for none, as a con-side bind whose test fails is not.
