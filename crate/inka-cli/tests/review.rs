@@ -14,7 +14,7 @@ use assert_cmd::Command;
 use predicates::prelude::*;
 
 mod common;
-use common::workspace_fixture;
+use common::{local_fixture, workspace_fixture};
 
 /// A fresh `inka` command bound to the crate's built binary.
 fn inka() -> Command {
@@ -613,4 +613,49 @@ fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no
         ))
         .stdout(predicate::str::contains("root").not())
         .stdout(predicate::str::contains("doubt").not());
+}
+
+#[test]
+fn a_bind_of_a_project_that_imports_no_test_evidence_is_blocked_and_refused_for_that() {
+    // Arrange: a copy of the fixture of format 1 that names no evidence file.
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    let fixture = local_fixture("no-evidence");
+    fs::copy(fixture.join("inka.toml"), dir.path().join("inka.toml")).expect("copies");
+    fs::create_dir(dir.path().join("argument")).expect("the argument directory creates");
+    fs::copy(
+        fixture.join("argument").join("main.inka"),
+        dir.path().join("argument").join("main.inka"),
+    )
+    .expect("copies");
+
+    // Act & Assert: the queue says why it is blocked, in words of its own.
+    inka()
+        .arg("review")
+        .arg("--path")
+        .arg(dir.path())
+        .arg("--as")
+        .arg("alice")
+        .arg("--list")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "bind:tested  the project imports no test evidence: nothing provides \
+             `tests/margin.rs::holds`\n",
+        ));
+    // And an approval is refused for that, with what to do.
+    inka()
+        .arg("review")
+        .arg("--path")
+        .arg(dir.path())
+        .arg("--as")
+        .arg("alice")
+        .arg("tested")
+        .arg("--approve")
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains(
+            "bind `tested` has no imported evidence for `tests/margin.rs::holds`: the project \
+             imports no test evidence; configure it under `[evidence]` first",
+        ));
+    assert!(!dir.path().join("approvals").exists());
 }

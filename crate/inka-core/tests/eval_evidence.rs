@@ -289,12 +289,72 @@ fn a_new_failing_run_keeps_the_approval_valid_and_reports_both_causes_independen
 
 #[test]
 fn an_absent_test_id_is_missing_evidence_not_an_input_error() {
-    // Table row: referenced evidence is absent.
-    let evaluation = run(&[], &EvidenceSet::default());
+    // Table row: referenced evidence is absent from the evidence imported.
+    let scratch = Scratch::new("absent-test-id");
+    let other = scratch.evidence_for(
+        "tests/other.rs::another",
+        BODY_A,
+        &[r#"{"case": "default", "outcome": "pass"}"#],
+    );
+    let evaluation = run(&[], &other);
 
     assert!(!bind_established(&evaluation));
     assert_eq!(
         bind_reasons(&evaluation),
+        [BlameReason::MissingEvidence {
+            target: TEST_ID.to_owned()
+        }]
+    );
+}
+
+#[test]
+fn a_project_that_imports_no_evidence_is_told_apart_from_evidence_that_lacks_the_test() {
+    // Table row: no evidence file is configured at all.
+    let evaluation = run(&[], &EvidenceSet::default());
+
+    assert!(!bind_established(&evaluation));
+    let reasons = bind_reasons(&evaluation);
+    assert_eq!(
+        reasons,
+        [BlameReason::NoEvidenceConfigured {
+            target: TEST_ID.to_owned()
+        }]
+    );
+    // And the data for a program names the cause apart.
+    assert_eq!(
+        serde_json::to_value(&reasons[0]).expect("a reason serializes"),
+        serde_json::json!({"cause": "no_evidence_configured", "target": TEST_ID})
+    );
+}
+
+#[test]
+fn the_loader_counts_a_named_file_as_configured_even_when_it_holds_no_test() {
+    // Arrange: through the loader a project uses, an `[evidence]` section
+    // that names no file, and one that names a file of no tests.
+    let scratch = Scratch::new("empty-loadings");
+    let none = evidence::load_files(&scratch.dir, &[], &inka_core::storage::DiskText)
+        .expect("no file loads");
+    fs::write(scratch.dir.join("empty.json"), r#"{"v": 1, "tests": []}"#)
+        .expect("the evidence file should be writable");
+    let empty = evidence::load_files(
+        &scratch.dir,
+        &[PathBuf::from("empty.json")],
+        &inka_core::storage::DiskText,
+    )
+    .expect("a file of no tests loads");
+
+    // Act & Assert: `files = []` imports no test evidence.
+    assert!(!none.configured());
+    assert_eq!(
+        bind_reasons(&run(&[], &none)),
+        [BlameReason::NoEvidenceConfigured {
+            target: TEST_ID.to_owned()
+        }]
+    );
+    // A named file imports evidence, which lacks the test.
+    assert!(empty.configured());
+    assert_eq!(
+        bind_reasons(&run(&[], &empty)),
         [BlameReason::MissingEvidence {
             target: TEST_ID.to_owned()
         }]

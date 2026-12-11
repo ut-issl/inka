@@ -59,9 +59,14 @@ impl TestEvidence {
 }
 
 /// Every test loaded from the configured evidence files, keyed by test-id.
+///
+/// The default set is that of a project that configures no evidence file.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct EvidenceSet {
     tests: BTreeMap<String, TestEvidence>,
+    /// Whether the project names any evidence file: a test missing from the
+    /// set is then a test the evidence lacks, not evidence never set up.
+    configured: bool,
 }
 
 impl EvidenceSet {
@@ -75,6 +80,26 @@ impl EvidenceSet {
     /// Every loaded test, ordered by test-id.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &TestEvidence)> {
         self.tests.iter().map(|(id, test)| (id.as_str(), test))
+    }
+
+    /// Whether the project imports any test evidence: whether its
+    /// `[evidence]` section names a file. A project that names none has
+    /// evidence for no test, whichever it names.
+    #[must_use]
+    pub fn configured(&self) -> bool {
+        self.configured
+    }
+}
+
+#[cfg(test)]
+impl EvidenceSet {
+    /// The set of a project that names evidence files, none of which holds
+    /// a test.
+    pub(crate) fn configured_without_tests() -> Self {
+        Self {
+            tests: BTreeMap::new(),
+            configured: true,
+        }
     }
 }
 
@@ -204,7 +229,10 @@ pub fn load_files(
             );
         }
     }
-    Ok(EvidenceSet { tests })
+    Ok(EvidenceSet {
+        tests,
+        configured: !files.is_empty(),
+    })
 }
 
 #[cfg(test)]

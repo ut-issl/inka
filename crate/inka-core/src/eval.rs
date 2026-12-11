@@ -419,8 +419,12 @@ pub enum BlameReason {
     ///
     /// Only a project of format 2 has counterclaims.
     DefeaterStanding,
-    /// No loaded test evidence provides the bind's `test:` reference.
+    /// No loaded test evidence provides the bind's `test:` reference, in a
+    /// project that imports test evidence.
     MissingEvidence { target: String },
+    /// The project imports no test evidence, so nothing provides the bind's
+    /// `test:` reference.
+    NoEvidenceConfigured { target: String },
     /// Required executions reported `fail`.
     EvidenceFailed { cases: Vec<String> },
     /// Required executions were skipped, cancelled or reported no result.
@@ -455,6 +459,10 @@ impl fmt::Display for BlameReason {
             BlameReason::MissingEvidence { target } => {
                 write!(f, "no imported test evidence provides `{target}`")
             }
+            BlameReason::NoEvidenceConfigured { target } => write!(
+                f,
+                "the project imports no test evidence: nothing provides `{target}`"
+            ),
             BlameReason::EvidenceFailed { cases } => {
                 write!(f, "required executions failed: {}", cases.join(", "))
             }
@@ -885,7 +893,7 @@ fn judge_bind(
         EvidenceKind::Test => evidence.get(&reference.target),
     };
     if delivered.is_none() && view.format == Format::V2 {
-        return without_evidence(view, node, reference, rule);
+        return without_evidence(view, node, reference, evidence, rule);
     }
     match reference.kind {
         EvidenceKind::Veriq => {
@@ -899,9 +907,7 @@ fn judge_bind(
                 if let Some(until) = expired_deadline(node, phases)? {
                     reasons.push(BlameReason::UntilExpired { until });
                 }
-                reasons.push(BlameReason::MissingEvidence {
-                    target: reference.target.clone(),
-                });
+                reasons.push(missing(evidence, &reference.target));
                 return Ok(unread(reasons));
             };
             let current_hash =
@@ -924,6 +930,17 @@ fn judge_bind(
     }
 }
 
+/// Why no evidence provides the test `target`: the project imports none, or
+/// what it imports lacks the test.
+fn missing(evidence: &EvidenceSet, target: &str) -> BlameReason {
+    let target = target.to_owned();
+    if evidence.configured() {
+        BlameReason::MissingEvidence { target }
+    } else {
+        BlameReason::NoEvidenceConfigured { target }
+    }
+}
+
 /// [`judge_bind`] for a bind of a project of format 2 whose evidence is not
 /// imported: judged on the hash made with its reference. Its reasons are the
 /// holds in force on it, a deadline that has passed, then the evidence. A
@@ -934,6 +951,7 @@ fn without_evidence(
     view: &ArgumentView,
     node: &ViewNode,
     reference: &crate::view::Evidence,
+    evidence: &EvidenceSet,
     rule: &dyn Rule,
 ) -> Result<Own, EvalError> {
     let hash = LocalView::of_node(view, node, None)?.view_hash();
@@ -959,9 +977,7 @@ fn without_evidence(
         reasons.push(if veriq {
             BlameReason::VeriqNotEvaluated
         } else {
-            BlameReason::MissingEvidence {
-                target: reference.target.clone(),
-            }
+            missing(evidence, &reference.target)
         });
     }
     Ok(Own {
@@ -1296,30 +1312,46 @@ mod tests {
     }
 
     #[test]
-    fn a_test_bind_without_imported_evidence_is_blamed_for_missing_evidence() {
+    fn a_test_bind_without_imported_evidence_is_blamed_for_the_evidence_it_lacks_or_for_none_imported()
+     {
         // Arrange
         let view = view(vec![
             node("root", Mode::Objective, "the root claim", &["tested"]),
             node("tested", Mode::Bind, "checked in CI", &[]),
         ]);
+        let reasons_with = |evidence: &EvidenceSet| -> Vec<BlameReason> {
+            // No records at all — the missing-evidence lookup returns before
+            // approval checking.
+            let evaluation =
+                evaluate(&view, &phases("M1"), &[], evidence).expect("evaluation runs");
+            evaluation
+                .blame
+                .into_iter()
+                .find(|blame| blame.node == "tested")
+                .expect("the bind is blamed")
+                .reasons
+        };
 
-        // Act: no records at all — the missing-evidence lookup returns before
-        // approval checking.
-        let evaluation =
-            evaluate(&view, &phases("M1"), &[], &EvidenceSet::default()).expect("evaluation runs");
-
-        // Assert
-        let tested = evaluation
-            .blame
-            .iter()
-            .find(|blame| blame.node == "tested")
-            .expect("the bind is blamed");
+        // Act & Assert: evidence that lacks the test, and none imported.
         assert_eq!(
-            tested.reasons,
+            reasons_with(&EvidenceSet::configured_without_tests()),
             [BlameReason::MissingEvidence {
                 target: "tests/x.rs".to_owned()
             }]
         );
+        let none = reasons_with(&EvidenceSet::default());
+        assert_eq!(
+            none,
+            [BlameReason::NoEvidenceConfigured {
+                target: "tests/x.rs".to_owned()
+            }]
+        );
+        assert_eq!(
+            none[0].to_string(),
+            "the project imports no test evidence: nothing provides `tests/x.rs`"
+        );
+        let evaluation =
+            evaluate(&view, &phases("M1"), &[], &EvidenceSet::default()).expect("evaluation runs");
         assert!(
             !evaluation
                 .nodes
@@ -1442,7 +1474,7 @@ mod tests {
                 BlameReason::UntilExpired {
                     until: "M2".to_owned(),
                 },
-                BlameReason::MissingEvidence {
+                BlameReason::NoEvidenceConfigured {
                     target: "tests/x.rs".to_owned(),
                 },
             ]

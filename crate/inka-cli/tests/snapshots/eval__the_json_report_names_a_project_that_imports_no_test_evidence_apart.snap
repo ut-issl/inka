@@ -1,0 +1,41 @@
+---
+source: crate/inka-cli/tests/eval.rs
+expression: stdout
+---
+{
+  "established": 0,
+  "total": 2,
+  "nodes": [
+    {
+      "id": "root",
+      "mode": "objective",
+      "established": false
+    },
+    {
+      "id": "tested",
+      "mode": "bind",
+      "established": false
+    }
+  ],
+  "blame": [
+    {
+      "node": "root",
+      "mode": "objective",
+      "reasons": [
+        {
+          "cause": "missing_approval"
+        }
+      ]
+    },
+    {
+      "node": "tested",
+      "mode": "bind",
+      "reasons": [
+        {
+          "cause": "no_evidence_configured",
+          "target": "tests/margin.rs::holds"
+        }
+      ]
+    }
+  ]
+}

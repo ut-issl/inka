@@ -175,7 +175,8 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
     renamed, is listed by a node no hold names: it is registered again, with
     a further hold.
 - A bind whose evidence is not imported — no imported test evidence provides
-  its test, or its veriq evidence is not evaluated — is hashed with its
+  its test, the project imports no test evidence at all, or its veriq evidence
+  is not evaluated — is hashed with its
   reference in place of its interface (see [Hashing](#hashing-v2)), so records
   can be made on it as on any other node. It takes a hold and an abstain, on
   either side, so it is registered as a defeater like any other from the

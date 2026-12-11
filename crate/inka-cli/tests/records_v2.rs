@@ -984,7 +984,8 @@ fn review_lists_a_bind_past_its_until_without_evidence_with_both_reasons_one_to_
         .success()
         .stdout(predicate::str::contains(format!(
             "Blocked (1)\n  bind:tested  approvals no longer count: the current phase is past \
-             until:M0\n               no imported test evidence provides `{test}`\n"
+             until:M0\n               the project imports no test evidence: nothing provides \
+             `{test}`\n"
         )));
     inka()
         .arg("eval")
@@ -995,7 +996,7 @@ fn review_lists_a_bind_past_its_until_without_evidence_with_both_reasons_one_to_
             "approvals no longer count: the current phase is past until:M0",
         ))
         .stdout(predicate::str::contains(format!(
-            "no imported test evidence provides `{test}`"
+            "the project imports no test evidence: nothing provides `{test}`"
         )));
 }
 
@@ -1047,8 +1048,8 @@ fn review_lists_a_held_bind_without_its_evidence_as_on_hold_and_says_its_evidenc
         .success()
         .stdout(predicate::str::contains(format!(
             "On hold (1)\n  bind:tested  by bob (until a release of the hold; neither an \
-             approval nor an edit ends it)\n               evidence not there: no imported test \
-             evidence provides `{test}`\n"
+             approval nor an edit ends it)\n               evidence not there: the project imports \
+             no test evidence: nothing provides `{test}`\n"
         )))
         .stdout(predicate::str::contains("Blocked").not())
         .stdout(predicate::str::contains("Declined").not());

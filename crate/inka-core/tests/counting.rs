@@ -1554,13 +1554,14 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
         })
     );
 
-    // Assert: on hold, and missing its evidence — both. The queue offers it
-    // as on hold, and says why its evidence is not there.
+    // Assert: on hold, and missing its evidence — both: the project
+    // imports none now. The queue offers it as on hold, and says why its
+    // evidence is not there.
     assert_eq!(
         blamed_for(&project.evaluate(), "tested"),
         [
             on_hold_by_bob.clone(),
-            BlameReason::MissingEvidence {
+            BlameReason::NoEvidenceConfigured {
                 target: TEST_ID.to_owned()
             }
         ]
@@ -1579,7 +1580,7 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
     assert!(matches!(state, QueueState::OnHold { .. }), "{state:?}");
     assert_eq!(
         without,
-        Some(BlockedReason::MissingEvidence {
+        Some(BlockedReason::NoEvidenceConfigured {
             target: TEST_ID.to_owned()
         })
     );

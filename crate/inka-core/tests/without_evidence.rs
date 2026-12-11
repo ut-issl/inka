@@ -263,10 +263,12 @@ fn a_bind_without_its_evidence_takes_a_hold_and_an_abstain_and_no_approval() {
         target: target.to_owned(),
         comment: Some("fine".to_owned()),
     };
+    // The project imports no test evidence yet, which is said.
     let accept = refusal(apply(&storage, "carol", approve("shown"), 3).expect_err("refused"));
     assert_eq!(
         accept.to_string(),
-        "`shown` takes no accept now: no imported test evidence provides `t::shown`"
+        "`shown` takes no accept now: the project imports no test evidence: nothing provides \
+         `t::shown`"
     );
     let resolved = refusal(apply(&storage, "carol", approve("calc"), 4).expect_err("refused"));
     assert_eq!(
@@ -281,13 +283,26 @@ fn a_bind_without_its_evidence_takes_a_hold_and_an_abstain_and_no_approval() {
     assert_eq!(node(&sent, "contrary")["situation"], "con_without_evidence");
     assert_eq!(
         node(&sent, "contrary")["without_evidence"],
-        serde_json::json!({"cause": "missing_evidence", "target": "t::contrary"})
+        serde_json::json!({"cause": "no_evidence_configured", "target": "t::contrary"})
     );
     assert_eq!(
         node(&sent, "calc")["without_evidence"],
         serde_json::json!({"cause": "veriq_not_evaluated"})
     );
     assert_eq!(node(&sent, "leaf").get("without_evidence"), None);
+
+    // Evidence is imported that lacks the test of `shown`: the words and
+    // the data say the evidence lacks it.
+    import(&storage, "pass");
+    let accept = refusal(apply(&storage, "carol", approve("shown"), 6).expect_err("refused"));
+    assert_eq!(
+        accept.to_string(),
+        "`shown` takes no accept now: no imported test evidence provides `t::shown`"
+    );
+    assert_eq!(
+        node(&page(&storage, "carol"), "shown")["without_evidence"],
+        serde_json::json!({"cause": "missing_evidence", "target": "t::shown"})
+    );
 }
 
 #[test]
@@ -563,7 +578,7 @@ fn a_counterclaim_without_its_evidence_is_blamed_for_the_evidence_and_a_dismisse
     for (id, why) in [
         (
             "contrary",
-            "no imported test evidence provides `t::contrary`",
+            "the project imports no test evidence: nothing provides `t::contrary`",
         ),
         ("calc", "veriq evidence is not evaluated yet"),
     ] {
@@ -605,7 +620,7 @@ fn a_counterclaim_without_its_evidence_is_blamed_for_the_evidence_and_a_dismisse
         reasons_of(&evaluation(&storage), "contrary"),
         [
             "on hold by carol, placed on bind:contrary: it can be gathered",
-            "no imported test evidence provides `t::contrary`",
+            "the project imports no test evidence: nothing provides `t::contrary`",
         ]
     );
 }

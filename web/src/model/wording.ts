@@ -100,6 +100,8 @@ export function blameReason(reason: BlameReason): string {
       return `approvals no longer count: the current phase is past until:${reason.until}`
     case 'missing_evidence':
       return `no imported test evidence provides \`${reason.target}\``
+    case 'no_evidence_configured':
+      return `the project imports no test evidence: nothing provides \`${reason.target}\``
     case 'evidence_failed':
       return `required executions failed: ${reason.cases.join(', ')}`
     case 'evidence_incomplete':
@@ -205,6 +207,8 @@ export function blockedReason(reason: BlockedReason): string {
   switch (reason.cause) {
     case 'missing_evidence':
       return `no imported test evidence provides \`${reason.target}\``
+    case 'no_evidence_configured':
+      return `the project imports no test evidence: nothing provides \`${reason.target}\``
     case 'veriq_not_evaluated':
       return 'veriq evidence is not evaluated yet'
     case 'until_expired':

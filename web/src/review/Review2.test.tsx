@@ -363,6 +363,13 @@ describe('the review of a project of format 2', () => {
     expect(article).toHaveTextContent('no imported test evidence provides `t::shown`')
     expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
 
+    // A project that imports no test evidence is said to, in other words.
+    leaf.without_evidence = { cause: 'no_evidence_configured', target: 't::shown' }
+    renderAt('/review/leaf', page)
+    const none = screen.getAllByRole('article').at(-1)!
+    expect(none).toHaveTextContent('the project imports no test evidence: nothing provides `t::shown`')
+    expect(none).not.toHaveTextContent('no imported test evidence provides')
+
     // A node whose evidence is there says nothing of it.
     renderAt('/review/root', format2())
     expect(screen.getAllByRole('article').at(-1)!.querySelector('header')).not.toHaveTextContent('Evidence not there')
@@ -1229,7 +1236,7 @@ describe('the review of a project of format 2', () => {
         text: { ...stored(payload), evidence: { kind: 'test', reference: payload } },
       }),
     ]
-    leaf.without_evidence = { cause: 'missing_evidence', target: payload }
+    leaf.without_evidence = { cause: 'no_evidence_configured', target: payload }
     leaf.changed_since_approved = {
       description: { before: payload, now: payload, lines: { kind: 'lines', lines: [{ change: 'added', text: payload }] } },
       deadline: null,

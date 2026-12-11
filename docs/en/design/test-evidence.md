@@ -129,7 +129,16 @@ quorum, veto and expiry rules continue to apply.
 | A required execution skipped or was cancelled | Evidence does not establish the bind |
 | A required execution has no result | Evidence does not establish the bind |
 | The referenced test-id is absent from the evidence | Missing evidence; not established |
+| The project names no evidence file | No evidence configured; not established |
 | Conflicting/duplicate records for one execution | Malformed input; abort evaluation |
+
+A bind without its evidence is one of two things, and the two are told apart, in both formats. Evidence that lacks
+the test is usually a wrong or renamed test-id: ``no imported test evidence provides `<test-id>` ``, the cause
+`missing_evidence`. A project whose `[evidence]` section names no file, or that has none, has not set evidence up:
+``the project imports no test evidence: nothing provides `<test-id>` ``, the cause `no_evidence_configured`. Every
+place the reason is given uses these words — `inka eval`, the blocked reason and the evidence-not-there state of the
+review, the refusal of a record — and the data for a program, `inka eval --json` and the page, carries the cause. A
+configured evidence file that is missing or does not parse is neither: it stops every command with its own error.
 
 | Imported evidence and approvals | Evaluation |
 | --- | --- |

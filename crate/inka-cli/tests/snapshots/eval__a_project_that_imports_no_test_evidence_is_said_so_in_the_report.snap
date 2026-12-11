@@ -1,0 +1,8 @@
+---
+source: crate/inka-cli/tests/eval.rs
+expression: stdout
+---
+established 0/2
+blame:
+  objective:root: no approval covers the current content
+  bind:tested: the project imports no test evidence: nothing provides `tests/margin.rs::holds`

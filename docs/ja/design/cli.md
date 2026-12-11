@@ -192,6 +192,13 @@
   blocked の理由と同じ言葉で、その理由を示す。`` no imported test evidence provides `t::contrary` `` である。
   `inka review --list` も、対象の行の下に同じことを示す。`` evidence not there: no imported test evidence
   provides `t::contrary` `` である。
+- 取り込んだ証拠のどれもテストを持たない bind は、理由を示すどこでも、次の 2 通りのどちらかで示す。
+  テストを含まない証拠を取り込んでいるときは `` no imported test evidence provides `t::shown` ``、
+  `[evidence]` 節がファイルを指定していないときは
+  `` the project imports no test evidence: nothing provides `t::shown` `` である(`test-evidence.md`)。
+  そのような bind が blocked になる形式 1 のプロジェクトでは、その承認を、することを示して拒否する。
+  `` bind `shown` has no imported evidence for `t::shown`: the project imports no test evidence; configure it
+  under `[evidence]` first `` である。証拠を取り込んでいるときは `; deliver the evidence first` と示す。
 - blocked の対象は、`inka review --list` と walk の冒頭の一覧に、blocked になっている理由をすべて、最初の
   理由の下に 1 行に 1 つずつ、どちらの立場でもないことを先に、そのあとを `inka eval` と同じ順(過ぎた期限、証拠)で示し、
   最後の理由のあとに hold を記録した人を示す。形式 2 の veriq の証拠による bind も、ほかと同じく、期限を
