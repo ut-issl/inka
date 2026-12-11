@@ -21,7 +21,7 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   a closed vocabulary (making unknown tags an error rather than relying on
   selector-side warnings) is open.
 - **What `eval-clean` means.** A rule on `current` can require a clean
-  evaluation before the phase advances. The version being approved changes the
+  evaluation before the phase advances. The version being accepted changes the
   requirements the evaluation applies, so which evaluation counts as clean has
   to be settled without a cycle.
 

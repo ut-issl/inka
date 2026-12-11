@@ -3,7 +3,7 @@
 A project states, as text that is reviewed, whose agreement each part of the argument needs. When eval reports
 the argument as established, the people so named have agreed. The statement cannot loosen unseen, and its own
 text cannot make it impossible to change. It replaces the built-in rule, under which every target needs one
-approval from anyone.
+acceptance from anyone.
 
 The policy belongs to format 3 (see the [specification](spec.md), Project layout). Japanese version:
 [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/policy-language/).
@@ -33,7 +33,7 @@ like the argument, so it reads like the argument: the same comments, identifiers
   release a hold, every hold counts, and the project has no phases, so `until:` cannot be used.
 - There is no notion of the author of a node. An argument is simply there, and the person who wrote a node
   reviews it and records a judgement like everyone else. A project that wants a second person asks for one with
-  `any(2)`. Two approvers are two people only as far as approvers can be told apart (`spec.md`, Recording): an
+  `any(2)`. Two reviewers are two people only as far as reviewers can be told apart (`spec.md`, Recording): an
   unsigned record carries a name that is merely given, so one person can count twice under two names. A project
   that relies on `any(2)` for two people writes `only: signed` as well.
 
@@ -49,7 +49,7 @@ role chief { dave }
 phases { draft, pdr, cdr, qualified }
 current pdr
 
-// Every part of this policy is approved by the chief.
+// Every part of this policy is accepted by the chief.
 accept policy {
     require: role(chief)
 }
@@ -64,7 +64,7 @@ accept policy current {
     require: role(chief) and role(safety)
 }
 
-// Two approvers, one of them a power lead, for every structure tagged #power except the heritage design.
+// Two reviewers, one of them a power lead, for every structure tagged #power except the heritage design.
 accept structure * #power except heritage_bus {
     require: any(2) and role(power-lead)
 }
@@ -74,7 +74,7 @@ accept * #power #thermal {
     require: role(power-lead) or role(thermal-lead)
 }
 
-// From CDR on, every node carries an approval given at CDR or later, signed and made while looking at a page.
+// From CDR on, every node carries an acceptance given at CDR or later, signed and made while looking at a page.
 accept * when phase >= cdr {
     require: any(1)
     only: fresh(cdr), signed, frontend(browser, serve, review)
@@ -90,7 +90,7 @@ resolved * #safety {
     require: role(safety)
 }
 
-// A hold is released by the approver who placed it, by whoever is in charge of a tag of a node it is in force
+// A hold is released by the reviewer who placed it, by whoever is in charge of a tag of a node it is in force
 // on, or by whoever is in charge of a tag it was recorded with.
 release * {
     require: holder or owner(node) or owner(hold)
@@ -108,16 +108,16 @@ A policy is a sequence of declarations, in any order.
 
 ### `role`
 
-`role <name> [for #tag ...] { <member>, ... }` names a set of approvers, and optionally the tags the role is in
+`role <name> [for #tag ...] { <member>, ... }` names a set of reviewers, and optionally the tags the role is in
 charge of. A role is declared once.
 
-- A member is an approver name — an identifier, or a double-quoted string when it does not fit the identifier
+- A member is a reviewer name — an identifier, or a double-quoted string when it does not fit the identifier
   grammar, as an email address does not — or an account, `id(<provider>:<number>)`, as in `id(github:583231)`.
   The provider and the number are those a certificate carries (`spec.md`, Identity).
-- A member named by name is matched by the approver name of a record. A login name that was freed can be taken by
+- A member named by name is matched by the reviewer name of a record. A login name that was freed can be taken by
   another person, who then holds the role. A member named by `id(...)` is matched only by signed records whose
   certificate names that provider and that number, so it survives a change of name and cannot be taken over.
-- The roles an approver holds are read from the version of the policy their record was made under (see
+- The roles a reviewer holds are read from the version of the policy their record was made under (see
   [Reviewing the policy](#reviewing-the-policy)).
 
 ### `phases` and `current`
@@ -128,8 +128,8 @@ in. Both appear at most once, and a policy that has one has the other. They repl
 - The `until:` of a block, the `when` of a rule and `fresh(p)` name phases of `phases`. A project without a policy
   has no phases, and `check` rejects an `until:` in its argument.
 - The `phase` of a record is the `current` of the policy when it was written.
-- Advancing the phase is an edit of `current`, approved like any part of the policy. The order and the current
-  phase are separate parts, so different people can be asked to approve each.
+- Advancing the phase is an edit of `current`, accepted like any part of the policy. The order and the current
+  phase are separate parts, so different people can be asked to accept each.
 
 ### Rules
 
@@ -164,27 +164,27 @@ in. Both appear at most once, and a policy that has one has the other. They repl
 
 ## Requirements
 
-An `accept` or `resolved` rule is evaluated over a set of approvers: those of the approvals that count for the
+An `accept` or `resolved` rule is evaluated over a set of reviewers: those of the acceptances that count for the
 node (`spec.md`, Evaluation semantics), after the filters of `only`. A `resolved` rule counts both `resolved` and
-`dismiss`, since a dismiss counts as a resolved does. For a `release` rule the set is the approvers of the
-counting releases that refer to the hold. Approvers are told apart as `spec.md`, Recording, defines the same
-approver.
+`dismiss`, since a dismiss counts as a resolved does. For a `release` rule the set is the reviewers of the
+counting releases that refer to the hold. Reviewers are told apart as `spec.md`, Recording, defines the same
+reviewer.
 
 | Predicate | Satisfied when |
 | --- | --- |
-| `any(n)` | the set has at least `n` approvers |
+| `any(n)` | the set has at least `n` reviewers |
 | `role(r)`, `role(r, n)` | at least `n` of them hold role `r`; `n` defaults to 1 |
 | `including(a)` | the member `a` (a name or an `id(...)`) is in the set |
 | `owner(node)` | one of them holds a role in charge of a tag the node carries |
 | `owner(hold)` | one of them holds a role in charge of a tag the hold was recorded with; `release` rules only |
-| `holder` | the approver who placed the hold is in the set; `release` rules only |
+| `holder` | the reviewer who placed the hold is in the set; `release` rules only |
 | `forbidden` | never |
 
 - Predicates combine with `and` and `or`. `and` binds tighter, and parentheses group. `or` says that either of two
   subsystems may answer.
-- There is no `not`. A requirement is therefore monotone: one more approver never turns a satisfied requirement
+- There is no `not`. A requirement is therefore monotone: one more reviewer never turns a satisfied requirement
   into an unsatisfied one.
-- One approver may satisfy several predicates. `any(2) and role(power-lead)` asks for two approvers of whom one is
+- One reviewer may satisfy several predicates. `any(2) and role(power-lead)` asks for two reviewers of whom one is
   a power lead, not for three.
 - In a `release` rule, `owner(node)` looks at the nodes the hold is in force on, and is satisfied by a role in
   charge of a tag of any one of them.
@@ -219,8 +219,8 @@ ever reduces what counts, so the full list is an option.
   `hold` rule on its node.
 - **Defeaters.** The registration of a defeater is a hold on it, so it follows the `hold` rules of the defeater. A
   defeater whose only holds are left out is not registered.
-- An approval rule asks for more the more rules there are. A `hold` rule asks for less: it reduces the holds that
-  count. It is a part of the policy like any rule, so adding one changes the list and needs its approval (see
+- An acceptance rule asks for more the more rules there are. A `hold` rule asks for less: it reduces the holds that
+  count. It is a part of the policy like any rule, so adding one changes the list and needs its acceptance (see
   [Reviewing the policy](#reviewing-the-policy)).
 
 ## How rules combine
@@ -229,48 +229,48 @@ ever reduces what counts, so the full list is an option.
   are. There is no order between rules, and no rule overrides another.
 - A node of the pro side to which no `accept` rule applies — none matches it, or none whose `when` holds — needs
   `any(1)`; so does a node of the con side to which no `resolved` rule applies.
-- A policy replaces only the test of whether a target has the approvals it needs, and which holds count. The match
+- A policy replaces only the test of whether a target has the acceptances it needs, and which holds count. The match
   on the view hash, the expiry of `until:`, evidence, and the force of a counting hold are unchanged.
 - The evaluation reads only the repository: the policy in the file, the versions stored beside the records, and
   the records. It reads no clock and no network.
 
 ## Reviewing the policy
 
-A policy is approved like the argument, part by part, and its approvals are records (`spec.md`, Records v3). One
-approval of the whole file would invite approving without reading.
+A policy is accepted like the argument, part by part, and its acceptances are records (`spec.md`, Records v3). One
+acceptance of the whole file would invite accepting without reading.
 
 - **Parts.** A part is one declaration — a role, `phases`, `current`, or a rule — or the *list*: the headings of
   all declarations, without their bodies. The heading of a role is its name. Editing the body of a declaration
   changes the hash of that declaration only. Adding or removing a declaration, or changing a heading, changes
   the list. A reviewer is asked about the parts that changed, and removing a rule, which loosens the policy,
   cannot go unseen.
-- **Who approves which part.** `accept policy [<part>] { ... }`, where `<part>` is `role <name>`, `role *`,
+- **Who accepts which part.** `accept policy [<part>] { ... }`, where `<part>` is `role <name>`, `role *`,
   `phases`, `current`, `list`, or `rule` with an optional pattern and tags. `rule` alone selects every rule;
   with a pattern or tags it selects the rules whose pattern lies within it and whose selector names every tag
   given. With no part, the rule applies to every part. Rules on the policy combine as all rules do, and with none
   applying, `any(1)` applies.
 - **Versions.** Each canonical form is a *version* of the policy, named by its hash. Recording on a part stores
-  the canonical text of the version under `records/policies/`, so every version that was ever approved can be
+  the canonical text of the version under `records/policies/`, so every version that was ever accepted can be
   read without the history.
 - **Formal versions.** A version becomes *formal* when each of its parts either is in the version it replaces with
-  the same hash, or has approvals that name the replaced version and satisfy that version's `accept policy`
+  the same hash, or has acceptances that name the replaced version and satisfy that version's `accept policy`
   rules, with that version's roles. A version therefore cannot loosen the terms on which it becomes formal. The
   versions form a tree, and two branches may each replace the same version; nothing compares versions in order or
   by time.
 - **Rules from now, roles from then.** What a target needs is read from the policy in the file. The roles an
-  approver holds are read from the version named by the `policy_hash` of their record. An approval by someone who
-  was the chief stays the chief's approval after they leave the role, and an approval given before joining a role
+  reviewer holds are read from the version named by the `policy_hash` of their record. An acceptance by someone who
+  was the chief stays the chief's acceptance after they leave the role, and an acceptance given before joining a role
   does not count for it. A record that names a version that never became formal holds no role. To have a role
   confirm again from a phase on, a rule uses `fresh(p)`: records made before `p` no longer count, and those made
-  since carry the roles their approvers held when they made them. A rule cannot ask for the roles of the present
+  since carry the roles their reviewers held when they made them. A rule cannot ask for the roles of the present
   version instead.
 - **A policy that is not formal.** eval computes with the policy in the file, reports that the policy is not
-  approved, names the parts whose approvals are missing, and does not report the argument as established. Records
+  accepted, names the parts whose acceptances are missing, and does not report the argument as established. Records
   written meanwhile name that version, and hold its roles once it is formal.
-- **The first version and a restart.** The first version is approved under no policy: the approvals of its parts
-  carry `null`, and `any(1)` applies. Who may start a policy is decided, as who may be an approver is, by the
+- **The first version and a restart.** The first version is accepted under no policy: the acceptances of its parts
+  carry `null`, and `any(1)` applies. Who may start a policy is decided, as who may be a reviewer is, by the
   permissions of the place that hosts the repository. When everyone the rules ask for has left, the policy can be
-  approved again in the same way, as a *restart*. Records that name earlier versions keep the roles of those
+  accepted again in the same way, as a *restart*. Records that name earlier versions keep the roles of those
   versions.
 - **The check against the history.** The check of record lines against the parent commits (`spec.md`, Evaluation
   semantics) also checks versions. An added record line that names an older version than the policy in the file
@@ -290,7 +290,7 @@ approval of the whole file would invite approving without reading.
 A command rewrites the names in a role as `id(...)`, and the Web UI offers the same. The conversion keeps the
 policy from being abused:
 
-- It only edits the policy file, and writes no record. The role's declaration must be approved again before the
+- It only edits the policy file, and writes no record. The role's declaration must be accepted again before the
   version is formal: a correct conversion cannot skip it, or a substitution called a conversion would pass too.
 - The number is taken from the certificate of a record signed under that name in the repository when there is
   one, and otherwise asked of the provider. GitHub returns the number of a login without a token. Google
@@ -301,7 +301,7 @@ policy from being abused:
 - The original name is kept as a comment beside the `id(...)`. A comment proves nothing, so the review of a role
   shows, for each `id(...)`, the name of the account found from the records or the provider, and shows a
   mismatch with the comment.
-- eval never converts names: names are matched with approver names, and `id(...)` with certificates.
+- eval never converts names: names are matched with reviewer names, and `id(...)` with certificates.
 
 ## What `inka check` reports
 
@@ -327,16 +327,16 @@ A version is replaced under its own rules and roles, so a version could lock its
 `role(chief, 2)` with one chief, an empty role, `forbidden` on a part. `check` decides this from the policy alone,
 before the version becomes formal.
 
-- Since a requirement is monotone, some set of approvers meets it exactly when it is met with each predicate
+- Since a requirement is monotone, some set of reviewers meets it exactly when it is met with each predicate
   replaced by whether it can be met at all: `any(n)`, `including(a)` and `holder` always, since anyone may log in
   and record; `role(r, n)` when the role has `n` members; `forbidden` never. The rules that apply to one target
   are asked together, and for monotone requirements the conjunction can be met exactly when each can. One
-  evaluation per part is enough, and no search over sets of approvers is needed.
+  evaluation per part is enough, and no search over sets of reviewers is needed.
 - A part of the policy whose `accept policy` rules cannot be met is an error: once such a version were formal, no
   later version could be. Every formal version having passed, there is always, by the text, a next version that
   could become formal.
 - With an option, the same evaluation with each named member left out in turn warns of parts that hang on one
-  person, and of node and hold requirements that no set of approvers can meet other than by `forbidden`.
+  person, and of node and hold requirements that no set of reviewers can meet other than by `forbidden`.
 - What the check cannot know is whether the people named are still there. That case is the restart.
 
 ## Canonical form
@@ -344,7 +344,7 @@ before the version becomes formal.
 The canonical form is a text computed from the parsed policy. Two files with the same canonical form mean the same
 and carry the same comments.
 
-- Comments are kept. A policy is approved, so its comments are contract content, as in the argument. A comment
+- Comments are kept. A policy is accepted, so its comments are contract content, as in the argument. A comment
   attaches to a declaration, a property or a list entry by the rules of `spec.md`, Comments, and moves with what it
   is attached to. A file comment is not part of it.
 - Declarations are ordered: roles by name, then `phases` and `current`, then rules by their canonical text,

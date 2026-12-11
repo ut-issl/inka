@@ -14,9 +14,9 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 1. **Policy language.** A `.inkapolicy` file named by `inka.toml`, with roles,
    phases and rules: selectors (mode × id/namespace/`#tag`), predicates (`any`,
    `role`, `including`, `owner`, `holder`, `forbidden`) joined by `and` and
-   `or`, and filters (`fresh`, `signed`, `frontend`). The policy is approved in
+   `or`, and filters (`fresh`, `signed`, `frontend`). The policy is accepted in
    parts; `policy_hash` in a record names the version it was made under, and
-   the roles of its approver are read from it; a selector naming a tag no node
+   the roles of its reviewer are read from it; a selector naming a tag no node
    carries warns (the tag-typo detector). Replaces the built-in `any(1)`, in
    format 3 ([Policy language](policy-language.md)).
 2. **Approval-session upgrades.** Diff against the local view the approver last
@@ -37,7 +37,7 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 5. **Signatures and integrity.** SSH signatures (ed25519, sshsig) over the
    canonical record bytes; `eval --verify`; lightweight anchoring (record
    count + hash chain) to make deletion tamper-evident; phase transitions as
-   approvable events (in format 3, an approved edit of `current` in the
+   events to accept (in format 3, an accepted edit of `current` in the
    policy, with an `eval-clean` predicate).
 6. **Evidence-provider extensions.** Function-granularity test evidence
    (source-side adapter collection; reviewable source with CRLF-only normalization);

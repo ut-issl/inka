@@ -210,9 +210,9 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   argument again.
 - In format 3 the phases are declared in the policy (`phases` and `current`),
   and `[phases]` is an error. Advancing the phase is an edit of the policy,
-  approved like any part of it.
+  accepted like any part of it.
 - The argument is read by convention: every `*.inka` under `argument/`.
-- Records live under `records/`: one `<name>.jsonl` per approver, the
+- Records live under `records/`: one `<name>.jsonl` per reviewer, the
   stored local views in `views/` (see [Records](#records-v2)), and, in format
   3, the stored versions of the policy in `policies/` (see
   [Records v3](#records-v3)). The repository
@@ -387,7 +387,7 @@ Limits:
 Format 3 uses the hash v3. It is the hash v2 with the tags of the node added.
 
 - Rules of a policy select nodes by tag, so the tags of a node decide what it
-  needs. Outside the hash, a tag could be removed while every approval stays.
+  needs. Outside the hash, a tag could be removed while every acceptance stays.
 - Tag canonical form: the tag names without `#`, sorted bytewise, as a list.
 - Framing as in v2, with the domain tags `inka:objective:v3` /
   `inka:structure:v3` / `inka:fiat:v3` / `inka:bind:v3`, and the tags after
@@ -403,7 +403,7 @@ Format 3 uses the hash v3. It is the hash v2 with the tags of the node added.
   node's description and the comment on the entry, so adding or removing a tag
   changes the hash of that node and of no other.
 - Two nodes with the same text and different tags have different hashes, and
-  do not share their approvals.
+  do not share their acceptances.
 - The vectors live in `tests/golden/hash/v3/`. The v2 vectors stay as they
   are.
 
@@ -488,12 +488,12 @@ Format 3 uses the record v3. It is the record v2, with these differences.
 - `policy_hash`: on a record on a node, the hash of the version of the policy
   in the file when it was written; on a record on a part, the hash of the
   version that is replaced. It is `null` when there is no such version: in a
-  project without a policy, and on the approvals of a first version or a
-  restart. The roles of the record's approver are read from that version.
+  project without a policy, and on the acceptances of a first version or a
+  restart. The roles of the record's reviewer are read from that version.
 - Stored local views. A stored local view of format 3 also holds the tags of
   the node, so the hash recomputed from the file still equals its name.
 - Stored versions. Writing a record on a part also writes the canonical text of
-  the version it approves to `records/policies/<hash in hex>.inkapolicy`, so
+  the version it accepts to `records/policies/<hash in hex>.inkapolicy`, so
   the hash recomputed from a file equals its name. The directory is add-only.
 - A project of format 3 reads no record v2.
 - The vectors live in `tests/golden/record/v3/`.
@@ -812,11 +812,11 @@ record can be written.
 
   - The judgement on the node itself: a satisfied approval of its local view
     (`accept` on the pro side, `resolved` on the con side) and no hold
-    in force on the node. The approval is satisfied when the approvals that
+    in force on the node. The acceptance is satisfied when the acceptances that
     count meet every rule of the policy that applies to the node — with no
-    policy, or no rule that applies, one approval from anyone. In format 3,
+    policy, or no rule that applies, one acceptance from anyone. In format 3,
     while the policy in the file is not formal, eval reports which of its parts
-    lack approvals, and does not report the argument as established (see
+    lack acceptances, and does not report the argument as established (see
     [Policy language](policy-language.md)).
   - The condition on what it lists, supporters and defeaters alike: a
     pro-side node needs **every** node it lists to be in a good state (and);
