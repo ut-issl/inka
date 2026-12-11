@@ -180,7 +180,7 @@ bind actuator_authority_ok {
 - An item is contract content of every node whose description refers to it,
   directly or through the bodies of other items (see
   [Hashing (v3)](#hashing-v3)): changing its display name, its body or its
-  image makes the approvals of those nodes stale, as changing a value does. A
+  image makes the acceptances of those nodes stale, as changing a value does. A
   review presents the items a target refers to together with the target.
 - Images. A figure's file is PNG, JPEG, SVG or WebP, told by its extension and
   by its first bytes, which must agree, and at most 5 MiB. A front end shows it
