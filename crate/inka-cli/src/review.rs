@@ -75,7 +75,7 @@ mod single;
 mod walk;
 
 pub use single::Decision;
-pub use walk::{StartFailed, StartStep, register, uncovered, unregistered};
+pub use walk::{StartFailed, StartStep, Uncovered, register, uncovered, unregistered};
 
 /// What one `inka review` invocation was asked to do.
 #[derive(Debug)]
@@ -6610,6 +6610,59 @@ fiat leaf {
         );
         let (passes, said) = checked(dir.path());
         assert!(passes, "{said}");
+    }
+
+    #[test]
+    fn a_place_whose_held_text_is_not_stored_is_told_by_check_with_what_a_person_can_do() {
+        // Arrange: bob's hold on the leaf; the leaf edited and moved under
+        // `right`; and the stored view of the text bob held taken away.
+        let dir = project_of_format_2(&halves(false));
+        run_single(
+            "bob",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+        );
+        let hold = ids_of(dir.path(), "bob").remove(0);
+        let hash = records_of(dir.path(), "bob")[0]["view_hash"]
+            .as_str()
+            .expect("a hash")
+            .to_owned();
+        let hex = hash.rsplit(':').next().expect("a digest");
+        fs::remove_file(dir.path().join(format!("records/views/{hex}.json"))).expect("removes");
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            halves(false)
+                .replace("taken as given", "taken as given, edited")
+                .replace("supporters: leaf", "supporters: other")
+                .replace(
+                    "supporters: other\n}\n\nfiat leaf",
+                    "supporters: other, leaf\n}\n\nfiat leaf",
+                ),
+        )
+        .expect("writes");
+
+        // Act & Assert: `inka check` fails, and says what a person can do,
+        // not that a session covers it.
+        let (passes, said) = checked(dir.path());
+        assert!(!passes, "{said}");
+        assert!(
+            said.contains(&format!(
+                "hold {hold} does not cover `fiat:leaf` under `structure:right`: no hold names it \
+                 there, and the text it was placed on is not stored; restore that stored view, or \
+                 release the hold"
+            )),
+            "{said}"
+        );
+        assert!(!said.contains("to cover it"), "{said}");
+
+        // And a session writes nothing for it.
+        let (outcome, transcript, err) = run_session("carol", dir.path(), b"q\n", &mut tick);
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(!transcript.contains("covered fiat:leaf"), "{transcript}");
+        assert!(records_of(dir.path(), "carol").is_empty(), "{transcript}");
     }
 
     #[test]

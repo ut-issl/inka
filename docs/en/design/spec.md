@@ -530,8 +530,9 @@ UI alike.
   with the text of the holds it covers — their stored local view — and the
   ancestry of the node and of every node of that text. Its comment names the
   earliest of those holds, as above. When the stored view of that text is
-  not in the store, nothing is written, and the place is still told of; the
-  page says that no session can cover it. Each
+  not in the store, nothing is written, and the place is still told of;
+  `check`, the page and a read-only server say that no session can cover it,
+  and that restoring that stored view or releasing the hold ends it. Each
   hold is judged on its own: one that fails the overall result is not asked
   about.
 - A hold ends only by a release that refers to it. An accept, a resolved, an

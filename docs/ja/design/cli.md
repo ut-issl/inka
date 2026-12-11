@@ -154,6 +154,12 @@
 - `inka check` は、そのような場所ごとにエラーにし、それを示す。
   `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
   `inka review` to cover it `` である。
+- id によってノードに適用されている hold の場所で、その文面が保存されていないものは、どのセッションも
+  覆えない(`spec.md` の「記録」)。`inka check` は、代わりに人ができることを示す。
+  `` hold sha256:… does not cover `fiat:leaf` under `structure:right`: no hold names it there, and the text it
+  was placed on is not stored; restore that stored view, or release the hold `` である。read-only の
+  サーバーも同じ言葉で警告する。先頭に `warning:` を付け、ノードと並べているノードをバッククォートで
+  囲まず、セッションが覆うとは言わない。
 - `inka check` は、登録されていない defeater をエラーにし、その名前を示す。
   `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it `` である。
   レコードが読めないときは、どの defeater が登録されているかがわからない。その場合、check は、ストアの
