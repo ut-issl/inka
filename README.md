@@ -68,7 +68,8 @@ Each node carries its id, discharge mode, namespace, interpolated description, t
 an objective root, evidence target, deadline and attached comments. Each edge is one entry of a
 `supporters:` or `defeaters:` list, from the block that lists it to the block it names, and carries that
 entry's comment; an edge to a defeater has `"kind": "defeater"`. The output is deterministic, so
-it diffs cleanly between runs. An argument that fails `check` exports nothing.
+it diffs cleanly between runs. An argument that does not load, or whose graph has errors, exports nothing;
+what only `check` looks at, such as a defeater not registered, does not stop it.
 
 ### 3. Build the Web UI
 
