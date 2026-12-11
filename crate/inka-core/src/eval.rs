@@ -940,13 +940,17 @@ fn without_evidence(
             (false, Vec::new())
         }
     };
-    reasons.push(if veriq {
-        BlameReason::VeriqNotEvaluated
-    } else {
-        BlameReason::MissingEvidence {
-            target: reference.target.clone(),
-        }
-    });
+    // A dismissal that counts sets the evidence aside: the bind is blamed
+    // for none, as a con-side bind whose test fails is not.
+    if !dismissed {
+        reasons.push(if veriq {
+            BlameReason::VeriqNotEvaluated
+        } else {
+            BlameReason::MissingEvidence {
+                target: reference.target.clone(),
+            }
+        });
+    }
     Ok(Own {
         judgement: dismissed,
         reasons,

@@ -8,6 +8,7 @@
 use std::path::Path;
 
 use inka_core::argument::{Argument, load_argument_with};
+use inka_core::eval::{Evaluation, evaluate_records};
 use inka_core::hash::LocalView;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
@@ -531,4 +532,119 @@ fn a_hold_on_a_bind_stays_in_force_after_its_evidence_is_imported_and_only_the_s
         node(&page(&storage, "carol"), "shown")["status"]["state"],
         "blamed"
     );
+}
+
+/// The evaluation of the project as `inka eval` gives it.
+fn evaluation(storage: &InMemory) -> Evaluation {
+    let reading = reading_of(storage);
+    let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
+    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let records =
+        records::load_with(&store, argument.view.format, &reading).expect("the store reads");
+    evaluate_records(
+        &argument.view,
+        &argument.manifest.phases,
+        &records,
+        &argument.evidence,
+    )
+    .expect("the argument evaluates")
+}
+
+#[test]
+fn a_dismissed_counterclaim_is_blamed_for_nothing() {
+    // Arrange: both counterclaims registered, their holds released, and
+    // dismissed.
+    let storage = project();
+    registered_and_released(&storage);
+    for (second, id) in [(10, "contrary"), (11, "calc")] {
+        apply(
+            &storage,
+            "bob",
+            dismiss(id, Some("the evidence cannot be gathered")),
+            second,
+        )
+        .expect("a dismissal");
+    }
+
+    // Act
+    let evaluated = evaluation(&storage);
+
+    // Assert: a dismissal that counts leaves no reason of its own: the
+    // evidence it set aside is not said to be missing.
+    for id in ["contrary", "calc"] {
+        assert!(
+            evaluated.blame.iter().all(|blame| blame.node != id),
+            "{id}: {:?}",
+            evaluated.blame
+        );
+    }
+    // Held again, it is blamed for the hold and for the evidence.
+    apply(
+        &storage,
+        "carol",
+        hold("contrary", "it can be gathered"),
+        12,
+    )
+    .expect("a hold");
+    let held = evaluation(&storage);
+    let reasons: Vec<String> = held
+        .blame
+        .iter()
+        .find(|blame| blame.node == "contrary")
+        .expect("blamed")
+        .reasons
+        .iter()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(
+        reasons[..2],
+        [
+            "on hold by carol, placed on bind:contrary: it can be gathered",
+            "no imported test evidence provides `t::contrary`",
+        ]
+    );
+}
+
+#[test]
+fn an_accept_or_a_resolved_written_by_hand_on_a_bind_without_its_evidence_counts_for_nothing() {
+    // Arrange: `shown`, a pro-side bind, and `contrary`, a counterclaim,
+    // neither with its evidence; the registration holds released. Mallory
+    // holds each, and the holds are then rewritten as the approval of the
+    // side — as a tool other than inka could write them; inka refuses them.
+    let storage = project();
+    storage.put(
+        Path::new(PROJECT).join("argument").join("a.inka"),
+        ARGUMENT.replace("supporters: leaf", "supporters: leaf, shown")
+            + "\nbind shown {\n    ```\n    a test shows it\n    ```\n    test: \"t::shown\"\n}\n",
+    );
+    registered_and_released(&storage);
+    apply(&storage, "mallory", hold("contrary", "written by hand"), 10).expect("a hold");
+    apply(&storage, "mallory", hold("shown", "written by hand"), 11).expect("a hold");
+    let file = Path::new(PROJECT).join("records").join("mallory.jsonl");
+    let held = String::from_utf8(storage.get(&file).expect("the file is there")).expect("text");
+    let mut forged = String::new();
+    for line in held.lines() {
+        let mut record: serde_json::Value = serde_json::from_str(line).expect("a record");
+        record["label"] = if record["side"] == "con" {
+            "resolved".into()
+        } else {
+            "accept".into()
+        };
+        forged.push_str(&record.to_string());
+        forged.push('\n');
+    }
+    storage.put(&file, forged);
+
+    // Act
+    let sent = page(&storage, "carol");
+
+    // Assert: neither counts. The counterclaim stands, and the bind of the
+    // pro side waits for an approval it cannot take yet.
+    assert_eq!(
+        node(&sent, "contrary")["status"]["state"],
+        "defeater_standing"
+    );
+    assert_ne!(node(&sent, "root")["status"]["state"], "established");
+    assert_eq!(node(&sent, "shown")["review"]["state"], "unapproved");
+    assert_eq!(node(&sent, "contrary")["review"]["state"], "unapproved");
 }

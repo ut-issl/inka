@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use inka_core::approvals::{self, StoreError};
 use inka_core::graph::Side;
 use inka_core::hash::{
-    InterfaceHash, LocalView, StoredEntry, StoredView, StoredViewError, ViewHash,
+    InterfaceHash, LocalView, StoredEntry, StoredEvidence, StoredView, StoredViewError, ViewHash,
 };
 use inka_core::manifest::Format;
 use inka_core::record::Target;
@@ -23,7 +23,7 @@ use inka_core::record::v2::{
 };
 use inka_core::records::{self, RECORDS_DIR, VIEWS_DIR};
 use inka_core::storage::{InMemory, LOCK_FILE, Pinned, WorkingTree};
-use inka_core::view::{Deadline, Mode};
+use inka_core::view::{Deadline, EvidenceKind, Mode};
 use serde::Deserialize;
 
 mod common;
@@ -247,7 +247,7 @@ fn a_release_needs_re_and_only_a_release_or_an_abstain_takes_one() {
     });
     record(fields_of(Label::Abstain));
     // A judgement on a node refers to no hold.
-    for label in [Label::Accept, Label::Resolved, Label::Hold] {
+    for label in [Label::Accept, Label::Resolved, Label::Hold, Label::Dismiss] {
         assert_eq!(
             error(RecordFields {
                 re: Some(hold_id()),
@@ -259,8 +259,8 @@ fn a_release_needs_re_and_only_a_release_or_an_abstain_takes_one() {
 }
 
 #[test]
-fn a_hold_and_a_release_must_say_why() {
-    for label in [Label::Hold, Label::Release] {
+fn a_hold_a_release_and_a_dismissal_must_say_why() {
+    for label in [Label::Hold, Label::Release, Label::Dismiss] {
         assert_eq!(
             error(RecordFields {
                 comment: None,
@@ -300,6 +300,18 @@ fn an_accept_is_on_the_pro_side_and_a_resolved_on_the_con_side() {
             side: Side::Pro
         }
     );
+    // A dismissal sets aside a counterclaim: it is on the con side only.
+    assert_eq!(
+        error(RecordFields {
+            side: Side::Pro,
+            ..fields_of(Label::Dismiss)
+        }),
+        RecordError::LabelOnWrongSide {
+            label: Label::Dismiss,
+            side: Side::Pro
+        }
+    );
+    record(fields_of(Label::Dismiss));
     // A hold, an abstain and a release are on either side.
     for label in [Label::Hold, Label::Abstain, Label::Release] {
         for side in [Side::Pro, Side::Con] {
@@ -309,6 +321,51 @@ fn an_accept_is_on_the_pro_side_and_a_resolved_on_the_con_side() {
             });
         }
     }
+}
+
+#[test]
+fn a_dismissal_that_breaks_a_rule_of_its_label_is_refused_when_read() {
+    // Arrange: a dismissal as it is written, then broken one way at a time.
+    let line = serde_json::to_value(record(fields_of(Label::Dismiss))).expect("serializes");
+    let broken = |field: &str, value: serde_json::Value| {
+        let mut line = line.clone();
+        line[field] = value;
+        Record::from_line(&line.to_string())
+            .expect_err("the line breaks a rule of its label")
+            .to_string()
+    };
+
+    // Act & Assert
+    assert!(
+        Record::from_line(&line.to_string()).is_ok(),
+        "the dismissal itself reads"
+    );
+    assert_eq!(
+        broken("side", serde_json::json!("pro")),
+        RecordError::LabelOnWrongSide {
+            label: Label::Dismiss,
+            side: Side::Pro
+        }
+        .to_string()
+    );
+    assert_eq!(
+        broken("re", serde_json::json!(hold_id().to_string())),
+        RecordError::UnexpectedRe {
+            label: Label::Dismiss
+        }
+        .to_string()
+    );
+    assert_eq!(
+        broken("comment", serde_json::Value::Null),
+        RecordError::MissingComment {
+            label: Label::Dismiss
+        }
+        .to_string()
+    );
+    assert_eq!(
+        broken("comment", serde_json::json!("  ")),
+        RecordError::Blank { field: "comment" }.to_string()
+    );
 }
 
 #[test]
@@ -1465,6 +1522,52 @@ fn a_stored_view_that_no_local_view_gives_does_not_recompute() {
             "{kind:?}"
         );
     }
+    // A reference for evidence that is not there, on each kind that has
+    // none, and beside an interface hash on a bind: a bind has one or the
+    // other.
+    let reference = || {
+        Some(StoredEvidence {
+            kind: EvidenceKind::Test,
+            reference: "t::shown".to_owned(),
+        })
+    };
+    for kind in [Mode::Fiat, Mode::Objective, Mode::Structure] {
+        let view = StoredView {
+            kind,
+            evidence: reference(),
+            ..stored_fiat()
+        };
+        assert_eq!(
+            view.view_hash(),
+            Err(StoredViewError::InterfaceHash),
+            "{kind:?}"
+        );
+    }
+    let both = StoredView {
+        kind: Mode::Bind,
+        interface_hash: interface.clone(),
+        evidence: reference(),
+        ..stored_fiat()
+    };
+    assert_eq!(both.view_hash(), Err(StoredViewError::InterfaceHash));
+    // A bind with the reference alone recomputes, to the hash of its local
+    // view.
+    let without = StoredView {
+        kind: Mode::Bind,
+        evidence: reference(),
+        ..stored_fiat()
+    };
+    assert_eq!(
+        without.view_hash(),
+        Ok(LocalView::bind_without_evidence(
+            "taken as given",
+            None,
+            EvidenceKind::Test,
+            "t::shown"
+        )
+        .in_format(Format::V2)
+        .view_hash())
+    );
     // Supporters on the two kinds that list none.
     let fiat = StoredView {
         supporters: entry(),
