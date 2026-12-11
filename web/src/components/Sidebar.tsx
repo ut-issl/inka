@@ -6,7 +6,9 @@
  * prints and the nodes are in the server's parents-first order; nothing here
  * decides what is listed or in what order. The search narrows the list to the
  * nodes whose id or description contains what was typed — a filter over text
- * already on the page, not a judgement about the argument.
+ * already on the page, not a judgement about the argument. The search is one,
+ * shared by both surfaces and remembered in the browser, so a search narrowed
+ * on one is still in place on the other and after a reload.
  *
  * An entry shows the node's mode and status, and choosing one opens the node
  * on the surface the sidebar is on. No entry records anything.
@@ -16,6 +18,7 @@ import { useId, useState } from 'react'
 
 import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
+import { rememberedSearch, rememberSearch } from '../model/remembered'
 import { groupHeading, reviewDetailLines } from '../model/wording'
 import { hungAsDefeaters } from '../graph/visibility'
 import { nodePath, type Surface } from '../paths'
@@ -33,7 +36,7 @@ interface Props {
 }
 
 export function Sidebar({ snapshot, nodes, surface, currentId }: Props) {
-  const [query, setQuery] = useState('')
+  const [query, setQuery] = useState(() => rememberedSearch(snapshot.project))
   const searchId = useId()
   const wanted = query.trim().toLowerCase()
 
@@ -49,7 +52,10 @@ export function Sidebar({ snapshot, nodes, surface, currentId }: Props) {
           className="sidebar__input"
           placeholder="Search id or description"
           value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          onChange={(event) => {
+            setQuery(event.target.value)
+            rememberSearch(snapshot.project, event.target.value)
+          }}
         />
       </div>
       {wanted === '' ? (

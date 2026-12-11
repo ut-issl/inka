@@ -123,6 +123,7 @@ src/
     modes     the order the discharge modes are listed in
     source    fetching the page
     session   who the server records as, and posting a decision
+    remembered what the viewer had open, kept in the browser per project
     wording   how a status and a review state are spelled out
   text/       neutralizing text from the argument before it is shown
   review/     the review surface: the queue, the walk over it, the decision controls
@@ -177,6 +178,10 @@ overlap, a child is below its parent), never pixels.
 | Selecting a card opens its local view beside the graph | `graph/GraphSurface.tsx` | `graph.spec.ts` |
 | Esc and a background tap clear the selection | `graph/GraphSurface.tsx` | `graph.spec.ts` |
 | The panes' widths are dragged, and remembered | `graph/GraphSurface.tsx` | `graph.spec.ts` |
+| Expansion, pan and zoom survive the review and a reload | `graph/GraphSurface.tsx` | `graph.spec.ts` |
+| One search for both surfaces, remembered | `components/Sidebar.tsx` | `Sidebar.test.tsx`, `graph.spec.ts` |
+| A draft only under its hash, gone once recorded or stale | `hooks/useDraft.ts` | `Review2.test.tsx` |
+| Remembered per project; ids the page lacks are dropped | `model/remembered.ts` | `remembered.test.ts`, `serve.rs` |
 | Revealing a node expands a path from a root down to it | `graph/visibility.ts` | `visibility.test.ts` |
 | Parents are navigation, set apart from contract content | `components/LocalView.tsx` | `ReviewSurface.test.tsx` |
 | Sidebar: queue, every node, search by id and description | `components/Sidebar.tsx` | `Sidebar.test.tsx` |

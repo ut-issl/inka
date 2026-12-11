@@ -321,6 +321,48 @@ test('the local view beside the graph is widened by dragging its divider, and th
   expect(Math.abs((await width()) - widened)).toBeLessThanOrEqual(4)
 })
 
+test('the expanded nodes, the pan and zoom, and the search are as they were left after the review and a reload', async ({ page }) => {
+  await open(page)
+  const toggle = card(page, 'safe_mode_ok').locator('.card__toggle')
+  await toggle.click()
+  await settled(page)
+  // Pan the canvas by dragging a point of it that nothing is drawn on.
+  const pane = (await page.locator('.react-flow__pane').boundingBox())!
+  const empty = await page.evaluate(({ x, y, width, height }) => {
+    for (let down = height - 30; down > 30; down -= 20) {
+      for (let across = width / 2; across < width - 30; across += 20) {
+        const hit = document.elementFromPoint(x + across, y + down)
+        if (hit?.classList.contains('react-flow__pane')) return { x: x + across, y: y + down }
+      }
+    }
+    return null
+  }, pane)
+  expect(empty, 'the canvas has an empty spot to drag').not.toBeNull()
+  await page.mouse.move(empty!.x, empty!.y)
+  await page.mouse.down()
+  await page.mouse.move(empty!.x - 120, empty!.y - 60, { steps: 8 })
+  await page.mouse.up()
+  const transform = () => page.locator('.react-flow__viewport').evaluate((element) => getComputedStyle(element).transform)
+  const left = await transform()
+  await page.getByRole('searchbox').fill('wheel')
+
+  // To the review surface and back.
+  await page.getByRole('navigation', { name: 'Surfaces' }).getByRole('link', { name: 'Review' }).click()
+  await expect(page.getByRole('searchbox')).toHaveValue('wheel')
+  await page.getByRole('navigation', { name: 'Surfaces' }).getByRole('link', { name: 'Graph' }).click()
+  await settled(page)
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  expect(await transform()).toBe(left)
+  await expect(page.getByRole('searchbox')).toHaveValue('wheel')
+
+  // And after a reload.
+  await page.reload()
+  await settled(page)
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  expect(await transform()).toBe(left)
+  await expect(page.getByRole('searchbox')).toHaveValue('wheel')
+})
+
 test('the sidebar is narrowed and widened the same way, by pointer or by keyboard', async ({ page }) => {
   await open(page)
   const sidebar = page.getByRole('complementary', { name: 'Sidebar' })

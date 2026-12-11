@@ -16,6 +16,12 @@
  * give each the room the reader wants; the widths are remembered. Resizing
  * and remembering are the panel library's.
  *
+ * What is expanded, and where the canvas is panned and zoomed to, are
+ * remembered in the browser for the project, so that coming back from the
+ * review surface, or reloading the page, finds the graph as it was left. A
+ * node the page no longer has is dropped from what is remembered; a new one
+ * is collapsed, as on a fresh graph.
+ *
  * Nothing here records anything; any node can be opened in the review
  * surface, which is where decisions are taken.
  */
@@ -33,6 +39,7 @@ import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
 import { isFormat2Page } from '../model/format2'
 import { DISCHARGE_MODES } from '../model/modes'
+import { rememberedExpanded, rememberExpanded } from '../model/remembered'
 import { graphPath, reviewPath } from '../paths'
 import { CardGraph } from './CardGraph'
 import { allExpanded, graphRoots, revealing, toggled, visibleNodes } from './visibility'
@@ -47,7 +54,11 @@ export function GraphSurface({ snapshot, nodes }: Props) {
   const navigate = useNavigate()
   const roots = useMemo(() => graphRoots(snapshot), [snapshot])
   const unreachable = useMemo(() => new Set(snapshot.unreachable_roots), [snapshot])
-  const [expanded, setExpanded] = useState<ReadonlySet<string>>(() => new Set(roots))
+  const project = snapshot.project
+  const [expanded, setExpanded] = useState<ReadonlySet<string>>(
+    () => rememberedExpanded(project, nodes) ?? new Set(roots),
+  )
+  useEffect(() => rememberExpanded(project, expanded), [project, expanded])
 
   const selected = params.id === undefined ? undefined : nodes.get(params.id)
   const selectedId = selected?.id
@@ -64,7 +75,11 @@ export function GraphSurface({ snapshot, nodes }: Props) {
 
   // The widths are kept per arrangement: with and without a local view open.
   const panelIds = selected ? ['sidebar', 'graph', 'local'] : ['sidebar', 'graph']
-  const { defaultLayout, onLayoutChanged } = useDefaultLayout({ id: 'inka-graph', panelIds })
+  // They are the project's, as everything else the graph remembers is.
+  const { defaultLayout, onLayoutChanged } = useDefaultLayout({
+    id: project === undefined ? 'inka-graph' : `inka-graph:${project}`,
+    panelIds,
+  })
   // Counts the times the panes were resized, so the canvas frames its view again.
   const [resized, setResized] = useState(0)
 
@@ -150,6 +165,7 @@ export function GraphSurface({ snapshot, nodes }: Props) {
       onSelect={select}
       onClear={clear}
       frame={resized}
+      project={project}
     />
   )
   const local = selected ? (

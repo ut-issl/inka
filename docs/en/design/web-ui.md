@@ -37,8 +37,10 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   and writes, atomically; it compares bytes and computes no hash of a view (`spec.md`, Front ends).
 - The data the core hands the TypeScript code has one definition, in Rust. The TypeScript types are generated
   from it; the bundle holds no hand-written copy that could drift.
-- Nothing keeps state of its own. Every page is derived from the project's files as they are when it is made,
-  so the page and the command line never disagree about what the project says. A project that fails `check` is
+- Nothing keeps state of its own about the argument. Every page is derived from the project's files as they are
+  when it is made, so the page and the command line never disagree about what the project says. What the
+  browser remembers is what the viewer had open (see [What the browser remembers](#what-the-browser-remembers)),
+  and it decides nothing. A project that fails `check` is
   shown as its diagnostics, never as a partial argument.
 - Text that comes from the argument, a comment or a record is never run as script and never loads an outside
   resource. The page may hold a token that can write to the repository and a key that signs, and that text was
@@ -430,7 +432,8 @@ view being judged is read whole.
   lies below at least one root, so none is left out of the graph.
 - A root that no objective reaches is set apart from the objectives and marked as unreachable, as the warning
   says; it and everything below it are otherwise drawn and explored like the rest.
-- The graph opens collapsed: the roots and their direct children are visible.
+- The graph opens collapsed: the roots and their direct children are visible. Opened again, it is as the viewer
+  left it (see [What the browser remembers](#what-the-browser-remembers)).
 - A node with children is expanded or collapsed on its own. Expanding shows its direct children; collapsing
   hides every descendant that is not also reachable through another expanded, visible node.
 - A collapsed node says that it has hidden children, how many nodes lie below it, and how many of those are
@@ -456,6 +459,7 @@ the local view's contract content.
 
 - **Sidebar.** On both surfaces a sidebar lists the review queue and every node of the argument, and finds
   nodes by id and by description text. An entry shows the node's mode and status; choosing one opens the node.
+  The search is one, shared by the two surfaces.
 - **Hover.** Hovering a reference to a node — a listed node in a local view, a parent, a sidebar entry, a
   clipped card — previews that node's mode, id, status and description. A preview never offers a decision, and
   nothing is reachable only through one.
@@ -464,6 +468,30 @@ the local view's contract content.
   lands, a node's namespace is its argument-file stem.
 - **Links between surfaces.** A local view on the review surface can be located in the graph, and a queued
   node selected in the graph can be opened in the review surface.
+
+## What the browser remembers
+
+What the viewer has open survives leaving the surface, opening another target, reloading the page, restarting
+`inka serve` and closing the browser. It is kept in the browser's `localStorage`, and only there.
+
+- **What.** The nodes expanded on the graph surface; the pan and zoom of the graph's canvas; the widths of the
+  graph surface's panes; the sidebar's search text; and the comment of a decision being written, per target and
+  per view hash.
+- **View state only.** Nothing remembered is sent to the server, and nothing the server answers depends on it.
+  The page is still read on every load and never cached. It decides no ordering, grouping, verdict or anything
+  else the Foundation leaves to the core.
+- **Scoped by project.** The page names its project by an identifier the server gives it: the same for the same
+  project directory across restarts of `inka serve`, and different for another. Every key is scoped by it, so
+  the state of one project is never restored on another served at the same address. A page that names no
+  project remembers nothing.
+- **When the project changed.** An id the page no longer has is dropped without a word, and the rest is
+  restored. A node that is new is collapsed, as on a fresh graph. The canvas returns to where it was left unless
+  the selected node would be out of sight there; then it is framed as when the node is selected.
+- **Drafts.** A draft comment is shown only under the local view whose hash it was written for, so a comment
+  written for one content is never offered under another. It is deleted when a decision on its target and hash
+  is recorded, and, whenever a page is read, if its hash is no longer the current hash of its target.
+- **Nothing to clear.** No control clears what is remembered: Collapse all, clearing the search, and emptying
+  the comment return each to its initial state. Two tabs on the same project share it; the last change wins.
 
 ## Not invariant
 
