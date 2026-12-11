@@ -320,7 +320,7 @@ mod tests {
                 },
             ],
             roots: vec!["root".to_owned()],
-            format: inka_core::manifest::Format::V1,
+            format: inka_core::manifest::Format::V2,
         }
     }
 
@@ -426,7 +426,7 @@ mod tests {
         let objective = data_of(&elements[0]);
 
         assert_eq!(objective["comments"]["block"], "the mission statement");
-        assert_eq!(objective["comments"]["children"], "one per hazard");
+        assert_eq!(objective["comments"]["supporters"], "one per hazard");
     }
 
     #[test]
@@ -445,9 +445,9 @@ mod tests {
             ..view().nodes[0].clone()
         };
 
-        let json = serde_json::to_string(&comments_data(&view(), &node)).expect("serializes");
+        let json = serde_json::to_string(&comments_data(&node)).expect("serializes");
 
-        assert_eq!(json, r#"{"block":"b","children":"c","until":"u"}"#);
+        assert_eq!(json, r#"{"block":"b","supporters":"c","until":"u"}"#);
     }
 
     #[test]

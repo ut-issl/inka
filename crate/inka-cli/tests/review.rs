@@ -231,21 +231,6 @@ fn a_second_approval_appends_without_touching_the_first_record() {
 }
 
 #[test]
-fn a_decline_without_a_comment_is_rejected_at_argument_parsing() {
-    // Arrange & Act & Assert: the parser enforces the mandatory comment, so
-    // no project is even loaded.
-    inka()
-        .arg("review")
-        .arg("--as")
-        .arg("bob")
-        .arg("leaf")
-        .arg("--decline")
-        .assert()
-        .code(2)
-        .stderr(predicate::str::contains("--comment"));
-}
-
-#[test]
 fn a_target_without_a_decision_is_rejected_at_argument_parsing() {
     inka()
         .arg("review")
@@ -254,7 +239,7 @@ fn a_target_without_a_decision_is_rejected_at_argument_parsing() {
         .arg("leaf")
         .assert()
         .code(2)
-        .stderr(predicate::str::contains("--approve").or(predicate::str::contains("--decline")));
+        .stderr(predicate::str::contains("--accept"));
 }
 
 #[test]

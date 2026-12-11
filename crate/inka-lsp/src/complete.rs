@@ -33,7 +33,7 @@ use lsp_types::{
 };
 
 use inka_core::lexer::{Lexer, Token, TokenKind};
-use inka_core::manifest::{Format, Manifest, parse_manifest, require_running_version};
+use inka_core::manifest::{Manifest, parse_manifest, require_running_version};
 use inka_core::normalize;
 use inka_core::source::{FileId, SourceFile, SourceMap};
 use inka_core::storage::ReadText;
@@ -76,7 +76,7 @@ pub fn complete(
 
     let candidates = match context {
         Context::Keyword => keywords(),
-        Context::Property { mode, present } => property_names(mode, &present, format(root, reader)),
+        Context::Property { mode, present } => property_names(mode, &present),
         Context::Entry { own, listed } => entries(
             &inventory(root, path, file, offset, reader),
             own.as_deref(),
@@ -149,12 +149,11 @@ fn keywords() -> Vec<Candidate> {
         .collect()
 }
 
-/// The properties `mode` allows in a project of `format` that `present` does
-/// not rule out, each inserted with its colon.
-fn property_names(mode: Mode, present: &[String], format: Format) -> Vec<Candidate> {
+/// The properties `mode` allows that `present` does not rule out, each
+/// inserted with its colon.
+fn property_names(mode: Mode, present: &[String]) -> Vec<Candidate> {
     properties(mode)
         .iter()
-        .filter(|property| property.name != DEFEATERS.name || format.has_defeaters())
         .enumerate()
         .filter(|(_, property)| {
             !property
@@ -684,15 +683,6 @@ fn scratch_file() -> FileId {
 /// The project's manifest, when it reads and parses and this inka is the
 /// version it names. A project of another version offers nothing that is read
 /// from its files: this inka computes nothing for it.
-/// The format of the project, or the one a manifest without the key has
-/// when the manifest cannot be read.
-///
-/// Completion never loads the project, so it cannot ask `Project::format`;
-/// this is the same answer read from the manifest alone.
-fn format(root: &Path, reader: &dyn ReadText) -> Format {
-    manifest(root, reader).map_or_else(Format::default, |manifest| manifest.project.format)
-}
-
 fn manifest(root: &Path, reader: &dyn ReadText) -> Option<Manifest> {
     let text = reader.read_text(&root.join("inka.toml")).ok()?;
     require_running_version(&text).ok()?;
@@ -797,7 +787,7 @@ mod tests {
         else {
             panic!("a property is expected on the next line");
         };
-        let offered: Vec<String> = property_names(mode, &present, Format::V2)
+        let offered: Vec<String> = property_names(mode, &present)
             .into_iter()
             .map(|candidate| candidate.label)
             .collect();

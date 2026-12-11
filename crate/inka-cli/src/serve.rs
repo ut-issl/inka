@@ -1298,9 +1298,7 @@ mod tests {
             crate::review::now(),
         )
         .expect("a hold");
-        let inka_core::records::Records::V2(written) = written else {
-            panic!("v2 records");
-        };
+        let inka_core::records::Records::V2(written) = written;
         let hold = written[0].id();
         let hash = written[0].view_hash().to_string();
         let hex = hash.rsplit(':').next().expect("a digest");

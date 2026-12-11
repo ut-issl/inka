@@ -1360,6 +1360,8 @@ pub fn now() -> Timestamp {
 mod tests {
     use super::*;
 
+    use std::collections::VecDeque;
+
     use std::collections::BTreeMap;
     use std::fs;
     use std::io::Cursor;
@@ -1830,7 +1832,7 @@ fiat leaf {
             nodes: vec![node.clone()],
             edges: Vec::new(),
             roots: Vec::new(),
-            format: inka_core::manifest::Format::V1,
+            format: inka_core::manifest::Format::V2,
         };
         let mut out = Vec::new();
 
@@ -1849,9 +1851,8 @@ fiat leaf {
         );
     }
 
-    /// A structure with one supporter and one commented defeater, as a view
-    /// of a project of `format`.
-    fn view_with_a_defeater(format: inka_core::manifest::Format) -> ArgumentView {
+    /// A structure with one supporter and one commented defeater.
+    fn view_with_a_defeater() -> ArgumentView {
         let node = |id: &str, mode: Mode, description: &str| ViewNode {
             id: id.to_owned(),
             mode,
@@ -1881,8 +1882,40 @@ fiat leaf {
             ],
             edges: Vec::new(),
             roots: Vec::new(),
-            format,
+            format: inka_core::manifest::Format::V2,
         }
+    }
+
+    /// Writes `node`, the target at `position` of `total`, with the header
+    /// its queue state gives it.
+    #[allow(clippy::too_many_arguments)]
+    fn write_target(
+        node: &ViewNode,
+        item: &QueueItem,
+        position: usize,
+        total: usize,
+        view: &ArgumentView,
+        statuses: &Statuses<'_>,
+        screen: Screen,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        let group = Group::of(&item.state);
+        let heading = Heading {
+            side: node.side,
+            state: group.name(),
+            group,
+            detail: state_detail(&item.state),
+            without_evidence: None,
+        };
+        write_shown(
+            node,
+            &heading,
+            (position, total),
+            view,
+            statuses,
+            screen,
+            out,
+        )
     }
 
     fn written(view: &ArgumentView) -> String {
@@ -1901,9 +1934,9 @@ fiat leaf {
     }
 
     #[test]
-    fn a_target_shows_its_defeaters_after_its_supporters_under_the_names_of_format_2() {
+    fn a_target_shows_its_defeaters_after_its_supporters() {
         // Arrange & Act
-        let text = written(&view_with_a_defeater(inka_core::manifest::Format::V2));
+        let text = written(&view_with_a_defeater());
 
         // Assert: the supporters, then the comment on the property, the
         // property, and the entry under its own comment with its text.
@@ -1917,16 +1950,6 @@ fiat leaf {
         assert!(listed.contains("doubt"), "{text}");
         assert!(listed.contains("the eclipse is too long"), "{text}");
         assert!(!text.contains("children:"), "{text}");
-    }
-
-    #[test]
-    fn the_supporters_are_still_called_children_in_a_project_of_format_1() {
-        // Arrange & Act: the same content; only the format differs.
-        let text = written(&view_with_a_defeater(inka_core::manifest::Format::V1));
-
-        // Assert
-        assert!(text.contains("  children:\n"), "{text}");
-        assert!(!text.contains("supporters:"), "{text}");
     }
 
     #[test]
@@ -1990,7 +2013,7 @@ fiat leaf {
             nodes: vec![node.clone()],
             edges: Vec::new(),
             roots: Vec::new(),
-            format: inka_core::manifest::Format::V1,
+            format: inka_core::manifest::Format::V2,
         };
         let narrow = Screen {
             color: false,
