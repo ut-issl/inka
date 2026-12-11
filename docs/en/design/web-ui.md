@@ -2,7 +2,8 @@
 
 Invariants the Web UI holds. It is one application with two surfaces, built on the same shared model as every
 other output: a **review surface**, where an approver walks the review queue and records decisions as
-`inka review` does, and a **graph surface**, where the whole argument is explored.
+`inka review` does, and a **graph surface**, where the whole argument is explored and a selected node can be
+judged under its local view.
 Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/web-ui/).
 
 ## Screens
@@ -288,7 +289,9 @@ the same code. Only the `frontend` field tells them apart, and it is there to do
   branch — writes only if that state is unchanged. An edit that lands between the page's check and the write
   is therefore detected as well.
 - **The whole local view.** A judgement is offered only on a local view shown in full, for a target that can
-  take a decision. No control anywhere else — a graph card, a list entry, a hover — records anything.
+  take a decision: the one on the review surface, or the one beside the graph (see
+  [Deciding from the graph](#deciding-from-the-graph)). No control anywhere else — a graph card, a list entry, a
+  hover — records anything.
 - **The same rules.** What may be recorded is decided by the rules of `spec.md` (Recording), through the
   function the command line uses. A decision they refuse writes nothing, and the page says what is missing.
 - **A reason where one is required.** A hold, a release, and a change of a decision already recorded each
@@ -448,6 +451,30 @@ view being judged is read whole.
 - The local view lists the node's parents as supplementary navigation, set apart from the content the approval
   binds to.
 - Esc, or a tap on the empty background, clears the selection.
+
+### Deciding from the graph
+
+A reviewer who reads the argument as a graph judges a node where they read it, without leaving the graph.
+
+- The local view beside the graph offers what the review surface offers for the same node, under it: the same
+  steps in the same order (see [The order of one target](#the-order-of-one-target)), drawn by the same
+  component, so that the two surfaces cannot drift apart. Every rule of
+  [Recording a decision](#recording-a-decision) holds unchanged: only on a server that records, on the hash on
+  screen, with a reason where one is required, one record per decision. A node that can take no decision
+  offers none, and a read-only server offers nothing.
+- The local view there is shown in full as the review surface's is: it scrolls as a whole, with no box scrolled
+  inside it, and at its narrowest width it follows the rules of [Narrow screens](#narrow-screens) — a long word
+  breaks, whitespace is kept, and nothing moves behind a sideways scroll.
+- A card records nothing, and nor does anything else on the graph. Several nodes are never decided at once:
+  each decision names the hash of one local view that was read.
+- After a decision is recorded the page is read again, the node stays selected, and the cards show the new
+  statuses. The graph does not move on to another node: it has no walk and no progress. Leaving the node before
+  a judgement that waits for its holds is recorded drops it, and the page says so, as on the review surface.
+- The queue's order stays a recommendation and is not shown on the graph; any target can be judged where it is
+  found, as any target can be opened directly on the review surface.
+- Open in review stays, for a reviewer who wants the walk from that node on.
+- On a narrow screen the local view lies over the graph as a dialog (see [Narrow screens](#narrow-screens)),
+  and the same steps are taken in it, with the operations of the step at its bottom edge.
 
 ## Supplementary information
 
