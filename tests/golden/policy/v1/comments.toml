@@ -1,0 +1,90 @@
+# Comments on a declaration, on members, on an exception, on `require:` and on a filter are kept and move
+# with what they are attached to; the comment at the top of the file is left out.
+
+policy = """
+// A file comment, left out of the canonical form.
+
+// Leads of the power subsystem.
+role lead {
+    // The first lead.
+    bob, // still leading
+    alice
+}
+
+accept * #power except
+    // The heritage design is reviewed elsewhere.
+    heritage_bus,
+    legacy_bus
+{
+    // Two people, one of them a lead.
+    require: any(2) and role(lead)
+    only:
+        // Only from CDR on.
+        fresh(cdr),
+        signed
+}
+"""
+
+canonical = """
+// Leads of the power subsystem.
+role lead {
+    alice,
+    // The first lead.
+    // still leading
+    bob
+}
+
+accept * #power except
+    // The heritage design is reviewed elsewhere.
+    heritage_bus,
+    legacy_bus
+{
+    // Two people, one of them a lead.
+    require: any(2) and role(lead, 1)
+    only:
+        // Only from CDR on.
+        fresh(cdr),
+        signed
+}
+"""
+
+version = "sha256:c794e30c2f20b5480ce308ddc6fd99432c1e08421b36bf15e7d3e6189a17b8a2"
+
+[[parts]]
+name = "role:lead"
+text = """
+// Leads of the power subsystem.
+role lead {
+    alice,
+    // The first lead.
+    // still leading
+    bob
+}
+"""
+hash = "sha256:7e9074545410077e4690b22c2575350b3e93b518079b42c659dbdefaa528c710"
+
+[[parts]]
+name = "rule:accept * #power except heritage_bus, legacy_bus"
+text = """
+accept * #power except
+    // The heritage design is reviewed elsewhere.
+    heritage_bus,
+    legacy_bus
+{
+    // Two people, one of them a lead.
+    require: any(2) and role(lead, 1)
+    only:
+        // Only from CDR on.
+        fresh(cdr),
+        signed
+}
+"""
+hash = "sha256:166cda559331e4a5af8ce688d1d2ac35e3ba33ca81f9e21f15ac3e68bcf93e26"
+
+[[parts]]
+name = "list"
+text = """
+role lead
+accept * #power except heritage_bus, legacy_bus
+"""
+hash = "sha256:25d04e8e8885419f862547c665d09835d5b5ee0a019e9ce31fe28aab27d43660"

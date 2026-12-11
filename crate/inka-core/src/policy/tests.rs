@@ -568,3 +568,231 @@ fn reports_a_missing_brace_at_the_end_of_the_file() {
         )
     );
 }
+
+mod canonical_form {
+    use super::super::canonical::{Canonical, canonical};
+    use super::super::print;
+    use super::parse_clean;
+
+    fn canon(input: &str) -> Canonical {
+        canonical(&parse_clean(input).policy)
+    }
+
+    fn part_hash(canonical: &Canonical, name: &str) -> String {
+        canonical
+            .parts
+            .iter()
+            .find(|part| part.name == name)
+            .unwrap_or_else(|| panic!("no part {name} in {:?}", canonical.parts))
+            .hash
+            .to_string()
+    }
+
+    const BASE: &str = "\
+role lead { alice, bob }
+phases { draft, cdr }
+current draft
+accept * #power { require: any(2) and role(lead) }
+";
+
+    #[test]
+    fn layout_and_the_order_of_lists_do_not_change_it() {
+        // Arrange
+        let reordered = "\
+accept   * #power {
+  require:
+     role(lead, 1) and any(2)
+}
+current draft
+role lead {bob,alice,}
+phases { draft, cdr }
+";
+
+        // Act
+        let base = canon(BASE);
+        let other = canon(reordered);
+
+        // Assert
+        assert_eq!(base.text, other.text);
+        assert_eq!(base.version, other.version);
+        assert_eq!(base.parts, other.parts);
+    }
+
+    #[test]
+    fn a_change_of_meaning_or_of_a_comment_changes_the_version() {
+        // Arrange
+        let changed_meaning = BASE.replace("any(2)", "any(3)");
+        let changed_comment = format!("// Two leads now.\n{BASE}");
+
+        // Act
+        let base = canon(BASE);
+
+        // Assert
+        assert_ne!(base.version, canon(&changed_meaning).version);
+        assert_ne!(base.version, canon(&changed_comment).version);
+    }
+
+    #[test]
+    fn the_order_of_phases_is_kept() {
+        // Act
+        let swapped = canon(&BASE.replace("phases { draft, cdr }", "phases { cdr, draft }"));
+
+        // Assert
+        assert_ne!(canon(BASE).version, swapped.version);
+        assert!(swapped.text.contains("phases { cdr, draft }"));
+    }
+
+    #[test]
+    fn editing_a_body_changes_that_part_only() {
+        // Arrange
+        let edited = BASE.replace("{ alice, bob }", "{ alice, bob, carol }");
+
+        // Act
+        let base = canon(BASE);
+        let other = canon(&edited);
+
+        // Assert
+        for part in &base.parts {
+            let changed = part_hash(&other, &part.name) != part.hash.to_string();
+            assert_eq!(changed, part.name == "role:lead", "part {}", part.name);
+        }
+    }
+
+    #[test]
+    fn adding_removing_or_renaming_a_declaration_changes_the_list() {
+        // Arrange
+        let added = format!("{BASE}role chief {{ dave }}\n");
+        let removed = BASE.replace("current draft\n", "");
+        let renamed = BASE.replace("accept * #power", "accept * #thermal");
+
+        // Act
+        let list = part_hash(&canon(BASE), "list");
+
+        // Assert
+        for other in [added, removed, renamed] {
+            assert_ne!(part_hash(&canon(&other), "list"), list, "for {other:?}");
+        }
+    }
+
+    #[test]
+    fn names_the_parts_as_a_record_names_them() {
+        // Act
+        let names: Vec<String> = canon(BASE)
+            .parts
+            .into_iter()
+            .map(|part| part.name)
+            .collect();
+
+        // Assert
+        assert_eq!(
+            names,
+            [
+                "role:lead",
+                "phases",
+                "current",
+                "rule:accept * #power",
+                "list"
+            ]
+        );
+    }
+
+    #[test]
+    fn flattens_sorts_and_writes_out_defaults_in_expressions() {
+        // Act
+        let text =
+            canon("accept * { require: (role(b) and any(2)) and (holder or forbidden) }").text;
+
+        // Assert
+        assert!(
+            text.contains("require: any(2) and (forbidden or holder) and role(b, 1)"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn writes_names_as_identifiers_where_they_fit() {
+        // Act
+        let text = canon("role r { \"alice\", \"carol@example.com\" }").text;
+
+        // Assert
+        assert_eq!(text, "role r { \"carol@example.com\", alice }\n");
+    }
+
+    #[test]
+    fn leaves_out_the_file_comment() {
+        // Act
+        let text = canon("// The file.\n\nrole r { a }\n").text;
+
+        // Assert
+        assert_eq!(text, "role r { a }\n");
+    }
+
+    #[test]
+    fn reading_the_canonical_form_again_gives_the_same_form() {
+        // Arrange
+        let input = "\
+// A file.
+
+// Leads.
+role lead for #power { bob, // the second
+  alice }
+accept structure * #power except b_node, a_node held #x when phase >= cdr {
+    // Why.
+    require: holder or (any(2) and role(lead)) or including(id(github:1))
+    only:
+        // At CDR.
+        fresh(cdr), frontend(serve, browser)
+}
+";
+
+        // Act
+        let first = canon(input);
+        let second = canon(&first.text);
+
+        // Assert
+        assert_eq!(first.text, second.text);
+        assert_eq!(first.parts, second.parts);
+    }
+
+    #[test]
+    fn the_printer_keeps_the_order_and_nesting_written() {
+        // Arrange
+        let input = "\
+role lead { bob, alice }
+
+accept * {
+    require: (holder and any(1)) and role(lead)
+}
+";
+
+        // Act
+        let printed = print::policy(&parse_clean(input).policy, true);
+
+        // Assert
+        assert_eq!(printed, input);
+    }
+
+    #[test]
+    fn breaks_a_long_requirement_before_or_and_then_before_and() {
+        // Arrange
+        let long = "role(a_very_long_role_name_for_the_power_subsystem_leads, 1) and role(another_long_role_name_for_the_thermal_subsystem_leads, 1)";
+        let input = format!("accept * {{ require: {long} and any(2) or holder or forbidden }}");
+
+        // Act
+        let printed = print::policy(&parse_clean(&input).policy, false);
+
+        // Assert
+        assert_eq!(
+            printed,
+            "accept * {
+    require: role(a_very_long_role_name_for_the_power_subsystem_leads, 1)
+            and role(another_long_role_name_for_the_thermal_subsystem_leads, 1)
+            and any(2)
+        or holder
+        or forbidden
+}
+"
+        );
+        assert_eq!(print::policy(&parse_clean(&printed).policy, false), printed);
+    }
+}
