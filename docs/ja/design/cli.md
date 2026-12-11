@@ -142,7 +142,8 @@
   書かない。`--as` を付けて起動した `inka serve` はセッションであり、起動時に、アドレスを確保してから
   登録する。待ち受けられなかったサーバーは何も登録しない。read-only で起動した `inka serve` は何も書かず、
   登録されていない defeater を警告する。
-- セッションは、登録のあとで、hold が文面によって適用されていながら届いていない場所を覆う(`spec.md` の
+- セッションは、登録のあとで、hold が文面によって(あるいは編集のあとに id によって)適用されていながら
+  届いていない場所を覆う(`spec.md` の
   「記録」)。そのノードに、セッションの承認者の hold を、コメント `covers <hold> on <lister>` を付けて書き、
   それぞれについて 1 行を出力する。
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`

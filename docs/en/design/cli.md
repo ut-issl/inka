@@ -138,8 +138,8 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   `inka serve` started with `--as` is a session and registers as it starts, once it has its address: a
   server that cannot listen registers nothing. Started read-only it writes nothing and warns of the
   defeaters that are not registered.
-- After the registrations, a session covers each place a hold stands on by its text and does not reach
-  (`spec.md`, Recording): a hold on the node, under the approver of the session, with the comment
+- After the registrations, a session covers each place a hold stands on, by its text or by its id after an
+  edit, and does not reach (`spec.md`, Recording): a hold on the node, under the approver of the session, with the comment
   `covers <hold> on <lister>`, and a line for each:
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`.
   All of them are written together or not at all, and a session started again writes nothing more.

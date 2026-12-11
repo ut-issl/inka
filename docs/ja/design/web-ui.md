@@ -168,9 +168,9 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   起動したことを 1 文で示す。
 - どの hold にも登録されていないソースの defeater を、何が登録するか(開始時のレビューセッション)とともに
   ページに示す。
-- hold が文面によって適用されていながら届いていない場所(`spec.md` の「記録」)も、何がそれを覆うか
-  (開始時のレビューセッション、または `--as` を付けた `inka serve`)とともに、ノードごとに 1 行で
-  ページに示す。1 行は `hold <id> does not cover <kind>:<id> under <kind>:<id>` である。ノードを並べている
+- hold が文面によって(あるいは編集のあとに id によって)適用されていながら届いていない場所(`spec.md` の
+  「記録」)も、何がそれを覆うか(開始時のレビューセッション、または `--as` を付けた `inka serve`)と
+  ともに、ノードと文面ごとに 1 行でページに示す。1 行は `hold <id> does not cover <kind>:<id> under <kind>:<id>` である。ノードを並べている
   2 つのノードのどちらにも hold が届いていないときは、2 つを同じ行にコンマで区切って示す。
   `hold <id> does not cover fiat:twin under structure:a, structure:b` である。read-only のサーバーは
   示すだけで、覆わない。

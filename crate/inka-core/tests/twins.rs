@@ -193,6 +193,7 @@ fn a_twin_written_after_a_hold_is_found_and_covered_by_a_hold_of_the_session() {
             kind: inka_core::view::Mode::Fiat,
             node: "twin".to_owned(),
             listers: vec!["structure:right".to_owned()],
+            held_text: None,
         }]
     );
 
@@ -487,4 +488,245 @@ fn a_hold_covering_a_twin_two_steps_below_a_node_of_its_text_covers_that_node_as
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].node, "upper");
     assert_eq!(found[0].listers, ["objective:root"]);
+}
+
+// --- A held node whose text changed, moved under another lister (#609) ----
+
+/// The argument with the leaf's text edited, and the leaf listed by `right`
+/// instead of `left`.
+fn edited_and_moved() -> String {
+    argument(false)
+        .replace("taken as given", "taken as given, edited")
+        .replace("supporters: leaf", "supporters: other")
+        .replace(
+            "supporters: other\n}\n\nfiat leaf",
+            "supporters: other, leaf\n}\n\nfiat leaf",
+        )
+}
+
+/// [`edited_and_moved`] with the leaf taken out.
+fn edited_moved_and_removed() -> String {
+    edited_and_moved()
+        .replace("supporters: other, leaf", "supporters: other")
+        .replace(
+            "fiat leaf {\n    ```\n    taken as given, edited\n    ```\n}\n\n",
+            "",
+        )
+}
+
+fn the_hold(storage: &InMemory, id: RecordId) -> Record {
+    let reading = reading_of(storage);
+    let store = records::store_dir(Path::new(PROJECT), inka_core::manifest::Format::V2);
+    let Records::V2(recorded) =
+        records::load_with(&store, inka_core::manifest::Format::V2, &reading)
+            .expect("the store reads")
+    else {
+        panic!("v2 records");
+    };
+    recorded
+        .into_iter()
+        .find(|record| record.id() == id)
+        .expect("the hold is stored")
+}
+
+#[test]
+fn a_held_node_edited_and_moved_under_another_lister_is_found_and_covered_with_the_held_text() {
+    // Arrange: bob's hold on the leaf, then the leaf edited and moved from
+    // `left` to `right`. The hold stands on the leaf by its id, and no
+    // record of it names `right`.
+    let storage = project();
+    let hold = held_before_the_twin(&storage);
+    let bobs = the_hold(&storage, hold);
+    storage.put(source(), edited_and_moved());
+
+    // Act
+    let found = uncovered(&storage);
+
+    // Assert: the place is found, with the text of bob's hold.
+    assert_eq!(
+        found,
+        [review::Uncovered {
+            hold,
+            kind: inka_core::view::Mode::Fiat,
+            node: "leaf".to_owned(),
+            listers: vec!["structure:right".to_owned()],
+            held_text: Some((inka_core::view::Mode::Fiat, bobs.view_hash())),
+        }]
+    );
+    assert_eq!(
+        page(&storage)["uncovered"],
+        serde_json::json!([{
+            "hold": hold.to_string(),
+            "node": "fiat:leaf",
+            "listers": ["structure:right"],
+        }])
+    );
+
+    // Act: carol's session covers it.
+    let written = apply(&storage, "carol", Operation::Cover, 2).expect("covered");
+
+    // Assert: one hold of carol's, addressed to the leaf with the text of
+    // bob's hold, naming `right`; nothing is left to cover.
+    assert_eq!(written.len(), 1);
+    let cover = &written[0];
+    assert_eq!(cover.approver(), "carol");
+    assert_eq!(cover.target().to_string(), "fiat:leaf");
+    assert_eq!(cover.view_hash(), bobs.view_hash());
+    assert_eq!(
+        cover.comment(),
+        Some(format!("covers {hold} on structure:right").as_str())
+    );
+    assert!(
+        cover
+            .ancestors()
+            .iter()
+            .any(|[from, to]| from == "right" && to == "leaf")
+    );
+    assert_eq!(uncovered(&storage), []);
+    assert_eq!(
+        apply(&storage, "carol", Operation::Cover, 3).expect("nothing to cover"),
+        []
+    );
+
+    // Act: the leaf is taken out.
+    storage.put(source(), edited_moved_and_removed());
+
+    // Assert: carol's hold lands on `right`, which listed the leaf last;
+    // bob's stays on `left`, where it landed when the leaf moved away.
+    assert_eq!(
+        holds_on(&storage, "right"),
+        [(
+            "carol".to_owned(),
+            format!("covers {hold} on structure:right")
+        )]
+    );
+    assert!(holds_on(&storage, "left").iter().any(|(by, _)| by == "bob"));
+}
+
+#[test]
+fn an_edited_and_moved_held_node_that_is_not_covered_and_then_removed_leaves_nothing_on_its_new_lister()
+ {
+    // The gap the session closes.
+    let storage = project();
+    held_before_the_twin(&storage);
+    storage.put(source(), edited_and_moved());
+    storage.put(source(), edited_moved_and_removed());
+    assert_eq!(holds_on(&storage, "right"), []);
+}
+
+#[test]
+fn a_hold_of_another_text_does_not_cover_the_place_of_a_hold_by_id() {
+    // Arrange: bob's hold on the leaf; the leaf edited and moved under
+    // `right`; then dave holds the leaf as it reads now, which records
+    // `right`.
+    let storage = project();
+    let hold = held_before_the_twin(&storage);
+    storage.put(source(), edited_and_moved());
+    apply(
+        &storage,
+        "dave",
+        Operation::Hold {
+            target: "leaf".to_owned(),
+            comment: Some("the edit is wrong too".to_owned()),
+        },
+        2,
+    )
+    .expect("a hold");
+
+    // Act & Assert: dave's hold is of another text: bob's place under
+    // `right` is still to be covered.
+    let found = uncovered(&storage);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].hold, hold);
+    assert_eq!(found[0].listers, ["structure:right"]);
+}
+
+#[test]
+fn a_hold_by_id_whose_text_is_not_stored_is_told_of_and_not_covered() {
+    // Arrange: bob's hold on the leaf, edited and moved; the stored view of
+    // the text bob held is gone from the store.
+    let storage = project();
+    let hold = held_before_the_twin(&storage);
+    let hash = the_hold(&storage, hold).view_hash().to_string();
+    let hex = hash.rsplit(':').next().expect("a digest");
+    storage.remove(
+        &Path::new(PROJECT)
+            .join("records")
+            .join("views")
+            .join(format!("{hex}.json")),
+    );
+    storage.put(source(), edited_and_moved());
+
+    // Act: a session.
+    let written = apply(&storage, "carol", Operation::Cover, 2).expect("nothing written");
+
+    // Assert: nothing is written, and the place is still told of.
+    assert_eq!(written, []);
+    assert_eq!(uncovered(&storage).len(), 1);
+}
+
+#[test]
+fn a_hold_by_id_that_fails_the_overall_result_is_not_covered() {
+    // Arrange: bob's hold on the leaf; the leaf edited, `left` taken away
+    // and the root renamed, and the leaf listed by `right`. Nothing bob's
+    // hold recorded above the leaf is left: it fails the overall result.
+    let storage = project();
+    held_before_the_twin(&storage);
+    storage.put(
+        source(),
+        edited_and_moved()
+            .replace("objective root", "objective top")
+            .replace("supporters: left, right", "supporters: right")
+            .replace(
+                "structure left {\n    ```\n    the left half\n    ```\n    supporters: other\n}\n\n",
+                "",
+            ),
+    );
+
+    // Act & Assert: the hold fails the overall result, and no further
+    // hold is asked for beside it.
+    assert_eq!(
+        page(&storage)["failing_holds"].as_array().map(Vec::len),
+        Some(1)
+    );
+    assert_eq!(uncovered(&storage), []);
+}
+
+#[test]
+fn holds_of_two_texts_on_one_node_are_covered_by_a_hold_for_each_text() {
+    // Arrange: bob holds the leaf; the leaf is edited and dave holds it as
+    // it reads then; the leaf is edited again and moved under `right`.
+    let storage = project();
+    let bob = held_before_the_twin(&storage);
+    storage.put(
+        source(),
+        argument(false).replace("taken as given", "taken as given, once"),
+    );
+    let dave = apply(
+        &storage,
+        "dave",
+        Operation::Hold {
+            target: "leaf".to_owned(),
+            comment: Some("still not given".to_owned()),
+        },
+        2,
+    )
+    .expect("a hold")[0]
+        .id();
+    storage.put(source(), edited_and_moved());
+
+    // Act
+    let written = apply(&storage, "carol", Operation::Cover, 3).expect("covered");
+
+    // Assert: a hold for each text, each naming the hold of that text.
+    let comments: Vec<&str> = written.iter().filter_map(Record::comment).collect();
+    assert_eq!(
+        comments,
+        [
+            format!("covers {bob} on structure:right"),
+            format!("covers {dave} on structure:right"),
+        ]
+    );
+    assert_ne!(written[0].view_hash(), written[1].view_hash());
+    assert_eq!(uncovered(&storage), []);
 }

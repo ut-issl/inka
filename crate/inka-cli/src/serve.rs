@@ -1159,6 +1159,92 @@ mod tests {
     }
 
     #[test]
+    fn a_recording_server_covers_a_held_node_edited_and_moved_under_another_lister() {
+        // Arrange: bob holds the leaf under `left`; the leaf is then edited
+        // and moved under `right`.
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        std::fs::create_dir(dir.path().join("argument")).expect("creates");
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"moved\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        )
+        .expect("writes");
+        let source = |leaf: &str, left: &str, right: &str| {
+            format!(
+                "objective root {{\n    ```\n    the claim\n    ```\n    supporters: left, right\n}}\n\n\
+                 structure left {{\n    ```\n    the left half\n    ```\n    supporters: {left}\n}}\n\n\
+                 structure right {{\n    ```\n    the right half\n    ```\n    supporters: {right}\n}}\n\n\
+                 fiat leaf {{\n    ```\n    {leaf}\n    ```\n}}\n\n\
+                 fiat other {{\n    ```\n    something else\n    ```\n}}\n"
+            )
+        };
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            source("taken as given", "leaf", "other"),
+        )
+        .expect("writes");
+        let storage = inka_core::storage::WorkingTree::new(dir.path());
+        let argument =
+            inka_core::argument::load_argument_with(dir.path(), &storage).expect("it loads");
+        let store = inka_core::records::store_dir(dir.path(), argument.view.format);
+        inka_core::review::apply(
+            &inka_core::review::Reviewer {
+                storage: &storage,
+                approvals_dir: &store,
+                approver: "bob",
+                key_id: None,
+                phase: &argument.manifest.phases.current,
+                frontend: inka_core::record::v2::Frontend::ReviewArgs,
+            },
+            dir.path(),
+            &argument,
+            None,
+            inka_core::review::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+            crate::review::now(),
+        )
+        .expect("a hold");
+        let hold = inka_core::record::v2::Record::from_line(
+            std::fs::read_to_string(dir.path().join("records/bob.jsonl"))
+                .expect("reads")
+                .trim_end(),
+        )
+        .expect("a record")
+        .id();
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            source("taken as given, edited", "other", "other, leaf"),
+        )
+        .expect("writes");
+
+        // Act & Assert: a read-only server warns; a recording one covers.
+        assert_eq!(
+            defeaters_at_start(dir.path(), None),
+            [format!(
+                "warning: hold {hold} does not cover fiat:leaf under structure:right; a read-only \
+                 server writes nothing: start `inka review`, or `inka serve` with --as, to cover \
+                 it"
+            )]
+        );
+        assert_eq!(
+            defeaters_at_start(
+                dir.path(),
+                Some(&ReviewerOptions {
+                    approver: "iwata".to_owned(),
+                    key_id: None,
+                }),
+            ),
+            [format!(
+                "inka serve: covered fiat:leaf under structure:right for hold {hold}: recorded a \
+                 hold on it in records/iwata.jsonl"
+            )]
+        );
+        assert_eq!(defeaters_at_start(dir.path(), None), [] as [String; 0]);
+    }
+
+    #[test]
     fn a_recording_server_covers_a_twin_a_hold_does_not_reach_and_a_read_only_one_warns() {
         // Arrange: a project of format 2 whose root rests on `left` and
         // `right`; bob holds the leaf under `left`, and then a twin of the

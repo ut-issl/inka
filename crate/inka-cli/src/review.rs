@@ -6559,6 +6559,60 @@ fiat leaf {
     }
 
     #[test]
+    fn a_held_node_edited_and_moved_is_told_by_check_and_covered_by_a_session() {
+        // Arrange: bob's hold on the leaf; then the leaf is edited and moved
+        // from `left` to `right`.
+        let dir = project_of_format_2(&halves(false));
+        run_single(
+            "bob",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+        );
+        let hold = ids_of(dir.path(), "bob").remove(0);
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            halves(false)
+                .replace("taken as given", "taken as given, edited")
+                .replace("supporters: leaf", "supporters: other")
+                .replace(
+                    "supporters: other\n}\n\nfiat leaf",
+                    "supporters: other, leaf\n}\n\nfiat leaf",
+                ),
+        )
+        .expect("writes");
+
+        // Act & Assert: `inka check` tells of the place, in the words of a
+        // twin's, and fails.
+        let (passes, said) = checked(dir.path());
+        assert!(!passes, "{said}");
+        assert!(
+            said.contains(&format!(
+                "hold {hold} does not cover `fiat:leaf` under `structure:right`: no hold names it \
+                 there; start `inka review` to cover it"
+            )),
+            "{said}"
+        );
+
+        // Act: a session of carol's starts, and is left at once.
+        let (outcome, transcript, err) = run_session("carol", dir.path(), b"q\n", &mut tick);
+
+        // Assert: it covered the place, said so, and the project checks.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.starts_with(&format!(
+                "covered fiat:leaf under structure:right for hold {hold}: recorded a hold on it in \
+                 records/carol.jsonl\n"
+            )),
+            "{transcript}"
+        );
+        let (passes, said) = checked(dir.path());
+        assert!(passes, "{said}");
+    }
+
+    #[test]
     fn with_all_a_target_that_becomes_blocked_during_the_session_is_not_offered() {
         // Arrange: a fiat given until M0, the current phase. While alice
         // accepts the leaf before it, the project moves on to M1.
