@@ -114,6 +114,11 @@ pub enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Tools for a policy file (`.inkapolicy`) on its own.
+    Policy {
+        #[command(subcommand)]
+        command: PolicyCommand,
+    },
     /// Write the argument to standard output as cytoscape `elements` JSON.
     Export {
         /// Project directory holding `inka.toml`; defaults to the current
@@ -147,6 +152,20 @@ pub enum Command {
         /// The key id records name; defaults to the approver name.
         #[arg(long, requires = "approver", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         key_id: Option<String>,
+    },
+}
+
+/// The subcommands of `inka policy`.
+#[derive(Debug, Subcommand)]
+pub enum PolicyCommand {
+    /// Print the canonical form of a policy file: comments kept, the order of
+    /// lists without meaning sorted, defaults written out.
+    Canon {
+        /// The policy file.
+        file: PathBuf,
+        /// Print the hash of the version and of each part instead.
+        #[arg(long)]
+        hashes: bool,
     },
 }
 

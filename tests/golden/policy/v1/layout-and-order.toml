@@ -1,0 +1,84 @@
+# One meaning written in a loose layout and in an arbitrary order: declarations, members, tags, exceptions,
+# filters, front ends and the operands of `and` and `or` are sorted, `and` inside `and` is flattened, and
+# `role(lead)` is written out as `role(lead, 1)`.
+
+policy = """
+accept   structure *  #thermal #power   except  z_node , a_node{require:
+  ( role(lead) and any(2) ) and (including("carol@example.com") or holder)
+    only : signed,frontend( serve,browser ),fresh}
+current    cdr
+role lead for #thermal #power {  zoe,
+  "bob@example.com", id(github:9), alice ,}
+phases{draft,cdr}
+release * held #safety #eps when phase < cdr { require: forbidden or holder or owner(node) }
+"""
+
+canonical = """
+role lead for #power #thermal { "bob@example.com", alice, id(github:9), zoe }
+
+phases { draft, cdr }
+
+current cdr
+
+accept structure * #power #thermal except a_node, z_node {
+    require: any(2) and (holder or including("carol@example.com")) and role(lead, 1)
+    only: fresh, frontend(browser, serve), signed
+}
+
+release * held #eps #safety when phase < cdr {
+    require: forbidden or holder or owner(node)
+}
+"""
+
+version = "sha256:626a0dacfaf157471fa9c64306e7eb94068ef9f185c46568addd917bd888d2c8"
+
+[[parts]]
+name = "role:lead"
+text = """
+role lead for #power #thermal { "bob@example.com", alice, id(github:9), zoe }
+"""
+hash = "sha256:bf2fa58021ec9e782fd4c025a5270146add74783607bf0a45511ed04c680fe0a"
+
+[[parts]]
+name = "phases"
+text = """
+phases { draft, cdr }
+"""
+hash = "sha256:043335b122378e7af86dacd828d7cf10885c8868cea6ee9eca2639c726f39565"
+
+[[parts]]
+name = "current"
+text = """
+current cdr
+"""
+hash = "sha256:937d2a018ecb56b07e0ad2862d981b4d55e83423601e8184ba1bdd1ae7393f20"
+
+[[parts]]
+name = "rule:accept structure * #power #thermal except a_node, z_node"
+text = """
+accept structure * #power #thermal except a_node, z_node {
+    require: any(2) and (holder or including("carol@example.com")) and role(lead, 1)
+    only: fresh, frontend(browser, serve), signed
+}
+"""
+hash = "sha256:0de4a1134aee580d2f22625cd1ce58e6f2b57792dc7ab13142d474583213e6ae"
+
+[[parts]]
+name = "rule:release * held #eps #safety when phase < cdr"
+text = """
+release * held #eps #safety when phase < cdr {
+    require: forbidden or holder or owner(node)
+}
+"""
+hash = "sha256:f5078335435df85a3290bd21dde30acdf2471998d3c00a318c9986e9459e355c"
+
+[[parts]]
+name = "list"
+text = """
+role lead
+phases
+current
+accept structure * #power #thermal except a_node, z_node
+release * held #eps #safety when phase < cdr
+"""
+hash = "sha256:c880c6d6128c43c327e9839727549d4a396fa01271c89bb90afde6748b97ff43"
