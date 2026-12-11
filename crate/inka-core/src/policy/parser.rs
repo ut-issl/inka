@@ -35,19 +35,15 @@ pub struct Parse {
 /// Reads the text of a policy file.
 #[must_use]
 pub fn parse(file_id: FileId, text: &str) -> Parse {
-    let tokens = match lex(file_id, text) {
-        Ok(tokens) => tokens,
-        Err(error) => {
-            return Parse {
-                policy: Policy {
-                    comment: None,
-                    declarations: Vec::new(),
-                },
-                errors: vec![error],
-            };
-        }
-    };
-    Parser::new(file_id, tokens).parse_file()
+    let (tokens, lex_errors) = lex(file_id, text);
+    let mut parse = Parser::new(file_id, tokens, text.len()).parse_file();
+    if !lex_errors.is_empty() {
+        parse.errors.extend(lex_errors);
+        parse
+            .errors
+            .sort_by_key(|error| error.span.map(|span| span.start));
+    }
+    parse
 }
 
 /// What a comment can attach to inside one declaration.
@@ -98,6 +94,8 @@ struct Parser {
     errors: Vec<Error>,
     /// Anchors of the declaration being read.
     anchors: Vec<AnchorRange>,
+    /// The length of the text, where a finding at the end of the file points.
+    end: usize,
 }
 
 const DECLARATION_WORDS: [&str; 7] = [
@@ -105,7 +103,7 @@ const DECLARATION_WORDS: [&str; 7] = [
 ];
 
 impl Parser {
-    fn new(file_id: FileId, all: Vec<Token>) -> Self {
+    fn new(file_id: FileId, all: Vec<Token>, end: usize) -> Self {
         let mut tokens = Vec::new();
         let mut comments = std::collections::VecDeque::new();
         for token in all {
@@ -130,6 +128,7 @@ impl Parser {
             position: 0,
             errors: Vec::new(),
             anchors: Vec::new(),
+            end,
         }
     }
 
@@ -155,10 +154,12 @@ impl Parser {
                 declarations.push(declaration);
             } else {
                 self.recover(first);
-                // The comments of a declaration that could not be read go
-                // nowhere: there is no element left to carry them.
+                // The comments of a declaration that could not be read have
+                // no element left to carry them, so they go to the file, as
+                // in the argument.
                 let last = self.position.saturating_sub(1);
-                self.take_comments_through(last);
+                let comments = self.take_comments_through(last);
+                file_lines.extend(comments.into_iter().map(|comment| comment.text));
             }
         }
         file_lines.extend(self.comments.drain(..).map(|comment| comment.text));
@@ -404,7 +405,9 @@ impl Parser {
             });
             self.position += 1;
         }
-        if !self.at_pattern() {
+        // The target is required, so any word is an id here, even one that
+        // could start a clause after it.
+        if !matches!(self.peek(), Some(TokenKind::Star | TokenKind::Ident(_))) {
             let span = self.current_span();
             return self.fail(span, "expected `*` or a node id");
         }
@@ -414,7 +417,7 @@ impl Parser {
         if self.eat_word("except") {
             loop {
                 let first = self.position;
-                if !self.at_pattern() {
+                if !matches!(self.peek(), Some(TokenKind::Star | TokenKind::Ident(_))) {
                     let span = self.current_span();
                     return self.fail(span, "expected `*` or a node id after `except`");
                 }
@@ -919,11 +922,10 @@ impl Parser {
         if let Some(token) = self.tokens.get(self.position) {
             token.span
         } else {
-            let end = self.tokens.last().map_or(0, |token| token.span.end);
             Span {
                 file_id: self.file_id,
-                start: end,
-                end,
+                start: self.end,
+                end: self.end,
             }
         }
     }

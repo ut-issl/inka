@@ -455,3 +455,116 @@ phases { draft, cdr }
         [DeclarationKind::Role(_), DeclarationKind::Phases(_)]
     ));
 }
+
+#[test]
+fn reports_further_validation_errors_with_their_position_and_goes_on() {
+    let cases: [(&str, &str, (usize, usize)); 5] = [
+        (
+            "phases { }\ncurrent draft",
+            "`phases` lists no phase",
+            (0, 9),
+        ),
+        (
+            "role lead for { a }\ncurrent draft",
+            "expected a tag after `for`",
+            (0, 14),
+        ),
+        (
+            "release * held when phase < cdr { require: holder }\ncurrent draft",
+            "expected a tag after `held`",
+            (0, 15),
+        ),
+        (
+            "hold * { only: signed only: signed }\ncurrent draft",
+            "`only:` is written twice",
+            (0, 22),
+        ),
+        (
+            "accept * { require: any(4294967296) }\ncurrent draft",
+            "the number `4294967296` is too large",
+            (0, 24),
+        ),
+    ];
+    for (input, message, position) in cases {
+        // Act
+        let parse = parse_str(input);
+
+        // Assert
+        assert_eq!(
+            first_error(input),
+            (message.to_owned(), position),
+            "for {input:?}"
+        );
+        assert!(
+            matches!(
+                parse.policy.declarations.last().map(|d| &d.kind),
+                Some(DeclarationKind::Current(_))
+            ),
+            "the declaration after the error is read, for {input:?}"
+        );
+    }
+}
+
+#[test]
+fn accepts_the_largest_count() {
+    // Act
+    let parse = parse_clean("accept * { require: any(4294967295) }");
+
+    // Assert
+    let require = &only_rule(&parse).require.as_ref().expect("a require").value;
+    assert!(atom(Atom::Any(u32::MAX))(require));
+}
+
+#[test]
+fn reads_the_declarations_around_a_lexical_error() {
+    // Act
+    let parse = parse_str("role good { alice }\naccept * when phase = cdr {}\ncurrent draft");
+
+    // Assert
+    assert_eq!(parse.errors.len(), 2, "{:?}", parse.errors);
+    assert_eq!(parse.errors[0].message, "expected `==`, found a lone `=`");
+    let kinds: Vec<&DeclarationKind> = parse.policy.declarations.iter().map(|d| &d.kind).collect();
+    assert!(matches!(
+        kinds[..],
+        [DeclarationKind::Role(_), DeclarationKind::Current(_)]
+    ));
+}
+
+#[test]
+fn keeps_the_comments_of_a_broken_declaration_on_the_file() {
+    // Act
+    let parse = parse_str("// rationale\nrole lead { alice bob }\ncurrent draft");
+
+    // Assert
+    assert_eq!(parse.policy.comment.as_deref(), Some("rationale"));
+    assert_eq!(parse.policy.declarations[0].comment, None);
+}
+
+#[test]
+fn reads_clause_words_as_ids_where_an_id_is_required() {
+    // Act
+    let parse = parse_clean("accept held except when, except { require: any(1) }");
+
+    // Assert
+    let Target::Nodes(selector) = &only_rule(&parse).target.value else {
+        panic!("expected a selector");
+    };
+    assert_eq!(selector.pattern.value, Pattern::Id("held".into()));
+    let except: Vec<&Pattern> = selector.except.iter().map(|entry| &entry.value).collect();
+    assert_eq!(
+        except,
+        [&Pattern::Id("when".into()), &Pattern::Id("except".into())]
+    );
+}
+
+#[test]
+fn reports_a_missing_brace_at_the_end_of_the_file() {
+    // Act & Assert
+    assert_eq!(
+        first_error("role lead { alice\n\n"),
+        (
+            "expected `,` or `}`, found the end of the file".to_owned(),
+            (2, 0)
+        )
+    );
+}

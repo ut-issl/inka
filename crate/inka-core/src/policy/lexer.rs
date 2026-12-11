@@ -73,13 +73,14 @@ impl TokenKind {
 
 pub(crate) type Token = Spanned<TokenKind>;
 
-/// Splits a policy file into tokens, comments included, in source order.
+/// Splits a policy file into tokens, comments included, in source order, and
+/// the errors met on the way.
 ///
-/// # Errors
-///
-/// Returns an [`Error`] at the first character that cannot start a token, an
-/// unterminated string, a `#` without a tag name, or a lone `=`.
-pub(crate) fn lex(file_id: FileId, input: &str) -> Result<Vec<Token>, Error> {
+/// An error is a character that cannot start a token, an unterminated string,
+/// a `#` without a tag name, or a lone `=`. The lexer reports it, skips what
+/// it covers, and goes on, so the parser still reads every declaration the
+/// error is not in.
+pub(crate) fn lex(file_id: FileId, input: &str) -> (Vec<Token>, Vec<Error>) {
     let mut lexer = Lexer {
         file_id,
         input,
@@ -87,10 +88,22 @@ pub(crate) fn lex(file_id: FileId, input: &str) -> Result<Vec<Token>, Error> {
         line_has_token: false,
     };
     let mut tokens = Vec::new();
-    while let Some(token) = lexer.next()? {
-        tokens.push(token);
+    let mut errors = Vec::new();
+    loop {
+        let start = lexer.offset;
+        match lexer.next() {
+            Ok(Some(token)) => tokens.push(token),
+            Ok(None) => break,
+            Err(error) => {
+                // Every error covers at least the character it starts at,
+                // so the lexer always moves on.
+                let end = error.span.map_or(start + 1, |span| span.end.max(start + 1));
+                lexer.offset = end.min(input.len());
+                errors.push(error);
+            }
+        }
     }
-    Ok(tokens)
+    (tokens, errors)
 }
 
 struct Lexer<'a> {
@@ -254,17 +267,87 @@ mod tests {
     fn kinds(input: &str) -> Vec<TokenKind> {
         let mut map = SourceMap::new();
         let file_id = map.add_file("test.inkapolicy".into(), input.to_owned());
-        lex(file_id, input)
-            .expect("input should lex")
-            .into_iter()
-            .map(|token| token.value)
-            .collect()
+        let (tokens, errors) = lex(file_id, input);
+        assert!(errors.is_empty(), "input should lex: {errors:?}");
+        tokens.into_iter().map(|token| token.value).collect()
     }
 
     fn lex_error(input: &str) -> Error {
         let mut map = SourceMap::new();
         let file_id = map.add_file("test.inkapolicy".into(), input.to_owned());
-        lex(file_id, input).expect_err("input should not lex")
+        let (_, errors) = lex(file_id, input);
+        errors.into_iter().next().expect("input should not lex")
+    }
+
+    fn span_of(error: &Error) -> (usize, usize) {
+        error
+            .span
+            .map(|span| (span.start, span.end))
+            .expect("a positioned error")
+    }
+
+    #[test]
+    fn normalizes_strings_and_comments_to_nfc_and_keeps_the_byte_spans() {
+        // Arrange: `e` followed by a combining acute accent, three bytes.
+        let input = "role r { \"Re\u{301}ne\" } // cafe\u{301}";
+        let mut map = SourceMap::new();
+        let file_id = map.add_file("test.inkapolicy".into(), input.to_owned());
+
+        // Act
+        let (tokens, errors) = lex(file_id, input);
+
+        // Assert
+        assert!(errors.is_empty(), "{errors:?}");
+        let string = &tokens[3];
+        assert_eq!(string.value, TokenKind::String("R\u{e9}ne".into()));
+        assert_eq!((string.span.start, string.span.end), (9, 17));
+        assert!(matches!(
+            &tokens[5].value,
+            TokenKind::Comment { text, .. } if text == "caf\u{e9}"
+        ));
+    }
+
+    #[test]
+    fn an_unexpected_multibyte_character_is_reported_over_all_its_bytes() {
+        // Act
+        let actual = lex_error("role r { \u{3042} }");
+
+        // Assert
+        assert_eq!(actual.message, "unexpected character `\u{3042}`");
+        assert_eq!(span_of(&actual), (9, 12));
+    }
+
+    #[test]
+    fn a_lone_hash_is_reported_at_its_position() {
+        // Act
+        let actual = lex_error("accept * # { }");
+
+        // Assert
+        assert_eq!(actual.message, "expected a tag name after `#`");
+        assert_eq!(span_of(&actual), (9, 10));
+    }
+
+    #[test]
+    fn goes_on_after_an_error() {
+        // Arrange
+        let input = "a = b ; c";
+        let mut map = SourceMap::new();
+        let file_id = map.add_file("test.inkapolicy".into(), input.to_owned());
+
+        // Act
+        let (tokens, errors) = lex(file_id, input);
+
+        // Assert
+        let words: Vec<&TokenKind> = tokens.iter().map(|token| &token.value).collect();
+        assert_eq!(
+            words,
+            [
+                &TokenKind::Ident("a".into()),
+                &TokenKind::Ident("b".into()),
+                &TokenKind::Ident("c".into())
+            ]
+        );
+        assert_eq!(errors.len(), 2);
     }
 
     #[test]
