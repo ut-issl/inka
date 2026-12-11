@@ -1035,8 +1035,8 @@ fn a_page_gives_each_node_that_takes_a_record_its_situation() {
 
 #[test]
 fn a_page_says_which_judgements_a_node_takes_and_which_defeaters_are_not_registered() {
-    // Arrange: a counterclaim that lists nothing, which no hold registers,
-    // and a bind of the con side whose evidence is not there.
+    // Arrange: a counterclaim that lists nothing, and a bind of the con
+    // side whose evidence is not there; no hold registers either.
     let storage = project(
         2,
         "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n    \
@@ -1050,14 +1050,14 @@ fn a_page_says_which_judgements_a_node_takes_and_which_defeaters_are_not_registe
     let sent = page(&storage, "carol");
 
     // Assert: a counterclaim with no shape to agree to takes no resolved;
-    // a node that takes no record — a bind without its evidence — has no
-    // situation at all.
+    // a bind whose evidence is not there takes no resolved either, and is
+    // dismissed instead.
     assert_eq!(node(&sent, "root")["situation"], "pro");
     assert_eq!(node(&sent, "doubt")["situation"], "con_without_shape");
-    assert_eq!(node(&sent, "tested").get("situation"), None);
-    // The counterclaim waits to be registered. The bind takes no record,
-    // so no hold can register it: `inka check` fails on it instead.
-    assert_eq!(sent["unregistered"], serde_json::json!(["doubt"]));
+    assert_eq!(node(&sent, "tested")["situation"], "con_without_evidence");
+    // Both counterclaims wait to be registered: the bind is hashed with its
+    // reference, and takes a hold.
+    assert_eq!(sent["unregistered"], serde_json::json!(["doubt", "tested"]));
 
     // Act: a session registers it.
     taken(&storage, "carol", Operation::Register, 1);

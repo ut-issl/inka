@@ -278,6 +278,40 @@ pub fn derive_queue_records(
     derive_queue_by(view, evidence, reviewer, rule.as_ref(), &order)
 }
 
+/// Every reason `node`, which takes no record, is blocked for: on neither
+/// side first, then as `inka eval` gives them — a bind on veriq evidence for
+/// that alone, one on test evidence that is not there for a deadline that
+/// has passed too, first.
+fn blocked_reasons(
+    node: &crate::view::ViewNode,
+    neither_side: bool,
+    resolution: Resolution,
+    order: &PhaseOrder,
+) -> Result<Vec<BlockedReason>, EvalError> {
+    let mut reasons = Vec::new();
+    if neither_side {
+        reasons.push(BlockedReason::OnNeitherSide);
+    }
+    match resolution {
+        Resolution::Blocked(reason @ BlockedReason::VeriqNotEvaluated)
+        | Resolution::WithoutEvidence(reason @ BlockedReason::VeriqNotEvaluated) => {
+            reasons.push(reason);
+        }
+        Resolution::Blocked(reason) | Resolution::WithoutEvidence(reason) => {
+            if let Some(until) = expired_deadline(node, order)? {
+                reasons.push(BlockedReason::UntilExpired { until });
+            }
+            reasons.push(reason);
+        }
+        Resolution::Hashable(_) => {
+            if let Some(until) = expired_deadline(node, order)? {
+                reasons.push(BlockedReason::UntilExpired { until });
+            }
+        }
+    }
+    Ok(reasons)
+}
+
 fn derive_queue_by(
     view: &ArgumentView,
     evidence: &EvidenceSet,
@@ -293,36 +327,12 @@ fn derive_queue_by(
         let neither_side = view.format == Format::V2 && node.side.is_none();
         let resolution = interface_hash(node, evidence, view.format)?;
         if neither_side || matches!(resolution, Resolution::Blocked(_)) {
-            let mut reasons = Vec::new();
-            if neither_side {
-                reasons.push(BlockedReason::OnNeitherSide);
-            }
-            match resolution {
-                // As `inka eval` gives them: a bind on veriq evidence is
-                // blocked for that alone; one on test evidence that is not
-                // there, for a deadline that has passed too, first.
-                Resolution::Blocked(reason @ BlockedReason::VeriqNotEvaluated)
-                | Resolution::WithoutEvidence(reason @ BlockedReason::VeriqNotEvaluated) => {
-                    reasons.push(reason);
-                }
-                Resolution::Blocked(reason) | Resolution::WithoutEvidence(reason) => {
-                    if let Some(until) = expired_deadline(node, order)? {
-                        reasons.push(BlockedReason::UntilExpired { until });
-                    }
-                    reasons.push(reason);
-                }
-                Resolution::Hashable(_) => {
-                    if let Some(until) = expired_deadline(node, order)? {
-                        reasons.push(BlockedReason::UntilExpired { until });
-                    }
-                }
-            }
             // A target without a hash takes no record, and a hold on it is
             // in force all the same: it is shown, not offered.
             queue.blocked.push(BlockedItem {
                 id: node.id.clone(),
                 mode: node.mode,
-                reasons,
+                reasons: blocked_reasons(node, neither_side, resolution, order)?,
                 held_by: rule.held_by(node),
             });
             continue;

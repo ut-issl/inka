@@ -1341,15 +1341,29 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         .filter(|item| Group::of(&item.state) == group)
         // The prelude lists what the walk will not prompt on.
         .filter(|item| !(prelude && item.state.takes_decision()))
-        .map(|item| Row {
-            target: screen.target(item.mode, &item.id),
-            detail: state_detail(&item.state).map(|detail| match &item.state {
+        .map(|item| {
+            let detail = state_detail(&item.state).map(|detail| match &item.state {
                 QueueState::Declined { .. } if prelude => {
                     format!("{detail} ({DECLINE_ENDS})")
                 }
                 _ => detail,
-            }),
-            more: Vec::new(),
+            });
+            // A bind whose evidence is not there says so, and why, on a line
+            // of its own.
+            let evidence = item
+                .without_evidence
+                .as_ref()
+                .map(|reason| format!("{EVIDENCE_NOT_THERE}: {}", blocked_line(reason)));
+            let (detail, more) = match (detail, evidence) {
+                (Some(detail), Some(evidence)) => (Some(detail), vec![evidence]),
+                (None, evidence) => (evidence, Vec::new()),
+                (detail, None) => (detail, Vec::new()),
+            };
+            Row {
+                target: screen.target(item.mode, &item.id),
+                detail,
+                more,
+            }
         })
         .collect()
 }
@@ -6204,6 +6218,51 @@ fiat leaf {
                  count: the current phase is past until:M0\n  no imported test evidence provides \
                  `{test}`\n"
             )),
+            "{transcript}"
+        );
+    }
+
+    #[test]
+    fn a_counterclaim_without_its_evidence_is_said_so_and_takes_a_dismissal_in_the_walk() {
+        // Arrange: the root is argued against by a bind whose evidence is
+        // not imported.
+        let dir = project_of_format_2(
+            "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: contrary\n}\n\n\
+             fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+             bind contrary {\n    ```\n    a test shows the contrary\n    ```\n    test: \"t::contrary\"\n}\n",
+        );
+
+        // Act: the session registers it, with a hold of alice's own; skip
+        // the leaf; then, at the bind, change the decision to a dismissal,
+        // with a reason, and leave.
+        let (outcome, transcript, err) = run_session(
+            "alice",
+            dir.path(),
+            b"s\nc\ni\nthe evidence cannot be gathered\nq\n",
+            &mut tick,
+        );
+
+        // Assert: the header says its evidence is not there, and why; the
+        // judgements offered are those it takes, with d[i]smiss; the
+        // dismissal is recorded after the registration hold.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.contains("bind:contrary ── con ── on hold ── evidence not there"),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("   no imported test evidence provides `t::contrary`\n"),
+            "{transcript}"
+        );
+        assert!(
+            transcript
+                .contains("place [h]old  a[b]stain  d[i]smiss  answer [d]efeater  [s]kip  [q]uit"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("[r]esolved"), "{transcript}");
+        assert_eq!(
+            labels_of(dir.path(), "alice"),
+            ["hold", "dismiss"],
             "{transcript}"
         );
     }

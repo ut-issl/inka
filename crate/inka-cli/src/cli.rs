@@ -72,7 +72,8 @@ pub enum Command {
     /// --approve and --decline in a project of format 1, the others in a
     /// project of format 2.
     #[command(group = ArgGroup::new("decision").args([
-        "approve", "decline", "accept", "resolved", "hold", "abstain", "release", "reattach",
+        "approve", "decline", "accept", "resolved", "hold", "abstain", "dismiss", "release",
+        "reattach",
     ]))]
     #[command(group = ArgGroup::new("abstained").args(["target", "on"]))]
     Review {
@@ -203,6 +204,11 @@ pub struct ReviewFlags {
     /// --comment.
     #[arg(long, requires = "target")]
     pub hold: bool,
+    /// Format 2: dismiss the target, a bind of the con side whose evidence
+    /// is not imported, because the evidence cannot be gathered; it must
+    /// say why, with --comment.
+    #[arg(long, requires = "target")]
+    pub dismiss: bool,
     /// Format 2: record that no judgement is made, on the target or,
     /// with --on, on a hold.
     #[arg(long, requires = "abstained")]
@@ -267,6 +273,8 @@ impl ReviewFlags {
             Decision::Hold { target, comment }
         } else if self.abstain {
             Decision::Abstain { target, comment }
+        } else if self.dismiss {
+            Decision::Dismiss { target, comment }
         } else {
             unreachable!("clap makes a target require the flag of a decision")
         })

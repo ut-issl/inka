@@ -66,6 +66,13 @@ pub enum Decision {
         target: String,
         comment: Option<String>,
     },
+    /// `<node> --dismiss`: the node, a bind of the con side whose evidence
+    /// is not imported, is set aside. It must say why, and the rules refuse
+    /// it when it does not, or when the node is not such a bind.
+    Dismiss {
+        target: String,
+        comment: Option<String>,
+    },
     /// `--abstain --on <hold>`: no judgement on whether the hold should be
     /// released.
     AbstainOn {
@@ -98,6 +105,7 @@ impl Decision {
             Decision::Resolved { .. } => "--resolved",
             Decision::Hold { .. } => "--hold",
             Decision::Abstain { .. } | Decision::AbstainOn { .. } => "--abstain",
+            Decision::Dismiss { .. } => "--dismiss",
             Decision::Release { .. } => "--release",
             Decision::Reattach { .. } => "--reattach",
         }
@@ -216,6 +224,10 @@ fn operation_of(
             comment: comment.clone(),
         },
         Decision::Abstain { target, comment } => Operation::Abstain {
+            target: target.clone(),
+            comment: comment.clone(),
+        },
+        Decision::Dismiss { target, comment } => Operation::Dismiss {
             target: target.clone(),
             comment: comment.clone(),
         },

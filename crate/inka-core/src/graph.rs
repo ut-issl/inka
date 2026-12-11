@@ -34,10 +34,8 @@ use serde::{Deserialize, Serialize};
 use crate::ast::Block;
 use crate::deadline;
 use crate::interpolate::RenderedDescription;
-use crate::manifest::Format;
 use crate::project::Project;
 use crate::source::{Diagnostics, Error, Warning};
-use crate::view::{ArgumentView, EvidenceKind};
 
 /// Identity of a node in the argument graph.
 ///
@@ -777,83 +775,8 @@ pub fn check(project: &Project) -> Diagnostics {
     errors.extend(deadline::check(&project.blocks, &project.manifest.phases));
     // Sides are those of an argument that has them: one whose graph builds
     // and has no node on both.
-    if errors.is_empty() {
-        errors.extend(unfinished_counterclaims(project));
-    }
     let warnings = [project.source_warnings.clone(), warnings].concat();
     Diagnostics { errors, warnings }
-}
-
-/// One error for each bind of a project of format 2 that cannot be hashed
-/// — no evidence is imported for it — and is on the con side, or is listed
-/// under `defeaters:` by some block: anchored at the id of its block, in
-/// block order.
-///
-/// A counterclaim cannot be left unfinished. A bind without its evidence
-/// has no view hash, so no record can be made on it: it takes no hold, and
-/// a node listed under `defeaters:` carries one from the moment it exists;
-/// on the con side it stops what it hangs from, and nothing can be recorded
-/// that would resolve it. Until the evidence is there, what it says is
-/// written as a `fiat`, which is hashed by its text and can announce with
-/// `promote: bind` that it becomes one.
-///
-/// A bind whose evidence is imported has a hash whatever its executions
-/// say, and is no error here: one that failed or is incomplete is the
-/// evaluation's to report. A bind on the pro side that no `defeaters:` list
-/// names is left to the evaluation as well, which says it is not
-/// established. A project of format 1 has no con side and no defeaters.
-fn unfinished_counterclaims(project: &Project) -> Vec<Error> {
-    if project.format() != Format::V2 {
-        return Vec::new();
-    }
-    let Ok(graph) = Graph::build(&project.blocks) else {
-        return Vec::new();
-    };
-    let view = ArgumentView::of_project(project, &graph);
-    let listed: HashSet<&str> = view
-        .nodes
-        .iter()
-        .flat_map(|node| node.defeaters.iter().map(|entry| entry.id.as_str()))
-        .collect();
-    // The view has one node for each node of the graph, in its order.
-    graph
-        .nodes()
-        .zip(&view.nodes)
-        .filter_map(|(of_graph, node)| {
-            let block = graph.block(of_graph);
-            let reference = node.evidence.as_ref()?;
-            // A bind on veriq evidence has no hash either, whatever is
-            // delivered: that evidence is not evaluated yet. It is not
-            // judged by this rule, which is about evidence that can be
-            // imported and is not.
-            if reference.kind != EvidenceKind::Test
-                || project.evidence.get(&reference.target).is_some()
-            {
-                return None;
-            }
-            let is_listed = listed.contains(node.id.as_str());
-            let place = match (node.side, is_listed) {
-                (Some(Side::Con), true) => "it is a counterclaim",
-                (Some(Side::Con), false) => "it is on the side of a counterclaim",
-                (_, true) => {
-                    "it is listed under `defeaters:`, where every node carries a hold from the \
-                     moment it exists"
-                }
-                (_, false) => return None,
-            };
-            Some(Error::new(
-                block.common().id.span,
-                format!(
-                    "bind `{}` cannot be reviewed yet, and {place}: no test evidence is imported \
-                     for `{}`, so it has no view hash and no record can be made on it. Deliver \
-                     the evidence, or write the \
-                     block as a `fiat` until it is there; a `fiat` can say with `until:` and \
-                     `promote: bind` that it becomes a bind",
-                    node.id, reference.target
-                ),
-            ))
-        })
-        .collect()
 }
 
 /// Checks graph construction and shape in one pass. A partially resolved

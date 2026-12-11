@@ -126,6 +126,12 @@ fn fields_of(label: Label) -> RecordFields {
             re: Some(hold_id()),
             ..base
         },
+        Label::Dismiss => RecordFields {
+            label,
+            side: Side::Con,
+            comment: Some("the evidence cannot be gathered".to_owned()),
+            ..base
+        },
     }
 }
 

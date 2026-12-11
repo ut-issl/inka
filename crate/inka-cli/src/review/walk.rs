@@ -372,6 +372,28 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
 const NO_LONGER_FORMAT_2: &str = "the project is no longer of format 2: the session ends here; \
                                   start `inka review` again to review it as it is now";
 
+/// What of `judgement` on the target `id` is recorded at once, in step 2:
+/// a hold, an abstain or a dismissal.
+fn at_once(judgement: &Judgement, id: &str) -> Option<Operation> {
+    let target = id.to_owned();
+    match judgement {
+        Judgement::Hold { comment } => Some(Operation::Hold {
+            target,
+            comment: Some(comment.clone()),
+        }),
+        Judgement::Abstain { comment } => Some(Operation::Abstain {
+            target,
+            comment: comment.clone(),
+        }),
+        Judgement::Dismiss { comment } => Some(Operation::Dismiss {
+            target,
+            comment: Some(comment.clone()),
+        }),
+        Judgement::Approve { .. } | Judgement::None | Judgement::Quit => None,
+        Judgement::Defeater(_) => unreachable!("a defeater is written before step 2"),
+    }
+}
+
 impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     fn screen(&self) -> Screen {
         self.session.screen
@@ -1302,27 +1324,12 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 }
                 judgement => judgement,
             };
-            let target = || id.to_owned();
+            if matches!(judgement, Judgement::Quit) {
+                return Ok(Flow::Quit);
+            }
             // Step 2: a hold, an abstain or a dismissal is recorded at once.
             let mut placed = None;
-            let now = match &judgement {
-                Judgement::Quit => return Ok(Flow::Quit),
-                Judgement::Hold { comment } => Some(Operation::Hold {
-                    target: target(),
-                    comment: Some(comment.clone()),
-                }),
-                Judgement::Abstain { comment } => Some(Operation::Abstain {
-                    target: target(),
-                    comment: comment.clone(),
-                }),
-                Judgement::Dismiss { comment } => Some(Operation::Dismiss {
-                    target: target(),
-                    comment: Some(comment.clone()),
-                }),
-                Judgement::Approve { .. } | Judgement::None => None,
-                Judgement::Defeater(_) => unreachable!("a defeater was written above"),
-            };
-            if let Some(operation) = now {
+            if let Some(operation) = at_once(&judgement, id) {
                 match self.record(operation, shown.expected())? {
                     Tried::Recorded(records) => placed = records.first().map(Record::id),
                     Tried::Again => continue,
@@ -1397,7 +1404,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 return Ok(Flow::On);
             }
             let operation = Operation::Approve {
-                target: target(),
+                target: id.to_owned(),
                 comment,
             };
             match self.record(operation, shown.expected())? {

@@ -34,6 +34,7 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 | 2 | Place hold | `<node> --hold --comment <text>` |
 | 2 | Abstain, on a node | `<node> --abstain [--comment <text>]` |
 | 2 | Abstain, on a hold | `--abstain --on <hold> [--comment <text>]` |
+| 2 | Dismiss | `<node> --dismiss --comment <text>` |
 | 2 | Release hold | `--release <hold> --comment <text>` |
 | 2 | Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
 
@@ -52,10 +53,17 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 - The label is not chosen apart from the side of the node. `--accept` on a node of the con side, and
   `--resolved` on a node of the pro side, are refused; the message says which side the node is on and which
   flag a node of that side takes.
-- A comment the rules require is asked for by the rules, not by the parser: `--hold` or `--release` without
-  `--comment` is refused with the rule's sentence and exits with 1, like every other refusal. So is any
-  further record on a target the approver has already judged: a decision can be changed, and the reason is
-  kept.
+- A bind whose evidence is not there — no imported test evidence provides its test, or its veriq evidence is
+  not evaluated — takes `--hold` and `--abstain`, and, on the con side, `--dismiss` (`spec.md`, Sides).
+  `--accept` and `--resolved` on it are refused with why its evidence is not there:
+  `` `shown` takes no accept now: no imported test evidence provides `t::shown` ``. `--dismiss` on any other
+  node is refused with what a dismissal is for and why the node is not such a bind:
+  `` `shown` cannot be dismissed: a dismissal sets aside a bind of the con side whose evidence is not
+  imported, and `shown` is on the pro side `` — or `is no bind`, or `has its evidence`.
+- A comment the rules require is asked for by the rules, not by the parser: `--hold`, `--release` or
+  `--dismiss` without `--comment` is refused with the rule's sentence and exits with 1, like every other
+  refusal. So is any further record on a target the approver has already judged: a decision can be changed,
+  and the reason is kept.
 
 ### Naming a hold
 
@@ -128,11 +136,10 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it ``. When the
   records do not read, which defeaters they register is not known: the check fails with what is wrong with
   the store instead.
-- `inka check` fails on a bind that has no imported test evidence and is on the con side or is listed under
-  `defeaters:` (`spec.md`, Sides), at its block: no record can be made on it, so it is not named as a
-  defeater to register. The error names the bind and the test, and says to deliver the evidence or to write
-  the block as a `fiat`. `inka eval` and `inka review` are not stopped by it, as they are not by a defeater
-  that is not registered: the bind is reported as not established and listed as blocked.
+- A bind whose evidence is not there is no `check` error, on either side (`spec.md`, Sides): it is hashed
+  with its reference, so a session registers it as it does any defeater, and `inka check` names it when it
+  is not registered. `inka eval` reports a pro-side one as not established and a con-side one as standing,
+  until it is dismissed or its evidence settles it.
 
 ### Holds that fail the overall result come first
 
@@ -173,6 +180,11 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   those of the queue, by the names of `web-ui.md`: unapproved, changed since accepted, approved by others, on
   hold. `inka review --list` heads its sections with the same names; a project of format 1 keeps calling an
   approval of an earlier text stale.
+- A bind whose evidence is not there is a target like any other, not a blocked one. Its header says so after
+  its state — `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` — and a line under the
+  header says why, in the words of a blocked reason: `` no imported test evidence provides `t::contrary` ``.
+  `inka review --list` says the same under the target's line: `` evidence not there: no imported test
+  evidence provides `t::contrary` ``.
 - A blocked target is listed by `inka review --list`, and in the walk's prelude, with every reason it is blocked
   for, one to a line under the first, in the order `inka eval` gives them, and who holds it after the last. With
   `--all` the walk has no such prelude, and a blocked target is not walked, so its reasons are not given there:
@@ -228,6 +240,7 @@ A key means one thing wherever it is offered.
 | Raise defeater | `raise [d]efeater` | `d` |
 | Answer defeater | `answer [d]efeater` | `d` |
 | Turn into defeater | `[t]urn into defeater` | `t` |
+| Dismiss | `d[i]smiss` | `i` |
 | (go on) | `[s]kip` | `s` |
 | (end the session) | `[q]uit` | `q` |
 
@@ -237,8 +250,12 @@ A key means one thing wherever it is offered.
 | A pro-side node | `[a]ccept`, `place [h]old`, `a[b]stain`, `raise [d]efeater` |
 | A con-side node that lists nothing and is not a bind | `place [h]old`, `a[b]stain`, `answer [d]efeater` |
 | A con-side node that lists a node, or a bind | `mark [r]esolved`, `[n]ot resolved`, `a[b]stain`, `answer [d]efeater` |
+| A pro-side bind whose evidence is not there | `place [h]old`, `a[b]stain`, `raise [d]efeater` |
+| A con-side bind whose evidence is not there | `place [h]old`, `a[b]stain`, `d[i]smiss`, `answer [d]efeater` |
 | A hold in force on the node | `re[l]ease hold`, `a[b]stain`, `[t]urn into defeater` |
 | A target the reviewer has judged as it reads | `[c]hange decision`, and `raise [d]efeater` or `answer [d]efeater` |
+
+A bind whose evidence is not there is in the row of its side for such a bind, and in no other.
 
 `[s]kip` and `[q]uit` follow on every prompt that offers choices, as in
 `[a]ccept  place [h]old  a[b]stain  raise [d]efeater  [s]kip  [q]uit >`.
@@ -255,6 +272,8 @@ A key means one thing wherever it is offered.
   Nothing is recorded for a prompt that ends without an answer.
 
 - Not resolved records a hold, and Place hold does: each asks for the reason.
+- Dismiss records a `dismiss`, at once, as a hold is recorded, and asks for the reason:
+  `a dismissal must say why`. It counts once no hold is left in force on the node.
 - A target the reviewer has judged as it reads now is shown with that judgement — `your judgement: accept` —
   and takes Change decision, which offers the words of the node's situation and asks for the reason.
 
@@ -334,8 +353,8 @@ A key means one thing wherever it is offered.
 - Without `--all` the walk is the targets that still take a decision of the reviewer: unapproved, changed
   since accepted, approved by others, and those on hold with a hold the reviewer has neither released nor abstained on.
 - `inka review --all` walks every node a record can be made on, in the order of the review, those the reviewer
-  has judged among them. A blocked target — one whose evidence is not there, or whose deadline has passed —
-  is not among them, and one that becomes blocked during the session is not offered. A target that is not
+  has judged among them. A blocked target — one whose deadline has passed, or that is on neither side — is
+  not among them, and one that becomes blocked during the session is not offered. A target that is not
   in the reviewer's queue is shown under the status of its node. Only a project of format 2 takes the flag.
 - A defeater raised during a walk with `--all` is a target that was not there when the walk started: it is
   walked next, before the targets that were to follow. The walk writes no defeater that is blocked from the

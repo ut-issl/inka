@@ -79,15 +79,18 @@ The local view is the unit both surfaces present a node in. It is what an approv
   the structure is built from the nodes it lists, which the parent's local view does not show; quoted there it
   would read as a remark on the parent's content. It is read in the structure's own local view.
 - The holds in force on the node itself are shown with the local view and apart from it: who placed each one,
-  its comment, and the text as it was when the hold was placed. A hold whose own node is gone, and that is now
-  in force here, says which node it was placed on. Holds are not contract content.
+  its comment, and the text as it was when the hold was placed — for a bind whose evidence was not there then,
+  with the reference it was hashed with, said to be without its evidence. A hold whose own node is gone, and
+  that is now in force here, says which node it was placed on. Holds are not contract content.
 - A node the reviewer approved in an earlier version shows what has changed since the text they approved.
 - Everything that enters the view hash is on screen without a hover, a click or a scroll inside a nested box:
   no contract content is reachable only through an interaction. The one exception is the exact spacing of a
   description — the whitespace and line breaks that rendering it as Markdown folds — which is read in the
   description's source (see [Contract text](#contract-text)).
 - The header names the target (`<mode>:<id>`), its side — pro or con, or no side for a node no objective
-  reaches — and its [status](#node-status), and, for a queued target, its review state.
+  reaches — and its [status](#node-status), and, for a queued target, its review state. A bind whose evidence
+  is not there says so in its header, Evidence not there, and why under it, in the words `inka review` gives
+  a blocked reason.
 - The side of the node under judgement cannot be missed: besides the word in the header, the local view of a
   con-side node has a different background from that of a pro-side node; each side has a background of its
   own. What Accept, Mark resolved and a
@@ -147,7 +150,9 @@ The local view is the unit both surfaces present a node in. It is what an approv
   listed with what resolves them and offer no decision: every reason a target is blocked for, one to a line, and
   who holds it after the last. That it is on neither side comes first; `inka eval` does not report it, since it
   is not a cause a node fails on. The reasons `inka eval` gives follow, in its order: a deadline that has passed,
-  then the evidence. The page carries them as a list, `reasons`, in both formats.
+  then the evidence. The page carries them as a list, `reasons`, in both formats. In a project of format 2 the
+  evidence blocks no target: a bind whose evidence is not there is offered with what it takes (see
+  [Words](#words)), and the page carries why its evidence is not there as `without_evidence`.
 - A target changed since accepted names who approved the earlier content; a target approved by others names
   who approved the current content; one on hold names who holds it.
 - Any queued target can also be opened directly; the queue's order is a recommendation, not a gate. Any node a
@@ -223,8 +228,12 @@ The words say what an operation means in the place it is offered.
 | A pro-side node | Accept, Place hold, Abstain, Raise defeater |
 | A con-side node that lists nothing yet and is not a bind | Place hold, Abstain, Answer defeater |
 | A con-side node that lists a node, or is a bind | Mark resolved, Not resolved, Abstain, Answer defeater |
+| A pro-side bind whose evidence is not there | Place hold, Abstain, Raise defeater |
+| A con-side bind whose evidence is not there | Place hold, Abstain, Dismiss, Answer defeater |
 | A hold in force on the node | Release hold, Abstain, Turn into defeater |
 | A target the reviewer has judged as it reads | Change decision, and Raise defeater or Answer defeater |
+
+A bind whose evidence is not there is in the row of its side for such a bind, and in no other.
 
 These are the words of `inka review` (`cli.md`, Words and keys). Which situation a node is in is the core's to
 say: the page carries it for every node a record can be made on.
@@ -235,6 +244,11 @@ say: the page carries it for every node a record can be made on.
   is answered by is settled against it: a ground of it defeated, an answer to it established, or, for a bind,
   its evidence not passing.
 - Not resolved records a hold; Mark resolved records a `resolved`; Accept records an `accept`.
+- A bind whose evidence is not there takes no Accept and no Mark resolved: until the evidence is there, there
+  is nothing to agree to. Dismiss, on such a bind of the con side, records a `dismiss` at once, as a hold is
+  recorded, and asks for the reason: the counterclaim is set aside because its evidence cannot be gathered.
+  It counts as Mark resolved does once no hold is in force on the node, and only until the evidence is
+  imported.
 - The other operations are named Change decision, Release hold, Raise defeater (write a defeater on this node),
   Answer defeater (hang a defeater from a defeater), Turn into defeater (write a defeater from a hold and
   release the hold) and Reattach hold (place a hold without a target on a chosen node).

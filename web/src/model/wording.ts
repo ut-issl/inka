@@ -200,7 +200,8 @@ export function whyAHoldFails(hold: FailingHold): string {
     : `what listed its node is gone, and the climb from it is lost at ${hold.lost_at.join(', ')}`
 }
 
-function blockedReason(reason: BlockedReason): string {
+/** Why a target is blocked, or why the evidence of a bind is not there, as `inka review` words it. */
+export function blockedReason(reason: BlockedReason): string {
   switch (reason.cause) {
     case 'missing_evidence':
       return `no imported test evidence provides \`${reason.target}\``

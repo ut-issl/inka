@@ -13,7 +13,7 @@ import type { HoldData } from '../generated/HoldData'
 import type { StoredEntry } from '../generated/StoredEntry'
 import type { StoredView } from '../generated/StoredView'
 import { Description } from '../components/Description'
-import { holdLine } from '../model/format2'
+import { EVIDENCE_NOT_THERE, holdLine } from '../model/format2'
 import { neutralize } from '../text/neutralize'
 
 /** Who placed `hold`, on what and why, and the text it was placed on. */
@@ -87,6 +87,12 @@ export function StoredText({ view }: { view: StoredView }) {
           </div>
         ))}
       {view.interface_hash ? <p className="stored__property">interface hash: {neutralize(view.interface_hash)}</p> : null}
+      {/* A bind whose evidence was not there: the reference its text was hashed with. */}
+      {view.evidence ? (
+        <p className="stored__property">
+          {view.evidence.kind}: &quot;{neutralize(view.evidence.reference)}&quot; ({EVIDENCE_NOT_THERE.toLowerCase()})
+        </p>
+      ) : null}
     </div>
   )
 }

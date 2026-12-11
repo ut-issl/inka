@@ -954,6 +954,42 @@ impl<S> State<'_, S> {
         Ok((views, written))
     }
 
+    /// Whether `node`, on `side`, takes `label` as its evidence stands: a
+    /// bind whose evidence is not imported takes a hold and an abstain, and,
+    /// on the con side, a dismissal; nothing that agrees to it. A dismissal
+    /// is taken by such a bind only.
+    fn fits_the_evidence(
+        &self,
+        node: &crate::view::ViewNode,
+        side: Side,
+        label: Label,
+    ) -> Result<(), Refusal> {
+        let without = crate::review::without_evidence(self.view, node, self.evidence);
+        match (label, without) {
+            (Label::Accept | Label::Resolved, Some(reason)) => Err(Refusal::WithoutEvidence {
+                id: node.id.clone(),
+                label,
+                reason,
+            }),
+            (Label::Dismiss, without) => {
+                let why = if node.mode != crate::view::Mode::Bind {
+                    "is no bind"
+                } else if side != Side::Con {
+                    "is on the pro side"
+                } else if without.is_none() {
+                    "has its evidence"
+                } else {
+                    return Ok(());
+                };
+                Err(Refusal::NotDismissable {
+                    id: node.id.clone(),
+                    why,
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// A judgement of `label` on the node named `target`, with the local
     /// view it is made on: the record, the view's hash, and the view to
     /// store. `label` of `None` is an approval, whose label is the side's.
@@ -1012,38 +1048,7 @@ impl<S> State<'_, S> {
         if matches!(label, Label::Hold | Label::Dismiss) && comment.is_none() {
             return Err(Refusal::CommentRequired { label }.into());
         }
-        // A bind whose evidence is not imported takes a hold and an abstain,
-        // and, on the con side, a dismissal; nothing that agrees to it.
-        let without = crate::review::without_evidence(self.view, node, self.evidence);
-        match (label, &without) {
-            (Label::Accept | Label::Resolved, Some(reason)) => {
-                return Err(Refusal::WithoutEvidence {
-                    id: node.id.clone(),
-                    label,
-                    reason: reason.clone(),
-                }
-                .into());
-            }
-            (Label::Dismiss, _) => {
-                let why = if node.mode != crate::view::Mode::Bind {
-                    Some("is no bind")
-                } else if side != Side::Con {
-                    Some("is on the pro side")
-                } else if without.is_none() {
-                    Some("has its evidence")
-                } else {
-                    None
-                };
-                if let Some(why) = why {
-                    return Err(Refusal::NotDismissable {
-                        id: node.id.clone(),
-                        why,
-                    }
-                    .into());
-                }
-            }
-            _ => {}
-        }
+        self.fits_the_evidence(node, side, label)?;
         // The record first, so that one that is already in the store is
         // told so whatever has been recorded since.
         let record = self.candidate(Said {
