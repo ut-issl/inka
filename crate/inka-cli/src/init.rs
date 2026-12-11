@@ -225,6 +225,8 @@ fn manifest_text(name: &str, phases: &[String]) -> String {
 
 [project]
 name = {name}
+# How the project's hashes and records are laid out.
+format = 2
 # The version of inka this project uses. An inka of another version stops
 # instead of computing; change this when the project moves to another one.
 inka-version = {version}

@@ -25,15 +25,9 @@
         ]
       },
       "review": {
-        "state": "blocked",
-        "reasons": [
-          {
-            "cause": "veriq_not_evaluated"
-          }
-        ],
-        "held_by": []
+        "state": "unapproved"
       },
-      "view_hash": null,
+      "view_hash": "sha256:d355bfcc8214350e7ec5f5f838814cc4966b0cf06d7c6d690f29def37dd8e634",
       "local": {
         "id": "actuator_authority_ok",
         "mode": "bind",
@@ -46,7 +40,13 @@
         },
         "children": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro_without_evidence",
+      "without_evidence": {
+        "cause": "veriq_not_evaluated"
+      },
+      "holds": []
     },
     {
       "id": "aocs_ok",
@@ -74,7 +74,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:b02a21ae43cf1065c0957b89cc1464b854b7c97718f6d38930f4d6448ea4da40",
+      "view_hash": "sha256:5e34d74eac137363db1b123b41c55b8bc763363aa9107b91a25b48a44f134c36",
       "local": {
         "id": "aocs_ok",
         "mode": "objective",
@@ -107,7 +107,10 @@
           ]
         },
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     },
     {
       "id": "attitude_knowledge_ok",
@@ -130,15 +133,9 @@
         ]
       },
       "review": {
-        "state": "blocked",
-        "reasons": [
-          {
-            "cause": "veriq_not_evaluated"
-          }
-        ],
-        "held_by": []
+        "state": "unapproved"
       },
-      "view_hash": null,
+      "view_hash": "sha256:7601497cd67d25cb2fac778c38af60e07ad969fdc1df6b7b001696d448daf60b",
       "local": {
         "id": "attitude_knowledge_ok",
         "mode": "bind",
@@ -151,7 +148,13 @@
         },
         "children": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro_without_evidence",
+      "without_evidence": {
+        "cause": "veriq_not_evaluated"
+      },
+      "holds": []
     },
     {
       "id": "control_law_ok",
@@ -174,15 +177,9 @@
         ]
       },
       "review": {
-        "state": "blocked",
-        "reasons": [
-          {
-            "cause": "veriq_not_evaluated"
-          }
-        ],
-        "held_by": []
+        "state": "unapproved"
       },
-      "view_hash": null,
+      "view_hash": "sha256:6e399341a4c43e81e001a06f6be47afe4bc50ea19e81b3b6bc9454ca05837086",
       "local": {
         "id": "control_law_ok",
         "mode": "bind",
@@ -195,7 +192,13 @@
         },
         "children": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro_without_evidence",
+      "without_evidence": {
+        "cause": "veriq_not_evaluated"
+      },
+      "holds": []
     },
     {
       "id": "detumble_convergence_ok",
@@ -218,15 +221,9 @@
         ]
       },
       "review": {
-        "state": "blocked",
-        "reasons": [
-          {
-            "cause": "veriq_not_evaluated"
-          }
-        ],
-        "held_by": []
+        "state": "unapproved"
       },
-      "view_hash": null,
+      "view_hash": "sha256:17b0b836b435cfc42fd3858642c3a8adbb64e5b0bc329782eacd31144d377d9f",
       "local": {
         "id": "detumble_convergence_ok",
         "mode": "bind",
@@ -239,7 +236,13 @@
         },
         "children": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro_without_evidence",
+      "without_evidence": {
+        "cause": "veriq_not_evaluated"
+      },
+      "holds": []
     },
     {
       "id": "detumble_ok",
@@ -270,7 +273,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:3264a366c225e7e0224ac2a564191b4aedeb222ccdadaecf694462671578351d",
+      "view_hash": "sha256:d806e7528e6181be50f515ff33ea3010c9bab9ade1200dabd3d5f675a350c9fd",
       "local": {
         "id": "detumble_ok",
         "mode": "structure",
@@ -298,7 +301,10 @@
           ]
         },
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     },
     {
       "id": "disturbance_model_valid",
@@ -324,7 +330,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:465980ab36dadcb5442f5a1ea937ef03b15d50a33cd7a4933665d692271251a9",
+      "view_hash": "sha256:3f9d418cb255c3bc7e56bf7a72c00e28719e99f10c8a0690d2c00af16e9f7cd8",
       "local": {
         "id": "disturbance_model_valid",
         "mode": "fiat",
@@ -333,7 +339,10 @@
         "evidence": null,
         "children": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     },
     {
       "id": "fdir_transition_ok",
@@ -358,7 +367,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:8a1cae3a0e41cdb05528bc3b215df08ff0b968024102cae8873967a4a9e3e1c5",
+      "view_hash": "sha256:27a7617a97bcd61d72c4db6ccef2532e9a6117e0878f08988ebb88942e3f5874",
       "local": {
         "id": "fdir_transition_ok",
         "mode": "fiat",
@@ -374,7 +383,10 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     },
     {
       "id": "mass_properties_valid",
@@ -399,7 +411,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:c064d45125a473bbe0f80c0955a60c0c3106532d20b6e683f288dbe39489a3ce",
+      "view_hash": "sha256:ff59976dedc525b2a7efc97f76c325d0f2f99ace9c04a2e2c57b5526ddcfd7f5",
       "local": {
         "id": "mass_properties_valid",
         "mode": "fiat",
@@ -415,7 +427,10 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     },
     {
       "id": "momentum_ok",
@@ -444,7 +459,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:b3e4eb93a2a9a70fa325b6544ec8160b2c3ee07c8e0d646082f62e45f58bf1c2",
+      "view_hash": "sha256:a68829c64cffa97906c444c0656e922a719d7385e68df1076c23354a60224e5b",
       "local": {
         "id": "momentum_ok",
         "mode": "structure",
@@ -472,7 +487,10 @@
           ]
         },
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     },
     {
       "id": "mtq_authority_ok",
@@ -497,7 +515,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:0b944ceaaa53b43c0bc705e257ce82f11ab75e281bf507805ecdf252e8f1534c",
+      "view_hash": "sha256:c292a5ac5ef9da6590f3aee1ae20c14849af16f023e1af95ad93197b5e641c41",
       "local": {
         "id": "mtq_authority_ok",
         "mode": "fiat",
@@ -513,7 +531,10 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     },
     {
       "id": "pointing_ok",
@@ -546,7 +567,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:8a9950d3fe9461e8869636c28651d0653c7d1080587c0bdde55afd545f536b75",
+      "view_hash": "sha256:ac5469475f917f2550d9da2a2a9cf26e22cd8c60bbae200e96f812cc68b63ea0",
       "local": {
         "id": "pointing_ok",
         "mode": "structure",
@@ -584,7 +605,10 @@
           ]
         },
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     },
     {
       "id": "rate_sensor_available",
@@ -609,7 +633,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:e8f94570141982cd46a7248d898f3c949cfc2a8cc3a12be389612a516604348d",
+      "view_hash": "sha256:1f93c1e16c074ff3a5f5211e2be8e42ab56df410a52431d8cb8aa1be493f7a16",
       "local": {
         "id": "rate_sensor_available",
         "mode": "fiat",
@@ -618,7 +642,10 @@
         "evidence": null,
         "children": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     },
     {
       "id": "safe_mode_ok",
@@ -649,7 +676,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:6e8345742207d3068c86289af5aa52fb7a6a539d77c513d73d1b587355a61866",
+      "view_hash": "sha256:26d4483daa7a17d2c6252fd277f00111b9bdc9c5f83cd6475bd12ca9944d210c",
       "local": {
         "id": "safe_mode_ok",
         "mode": "structure",
@@ -677,7 +704,10 @@
           ]
         },
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     },
     {
       "id": "safemode_power_positive",
@@ -702,7 +732,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:58b24baf3376b5fb6fe3162ed1ea3198f02225e99cb7ea5017e3de7930801e99",
+      "view_hash": "sha256:55882e844da04186476d9e02ed92e9c9059576c9a147125b78fc65a70f658b3e",
       "local": {
         "id": "safemode_power_positive",
         "mode": "fiat",
@@ -711,7 +741,10 @@
         "evidence": null,
         "children": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     },
     {
       "id": "sun_pointing_stable",
@@ -734,15 +767,9 @@
         ]
       },
       "review": {
-        "state": "blocked",
-        "reasons": [
-          {
-            "cause": "veriq_not_evaluated"
-          }
-        ],
-        "held_by": []
+        "state": "unapproved"
       },
-      "view_hash": null,
+      "view_hash": "sha256:9ddc97d433ae73e641edfdc29feab9a3567582760ab1c82e7d36fa2055e38446",
       "local": {
         "id": "sun_pointing_stable",
         "mode": "bind",
@@ -755,7 +782,13 @@
         },
         "children": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro_without_evidence",
+      "without_evidence": {
+        "cause": "veriq_not_evaluated"
+      },
+      "holds": []
     },
     {
       "id": "unloading_plan_ok",
@@ -780,7 +813,7 @@
       "review": {
         "state": "unapproved"
       },
-      "view_hash": "sha256:2598ba92893a737d4ffd2a1b602a750d8a366b26347efd8bba4d423abf477f76",
+      "view_hash": "sha256:1a095ece0b4ed262cf362ebf7a787da7a2bc9c5c390d87c4b792cb44321ddee8",
       "local": {
         "id": "unloading_plan_ok",
         "mode": "fiat",
@@ -796,7 +829,10 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": []
     }
   ],
   "roots": [
@@ -824,12 +860,17 @@
   ],
   "queue": {
     "walk": [
+      "attitude_knowledge_ok",
+      "control_law_ok",
+      "actuator_authority_ok",
       "disturbance_model_valid",
       "mass_properties_valid",
       "pointing_ok",
+      "detumble_convergence_ok",
       "mtq_authority_ok",
       "rate_sensor_available",
       "detumble_ok",
+      "sun_pointing_stable",
       "fdir_transition_ok",
       "safemode_power_positive",
       "safe_mode_ok",
@@ -841,12 +882,17 @@
       {
         "state": "unapproved",
         "targets": [
+          "attitude_knowledge_ok",
+          "control_law_ok",
+          "actuator_authority_ok",
           "disturbance_model_valid",
           "mass_properties_valid",
           "pointing_ok",
+          "detumble_convergence_ok",
           "mtq_authority_ok",
           "rate_sensor_available",
           "detumble_ok",
+          "sun_pointing_stable",
           "fdir_transition_ok",
           "safemode_power_positive",
           "safe_mode_ok",
@@ -854,18 +900,18 @@
           "momentum_ok",
           "aocs_ok"
         ]
-      },
-      {
-        "state": "blocked",
-        "targets": [
-          "attitude_knowledge_ok",
-          "control_law_ok",
-          "actuator_authority_ok",
-          "detumble_convergence_ok",
-          "sun_pointing_stable"
-        ]
       }
     ]
   },
-  "warnings": []
+  "warnings": [],
+  "deadlines": {
+    "offered": [
+      "EM",
+      "FM"
+    ],
+    "passed": [
+      "BBM"
+    ],
+    "unnamable": []
+  }
 }

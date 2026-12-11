@@ -81,16 +81,6 @@ pub fn run(
         Ok(records) => records,
         Err(error) => return fail(&error.to_string(), err, color),
     };
-    let warnings: Vec<Warning> = records::leftover_approvals(project_dir, format)
-        .into_iter()
-        .collect();
-    if !warnings.is_empty() {
-        let diagnostics = Diagnostics {
-            errors: Vec::new(),
-            warnings,
-        };
-        render(&SourceMap::new(), &diagnostics, err, color)?;
-    }
     let evaluation = match evaluate_records(&view, &manifest.phases, &records, &evidence) {
         Ok(evaluation) => evaluation,
         Err(error) => return fail(&error.to_string(), err, color),

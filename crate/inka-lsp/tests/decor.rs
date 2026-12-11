@@ -628,30 +628,6 @@ fn a_reference_to_nothing_takes_no_side_hint_away() {
 }
 
 #[test]
-fn a_project_of_format_1_gets_no_side_hint() {
-    // Arrange: the manifest names no format, which is format 1.
-    let temp = tempfile::tempdir().expect("temp dir");
-    std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
-    std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
-    let a = temp.path().join("argument/a.inka");
-    let text = [
-        block("objective", "root", "leaf", ""),
-        block("fiat", "leaf", "", ""),
-    ]
-    .concat();
-    std::fs::write(&a, text).expect("a.inka");
-    let client = Client::start();
-
-    // Act
-    let hints = all_hints(&client, 2, &uri_of(&a));
-
-    // Assert: the entry's hint only; neither block carries a side.
-    assert_eq!(hints, [(Position::new(4, 18), "leaf".to_owned())]);
-
-    client.shutdown();
-}
-
-#[test]
 fn code_lenses_follow_the_approval_state() {
     // Arrange
     let (temp, a, b) = marked_project();

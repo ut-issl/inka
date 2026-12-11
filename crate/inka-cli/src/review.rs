@@ -5065,42 +5065,6 @@ fiat leaf {
     }
 
     #[test]
-    fn a_project_that_becomes_one_of_format_1_under_a_session_ends_the_session() {
-        // Arrange: while the leaf is on screen, the manifest stops naming
-        // format 2. The argument is a valid one of format 1 too.
-        let dir = project_of_format_2(CLAIM);
-        let manifest = dir.path().join("inka.toml");
-        let mut asked = 0;
-        let mut now = || -> Timestamp {
-            asked += 1;
-            if asked == 2 {
-                let text = fs::read_to_string(&manifest).expect("the manifest reads");
-                fs::write(&manifest, text.replace("\nformat = 2", ""))
-                    .expect("the manifest writes");
-            }
-            tick()
-        };
-
-        // Act: she accepts the leaf, and would go on.
-        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\na\na\n", &mut now);
-
-        // Assert: nothing is recorded on a project the walk is not of, and
-        // the session ends with what happened, without a panic.
-        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
-        assert!(
-            err.contains("the project is no longer of format 2: the session ends here"),
-            "{err}"
-        );
-        assert!(!dir.path().join("records").join("alice.jsonl").exists());
-        assert!(!dir.path().join("approvals").exists());
-        assert_eq!(
-            transcript.matches("fiat:leaf ── pro").count(),
-            1,
-            "{transcript}"
-        );
-    }
-
-    #[test]
     fn a_target_that_changed_sides_while_it_was_on_screen_is_shown_again() {
         // Arrange: while alice has the leaf on screen as a supporter, the
         // root lists it as a defeater instead. Its own text is untouched.

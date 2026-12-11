@@ -4,6 +4,8 @@
 
 [project]
 name = "inka-dogfood"
+# How the project's hashes and records are laid out.
+format = 2
 
 [phases]
 # The total order of phases is declared here (fresh comparison and --forecast

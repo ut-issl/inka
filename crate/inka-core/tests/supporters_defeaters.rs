@@ -205,31 +205,6 @@ fn defeaters_on_every_mode_check_clean_under_format_2() {
 }
 
 #[test]
-fn defeaters_under_format_1_is_an_error_at_each_keyword() {
-    // Arrange: the same argument, in a project that names no format and in
-    // one that names format 1.
-    for format in [None, Some(1)] {
-        let dir = project(format, WITH_DEFEATERS);
-
-        // Act
-        let error = load_project(dir.path())
-            .result
-            .expect_err("format 1 has no defeaters");
-
-        // Assert: one error for each of the five lists.
-        let LoadError::Invalid { errors, .. } = error else {
-            panic!("expected source errors, got {error}");
-        };
-        assert_eq!(errors.len(), 5, "{errors:?}");
-        for error in &errors {
-            assert!(error.message.contains("format 2"), "{}", error.message);
-            let span = error.span.expect("anchored");
-            assert_eq!(&WITH_DEFEATERS[span.start..span.end], "defeaters");
-        }
-    }
-}
-
-#[test]
 fn an_unknown_defeater_is_rejected_the_way_an_unknown_supporter_is() {
     // Arrange
     let argument = |list: &str| {

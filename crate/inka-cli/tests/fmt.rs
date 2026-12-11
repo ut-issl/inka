@@ -351,38 +351,6 @@ fn fmt_gives_the_record_files_of_format_2_lf_line_endings_and_changes_nothing_el
 }
 
 #[test]
-fn the_records_of_a_project_of_format_1_are_left_byte_for_byte() {
-    // Arrange: the records of format 1 with CRLF, and a directory of the
-    // records of format 2, which format 1 does not read.
-    let dir = project_of_format(
-        1,
-        &[
-            ("approvals/alice.jsonl", b"one\r\ntwo\r\n"),
-            ("records/alice.jsonl", b"one\r\n"),
-        ],
-    );
-
-    // Act & Assert
-    inka()
-        .current_dir(dir.path())
-        .args(["fmt", "--check"])
-        .assert()
-        .success()
-        .stdout("")
-        .stderr("");
-    inka()
-        .current_dir(dir.path())
-        .arg("fmt")
-        .assert()
-        .success()
-        .stdout("")
-        .stderr("");
-    let read_back = |path: &str| fs::read(dir.path().join(path)).expect("read back");
-    assert_eq!(read_back("approvals/alice.jsonl"), b"one\r\ntwo\r\n");
-    assert_eq!(read_back("records/alice.jsonl"), b"one\r\n");
-}
-
-#[test]
 fn a_project_whose_path_starts_with_a_dash_is_formatted_after_the_end_of_the_options() {
     // Arrange: the command `inka eval` names for such a project.
     let parent = TempDir::new().expect("create a temp dir");

@@ -198,27 +198,6 @@ fn a_broken_argument_reports_diagnostics_and_no_verdict() {
 }
 
 #[test]
-fn a_malformed_approvals_file_fails_loudly_with_file_and_line() {
-    // Arrange: a valid argument whose approvals directory holds garbage.
-    let project = approved_project("malformed-approvals");
-    std::fs::write(
-        project.join("approvals").join("sato.jsonl"),
-        "not a record\n",
-    )
-    .expect("the fixture should be writable");
-
-    // Act & Assert
-    inka()
-        .arg("eval")
-        .arg(&project)
-        .assert()
-        .failure()
-        .code(1)
-        .stdout("")
-        .stderr(predicate::str::contains("sato.jsonl:1"));
-}
-
-#[test]
 fn a_bind_established_through_loaded_evidence_evaluates_clean() {
     // Arrange: the manifest's [evidence] file carries a passing test, and the
     // bind approval is bound to the interface-bearing view hash.

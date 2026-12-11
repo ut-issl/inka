@@ -5,15 +5,11 @@ expression: stdout
 {
   "established": 0,
   "total": 9,
+  "history_check": "made",
   "nodes": [
     {
       "id": "branch",
       "mode": "structure",
-      "established": false
-    },
-    {
-      "id": "declined_leaf",
-      "mode": "fiat",
       "established": false
     },
     {
@@ -24,6 +20,11 @@ expression: stdout
     {
       "id": "failing",
       "mode": "bind",
+      "established": false
+    },
+    {
+      "id": "held_leaf",
+      "mode": "fiat",
       "established": false
     },
     {
@@ -63,17 +64,6 @@ expression: stdout
       ]
     },
     {
-      "node": "declined_leaf",
-      "mode": "fiat",
-      "reasons": [
-        {
-          "cause": "declined",
-          "by": "sato",
-          "comment": "the margin calculation omits thermal losses"
-        }
-      ]
-    },
-    {
       "node": "expired_leaf",
       "mode": "fiat",
       "reasons": [
@@ -95,6 +85,18 @@ expression: stdout
           "cases": [
             "default"
           ]
+        }
+      ]
+    },
+    {
+      "node": "held_leaf",
+      "mode": "fiat",
+      "reasons": [
+        {
+          "cause": "on_hold",
+          "by": "sato",
+          "comment": "the margin calculation omits thermal losses",
+          "target": "fiat:held_leaf"
         }
       ]
     },
@@ -153,6 +155,31 @@ expression: stdout
           "target": "tests/hash_props.rs"
         }
       ]
+    }
+  ],
+  "holds": [
+    {
+      "id": "sha256:cf9e5f03c057a55b484642eee0e874b987be8d8850c4455eac79409837941d7e",
+      "target": "fiat:held_leaf",
+      "view_hash": "sha256:4b987450ff1351ac2314ba15832944b34a3c5fa9a3e78d1523365858d9d7e806",
+      "approver": "sato",
+      "comment": "the margin calculation omits thermal losses",
+      "tags": [],
+      "in_force_on": [
+        "held_leaf"
+      ],
+      "lost_at": [],
+      "fails": false,
+      "without_target": false,
+      "text": {
+        "kind": "fiat",
+        "description": "the margin is sufficient",
+        "deadline": null,
+        "comments": {},
+        "supporters": [],
+        "defeaters": [],
+        "interface_hash": null
+      }
     }
   ]
 }

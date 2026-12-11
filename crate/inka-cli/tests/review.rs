@@ -77,11 +77,11 @@ fn approving_every_target_empties_the_queue_and_eval_is_clean() {
             .arg("--as")
             .arg("alice")
             .arg(id)
-            .arg("--approve")
+            .arg("--accept")
             .assert()
             .success()
-            .stdout(predicate::str::contains("recorded approve of"))
-            .stdout(predicate::str::contains("approvals/alice.jsonl"));
+            .stdout(predicate::str::contains("recorded accept of"))
+            .stdout(predicate::str::contains("records/alice.jsonl"));
     }
 
     // Assert: the queue is empty and eval agrees the argument is established.
@@ -116,7 +116,7 @@ fn editing_a_description_returns_the_target_and_its_direct_parent_as_stale() {
             .arg("--as")
             .arg("alice")
             .arg(id)
-            .arg("--approve")
+            .arg("--accept")
             .assert()
             .success();
     }
@@ -135,7 +135,7 @@ fn editing_a_description_returns_the_target_and_its_direct_parent_as_stale() {
         .success()
         .stdout(predicate::str::starts_with("2 targets need review\n"))
         .stdout(predicate::str::contains(
-            "Stale (2)\n  \
+            "Changed since accepted (2)\n  \
              fiat:leaf         alice approved an earlier version\n  \
              structure:branch  alice approved an earlier version\n",
         ))
@@ -155,7 +155,7 @@ fn a_target_another_reviewer_approved_is_still_queued_for_the_next_one() {
             .arg("--as")
             .arg(approver)
             .arg(id)
-            .arg("--approve")
+            .arg("--accept")
             .assert()
             .success();
     };
@@ -192,99 +192,6 @@ fn a_target_another_reviewer_approved_is_still_queued_for_the_next_one() {
 }
 
 #[test]
-fn a_target_another_reviewer_declined_still_takes_an_approval() {
-    // Arrange: alice vetoes the leaf.
-    let dir = tempfile::tempdir().expect("a temp dir creates");
-    scenario_project(dir.path());
-    inka()
-        .arg("review")
-        .arg("--path")
-        .arg(dir.path())
-        .arg("--as")
-        .arg("alice")
-        .arg("leaf")
-        .arg("--decline")
-        .arg("--comment")
-        .arg("not yet")
-        .assert()
-        .success();
-
-    // Act: bob approves it all the same.
-    inka()
-        .arg("review")
-        .arg("--path")
-        .arg(dir.path())
-        .arg("--as")
-        .arg("bob")
-        .arg("leaf")
-        .arg("--approve")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("approvals/bob.jsonl"));
-
-    // Assert: the approval is on record and the veto stands.
-    let stored = fs::read_to_string(dir.path().join("approvals/bob.jsonl")).expect("bob's file");
-    assert!(stored.contains("\"target\":\"fiat:leaf\""));
-    assert!(stored.contains("\"label\":\"approve\""));
-    inka()
-        .arg("review")
-        .arg("--path")
-        .arg(dir.path())
-        .arg("--as")
-        .arg("bob")
-        .arg("--list")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains(
-            "Declined (1)\n  fiat:leaf  by alice\n",
-        ));
-}
-
-#[test]
-fn a_declined_target_shows_as_declined_in_the_queue() {
-    // Arrange
-    let dir = tempfile::tempdir().expect("a temp dir creates");
-    scenario_project(dir.path());
-
-    // Act
-    inka()
-        .arg("review")
-        .arg("--path")
-        .arg(dir.path())
-        .arg("--as")
-        .arg("bob")
-        .arg("leaf")
-        .arg("--decline")
-        .arg("--comment")
-        .arg("the assumption does not hold")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains("recorded decline of fiat:leaf"));
-
-    // Assert: the veto is shown for information, and eval reports it too.
-    inka()
-        .arg("review")
-        .arg("--path")
-        .arg(dir.path())
-        .arg("--as")
-        .arg("bob")
-        .arg("--list")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains(
-            "Declined (1)\n  fiat:leaf  by bob\n",
-        ));
-    inka()
-        .arg("eval")
-        .arg(dir.path())
-        .assert()
-        .failure()
-        .stdout(predicate::str::contains(
-            "declined by bob: the assumption does not hold",
-        ));
-}
-
-#[test]
 fn a_second_approval_appends_without_touching_the_first_record() {
     // Arrange: one approval on the leaf…
     let dir = tempfile::tempdir().expect("a temp dir creates");
@@ -296,10 +203,10 @@ fn a_second_approval_appends_without_touching_the_first_record() {
         .arg("--as")
         .arg("alice")
         .arg("leaf")
-        .arg("--approve")
+        .arg("--accept")
         .assert()
         .success();
-    let file = dir.path().join("approvals/alice.jsonl");
+    let file = dir.path().join("records/alice.jsonl");
     let first = fs::read_to_string(&file).expect("the record file reads");
 
     // Act: …and a second on another target, by the same approver.
@@ -310,7 +217,7 @@ fn a_second_approval_appends_without_touching_the_first_record() {
         .arg("--as")
         .arg("alice")
         .arg("branch")
-        .arg("--approve")
+        .arg("--accept")
         .assert()
         .success();
 
@@ -321,44 +228,6 @@ fn a_second_approval_appends_without_touching_the_first_record() {
         "existing lines are never rewritten"
     );
     assert_eq!(after.lines().count(), 2);
-}
-
-#[test]
-fn the_key_id_defaults_to_the_approver_and_an_override_wins() {
-    // Arrange
-    let dir = tempfile::tempdir().expect("a temp dir creates");
-    scenario_project(dir.path());
-
-    // Act: one default record, one with --key-id.
-    inka()
-        .arg("review")
-        .arg("--path")
-        .arg(dir.path())
-        .arg("--as")
-        .arg("alice")
-        .arg("leaf")
-        .arg("--approve")
-        .assert()
-        .success();
-    inka()
-        .arg("review")
-        .arg("--path")
-        .arg(dir.path())
-        .arg("--as")
-        .arg("alice")
-        .arg("--key-id")
-        .arg("alice-2026")
-        .arg("branch")
-        .arg("--approve")
-        .assert()
-        .success();
-
-    // Assert
-    let text = fs::read_to_string(dir.path().join("approvals/alice.jsonl"))
-        .expect("the record file reads");
-    let lines: Vec<&str> = text.lines().collect();
-    assert!(lines[0].contains("\"key_id\":\"alice\""));
-    assert!(lines[1].contains("\"key_id\":\"alice-2026\""));
 }
 
 #[test]
@@ -402,7 +271,7 @@ fn an_unknown_target_is_an_error() {
         .arg("--as")
         .arg("alice")
         .arg("nonesuch")
-        .arg("--approve")
+        .arg("--accept")
         .assert()
         .failure()
         .stderr(predicate::str::contains("no block named `nonesuch`"));
@@ -428,7 +297,7 @@ fn approve_root(dir: &Path) -> assert_cmd::assert::Assert {
         .arg("--as")
         .arg("alice")
         .arg("root")
-        .arg("--approve")
+        .arg("--accept")
         .assert()
 }
 
@@ -444,10 +313,10 @@ fn a_single_decision_is_recorded_though_another_node_names_an_undeclared_phase()
     approve_root(dir.path())
         .success()
         .stdout(predicate::str::contains(
-            "recorded approve of objective:root",
+            "recorded accept of objective:root",
         ));
-    let stored = fs::read_to_string(dir.path().join("approvals/alice.jsonl"))
-        .expect("the record file reads");
+    let stored =
+        fs::read_to_string(dir.path().join("records/alice.jsonl")).expect("the record file reads");
     assert_eq!(stored.lines().count(), 1);
 }
 
@@ -462,10 +331,10 @@ fn a_single_decision_is_recorded_when_another_node_names_a_declared_phase() {
     approve_root(dir.path())
         .success()
         .stdout(predicate::str::contains(
-            "recorded approve of objective:root",
+            "recorded accept of objective:root",
         ));
-    let stored = fs::read_to_string(dir.path().join("approvals/alice.jsonl"))
-        .expect("the record file reads");
+    let stored =
+        fs::read_to_string(dir.path().join("records/alice.jsonl")).expect("the record file reads");
     assert_eq!(stored.lines().count(), 1);
 }
 
@@ -474,15 +343,15 @@ fn a_single_decision_is_refused_while_the_store_does_not_read() {
     // Arrange: another approver's file holds a line that is no record.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     scenario_project(dir.path());
-    fs::create_dir(dir.path().join("approvals")).expect("the approvals directory creates");
-    fs::write(dir.path().join("approvals/bob.jsonl"), "not a record\n")
+    fs::create_dir(dir.path().join("records")).expect("the approvals directory creates");
+    fs::write(dir.path().join("records/bob.jsonl"), "not a record\n")
         .expect("the malformed file writes");
 
     // Act & Assert: nothing is recorded beside it.
     approve_root(dir.path())
         .failure()
         .stderr(predicate::str::contains("bob.jsonl"));
-    assert!(!dir.path().join("approvals/alice.jsonl").exists());
+    assert!(!dir.path().join("records/alice.jsonl").exists());
 }
 
 #[test]
@@ -613,49 +482,4 @@ fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no
         ))
         .stdout(predicate::str::contains("root").not())
         .stdout(predicate::str::contains("doubt").not());
-}
-
-#[test]
-fn a_bind_of_a_project_that_imports_no_test_evidence_is_blocked_and_refused_for_that() {
-    // Arrange: a copy of the fixture of format 1 that names no evidence file.
-    let dir = tempfile::tempdir().expect("a temp dir creates");
-    let fixture = local_fixture("no-evidence");
-    fs::copy(fixture.join("inka.toml"), dir.path().join("inka.toml")).expect("copies");
-    fs::create_dir(dir.path().join("argument")).expect("the argument directory creates");
-    fs::copy(
-        fixture.join("argument").join("main.inka"),
-        dir.path().join("argument").join("main.inka"),
-    )
-    .expect("copies");
-
-    // Act & Assert: the queue says why it is blocked, in words of its own.
-    inka()
-        .arg("review")
-        .arg("--path")
-        .arg(dir.path())
-        .arg("--as")
-        .arg("alice")
-        .arg("--list")
-        .assert()
-        .success()
-        .stdout(predicate::str::contains(
-            "bind:tested  the project imports no test evidence: nothing provides \
-             `tests/margin.rs::holds`\n",
-        ));
-    // And an approval is refused for that, with what to do.
-    inka()
-        .arg("review")
-        .arg("--path")
-        .arg(dir.path())
-        .arg("--as")
-        .arg("alice")
-        .arg("tested")
-        .arg("--approve")
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "bind `tested` has no imported evidence for `tests/margin.rs::holds`: the project \
-             imports no test evidence; configure it under `[evidence]` first",
-        ));
-    assert!(!dir.path().join("approvals").exists());
 }
