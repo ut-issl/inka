@@ -93,6 +93,10 @@
   ある。1 つも残っていなければ、そのことと、ノードを消せることを示す。
   `no hold remains on fiat:doubt: it can be removed` である。そのようなノードを、宛先を失った hold を
   残さずに論証から消せるのは、そのノードの hold がすべて解除されてからである。
+- セッションが覆った hold(`spec.md` の「記録」)を解除したあとは、それを覆っている hold ごとにもう 1 行で、
+  その hold が残ることを示す。独立した hold だからである。
+  `hold sha256:… by carol remains on fiat:twin: it was placed to cover the released hold on structure:right, and
+  is released on its own` である。
 
 ### hold の付け直し
 
@@ -138,6 +142,17 @@
   書かない。`--as` を付けて起動した `inka serve` はセッションであり、起動時に、アドレスを確保してから
   登録する。待ち受けられなかったサーバーは何も登録しない。read-only で起動した `inka serve` は何も書かず、
   登録されていない defeater を警告する。
+- セッションは、登録のあとで、hold が文面によって適用されていながら届いていない場所を覆う(`spec.md` の
+  「記録」)。そのノードに、セッションの承認者の hold を、コメント `covers <hold> on <lister>` を付けて書き、
+  それぞれについて 1 行を出力する。
+  `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`
+  である。すべてを一緒に書くか、何も書かないかのどちらかである。もう一度始めたセッションは何も書かない。
+  `--as` を付けて起動した `inka serve` は、登録と同じく覆う。read-only で起動したときは何も書かず、場所ごとに
+  警告する。`` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
+  writes nothing: start `inka review`, or `inka serve` with --as, to cover it `` である。
+- `inka check` は、そのような場所ごとにエラーにし、それを示す。
+  `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
+  `inka review` to cover it `` である。
 - `inka check` は、登録されていない defeater をエラーにし、その名前を示す。
   `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it `` である。
   レコードが読めないときは、どの defeater が登録されているかがわからない。その場合、check は、ストアの

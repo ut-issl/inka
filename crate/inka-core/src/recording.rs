@@ -34,7 +34,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::argument::Argument;
-use crate::counting::{Current, place, same_approver};
+use crate::counting::{Current, held_nodes, place, same_approver};
 use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
@@ -43,9 +43,9 @@ use crate::manifest::Format;
 use crate::record::v2::{Label, Record, RecordFields, RecordId};
 use crate::record::{Target, Timestamp};
 use crate::records;
-use crate::review::{DecideError, Reviewer, ancestors, current_local};
+use crate::review::{DecideError, Reviewer, ancestors_of, current_local};
 use crate::storage::{Pinned, Storage};
-use crate::view::{ArgumentView, ViewNode};
+use crate::view::{ArgumentView, Mode, ViewNode};
 
 /// One thing a reviewer does.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,6 +100,14 @@ pub enum Operation {
     /// together or not at all, and nothing is written when every defeater
     /// is registered.
     Register,
+    /// Places a hold on every node whose text an unreleased hold has, and
+    /// that is listed by a node no unreleased hold of that text names
+    /// ([`uncovered`]): what a review session does when it starts, after
+    /// [`Operation::Register`]. Each hold is addressed to its node and
+    /// records its ancestry, and its comment says which hold it covers and
+    /// where ([`covers`]). All of them are written together or not at all,
+    /// and nothing is written when every place is covered.
+    Cover,
     /// Writes a defeater into the source of the argument, with the
     /// reviewer's hold on it and, for one written from a hold, the release
     /// of that hold: Raise defeater, Answer defeater and Turn into
@@ -440,11 +448,8 @@ pub const REGISTERED_FROM_SOURCE: &str = "registered from source";
 /// be removed from its own parent without a trace.
 ///
 /// A node no objective reaches is on neither side, takes no record, and is
-/// not asked for one. A bind whose evidence is not imported has no view
-/// hash, and no hold can be of it by its text or be written on it: it is
-/// left out here, as a guard, and is not thereby taken to be registered.
-/// `inka check` fails on such a bind before it comes to this
-/// ([`crate::graph::check`]), so a project that checks has none.
+/// not asked for one. A bind whose evidence is not imported is hashed with
+/// its reference, and is registered as any other defeater is.
 #[must_use]
 pub fn unregistered(
     view: &ArgumentView,
@@ -471,16 +476,14 @@ pub fn unregistered(
             let of_it: Vec<&&Record> = holds
                 .iter()
                 .filter(|hold| {
-                    hold.target().id() == node.id
+                    held_nodes(hold).contains(node.id.as_str())
                         || (hold.target().kind() == node.mode && hold.view_hash() == hash)
                 })
                 .collect();
             let names = |lister: &str| {
-                of_it.iter().any(|hold| {
-                    hold.ancestors()
-                        .iter()
-                        .any(|[from, to]| from == lister && to == hold.target().id())
-                })
+                of_it
+                    .iter()
+                    .any(|hold| names_lister(hold, lister, &node.id))
             };
             view.edges
                 .iter()
@@ -489,6 +492,138 @@ pub fn unregistered(
         })
         .map(|node| node.id.clone())
         .collect()
+}
+
+/// A node whose text an unreleased hold has, listed by nodes that no
+/// unreleased hold of that text names: if the node were taken away, the
+/// hold would not land on them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uncovered {
+    /// The earliest unreleased hold of the text, in record order: the one
+    /// the hold that mends the gap says it covers.
+    pub hold: RecordId,
+    /// The node, of the kind and view hash of the hold.
+    pub kind: Mode,
+    pub node: String,
+    /// The nodes that list it and that no unreleased hold of its text
+    /// names, as `<kind>:<id>`, in the order of the view's edges.
+    pub listers: Vec<String>,
+}
+
+/// The places an unreleased hold stands by its text and does not reach, in
+/// the order of the view.
+///
+/// A hold is in force on every node of its kind and view hash, and reaches
+/// what lists a node that is taken away only through the ancestry a record
+/// of it holds ([`place`]). When a hold is placed, a record is written for
+/// each place its text stands then. A node that comes to share the text
+/// later — a twin written under another node, or the same node listed
+/// somewhere new — and a hold recorded before that rule, are left with a
+/// lister no record names: the node could be removed, and nothing would
+/// land there.
+///
+/// A place is a node of a side and a node that lists it. It is covered when
+/// an unreleased hold of the node's kind and view hash records the edge
+/// from that lister to the node the hold is addressed to, as a registration
+/// is ([`unregistered`]): a rename that leaves the text alone keeps it. A
+/// released hold covers nothing: it lands nowhere. A node no objective
+/// reaches takes no record, and is left out.
+///
+/// A place is asked about only for a text one of whose unreleased holds
+/// does not fail the overall result. A hold that does — its node is gone,
+/// or a lister it recorded is gone with nothing recorded above it — is
+/// released, reattached or abstained on before anything else in a review;
+/// a further hold beside it would only stand in the way of that.
+#[must_use]
+pub fn uncovered(
+    view: &ArgumentView,
+    evidence: &EvidenceSet,
+    records: &[Record],
+) -> Vec<Uncovered> {
+    let released: HashSet<RecordId> = records
+        .iter()
+        .filter(|record| record.label() == Label::Release)
+        .filter_map(Record::re)
+        .collect();
+    let unreleased: Vec<&Record> = records
+        .iter()
+        .filter(|record| record.label() == Label::Hold && !released.contains(&record.id()))
+        .collect();
+    let Ok(current) = Current::of(view, evidence) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for node in view.nodes.iter().filter(|node| node.side.is_some()) {
+        let Ok(local) = current_local(view, node, evidence) else {
+            continue;
+        };
+        let hash = local.view_hash();
+        let of_text: Vec<&&Record> = unreleased
+            .iter()
+            .filter(|hold| hold.target().kind() == node.mode && hold.view_hash() == hash)
+            .collect();
+        let Some(first) = of_text.first() else {
+            continue;
+        };
+        if of_text.iter().all(|hold| place(hold, &current).fails()) {
+            continue;
+        }
+        let names = |lister: &str| {
+            of_text
+                .iter()
+                .any(|hold| names_lister(hold, lister, &node.id))
+        };
+        let mut listers: Vec<String> = Vec::new();
+        for edge in view.edges.iter().filter(|edge| edge.child == node.id) {
+            let Some(lister) = view.node(&edge.parent) else {
+                continue;
+            };
+            let target = format!("{}:{}", lister.mode.name(), lister.id);
+            if !names(&lister.id) && !listers.contains(&target) {
+                listers.push(target);
+            }
+        }
+        if !listers.is_empty() {
+            found.push(Uncovered {
+                hold: first.id(),
+                kind: node.mode,
+                node: node.id.clone(),
+                listers,
+            });
+        }
+    }
+    found
+}
+
+/// Whether `hold` names the place of `node`, a node of its text, under
+/// `lister`: it records the edge from `lister` to a node it is for
+/// ([`held_nodes`]), the first step of its recorded ancestry from that node,
+/// or the edge from `lister` to `node` where `node` lists a node it is for.
+///
+/// A climb takes the first when the node is gone. The second is one step
+/// further up, which a hold covering a nested twin records — a twin listed
+/// by a node of its own text — and which a climb from the twin takes when
+/// `node` is gone: the twin's lister is `node`, and above it `lister`. With
+/// another node between them that stays, the climb ends at that node, so
+/// an edge further up names nothing.
+fn names_lister(hold: &Record, lister: &str, node: &str) -> bool {
+    let starts = held_nodes(hold);
+    let edges = hold.ancestors();
+    let lists_a_start = || {
+        edges
+            .iter()
+            .any(|[from, to]| from == node && starts.contains(to.as_str()))
+    };
+    edges.iter().any(|[from, to]| {
+        from == lister && (starts.contains(to.as_str()) || (to == node && lists_a_start()))
+    })
+}
+
+/// The comment of the hold a session places to cover `gap`: which hold it
+/// covers, and on which nodes.
+#[must_use]
+pub fn covers(gap: &Uncovered) -> String {
+    format!("covers {} on {}", gap.hold, gap.listers.join(", "))
 }
 
 /// What was on screen when an operation on a node was chosen: the
@@ -714,8 +849,8 @@ impl<S> State<'_, S> {
     /// either stays. A twin no objective reaches is on no side and takes
     /// no record.
     ///
-    /// Twins that appear after the hold was placed are not covered: no
-    /// record is written for them later.
+    /// Twins that appear after the hold was placed are covered when a
+    /// session starts ([`Operation::Cover`]).
     fn for_each_place(
         &self,
         hold: Record,
@@ -734,11 +869,9 @@ impl<S> State<'_, S> {
                 continue;
             }
             let named = |lister: &str| {
-                holds.iter().any(|hold| {
-                    hold.ancestors()
-                        .iter()
-                        .any(|[from, to]| from == lister && to == hold.target().id())
-                })
+                holds
+                    .iter()
+                    .any(|hold| names_lister(hold, lister, &node.id))
             };
             let elsewhere = self
                 .view
@@ -928,6 +1061,51 @@ impl<S> State<'_, S> {
         }
     }
 
+    /// The hold a session places on each node that an unreleased hold
+    /// stands on by its text and does not reach, with the local view it is
+    /// placed on. Its ancestry is the node's own, so it names every lister.
+    #[allow(clippy::type_complexity)]
+    fn coverings(
+        &self,
+    ) -> Result<(Vec<(ViewHash, crate::hash::StoredView)>, Vec<Record>), DecideError> {
+        let mut views = Vec::new();
+        let mut written: Vec<Record> = Vec::new();
+        for gap in uncovered(self.view, self.evidence, &self.existing) {
+            // The hold records the ancestry of every node of its text, not
+            // only the twin's: it is for each of them, and reaches each of
+            // their listers, so that a release of the hold it covers leaves
+            // no place for it to cover in turn.
+            let hash = self
+                .view
+                .node(&gap.node)
+                .and_then(|node| current_local(self.view, node, self.evidence).ok())
+                .map(|local| local.view_hash());
+            let of_text: Vec<&str> = self
+                .view
+                .nodes
+                .iter()
+                .filter(|node| node.mode == gap.kind && node.id != gap.node)
+                .filter(|node| {
+                    current_local(self.view, node, self.evidence)
+                        .is_ok_and(|local| Some(local.view_hash()) == hash)
+                })
+                .map(|node| node.id.as_str())
+                .collect();
+            let (record, stored) = self.judgement_reaching(
+                &gap.node,
+                Some(Label::Hold),
+                Some(covers(&gap)),
+                Expected::default(),
+                &of_text,
+            )?;
+            if !views.iter().any(|(hash, _)| *hash == record.view_hash()) {
+                views.push((record.view_hash(), stored));
+            }
+            written.push(record);
+        }
+        Ok((views, written))
+    }
+
     /// The hold a session places on each defeater that is not registered,
     /// with the local view it is placed on.
     #[allow(clippy::type_complexity)]
@@ -1000,6 +1178,20 @@ impl<S> State<'_, S> {
         comment: Option<String>,
         expected: Expected,
     ) -> Result<(Record, crate::hash::StoredView), DecideError> {
+        self.judgement_reaching(target, label, comment, expected, &[])
+    }
+
+    /// [`State::judgement`], whose record also records the ancestry of each
+    /// node of `also`: a hold that is for those nodes as well
+    /// ([`held_nodes`]).
+    fn judgement_reaching(
+        &self,
+        target: &str,
+        label: Option<Label>,
+        comment: Option<String>,
+        expected: Expected,
+        also: &[&str],
+    ) -> Result<(Record, crate::hash::StoredView), DecideError> {
         let node = self.node(target)?;
         // What was shown is the hash and the side, both or neither. A side
         // alone says nothing of the text that was judged, and is not taken
@@ -1058,7 +1250,7 @@ impl<S> State<'_, S> {
             label,
             comment,
             re: None,
-            ancestors: ancestors(self.view, &node.id),
+            ancestors: ancestors_of(self.view, &[&[node.id.as_str()], also].concat()),
             tags: node.tags.clone(),
         })?;
         if matches!(label, Label::Accept | Label::Resolved) {
@@ -1214,6 +1406,13 @@ pub fn apply<S: Storage>(
         Operation::Raise(_) => return Err(DecideError::Raise(RaiseError::NeedsProject)),
         Operation::Register => {
             let (views, written) = state.registrations()?;
+            if written.is_empty() {
+                return Ok(written);
+            }
+            (views, written)
+        }
+        Operation::Cover => {
+            let (views, written) = state.coverings()?;
             if written.is_empty() {
                 return Ok(written);
             }

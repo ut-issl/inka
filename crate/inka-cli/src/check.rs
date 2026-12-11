@@ -25,6 +25,23 @@ pub enum Outcome {
     Failed,
 }
 
+/// The error on a place a hold stands by its text and does not reach.
+fn uncovered_line(gap: &inka_core::review::Uncovered) -> String {
+    let under: Vec<String> = gap
+        .listers
+        .iter()
+        .map(|lister| format!("`{lister}`"))
+        .collect();
+    format!(
+        "hold {} does not cover `{}:{}` under {}: no hold names it there; start `inka review` \
+         to cover it",
+        gap.hold,
+        gap.kind.name(),
+        gap.node,
+        under.join(", ")
+    )
+}
+
 /// Runs `inka check` against `project_dir`, writing findings to `out`.
 ///
 /// Load warnings are reported whether or not loading succeeded, so one run
@@ -63,8 +80,20 @@ pub fn run(project_dir: &Path, out: &mut impl Write, color: bool) -> io::Result<
                     .collect(),
                 Err(message) => vec![Error::unanchored(message)],
             };
+            // A hold reaches what lists a node only through a record that
+            // names it: a node that came to share the text of a hold under
+            // another node is covered by a further hold, which a review
+            // session writes when it starts. A store that does not read is
+            // said once, above.
+            let uncovered: Vec<Error> = match crate::review::uncovered(project_dir) {
+                Ok(gaps) => gaps
+                    .iter()
+                    .map(|gap| Error::unanchored(uncovered_line(gap)))
+                    .collect(),
+                Err(_) => Vec::new(),
+            };
             let diagnostics = Diagnostics {
-                errors: [findings.errors, store.errors, unregistered].concat(),
+                errors: [findings.errors, store.errors, unregistered, uncovered].concat(),
                 warnings: [warnings, findings.warnings, store.warnings].concat(),
             };
             render(&project.source_map, &diagnostics, out, color)?;

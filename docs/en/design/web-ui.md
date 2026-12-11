@@ -171,6 +171,11 @@ The local view is the unit both surfaces present a node in. It is what an approv
   says in one sentence that it was started without `--as`.
 - The defeaters of the source that no hold registers yet are named on the page, with what registers them: a
   review session, when it starts.
+- So are the places a hold stands on by its text and does not reach (`spec.md`, Recording), a line for each node,
+  with what covers them: a review session, or `inka serve` with `--as`, when it starts. A line reads
+  `hold <id> does not cover <kind>:<id> under <kind>:<id>`; when the hold reaches neither of two nodes that list it,
+  they are on the one line, separated by commas: `hold <id> does not cover fiat:twin under structure:a,
+  structure:b`. A read-only server shows them and covers nothing.
 
 ### Holds that fail the overall result come first
 

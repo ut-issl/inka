@@ -1,0 +1,490 @@
+//! A node that comes to share the text of a hold after the hold was placed:
+//! the hold stands on it by its text, and no record of it names the node
+//! that lists it. A session finds the place and covers it with a hold of its
+//! own (`spec.md`, Recording).
+//!
+//! The projects are held in memory.
+
+use std::path::{Path, PathBuf};
+
+use inka_core::argument::load_argument_with;
+use inka_core::record::Timestamp;
+use inka_core::record::v2::{Frontend, Label, Record, RecordId};
+use inka_core::records::{self, Records};
+use inka_core::review::{self, DecideError, Expected, Operation, Reviewer};
+use inka_core::storage::{EntryKind, InMemory, ReadText};
+
+const PROJECT: &str = "project";
+
+const MANIFEST: &str = "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n";
+
+/// The root rests on `left` and `right`; `left` on `leaf`, `right` on
+/// `other` and, when `twin`, on a fiat of the same text as `leaf`.
+fn argument(twin: bool) -> String {
+    let right = if twin { "other, twin" } else { "other" };
+    let mut text = format!(
+        "objective root {{\n    ```\n    the claim\n    ```\n    supporters: left, right\n}}\n\n\
+         structure left {{\n    ```\n    the left half\n    ```\n    supporters: leaf\n}}\n\n\
+         structure right {{\n    ```\n    the right half\n    ```\n    supporters: {right}\n}}\n\n\
+         fiat leaf {{\n    ```\n    taken as given\n    ```\n}}\n\n\
+         fiat other {{\n    ```\n    something else\n    ```\n}}\n"
+    );
+    if twin {
+        text.push_str("\nfiat twin {\n    ```\n    taken as given\n    ```\n}\n");
+    }
+    text
+}
+
+fn source() -> PathBuf {
+    Path::new(PROJECT).join("argument").join("a.inka")
+}
+
+fn project() -> InMemory {
+    let storage = InMemory::new();
+    storage.put(Path::new(PROJECT).join("inka.toml"), MANIFEST);
+    storage.put(source(), argument(false));
+    storage
+}
+
+fn files(storage: &InMemory, dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = storage.list(dir) else {
+        return Vec::new();
+    };
+    entries
+        .into_iter()
+        .flat_map(|entry| match entry.kind {
+            EntryKind::Directory => files(storage, &entry.path),
+            _ => vec![entry.path],
+        })
+        .collect()
+}
+
+/// A copy of what `storage` holds, read through a reader of its own.
+fn reading_of(storage: &InMemory) -> InMemory {
+    let copy = InMemory::new();
+    for path in files(storage, Path::new(PROJECT)) {
+        copy.put(&path, storage.get(&path).expect("held"));
+    }
+    copy
+}
+
+fn instant(second: u32) -> Timestamp {
+    format!("2026-12-11T10:00:{second:02}Z")
+        .parse()
+        .expect("a valid timestamp")
+}
+
+/// Applies `operation` for `approver` on a reading of the project as it is
+/// now, whose writes are then the project's.
+fn apply(
+    project: &InMemory,
+    approver: &str,
+    operation: Operation,
+    second: u32,
+) -> Result<Vec<Record>, DecideError> {
+    let storage = &reading_of(project);
+    let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
+    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let reviewer = Reviewer {
+        storage,
+        approvals_dir: &store,
+        approver,
+        key_id: None,
+        phase: &argument.manifest.phases.current,
+        frontend: Frontend::Review,
+    };
+    let applied = review::apply(
+        &reviewer,
+        Path::new(PROJECT),
+        &argument,
+        Expected::default(),
+        operation,
+        instant(second),
+    )
+    .map(|written| match written {
+        Records::V2(written) => written,
+        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
+    });
+    for path in files(storage, Path::new(PROJECT)) {
+        project.put(&path, storage.get(&path).expect("held"));
+    }
+    applied
+}
+
+fn uncovered(storage: &InMemory) -> Vec<review::Uncovered> {
+    let reading = reading_of(storage);
+    let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
+    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let Records::V2(recorded) =
+        records::load_with(&store, argument.view.format, &reading).expect("the store reads")
+    else {
+        panic!("a project of format 2 has v2 records");
+    };
+    review::uncovered(&argument.view, &argument.evidence, &recorded)
+}
+
+/// The page carol is given, as JSON.
+fn page(storage: &InMemory) -> serde_json::Value {
+    let reading = reading_of(storage);
+    let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
+    let store = records::store_dir(Path::new(PROJECT), argument.view.format);
+    let page = review::page(&argument, &store, &reading, Some("carol")).expect("the page reads");
+    serde_json::to_value(&page.snapshot).expect("a page serializes")
+}
+
+/// Who holds `id`, and with what comment, as the page has it.
+fn holds_on(storage: &InMemory, id: &str) -> Vec<(String, String)> {
+    let page = page(storage);
+    let node = page["nodes"]
+        .as_array()
+        .expect("nodes")
+        .iter()
+        .find(|node| node["id"] == id)
+        .unwrap_or_else(|| panic!("`{id}` is on the page"));
+    node["holds"]
+        .as_array()
+        .map(|holds| {
+            holds
+                .iter()
+                .map(|hold| {
+                    (
+                        hold["approver"].as_str().expect("an approver").to_owned(),
+                        hold["comment"].as_str().expect("a comment").to_owned(),
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Bob's hold on the leaf, placed before the twin is written.
+fn held_before_the_twin(storage: &InMemory) -> RecordId {
+    let held = apply(
+        storage,
+        "bob",
+        Operation::Hold {
+            target: "leaf".to_owned(),
+            comment: Some("not given at all".to_owned()),
+        },
+        1,
+    )
+    .expect("a hold");
+    assert_eq!(held.len(), 1, "the leaf has no twin yet");
+    held[0].id()
+}
+
+#[test]
+fn a_twin_written_after_a_hold_is_found_and_covered_by_a_hold_of_the_session() {
+    // Arrange: bob's hold on the leaf; then a twin of the leaf is written
+    // under `right`.
+    let storage = project();
+    let hold = held_before_the_twin(&storage);
+    assert_eq!(uncovered(&storage), []);
+    storage.put(source(), argument(true));
+
+    // Act: the twin is found, under the node that lists it.
+    let found = uncovered(&storage);
+
+    // Assert
+    assert_eq!(
+        found,
+        [review::Uncovered {
+            hold,
+            kind: inka_core::view::Mode::Fiat,
+            node: "twin".to_owned(),
+            listers: vec!["structure:right".to_owned()],
+        }]
+    );
+
+    // The page names it, as it names a defeater that is not registered.
+    assert_eq!(
+        page(&storage)["uncovered"],
+        serde_json::json!([{
+            "hold": hold.to_string(),
+            "node": "fiat:twin",
+            "listers": ["structure:right"],
+        }])
+    );
+
+    // Act: a session of carol's covers it.
+    let written = apply(&storage, "carol", Operation::Cover, 2).expect("covered");
+
+    // Assert: one hold, carol's, addressed to the twin and naming its
+    // lister, which says which hold it covers and where; nothing is left
+    // to cover, and a second session writes nothing.
+    assert_eq!(written.len(), 1);
+    let cover = &written[0];
+    assert_eq!(cover.label(), Label::Hold);
+    assert_eq!(cover.approver(), "carol");
+    assert_eq!(cover.target().to_string(), "fiat:twin");
+    // Its ancestry is that of every node of its text: the twin's, and the
+    // leaf's, so it is for both and reaches both their listers.
+    for edge in [["right", "twin"], ["left", "leaf"]] {
+        assert!(
+            cover
+                .ancestors()
+                .iter()
+                .any(|[from, to]| [from.as_str(), to.as_str()] == edge),
+            "{edge:?}: {:?}",
+            cover.ancestors()
+        );
+    }
+    assert_eq!(
+        cover.comment(),
+        Some(format!("covers {hold} on structure:right").as_str())
+    );
+    assert_eq!(uncovered(&storage), []);
+    assert_eq!(page(&storage).get("uncovered"), None);
+    assert_eq!(
+        apply(&storage, "carol", Operation::Cover, 3).expect("nothing to cover"),
+        []
+    );
+}
+
+#[test]
+fn a_covered_twin_that_is_then_removed_leaves_a_hold_on_the_node_that_listed_it() {
+    // Arrange: the twin, covered by carol's session.
+    let storage = project();
+    let hold = held_before_the_twin(&storage);
+    storage.put(source(), argument(true));
+    apply(&storage, "carol", Operation::Cover, 2).expect("covered");
+
+    // Act: the twin is taken out of the source.
+    storage.put(source(), argument(false));
+
+    // Assert: a hold lands on `right`, which listed it: the one that covers
+    // bob's. Bob's stays on the leaf.
+    assert_eq!(
+        holds_on(&storage, "right"),
+        [(
+            "carol".to_owned(),
+            format!("covers {hold} on structure:right")
+        )]
+    );
+    assert!(holds_on(&storage, "leaf").iter().any(|(by, _)| by == "bob"));
+}
+
+#[test]
+fn an_uncovered_twin_that_is_removed_leaves_nothing_on_the_node_that_listed_it() {
+    // The gap the session closes: without the cover, the hold lapses from
+    // `right` without a trace.
+    let storage = project();
+    held_before_the_twin(&storage);
+    storage.put(source(), argument(true));
+    storage.put(source(), argument(false));
+    assert_eq!(holds_on(&storage, "right"), []);
+}
+
+#[test]
+fn releasing_the_covered_hold_leaves_the_hold_that_covers_it_in_force() {
+    // Arrange: the twin, covered by carol's session.
+    let storage = project();
+    let hold = held_before_the_twin(&storage);
+    storage.put(source(), argument(true));
+    apply(&storage, "carol", Operation::Cover, 2).expect("covered");
+
+    // Act: bob releases his hold.
+    apply(
+        &storage,
+        "bob",
+        Operation::Release {
+            hold,
+            comment: Some("it is given now".to_owned()),
+        },
+        3,
+    )
+    .expect("a release");
+
+    // Assert: carol's hold is one of its own: it stays in force on the
+    // text, on the twin and on the leaf alike, until it is released.
+    let covering = (
+        "carol".to_owned(),
+        format!("covers {hold} on structure:right"),
+    );
+    assert_eq!(holds_on(&storage, "twin"), std::slice::from_ref(&covering));
+    assert_eq!(holds_on(&storage, "leaf"), [covering]);
+    // Nothing is left to cover: carol's hold names the listers of both
+    // nodes of its text, so a session writes no hold that covers hers.
+    assert_eq!(uncovered(&storage), []);
+    assert_eq!(
+        apply(&storage, "dave", Operation::Cover, 4).expect("nothing to cover"),
+        []
+    );
+
+    // And when the leaf is taken out, carol's hold lands on `left`, which
+    // listed it, as bob's would have.
+    storage.put(
+        source(),
+        argument(true)
+            .replace("supporters: leaf", "supporters: other")
+            .replace(
+                "fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n",
+                "",
+            ),
+    );
+    assert_eq!(
+        holds_on(&storage, "left"),
+        [(
+            "carol".to_owned(),
+            format!("covers {hold} on structure:right")
+        )]
+    );
+}
+
+#[test]
+fn a_hold_that_fails_the_overall_result_is_not_covered_in_its_place() {
+    // Arrange: bob's hold on the leaf; then `left` is taken away, the root
+    // is renamed, and the leaf is listed by `right` instead. Nothing the
+    // hold recorded above the leaf is left: its branch is lost, and the
+    // review asks about the hold before anything else.
+    let storage = project();
+    held_before_the_twin(&storage);
+    storage.put(
+        source(),
+        argument(false)
+            .replace("objective root", "objective top")
+            .replace("supporters: left, right", "supporters: right")
+            .replace("supporters: other", "supporters: other, leaf")
+            .replace(
+                "structure left {\n    ```\n    the left half\n    ```\n    supporters: leaf\n}\n\n",
+                "",
+            ),
+    );
+
+    // Act & Assert: no further hold is asked for beside it.
+    assert_eq!(uncovered(&storage), []);
+}
+
+#[test]
+fn a_hold_covering_a_nested_twin_keeps_the_place_above_the_held_node_covered_after_its_release() {
+    // Arrange: the root rests on `upper`, which rests on `base`; bob holds
+    // `upper`. Then `lower`, of the same text as `upper`, is put between
+    // them: `upper` lists `lower`, which lists `base`. Both structures read
+    // "the half" over one entry of "the half", so they share a hash, and
+    // bob's hold stays on `upper`'s text.
+    let storage = project();
+    let nested = |lower: bool| {
+        let middle = if lower {
+            "structure upper {\n    ```\n    the half\n    ```\n    supporters: lower\n}\n\n\
+             structure lower {\n    ```\n    the half\n    ```\n    supporters: base\n}\n\n"
+        } else {
+            "structure upper {\n    ```\n    the half\n    ```\n    supporters: base\n}\n\n"
+        };
+        format!(
+            "objective root {{\n    ```\n    the claim\n    ```\n    supporters: upper\n}}\n\n\
+             {middle}fiat base {{\n    ```\n    the half\n    ```\n}}\n"
+        )
+    };
+    storage.put(source(), nested(false));
+    let hold = apply(
+        &storage,
+        "bob",
+        Operation::Hold {
+            target: "upper".to_owned(),
+            comment: Some("not a half".to_owned()),
+        },
+        1,
+    )
+    .expect("a hold")[0]
+        .id();
+    storage.put(source(), nested(true));
+    let found = uncovered(&storage);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].node, "lower");
+
+    // Act: carol's session covers `lower`; then bob releases his hold.
+    apply(&storage, "carol", Operation::Cover, 2).expect("covered");
+    apply(
+        &storage,
+        "bob",
+        Operation::Release {
+            hold,
+            comment: Some("it is a half".to_owned()),
+        },
+        3,
+    )
+    .expect("a release");
+
+    // Assert: carol's hold records the edge from the root to `upper`, and
+    // that place stays covered: no session has more to write.
+    assert_eq!(uncovered(&storage), []);
+
+    // And when `upper` is taken away, the root listing `lower` in its place,
+    // carol's hold lands on the root, which listed `upper`.
+    storage.put(
+        source(),
+        nested(true)
+            .replace("supporters: upper", "supporters: lower")
+            .replace(
+                "structure upper {\n    ```\n    the half\n    ```\n    supporters: lower\n}\n\n",
+                "",
+            ),
+    );
+    assert!(
+        holds_on(&storage, "root")
+            .iter()
+            .all(|(by, _)| by != "carol"),
+        "the root lists a node of the text, so the hold is in force there and not on the root"
+    );
+}
+
+#[test]
+fn a_hold_covering_a_twin_two_steps_below_a_node_of_its_text_covers_that_node_as_well() {
+    // Arrange: the root rests on `upper`, `upper` on `mid`, `mid` on
+    // `lower`; `upper` and `lower` share a text, and bob holds `upper`
+    // before `lower` is written. A hold covering `lower` names the root
+    // above `upper` only through `mid`, which could stay when `upper` goes.
+    let storage = project();
+    let chain = |lower: bool| {
+        let (mid, lower) = if lower {
+            (
+                "structure mid {\n    ```\n    the middle\n    ```\n    supporters: lower\n}\n\n",
+                "structure lower {\n    ```\n    the half\n    ```\n    supporters: base\n}\n\n",
+            )
+        } else {
+            (
+                "structure mid {\n    ```\n    the middle\n    ```\n    supporters: base\n}\n\n",
+                "",
+            )
+        };
+        format!(
+            "objective root {{\n    ```\n    the claim\n    ```\n    supporters: upper\n}}\n\n\
+             structure upper {{\n    ```\n    the half\n    ```\n    supporters: mid\n}}\n\n\
+             {mid}{lower}fiat base {{\n    ```\n    the middle\n    ```\n}}\n"
+        )
+    };
+    storage.put(source(), chain(false));
+    let hold = apply(
+        &storage,
+        "bob",
+        Operation::Hold {
+            target: "upper".to_owned(),
+            comment: Some("not a half".to_owned()),
+        },
+        1,
+    )
+    .expect("a hold")[0]
+        .id();
+    storage.put(source(), chain(true));
+    assert_eq!(uncovered(&storage).len(), 1);
+
+    // Act: carol's session covers `lower`, and bob releases his hold.
+    apply(&storage, "carol", Operation::Cover, 2).expect("covered");
+    apply(
+        &storage,
+        "bob",
+        Operation::Release {
+            hold,
+            comment: Some("it is a half".to_owned()),
+        },
+        3,
+    )
+    .expect("a release");
+
+    // Assert: the root's place above `upper` is asked about again: no hold
+    // in force would land on the root if `upper` went and `mid` stayed.
+    let found = uncovered(&storage);
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].node, "upper");
+    assert_eq!(found[0].listers, ["objective:root"]);
+}

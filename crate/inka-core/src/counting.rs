@@ -127,13 +127,36 @@ impl Placement {
     }
 }
 
+/// The nodes a hold record is *for*: the node it is addressed to, and every
+/// node its `ancestors` name as listed and never as listing. A record inka
+/// writes names its addressed node alone in this way — the ancestry of a
+/// node is the edges above it — except a hold that covers a place another
+/// hold does not reach, which records the ancestry of every node of its
+/// text and so is for each of them ([`crate::recording::Operation::Cover`]).
+#[must_use]
+pub fn held_nodes(hold: &Record) -> BTreeSet<&str> {
+    let listers: HashSet<&str> = hold
+        .ancestors()
+        .iter()
+        .map(|[lister, _]| lister.as_str())
+        .collect();
+    let mut nodes: BTreeSet<&str> = hold
+        .ancestors()
+        .iter()
+        .map(|[_, listed]| listed.as_str())
+        .filter(|listed| !listers.contains(listed))
+        .collect();
+    nodes.insert(hold.target().id());
+    nodes
+}
+
 /// Works out where `hold` is in force in `current`. The nodes are the
 /// following, taken together.
 ///
-/// 1. The *successors* of the held node: the node with the id the hold was
-///    addressed to, whatever its text has become, and every node whose kind
+/// 1. The *successors* of the held nodes ([`held_nodes`]): each of them
+///    that exists, whatever its text has become, and every node whose kind
 ///    and hash are those of the held text.
-/// 2. The nodes found by climbing the recorded `ancestors`. Starting at the
+/// 2. The nodes found by climbing the recorded `ancestors`. Starting at each
 ///    held node, for each node recorded as listing it: a lister that still
 ///    exists and lists none of the successors takes the hold, and the climb
 ///    ends there; one that still exists and lists a successor ends it with
@@ -181,7 +204,8 @@ pub fn climbed(hold: &Record, current: &Current) -> usize {
 /// The climb of one hold through its recorded `ancestors`.
 struct Climb<'a> {
     current: &'a Current,
-    addressed: &'a str,
+    /// The nodes the hold is for, where the climb starts.
+    held: BTreeSet<&'a str>,
     successors: BTreeSet<&'a str>,
     /// The recorded listers of each recorded node, sorted, each once.
     listers: HashMap<&'a str, Vec<&'a str>>,
@@ -189,7 +213,7 @@ struct Climb<'a> {
 
 impl<'a> Climb<'a> {
     fn new(hold: &'a Record, current: &'a Current) -> Self {
-        let addressed = hold.target().id();
+        let starts = held_nodes(hold);
         let mut successors: BTreeSet<&str> = current
             .by_text
             .get(&(hold.target().kind(), hold.view_hash()))
@@ -197,9 +221,7 @@ impl<'a> Climb<'a> {
             .flatten()
             .map(String::as_str)
             .collect();
-        if current.exists(addressed) {
-            successors.insert(addressed);
-        }
+        successors.extend(starts.iter().copied().filter(|id| current.exists(id)));
         let mut listers: HashMap<&str, Vec<&str>> = HashMap::new();
         for [lister, listed] in hold.ancestors() {
             listers
@@ -213,7 +235,7 @@ impl<'a> Climb<'a> {
         }
         Self {
             current,
-            addressed,
+            held: starts,
             successors,
             listers,
         }
@@ -232,72 +254,84 @@ impl<'a> Climb<'a> {
         };
         // The order each node was first climbed from, and for each the
         // earliest such node its climb comes back to.
-        let mut entered: HashMap<&str, usize> = HashMap::from([(self.addressed, 0)]);
-        let mut earliest: HashMap<&str, usize> = HashMap::from([(self.addressed, 0)]);
+        let mut entered: HashMap<&str, usize> = HashMap::new();
+        let mut earliest: HashMap<&str, usize> = HashMap::new();
         // The nodes whose component is not complete yet, in the order they
         // were entered.
-        let mut open: Vec<&str> = vec![self.addressed];
-        let mut is_open: HashSet<&str> = HashSet::from([self.addressed]);
+        let mut open: Vec<&str> = Vec::new();
+        let mut is_open: HashSet<&str> = HashSet::new();
         let mut lists_itself: HashSet<&str> = HashSet::new();
         // Each frame is a node being climbed from and how many of its
-        // listers have been taken.
-        let mut frames: Vec<(&str, usize)> = vec![(self.addressed, 0)];
-        while let Some(frame) = frames.last_mut() {
-            let (from, taken) = *frame;
-            let listers = self.listers.get(from).map_or(&[][..], Vec::as_slice);
-            if taken == 0 && from != self.addressed && listers.is_empty() {
-                // Nothing is recorded above this node: a path runs out
-                // here. For the held node itself that is no path at all.
-                placement.lost_at.push(from.to_owned());
-            }
-            if let Some(&lister) = listers.get(taken) {
-                frame.1 += 1;
-                if lister == from {
-                    lists_itself.insert(from);
-                } else if let Some(&seen) = entered.get(lister) {
-                    // Climbed from already. When its component is still
-                    // open the climb has come back to it: a cycle.
-                    if is_open.contains(lister) {
-                        let low = earliest.get_mut(from).expect("entered");
-                        *low = (*low).min(seen);
-                    }
-                } else if self.current.exists(lister) {
-                    let lists_a_successor = self.current.lists[lister]
-                        .iter()
-                        .any(|listed| self.successors.contains(listed.as_str()));
-                    if !lists_a_successor {
-                        placement.in_force_on.insert(lister.to_owned());
-                    }
-                } else {
-                    let order = entered.len();
-                    entered.insert(lister, order);
-                    earliest.insert(lister, order);
-                    open.push(lister);
-                    is_open.insert(lister);
-                    frames.push((lister, 0));
-                }
+        // listers have been taken. The climb starts at each held node in
+        // turn; one already reached from another is not started again.
+        let mut frames: Vec<(&str, usize)> = Vec::new();
+        for &start in &self.held {
+            if entered.contains_key(start) {
                 continue;
             }
-            // Every lister of `from` is taken.
-            frames.pop();
-            let low = earliest[from];
-            if let Some(&(below, _)) = frames.last() {
-                let of_below = earliest.get_mut(below).expect("entered");
-                *of_below = (*of_below).min(low);
-            }
-            if low == entered[from] {
-                // `from` closes a component: itself and whatever was
-                // entered after it and is still open.
-                let start = open
-                    .iter()
-                    .rposition(|&node| node == from)
-                    .expect("an open node");
-                let component = open.split_off(start);
-                let on_a_cycle = component.len() > 1 || lists_itself.contains(from);
-                for node in component {
-                    is_open.remove(node);
-                    if on_a_cycle && node != self.addressed {
-                        placement.lost_at.push(node.to_owned());
+            let order = entered.len();
+            entered.insert(start, order);
+            earliest.insert(start, order);
+            open.push(start);
+            is_open.insert(start);
+            frames.push((start, 0));
+            while let Some(frame) = frames.last_mut() {
+                let (from, taken) = *frame;
+                let listers = self.listers.get(from).map_or(&[][..], Vec::as_slice);
+                if taken == 0 && !self.held.contains(from) && listers.is_empty() {
+                    // Nothing is recorded above this node: a path runs out
+                    // here. For a held node itself that is no path at all.
+                    placement.lost_at.push(from.to_owned());
+                }
+                if let Some(&lister) = listers.get(taken) {
+                    frame.1 += 1;
+                    if lister == from {
+                        lists_itself.insert(from);
+                    } else if let Some(&seen) = entered.get(lister) {
+                        // Climbed from already. When its component is still
+                        // open the climb has come back to it: a cycle.
+                        if is_open.contains(lister) {
+                            let low = earliest.get_mut(from).expect("entered");
+                            *low = (*low).min(seen);
+                        }
+                    } else if self.current.exists(lister) {
+                        let lists_a_successor = self.current.lists[lister]
+                            .iter()
+                            .any(|listed| self.successors.contains(listed.as_str()));
+                        if !lists_a_successor {
+                            placement.in_force_on.insert(lister.to_owned());
+                        }
+                    } else {
+                        let order = entered.len();
+                        entered.insert(lister, order);
+                        earliest.insert(lister, order);
+                        open.push(lister);
+                        is_open.insert(lister);
+                        frames.push((lister, 0));
+                    }
+                    continue;
+                }
+                // Every lister of `from` is taken.
+                frames.pop();
+                let low = earliest[from];
+                if let Some(&(below, _)) = frames.last() {
+                    let of_below = earliest.get_mut(below).expect("entered");
+                    *of_below = (*of_below).min(low);
+                }
+                if low == entered[from] {
+                    // `from` closes a component: itself and whatever was
+                    // entered after it and is still open.
+                    let start = open
+                        .iter()
+                        .rposition(|&node| node == from)
+                        .expect("an open node");
+                    let component = open.split_off(start);
+                    let on_a_cycle = component.len() > 1 || lists_itself.contains(from);
+                    for node in component {
+                        is_open.remove(node);
+                        if on_a_cycle && !self.held.contains(node) {
+                            placement.lost_at.push(node.to_owned());
+                        }
                     }
                 }
             }
@@ -701,7 +735,7 @@ mod tests {
     /// the nodes it has passed. Its cost grows with the number of paths; it
     /// is kept here as what [`place`] must agree with.
     fn place_path_by_path(hold: &Record, current: &Current) -> Placement {
-        let addressed = hold.target().id();
+        let starts = held_nodes(hold);
         let mut successors: BTreeSet<&str> = current
             .by_text
             .get(&(hold.target().kind(), hold.view_hash()))
@@ -709,14 +743,13 @@ mod tests {
             .flatten()
             .map(String::as_str)
             .collect();
-        if current.exists(addressed) {
-            successors.insert(addressed);
-        }
+        successors.extend(starts.iter().copied().filter(|id| current.exists(id)));
         let mut placement = Placement {
             in_force_on: successors.iter().map(|&id| id.to_owned()).collect(),
             lost_at: Vec::new(),
         };
-        let mut pending: Vec<(&str, Vec<&str>)> = vec![(addressed, vec![addressed])];
+        let mut pending: Vec<(&str, Vec<&str>)> =
+            starts.iter().map(|&start| (start, vec![start])).collect();
         while let Some((from, passed)) = pending.pop() {
             let mut listers: Vec<&str> = hold
                 .ancestors()
@@ -728,7 +761,7 @@ mod tests {
             listers.sort_unstable();
             listers.dedup();
             if listers.is_empty() {
-                if from != addressed {
+                if !starts.contains(from) {
                     placement.lost_at.push(from.to_owned());
                 }
                 continue;

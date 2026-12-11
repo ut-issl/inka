@@ -4,6 +4,7 @@ import type { FailingHold } from "./FailingHold";
 import type { Finding } from "./Finding";
 import type { NodeData } from "./NodeData";
 import type { QueueData } from "./QueueData";
+import type { UncoveredPlace } from "./UncoveredPlace";
 
 /**
  * One consistent reading of a project that passes the check.
@@ -45,6 +46,15 @@ order: Array<string>, queue: QueueData,
  * the JSON, when there is none, as for every project of format 1.
  */
 unregistered?: Array<string>,
+/**
+ * The places a hold stands on by its text and does not reach: a node
+ * that came to share its text after it was placed, under a node no
+ * record of it names (`spec.md`, Recording). A review session covers
+ * them when it starts; until then `inka check` fails on them. `None`,
+ * and left out of the JSON, when there is none, as for every project
+ * of format 1.
+ */
+uncovered?: Array<UncoveredPlace>,
 /**
  * The holds that fail the overall result though no node is theirs to
  * fail: each is in force on no node, or a path of its climb was lost.

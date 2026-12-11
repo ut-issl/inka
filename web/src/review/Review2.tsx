@@ -25,6 +25,7 @@ import type { NodeData } from '../generated/NodeData'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
+import type { UncoveredPlace } from '../generated/UncoveredPlace'
 import { failingHoldName, holdLine, remainingHolds, targetOf } from '../model/format2'
 import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
@@ -218,6 +219,7 @@ export function Review2({
           <p className="notice">This server was started without --as: it records nothing, and offers no operation.</p>
         ) : null}
         <Unregistered ids={snapshot.unregistered ?? []} />
+        <Uncovered places={snapshot.uncovered ?? []} />
         <FailingHolds holds={failing} />
         {left ? (
           <p className="outcome outcome--problem" role="alert">
@@ -384,6 +386,31 @@ function Unregistered({ ids }: { ids: readonly string[] }) {
       No hold names {ids.length === 1 ? 'it' : 'them'} yet; `inka review`, or `inka serve` with --as, registers{' '}
       {ids.length === 1 ? 'it' : 'them'} when it starts.
     </p>
+  )
+}
+
+/**
+ * The places a hold stands on by its text and does not reach: a node that
+ * came to share its text later, under a node no record of the hold names
+ * (`spec.md`, Recording). A session covers them when it starts.
+ */
+function Uncovered({ places }: { places: readonly UncoveredPlace[] }) {
+  if (places.length === 0) return null
+  return (
+    <div className="notice" role="note" aria-label="Places a hold does not reach">
+      <p>
+        {places.length === 1 ? 'A hold does not reach a place' : `Holds do not reach ${places.length} places`} its
+        text stands; `inka review`, or `inka serve` with --as, covers{' '}
+        {places.length === 1 ? 'it' : 'them'} with a hold of its own when it starts.
+      </p>
+      <ul>
+        {places.map((place) => (
+          <li key={`${place.hold} ${place.node}`}>
+            {neutralize(`hold ${place.hold} does not cover ${place.node} under ${place.listers.join(', ')}`)}
+          </li>
+        ))}
+      </ul>
+    </div>
   )
 }
 

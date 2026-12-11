@@ -93,6 +93,15 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub unregistered: Option<Vec<String>>,
+    /// The places a hold stands on by its text and does not reach: a node
+    /// that came to share its text after it was placed, under a node no
+    /// record of it names (`spec.md`, Recording). A review session covers
+    /// them when it starts; until then `inka check` fails on them. `None`,
+    /// and left out of the JSON, when there is none, as for every project
+    /// of format 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub uncovered: Option<Vec<UncoveredPlace>>,
     /// The holds that fail the overall result though no node is theirs to
     /// fail: each is in force on no node, or a path of its climb was lost.
     /// `inka eval` fails for them, and no target in the queue shows them, so
@@ -146,6 +155,21 @@ impl Deadlines {
             unnamable,
         }
     }
+}
+
+/// A node a hold stands on by its text and does not reach, as the page
+/// names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UncoveredPlace {
+    /// The hold a session's hold will say it covers: the earliest
+    /// unreleased hold of the text.
+    pub hold: String,
+    /// The node, `<kind>:<id>`.
+    pub node: String,
+    /// The nodes that list it and that no unreleased hold of its text
+    /// names, each `<kind>:<id>`.
+    pub listers: Vec<String>,
 }
 
 /// A hold that has not been released and fails the overall result.
@@ -1151,6 +1175,18 @@ pub(crate) fn snapshot(
             .collect(),
         queue: queue_data(queue),
         unregistered: Some(reviewed.unregistered.clone()).filter(|ids| !ids.is_empty()),
+        uncovered: Some(
+            reviewed
+                .uncovered
+                .iter()
+                .map(|gap| UncoveredPlace {
+                    hold: gap.hold.to_string(),
+                    node: format!("{}:{}", gap.kind.name(), gap.node),
+                    listers: gap.listers.clone(),
+                })
+                .collect::<Vec<_>>(),
+        )
+        .filter(|places| !places.is_empty()),
         failing_holds: Some(failing_holds(view, evaluation, reviewed, targets))
             .filter(|holds| !holds.is_empty()),
         warnings: warning_findings(source_map, warnings),

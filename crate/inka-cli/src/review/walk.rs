@@ -35,7 +35,7 @@ use inka_core::storage::WorkingTree;
 use inka_core::view::Mode;
 use inka_core::wire::{Deadlines, FailingHold, HoldData, NodeData, Status, ViewDifference};
 
-use super::single::{line_v2, places_line, remaining_on};
+use super::single::{covering_on, line_v2, places_line, remaining_on};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, every_hold, fail,
     frame, has_changed, holds_in_force as holds_of_the_page, listed, narrowed, prompt_comment,
@@ -216,14 +216,22 @@ pub(super) fn run(
         &request.approver,
         request.key_id.as_deref(),
         Frontend::Review,
-        (session.now)(),
+        &(session.now)(),
     ) {
         Ok(lines) => {
             for line in lines {
                 writeln!(out, "{line}")?;
             }
         }
-        Err(message) => return fail(&message, err, color),
+        // What was written before the step that failed is said all the
+        // same: it stays written, and a session started again would not
+        // say it.
+        Err(failed) => {
+            for line in &failed.done {
+                writeln!(out, "{line}")?;
+            }
+            return fail(&failed.to_string(), err, color);
+        }
     }
     let Some(reading) = read_again(project_dir, request, err, color)? else {
         return Ok(Outcome::Failed);
@@ -278,28 +286,73 @@ pub(super) fn run(
     })
 }
 
+/// What a session does when it starts, and how far it came when it could
+/// not finish: the lines of what was written before the step that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartFailed {
+    /// The lines of what was written, which stays written.
+    pub done: Vec<String>,
+    /// The step that failed.
+    pub step: StartStep,
+    /// Why.
+    pub message: String,
+}
+
+/// A step of what a session does when it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartStep {
+    /// The holds on the defeaters that are not registered.
+    Registering,
+    /// The holds on the places a hold does not reach.
+    Covering,
+}
+
+impl std::fmt::Display for StartFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.step {
+            StartStep::Registering => f.write_str(&self.message),
+            StartStep::Covering => write!(
+                f,
+                "the places a hold does not reach are not covered: {}",
+                self.message
+            ),
+        }
+    }
+}
+
 /// Writes the hold a session places on each defeater of the project at
-/// `project_dir` that is not registered, as `approver`, and returns a line
-/// for each. Nothing is written, and nothing returned, when every defeater
-/// is registered, or when the project is of format 1, which has none.
+/// `project_dir` that is not registered, and then on each place a hold
+/// stands on by its text and does not reach, as `approver`, and returns a
+/// line for each. Nothing is written, and nothing returned, when every
+/// defeater is registered and every place covered, or when the project is
+/// of format 1, which has none.
 ///
 /// # Errors
 ///
 /// Returns what is to be said when the project or its records do not read,
-/// or the holds could not be written.
+/// or the holds could not be written, with the lines of the holds that
+/// were written before: the registrations stay when the covering fails.
 pub fn register(
     project_dir: &Path,
     approver: &str,
     key_id: Option<&str>,
     frontend: Frontend,
-    timestamp: inka_core::record::Timestamp,
-) -> Result<Vec<String>, String> {
+    timestamp: &inka_core::record::Timestamp,
+) -> Result<Vec<String>, StartFailed> {
+    let before = |message: String| StartFailed {
+        done: Vec::new(),
+        step: StartStep::Registering,
+        message,
+    };
     let storage = WorkingTree::new(project_dir);
-    let argument = inka_core::argument::load_argument_with(project_dir, &storage)
-        .map_err(|_| "the project does not check; run `inka check` to see why".to_owned())?;
+    let argument =
+        inka_core::argument::load_argument_with(project_dir, &storage).map_err(|_| {
+            before("the project does not check; run `inka check` to see why".to_owned())
+        })?;
     let format = argument.view.format;
     let store = records::store_dir(project_dir, format);
-    core_review::check_store(&store, format, &storage).map_err(|error| error.to_string())?;
+    core_review::check_store(&store, format, &storage)
+        .map_err(|error| before(error.to_string()))?;
     let reviewer = Reviewer {
         storage: &storage,
         approvals_dir: &store,
@@ -308,32 +361,102 @@ pub fn register(
         phase: &argument.manifest.phases.current,
         frontend,
     };
-    let written = core_review::apply(
-        &reviewer,
-        project_dir,
-        &argument,
-        None,
-        Operation::Register,
-        timestamp,
-    )
-    .map_err(|error| error.to_string())?;
-    let Records::V2(written) = written else {
-        return Ok(Vec::new());
-    };
     let file = format!(
         "{}/{}.jsonl",
         records::store_name(format),
         records::file_stem(&store, format, approver)
     );
-    Ok(written
-        .iter()
-        .map(|record| {
-            format!(
-                "registered {} from source: recorded a hold on it in {file}",
-                sanitize(&record.target().to_string())
-            )
-        })
-        .collect())
+    started(|operation| {
+        let covering = matches!(operation, Operation::Cover);
+        let written = core_review::apply(
+            &reviewer,
+            project_dir,
+            &argument,
+            None,
+            operation,
+            timestamp.clone(),
+        )
+        .map_err(|error| error.to_string())?;
+        let Records::V2(written) = written else {
+            return Ok(Vec::new());
+        };
+        Ok(written
+            .iter()
+            .map(|record| {
+                let target = sanitize(&record.target().to_string());
+                match record
+                    .comment()
+                    .and_then(|comment| comment.strip_prefix("covers "))
+                {
+                    Some(covered) if covering => {
+                        let (hold, listers) = covered.split_once(" on ").unwrap_or((covered, ""));
+                        format!(
+                            "covered {target} under {} for hold {hold}: recorded a hold on it \
+                             in {file}",
+                            sanitize(listers)
+                        )
+                    }
+                    _ => {
+                        format!("registered {target} from source: recorded a hold on it in {file}")
+                    }
+                }
+            })
+            .collect())
+    })
+}
+
+/// The steps of a session's start, in order, each through `step`, which
+/// writes what the operation asks for and returns a line for each record:
+/// the defeaters first, since a registration hold may itself name a place a
+/// hold of its text stands, which is then not covered twice. What a step
+/// wrote stays written, and is said, when a later one fails.
+pub(super) fn started(
+    mut step: impl FnMut(Operation) -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, StartFailed> {
+    let mut done = step(Operation::Register).map_err(|message| StartFailed {
+        done: Vec::new(),
+        step: StartStep::Registering,
+        message,
+    })?;
+    match step(Operation::Cover) {
+        Ok(lines) => {
+            done.extend(lines);
+            Ok(done)
+        }
+        Err(message) => Err(StartFailed {
+            done,
+            step: StartStep::Covering,
+            message,
+        }),
+    }
+}
+
+/// The places of the project at `project_dir` that an unreleased hold
+/// stands on by its text and does not reach: those a session covers when
+/// it starts. None for a project of format 1, and none when the project
+/// itself does not load, which `inka check` reports for itself.
+///
+/// # Errors
+///
+/// Returns what is wrong with the record store of a project of format 2
+/// when its records do not read.
+pub fn uncovered(project_dir: &Path) -> Result<Vec<core_review::Uncovered>, String> {
+    let Ok(argument) = inka_core::argument::load_argument(project_dir) else {
+        return Ok(Vec::new());
+    };
+    let format = argument.view.format;
+    if format == Format::V1 {
+        return Ok(Vec::new());
+    }
+    match records::load(&records::store_dir(project_dir, format), format) {
+        Ok(Records::V2(recorded)) => Ok(core_review::uncovered(
+            &argument.view,
+            &argument.evidence,
+            &recorded,
+        )),
+        Ok(Records::V1(_)) => Ok(Vec::new()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// The defeaters of the project at `project_dir` that are not registered,
@@ -714,9 +837,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         loop {
             // Where a hold about to be released is in force, read before
             // it ends.
-            let released_on = match &operation {
-                Operation::Release { hold, .. } => self.in_force_on(&hold.to_string()),
-                _ => Vec::new(),
+            let (released, released_on) = match &operation {
+                Operation::Release { hold, .. } => {
+                    (Some(hold.to_string()), self.in_force_on(&hold.to_string()))
+                }
+                _ => (None, Vec::new()),
             };
             let timestamp = (self.session.now)();
             let outcome = core_review::apply(
@@ -752,6 +877,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     // that the two agree.
                     for line in remaining_on(&self.reading.page.snapshot.nodes, &released_on) {
                         writeln!(self.out, "{line}")?;
+                    }
+                    if let Some(released) = &released {
+                        for line in covering_on(&self.reading.page.snapshot, released) {
+                            writeln!(self.out, "{line}")?;
+                        }
                     }
                     return Ok(Tried::Recorded(records));
                 }
@@ -1820,7 +1950,7 @@ fn comment_of(operation: &Operation) -> Option<&String> {
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => comment.as_ref(),
-        Operation::Register | Operation::Raise(_) => None,
+        Operation::Register | Operation::Cover | Operation::Raise(_) => None,
     }
 }
 
@@ -1833,7 +1963,7 @@ fn with_comment(mut operation: Operation, reason: String) -> Operation {
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => *comment = Some(reason),
-        Operation::Register | Operation::Raise(_) => {}
+        Operation::Register | Operation::Cover | Operation::Raise(_) => {}
     }
     operation
 }
