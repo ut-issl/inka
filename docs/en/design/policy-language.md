@@ -18,9 +18,14 @@ like the argument, so it reads like the argument: the same comments, identifiers
 
 ## The file
 
-- One file per project, with the extension `.inkapolicy`, named in `inka.toml` as
-  `[policy] file = "project.inkapolicy"`. The extension tells an editor and a hosting service, by itself, that
-  the file is an inka policy.
+- One file per project, with the extension `.inkapolicy`, named in `inka.toml` by `file` in the `[policy]` table:
+
+  ```toml
+  [policy]
+  file = "project.inkapolicy"
+  ```
+
+  The extension tells an editor and a hosting service, by itself, that the file is an inka policy.
 - The lexical rules are those of the argument: `//` line comments, identifiers matching
   `[A-Za-z_][A-Za-z0-9_-]*`, `::` for namespaces, and tags written as in the argument. Indentation and line
   breaks carry no meaning.
@@ -28,7 +33,9 @@ like the argument, so it reads like the argument: the same comments, identifiers
   release a hold, every hold counts, and the project has no phases, so `until:` cannot be used.
 - There is no notion of the author of a node. An argument is simply there, and the person who wrote a node
   reviews it and records a judgement like everyone else. A project that wants a second person asks for one with
-  `any(2)`.
+  `any(2)`. Two approvers are two people only as far as approvers can be told apart (`spec.md`, Recording): an
+  unsigned record carries a name that is merely given, so one person can count twice under two names. A project
+  that relies on `any(2)` for two people writes `only: signed` as well.
 
 ## Example
 
@@ -220,8 +227,8 @@ ever reduces what counts, so the full list is an option.
 
 - Every rule that matches a target and whose `when` holds applies, and the target is satisfied when all of them
   are. There is no order between rules, and no rule overrides another.
-- A node of the pro side that no `accept` rule matches needs `any(1)`; so does a node of the con side that no
-  `resolved` rule matches.
+- A node of the pro side to which no `accept` rule applies — none matches it, or none whose `when` holds — needs
+  `any(1)`; so does a node of the con side to which no `resolved` rule applies.
 - A policy replaces only the test of whether a target has the approvals it needs, and which holds count. The match
   on the view hash, the expiry of `until:`, evidence, and the force of a counting hold are unchanged.
 - The evaluation reads only the repository: the policy in the file, the versions stored beside the records, and
@@ -253,8 +260,10 @@ approval of the whole file would invite approving without reading.
 - **Rules from now, roles from then.** What a target needs is read from the policy in the file. The roles an
   approver holds are read from the version named by the `policy_hash` of their record. An approval by someone who
   was the chief stays the chief's approval after they leave the role, and an approval given before joining a role
-  does not count for it. A record that names a version that never became formal holds no role. To have the
-  present holders of a role confirm again, a rule uses `fresh(p)`.
+  does not count for it. A record that names a version that never became formal holds no role. To have a role
+  confirm again from a phase on, a rule uses `fresh(p)`: records made before `p` no longer count, and those made
+  since carry the roles their approvers held when they made them. A rule cannot ask for the roles of the present
+  version instead.
 - **A policy that is not formal.** eval computes with the policy in the file, reports that the policy is not
   approved, names the parts whose approvals are missing, and does not report the argument as established. Records
   written meanwhile name that version, and hold its roles once it is formal.

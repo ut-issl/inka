@@ -31,8 +31,10 @@ inka makes the argument, its approvals, its objections, and their invalidation
    Consequences: editing a description invalidates exactly the node's own
    approvals and those of the nodes that list it, nothing else; adding a
    defeater to a node invalidates that node's approvals only; renames and
-   reordering invalidate nothing (IDs and tags are not part of the contract),
-   and two nodes with the same local view share their approvals; re-approval
+   reordering invalidate nothing (IDs are not part of the contract, and neither
+   are tags before format 3, in which a node's tags enter its hash, since a
+   policy selects nodes by them), and two nodes with the same local view share
+   their approvals; re-approval
    cost is proportional to the diff. A comment is a note on the element it is
    attached to and is shown at review, so it is contract content.
 

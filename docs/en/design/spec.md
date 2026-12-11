@@ -488,6 +488,8 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   version that is replaced. It is `null` when there is no such version: in a
   project without a policy, and on the approvals of a first version or a
   restart. The roles of the record's approver are read from that version.
+- Stored local views. A stored local view of format 3 also holds the tags of
+  the node, so the hash recomputed from the file still equals its name.
 - Stored versions. Writing a record on a part also writes the canonical text of
   the version it approves to `records/policies/<hash in hex>.inkapolicy`, so
   the hash recomputed from a file equals its name. The directory is add-only.
@@ -966,7 +968,9 @@ record can be written.
     its parents, every parent of a merge; the given commit itself is not
     checked. It must be an ancestor of HEAD. Only the commits that change
     something under `records/` are read, since no other can have removed
-    anything; but every commit of the range must have its parents in the
+    anything — and, in format 3, the commits that change the policy file or
+    `inka.toml`, so that a restart of the policy is checked at the step that
+    makes it; but every commit of the range must have its parents in the
     repository, since one that is not there may have.
   - What is reported. Every commit of the range that lacks what a parent of
     it holds, oldest first, with what is missing as the check of one step
