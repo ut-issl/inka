@@ -257,9 +257,6 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
     for path in argument_files(&project_dir.join("argument"), reader)? {
         let text = read_file(&path, reader)?;
         let parsed = lex_and_parse(&mut source_map, path, text);
-        if !manifest.project.format.has_defeaters() {
-            errors.extend(parsed.blocks.iter().filter_map(defeaters_out_of_format));
-        }
         blocks.extend(parsed.blocks);
         errors.extend(parsed.errors);
         source_warnings.extend(parsed.warnings);
@@ -283,21 +280,6 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
         evidence,
         source_warnings,
     })
-}
-
-/// The error for a block that carries `defeaters:` in a project whose format
-/// has none.
-///
-/// The parser reads the property whatever the format, so that a file is
-/// formatted the same way everywhere; whether a project may use it is decided
-/// here, where the format is known.
-fn defeaters_out_of_format(block: &Block) -> Option<Error> {
-    let defeaters = block.common().defeaters.as_ref()?;
-    Some(Error::new(
-        defeaters.keyword,
-        "`defeaters:` belongs to project format 2, and this project is of format 1 \
-         (`[project] format` in `inka.toml`)",
-    ))
 }
 
 /// The canonical layout of every argument file of a project.

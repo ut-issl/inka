@@ -166,7 +166,7 @@ fn comments_data<'v>(view: &ArgumentView, node: &'v ViewNode) -> BTreeMap<&'stat
             comments
                 .properties
                 .iter()
-                .map(|(property, text)| (property.name_in(view.format), text.as_str())),
+                .map(|(property, text)| (property.name(), text.as_str())),
         )
         .collect()
 }
@@ -265,7 +265,7 @@ mod tests {
                     comments: NodeComments {
                         block: Some("the mission statement".to_owned()),
                         properties: BTreeMap::from([(
-                            Property::Children,
+                            Property::Supporters,
                             "one per hazard".to_owned(),
                         )]),
                         children: BTreeMap::from([(
@@ -438,7 +438,7 @@ mod tests {
                 block: Some("b".to_owned()),
                 properties: BTreeMap::from([
                     (Property::Until, "u".to_owned()),
-                    (Property::Children, "c".to_owned()),
+                    (Property::Supporters, "c".to_owned()),
                 ]),
                 children: BTreeMap::new(),
             },

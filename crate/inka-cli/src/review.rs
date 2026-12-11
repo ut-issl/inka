@@ -1492,11 +1492,11 @@ fn write_shown(
     // The lists under the names the project's format gives them: the
     // supporters are `children:` in a project of format 1.
     if let Some(children) = &content.children {
-        let name = Property::Children.name_in(view.format);
+        let name = Property::Supporters.name();
         write_list(name, children, statuses, screen, out)?;
     }
     if let Some(defeaters) = &content.defeaters {
-        let name = Property::Defeaters.name_in(view.format);
+        let name = Property::Defeaters.name();
         write_list(name, defeaters, statuses, screen, out)?;
     }
     if let Some(deadline) = &content.deadline {
@@ -1988,7 +1988,6 @@ mod tests {
     fn run_interactive_as(approver: &str, dir: &Path, answers: &[u8]) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -2185,7 +2184,6 @@ mod tests {
             .repeat(2);
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Single {
                 decision: Decision::Accept {
@@ -2241,7 +2239,6 @@ mod tests {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -2277,7 +2274,6 @@ mod tests {
             storage: &storage,
             approvals_dir: &store,
             approver,
-            key_id: None,
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,
         };
@@ -2613,7 +2609,6 @@ fiat leaf {
         let render = |color: bool| {
             let request = Request {
                 approver: "alice".to_owned(),
-                key_id: None,
                 tags: Vec::new(),
                 action: Action::Interactive { all: false },
             };
@@ -2827,7 +2822,6 @@ fiat leaf {
         let dir = scenario_project();
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -3022,7 +3016,6 @@ fiat leaf {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Interactive { all },
         };
@@ -3136,13 +3129,11 @@ fiat leaf {
         // register nothing.
         let list = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::List,
         };
         let single = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Single {
                 decision: Decision::Accept {
@@ -4245,7 +4236,6 @@ fiat leaf {
     ) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
             action,
         };
@@ -4484,7 +4474,6 @@ fiat leaf {
     ) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
             action: Action::Interactive { all: false },
         };
@@ -5647,7 +5636,6 @@ fiat leaf {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             action: Action::Interactive { all },
             tags: Vec::new(),
         };
@@ -6145,7 +6133,6 @@ fiat leaf {
     fn run_single(approver: &str, dir: &Path, decision: Decision) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Single { decision },
         };
@@ -6603,7 +6590,6 @@ fiat leaf {
     fn review_list(dir: &Path) -> String {
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::List,
         };
@@ -6905,7 +6891,6 @@ fiat leaf {
         let hold = hold_on(dir.path(), "leaf");
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };

@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::approvals::StoreError;
+use crate::records::StoreError;
 use crate::recording::Raise;
 use crate::review::DecideError;
 use crate::shell;

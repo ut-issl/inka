@@ -1,5 +1,4 @@
 //! Core library for inka: structured argumentation with accountable approvals.
-pub mod approvals;
 pub mod argument;
 pub mod ast;
 mod attach;

@@ -122,7 +122,7 @@ impl LocalContent {
             content
         });
         let children = (!node.children.is_empty()).then(|| ChildrenContent {
-            comment: on(Property::Children),
+            comment: on(Property::Supporters),
             entries: node
                 .children
                 .iter()
@@ -207,7 +207,7 @@ mod tests {
             nodes,
             edges,
             roots: Vec::new(),
-            format: crate::manifest::Format::V1,
+            format: crate::manifest::Format::V2,
         }
     }
 
@@ -217,7 +217,7 @@ mod tests {
         let mut parent = node("parent", Mode::Structure, &["zeta", "alpha"]);
         parent.comments = NodeComments {
             block: Some("on the block".to_owned()),
-            properties: BTreeMap::from([(Property::Children, "on the list".to_owned())]),
+            properties: BTreeMap::from([(Property::Supporters, "on the list".to_owned())]),
             children: BTreeMap::from([("alpha".to_owned(), "on the entry".to_owned())]),
         };
         let view = view(vec![

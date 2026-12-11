@@ -120,7 +120,6 @@ fn apply_on(
         storage,
         approvals_dir: &store,
         approver,
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
     };

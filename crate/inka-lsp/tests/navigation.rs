@@ -199,7 +199,6 @@ fn in_a_project_of_format_2_rename_rewrites_sources_and_no_record_and_loses_no_a
         let response = inka_core::wire::decide(
             temp.path(),
             "alice",
-            None,
             inka_core::wire::DecisionRequest {
                 target: Some(node.id.clone()),
                 view_hash: Some(hash.to_string()),
@@ -408,7 +407,6 @@ fn decide(root: &Path, approver: &str, id: &str, decision: inka_core::wire::Deci
     let response = inka_core::wire::decide(
         root,
         approver,
-        None,
         inka_core::wire::DecisionRequest {
             target: Some(id.to_owned()),
             view_hash: Some(hash.to_string()),

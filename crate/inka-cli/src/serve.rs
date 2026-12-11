@@ -857,7 +857,6 @@ mod tests {
         let response = inka_core::wire::decide(
             dir.path(),
             "iwata",
-            None,
             inka_core::wire::DecisionRequest {
                 target: Some("leaf".to_owned()),
                 view_hash: Some(hash.to_owned()),
@@ -933,7 +932,6 @@ mod tests {
                 project_dir: project_dir.to_path_buf(),
                 recording: Some(Arc::new(Recording {
                     approver: approver.to_owned(),
-                    key_id: None,
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(local(8080)),
                 })),
@@ -1212,7 +1210,6 @@ mod tests {
                 storage: &storage,
                 approvals_dir: &store,
                 approver: "bob",
-                key_id: None,
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
             },
@@ -1253,7 +1250,6 @@ mod tests {
                 dir.path(),
                 Some(&ReviewerOptions {
                     approver: "iwata".to_owned(),
-                    key_id: None,
                 }),
             ),
             [format!(
@@ -1298,7 +1294,6 @@ mod tests {
                 storage: &storage,
                 approvals_dir: &store,
                 approver: "bob",
-                key_id: None,
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
             },
@@ -1367,7 +1362,6 @@ mod tests {
             storage: &storage,
             approvals_dir: &store,
             approver: "bob",
-            key_id: None,
             phase: &argument.manifest.phases.current,
             frontend: inka_core::record::v2::Frontend::ReviewArgs,
         };
@@ -1416,7 +1410,6 @@ mod tests {
             dir.path(),
             Some(&ReviewerOptions {
                 approver: "iwata".to_owned(),
-                key_id: None,
             }),
         );
 
@@ -1479,7 +1472,6 @@ mod tests {
         // Act: a server that records starts.
         let reviewer = ReviewerOptions {
             approver: "iwata".to_owned(),
-            key_id: None,
         };
         let said = defeaters_at_start(dir.path(), Some(&reviewer));
 
@@ -1884,7 +1876,6 @@ mod tests {
                 project_dir: project_dir.to_path_buf(),
                 recording: Some(Arc::new(Recording {
                     approver: "iwata".to_owned(),
-                    key_id: None,
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(bound),
                 })),

@@ -39,7 +39,6 @@ use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::ViewHash;
-use crate::manifest::Format;
 use crate::record::v2::{Label, Record, RecordFields, RecordId};
 use crate::record::{Target, Timestamp};
 use crate::records;
@@ -314,9 +313,6 @@ pub(crate) fn raise<S: Storage>(
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
     let view = &argument.view;
-    if view.format != Format::V2 {
-        return Err(Refusal::Format1.into());
-    }
     let store = reviewer.approvals_dir;
     // As in `apply`: the store is read into the state, which is then held.
     records::load_dir_to_record_with(store, reviewer.storage)?;
@@ -689,11 +685,9 @@ pub fn covers(gap: &Uncovered) -> String {
 /// judged either, and is held against the side that was shown as well.
 ///
 /// An operation given whole on the command line was chosen on nothing that
-/// was shown, and names neither. What was shown is the two together: in a
-/// project of format 2 a hash without the side it was shown on is refused,
-/// and so is a side without the hash, since half of what was judged would
-/// go unchecked. A project of format 1 has no sides: there the hash stands
-/// alone, and a side is refused.
+/// was shown, and names neither. What was shown is the two together: a hash
+/// without the side it was shown on is refused, and so is a side without the
+/// hash, since half of what was judged would go unchecked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Expected {
     /// The hash of the local view that was shown.
@@ -785,8 +779,6 @@ pub enum Refusal {
         .label.name()
     )]
     AlreadyRecorded { id: RecordId, label: Label },
-    #[error("a project of format 1 records an approval or a decline, and nothing else")]
-    Format1,
     /// A node was shown, by its hash, and the side it was shown on is not
     /// stated: in a project of format 2 what was shown is both.
     #[error(
@@ -802,9 +794,6 @@ pub enum Refusal {
          a node states the view hash with the side that was shown"
     )]
     HashMissing { id: String },
-    /// A side was stated in a project of format 1, which has none.
-    #[error("a project of format 1 has no sides: `side` does not belong in a decision on it")]
-    SideInFormat1,
     /// An accept or a resolved on a bind whose evidence is not imported:
     /// what it would agree to is not there yet.
     #[error("`{id}` takes no {} now: {}", .label.name(), crate::review::blocked_words(.reason))]
@@ -1245,7 +1234,7 @@ impl<S> State<'_, S> {
         side: Side,
         label: Label,
     ) -> Result<(), Refusal> {
-        let without = crate::review::without_evidence(self.view, node, self.evidence);
+        let without = crate::review::without_evidence(node, self.evidence);
         match (label, without) {
             (Label::Accept | Label::Resolved, Some(reason)) => Err(Refusal::WithoutEvidence {
                 id: node.id.clone(),
@@ -1437,9 +1426,6 @@ pub fn apply<S: Storage>(
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
     let expected = expected.into();
-    if view.format != Format::V2 {
-        return Err(Refusal::Format1.into());
-    }
     let store = reviewer.approvals_dir;
     // The write of this operation is conditional on what this operation
     // read, and on nothing another operation has read or written since. A

@@ -23,7 +23,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::approvals::StoreError;
+use crate::records::StoreError;
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
@@ -35,8 +35,6 @@ use crate::record::Timestamp;
 use crate::record::v2::{Frontend, Label, RecordId};
 use crate::recording::Refusal;
 use crate::records;
-#[cfg(test)]
-use crate::review::Decision;
 use crate::review::{
     self, BlockedReason, DecideError, Expected, Operation, QueueState, ReviewQueue, Reviewed,
     Reviewer, current_hash,
@@ -818,18 +816,16 @@ pub enum DecisionResponse {
 /// does not stop the decision. Carrying the state a page was computed from
 /// to the request is ut-issl/inka#446.
 ///
-/// `approver`, `key_id` and `timestamp` are the caller's: a request cannot
-/// name them.
+/// `approver` and `timestamp` are the caller's: a request cannot name them.
 #[must_use]
 pub fn decide(
     project_dir: &Path,
     approver: &str,
-    key_id: Option<&str>,
     request: DecisionRequest,
     timestamp: Timestamp,
 ) -> DecisionResponse {
     let storage = WorkingTree::new(project_dir);
-    decide_with(&storage, project_dir, approver, key_id, request, timestamp)
+    decide_with(&storage, project_dir, approver, request, timestamp)
 }
 
 /// [`decide`] on a project kept in `storage` instead of the working tree.
@@ -851,7 +847,6 @@ pub fn decide_with<S: Storage>(
     storage: &S,
     project_dir: &Path,
     approver: &str,
-    key_id: Option<&str>,
     request: DecisionRequest,
     timestamp: Timestamp,
 ) -> DecisionResponse {
@@ -891,7 +886,6 @@ pub fn decide_with<S: Storage>(
         storage,
         approvals_dir: &approvals_dir,
         approver,
-        key_id,
         phase: &argument.manifest.phases.current,
         // The one front end that records through this function.
         frontend: Frontend::Serve,
@@ -907,7 +901,6 @@ pub fn decide_with<S: Storage>(
         Ok(written) => DecisionResponse::Recorded {
             defeaters: raised.map(|id| vec![format!("{}:{id}", Mode::Fiat.name())]),
             records: match written {
-                records::Records::V1(_) => None,
                 records::Records::V2(written) => Some(
                     written
                         .iter()
@@ -1124,7 +1117,7 @@ pub(crate) fn snapshot(
             );
             let below = relations.below(index);
             let view_hash = current_hash(view, node, evidence).ok();
-            let without = review::without_evidence(view, node, evidence);
+            let without = review::without_evidence(node, evidence);
             let blamed_below = below
                 .iter()
                 .filter(|&&below| blame.contains_key(view.nodes[below].id.as_str()))
@@ -1525,7 +1518,30 @@ mod tests {
 
     use ts_rs::TS;
 
-    use crate::review::decide as record;
+    /// Records an accept of `target`, or with `hold` a hold that says so, as
+    /// the walk of a review would, on nothing that was shown.
+    fn record<S: crate::storage::Storage>(
+        reviewer: &Reviewer<'_, S>,
+        view: &ArgumentView,
+        evidence: &crate::evidence::EvidenceSet,
+        target: &str,
+        hold: Option<&str>,
+        timestamp: Timestamp,
+    ) -> Result<(), DecideError> {
+        let target = target.to_owned();
+        let operation = match hold {
+            None => Operation::Approve {
+                target,
+                comment: None,
+            },
+            Some(comment) => Operation::Hold {
+                target,
+                comment: Some(comment.to_owned()),
+            },
+        };
+        crate::recording::apply(reviewer, view, evidence, Expected::default(), operation, timestamp)
+            .map(|_| ())
+    }
 
     const MANIFEST: &str = "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n";
 
@@ -1575,7 +1591,6 @@ mod tests {
             storage: &WorkingTree::new(dir),
             approvals_dir: &approvals_dir,
             approver: "iwata",
-            key_id: None,
             phase: "M1",
             frontend: crate::record::v2::Frontend::Serve,
         };
@@ -1586,7 +1601,6 @@ mod tests {
                 &argument.evidence,
                 target,
                 None,
-                Decision::Approve { comment: None },
                 "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
             )
             .expect("the approval records");
@@ -1689,17 +1703,13 @@ mod tests {
                 storage: &WorkingTree::new(dir.path()),
                 approvals_dir: &approvals_dir,
                 approver: "iwata",
-                key_id: None,
                 phase: "M1",
                 frontend: crate::record::v2::Frontend::Serve,
             },
             &argument.view,
             &argument.evidence,
             "shared",
-            None,
-            Decision::Decline {
-                comment: "not yet".to_owned(),
-            },
+            Some("not yet"),
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
         )
         .expect("the decline records");
@@ -1818,17 +1828,13 @@ mod tests {
                 storage: &WorkingTree::new(dir.path()),
                 approvals_dir: &approvals_dir,
                 approver: "iwata",
-                key_id: None,
                 phase: "M1",
                 frontend: crate::record::v2::Frontend::Serve,
             },
             &argument.view,
             &argument.evidence,
             "lonely",
-            None,
-            Decision::Decline {
-                comment: "not yet".to_owned(),
-            },
+            Some("not yet"),
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
         )
         .expect("the decline records");
@@ -2196,7 +2202,6 @@ mod tests {
         let response = decide(
             dir.path(),
             "iwata",
-            None,
             request("lonely", &shown, DecisionData::Approve { comment: None }),
             stamp(),
         );
@@ -2232,7 +2237,6 @@ mod tests {
         let response = decide(
             dir.path(),
             "iwata",
-            None,
             request("lonely", &shown, DecisionData::Approve { comment: None }),
             stamp(),
         );
@@ -2249,7 +2253,7 @@ mod tests {
         let shown = hash_on_screen(dir.path(), "lonely");
         let approve = || DecisionData::Approve { comment: None };
         let refusal =
-            |request: DecisionRequest| match decide(dir.path(), "iwata", None, request, stamp()) {
+            |request: DecisionRequest| match decide(dir.path(), "iwata", request, stamp()) {
                 DecisionResponse::Refused { message, .. } => message,
                 other => panic!("expected a refusal, got {other:?}"),
             };

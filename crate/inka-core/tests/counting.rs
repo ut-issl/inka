@@ -98,7 +98,6 @@ impl Project {
             storage: &storage,
             approvals_dir: &store,
             approver,
-            key_id: None,
             phase: "M1",
             frontend: Frontend::Review,
         };
@@ -2226,7 +2225,6 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
             storage: &storage,
             approvals_dir: &store,
             approver,
-            key_id: None,
             phase: "M1",
             frontend: Frontend::Serve,
         };

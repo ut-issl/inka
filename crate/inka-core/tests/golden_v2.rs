@@ -83,7 +83,7 @@ struct Comments {
 impl Comments {
     fn node_comments(&self) -> NodeComments {
         let properties = [
-            (Property::Children, &self.supporters),
+            (Property::Supporters, &self.supporters),
             (Property::Defeaters, &self.defeaters),
             (Property::Test, &self.test),
             (Property::Veriq, &self.veriq),
@@ -214,7 +214,6 @@ fn local_view<'a>(
     local
         .with_comments(comments)
         .with_defeaters(contracts(&vector.defeaters))
-        .in_format(Format::V2)
 }
 
 #[test]
@@ -281,7 +280,7 @@ fn no_vector_hashes_to_the_same_value_under_v1() {
         let deadline = vector.annotations.deadline();
         let comments = vector.comments.node_comments();
         let v2 = local_view(&vector, deadline.as_ref(), &comments);
-        let v1 = v2.clone().in_format(Format::V1);
+        let v1 = v2.clone();
 
         assert_ne!(v1.view_hash(), v2.view_hash(), "{}", path.display());
     }

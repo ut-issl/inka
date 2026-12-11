@@ -67,7 +67,6 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
         storage: &reading,
         approvals_dir: &store,
         approver,
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
     };

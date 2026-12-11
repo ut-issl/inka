@@ -117,7 +117,6 @@ fn approve_leaf_after<S: Storage>(
         storage,
         approvals_dir: &records_dir,
         approver: "iwata",
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
     };

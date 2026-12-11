@@ -1111,7 +1111,6 @@ fn apply_through<S: inka_core::storage::Storage>(
         storage: through,
         approvals_dir: &store,
         approver,
-        key_id: None,
         phase: "M1",
         frontend: Frontend::Serve,
     };
@@ -1657,7 +1656,6 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
         storage: &storage,
         approvals_dir: &records_dir,
         approver: "alice",
-        key_id: None,
         phase: "M1",
         frontend: Frontend::ReviewArgs,
     };
@@ -1675,7 +1673,6 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
     let from_serve = wire::decide(
         project.dir.path(),
         "alice",
-        None,
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(hash.to_string()),

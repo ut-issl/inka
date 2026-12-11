@@ -160,7 +160,6 @@ impl Project {
             storage: &storage,
             approvals_dir: &store,
             approver,
-            key_id: None,
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,
         };

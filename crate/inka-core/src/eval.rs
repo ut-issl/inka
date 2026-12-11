@@ -2,54 +2,40 @@
 //!
 //! `inka eval` answers one question about a loaded argument: is it currently
 //! valid? The answer is computed from repository content alone — the argument,
-//! the approval records, and the declared phase order. No clock is read and no
+//! the records, and the declared phase order. No clock is read and no
 //! external API is called, so the same repository state always evaluates the
 //! same way, on any machine.
 //!
-//! Whether one approval still counts is decided by [`approval_status`], which
-//! is the shared validity function: the review-queue derivation must agree
-//! with evaluation about which approvals are live, so both read this one
-//! judgement. A record counts iff its target and view hash match the current
-//! values, no decline exists on the same hash (a decline is a veto regardless
-//! of quorum), and the node's `until:` has not expired against the declared
-//! phase order. Expiry is hard: once the current phase is past `until:`, no
-//! approval of that node counts — including approvals granted after the
-//! deadline — because an `until:` is a jointly-approved decline placed toward
-//! the future, and lifting it means editing the annotation, which changes the
-//! contract and demands fresh approval.
+//! Which records count is asked of a `Rule`, which [`crate::counting`]
+//! answers: an approval is matched by kind and hash, and a hold is in force
+//! until it is released. The review-queue derivation asks the same rule, so
+//! it agrees with evaluation about which approvals are live. Expiry is hard:
+//! once the current phase is past a node's `until:`, no approval of that node
+//! counts — including approvals granted after the deadline — because an
+//! `until:` is a jointly-approved decline placed toward the future, and
+//! lifting it means editing the annotation, which changes the contract and
+//! demands fresh approval.
 //!
-//! `established` is a fixpoint over the DAG, computed leaves first: a fiat is
-//! established by a satisfied approval alone; a structure or objective needs a
-//! satisfied approval and every child established; a bind needs a satisfied
-//! approval and passing test evidence. A bind's current view hash is computed
-//! from the interface hash of the imported evidence its `test:` reference
-//! names, so approval staleness and evidence failure stay independent causes;
-//! a reference no loaded evidence provides is the per-bind missing-evidence
-//! cause, not an input error. veriq evidence is not evaluated yet.
+//! The state of a node is a fixpoint over the DAG, computed leaves first,
+//! and decided by `good_state` for both sides of the argument: a node of the
+//! pro side is *established* when it is approved, nothing holds it, and every
+//! node it lists — supporters and defeaters alike — is in a good state; a
+//! node of the con side is *defeated* when it is approved as resolved,
+//! nothing holds it, and at least one node it lists is in a good state. The
+//! evidence of a bind is one more thing it lists. A bind's current view hash
+//! is computed from the interface hash of the imported evidence its `test:`
+//! reference names, so approval staleness and evidence failure stay
+//! independent causes; a reference no loaded evidence provides is the
+//! per-bind missing-evidence cause, not an input error. veriq evidence is not
+//! evaluated yet.
 //!
-//! Blame lists only nodes whose failure cause is their own — a missing, stale,
-//! declined, or expired approval, or missing/failed/incomplete evidence —
-//! never nodes failing solely through their children. The unestablished
-//! child is the finding; its
-//! ancestors are consequences.
+//! Blame lists only nodes whose failure cause is their own — a missing,
+//! stale, held, or expired approval, or missing/failed/incomplete evidence —
+//! never nodes failing solely through what they list. The node that is not
+//! in a good state is the finding; its ancestors are consequences.
 //!
-//! Policy is the built-in default only: every target needs `any(1)`, with the
-//! decline veto on top.
-//!
-//! # Format 2
-//!
-//! The paragraphs above are the evaluation of a project of format 1, and
-//! still describe it exactly. A project of format 2 is evaluated by the same
-//! pass under two wider rules. Which records count is asked of a `Rule`:
-//! [`crate::counting`] matches approvals by kind and hash and keeps a hold in
-//! force until it is released. And the state of a node is decided by
-//! `good_state` for both sides of the argument: a node of the pro side is
-//! *established* when it is approved, nothing holds it, and every node it
-//! lists — supporters and defeaters alike — is in a good state; a node of the
-//! con side is *defeated* when it is approved as resolved, nothing holds
-//! it, and at least one node it lists is in a good state. The evidence of a
-//! bind is one more thing it lists. A project of format 1 has no con
-//! side, and for it the rule is the one described above.
+//! Policy is the built-in default only: every target needs `any(1)`, with
+//! holds on top.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -60,8 +46,7 @@ use crate::counting::Counting;
 use crate::evidence::{EvidenceSet, Outcome, TestEvidence};
 use crate::graph::Side;
 use crate::hash::{LocalView, LocalViewError, ViewHash};
-use crate::manifest::{Format, PhasesSection};
-use crate::record::{Label, Record};
+use crate::manifest::PhasesSection;
 use crate::records::Records;
 use crate::review::EndedBy;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
@@ -110,111 +95,8 @@ impl PhaseOrder {
     }
 }
 
-/// What the records say about one node, under the default `any(1)` policy.
-///
-/// The variants are mutually exclusive and decided in veto order: a decline on
-/// the current hash wins over everything, expiry wins over counting, and only
-/// then does an approval on the current hash satisfy the node.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ApprovalStatus<'r> {
-    /// At least one approval counts.
-    Satisfied {
-        /// The approvals that count, in record order.
-        approvals: Vec<&'r Record>,
-    },
-    /// A decline exists on the current hash: a veto regardless of quorum.
-    Declined {
-        /// Every decline on the current hash, in record order.
-        declines: Vec<&'r Record>,
-    },
-    /// The node's `until:` has expired; no approval counts any more.
-    Expired {
-        /// The phase the node was approved toward.
-        until: String,
-    },
-    /// Approvals exist, but only for earlier content.
-    Stale {
-        /// Who approved an earlier version, sorted and deduplicated.
-        approvers: Vec<String>,
-    },
-    /// No record targets this node at all.
-    Missing,
-}
-
-/// Judges one node's records against its current content.
-///
-/// This is the validity function evaluation and the review-queue derivation
-/// share. The judgement, in order:
-///
-/// 1. Only records whose target and view hash match the current values are
-///    considered live; a mismatch is stale — not an error, just not counted.
-/// 2. Any decline on the current hash is a veto regardless of quorum.
-/// 3. When the node's `until:` has expired, no approval counts — including
-///    approvals granted after the deadline; `record.phase` is never read.
-/// 4. What remains satisfies the node when at least one approval is left, the
-///    built-in `any(1)` policy.
-///
-/// # Errors
-///
-/// Returns [`EvalError::UnknownUntilPhase`] when the node's `until:` names a
-/// phase the declared order does not list: an incomparable deadline must fail
-/// loudly, not silently count or discount approvals.
-pub fn approval_status<'r>(
-    records: &'r [Record],
-    node: &ViewNode,
-    current_hash: ViewHash,
-    phases: &PhaseOrder,
-) -> Result<ApprovalStatus<'r>, EvalError> {
-    let targeting: Vec<&Record> = records
-        .iter()
-        .filter(|record| record.target().kind() == node.mode && record.target().id() == node.id)
-        .collect();
-    let (live, stale): (Vec<&Record>, Vec<&Record>) = targeting
-        .into_iter()
-        .partition(|record| record.view_hash() == current_hash);
-
-    let declines: Vec<&Record> = live
-        .iter()
-        .filter(|record| record.label() == Label::Decline)
-        .copied()
-        .collect();
-    if !declines.is_empty() {
-        return Ok(ApprovalStatus::Declined { declines });
-    }
-
-    if let Some(until) = expired_deadline(node, phases)? {
-        return Ok(ApprovalStatus::Expired { until });
-    }
-
-    let approvals: Vec<&Record> = live
-        .into_iter()
-        .filter(|record| record.label() == Label::Approve)
-        .collect();
-    if !approvals.is_empty() {
-        return Ok(ApprovalStatus::Satisfied { approvals });
-    }
-
-    let mut approvers: Vec<String> = stale
-        .into_iter()
-        .filter(|record| record.label() == Label::Approve)
-        .map(|record| record.approver().to_owned())
-        .collect();
-    approvers.sort_unstable();
-    approvers.dedup();
-    if approvers.is_empty() {
-        Ok(ApprovalStatus::Missing)
-    } else {
-        Ok(ApprovalStatus::Stale { approvers })
-    }
-}
-
-/// What the records of a project say about its nodes: the counting rule of
-/// the project's format, as evaluation and the review queue ask it.
-///
-/// Format 1 answers from v1 records by [`approval_status`]; format 2 answers
-/// from v2 records by [`Counting`]. Everything else about an evaluation — the
-/// order nodes are judged in, evidence, what a node needs of the nodes it
-/// lists — is the same code for both.
+/// What the records of a project say about its nodes, as evaluation and the
+/// review queue ask it: [`Counting`] answers.
 pub(crate) trait Rule {
     /// How `node` stands, its current view hash being `hash`.
     fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError>;
@@ -231,14 +113,13 @@ pub(crate) trait Rule {
 
     /// Whether a hold is in force on `node` that `reviewer` has yet to deal
     /// with: one they have not abstained on. A hold that was released is in
-    /// force nowhere. Only the rule of format 2 has holds.
+    /// force nowhere.
     fn holds_to_deal_with(&self, _node: &ViewNode, _reviewer: &str) -> bool {
         false
     }
 
     /// Whether two approver names are the name of one approver, as the
-    /// records of this rule have it: exactly equal under format 1, equal the
-    /// case of letters apart under format 2.
+    /// records of this rule have it.
     fn same_name(&self, one: &str, other: &str) -> bool {
         one == other
     }
@@ -268,8 +149,7 @@ pub(crate) enum Standing {
         /// name is another approver's.
         sessions: Vec<String>,
     },
-    /// A judgement against the node is in force: a decline on its current
-    /// content under format 1, a hold under format 2.
+    /// A judgement against the node is in force: a hold.
     Stopped {
         /// Who stops it, sorted and deduplicated.
         by: Vec<String>,
@@ -279,8 +159,7 @@ pub(crate) enum Standing {
         ended_by: EndedBy,
         /// The node's `until:`, when it has expired as well: a hold stops a
         /// node whatever its deadline, and once the hold is released no
-        /// approval of the node would count. `None` under format 1, where a
-        /// decline is read before the deadline and that is all there is.
+        /// approval of the node would count.
         expired: Option<String>,
     },
     /// The node's `until:` has expired; no approval counts any more.
@@ -291,69 +170,12 @@ pub(crate) enum Standing {
     Missing,
 }
 
-/// The rule of format 1: [`approval_status`] over v1 records.
-struct V1Rule<'a> {
-    records: &'a [Record],
-    phases: &'a PhaseOrder,
-}
-
-impl Rule for V1Rule<'_> {
-    fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError> {
-        let approvers = |records: &[&Record]| {
-            let mut names: Vec<String> = records
-                .iter()
-                .map(|record| record.approver().to_owned())
-                .collect();
-            names.sort_unstable();
-            names.dedup();
-            names
-        };
-        Ok(
-            match approval_status(self.records, node, hash, self.phases)? {
-                // A v1 record is of the approver it names.
-                ApprovalStatus::Satisfied { approvals } => Standing::Satisfied {
-                    approvers: approvers(&approvals),
-                    sessions: approvers(&approvals),
-                },
-                ApprovalStatus::Declined { declines } => Standing::Stopped {
-                    by: approvers(&declines),
-                    reasons: declines
-                        .iter()
-                        .map(|decline| BlameReason::Declined {
-                            by: decline.approver().to_owned(),
-                            comment: decline
-                                .comment()
-                                .expect("a decline record carries a comment")
-                                .to_owned(),
-                        })
-                        .collect(),
-                    ended_by: EndedBy::EditOrRetraction,
-                    expired: None,
-                },
-                ApprovalStatus::Expired { until } => Standing::Expired { until },
-                ApprovalStatus::Stale { approvers } => Standing::Stale { approvers },
-                ApprovalStatus::Missing => Standing::Missing,
-            },
-        )
-    }
-
-    fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool {
-        self.records.iter().any(|record| {
-            record.approver() == reviewer
-                && record.target().kind() == node.mode
-                && record.target().id() == node.id
-                && record.view_hash() == hash
-        })
-    }
-}
-
-/// The rule the records of a project are counted by, which follows the
-/// version of the records, and so the format of the project.
+/// The rule the records of a project are counted by.
 ///
 /// # Errors
 ///
-/// Returns an [`EvalError`] when the rule of format 2 cannot be prepared: a
-/// hand-built view that cannot be hashed.
+/// Returns an [`EvalError`] when the rule cannot be prepared: a hand-built
+/// view that cannot be hashed.
 pub(crate) fn rule_of<'a>(
     view: &'a ArgumentView,
     phases: &'a PhaseOrder,
@@ -361,7 +183,6 @@ pub(crate) fn rule_of<'a>(
     evidence: &EvidenceSet,
 ) -> Result<Box<dyn Rule + 'a>, EvalError> {
     Ok(match records {
-        Records::V1(records) => Box::new(V1Rule { records, phases }),
         Records::V2(records) => Box::new(Counting::new(view, records, evidence, phases)?),
     })
 }
@@ -404,8 +225,6 @@ pub enum BlameReason {
     /// A hold that has not been released is in force on the node. `target`
     /// is where the hold was addressed, `<kind>:<id>`, which is another node
     /// when the hold reached this one through what it was placed on.
-    ///
-    /// Only a project of format 2 has holds.
     OnHold {
         by: String,
         comment: String,
@@ -416,8 +235,6 @@ pub enum BlameReason {
     /// The node is a counterclaim that nothing can defeat as the argument
     /// is written: it lists nothing, and no evidence it rests on fails. It
     /// stands, and stops the node it hangs from, whatever is recorded on it.
-    ///
-    /// Only a project of format 2 has counterclaims.
     DefeaterStanding,
     /// No loaded test evidence provides the bind's `test:` reference, in a
     /// project that imports test evidence.
@@ -535,8 +352,7 @@ pub struct Evaluation {
     pub nodes: Vec<NodeStatus>,
     /// Every node failing through its own cause, in the same order.
     pub blame: Vec<Blame>,
-    /// Every hold that has not been released, in record order. Always empty
-    /// for a project of format 1, which has no holds.
+    /// Every hold that has not been released, in record order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub holds: Vec<HoldStanding>,
 }
@@ -579,41 +395,21 @@ pub enum EvalError {
     Cycle,
 }
 
-/// Evaluates a whole argument against its records and phase order.
+/// Evaluates a whole argument against the records of its project, by the
+/// rule of [`crate::counting`], under which an approval is matched by kind
+/// and hash and a hold is in force until it is released.
 ///
-/// Nodes are judged leaves first, so every parent reads settled child
-/// verdicts. The result carries every node's verdict and the blame list; the
-/// caller decides how bad a verdict is (the CLI maps a non-clean evaluation to
-/// a non-zero exit status).
+/// Nodes are judged leaves first, so every parent reads settled verdicts.
+/// The result carries every node's verdict and the blame list; the caller
+/// decides how bad a verdict is (the CLI maps a non-clean evaluation to a
+/// non-zero exit status).
 ///
 /// # Errors
 ///
 /// Returns an [`EvalError`] when the current phase or a node's `until:` phase
 /// is not in the declared order, when the view is not a DAG, or when a
-/// hand-built view names a child it does not define. A view projected from a
+/// hand-built view names a node it does not define. A view projected from a
 /// checked project only trips the phase errors.
-pub fn evaluate(
-    view: &ArgumentView,
-    phases: &PhasesSection,
-    records: &[Record],
-    evidence: &EvidenceSet,
-) -> Result<Evaluation, EvalError> {
-    let order = PhaseOrder::new(phases)?;
-    let rule = V1Rule {
-        records,
-        phases: &order,
-    };
-    evaluate_by(view, &order, evidence, &rule)
-}
-
-/// Evaluates a whole argument against the records of its project, by the
-/// rule of the project's format: [`evaluate`] for v1 records; for v2 records
-/// the rule of [`crate::counting`], under which an approval is matched by kind and
-/// hash and a hold is in force until it is released.
-///
-/// # Errors
-///
-/// As [`evaluate`].
 pub fn evaluate_records(
     view: &ArgumentView,
     phases: &PhasesSection,
@@ -726,7 +522,6 @@ fn listed(node: &ViewNode) -> impl Iterator<Item = &str> {
 /// else a bind comes to rest on enters the same way.
 ///
 /// A node on neither side — no objective reaches it — is judged as a claim.
-/// So is every node of a project of format 1, which has no con side.
 fn good_state(side: Option<Side>, own: Own, listed: &[bool]) -> (bool, Vec<BlameReason>) {
     let mut reasons = own.reasons;
     let condition = if side == Some(Side::Con) {
@@ -892,7 +687,7 @@ fn judge_bind(
         EvidenceKind::Veriq => None,
         EvidenceKind::Test => evidence.get(&reference.target),
     };
-    if delivered.is_none() && view.format == Format::V2 {
+    if delivered.is_none() {
         return without_evidence(view, node, reference, evidence, rule);
     }
     match reference.kind {
@@ -1037,7 +832,8 @@ mod tests {
     use super::*;
 
     use crate::graph::EdgeKind;
-    use crate::record::{RecordFields, Target};
+    use crate::record::Target;
+    use crate::record::v2::{Frontend, Label, Record, RecordFields};
     use crate::view::{Deadline, Evidence, EvidenceKind, NodeComments, ViewEdge};
 
     fn phases(current: &str) -> PhasesSection {
@@ -1064,7 +860,7 @@ mod tests {
             deadline: None,
             children: children.iter().map(|&child| child.to_owned()).collect(),
             defeaters: Vec::new(),
-            side: None,
+            side: Some(Side::Pro),
             comments: NodeComments::default(),
         }
     }
@@ -1095,7 +891,7 @@ mod tests {
             nodes,
             edges,
             roots,
-            format: crate::manifest::Format::V1,
+            format: crate::manifest::Format::V2,
         }
     }
 
@@ -1107,26 +903,50 @@ mod tests {
             .view_hash()
     }
 
-    fn fields(kind: Mode, id: &str, hash: ViewHash, approver: &str) -> RecordFields {
-        RecordFields {
+    fn record(
+        kind: Mode,
+        id: &str,
+        hash: ViewHash,
+        approver: &str,
+        label: Label,
+        comment: Option<&str>,
+    ) -> Record {
+        Record::new(RecordFields {
             target: Target::new(kind, id).expect("a valid target"),
             view_hash: hash,
+            side: Side::Pro,
+            label,
+            comment: comment.map(str::to_owned),
+            re: None,
+            ancestors: Vec::new(),
+            tags: Vec::new(),
             approver: approver.to_owned(),
-            key_id: format!("{approver}-2026"),
             timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
             phase: "M1".to_owned(),
             until: None,
             policy_hash: None,
-        }
+            frontend: Frontend::Review,
+            signature: None,
+        })
+        .expect("a valid record")
     }
 
     fn approve(kind: Mode, id: &str, hash: ViewHash, approver: &str) -> Record {
-        Record::approve(fields(kind, id, hash, approver), None).expect("a valid record")
+        record(kind, id, hash, approver, Label::Accept, None)
     }
 
-    fn decline(kind: Mode, id: &str, hash: ViewHash, approver: &str, comment: &str) -> Record {
-        Record::decline(fields(kind, id, hash, approver), comment.to_owned())
-            .expect("a valid record")
+    fn hold(kind: Mode, id: &str, hash: ViewHash, approver: &str, comment: &str) -> Record {
+        record(kind, id, hash, approver, Label::Hold, Some(comment))
+    }
+
+    /// Evaluates `view` against `records`.
+    fn evaluate(
+        view: &ArgumentView,
+        phases: &PhasesSection,
+        records: &[Record],
+        evidence: &EvidenceSet,
+    ) -> Result<Evaluation, EvalError> {
+        evaluate_records(view, phases, &Records::V2(records.to_vec()), evidence)
     }
 
     /// objective root → structure branch → fiat leaf.
@@ -1224,58 +1044,6 @@ mod tests {
                 approvers: vec!["iwata".to_owned()],
             }]));
         assert_eq!(established_ids(&evaluation), Vec::<&str>::new());
-    }
-
-    #[test]
-    fn a_decline_vetoes_however_many_approvals_exist() {
-        // Arrange: two approvals and one decline, all on the current hash.
-        let view = chain();
-        let leaf_hash = hash_of(&view, "leaf");
-        let mut records = approve_all(&view);
-        records.push(approve(Mode::Fiat, "leaf", leaf_hash, "tanaka"));
-        records.push(decline(
-            Mode::Fiat,
-            "leaf",
-            leaf_hash,
-            "sato",
-            "the margin math is wrong",
-        ));
-
-        // Act
-        let evaluation = evaluate(&view, &phases("M1"), &records, &EvidenceSet::default())
-            .expect("evaluation runs");
-
-        // Assert
-        assert_eq!(blamed_ids(&evaluation), ["leaf"]);
-        assert_eq!(
-            evaluation.blame[0].reasons,
-            [BlameReason::Declined {
-                by: "sato".to_owned(),
-                comment: "the margin math is wrong".to_owned(),
-            }]
-        );
-    }
-
-    #[test]
-    fn a_decline_on_an_earlier_version_does_not_veto() {
-        // Arrange: the decline is bound to a hash the argument no longer has.
-        let view = chain();
-        let mut records = approve_all(&view);
-        let old_hash = LocalView::fiat("an earlier wording", None).view_hash();
-        records.push(decline(
-            Mode::Fiat,
-            "leaf",
-            old_hash,
-            "sato",
-            "objection to the earlier wording",
-        ));
-
-        // Act
-        let evaluation = evaluate(&view, &phases("M1"), &records, &EvidenceSet::default())
-            .expect("evaluation runs");
-
-        // Assert: a stale decline is simply not counted.
-        assert!(evaluation.is_clean());
     }
 
     #[test]
@@ -1408,42 +1176,6 @@ mod tests {
     }
 
     #[test]
-    fn a_declined_node_reports_the_veto_over_its_expiry() {
-        // Arrange: the node is both declined and expired; the veto order puts
-        // the decline first, so the accountable objection is what surfaces.
-        let mut nodes = vec![
-            node("leaf", Mode::Fiat, "holds until the freeze", &[]),
-            node("root", Mode::Objective, "the root claim", &["leaf"]),
-        ];
-        nodes[0].deadline = Some(Deadline {
-            until: "M2".to_owned(),
-            promote: None,
-        });
-        let view = view(nodes);
-        let mut records = approve_all(&view);
-        records.push(decline(
-            Mode::Fiat,
-            "leaf",
-            hash_of(&view, "leaf"),
-            "sato",
-            "the assumption no longer holds",
-        ));
-
-        // Act
-        let evaluation = evaluate(&view, &phases("M3"), &records, &EvidenceSet::default())
-            .expect("evaluation runs");
-
-        // Assert
-        assert_eq!(
-            evaluation.blame[0].reasons,
-            [BlameReason::Declined {
-                by: "sato".to_owned(),
-                comment: "the assumption no longer holds".to_owned(),
-            }]
-        );
-    }
-
-    #[test]
     fn a_test_bind_without_evidence_is_still_judged_against_its_deadline() {
         // Arrange: the bind's evidence has not been delivered, and its
         // `until:` is already behind the project.
@@ -1566,58 +1298,4 @@ mod tests {
         );
     }
 
-    #[test]
-    fn satisfied_status_returns_the_approvals_that_count() {
-        // Arrange
-        let view = chain();
-        let leaf_hash = hash_of(&view, "leaf");
-        let records = vec![
-            approve(Mode::Fiat, "leaf", leaf_hash, "iwata"),
-            approve(Mode::Fiat, "leaf", leaf_hash, "tanaka"),
-        ];
-        let order = PhaseOrder::new(&phases("M1")).expect("a valid section");
-        let leaf = view.node("leaf").expect("the fixture defines leaf");
-
-        // Act
-        let status =
-            approval_status(&records, leaf, leaf_hash, &order).expect("the status resolves");
-
-        // Assert: the shared validity function hands the queue every record
-        // that counts, in record order.
-        let ApprovalStatus::Satisfied { approvals } = status else {
-            panic!("expected Satisfied, got {status:?}");
-        };
-        let approvers: Vec<&str> = approvals
-            .iter()
-            .map(|approval| approval.approver())
-            .collect();
-        assert_eq!(approvers, ["iwata", "tanaka"]);
-    }
-
-    #[test]
-    fn stale_approvers_are_sorted_and_deduplicated() {
-        // Arrange: the same approver endorsed two earlier versions.
-        let view = chain();
-        let old_one = LocalView::fiat("first wording", None).view_hash();
-        let old_two = LocalView::fiat("second wording", None).view_hash();
-        let records = vec![
-            approve(Mode::Fiat, "leaf", old_one, "tanaka"),
-            approve(Mode::Fiat, "leaf", old_two, "iwata"),
-            approve(Mode::Fiat, "leaf", old_two, "tanaka"),
-        ];
-        let order = PhaseOrder::new(&phases("M1")).expect("a valid section");
-        let leaf = view.node("leaf").expect("the fixture defines leaf");
-
-        // Act
-        let status = approval_status(&records, leaf, hash_of(&view, "leaf"), &order)
-            .expect("the status resolves");
-
-        // Assert
-        assert_eq!(
-            status,
-            ApprovalStatus::Stale {
-                approvers: vec!["iwata".to_owned(), "tanaka".to_owned()],
-            }
-        );
-    }
 }
