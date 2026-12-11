@@ -392,9 +392,17 @@ mod tests {
         let content = LocalContent::of(&view, &view.nodes[0]);
         let json = serde_json::to_value(&content).expect("serializes");
 
-        // Assert: as `children` is.
+        // Assert: the key is there, and `null`, as for `children`.
         assert_eq!(content.defeaters, None);
-        assert_eq!(json["defeaters"], serde_json::Value::Null, "{json}");
-        assert!(json.get("children").is_some(), "{json}");
+        assert_eq!(
+            json.get("defeaters"),
+            Some(&serde_json::Value::Null),
+            "{json}"
+        );
+        assert_eq!(
+            json.get("children"),
+            Some(&serde_json::Value::Null),
+            "{json}"
+        );
     }
 }
