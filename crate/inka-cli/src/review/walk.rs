@@ -440,7 +440,7 @@ pub(super) fn started(
 ///
 /// Returns what is wrong with the record store of a project of format 2
 /// when its records do not read.
-pub fn uncovered(project_dir: &Path) -> Result<Vec<core_review::Uncovered>, String> {
+pub fn uncovered(project_dir: &Path) -> Result<Vec<Uncovered>, String> {
     let Ok(argument) = inka_core::argument::load_argument(project_dir) else {
         return Ok(Vec::new());
     };
@@ -448,14 +448,53 @@ pub fn uncovered(project_dir: &Path) -> Result<Vec<core_review::Uncovered>, Stri
     if format == Format::V1 {
         return Ok(Vec::new());
     }
-    match records::load(&records::store_dir(project_dir, format), format) {
-        Ok(Records::V2(recorded)) => Ok(core_review::uncovered(
-            &argument.view,
-            &argument.evidence,
-            &recorded,
-        )),
+    let store = records::store_dir(project_dir, format);
+    match records::load(&store, format) {
+        Ok(Records::V2(recorded)) => {
+            Ok(
+                core_review::uncovered(&argument.view, &argument.evidence, &recorded)
+                    .into_iter()
+                    .map(|gap| {
+                        let text_not_stored = gap.held_text.is_some_and(|(_, hash)| {
+                            records::load_view_with(&store, hash, &inka_core::storage::DiskText)
+                                .ok()
+                                .flatten()
+                                .is_none()
+                        });
+                        Uncovered {
+                            gap,
+                            text_not_stored,
+                        }
+                    })
+                    .collect(),
+            )
+        }
         Ok(Records::V1(_)) => Ok(Vec::new()),
         Err(error) => Err(error.to_string()),
+    }
+}
+
+/// A place a hold stands on and does not reach, as the command line says
+/// it.
+#[derive(Debug, Clone)]
+pub struct Uncovered {
+    pub gap: core_review::Uncovered,
+    /// No session can cover it: the holds stand on the node by its id, and
+    /// the stored view of their text is not in the store.
+    pub text_not_stored: bool,
+}
+
+impl Uncovered {
+    /// What is to be done about it: what a session does, or, where no
+    /// session can, what a person can.
+    #[must_use]
+    pub fn remedy(&self) -> &'static str {
+        if self.text_not_stored {
+            "no hold names it there, and the text it was placed on is not stored; restore that \
+             stored view, or release the hold"
+        } else {
+            "no hold names it there; start `inka review` to cover it"
+        }
     }
 }
 

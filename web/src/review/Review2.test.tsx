@@ -1207,9 +1207,42 @@ describe('the review of a project of format 2', () => {
     expect(screen.queryAllByRole('note', { name: 'Places a hold does not reach' })).toHaveLength(1)
   })
 
+  test('says which places no session can cover, and does not promise to cover them', () => {
+    const page = format2()
+    page.uncovered = [
+      { hold: 'sha256:aa', node: 'fiat:twin', listers: ['structure:right'] },
+      { hold: 'sha256:bb', node: 'fiat:leaf', listers: ['structure:right'], text_not_stored: true },
+    ]
+    renderAt('/review/leaf', page, false)
+
+    const note = screen.getByRole('note', { name: 'Places a hold does not reach' })
+    // The session covers the one it can: "it", not "them".
+    expect(note).toHaveTextContent('covers it with a hold of its own when it starts.')
+    expect(note).toHaveTextContent(
+      'No session can cover a place marked “text not stored”: the text its hold was placed on is not in the store. ' +
+        'Restore that stored view, or release the hold.',
+    )
+    expect(note).toHaveTextContent('hold sha256:aa does not cover fiat:twin under structure:right')
+    expect(note).not.toHaveTextContent('structure:right (text not stored) hold sha256:aa')
+    expect(note).toHaveTextContent('hold sha256:bb does not cover fiat:leaf under structure:right (text not stored)')
+  })
+
+  test('promises no session when no place can be covered by one', () => {
+    const page = format2()
+    page.uncovered = [{ hold: 'sha256:bb', node: 'fiat:leaf', listers: ['structure:right'], text_not_stored: true }]
+    renderAt('/review/leaf', page, false)
+
+    const note = screen.getByRole('note', { name: 'Places a hold does not reach' })
+    expect(note).toHaveTextContent('A hold does not reach a place its text stands. No session can cover')
+    expect(note).not.toHaveTextContent('covers it')
+  })
+
   test.each(PAYLOADS)('shows %s as text in the places a hold does not reach', (_name, payload) => {
     const page = format2()
-    page.uncovered = [{ hold: payload, node: payload, listers: [payload, payload] }]
+    page.uncovered = [
+      { hold: payload, node: payload, listers: [payload, payload] },
+      { hold: payload, node: payload, listers: [payload], text_not_stored: true },
+    ]
     renderAt('/review/leaf', page, false)
 
     const note = screen.getByRole('note', { name: 'Places a hold does not reach' })

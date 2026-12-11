@@ -508,6 +508,10 @@ pub struct Uncovered {
     /// The nodes that list it and that no unreleased hold of its text
     /// names, as `<kind>:<id>`, in the order of the view's edges.
     pub listers: Vec<String>,
+    /// The kind and view hash of the holds whose place it is, when they are
+    /// not the node's own: holds that stand on the node by its id, its text
+    /// having changed since. `None` for holds of the node's own text.
+    pub held_text: Option<(Mode, ViewHash)>,
 }
 
 /// The places an unreleased hold stands by its text and does not reach, in
@@ -558,41 +562,90 @@ pub fn uncovered(
             continue;
         };
         let hash = local.view_hash();
-        let of_text: Vec<&&Record> = unreleased
+        // The holds of the node's own text: a twin, or the node listed
+        // somewhere new. A place is asked about unless every one of them
+        // fails the overall result.
+        let of_text: Vec<&Record> = unreleased
             .iter()
+            .copied()
             .filter(|hold| hold.target().kind() == node.mode && hold.view_hash() == hash)
             .collect();
-        let Some(first) = of_text.first() else {
-            continue;
-        };
-        if of_text.iter().all(|hold| place(hold, &current).fails()) {
-            continue;
+        let standing: Vec<&Record> = of_text
+            .iter()
+            .copied()
+            .filter(|hold| !place(hold, &current).fails())
+            .collect();
+        if !standing.is_empty() {
+            found.extend(place_of(view, node, &of_text, of_text[0], None));
         }
-        let names = |lister: &str| {
-            of_text
-                .iter()
-                .any(|hold| names_lister(hold, lister, &node.id))
-        };
-        let mut listers: Vec<String> = Vec::new();
-        for edge in view.edges.iter().filter(|edge| edge.child == node.id) {
-            let Some(lister) = view.node(&edge.parent) else {
-                continue;
-            };
-            let target = format!("{}:{}", lister.mode.name(), lister.id);
-            if !names(&lister.id) && !listers.contains(&target) {
-                listers.push(target);
+        // The holds that stand on the node by its id, its text having
+        // changed since, one text at a time in record order: only a hold of
+        // that text and for the node names a place of it. Each hold is
+        // judged on its own: one that fails the overall result is not asked
+        // about.
+        let by_id: Vec<&Record> = unreleased
+            .iter()
+            .copied()
+            .filter(|hold| {
+                !(hold.target().kind() == node.mode && hold.view_hash() == hash)
+                    && held_nodes(hold).contains(node.id.as_str())
+            })
+            .collect();
+        let mut texts: Vec<(Mode, ViewHash)> = Vec::new();
+        for hold in &by_id {
+            let text = (hold.target().kind(), hold.view_hash());
+            if !texts.contains(&text) {
+                texts.push(text);
             }
         }
-        if !listers.is_empty() {
-            found.push(Uncovered {
-                hold: first.id(),
-                kind: node.mode,
-                node: node.id.clone(),
-                listers,
-            });
+        for text in texts {
+            let of_it: Vec<&Record> = by_id
+                .iter()
+                .copied()
+                .filter(|hold| (hold.target().kind(), hold.view_hash()) == text)
+                .collect();
+            let Some(first) = of_it
+                .iter()
+                .copied()
+                .find(|hold| !place(hold, &current).fails())
+            else {
+                continue;
+            };
+            found.extend(place_of(view, node, &of_it, first, Some(text)));
         }
     }
     found
+}
+
+/// The listers of `node` that none of `holds` names, as an [`Uncovered`]
+/// naming `first`; `None` when every lister is named.
+fn place_of(
+    view: &ArgumentView,
+    node: &ViewNode,
+    holds: &[&Record],
+    first: &Record,
+    held_text: Option<(Mode, ViewHash)>,
+) -> Option<Uncovered> {
+    let mut listers: Vec<String> = Vec::new();
+    for edge in view.edges.iter().filter(|edge| edge.child == node.id) {
+        let Some(lister) = view.node(&edge.parent) else {
+            continue;
+        };
+        let target = format!("{}:{}", lister.mode.name(), lister.id);
+        let named = holds
+            .iter()
+            .any(|hold| names_lister(hold, &lister.id, &node.id));
+        if !named && !listers.contains(&target) {
+            listers.push(target);
+        }
+    }
+    (!listers.is_empty()).then(|| Uncovered {
+        hold: first.id(),
+        kind: node.mode,
+        node: node.id.clone(),
+        listers,
+        held_text,
+    })
 }
 
 /// Whether `hold` names the place of `node`, a node of its text, under
@@ -1067,10 +1120,26 @@ impl<S> State<'_, S> {
     #[allow(clippy::type_complexity)]
     fn coverings(
         &self,
+        stored: &dyn Fn(ViewHash) -> Option<crate::hash::StoredView>,
     ) -> Result<(Vec<(ViewHash, crate::hash::StoredView)>, Vec<Record>), DecideError> {
         let mut views = Vec::new();
         let mut written: Vec<Record> = Vec::new();
         for gap in uncovered(self.view, self.evidence, &self.existing) {
+            if let Some(text) = gap.held_text {
+                // A hold that stands on the node by its id: the hold that
+                // covers it carries the text of the holds it covers, whose
+                // stored view is beside their records. Without that view
+                // nothing is written, and the place stays to be told of.
+                let Some(view) = stored(text.1) else {
+                    continue;
+                };
+                let record = self.by_id(&gap, text)?;
+                if !views.iter().any(|(hash, _)| *hash == text.1) {
+                    views.push((text.1, view));
+                }
+                written.push(record);
+                continue;
+            }
             // The hold records the ancestry of every node of its text, not
             // only the twin's: it is for each of them, and reaches each of
             // their listers, so that a release of the hold it covers leaves
@@ -1104,6 +1173,40 @@ impl<S> State<'_, S> {
             written.push(record);
         }
         Ok((views, written))
+    }
+
+    /// The hold that covers `gap`, a place of holds that stand on its node
+    /// by its id, of `text`: addressed to the node, with that text, and
+    /// with the ancestry of the node and of every node of that text, so
+    /// that it is for each of them and reaches every lister at once.
+    fn by_id(&self, gap: &Uncovered, text: (Mode, ViewHash)) -> Result<Record, DecideError> {
+        let node = self.node(&gap.node)?;
+        let side = node.side.ok_or_else(|| DecideError::NoSide {
+            id: node.id.clone(),
+        })?;
+        let of_text: Vec<&str> = self
+            .view
+            .nodes
+            .iter()
+            .filter(|other| other.mode == text.0 && other.id != node.id)
+            .filter(|other| {
+                current_local(self.view, other, self.evidence)
+                    .is_ok_and(|local| local.view_hash() == text.1)
+            })
+            .map(|other| other.id.as_str())
+            .collect();
+        let record = self.candidate(Said {
+            target: Target::new(text.0, &node.id)?,
+            view_hash: text.1,
+            side,
+            label: Label::Hold,
+            comment: Some(covers(gap)),
+            re: None,
+            ancestors: ancestors_of(self.view, &[&[node.id.as_str()], &of_text[..]].concat()),
+            tags: node.tags.clone(),
+        })?;
+        self.says_why(&record)?;
+        Ok(record)
     }
 
     /// The hold a session places on each defeater that is not registered,
@@ -1412,7 +1515,11 @@ pub fn apply<S: Storage>(
             (views, written)
         }
         Operation::Cover => {
-            let (views, written) = state.coverings()?;
+            let (views, written) = state.coverings(&|hash| {
+                records::load_view_with(store, hash, reviewer.storage)
+                    .ok()
+                    .flatten()
+            })?;
             if written.is_empty() {
                 return Ok(written);
             }

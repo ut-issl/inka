@@ -142,7 +142,8 @@
   書かない。`--as` を付けて起動した `inka serve` はセッションであり、起動時に、アドレスを確保してから
   登録する。待ち受けられなかったサーバーは何も登録しない。read-only で起動した `inka serve` は何も書かず、
   登録されていない defeater を警告する。
-- セッションは、登録のあとで、hold が文面によって適用されていながら届いていない場所を覆う(`spec.md` の
+- セッションは、登録のあとで、hold が文面によって(あるいは編集のあとに id によって)適用されていながら
+  届いていない場所を覆う(`spec.md` の
   「記録」)。そのノードに、セッションの承認者の hold を、コメント `covers <hold> on <lister>` を付けて書き、
   それぞれについて 1 行を出力する。
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`
@@ -153,6 +154,12 @@
 - `inka check` は、そのような場所ごとにエラーにし、それを示す。
   `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
   `inka review` to cover it `` である。
+- id によってノードに適用されている hold の場所で、その文面が保存されていないものは、どのセッションも
+  覆えない(`spec.md` の「記録」)。`inka check` は、代わりに人ができることを示す。
+  `` hold sha256:… does not cover `fiat:leaf` under `structure:right`: no hold names it there, and the text it
+  was placed on is not stored; restore that stored view, or release the hold `` である。read-only の
+  サーバーも同じ言葉で警告する。先頭に `warning:` を付け、ノードと並べているノードをバッククォートで
+  囲まず、セッションが覆うとは言わない。
 - `inka check` は、登録されていない defeater をエラーにし、その名前を示す。
   `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it `` である。
   レコードが読めないときは、どの defeater が登録されているかがわからない。その場合、check は、ストアの

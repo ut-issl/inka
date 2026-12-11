@@ -168,12 +168,17 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
   起動したことを 1 文で示す。
 - どの hold にも登録されていないソースの defeater を、何が登録するか(開始時のレビューセッション)とともに
   ページに示す。
-- hold が文面によって適用されていながら届いていない場所(`spec.md` の「記録」)も、何がそれを覆うか
-  (開始時のレビューセッション、または `--as` を付けた `inka serve`)とともに、ノードごとに 1 行で
-  ページに示す。1 行は `hold <id> does not cover <kind>:<id> under <kind>:<id>` である。ノードを並べている
+- hold が文面によって(あるいは編集のあとに id によって)適用されていながら届いていない場所(`spec.md` の
+  「記録」)も、何がそれを覆うか(開始時のレビューセッション、または `--as` を付けた `inka serve`)と
+  ともに、ノードと文面ごとに 1 行でページに示す。1 行は `hold <id> does not cover <kind>:<id> under <kind>:<id>` である。ノードを並べている
   2 つのノードのどちらにも hold が届いていないときは、2 つを同じ行にコンマで区切って示す。
   `hold <id> does not cover fiat:twin under structure:a, structure:b` である。read-only のサーバーは
   示すだけで、覆わない。
+- id によってノードに適用されている hold の場所で、その文面が保存されていないものは、どのセッションも
+  覆えない(`spec.md` の「記録」)。その行の末尾には `(text not stored)` を付け、notice は、セッションが
+  覆うとは言わずに、そのことを示す。`No session can cover a place marked “text not stored”: the text its hold
+  was placed on is not in the store. Restore that stored view, or release the hold.` である。セッションが
+  覆うと言うのは、覆える場所があるときだけである。
 
 ### 全体の結果を不合格にしている hold を最初に表示する
 

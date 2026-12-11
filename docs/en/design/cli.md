@@ -138,8 +138,8 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   `inka serve` started with `--as` is a session and registers as it starts, once it has its address: a
   server that cannot listen registers nothing. Started read-only it writes nothing and warns of the
   defeaters that are not registered.
-- After the registrations, a session covers each place a hold stands on by its text and does not reach
-  (`spec.md`, Recording): a hold on the node, under the approver of the session, with the comment
+- After the registrations, a session covers each place a hold stands on, by its text or by its id after an
+  edit, and does not reach (`spec.md`, Recording): a hold on the node, under the approver of the session, with the comment
   `covers <hold> on <lister>`, and a line for each:
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`.
   All of them are written together or not at all, and a session started again writes nothing more.
@@ -149,6 +149,12 @@ a project of format 2. A record made in it has the `frontend` value `review`.
 - `inka check` fails on each such place and names it:
   `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
   `inka review` to cover it ``.
+- A place of holds that stand on a node by its id, whose text is not stored, is one no session can cover
+  (`spec.md`, Recording). `inka check` says what a person can do instead:
+  `` hold sha256:… does not cover `fiat:leaf` under `structure:right`: no hold names it there, and the text it
+  was placed on is not stored; restore that stored view, or release the hold ``. A read-only server warns of it
+  in the same words, with `warning:` in front and the node and lister without backquotes, and does not say that
+  a session would cover it.
 - `inka check` fails on a defeater that is not registered and names it:
   `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it ``. When the
   records do not read, which defeaters they register is not known: the check fails with what is wrong with

@@ -25,20 +25,21 @@ pub enum Outcome {
     Failed,
 }
 
-/// The error on a place a hold stands by its text and does not reach.
-fn uncovered_line(gap: &inka_core::review::Uncovered) -> String {
+/// The error on a place a hold stands on and does not reach.
+fn uncovered_line(place: &crate::review::Uncovered) -> String {
+    let gap = &place.gap;
     let under: Vec<String> = gap
         .listers
         .iter()
         .map(|lister| format!("`{lister}`"))
         .collect();
     format!(
-        "hold {} does not cover `{}:{}` under {}: no hold names it there; start `inka review` \
-         to cover it",
+        "hold {} does not cover `{}:{}` under {}: {}",
         gap.hold,
         gap.kind.name(),
         gap.node,
-        under.join(", ")
+        under.join(", "),
+        place.remedy()
     )
 }
 

@@ -18,4 +18,10 @@ node: string,
  * The nodes that list it and that no unreleased hold of its text
  * names, each `<kind>:<id>`.
  */
-listers: Array<string>, };
+listers: Array<string>,
+/**
+ * No session can cover it: the holds stand on the node by its id, and
+ * the stored view of the text they hold is not in the store. Left out
+ * of the JSON when a session can.
+ */
+text_not_stored?: boolean, };

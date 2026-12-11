@@ -517,6 +517,24 @@ UI alike.
   unreleased hold of its text fails the overall result: such a hold is
   released, reattached or abstained on first. `check` fails on a place that
   is not covered.
+- A hold also stands on a node by its id after the node's text has changed,
+  and the node can then be moved under another lister that no record of the
+  hold names. Such a place is found and covered in the same way, one text of
+  the holds at a time. It is covered when an unreleased hold of that kind and
+  view hash, for that node, records the edge from the lister to a node the
+  hold is for — the node itself, or another node of that text: the climb
+  from that node reaches the lister, and the hold is in force there as soon
+  as the lister lists no node the hold stands on. A hold of another text,
+  such as the node's text now, covers nothing for it.
+  The hold that covers it is the session approver's, addressed to the node
+  with the text of the holds it covers — their stored local view — and the
+  ancestry of the node and of every node of that text. Its comment names the
+  earliest of those holds, as above. When the stored view of that text is
+  not in the store, nothing is written, and the place is still told of;
+  `check`, the page and a read-only server say that no session can cover it,
+  and that restoring that stored view or releasing the hold ends it. Each
+  hold is judged on its own: one that fails the overall result is not asked
+  about.
 - A hold ends only by a release that refers to it. An accept, a resolved, an
   abstain or a new hold does not end a hold, even from the approver who placed
   it. Who may release is decided by policy; with no policy, anyone may. A
