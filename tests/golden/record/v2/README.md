@@ -18,5 +18,4 @@ program other than inka, so the replay holds the implementation to that text.
 `release.toml` and `abstain-on-a-hold.toml` refer to the hold of `hold.toml`
 by its identifier, and `accept-signed.toml` and `accept-signed-renewed.toml`
 are one record under two certificates. The approver of `accept-by-email.toml`
-is an email address. `dismiss.toml` is a dismissal, on the hash a bind has while
-its evidence is not imported (`hash/v2/bind-without-test-evidence.toml`).
+is an email address.

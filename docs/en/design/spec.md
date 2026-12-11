@@ -350,7 +350,11 @@ Limits:
     field followed by the kind of the reference (`test` or `veriq`) and the
     reference string, each as a field. An interface hash is never empty, so
     the two forms never give the same bytes, and the bind has another hash
-    once its evidence is imported.
+    once its evidence is imported. The vectors
+    `tests/golden/hash/v2/bind-without-test-evidence.toml` and
+    `bind-without-veriq-evidence.toml` fix this form, with the reference
+    under `[evidence]` in place of `interface_hash`, and
+    `tests/golden/record/v2/dismiss.toml` is a `dismiss` on the first.
 - Excluded from hashes: IDs, tags, file comments, the `test:` / `veriq:`
   reference string of a bind whose evidence is imported, and the side of the
   node. Included: deadline annotations and every

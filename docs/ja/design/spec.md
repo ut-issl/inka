@@ -281,7 +281,9 @@ fiat <id> {
     フィールドにしたものである。取り込まれていないときは、空のフィールドに続けて、参照の種類
     (`test` か `veriq`)と参照文字列を、それぞれフィールドとして並べたものである。interface hash が
     空になることはないので、2 つの形が同じバイト列になることはない。証拠が取り込まれると、bind の
-    ハッシュは変わる。
+    ハッシュは変わる。この形は、ベクタ `tests/golden/hash/v2/bind-without-test-evidence.toml` と
+    `bind-without-veriq-evidence.toml` が固定する。どちらも、`interface_hash` の代わりに
+    `[evidence]` の下に参照を持つ。`tests/golden/record/v2/dismiss.toml` は、前者への `dismiss` である。
 - ハッシュ非包含: ID、タグ、ファイルコメント、証拠が取り込まれている bind の `test:` / `veriq:` の
   参照文字列、ノードの立場。
   包含: 期限注釈とそれ以外のすべてのコメント。値展開は正規化・ハッシュの前段 — ハッシュは
