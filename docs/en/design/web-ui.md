@@ -128,6 +128,12 @@ The local view is the unit both surfaces present a node in. It is what an approv
 - Rendering never hides or alters contract content. Raw HTML in a description is shown as text, not
   interpreted. No remote resource is loaded: an image is shown as its alternative text and destination, and a
   link shows where it leads.
+- A reference to a term, a figure or a table (`spec.md`, Terms, figures and tables) is rendered as its display
+  name, linked to the item; pointing at it previews the item. The local view of a target shows the items it refers
+  to, and a page lists every item with the nodes that refer to it. The image of a figure is a file of the project,
+  not a remote resource: it is served from the project — by `inka serve`, or read from the repository by the Web
+  UI opened directly in a browser — with the media type of its kind, and shown only as an image element, so an
+  SVG can run no script.
 - The description's source — the interpolated, normalized text the hash is computed from — is one control away
   from its rendering. Rendering is for reading: every word of the description is on screen in it, but Markdown
   folds whitespace and line breaks, and those are contract content too. The source is where they are inspected,

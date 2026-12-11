@@ -66,7 +66,8 @@ itself accepts any layout.
   change there is not supported. The rationale for a deadline is written as a
   [comment](#comments) on `until:`. The `test:` and `veriq:` properties take a
   double-quoted, single-line string value with no escape sequences — the only
-  quoted values in the language. A `test:` / `veriq:` value is the opaque
+  quoted values in the language, beside `name:` and `file:` of the items of
+  format 3 (see [Terms, figures and tables](#terms-figures-and-tables)). A `test:` / `veriq:` value is the opaque
   evidence target, which `check` does not interpret. Descriptions never use
   quotes.
 - `//` line comments are part of the syntax tree; see [Comments](#comments).
@@ -122,6 +123,75 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 - **No interpolation.** `{$var}` inside a comment is literal text.
 - **Presentation.** `inka review` and the exported view show each comment with
   its anchor. File comments are not shown: they belong to no node.
+
+## Terms, figures and tables
+
+In format 3, an argument can define *items*: terms, figures and tables that
+descriptions use again and again. An item is defined once, a description links
+to it, and every front end can list the items and the nodes that use each one.
+An item is not cited as part of the argument: no node depends on it, and
+nothing is established by it.
+
+````text
+term rw #aocs {
+    ```
+    A reaction wheel: a flywheel whose speed is changed to exchange angular
+    momentum with the body.
+    ```
+    name: "reaction wheel"
+}
+
+figure wheel_layout {
+    ```
+    The pyramid layout of the four wheels. See {@rw}.
+    ```
+    name: "Figure: wheel layout"
+    file: "figures/wheel-layout.svg"
+}
+
+bind actuator_authority_ok {
+    ```
+    Each {@rw} in {@wheel_layout} carries a margin of at least {$wheel_momentum_margin}
+    ```
+    veriq: "aocs.verify_momentum_budget"
+}
+````
+
+- Blocks: `term`, `figure` and `table`, with an id, optional tags and `{}`,
+  in `*.inka` under `argument/`. Each carries one fenced body: Markdown for a
+  term and a table, the caption for a figure. `name:` is required on all
+  three: the display name, since an id is ASCII only and a term often is not.
+  `file:` is required on a figure and allowed nowhere else: the path of an
+  image file, relative to the project root. Both take a double-quoted,
+  single-line string with no escape sequences.
+- Items are not nodes. They are not in the graph, have no side and no status,
+  and are not evaluated or reviewed as targets. Their ids share the id space of
+  the nodes: namespaces, `::` resolution, comments and the formatter apply to
+  them as to any block, and an id used by both a node and an item is the
+  duplicate-id error.
+- Reference. `{@id}` in a description or in the body of an item, where `id` is
+  an id as a reference writes one, namespace-qualified or not. It expands to
+  the display name of the item, and a front end renders it as a link to the
+  item. Only the places that carry the notation are links: text is never
+  matched against display names. `{@id}` in a comment is literal, as `{$var}`
+  is. The body of an item may use `{@id}` and `{$var}`.
+- Tags on an item are for finding and listing it. They enter no hash and decide
+  nothing, and a policy selector does not select items.
+- An item is contract content of every node whose description refers to it,
+  directly or through the bodies of other items (see
+  [Hashing (v3)](#hashing-v3)): changing its display name, its body or its
+  image makes the approvals of those nodes stale, as changing a value does. A
+  review presents the items a target refers to together with the target.
+- Images. A figure's file is PNG, JPEG, SVG or WebP, told by its extension and
+  by its first bytes, which must agree, and at most 5 MiB. A front end shows it
+  only as an image element, where the browser runs no script and loads nothing
+  else.
+- `check` reports, as errors: a `{@id}` that names no item, or names a node; a
+  cycle of references between items; a figure whose file is missing, lies
+  outside the project, is of another type or is larger than 5 MiB; an SVG that
+  contains a `script` element, an `on*` attribute, a `foreignObject`, or a
+  reference to anything outside the file; `term`, `figure` or `table` in a
+  project of format 1 or 2. An item that nothing refers to is a warning.
 
 ## Sides
 
@@ -384,26 +454,44 @@ Limits:
 
 ## Hashing (v3)
 
-Format 3 uses the hash v3. It is the hash v2 with the tags of the node added.
+Format 3 uses the hash v3. It is the hash v2 with the tags of the node and
+the items it refers to added.
 
 - Rules of a policy select nodes by tag, so the tags of a node decide what it
   needs. Outside the hash, a tag could be removed while every acceptance stays.
 - Tag canonical form: the tag names without `#`, sorted bytewise, as a list.
+- References. A `{@id}` in a description, or in the body of an item, expands
+  to the display name of the item before normalization, as `{$var}` does, so
+  the hash never sees a reference.
+- Item entries. The items of a node are those its own description refers to,
+  and, transitively, those the bodies of these items refer to. Each is an
+  entry of four fields: the kind (`term`, `figure` or `table`); the display
+  name, NFC-normalized; the body, interpolated and normalized as a description
+  is; and, for a figure, the SHA-256 of the bytes of its file, raw 32 bytes, or
+  an empty field for a term or a table. The entries are sorted bytewise by
+  their framed bytes and written as a list. Ids and tags of items are not in
+  it, so renaming an item changes no hash.
 - Framing as in v2, with the domain tags `inka:objective:v3` /
-  `inka:structure:v3` / `inka:fiat:v3` / `inka:bind:v3`, and the tags after
-  the annotations:
-  - objective = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ supporter
+  `inka:structure:v3` / `inka:fiat:v3` / `inka:bind:v3`, and the tags and the
+  items after the annotations:
+  - objective = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ supporter
     entries ‖ defeater entries
-  - structure = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ supporter
+  - structure = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ supporter
     entries ‖ defeater entries
-  - fiat = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ defeater entries
-  - bind = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ interface ‖
+  - fiat = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ defeater
+    entries
+  - bind = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ interface ‖
     assumption list ‖ defeater entries, the interface as in v2
 - The tags enter the node's own hash only. A list entry is still the listed
   node's description and the comment on the entry, so adding or removing a tag
   changes the hash of that node and of no other.
 - Two nodes with the same text and different tags have different hashes, and
   do not share their acceptances.
+- The items enter the hash of the node that refers to them, not the hash of
+  the nodes that list it: a list entry carries the listed node's description,
+  in which a reference is already its display name. Changing an item changes
+  the hash of every node that refers to it, directly or transitively, and of
+  no other.
 - The vectors live in `tests/golden/hash/v3/`. The v2 vectors stay as they
   are.
 
@@ -490,8 +578,9 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   version that is replaced. It is `null` when there is no such version: in a
   project without a policy, and on the acceptances of a first version or a
   restart. The roles of the record's reviewer are read from that version.
-- Stored local views. A stored local view of format 3 also holds the tags of
-  the node, so the hash recomputed from the file still equals its name.
+- Stored local views. A stored local view of format 3 also holds the tags and
+  the item entries of the node — for a figure, the digest of its image, not the
+  image — so the hash recomputed from the file still equals its name.
 - Stored versions. Writing a record on a part also writes the canonical text of
   the version it accepts to `records/policies/<hash in hex>.inkapolicy`, so
   the hash recomputed from a file equals its name. The directory is add-only.
