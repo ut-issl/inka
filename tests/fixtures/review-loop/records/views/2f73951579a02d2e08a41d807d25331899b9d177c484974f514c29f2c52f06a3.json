@@ -1,0 +1,14 @@
+{
+  "kind": "fiat",
+  "description": "the high-gain antenna shades the array at some attitudes",
+  "deadline": null,
+  "comments": {},
+  "supporters": [],
+  "defeaters": [
+    {
+      "description": "flight rules keep the antenna out of the array's view",
+      "comment": null
+    }
+  ],
+  "interface_hash": null
+}

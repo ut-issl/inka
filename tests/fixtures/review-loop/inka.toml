@@ -1,0 +1,14 @@
+# The review loop of format 2, as the README tells it: written, checked,
+# reviewed, held, released, argued against and answered.
+
+[project]
+name = "review-loop"
+# How the project's hashes and records are laid out.
+format = 2
+
+[phases]
+order = ["M1"]
+current = "M1"
+
+[values]
+files = []
