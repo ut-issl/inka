@@ -17,20 +17,13 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 
 ## Policy
 
-- **Policy file format and location.** A dedicated file referenced from
-  `inka.toml` is the leading option; format undecided. Settled by the policy
-  language work.
 - **Tag vocabulary.** Tags are free vocabulary today. Whether teams may declare
   a closed vocabulary (making unknown tags an error rather than relying on
   selector-side warnings) is open.
-- **Who may release a hold.** The predicates are decided (`spec.md`,
-  Recording), but they wait for the policy language. Until it exists the
-  built-in rule applies: anyone may release.
-- **Which records count.** That a policy can leave out unsigned records and
-  limit the front ends whose records count is decided (`spec.md`, Identity);
-  how it is written
-  waits for the policy language, as one mechanism with the release rules.
-  Until it exists every record counts.
+- **What `eval-clean` means.** A rule on `current` can require a clean
+  evaluation before the phase advances. The version being approved changes the
+  requirements the evaluation applies, so which evaluation counts as clean has
+  to be settled without a cycle.
 
 ## Evidence
 

@@ -273,9 +273,9 @@ the same code. Only the `frontend` field tells them apart, and it is there to do
   signed; a visitor who has not logged in gets a read-only page. The page shows who it records as at all times,
   by display name with the approver name beside it, and cannot choose or change it.
 - **Not verified is said.** A judgement from an unsigned record is marked as not verified wherever it is shown,
-  and every judgement is shown with the front end it was made in. A record the policy does not count is listed
-  as such, with the reason. This comes with signed records: until a record can be signed, every record is
-  unsigned and the page marks none.
+  and every judgement is shown with the front end it was made in. How many records the rules of the policy
+  leave out is shown, and each is listed with the reason when asked. This comes with signed records: until a
+  record can be signed, every record is unsigned and the page marks none.
 - **Loopback only.** An `inka serve` that records listens on a loopback address; asking for recording on any
   other address is refused at startup. Review over a network is what opening directly in a browser is for.
 - **Own pages only.** Under `inka serve`, a decision is accepted only from a page this server served for this

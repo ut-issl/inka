@@ -94,11 +94,16 @@ inka makes the argument, its approvals, its objections, and their invalidation
    claim are written as separate defeaters of it, and since nodes are referred
    to by id, the structure they share is written once.
 
-6. **Policy is reviewable text.** Which targets need whose approvals, and who
-   may release a hold, is written as selectors (mode × id/namespace/`#tag`) and
-   predicates (`any`, `role`, `including`, `not-author`, `fresh`, `forbidden`,
-   `holder`, …). Phases have a declared total order; `fresh` compares recorded
-   phases, never timestamps. Deadline annotations let authors declare debt that
+6. **Policy is reviewable text.** Which targets need whose approvals, who
+   may release a hold and which holds stop a node is written in a
+   [policy language](policy-language.md): selectors (mode × id/namespace/`#tag`)
+   and predicates (`any`, `role`, `including`, `owner`, `holder`, `forbidden`)
+   joined by `and` and `or`, with filters (`fresh`, `signed`, `frontend`). There
+   is no notion of the author of a node: whoever wrote it reviews it like
+   everyone else. The policy is itself approved, part by part, and a version
+   becomes formal only under the rules of the version it replaces. Phases have a
+   declared total order, in the policy; `fresh` compares recorded phases, never
+   timestamps. Deadline annotations let authors declare debt that
    expires: `until: <phase>` on any node, its rationale written as a comment on
    it, plus `promote:` (which only ever accompanies an `until:`) to name the
    successor mode — `structure` or `bind` on a fiat, `structure` only on the
@@ -131,8 +136,8 @@ inka makes the argument, its approvals, its objections, and their invalidation
    does not decide who may be an approver: that is left to whoever controls
    what gets into the repository. A record can also be written unsigned, under
    a name that is merely given; it is shown as not verified, and a project's
-   policy can say that such records do not count — as an approval, as a hold,
-   or as a release alike. What needs "now" — an expired certificate, a stopped
+   policy can say, node by node, that such records do not count — as an
+   approval, as a hold, or as a release alike. What needs "now" — an expired certificate, a stopped
    key — is checked online, before a shared branch, not by eval.
 
 10. **A review is one thing, whichever front end it is held in.** A reviewer

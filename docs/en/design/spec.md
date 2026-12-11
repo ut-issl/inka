@@ -56,7 +56,10 @@ itself accepts any layout.
   argue against the block; see [Sides](#sides).
 - Annotations form a group anchored on `until:` — `promote:` may only appear
   together with `until:`. `until: <phase>` may appear on any block; `check`
-  rejects an `until:` phase that `phases.order` does not list. `promote:` names
+  rejects an `until:` phase that the project's phases do not list —
+  `[phases] order` in formats 1 and 2, the `phases` of the policy in format 3,
+  where a project without a policy has no phases and `check` rejects every
+  `until:`. `promote:` names
   the successor mode and is optional (an `until:` without `promote:` is plain
   expiry): on fiat the target is `structure` or `bind`; on the objective it is
   `structure` only. structure and bind take no `promote:` — announcing a mode
@@ -73,7 +76,8 @@ itself accepts any layout.
   separator inside `{$...}` only and is unrelated to the `::` of namespaces.
 - Property order is free; duplicate properties are an error.
 - Tags are free vocabulary; `check` says nothing about them (typo detection
-  belongs to policy selectors: a selector matching no existing tag warns).
+  belongs to policy selectors: a selector naming a tag no node carries warns;
+  see [Policy language](policy-language.md)).
 - Namespaces: `::` separator, assigned by directory under `argument/`
   (`argument/power/x.inka` → `power::<id>`); root-level files are unnamespaced;
   same-namespace references may omit the prefix; `::` cannot be written inside
@@ -191,17 +195,27 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 ## Project layout
 
 - `inka.toml`: `[project] name`; `[phases] order` (total order) + `current`
-  (validated against order); `[values] files`; and the version of inka the
-  project uses (see [Front ends](#front-ends)). Unknown keys are rejected.
+  (validated against order), in formats 1 and 2; `[policy] file`, the policy
+  of a project of format 3 (see [Policy language](policy-language.md));
+  `[values] files`; and the version of inka the project uses (see
+  [Front ends](#front-ends)). Unknown keys are rejected.
 - `[project] format` names the layout of the project's hashes and records: 1,
-  the hash v1 and the record v1, or 2, the ones this document describes.
-  Without the key the format is 1. Format 2 is being built a piece at a time
-  and is experimental until it is complete: `check` says so for a project that
-  names it. Any other value is an error. The key goes away with format 1, when
-  format 2 becomes the only one.
+  the hash v1 and the record v1; 2, the hash v2 and the record v2; or 3, the
+  hash v3, the record v3 and the policy. Without the key the format is 1.
+  Formats 2 and 3 are being built a piece at a time and are experimental until
+  they are complete: `check` says so for a project that names one. Any other
+  value is an error. The key goes away with format 1, when format 2 becomes
+  the only one, and comes back with format 3, which in turn replaces format 2:
+  format 3 reads no record v2, so a project moved to it reviews its whole
+  argument again.
+- In format 3 the phases are declared in the policy (`phases` and `current`),
+  and `[phases]` is an error. Advancing the phase is an edit of the policy,
+  approved like any part of it.
 - The argument is read by convention: every `*.inka` under `argument/`.
-- Records live under `records/`: one `<name>.jsonl` per approver, and the
-  stored local views in `views/` (see [Records](#records-v2)). The repository
+- Records live under `records/`: one `<name>.jsonl` per approver, the
+  stored local views in `views/` (see [Records](#records-v2)), and, in format
+  3, the stored versions of the policy in `policies/` (see
+  [Records v3](#records-v3)). The repository
   holds no table of keys: whose key a record was signed with is carried by the
   record itself (see [Identity](#identity)).
 - A write to an existing project in a working tree takes an advisory lock of
@@ -368,6 +382,31 @@ Limits:
 - The v1 vectors stay in their directory, frozen. No record refers to a v1
   hash.
 
+## Hashing (v3)
+
+Format 3 uses the hash v3. It is the hash v2 with the tags of the node added.
+
+- Rules of a policy select nodes by tag, so the tags of a node decide what it
+  needs. Outside the hash, a tag could be removed while every approval stays.
+- Tag canonical form: the tag names without `#`, sorted bytewise, as a list.
+- Framing as in v2, with the domain tags `inka:objective:v3` /
+  `inka:structure:v3` / `inka:fiat:v3` / `inka:bind:v3`, and the tags after
+  the annotations:
+  - objective = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ supporter
+    entries ‖ defeater entries
+  - structure = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ supporter
+    entries ‖ defeater entries
+  - fiat = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ defeater entries
+  - bind = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ interface ‖
+    assumption list ‖ defeater entries, the interface as in v2
+- The tags enter the node's own hash only. A list entry is still the listed
+  node's description and the comment on the entry, so adding or removing a tag
+  changes the hash of that node and of no other.
+- Two nodes with the same text and different tags have different hashes, and
+  do not share their approvals.
+- The vectors live in `tests/golden/hash/v3/`. The v2 vectors stay as they
+  are.
+
 ## Records (v2)
 
 - Labels. Five state a judgement. `accept` and `resolved` agree to the shape
@@ -432,6 +471,29 @@ Limits:
   contains values after interpolation; removing them from the argument does
   not remove them from the store.
 
+## Records (v3)
+
+Format 3 uses the record v3. It is the record v2, with these differences.
+
+- `v` is 3. A record on a node refers to a hash v3.
+- A record can target a *part* of the policy (see
+  [Policy language](policy-language.md), Reviewing the policy): the target is
+  `"policy:<part>"`, where the part is `role:<name>`, `phases`, `current`,
+  `list`, or `rule:<heading>` with the heading in its canonical text, and the
+  view hash is the hash of the part. A record on a part has `side`,
+  `ancestors` and `tags` empty (`null`, `[]`, `[]`), and its labels are
+  `accept`, `hold`, `abstain` and `release`.
+- `policy_hash`: on a record on a node, the hash of the version of the policy
+  in the file when it was written; on a record on a part, the hash of the
+  version that is replaced. It is `null` when there is no such version: in a
+  project without a policy, and on the approvals of a first version or a
+  restart. The roles of the record's approver are read from that version.
+- Stored versions. Writing a record on a part also writes the canonical text of
+  the version it approves to `records/policies/<hash in hex>.inkapolicy`, so
+  the hash recomputed from a file equals its name. The directory is add-only.
+- A project of format 3 reads no record v2.
+- The vectors live in `tests/golden/record/v3/`.
+
 ## Recording
 
 What may be recorded is decided in one place, for the command line and the Web
@@ -491,9 +553,8 @@ UI alike.
   placed is not covered.
 - A hold ends only by a release that refers to it. An accept, a resolved, an
   abstain or a new hold does not end a hold, even from the approver who placed
-  it. Who may release is decided by policy; with no policy, anyone may. A
-  policy rule for a release uses the predicates of approval rules and `holder`,
-  the approver who placed the hold.
+  it. Who may release is decided by the `release` rules of the policy (see
+  [Policy language](policy-language.md), Holds); with no policy, anyone may.
 - A hold that fails the overall result — it is in force on no node, or one of
   its branches was lost (see [Evaluation semantics](#evaluation-semantics)) —
   can be released, reattached, or abstained on; the review offers the three
@@ -562,14 +623,16 @@ the key on the device, sign records with that key.
   name taken over later is told apart by the account number.
 - Unsigned records. They are shown as not verified wherever a judgement is
   shown. With no policy, they count.
-- Records that do not count. A policy can say that unsigned records do not
-  count, and it can limit the front ends whose records count. A record such a
-  policy leaves out counts for nothing, whatever its label: not as an
-  approval, not as a hold, not as a release, and not as the registration of a
-  defeater. A hold is no exception, since otherwise anyone could stop a
-  project that requires signatures by giving a name. Records left out are
-  listed by eval and by the review, each with the reason; none is dropped
-  silently.
+- Records that do not count. The rules of a policy can leave out unsigned
+  records (`only: signed`) and records of chosen front ends
+  (`only: frontend(...)`), per node and rule. A record a rule leaves out
+  counts for nothing under that rule, whatever its label. A `hold` rule can
+  leave out holds in the same way; a hold it leaves out stops nothing and
+  registers no defeater. Without such a rule every hold counts, so a project
+  that requires signatures and does not want a hold under a mere name to stop
+  it writes a `hold` rule as well (see [Policy language](policy-language.md),
+  Holds). eval and the review show how many records were left out, and with
+  `--verbose` list each with the reason; none is dropped silently.
 - Signing again. A command lets a person take over unsigned holds as signed
   ones. It offers each unsigned hold that no effective release refers to,
   where a release is effective when it is signed, counts under the policy, and
@@ -676,9 +739,10 @@ record can be written.
 
 ## Evaluation semantics
 
-- Only records that count are evaluated: a record the policy leaves out for
-  being unsigned or for its front end (see [Identity](#identity)) is listed and
-  otherwise ignored, whatever its label.
+- Only records that count are evaluated: a record the rules of the policy
+  leave out (see [Identity](#identity)) is counted for nothing under those
+  rules, whatever its label, and a hold a `hold` rule leaves out stops
+  nothing.
 - An approval counts for a node iff: its kind and view_hash equal the node's
   (the id in the record is not compared, so a rename loses nothing and two
   nodes with the same local view share their approvals); its label fits the
@@ -744,7 +808,12 @@ record can be written.
 
   - The judgement on the node itself: a satisfied approval of its local view
     (`accept` on the pro side, `resolved` on the con side) and no hold
-    in force on the node.
+    in force on the node. The approval is satisfied when the approvals that
+    count meet every rule of the policy that applies to the node — with no
+    policy, or no rule that applies, one approval from anyone. In format 3,
+    while the policy in the file is not formal, eval reports which of its parts
+    lack approvals, and does not report the argument as established (see
+    [Policy language](policy-language.md)).
   - The condition on what it lists, supporters and defeaters alike: a
     pro-side node needs **every** node it lists to be in a good state (and);
     a con-side node needs **at least one** node it lists to be in a good

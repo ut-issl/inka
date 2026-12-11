@@ -1,0 +1,404 @@
+# inka — Policy Language
+
+A project states, as text that is reviewed, whose agreement each part of the argument needs. When eval reports
+the argument as established, the people so named have agreed. The statement cannot loosen unseen, and its own
+text cannot make it impossible to change. It replaces the built-in rule, under which every target needs one
+approval from anyone.
+
+The policy belongs to format 3 (see the [specification](spec.md), Project layout). Japanese version:
+[日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/design/policy-language/).
+
+## Why a language
+
+Most of a policy is declarations. The requirement of a rule is not: it is an expression, such as
+`any(2) and role(power-lead)`. Written as a string inside a configuration file, an error in it would be found
+late and reported inside the string. A grammar of its own lets `inka check` and the language server report every
+mistake with a file, a line and a column, and complete the names of roles, phases and tags. A policy is reviewed
+like the argument, so it reads like the argument: the same comments, identifiers, `#tag` and `::` notation.
+
+## The file
+
+- One file per project, with the extension `.inkapolicy`, named in `inka.toml` as
+  `[policy] file = "project.inkapolicy"`. The extension tells an editor and a hosting service, by itself, that
+  the file is an inka policy.
+- The lexical rules are those of the argument: `//` line comments, identifiers matching
+  `[A-Za-z_][A-Za-z0-9_-]*`, `::` for namespaces, and tags written as in the argument. Indentation and line
+  breaks carry no meaning.
+- A project of format 3 without a `[policy]` table has no policy: every target needs `any(1)`, anyone may
+  release a hold, every hold counts, and the project has no phases, so `until:` cannot be used.
+- There is no notion of the author of a node. An argument is simply there, and the person who wrote a node
+  reviews it and records a judgement like everyone else. A project that wants a second person asks for one with
+  `any(2)`.
+
+## Example
+
+```text
+// Who holds which role. A role can be in charge of tags.
+role power-lead for #power { alice, bob }
+role thermal-lead for #thermal { "carol@example.com" }
+role safety { erin, id(github:583231) }
+role chief { dave }
+
+phases { draft, pdr, cdr, qualified }
+current pdr
+
+// Every part of this policy is approved by the chief.
+accept policy {
+    require: role(chief)
+}
+
+// Who the power leads are is settled by the chief together with a power lead.
+accept policy role power-lead {
+    require: role(power-lead)
+}
+
+// Advancing the phase needs the chief and the safety role.
+accept policy current {
+    require: role(chief) and role(safety)
+}
+
+// Two approvers, one of them a power lead, for every structure tagged #power except the heritage design.
+accept structure * #power except heritage_bus {
+    require: any(2) and role(power-lead)
+}
+
+// A node joining two subsystems is accepted by either of them.
+accept * #power #thermal {
+    require: role(power-lead) or role(thermal-lead)
+}
+
+// From CDR on, every node carries an approval given at CDR or later, signed and made while looking at a page.
+accept * when phase >= cdr {
+    require: any(1)
+    only: fresh(cdr), signed, frontend(browser, serve, review)
+}
+
+// No fiat is accepted from CDR on.
+accept fiat * when phase >= cdr {
+    require: forbidden
+}
+
+// A defeater on a #safety node is resolved, or dismissed, by the safety role.
+resolved * #safety {
+    require: role(safety)
+}
+
+// A hold is released by the approver who placed it, by whoever is in charge of a tag of a node it is in force
+// on, or by whoever is in charge of a tag it was recorded with.
+release * {
+    require: holder or owner(node) or owner(hold)
+}
+
+// An unsigned hold does not stop a #safety node.
+hold * #safety {
+    only: signed
+}
+```
+
+## Declarations
+
+A policy is a sequence of declarations, in any order.
+
+### `role`
+
+`role <name> [for #tag ...] { <member>, ... }` names a set of approvers, and optionally the tags the role is in
+charge of. A role is declared once.
+
+- A member is an approver name — an identifier, or a double-quoted string when it does not fit the identifier
+  grammar, as an email address does not — or an account, `id(<provider>:<number>)`, as in `id(github:583231)`.
+  The provider and the number are those a certificate carries (`spec.md`, Identity).
+- A member named by name is matched by the approver name of a record. A login name that was freed can be taken by
+  another person, who then holds the role. A member named by `id(...)` is matched only by signed records whose
+  certificate names that provider and that number, so it survives a change of name and cannot be taken over.
+- The roles an approver holds are read from the version of the policy their record was made under (see
+  [Reviewing the policy](#reviewing-the-policy)).
+
+### `phases` and `current`
+
+`phases { <phase>, ... }` declares the phases in their total order, and `current <phase>` the phase the project is
+in. Both appear at most once, and a policy that has one has the other. They replace `[phases]` of `inka.toml`.
+
+- The `until:` of a block, the `when` of a rule and `fresh(p)` name phases of `phases`. A project without a policy
+  has no phases, and `check` rejects an `until:` in its argument.
+- The `phase` of a record is the `current` of the policy when it was written.
+- Advancing the phase is an edit of `current`, approved like any part of the policy. The order and the current
+  phase are separate parts, so different people can be asked to approve each.
+
+### Rules
+
+```text
+<label> <selector> [held #tag ...] [when phase <op> <phase>] {
+    require: <expression>
+    only: <filter>, ...
+}
+```
+
+- **Label.** `accept` rules apply to nodes of the pro side and `resolved` rules to nodes of the con side.
+  `release` rules apply to holds and say who may end them. `hold` rules apply to holds and say which of them stop
+  a node. `accept policy <part>` rules apply to the parts of the policy (see
+  [Reviewing the policy](#reviewing-the-policy)).
+- **Selector.** An optional mode (`objective`, `structure`, `bind`, `fiat`), then a pattern, then any number of
+  tags, then an optional `except` with patterns. A pattern is `*`, every node, or a full id. A node matches when
+  the mode and the pattern match, it carries every tag listed, and it matches no pattern after `except`.
+  Patterns that name a namespace, such as `power::*` for every node under `power` (nested ones included), follow
+  the resolution of namespaces.
+- **Exemption.** An exemption is written on the rule it narrows, with `except`, and only by pattern. Each rule
+  states its whole scope by itself: what a rule asks of a node is read from that rule alone. An exemption by tag
+  is not offered, since adding a tag would then take a node out of a rule.
+- **`held`.** In a `release` rule, `held #tag ...` selects holds whose record carries every tag listed — the tags
+  of the node the hold was placed on, at that time.
+- **`when`.** `when phase <op> <phase>`, with `<`, `<=`, `==`, `>=` or `>`, compared in the order of `phases`
+  against `current`. A rule whose condition is false does not apply.
+- **`require`.** The expression of [Requirements](#requirements). Required, except in a `hold` rule, which has
+  none.
+- **`only`.** Filters that narrow the records the rule counts (see [Filters](#filters)).
+- **Heading.** The label, the selector, `held` and `when` are the heading of a rule. A rule is told apart by its
+  heading, so two rules with the same heading are an error: what one heading asks is written in one place.
+
+## Requirements
+
+An `accept` or `resolved` rule is evaluated over a set of approvers: those of the approvals that count for the
+node (`spec.md`, Evaluation semantics), after the filters of `only`. A `resolved` rule counts both `resolved` and
+`dismiss`, since a dismiss counts as a resolved does. For a `release` rule the set is the approvers of the
+counting releases that refer to the hold. Approvers are told apart as `spec.md`, Recording, defines the same
+approver.
+
+| Predicate | Satisfied when |
+| --- | --- |
+| `any(n)` | the set has at least `n` approvers |
+| `role(r)`, `role(r, n)` | at least `n` of them hold role `r`; `n` defaults to 1 |
+| `including(a)` | the member `a` (a name or an `id(...)`) is in the set |
+| `owner(node)` | one of them holds a role in charge of a tag the node carries |
+| `owner(hold)` | one of them holds a role in charge of a tag the hold was recorded with; `release` rules only |
+| `holder` | the approver who placed the hold is in the set; `release` rules only |
+| `forbidden` | never |
+
+- Predicates combine with `and` and `or`. `and` binds tighter, and parentheses group. `or` says that either of two
+  subsystems may answer.
+- There is no `not`. A requirement is therefore monotone: one more approver never turns a satisfied requirement
+  into an unsatisfied one.
+- One approver may satisfy several predicates. `any(2) and role(power-lead)` asks for two approvers of whom one is
+  a power lead, not for three.
+- In a `release` rule, `owner(node)` looks at the nodes the hold is in force on, and is satisfied by a role in
+  charge of a tag of any one of them.
+
+## Filters
+
+`only` lists filters. A record the filters of a rule leave out counts for nothing under that rule, whatever its
+label.
+
+| Filter | Keeps a record when |
+| --- | --- |
+| `fresh` | its recorded phase is the current phase |
+| `fresh(p)` | its recorded phase is `p` or later |
+| `signed` | its signature is verified (`spec.md`, Identity) |
+| `frontend(f, ...)` | it was made in one of the front ends listed: `browser`, `serve`, `review`, `review-args` |
+
+`until:` and `fresh` both speak of phases, from opposite ends. `until:` is written bottom-up, in the argument, on
+one node: this is provisional, and stops counting after the phase named. `fresh(p)` is written top-down, in the
+policy, over every node selected: each has been confirmed at `p` or later.
+
+Which records count is decided per node and rule, not once for the whole project. eval and the review show how
+many records the filters left out; with `--verbose` they list each, with the reason. Leaving records out only
+ever reduces what counts, so the full list is an option.
+
+## Holds
+
+- **Who may release.** A hold ends when the counting releases that refer to it meet every `release` rule on the
+  hold. Until they do, the hold stays in force, and the blame says which rule is not met. With no `release` rule
+  on a hold, any one counting release ends it.
+- **Which holds stop.** A `hold` rule selects nodes and filters the holds on them with `only`. A hold left out
+  stops nothing. With no `hold` rule on a node, every hold on it counts. A hold counts only when it passes every
+  `hold` rule on its node.
+- **Defeaters.** The registration of a defeater is a hold on it, so it follows the `hold` rules of the defeater. A
+  defeater whose only holds are left out is not registered.
+- An approval rule asks for more the more rules there are. A `hold` rule asks for less: it reduces the holds that
+  count. It is a part of the policy like any rule, so adding one changes the list and needs its approval (see
+  [Reviewing the policy](#reviewing-the-policy)).
+
+## How rules combine
+
+- Every rule that matches a target and whose `when` holds applies, and the target is satisfied when all of them
+  are. There is no order between rules, and no rule overrides another.
+- A node of the pro side that no `accept` rule matches needs `any(1)`; so does a node of the con side that no
+  `resolved` rule matches.
+- A policy replaces only the test of whether a target has the approvals it needs, and which holds count. The match
+  on the view hash, the expiry of `until:`, evidence, and the force of a counting hold are unchanged.
+- The evaluation reads only the repository: the policy in the file, the versions stored beside the records, and
+  the records. It reads no clock and no network.
+
+## Reviewing the policy
+
+A policy is approved like the argument, part by part, and its approvals are records (`spec.md`, Records v3). One
+approval of the whole file would invite approving without reading.
+
+- **Parts.** A part is one declaration — a role, `phases`, `current`, or a rule — or the *list*: the headings of
+  all declarations, without their bodies. The heading of a role is its name. Editing the body of a declaration
+  changes the hash of that declaration only. Adding or removing a declaration, or changing a heading, changes
+  the list. A reviewer is asked about the parts that changed, and removing a rule, which loosens the policy,
+  cannot go unseen.
+- **Who approves which part.** `accept policy [<part>] { ... }`, where `<part>` is `role <name>`, `role *`,
+  `phases`, `current`, `list`, or `rule` with an optional pattern and tags. `rule` alone selects every rule;
+  with a pattern or tags it selects the rules whose pattern lies within it and whose selector names every tag
+  given. With no part, the rule applies to every part. Rules on the policy combine as all rules do, and with none
+  applying, `any(1)` applies.
+- **Versions.** Each canonical form is a *version* of the policy, named by its hash. Recording on a part stores
+  the canonical text of the version under `records/policies/`, so every version that was ever approved can be
+  read without the history.
+- **Formal versions.** A version becomes *formal* when each of its parts either is in the version it replaces with
+  the same hash, or has approvals that name the replaced version and satisfy that version's `accept policy`
+  rules, with that version's roles. A version therefore cannot loosen the terms on which it becomes formal. The
+  versions form a tree, and two branches may each replace the same version; nothing compares versions in order or
+  by time.
+- **Rules from now, roles from then.** What a target needs is read from the policy in the file. The roles an
+  approver holds are read from the version named by the `policy_hash` of their record. An approval by someone who
+  was the chief stays the chief's approval after they leave the role, and an approval given before joining a role
+  does not count for it. A record that names a version that never became formal holds no role. To have the
+  present holders of a role confirm again, a rule uses `fresh(p)`.
+- **A policy that is not formal.** eval computes with the policy in the file, reports that the policy is not
+  approved, names the parts whose approvals are missing, and does not report the argument as established. Records
+  written meanwhile name that version, and hold its roles once it is formal.
+- **The first version and a restart.** The first version is approved under no policy: the approvals of its parts
+  carry `null`, and `any(1)` applies. Who may start a policy is decided, as who may be an approver is, by the
+  permissions of the place that hosts the repository. When everyone the rules ask for has left, the policy can be
+  approved again in the same way, as a *restart*. Records that name earlier versions keep the roles of those
+  versions.
+- **The check against the history.** The check of record lines against the parent commits (`spec.md`, Evaluation
+  semantics) also checks versions. An added record line that names an older version than the policy in the file
+  of its commit or of the parent fails it: from one commit alone, a record that names an old version because it
+  is old cannot be told from one written today under that name by someone who has left a role. A step whose
+  policy cannot be reached from the version that was formal in the parent commit is a restart, and fails it. So
+  only the pull request that contains a restart fails its checks, and whether it is merged is decided by the
+  repository.
+- **Where.** The parts of a policy are reviewed apart from the argument: with `inka review --policy`, and on a page
+  of their own in the Web UI. Each changed part is shown with the difference of the canonical forms from the
+  replaced version. For a rule, the review also shows the number of nodes it selects and the nodes whose
+  requirement changes; opened, each shows its id, the opening of its description, and the requirement before and
+  after.
+
+## Names and accounts
+
+A command rewrites the names in a role as `id(...)`, and the Web UI offers the same. The conversion keeps the
+policy from being abused:
+
+- It only edits the policy file, and writes no record. The role's declaration must be approved again before the
+  version is formal: a correct conversion cannot skip it, or a substitution called a conversion would pass too.
+- The number is taken from the certificate of a record signed under that name in the repository when there is
+  one, and otherwise asked of the provider. GitHub returns the number of a login without a token. Google
+  documents no way to find an account number from an email address without that person's sign-in, so a Google
+  member is converted only from a record.
+- When the number in the repository's records and the provider's differ, the name has passed to another person:
+  the conversion leaves the name as it is and shows both numbers.
+- The original name is kept as a comment beside the `id(...)`. A comment proves nothing, so the review of a role
+  shows, for each `id(...)`, the name of the account found from the records or the provider, and shows a
+  mismatch with the comment.
+- eval never converts names: names are matched with approver names, and `id(...)` with certificates.
+
+## What `inka check` reports
+
+Errors, each with its position in the file:
+
+- A syntax error, an unknown predicate, filter, mode or front end, or a count below 1.
+- A role that is not declared or is declared twice; a phase that `phases` does not list; `phases` without
+  `current` or the reverse; an `until:` in a project without a policy.
+- `holder`, `owner(hold)` or `held` outside a `release` rule; `require` in a `hold` rule; `owner(...)`, `held` or
+  `when` in a rule on the policy.
+- Two rules with the same heading.
+- A part of the policy that no one could ever replace (see below).
+
+Warnings:
+
+- A selector or an `except` pattern that matches no node, or a tag that no node carries (the tag-typo detector).
+- A role no rule uses; a `role(r, n)` with `n` above the number of members; `owner(...)` where no role is in charge
+  of a tag.
+
+### Whether the policy can still be changed
+
+A version is replaced under its own rules and roles, so a version could lock itself: a rule asking for
+`role(chief, 2)` with one chief, an empty role, `forbidden` on a part. `check` decides this from the policy alone,
+before the version becomes formal.
+
+- Since a requirement is monotone, some set of approvers meets it exactly when it is met with each predicate
+  replaced by whether it can be met at all: `any(n)`, `including(a)` and `holder` always, since anyone may log in
+  and record; `role(r, n)` when the role has `n` members; `forbidden` never. The rules that apply to one target
+  are asked together, and for monotone requirements the conjunction can be met exactly when each can. One
+  evaluation per part is enough, and no search over sets of approvers is needed.
+- A part of the policy whose `accept policy` rules cannot be met is an error: once such a version were formal, no
+  later version could be. Every formal version having passed, there is always, by the text, a next version that
+  could become formal.
+- With an option, the same evaluation with each named member left out in turn warns of parts that hang on one
+  person, and of node and hold requirements that no set of approvers can meet other than by `forbidden`.
+- What the check cannot know is whether the people named are still there. That case is the restart.
+
+## Canonical form
+
+The canonical form is a text computed from the parsed policy. Two files with the same canonical form mean the same
+and carry the same comments.
+
+- Comments are kept. A policy is approved, so its comments are contract content, as in the argument. A comment
+  attaches to a declaration, a property or a list entry by the rules of `spec.md`, Comments, and moves with what it
+  is attached to. A file comment is not part of it.
+- Declarations are ordered: roles by name, then `phases` and `current`, then rules by their canonical text,
+  bytewise.
+- Every list whose order carries no meaning is sorted bytewise: the tags and members of a role, the tags of a
+  selector, the patterns of `except`, the tags of `held`, the filters and the front ends. The order of `phases`
+  carries meaning and is kept.
+- Defaults are written out: `role(r, 1)`.
+- Expressions are flattened and sorted: `and` inside `and` and `or` inside `or` become one list, the operands are
+  sorted bytewise by their canonical text, and only the parentheses the precedence needs are kept.
+- Names are written as identifiers where they fit the grammar and as strings otherwise.
+- The text is laid out as the formatter lays it out, in UTF-8 with LF line ends.
+
+`inka policy canon` prints it.
+
+## Hashes
+
+- The hash of a part is `sha256:` and the SHA-256 of the domain tag `inka:policy-part:v1` followed by the
+  canonical text of the part, each as a u64-LE length-prefixed field. The hash of the list is computed in the
+  same way from the canonical text of the list.
+- The hash of a version is computed in the same way with the domain tag `inka:policy:v1`, from the canonical form
+  of the whole policy.
+- Golden vectors under `tests/golden/policy/v1/` fix both.
+
+## Formatting
+
+`inka fmt` and the formatting request of the language server lay out a policy file as they lay out the argument
+([Formatting](formatting.md)). The formatter changes layout only: it keeps comments, the order of declarations and
+the order inside lists, so that the grouping in the file survives. Sorting belongs to the canonical form.
+
+- Four spaces of indentation, and one blank line between declarations.
+- A role, `phases` and `current` on one line when they fit the line width, otherwise one member per line.
+- `require:` and `only:` each on a line of their own. An expression that does not fit is broken before `or`, then
+  before `and`.
+- A comment stays with the declaration, property or list entry that follows it, as in the argument.
+
+## Grammar
+
+```text
+policy     = { role | phases | current | rule } ;
+role       = "role" ident [ "for" tag { tag } ] "{" [ member { "," member } [ "," ] ] "}" ;
+member     = name | account ;
+account    = "id" "(" ident ":" digits ")" ;
+phases     = "phases" "{" ident { "," ident } [ "," ] "}" ;
+current    = "current" ident ;
+rule       = label target [ "held" tag { tag } ] [ "when" "phase" compare ident ] "{" body "}" ;
+label      = "accept" | "resolved" | "release" | "hold" ;
+target     = selector | "policy" [ part ] ;
+part       = "role" ( ident | "*" ) | "phases" | "current" | "list" | "rule" [ pattern ] { tag } ;
+selector   = [ mode ] pattern { tag } [ "except" pattern { "," pattern } ] ;
+mode       = "objective" | "structure" | "bind" | "fiat" ;
+pattern    = "*" | ident { "::" ident } [ "::" "*" ] ;
+tag        = "#" tag-name ;
+compare    = "<" | "<=" | "==" | ">=" | ">" ;
+body       = [ "require" ":" expr ] [ "only" ":" filter { "," filter } ] ;
+expr       = term { "or" term } ;
+term       = atom { "and" atom } ;
+atom       = "any" "(" int ")" | "role" "(" ident [ "," int ] ")" | "including" "(" member ")"
+           | "owner" "(" ( "node" | "hold" ) ")" | "holder" | "forbidden" | "(" expr ")" ;
+filter     = "fresh" [ "(" ident ")" ] | "signed" | "frontend" "(" ident { "," ident } ")" ;
+name       = ident | string ;
+```
+
+A selector of one word is a pattern; a mode is read only when a pattern follows it. `policy` after a label is the
+policy, not a pattern, so a node with that id is selected with a mode before it. Only the `accept` label takes
+`policy`. `tag-name` is a tag name as the argument writes one.
