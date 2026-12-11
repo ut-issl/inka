@@ -65,9 +65,9 @@ pub enum Format {
 }
 
 /// What a project that names format 1 is told: how to move to format 2.
-pub const FORMAT_1_MOVED: &str = "format 1 is no longer read: write `supporters:` where the \
-     argument says `children:`, make the records again under `records/` with `inka review`, and \
-     write `format = 2` in inka.toml; the changelog says more";
+pub const FORMAT_1_MOVED: &str = "format 1 is no longer read: write `format = 2` in inka.toml, \
+     write `supporters:` where the argument says `children:`, and make the records again under \
+     `records/` with `inka review`; the changelog says more";
 
 impl Format {
     /// The number `inka.toml` writes for this format.
@@ -373,6 +373,15 @@ mod tests {
         // Assert: one message, which says what to do.
         assert!(matches!(error, ManifestError::Toml(_)));
         assert!(error.to_string().contains(FORMAT_1_MOVED), "{error}");
+        // In an order that can be followed: `inka review` reads the manifest,
+        // so the manifest is changed before the records are made again.
+        let step = |words: &str| {
+            FORMAT_1_MOVED
+                .find(words)
+                .unwrap_or_else(|| panic!("the message names `{words}`"))
+        };
+        assert!(step("write `format = 2`") < step("`supporters:`"));
+        assert!(step("`supporters:`") < step("`inka review`"));
     }
 
     #[test]

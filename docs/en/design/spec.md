@@ -199,9 +199,10 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 - `[project] format` names the layout of the project's hashes and records.
   There is one, 2, the one this document describes, and a project without the
   key is of it; `inka init` writes `format = 2`. A project that names format 1
-  does not load: the error says how to move it — write `supporters:` where the
-  argument says `children:`, make the records again under `records/` with
-  `inka review`, and write `format = 2`. Any other value is an error.
+  does not load: the error says how to move it — write `format = 2`, write
+  `supporters:` where the argument says `children:`, and make the records
+  again under `records/` with `inka review`, which reads the manifest and so
+  comes last. Any other value is an error.
 - The argument is read by convention: every `*.inka` under `argument/`.
 - Records live under `records/`: one `<name>.jsonl` per approver, and the
   stored local views in `views/` (see [Records](#records-v2)). The repository
