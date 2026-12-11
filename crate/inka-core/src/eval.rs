@@ -6,8 +6,7 @@
 //! external API is called, so the same repository state always evaluates the
 //! same way, on any machine.
 //!
-//! Which records count is asked of a `Rule`, which [`crate::counting`]
-//! answers: an approval is matched by kind and hash, and a hold is in force
+//! Which records count is asked of the counting rule, [`Counting`]: an approval is matched by kind and hash, and a hold is in force
 //! until it is released. The review-queue derivation asks the same rule, so
 //! it agrees with evaluation about which approvals are live. Expiry is hard:
 //! once the current phase is past a node's `until:`, no approval of that node
@@ -95,48 +94,7 @@ impl PhaseOrder {
     }
 }
 
-/// What the records of a project say about its nodes, as evaluation and the
-/// review queue ask it: [`Counting`] answers.
-pub(crate) trait Rule {
-    /// How `node` stands, its current view hash being `hash`.
-    fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError>;
-
-    /// What stops `node` whatever its hash is, for a node that has none: a
-    /// bind without its evidence cannot be hashed, and can still be on hold.
-    fn without_hash(&self, _node: &ViewNode) -> Vec<BlameReason> {
-        Vec::new()
-    }
-
-    /// Whether `reviewer` has judged `node` at `hash`. The reviewer is the
-    /// approver a review session names itself as, which is an unsigned name.
-    fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool;
-
-    /// Whether a hold is in force on `node` that `reviewer` has yet to deal
-    /// with: one they have not abstained on. A hold that was released is in
-    /// force nowhere.
-    fn holds_to_deal_with(&self, _node: &ViewNode, _reviewer: &str) -> bool {
-        false
-    }
-
-    /// Whether two approver names are the name of one approver, as the
-    /// records of this rule have it.
-    fn same_name(&self, one: &str, other: &str) -> bool {
-        one == other
-    }
-
-    /// Who holds `node`, sorted and deduplicated, whether or not it has a
-    /// hash. Empty under a rule that has no holds.
-    fn held_by(&self, _node: &ViewNode) -> Vec<String> {
-        Vec::new()
-    }
-
-    /// Every hold that has not been released, with where it is in force.
-    fn holds(&self) -> Vec<HoldStanding> {
-        Vec::new()
-    }
-}
-
-/// How one node stands under a [`Rule`].
+/// How one node stands under the counting rule ([`Counting`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Standing {
     /// At least one approval counts, and nothing stops the node.
@@ -181,10 +139,9 @@ pub(crate) fn rule_of<'a>(
     phases: &'a PhaseOrder,
     records: &'a Records,
     evidence: &EvidenceSet,
-) -> Result<Box<dyn Rule + 'a>, EvalError> {
-    Ok(match records {
-        Records::V2(records) => Box::new(Counting::new(view, records, evidence, phases)?),
-    })
+) -> Result<Counting<'a>, EvalError> {
+    let Records::V2(records) = records;
+    Counting::new(view, records, evidence, phases)
 }
 
 /// The node's `until:` phase when it has expired, `None` when it has not or
@@ -410,7 +367,7 @@ pub enum EvalError {
 /// is not in the declared order, when the view is not a DAG, or when a
 /// hand-built view names a node it does not define. A view projected from a
 /// checked project only trips the phase errors.
-pub fn evaluate_records(
+pub fn evaluate(
     view: &ArgumentView,
     phases: &PhasesSection,
     records: &Records,
@@ -418,7 +375,7 @@ pub fn evaluate_records(
 ) -> Result<Evaluation, EvalError> {
     let order = PhaseOrder::new(phases)?;
     let rule = rule_of(view, &order, records, evidence)?;
-    evaluate_by(view, &order, evidence, rule.as_ref())
+    evaluate_by(view, &order, evidence, &rule)
 }
 
 /// The evaluation itself, whatever rule the records are counted by.
@@ -426,7 +383,7 @@ fn evaluate_by(
     view: &ArgumentView,
     order: &PhaseOrder,
     evidence: &EvidenceSet,
-    rule: &dyn Rule,
+    rule: &Counting<'_>,
 ) -> Result<Evaluation, EvalError> {
     let index_of: HashMap<&str, usize> = view
         .nodes
@@ -623,7 +580,7 @@ fn assemble(
 fn judge(
     view: &ArgumentView,
     node: &ViewNode,
-    rule: &dyn Rule,
+    rule: &Counting<'_>,
     phases: &PhaseOrder,
     evidence: &EvidenceSet,
 ) -> Result<Own, EvalError> {
@@ -659,7 +616,7 @@ fn judge(
 fn judge_bind(
     view: &ArgumentView,
     node: &ViewNode,
-    rule: &dyn Rule,
+    rule: &Counting<'_>,
     phases: &PhaseOrder,
     evidence: &EvidenceSet,
 ) -> Result<Own, EvalError> {
@@ -747,7 +704,7 @@ fn without_evidence(
     node: &ViewNode,
     reference: &crate::view::Evidence,
     evidence: &EvidenceSet,
-    rule: &dyn Rule,
+    rule: &Counting<'_>,
 ) -> Result<Own, EvalError> {
     let hash = LocalView::of_node(view, node, None)?.view_hash();
     let veriq = reference.kind == EvidenceKind::Veriq;
@@ -942,7 +899,7 @@ mod tests {
         records: &[Record],
         evidence: &EvidenceSet,
     ) -> Result<Evaluation, EvalError> {
-        evaluate_records(view, phases, &Records::V2(records.to_vec()), evidence)
+        super::evaluate(view, phases, &Records::V2(records.to_vec()), evidence)
     }
 
     /// objective root → structure branch → fiat leaf.

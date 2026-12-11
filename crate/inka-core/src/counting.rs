@@ -24,9 +24,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::eval::{
-    BlameReason, EvalError, HoldStanding, PhaseOrder, Rule, Standing, expired_deadline,
-};
+use crate::eval::{BlameReason, EvalError, HoldStanding, PhaseOrder, Standing, expired_deadline};
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
@@ -388,7 +386,7 @@ pub fn abstained_on(records: &[Record], hold: RecordId, reviewer: &str) -> bool 
 /// An approval is one for a side — an accept on the pro side, a resolved on
 /// the con side — and the last judgement is none when it is an approval for
 /// the other side: the node has changed side under the same text, and that
-/// approval does not count for it ([`Rule::standing`]). A dismissal is for
+/// approval does not count for it ([`Counting::standing`]). A dismissal is for
 /// the con side in the same way. An earlier judgement is not brought back
 /// in its place: the later record superseded it. A hold or an abstain is a
 /// judgement on either side.
@@ -580,8 +578,9 @@ fn on_hold(hold: &Record) -> BlameReason {
     }
 }
 
-impl Rule for Counting<'_> {
-    fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError> {
+impl Counting<'_> {
+    /// How `node` stands, its current view hash being `hash`.
+    pub(crate) fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError> {
         // A hold makes the judgement on its node fail, whatever else is
         // recorded on it: no approval lifts it.
         let holds: Vec<&Record> = self.holds_on(node).collect();
@@ -642,19 +641,21 @@ impl Rule for Counting<'_> {
         })
     }
 
-    fn without_hash(&self, node: &ViewNode) -> Vec<BlameReason> {
+    /// What stops `node` whatever its hash is, for a node that has none: a
+    /// bind without its evidence cannot be hashed, and can still be on hold.
+    pub(crate) fn without_hash(&self, node: &ViewNode) -> Vec<BlameReason> {
         self.holds_on(node).map(on_hold).collect()
     }
 
-    fn same_name(&self, one: &str, other: &str) -> bool {
-        same_name(one, other)
-    }
-
-    fn held_by(&self, node: &ViewNode) -> Vec<String> {
+    /// Who holds `node`, sorted and deduplicated, whether or not it has a
+    /// hash. Empty when nobody does.
+    pub(crate) fn held_by(&self, node: &ViewNode) -> Vec<String> {
         names(self.holds_on(node))
     }
 
-    fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool {
+    /// Whether `reviewer` has judged `node` at `hash`. The reviewer is the
+    /// approver a review session names itself as, which is an unsigned name.
+    pub(crate) fn judged(&self, node: &ViewNode, hash: ViewHash, reviewer: &str) -> bool {
         self.records.iter().any(|record| {
             is_judgement(record)
                 && of_a_session(record)
@@ -664,12 +665,16 @@ impl Rule for Counting<'_> {
         })
     }
 
-    fn holds_to_deal_with(&self, node: &ViewNode, reviewer: &str) -> bool {
+    /// Whether a hold is in force on `node` that `reviewer` has yet to deal
+    /// with: one they have not abstained on. A hold that was released is in
+    /// force nowhere.
+    pub(crate) fn holds_to_deal_with(&self, node: &ViewNode, reviewer: &str) -> bool {
         self.holds_on(node)
             .any(|hold| !abstained_on(self.records, hold.id(), reviewer))
     }
 
-    fn holds(&self) -> Vec<HoldStanding> {
+    /// Every hold that has not been released, with where it is in force.
+    pub(crate) fn holds(&self) -> Vec<HoldStanding> {
         self.holds
             .iter()
             .map(|hold| HoldStanding {

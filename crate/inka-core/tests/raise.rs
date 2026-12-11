@@ -106,7 +106,7 @@ fn raise(
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &reading,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
@@ -132,7 +132,7 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &reading,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
@@ -497,7 +497,7 @@ fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hol
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver: "alice",
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
@@ -536,7 +536,7 @@ fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_noth
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver: "alice",
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
@@ -572,7 +572,7 @@ fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on()
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver: "alice",
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,

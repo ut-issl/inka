@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use inka_core::argument::{Argument, load_argument};
-use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate_records};
+use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Record, RecordFields};
 use inka_core::recording::{self, Operation};
@@ -158,7 +158,7 @@ impl Project {
         let storage = inka_core::storage::WorkingTree::new(self.dir.path());
         let reviewer = Reviewer {
             storage: &storage,
-            approvals_dir: &store,
+            records_dir: &store,
             approver,
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,
@@ -247,7 +247,7 @@ impl Project {
     pub fn evaluate(&self) -> Evaluation {
         let argument = self.argument();
         let records = records::load(&self.store(), argument.view.format).expect("the store loads");
-        evaluate_records(
+        evaluate(
             &argument.view,
             &argument.manifest.phases,
             &records,

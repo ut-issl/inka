@@ -114,7 +114,7 @@ fn approve_leaf_after<S: Storage>(
     records::load_dir_with(&records_dir, storage).expect("the records load");
     let reviewer = Reviewer {
         storage,
-        approvals_dir: &records_dir,
+        records_dir: &records_dir,
         approver: "iwata",
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
@@ -555,17 +555,17 @@ fn another_record_by(approver: &str) -> v2::Record {
 fn a_pinned_storage_writes_again_after_its_own_write() {
     // Arrange: a project with nothing read yet, and nothing recorded.
     let files = InMemory::new();
-    let approvals_dir = project_dir().join(RECORDS_DIR);
+    let records_dir = project_dir().join(RECORDS_DIR);
     let pinned = Pinned::new(&files);
 
     // Act: two records, one after the other, through the one pin.
-    records::append(&pinned, &approvals_dir, &record_by("iwata")).expect("the first is appended");
-    let second = records::append(&pinned, &approvals_dir, &another_record_by("iwata"));
+    records::append(&pinned, &records_dir, &record_by("iwata")).expect("the first is appended");
+    let second = records::append(&pinned, &records_dir, &another_record_by("iwata"));
 
     // Assert: the second write is conditional on the first, not refused by it.
     second.expect("the second is appended");
     let content = files
-        .get(&approvals_dir.join("iwata.jsonl"))
+        .get(&records_dir.join("iwata.jsonl"))
         .expect("the file is there");
     assert_eq!(
         String::from_utf8(content).expect("text"),
@@ -578,13 +578,13 @@ fn a_pinned_storage_after_its_own_write_still_ignores_what_another_writer_wrote(
     // Arrange: one record through the pin; then another writer appends to
     // another file of the same directory through the storage itself.
     let files = InMemory::new();
-    let approvals_dir = project_dir().join(RECORDS_DIR);
+    let records_dir = project_dir().join(RECORDS_DIR);
     let pinned = Pinned::new(&files);
-    records::append(&pinned, &approvals_dir, &record_by("iwata")).expect("the first is appended");
-    records::append(&files, &approvals_dir, &record_by("sato")).expect("another writer appends");
+    records::append(&pinned, &records_dir, &record_by("iwata")).expect("the first is appended");
+    records::append(&files, &records_dir, &record_by("sato")).expect("another writer appends");
 
     // Act
-    let second = records::append(&pinned, &approvals_dir, &another_record_by("iwata"));
+    let second = records::append(&pinned, &records_dir, &another_record_by("iwata"));
 
     // Assert: only its own write was taken in.
     assert!(
@@ -601,24 +601,24 @@ fn line_of(record: &v2::Record) -> String {
 fn a_record_is_not_appended_to_a_directory_that_cannot_be_listed() {
     // Arrange
     let files = InMemory::new();
-    let approvals_dir = project_dir().join(RECORDS_DIR);
-    let file = approvals_dir.join("iwata.jsonl");
+    let records_dir = project_dir().join(RECORDS_DIR);
+    let file = records_dir.join("iwata.jsonl");
     let before = line_of(&record_by("iwata"));
     files.put(&file, before.clone());
     let storage = Failing {
         inner: &files,
-        failure: Failure::Unlistable(approvals_dir.clone()),
+        failure: Failure::Unlistable(records_dir.clone()),
     };
 
     // Act
-    let result = records::append(&storage, &approvals_dir, &record_by("iwata"));
+    let result = records::append(&storage, &records_dir, &record_by("iwata"));
 
     // Assert
     assert!(
         matches!(
             &result,
             Err(StoreError::Read { path, source })
-                if path == &approvals_dir && source.kind() == io::ErrorKind::PermissionDenied
+                if path == &records_dir && source.kind() == io::ErrorKind::PermissionDenied
         ),
         "{result:?}"
     );
@@ -629,16 +629,16 @@ fn a_record_is_not_appended_to_a_directory_that_cannot_be_listed() {
 fn a_record_is_appended_to_a_directory_that_does_not_exist_yet() {
     // Arrange
     let storage = InMemory::new();
-    let approvals_dir = project_dir().join(RECORDS_DIR);
+    let records_dir = project_dir().join(RECORDS_DIR);
     let record = record_by("iwata");
 
     // Act
-    let result = records::append(&storage, &approvals_dir, &record);
+    let result = records::append(&storage, &records_dir, &record);
 
     // Assert
     result.expect("a missing directory is a project with no record yet");
     assert_eq!(
-        storage.get(&approvals_dir.join("iwata.jsonl")),
+        storage.get(&records_dir.join("iwata.jsonl")),
         Some(line_of(&record).into_bytes())
     );
 }
@@ -647,8 +647,8 @@ fn a_record_is_appended_to_a_directory_that_does_not_exist_yet() {
 fn a_record_that_meets_a_lock_another_writer_keeps_fails_as_locked_and_changes_nothing() {
     // Arrange
     let files = InMemory::new();
-    let approvals_dir = project_dir().join(RECORDS_DIR);
-    let file = approvals_dir.join("iwata.jsonl");
+    let records_dir = project_dir().join(RECORDS_DIR);
+    let file = records_dir.join("iwata.jsonl");
     let before = line_of(&record_by("iwata"));
     files.put(&file, before.clone());
     let lock = project_dir().join(LOCK_FILE);
@@ -658,7 +658,7 @@ fn a_record_that_meets_a_lock_another_writer_keeps_fails_as_locked_and_changes_n
     };
 
     // Act
-    let result = records::append(&storage, &approvals_dir, &record_by("iwata"));
+    let result = records::append(&storage, &records_dir, &record_by("iwata"));
 
     // Assert
     assert!(
@@ -672,7 +672,7 @@ fn a_record_that_meets_a_lock_another_writer_keeps_fails_as_locked_and_changes_n
 /// while the first has read the file and not yet written it.
 struct SecondAppendAfterRead {
     inner: Arc<InMemory>,
-    approvals_dir: PathBuf,
+    records_dir: PathBuf,
     second: v2::Record,
     /// The second append, once started.
     started: Mutex<Option<JoinHandle<Result<(), StoreError>>>>,
@@ -684,10 +684,10 @@ impl ReadText for SecondAppendAfterRead {
         let mut started = self.started.lock().expect("the lock is not poisoned");
         if started.is_none() {
             let inner = Arc::clone(&self.inner);
-            let (approvals_dir, second) = (self.approvals_dir.clone(), self.second.clone());
+            let (records_dir, second) = (self.records_dir.clone(), self.second.clone());
             let (done, finished) = mpsc::channel();
             *started = Some(std::thread::spawn(move || {
-                let result = records::append(&*inner, &approvals_dir, &second);
+                let result = records::append(&*inner, &records_dir, &second);
                 let _ = done.send(());
                 result
             }));
@@ -727,18 +727,18 @@ impl Storage for SecondAppendAfterRead {
 fn two_appends_at_once_through_one_storage_both_keep_their_record() {
     // Arrange
     let files = Arc::new(InMemory::new());
-    let approvals_dir = project_dir().join(RECORDS_DIR);
-    let file = approvals_dir.join("iwata.jsonl");
+    let records_dir = project_dir().join(RECORDS_DIR);
+    let file = records_dir.join("iwata.jsonl");
     let (first, second) = (record_by("iwata"), record_by("iwata"));
     let storage = SecondAppendAfterRead {
         inner: Arc::clone(&files),
-        approvals_dir: approvals_dir.clone(),
+        records_dir: records_dir.clone(),
         second: second.clone(),
         started: Mutex::new(None),
     };
 
     // Act: the first append reads the file; the second is started there.
-    let first_result = records::append(&storage, &approvals_dir, &first);
+    let first_result = records::append(&storage, &records_dir, &first);
     let second_result = storage
         .started
         .lock()

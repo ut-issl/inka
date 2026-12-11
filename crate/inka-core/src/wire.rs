@@ -871,10 +871,10 @@ pub fn decide_with<S: Storage>(
     let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
-    let approvals_dir = records::store_dir(project_dir, argument.view.format);
+    let records_dir = records::store_dir(project_dir, argument.view.format);
     // Read for the state: a decision is conditional on the records it was
     // made beside, whoever wrote them.
-    if let Err(error) = review::check_store(&approvals_dir, argument.view.format, storage) {
+    if let Err(error) = review::check_store(&records_dir, argument.view.format, storage) {
         return refused(error.to_string());
     }
     // The write is conditional on the state as these reads left it. A
@@ -884,7 +884,7 @@ pub fn decide_with<S: Storage>(
     let storage = &Pinned::new(storage);
     let reviewer = Reviewer {
         storage,
-        approvals_dir: &approvals_dir,
+        records_dir: &records_dir,
         approver,
         phase: &argument.manifest.phases.current,
         // The one front end that records through this function.
@@ -916,7 +916,7 @@ pub fn decide_with<S: Storage>(
         ) => DecisionResponse::Changed,
         Err(error @ DecideError::Store(_)) => DecisionResponse::Failed {
             note: raising.as_ref().and_then(|raise| {
-                crate::defeater_notes::left_by(&error, raise, &approvals_dir, project_dir, approver)
+                crate::defeater_notes::left_by(&error, raise, &records_dir, project_dir, approver)
             }),
             message: match error {
                 DecideError::Store(error) => error.to_string(),
@@ -1593,10 +1593,10 @@ mod tests {
 
     fn approve(dir: &Path, targets: &[&str]) {
         let argument = load_argument(dir).expect("the project loads");
-        let approvals_dir = dir.join(crate::records::RECORDS_DIR);
+        let records_dir = dir.join(crate::records::RECORDS_DIR);
         let reviewer = Reviewer {
             storage: &WorkingTree::new(dir),
-            approvals_dir: &approvals_dir,
+            records_dir: &records_dir,
             approver: "iwata",
             phase: "M1",
             frontend: crate::record::v2::Frontend::Serve,
@@ -1704,11 +1704,11 @@ mod tests {
         // Arrange: `shared` is declined, the leaves-first rest is unapproved.
         let dir = diamond();
         let argument = load_argument(dir.path()).expect("the project loads");
-        let approvals_dir = dir.path().join(crate::records::RECORDS_DIR);
+        let records_dir = dir.path().join(crate::records::RECORDS_DIR);
         record(
             &Reviewer {
                 storage: &WorkingTree::new(dir.path()),
-                approvals_dir: &approvals_dir,
+                records_dir: &records_dir,
                 approver: "iwata",
                 phase: "M1",
                 frontend: crate::record::v2::Frontend::Serve,
@@ -1829,11 +1829,11 @@ mod tests {
         // Arrange: iwata declines `lonely`.
         let dir = diamond();
         let argument = load_argument(dir.path()).expect("the project loads");
-        let approvals_dir = dir.path().join(crate::records::RECORDS_DIR);
+        let records_dir = dir.path().join(crate::records::RECORDS_DIR);
         record(
             &Reviewer {
                 storage: &WorkingTree::new(dir.path()),
-                approvals_dir: &approvals_dir,
+                records_dir: &records_dir,
                 approver: "iwata",
                 phase: "M1",
                 frontend: crate::record::v2::Frontend::Serve,

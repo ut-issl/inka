@@ -48,7 +48,7 @@ use serde::Serialize;
 use crate::argument::Argument;
 use crate::counting;
 use crate::eval::{
-    EvalError, Evaluation, PhaseOrder, Rule, Standing, evaluate_records, expired_deadline, rule_of,
+    EvalError, Evaluation, PhaseOrder, Standing, evaluate, expired_deadline, rule_of,
 };
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
@@ -245,7 +245,7 @@ pub struct ReviewQueue {
 /// only trips the phase errors.
 /// A target a hold is in force on is queued as on hold; one that is
 /// blocked is listed as blocked, with who holds it.
-pub fn derive_queue_records(
+pub fn derive_queue(
     view: &ArgumentView,
     phases: &PhasesSection,
     records: &Records,
@@ -254,7 +254,7 @@ pub fn derive_queue_records(
 ) -> Result<ReviewQueue, EvalError> {
     let order = PhaseOrder::new(phases)?;
     let rule = rule_of(view, &order, records, evidence)?;
-    derive_queue_by(view, evidence, reviewer, rule.as_ref(), &order)
+    derive_queue_by(view, evidence, reviewer, &rule, &order)
 }
 
 /// Every reason `node`, which takes no record, is blocked for: on neither
@@ -294,7 +294,7 @@ fn derive_queue_by(
     view: &ArgumentView,
     evidence: &EvidenceSet,
     reviewer: Option<&str>,
-    rule: &dyn Rule,
+    rule: &crate::counting::Counting<'_>,
     order: &PhaseOrder,
 ) -> Result<ReviewQueue, EvalError> {
     let mut queue = ReviewQueue::default();
@@ -345,7 +345,7 @@ fn derive_queue_by(
                 if let Some(reviewer) = reviewer
                     && sessions
                         .iter()
-                        .all(|approver| !rule.same_name(approver, reviewer))
+                        .all(|approver| !crate::record::v2::same_name(approver, reviewer))
                 {
                     queue.push_item(
                         node,
@@ -585,7 +585,7 @@ pub enum PageError {
     Eval(#[from] EvalError),
 }
 
-/// Generates the data of a page: reads the records in `approvals_dir`
+/// Generates the data of a page: reads the records in `records_dir`
 /// through `reader`, and evaluates `argument` and derives its review queue
 /// against them. The one place a page is computed; [`decide`] is its
 /// counterpart for recording.
@@ -606,7 +606,7 @@ pub enum PageError {
 /// names a declared phase, `inka check` does.
 pub fn page(
     argument: &Argument,
-    approvals_dir: &Path,
+    records_dir: &Path,
     reader: &dyn ReadText,
     reviewer: Option<&str>,
 ) -> Result<PageData, PageError> {
@@ -616,14 +616,14 @@ pub fn page(
         view,
         ..
     } = argument;
-    let records = records::load_with(approvals_dir, view.format, reader)?;
-    let evaluation = evaluate_records(view, &manifest.phases, &records, evidence)?;
-    let queue = derive_queue_records(view, &manifest.phases, &records, evidence, reviewer)?;
+    let records = records::load_with(records_dir, view.format, reader)?;
+    let evaluation = evaluate(view, &manifest.phases, &records, evidence)?;
+    let queue = derive_queue(view, &manifest.phases, &records, evidence, reviewer)?;
     let recorded = reviewed(
         argument,
         &records,
         &evaluation,
-        approvals_dir,
+        records_dir,
         reader,
         reviewer,
     );
@@ -868,7 +868,7 @@ fn holds_by_id(records: &[v2::Record]) -> HashMap<String, &v2::Record> {
         .collect()
 }
 
-/// Checks that the records in `approvals_dir`, the store of a project of
+/// Checks that the records in `records_dir`, the store of a project of
 /// `format`, read through `reader`, can be read, and nothing else: no
 /// argument is evaluated and no page is generated.
 ///
@@ -882,11 +882,11 @@ fn holds_by_id(records: &[v2::Record]) -> HashMap<String, &v2::Record> {
 ///
 /// Returns the [`StoreError`] reading the records reports.
 pub fn check_store(
-    approvals_dir: &Path,
+    records_dir: &Path,
     format: Format,
     reader: &dyn ReadText,
 ) -> Result<(), StoreError> {
-    records::load_to_record_with(approvals_dir, format, reader).map(|_| ())
+    records::load_to_record_with(records_dir, format, reader).map(|_| ())
 }
 
 /// Who is deciding, and where their decisions are kept: everything a record
@@ -899,7 +899,7 @@ pub struct Reviewer<'a, S = WorkingTree> {
     pub storage: &'a S,
     /// The directory records append to, one file per approver: the store
     /// of the project, `records/`.
-    pub approvals_dir: &'a Path,
+    pub records_dir: &'a Path,
     /// Who is reviewing.
     pub approver: &'a str,
     /// The project's current phase, which every record carries.
@@ -1285,7 +1285,7 @@ mod tests {
         evidence: &EvidenceSet,
         reviewer: Option<&str>,
     ) -> Result<ReviewQueue, EvalError> {
-        derive_queue_records(
+        super::derive_queue(
             view,
             phases,
             &Records::V2(records.to_vec()),
@@ -1794,7 +1794,7 @@ mod tests {
             None,
         )
         .expect("the queue derives");
-        let evaluation = crate::eval::evaluate_records(
+        let evaluation = crate::eval::evaluate(
             &view,
             &phases("M1"),
             &Records::V2(records.clone()),

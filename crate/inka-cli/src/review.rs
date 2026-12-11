@@ -268,10 +268,10 @@ pub fn run(
         return Ok(Outcome::Failed);
     };
     let format = argument.view.format;
-    let approvals_dir = records::store_dir(project_dir, format);
+    let records_dir = records::store_dir(project_dir, format);
     let context = Reviewer {
         storage: &storage,
-        approvals_dir: &approvals_dir,
+        records_dir: &records_dir,
         approver: &request.approver,
         phase: &argument.manifest.phases.current,
         // A decision given on the command line is one no page was shown for.
@@ -300,8 +300,7 @@ pub fn run(
 
     // The page is this reviewer's: what only others approved is theirs to
     // judge too.
-    let page = match core_review::page(&argument, &approvals_dir, &storage, Some(context.approver))
-    {
+    let page = match core_review::page(&argument, &records_dir, &storage, Some(context.approver)) {
         Ok(page) => page,
         Err(error) => return fail(&error.to_string(), err, color),
     };
@@ -360,7 +359,7 @@ impl Reading {
     fn reviewer<'a>(&'a self, request: &'a Request) -> Reviewer<'a> {
         Reviewer {
             storage: &self.storage,
-            approvals_dir: &self.store,
+            records_dir: &self.store,
             approver: &request.approver,
             phase: &self.argument.manifest.phases.current,
             frontend: Frontend::Review,
@@ -1690,7 +1689,7 @@ mod tests {
         let store = records::store_dir(dir, argument.view.format);
         let reviewer = Reviewer {
             storage: &storage,
-            approvals_dir: &store,
+            records_dir: &store,
             approver,
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,

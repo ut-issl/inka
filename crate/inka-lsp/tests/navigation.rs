@@ -410,7 +410,7 @@ fn evaluation_of(root: &Path, approver: Option<&str>) -> inka_core::eval::Evalua
         }
         (records, _) => records,
     };
-    inka_core::eval::evaluate_records(
+    inka_core::eval::evaluate(
         &argument.view,
         &argument.manifest.phases,
         &records,
