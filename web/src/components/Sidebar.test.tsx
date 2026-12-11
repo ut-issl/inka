@@ -114,4 +114,24 @@ describe('Sidebar', () => {
 
     expect(screen.queryByRole('button')).toBeNull()
   })
+
+  test('keeps one search for both surfaces, across a reload', async () => {
+    const user = userEvent.setup()
+    const built = page()
+    built.project = 'p'
+    const draw = (surface: Surface) =>
+      render(
+        <MemoryRouter>
+          <Sidebar snapshot={built} nodes={viewOf(built).nodes} surface={surface} currentId={undefined} />
+        </MemoryRouter>,
+      )
+    const first = draw('review')
+    await user.type(screen.getByRole('searchbox'), 'star')
+    first.unmount()
+
+    draw('graph')
+
+    expect(screen.getByRole('searchbox')).toHaveValue('star')
+    expect(screen.getByRole('navigation', { name: 'Search results' })).toHaveTextContent('1 of 3 nodes match')
+  })
 })

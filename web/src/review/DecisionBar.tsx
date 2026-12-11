@@ -4,10 +4,13 @@
  * They exist only under a local view shown in full, for a target that can
  * take a decision, on a server that records. The decision names the view hash
  * of the content on screen, and who it is recorded as is the server's — shown
- * here, never chosen here.
+ * here, never chosen here. The comment is kept as a draft for the target
+ * under the hash on screen until a decision on it is recorded.
  */
 
 import { useId, useState } from 'react'
+
+import { useDraft } from '../hooks/useDraft'
 
 import type { DecisionData } from '../generated/DecisionData'
 import type { ReviewerSession } from '../generated/ReviewerSession'
@@ -21,10 +24,14 @@ interface Props {
   readonly approval?: boolean
   /** Records the decision; resolves when the server has answered. */
   readonly onDecide: (decision: DecisionData) => Promise<void>
+  /** The project, target and view hash the comment's draft is kept under. */
+  readonly project: string | undefined
+  readonly target: string
+  readonly hash: string
 }
 
-export function DecisionBar({ reviewer, approval = true, onDecide }: Props) {
-  const [comment, setComment] = useState('')
+export function DecisionBar({ reviewer, approval = true, onDecide, project, target, hash }: Props) {
+  const { comment, setComment } = useDraft(project, target, hash)
   const [busy, setBusy] = useState(false)
   const commentId = useId()
   const hintId = useId()

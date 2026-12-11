@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react'
+import { cleanup, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router'
 import { afterEach, describe, expect, test, vi } from 'vitest'
@@ -308,5 +308,36 @@ describe('recording a decision', () => {
     expect(alert).toHaveTextContent('The project has changed since structure:leaf was shown, so nothing was recorded.')
     expect(alert).not.toHaveTextContent('on screen')
     expect(screen.getByRole('heading', { name: 'objective:root' })).toBeInTheDocument()
+  })
+
+  test('keeps the comment being written as a draft for the content on screen, until it is recorded', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer({ outcome: 'recorded' })
+    const page = queued()
+    page.project = 'p'
+    renderAt('/review/leaf', { page })
+    await user.type(screen.getByRole('textbox', { name: 'Comment' }), 'the margin is thin')
+
+    // Leaving and opening the target again finds what was typed.
+    cleanup()
+    renderAt('/review/leaf', { page })
+    expect(screen.getByRole('textbox', { name: 'Comment' })).toHaveValue('the margin is thin')
+
+    // Not under another content of the target.
+    cleanup()
+    const reworded = queued()
+    reworded.project = 'p'
+    reworded.nodes.find((candidate) => candidate.id === 'leaf')!.view_hash = `sha256:${'1'.repeat(64)}`
+    renderAt('/review/leaf', { page: reworded })
+    expect(screen.getByRole('textbox', { name: 'Comment' })).toHaveValue('')
+
+    // Recorded, it is gone.
+    cleanup()
+    renderAt('/review/leaf', { page })
+    await user.click(screen.getByRole('button', { name: 'Decline' }))
+    expect(sent(fetcher)).toMatchObject({ decision: { label: 'decline', comment: 'the margin is thin' } })
+    cleanup()
+    renderAt('/review/leaf', { page })
+    expect(screen.getByRole('textbox', { name: 'Comment' })).toHaveValue('')
   })
 })

@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useEffect, useMemo, useState } from 'react'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router'
@@ -331,6 +331,25 @@ describe('the review of a project of format 2', () => {
 
     expect(await screen.findByText('no accept recorded: 1 hold remains on fiat:leaf')).toBeInTheDocument()
     expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  test('keeps the comment of a judgement as a draft for the content on screen, until it is recorded', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer()
+    const page = format2()
+    page.project = 'p'
+    renderAt('/review/leaf', page)
+    await user.type(screen.getByLabelText('Comment'), 'the source is not cited')
+
+    cleanup()
+    renderAt('/review/leaf', page)
+    expect(screen.getByLabelText('Comment')).toHaveValue('the source is not cited')
+    await user.click(screen.getByRole('button', { name: 'Place hold' }))
+    expect(sentAll(fetcher)[0]).toMatchObject({ decision: { label: 'decline', comment: 'the source is not cited' } })
+
+    cleanup()
+    renderAt('/review/leaf', page)
+    expect(screen.getByLabelText('Comment')).toHaveValue('')
   })
 
   test('records no accept on a target that is gone by step 5, and says so', async () => {

@@ -11,6 +11,7 @@
  * argument, the values, the evidence, or an existing record.
  */
 
+import { useEffect } from 'react'
 import { HashRouter, Navigate, NavLink, Route, Routes } from 'react-router'
 
 import { PAGE_URL, SESSION_URL } from './config'
@@ -19,6 +20,7 @@ import type { ReviewerSession } from './generated/ReviewerSession'
 import type { Snapshot } from './generated/Snapshot'
 import { GraphSurface } from './graph/GraphSurface'
 import { isFormat2Page } from './model/format2'
+import { pruneDrafts } from './model/remembered'
 import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
 import { ReviewSurface } from './review/ReviewSurface'
@@ -26,6 +28,11 @@ import { ReviewSurface } from './review/ReviewSurface'
 export function App() {
   const { state, reload, readFailure, failedReads } = usePage(PAGE_URL)
   const { reviewer, known: sessionKnown } = useSessionState(SESSION_URL)
+  // A draft comment is offered only under the content it was written for:
+  // every page read forgets those whose target reads otherwise now.
+  useEffect(() => {
+    if (state.status === 'ready') pruneDrafts(state.snapshot.project, state.view.nodes)
+  }, [state])
 
   if (state.status === 'loading') {
     return <p className="notice">Loading the argument…</p>

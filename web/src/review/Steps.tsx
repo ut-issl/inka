@@ -39,6 +39,7 @@ import {
 import { previewText } from '../model/session'
 import { reviewDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
+import { useDraft } from '../hooks/useDraft'
 import { useNarrow } from '../hooks/useNarrow'
 import { DefeaterForm } from './DefeaterForm'
 import { HoldCard } from './HoldText'
@@ -461,6 +462,8 @@ export function Steps({
   return (
     <Judging
       node={node}
+      hash={node.view_hash}
+      project={snapshot.project}
       reviewer={reviewer}
       judgements={JUDGEMENTS[situation]}
       onJudge={judge}
@@ -476,6 +479,8 @@ export function Steps({
 /** Step 1: the judgement, or the change of one already recorded. */
 function Judging({
   node,
+  hash,
+  project,
   reviewer,
   judgements,
   onJudge,
@@ -486,6 +491,9 @@ function Judging({
   remaining,
 }: {
   node: NodeData
+  /** The view hash of the local view on screen, which the comment's draft is kept under. */
+  hash: string
+  project: string | undefined
   reviewer: ReviewerSession
   judgements: readonly Judgement[]
   onJudge: (judgement: Judgement, comment: string | null) => Promise<void>
@@ -498,6 +506,8 @@ function Judging({
 }) {
   const own = node.own
   const [changing, setChanging] = useState(false)
+  // The comment is a draft, kept for this content until a decision on it is recorded.
+  const draft = useDraft(project, node.id, hash)
   // A defeater is raised on the pro side and answers on the con side.
   const writes = [{ name: node.side === 'pro' ? 'Raise defeater' : 'Answer defeater', act: onWrite }]
   const holds = node.holds ?? []
@@ -549,6 +559,7 @@ function Judging({
               : 'A hold must say why. An accept or a resolved is recorded once every hold on the node is released.'
           }
           writes={writes}
+          shared={draft}
           more={[
             { name: 'Skip judgement', act: onSkipJudgement },
             { name: 'Skip target', act: onSkipTarget },

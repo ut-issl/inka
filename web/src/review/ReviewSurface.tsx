@@ -28,6 +28,7 @@ import type { DecisionData } from '../generated/DecisionData'
 import type { NodeData } from '../generated/NodeData'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Snapshot } from '../generated/Snapshot'
+import { forgetDraft } from '../model/remembered'
 import { recordDecision } from '../model/session'
 import type { FailingHold } from '../generated/FailingHold'
 import { isFormat2Page } from '../model/format2'
@@ -119,6 +120,8 @@ function ReviewSurface1({ snapshot, nodes, reviewer = null, onReload }: Props) {
     const stillShown = shownRef.current === current.id
     switch (response.outcome) {
       case 'recorded': {
+        // The draft of a comment on this content has become a record.
+        forgetDraft(snapshot.project, current.id, hash)
         setRecorded((last) => ({
           on: snapshot,
           keys: new Set([...(last?.on === snapshot ? last.keys : []), key]),
@@ -186,6 +189,9 @@ function ReviewSurface1({ snapshot, nodes, reviewer = null, onReload }: Props) {
                 reviewer={reviewer}
                 approval={offersApproval(current.review)}
                 onDecide={decide}
+                project={snapshot.project}
+                target={current.id}
+                hash={hash}
               />
             ) : null}
           </>

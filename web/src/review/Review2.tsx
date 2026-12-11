@@ -28,6 +28,7 @@ import type { Snapshot } from '../generated/Snapshot'
 import { failingHoldName, holdLine, remainingHolds, targetOf } from '../model/format2'
 import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
+import { forgetDraft } from '../model/remembered'
 import { recordAboutHold, recordDecision } from '../model/session'
 import { whyAHoldFails } from '../model/wording'
 import { graphPath, holdPath, reviewPath } from '../paths'
@@ -128,9 +129,11 @@ export function Review2({
 
   const record = async (on: { id: string; hash: string; side: Side } | null, decision: DecisionData) => {
     if (!reviewer) return { outcome: 'refused' as const, message: 'this server records nothing' }
-    return on === null
-      ? recordAboutHold(DECISIONS_URL, reviewer, decision)
-      : recordDecision(DECISIONS_URL, reviewer, on.id, on.hash, decision, on.side)
+    if (on === null) return recordAboutHold(DECISIONS_URL, reviewer, decision)
+    const response = await recordDecision(DECISIONS_URL, reviewer, on.id, on.hash, decision, on.side)
+    // The draft of a comment on this content has become a record.
+    if (response.outcome === 'recorded') forgetDraft(snapshot.project, on.id, on.hash)
+    return response
   }
 
   /** The walk as it was when the target was shown: the next one is found in it. */

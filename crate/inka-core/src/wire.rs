@@ -110,6 +110,14 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub deadlines: Option<Deadlines>,
+    /// What tells this project apart from any other the same address may
+    /// serve, as [`project_id`] gives it: the page scopes everything it
+    /// remembers in the browser by it. Filled in by the server that answers
+    /// the page; `None`, and left out of the JSON, for a page made without
+    /// one, as the pages of the fixtures are.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub project: Option<String>,
 }
 
 /// The phases a new defeater's `until:` may name, as `inka review` offers
@@ -1058,6 +1066,26 @@ fn rejected(argument: &Argument, message: &str) -> Page {
     })
 }
 
+/// The identifier of the project in `project_dir`, for [`Snapshot::project`]:
+/// the first 16 hex digits of the SHA-256 of its canonical path. It is the
+/// same for the same directory across runs of the server, and differs
+/// between directories. It names the place, not the content: an edit keeps
+/// it, and so does a copy only if it is the same directory. It is not a
+/// secret and identifies nothing outside the machine.
+#[must_use]
+pub fn project_id(project_dir: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    let path = std::fs::canonicalize(project_dir).unwrap_or_else(|_| project_dir.to_path_buf());
+    let digest = Sha256::digest(path.as_os_str().as_encoded_bytes());
+    digest[..8]
+        .iter()
+        .fold(String::with_capacity(16), |mut hex, byte| {
+            use std::fmt::Write as _;
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
 /// Arranges `argument`, its `evaluation` and its review `queue` for
 /// presentation. It computes none of them: [`review::page`] does, and is the
 /// only caller.
@@ -1155,6 +1183,7 @@ pub(crate) fn snapshot(
             .filter(|holds| !holds.is_empty()),
         warnings: warning_findings(source_map, warnings),
         deadlines: (view.format == Format::V2).then(|| Deadlines::of(&argument.manifest.phases)),
+        project: None,
     }
 }
 
@@ -1564,6 +1593,28 @@ mod tests {
             .iter()
             .find(|node| node.id == id)
             .expect("the snapshot has the node")
+    }
+
+    #[test]
+    fn a_project_id_names_the_directory_and_not_a_path_to_it() {
+        // Arrange
+        let dir = diamond();
+        let other = diamond();
+        let roundabout = dir.path().join("argument").join("..");
+
+        // Act
+        let id = project_id(dir.path());
+
+        // Assert
+        assert_eq!(id.len(), 16);
+        assert!(id.bytes().all(|byte| byte.is_ascii_hexdigit()), "{id}");
+        assert_eq!(project_id(&roundabout), id);
+        assert_ne!(project_id(other.path()), id);
+        assert_eq!(
+            snapshot_of(dir.path()).project,
+            None,
+            "the core leaves it to the server"
+        );
     }
 
     #[test]
