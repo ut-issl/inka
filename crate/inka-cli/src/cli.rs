@@ -276,6 +276,51 @@ mod tests {
     }
 
     #[test]
+    fn the_flags_of_format_1_and_the_key_id_are_no_arguments_any_more() {
+        // Control: what stays is taken.
+        for args in [
+            vec!["review", "--as", "alice", "leaf", "--accept"],
+            vec![
+                "review",
+                "--as",
+                "alice",
+                "leaf",
+                "--hold",
+                "--comment",
+                "why",
+            ],
+            vec!["serve", "--as", "alice"],
+        ] {
+            let parsed = Cli::try_parse_from(std::iter::once("inka").chain(args.iter().copied()));
+            assert!(parsed.is_ok(), "{args:?}: {parsed:?}");
+        }
+
+        // What went is an argument clap does not know.
+        for args in [
+            vec!["review", "--as", "alice", "leaf", "--approve"],
+            vec![
+                "review",
+                "--as",
+                "alice",
+                "leaf",
+                "--decline",
+                "--comment",
+                "why",
+            ],
+            vec!["review", "--as", "alice", "--key-id", "key-1"],
+            vec!["serve", "--as", "alice", "--key-id", "key-1"],
+        ] {
+            let error = Cli::try_parse_from(std::iter::once("inka").chain(args.iter().copied()))
+                .expect_err("the argument is not taken");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
     fn all_goes_with_the_walk_and_with_nothing_else() {
         // Alone, it asks for the walk of every target.
         let parsed = Cli::try_parse_from(["inka", "review", "--as", "alice", "--all"])
