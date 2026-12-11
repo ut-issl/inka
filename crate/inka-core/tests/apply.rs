@@ -1634,6 +1634,21 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         }
     );
     assert_eq!(every_content(&reading), before);
+    // And a resolved is for the con side: one stated on the pro side, with
+    // the hash that was shown, is refused before anything is read.
+    let reading = reading_of(&storage);
+    let mismatched = format!(
+        r#"{{"target":"leaf","view_hash":"{hash}","side":"pro","decision":{{"label":"resolved","comment":null}}}}"#
+    );
+    assert_eq!(
+        answer(&reading, &mismatched),
+        DecisionResponse::Refused {
+            comment_required: None,
+            message: "`leaf` was shown on the pro side, which takes accept, not resolved"
+                .to_owned()
+        }
+    );
+    assert_eq!(every_content(&reading), before);
     // With the side the target is on now, it is recorded.
     assert!(matches!(
         answer(&reading_of(&storage), &approval(r#","side":"con""#)),
