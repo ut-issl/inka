@@ -289,7 +289,7 @@ mod tests {
     #[test]
     fn normalizes_strings_and_comments_to_nfc_and_keeps_the_byte_spans() {
         // Arrange: `e` followed by a combining acute accent, three bytes.
-        let input = "role r { \"Re\u{301}ne\" } // cafe\u{301}";
+        let input = "role r { \"Re\u{301}ne\" } // e\u{301}cole";
         let mut map = SourceMap::new();
         let file_id = map.add_file("test.inkapolicy".into(), input.to_owned());
 
@@ -303,7 +303,7 @@ mod tests {
         assert_eq!((string.span.start, string.span.end), (9, 17));
         assert!(matches!(
             &tokens[5].value,
-            TokenKind::Comment { text, .. } if text == "caf\u{e9}"
+            TokenKind::Comment { text, .. } if text == "\u{e9}cole"
         ));
     }
 
