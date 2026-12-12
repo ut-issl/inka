@@ -2453,3 +2453,57 @@ fn signed_by_names_the_commits_whatever_textconv_driver_the_repository_configure
         listed.stdout
     );
 }
+
+/// Asserts that `inka eval --signed-by` of the key of device 1 stopped with
+/// exit code 1, listed nothing, and said `diagnostic`.
+fn refused_listing(sandbox: &Sandbox, diagnostic: &str) {
+    let refused = sandbox.signed_by(&sandbox.project(), 1, &[]);
+    assert_eq!(refused.code, Some(1), "{refused:?}");
+    assert_eq!(refused.stdout, "", "{refused:?}");
+    assert!(
+        refused.stderr.contains(&with_native_separators(diagnostic)),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn signed_by_lists_nothing_for_a_project_that_is_refused() {
+    // Arrange: a manifest that names format 1.
+    let (sandbox, _, _) = signed_records();
+    let manifest = sandbox.project().join("inka.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest reads");
+    fs::write(&manifest, text.replace("format = 2", "format = 1")).expect("the manifest writes");
+
+    // Act / Assert
+    refused_listing(&sandbox, "format 1 is no longer read");
+}
+
+#[test]
+fn signed_by_lists_nothing_when_a_record_of_another_key_does_not_verify() {
+    // Arrange: the record of the key of device 2 changed after it was
+    // signed. The key asked for did not sign it.
+    let (sandbox, _, _) = signed_records();
+    let records = sandbox.records("noda");
+    let changed: Vec<String> = lines_of(&records)
+        .iter()
+        .map(|line| line.replace("2026-12-07T00:00:00Z", "2026-12-07T00:00:01Z"))
+        .collect();
+    write_lines(&records, &changed);
+
+    // Act / Assert: the store does not load, whichever key signed the line.
+    refused_listing(
+        &sandbox,
+        "records/noda.jsonl:1: the signature of the record does not verify",
+    );
+}
+
+#[test]
+fn signed_by_lists_nothing_when_a_line_of_the_store_is_malformed() {
+    // Arrange: a line that is no record, in a file the key asked for has no
+    // record in.
+    let (sandbox, _, _) = signed_records();
+    sandbox.append("noda", &["not a record".to_owned()]);
+
+    // Act / Assert
+    refused_listing(&sandbox, "records/noda.jsonl:2");
+}
