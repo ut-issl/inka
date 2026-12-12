@@ -483,12 +483,50 @@ pub fn load_dir_with(
     reader: &dyn ReadText,
     issuers: &Issuers,
 ) -> Result<Vec<v2::Record>, StoreError> {
+    Ok(load_placed_with(records_dir, reader, issuers)?
+        .into_iter()
+        .map(|placed| placed.record)
+        .collect())
+}
+
+/// One record as it was read, with where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub record: v2::Record,
+    /// Its file, by the path the core forms for it.
+    pub path: PathBuf,
+    /// Its line in the file, from 1.
+    pub line: usize,
+    /// The line as it was read and verified, without the line feed that
+    /// ends it: what is compared with the history, so that it is the line
+    /// the record was read from and not what the file holds by then.
+    pub source: Vec<u8>,
+}
+
+/// As [`load_dir_with`], each record with its file and its line: the first
+/// line of the record, when it stands on several.
+///
+/// # Errors
+///
+/// As [`load_dir`].
+pub fn load_placed_with(
+    records_dir: &Path,
+    reader: &dyn ReadText,
+    issuers: &Issuers,
+) -> Result<Vec<Placed>, StoreError> {
     let mut seen: HashSet<RecordId> = HashSet::new();
     let mut records = Vec::new();
     for file in files_with_extension(records_dir, "jsonl", reader)? {
-        for record in load_file(&file, reader, issuers)? {
+        // Every line is a record: a blank one is an error.
+        for (index, (record, source)) in load_file(&file, reader, issuers)?.into_iter().enumerate()
+        {
             if seen.insert(record.id()) {
-                records.push(record);
+                records.push(Placed {
+                    record,
+                    path: file.clone(),
+                    line: index + 1,
+                    source,
+                });
             }
         }
     }
@@ -527,12 +565,13 @@ pub fn load_dir_to_record_with(
 }
 
 /// Loads every line of one approver's file, in stored order, duplicates
-/// included, each signed one verified under `issuers`.
+/// included, each signed one verified under `issuers`, each with the line it
+/// was read from.
 fn load_file(
     path: &Path,
     reader: &dyn ReadText,
     issuers: &Issuers,
-) -> Result<Vec<v2::Record>, StoreError> {
+) -> Result<Vec<(v2::Record, Vec<u8>)>, StoreError> {
     let content = reader.read(path).map_err(|source| StoreError::Read {
         path: path.to_owned(),
         source,
@@ -577,6 +616,7 @@ fn load_file(
             }
             record
                 .verified(issuers)
+                .map(|record| (record, bytes.to_vec()))
                 .map_err(|reason| StoreError::Unverified {
                     path: path.to_owned(),
                     line: line_number,

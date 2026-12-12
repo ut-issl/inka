@@ -64,6 +64,11 @@ pub enum Command {
         /// names one.
         #[arg(long, value_name = "COMMIT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         since: Option<String>,
+        /// Evaluate nothing: list the records signed by the key with this
+        /// fingerprint (`SHA256:…`, the `key_id` of a record), each with the
+        /// commit that added it.
+        #[arg(long, value_name = "FINGERPRINT", value_parser = fingerprint, conflicts_with_all = ["tags", "since"])]
+        signed_by: Option<String>,
     },
     /// Review the targets: list the queue, walk it interactively, record
     /// one decision on one target, or sign unsigned holds again.
@@ -269,9 +274,69 @@ impl ReviewFlags {
     }
 }
 
+/// The fingerprint of a key as `--signed-by` takes it: the SHA-256 one, as
+/// OpenSSH spells it and as a record's `key_id` holds it.
+fn fingerprint(given: &str) -> Result<String, String> {
+    match given.parse::<ssh_key::Fingerprint>() {
+        Ok(fingerprint) if fingerprint.algorithm() == ssh_key::HashAlg::Sha256 => {
+            Ok(fingerprint.to_string())
+        }
+        _ => Err(
+            "expected the SHA-256 fingerprint of a key, `SHA256:` and 43 characters of \
+                  base64, as a record's `key_id` holds it"
+                .to_owned(),
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn signed_by_takes_a_sha256_fingerprint_and_goes_with_json_alone() {
+        let fingerprint = "SHA256:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8";
+
+        // Act / Assert: taken alone and with `--json`.
+        for rest in [vec![], vec!["--json"]] {
+            let mut args = vec!["inka", "eval", "--signed-by", fingerprint];
+            args.extend(rest.iter().copied());
+            let parsed = Cli::try_parse_from(&args).expect("it parses");
+            assert!(
+                matches!(&parsed.command, Command::Eval { signed_by: Some(given), .. } if given == fingerprint),
+                "{parsed:?}"
+            );
+        }
+
+        // Act / Assert: what is not such a fingerprint is refused.
+        for given in [
+            "nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8",
+            "SHA256:",
+            "SHA256:not base64!",
+            "MD5:00:11:22:33:44:55:66:77:88:99:aa:bb:cc:dd:ee:ff",
+            "SHA512:nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8",
+        ] {
+            let error = Cli::try_parse_from(["inka", "eval", "--signed-by", given])
+                .expect_err("the fingerprint is refused");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ValueValidation,
+                "{given}"
+            );
+        }
+
+        // Act / Assert: with `--since` or `--tag` it is a usage error.
+        for rest in [vec!["--since", "main"], vec!["--tag", "mass"]] {
+            let mut args = vec!["inka", "eval", "--signed-by", fingerprint];
+            args.extend(rest.iter().copied());
+            let error = Cli::try_parse_from(&args).expect_err("the flags do not go together");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::ArgumentConflict,
+                "{args:?}"
+            );
+        }
+    }
 
     #[test]
     fn always_and_never_ignore_the_environment() {

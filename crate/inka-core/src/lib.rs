@@ -27,6 +27,7 @@ pub mod records;
 pub mod review;
 pub mod shell;
 pub mod sign_again;
+pub mod signed;
 pub mod source;
 pub mod storage;
 pub mod values;

@@ -14,6 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
 use assert_cmd::Command;
+use inka_core::identity::test_issuer;
+use inka_core::record::v2::{Record, RecordFields};
 use serde_json::Value;
 
 use common::with_native_separators;
@@ -2100,4 +2102,408 @@ fn since_names_the_commit_of_the_range_whose_file_cannot_be_read() {
              cannot be read"
         ),
     );
+}
+
+// --- The records a key signed, with `--signed-by` -----------------------------
+
+/// The SHA-256 fingerprint of the test device key `device`, as a record's
+/// `key_id` holds it.
+fn fingerprint(device: u8) -> String {
+    test_issuer::device_key(device)
+        .public_key()
+        .fingerprint(ssh_key::HashAlg::Sha256)
+        .to_string()
+}
+
+impl Sandbox {
+    /// The line of an accept of `id` by `approver` at `timestamp`, signed
+    /// with the test device key `device` under a certificate of the test
+    /// issuer. Made from the accept `inka review` writes for another
+    /// approver, whose file is then removed.
+    fn signed_accept(&self, approver: &str, id: &str, timestamp: &str, device: u8) -> String {
+        self.accept(&self.project(), "scratch", id);
+        let scratch = self.records("scratch");
+        let written = lines_of(&scratch).pop().expect("the accept is written");
+        fs::remove_file(&scratch).expect("the file is removed");
+        let written = Record::from_line(&written).expect("the accept reads");
+        let signed = test_issuer::signed(
+            RecordFields {
+                target: written.target().clone(),
+                view_hash: written.view_hash(),
+                side: written.side(),
+                label: written.label(),
+                comment: written.comment().map(str::to_owned),
+                re: written.re(),
+                ancestors: written.ancestors().to_vec(),
+                tags: written.tags().to_vec(),
+                approver: approver.to_owned(),
+                timestamp: timestamp.parse().expect("a timestamp"),
+                phase: written.phase().to_owned(),
+                until: written.until().map(str::to_owned),
+                policy_hash: written.policy_hash().map(str::to_owned),
+                frontend: written.frontend(),
+                signature: None,
+            },
+            "1001",
+            device,
+        );
+        serde_json::to_string(&signed).expect("JSON")
+    }
+
+    /// Appends `lines` to the records of `approver`.
+    fn append(&self, approver: &str, lines: &[String]) {
+        let records = self.records(approver);
+        let mut all = if records.exists() {
+            lines_of(&records)
+        } else {
+            Vec::new()
+        };
+        all.extend_from_slice(lines);
+        write_lines(&records, &all);
+    }
+
+    /// `inka eval --signed-by` of the project at `project` for the key of
+    /// the test device key `device`, with `arguments`.
+    fn signed_by(&self, project: &Path, device: u8, arguments: &[&str]) -> Evaluated {
+        let key = fingerprint(device);
+        let mut all = vec!["--signed-by", key.as_str()];
+        all.extend_from_slice(arguments);
+        self.evaluated_with(project, &all)
+    }
+}
+
+/// A repository whose records the key of device 1 signed three of: two in
+/// two commits after the first, one in the working tree alone. The key of
+/// device 2 signed another, and `alice`'s records are not signed. Returns the
+/// two commits.
+fn signed_records() -> (Sandbox, String, String) {
+    let sandbox = committed();
+    let first = sandbox.signed_accept("iwata", "root", "2026-12-08T10:02:11Z", 1);
+    let other = sandbox.signed_accept("noda", "leaf", "2026-12-07T00:00:00Z", 2);
+    sandbox.append("iwata", &[first]);
+    sandbox.append("noda", &[other]);
+    let added = sandbox.commit("two signed records");
+    // Signed before the one above, and added after it.
+    let earlier = sandbox.signed_accept("iwata", "leaf", "2026-12-07T08:30:00Z", 1);
+    sandbox.append("iwata", &[earlier]);
+    let later = sandbox.commit("one more signed record");
+    let pending = sandbox.signed_accept("iwata", "other", "2026-12-12T09:15:40Z", 1);
+    sandbox.append("iwata", &[pending]);
+    (sandbox, added, later)
+}
+
+#[test]
+fn signed_by_lists_the_records_of_the_key_alone_each_with_the_commit_that_added_it() {
+    // Arrange
+    let (sandbox, added, later) = signed_records();
+
+    // Act
+    let listed = sandbox.signed_by(&sandbox.project(), 1, &[]);
+
+    // Assert: in the order of their timestamps; the line in the working tree
+    // alone is not committed.
+    let file = with_native_separators("records/iwata.jsonl");
+    assert_eq!(
+        listed,
+        Evaluated {
+            code: Some(0),
+            stdout: format!(
+                "3 records signed by {key}\n\
+                 \x20 2026-12-07T08:30:00Z  accept  fiat:leaf       {later:<13}  {file}:2\n\
+                 \x20 2026-12-08T10:02:11Z  accept  objective:root  {added:<13}  {file}:1\n\
+                 \x20 2026-12-12T09:15:40Z  accept  fiat:other      not committed  {file}:3\n",
+                key = fingerprint(1),
+            ),
+            stderr: String::new(),
+        }
+    );
+
+    // Act / Assert: the other key's record alone.
+    let other = sandbox.signed_by(&sandbox.project(), 2, &[]);
+    assert_eq!(
+        other.stdout,
+        format!(
+            "1 record signed by {}\n  2026-12-07T00:00:00Z  accept  fiat:leaf  {added}  {}:1\n",
+            fingerprint(2),
+            with_native_separators("records/noda.jsonl"),
+        )
+    );
+}
+
+#[test]
+fn signed_by_gives_the_same_items_as_json() {
+    // Arrange
+    let (sandbox, added, later) = signed_records();
+
+    // Act
+    let listed = sandbox.signed_by(&sandbox.project(), 1, &["--json"]);
+
+    // Assert
+    assert_eq!(listed.code, Some(0));
+    let file = with_native_separators("records/iwata.jsonl");
+    let json: Value = serde_json::from_str(&listed.stdout).expect("the list is JSON");
+    assert_eq!(
+        json,
+        serde_json::json!([
+            {
+                "timestamp": "2026-12-07T08:30:00Z",
+                "label": "accept",
+                "target": "fiat:leaf",
+                "commit": later,
+                "commit_status": "committed",
+                "file": file,
+                "line": 2
+            },
+            {
+                "timestamp": "2026-12-08T10:02:11Z",
+                "label": "accept",
+                "target": "objective:root",
+                "commit": added,
+                "commit_status": "committed",
+                "file": file,
+                "line": 1
+            },
+            {
+                "timestamp": "2026-12-12T09:15:40Z",
+                "label": "accept",
+                "target": "fiat:other",
+                "commit": null,
+                "commit_status": "not committed",
+                "file": file,
+                "line": 3
+            }
+        ])
+    );
+}
+
+#[test]
+fn signed_by_a_key_that_signed_nothing_lists_none() {
+    // Arrange
+    let (sandbox, _, _) = signed_records();
+
+    // Act / Assert
+    assert_eq!(
+        sandbox.signed_by(&sandbox.project(), 3, &[]),
+        Evaluated {
+            code: Some(0),
+            stdout: format!("0 records signed by {}\n", fingerprint(3)),
+            stderr: String::new(),
+        }
+    );
+    assert_eq!(
+        sandbox.signed_by(&sandbox.project(), 3, &["--json"]).stdout,
+        "[]\n"
+    );
+}
+
+#[test]
+fn signed_by_takes_a_fingerprint_alone_and_not_with_since_or_tag() {
+    // Arrange
+    let (sandbox, _, _) = signed_records();
+
+    // Act / Assert: usage errors, and nothing listed.
+    for arguments in [
+        &["--signed-by", "nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8"][..],
+        &["--signed-by", "iwata"][..],
+    ] {
+        let refused = sandbox.evaluated_with(&sandbox.project(), arguments);
+        assert_eq!(refused.code, Some(2), "{refused:?}");
+        assert_eq!(refused.stdout, "");
+    }
+    for arguments in [&["--since", "HEAD~1"][..], &["--tag", "mass"][..]] {
+        let refused = sandbox.signed_by(&sandbox.project(), 1, arguments);
+        assert_eq!(refused.code, Some(2), "{refused:?}");
+        assert_eq!(refused.stdout, "");
+    }
+}
+
+const COMMITS_NOT_READ: &str =
+    "warning: the commits that added the records were not read from the history";
+
+/// The list of the key of device 1 with every commit unknown.
+fn listed_unknown() -> String {
+    let file = with_native_separators("records/iwata.jsonl");
+    format!(
+        "3 records signed by {}\n\
+         \x20 2026-12-07T08:30:00Z  accept  fiat:leaf       unknown  {file}:2\n\
+         \x20 2026-12-08T10:02:11Z  accept  objective:root  unknown  {file}:1\n\
+         \x20 2026-12-12T09:15:40Z  accept  fiat:other      unknown  {file}:3\n",
+        fingerprint(1)
+    )
+}
+
+#[test]
+fn signed_by_says_unknown_and_why_when_the_history_cannot_be_read() {
+    // Arrange: the same records outside a repository.
+    let (sandbox, _, _) = signed_records();
+    let outside = sandbox.root().join("plain");
+    write_project(&outside);
+    fs::create_dir(outside.join("records")).expect("the directory creates");
+    fs::copy(
+        sandbox.records("iwata"),
+        outside.join("records/iwata.jsonl"),
+    )
+    .expect("copies");
+
+    // Act
+    let listed = sandbox.signed_by(&outside, 1, &[]);
+
+    // Assert
+    assert_eq!(
+        listed,
+        Evaluated {
+            code: Some(0),
+            stdout: listed_unknown(),
+            stderr: format!("{COMMITS_NOT_READ}: the project is not in a git repository\n"),
+        }
+    );
+    let json: Value = serde_json::from_str(&sandbox.signed_by(&outside, 1, &["--json"]).stdout)
+        .expect("the list is JSON");
+    assert_eq!(json[0]["commit"], Value::Null);
+    assert_eq!(json[0]["commit_status"], "unknown");
+
+    // Act / Assert: without `git`.
+    let output = sandbox
+        .inka(&sandbox.project())
+        .env("PATH", sandbox.root().join("no-git"))
+        .args(["eval", ".", "--signed-by", &fingerprint(1)])
+        .output()
+        .expect("inka runs");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), listed_unknown());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("{COMMITS_NOT_READ}: `git` cannot be run\n")
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn signed_by_in_a_shallow_clone_says_unknown_unless_the_commits_are_there() {
+    // Arrange: the records committed, in a full clone and in one of depth 1.
+    let (sandbox, added, later) = signed_records();
+    sandbox.commit("the last signed record");
+    let clone = |depth: Option<&str>, name: &str| {
+        let template = format!("--template={}", sandbox.root().join("template").display());
+        let mut arguments = vec!["clone", "--quiet", "--no-local", template.as_str()];
+        if let Some(depth) = depth {
+            arguments.extend(["--depth", depth]);
+        }
+        arguments.extend(["repo", name]);
+        sandbox.git(&sandbox.root(), &arguments);
+        sandbox.root().join(name).join("argued")
+    };
+
+    // Act: HEAD's parent is not in the shallow clone, and HEAD would seem to
+    // have added every line.
+    let shallow = sandbox.signed_by(&clone(Some("1"), "shallow"), 1, &[]);
+
+    // Assert
+    assert_eq!(shallow.code, Some(0));
+    assert_eq!(
+        shallow.stderr,
+        format!("{COMMITS_NOT_READ}: an earlier commit of the history cannot be read\n")
+    );
+    assert!(shallow.stdout.contains("  unknown  "), "{}", shallow.stdout);
+    assert!(!shallow.stdout.contains(&added), "{}", shallow.stdout);
+
+    // Act / Assert: a full clone names the commits.
+    let full = sandbox.signed_by(&clone(None, "full"), 1, &[]);
+    assert_eq!(full.stderr, "");
+    assert!(
+        full.stdout.contains(&format!("  {added}  ")),
+        "{}",
+        full.stdout
+    );
+    assert!(
+        full.stdout.contains(&format!("  {later}  ")),
+        "{}",
+        full.stdout
+    );
+}
+
+#[test]
+fn signed_by_names_the_commits_whatever_textconv_driver_the_repository_configures() {
+    // Arrange: a driver that shows every record file in capitals, which
+    // `git blame` would compare in place of the lines themselves.
+    let (sandbox, added, later) = signed_records();
+    let without = sandbox.signed_by(&sandbox.project(), 1, &[]);
+    fs::write(
+        sandbox.repo().join(".gitattributes"),
+        "*.jsonl diff=upper\n",
+    )
+    .expect("the attributes write");
+    sandbox.git(
+        &sandbox.repo(),
+        &["config", "diff.upper.textconv", "tr a-z A-Z"],
+    );
+
+    // Act
+    let listed = sandbox.signed_by(&sandbox.project(), 1, &[]);
+
+    // Assert: the commits are named as without the driver.
+    assert_eq!(listed, without);
+    assert!(
+        listed.stdout.contains(&format!("  {added}  ")),
+        "{}",
+        listed.stdout
+    );
+    assert!(
+        listed.stdout.contains(&format!("  {later}  ")),
+        "{}",
+        listed.stdout
+    );
+}
+
+/// Asserts that `inka eval --signed-by` of the key of device 1 stopped with
+/// exit code 1, listed nothing, and said `diagnostic`.
+fn refused_listing(sandbox: &Sandbox, diagnostic: &str) {
+    let refused = sandbox.signed_by(&sandbox.project(), 1, &[]);
+    assert_eq!(refused.code, Some(1), "{refused:?}");
+    assert_eq!(refused.stdout, "", "{refused:?}");
+    assert!(
+        refused.stderr.contains(&with_native_separators(diagnostic)),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn signed_by_lists_nothing_for_a_project_that_is_refused() {
+    // Arrange: a manifest that names format 1.
+    let (sandbox, _, _) = signed_records();
+    let manifest = sandbox.project().join("inka.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest reads");
+    fs::write(&manifest, text.replace("format = 2", "format = 1")).expect("the manifest writes");
+
+    // Act / Assert
+    refused_listing(&sandbox, "format 1 is no longer read");
+}
+
+#[test]
+fn signed_by_lists_nothing_when_a_record_of_another_key_does_not_verify() {
+    // Arrange: the record of the key of device 2 changed after it was
+    // signed. The key asked for did not sign it.
+    let (sandbox, _, _) = signed_records();
+    let records = sandbox.records("noda");
+    let changed: Vec<String> = lines_of(&records)
+        .iter()
+        .map(|line| line.replace("2026-12-07T00:00:00Z", "2026-12-07T00:00:01Z"))
+        .collect();
+    write_lines(&records, &changed);
+
+    // Act / Assert: the store does not load, whichever key signed the line.
+    refused_listing(
+        &sandbox,
+        "records/noda.jsonl:1: the signature of the record does not verify",
+    );
+}
+
+#[test]
+fn signed_by_lists_nothing_when_a_line_of_the_store_is_malformed() {
+    // Arrange: a line that is no record, in a file the key asked for has no
+    // record in.
+    let (sandbox, _, _) = signed_records();
+    sandbox.append("noda", &["not a record".to_owned()]);
+
+    // Act / Assert
+    refused_listing(&sandbox, "records/noda.jsonl:2");
 }

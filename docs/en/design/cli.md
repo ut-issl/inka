@@ -649,6 +649,55 @@ This is what CI runs over the commits of a pull request, on a full clone:
   push no longer has the commits it had, so what they held is not compared with anything: that is left to
   the branch protection of the hosting service.
 
+## Records signed by a key
+
+The records a key signed are not invalidated when the key is stopped: they are listed, and people decide
+(`spec.md`, Identity). `inka eval --signed-by <fingerprint>` lists them in place of the evaluation, and exits
+with 0.
+
+```text
+3 records signed by SHA256:nThbg6…
+  2026-12-07T08:30:00Z  accept  fiat:drag_model_valid  1a2b3c4        records/iwata.jsonl:4
+  2026-12-08T10:02:11Z  hold    bind:margin_ok         5d6e7f8        records/iwata.jsonl:7
+  2026-12-12T09:15:40Z  accept  fiat:attitude_rule     not committed  records/iwata.jsonl:9
+```
+
+- `<fingerprint>` is the SHA-256 fingerprint of the key, as a record's `key_id` holds it and as `ssh-keygen -l`
+  prints it: `SHA256:` and 43 characters of base64. Anything else is a usage error.
+- Every record whose `key_id` is the fingerprint is listed, and no other: a record is read and verified as
+  `inka eval` reads it, and a store that does not read is an error, with exit code 1. A heading counts them,
+  `1 record signed by …` for one; a key that signed nothing gives the heading alone,
+  `0 records signed by SHA256:…`.
+- One line for each record, in the order of their timestamps, its columns lined up: the timestamp, the
+  label, the target, the commit that first added the line, and the file, from the project directory, with
+  the line.
+- The commit is the short id of the commit that added the line, as `git blame` finds it in HEAD's file. A
+  line HEAD does not have is `not committed`: it is in the working tree alone.
+- The project is loaded as it is for an evaluation, and a project that does not load is reported in the same
+  way. Nothing is evaluated, and the records are not checked against the history.
+- When the history cannot be read, every commit is `unknown`, and one `warning:` line on standard error says
+  why, as the check of the records against the history does:
+  - `warning: the commits that added the records were not read from the history: the project is not in a git
+    repository`
+  - `warning: the commits that added the records were not read from the history: an earlier commit of the
+    history cannot be read`, as in a shallow clone, where the commit at the edge would seem to have added
+    every line it has
+  - ``warning: the commits that added the records were not read from the history: `git` cannot be run``
+- `--json` gives the same records as a JSON array, in the same order, one object for each:
+
+  | Key | Value |
+  | --- | --- |
+  | `timestamp` | The record's timestamp, as it is stored |
+  | `label` | The record's label |
+  | `target` | What the record judges, `<kind>:<id>` |
+  | `commit` | The short id of the commit that added the line; `null` when it is not committed or not known |
+  | `commit_status` | `"committed"`, `"not committed"`, or `"unknown"` when the history cannot be read |
+  | `file` | The record's file, from the project directory |
+  | `line` | The record's line in the file, from 1 |
+
+- `--signed-by` goes with `--json`. With `--since` or `--tag` it is a usage error: nothing is evaluated for
+  a range to be checked before, and the records are listed whatever the nodes carry.
+
 ## Narrowing by tag
 
 `--tag <tag>` on `inka eval` and on `inka review`, for the list and for the interactive walk, narrows what is
