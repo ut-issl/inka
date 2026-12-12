@@ -174,7 +174,8 @@ bind actuator_authority_ok {
   the display name of the item, and a front end renders it as a link to the
   item. Only the places that carry the notation are links: text is never
   matched against display names. `{@id}` in a comment is literal, as `{$var}`
-  is. The body of an item may use `{@id}` and `{$var}`.
+  is. Inside the text of a Markdown link, a reference expands to the display
+  name but is not a link of its own: the link written around it wins. The body of an item may use `{@id}` and `{$var}`.
 - Tags on an item are for finding and listing it. They enter no hash and decide
   nothing, and a policy selector does not select items.
 - An item is contract content of every node whose description refers to it,
@@ -463,14 +464,18 @@ the items it refers to added.
 - References. A `{@id}` in a description, or in the body of an item, expands
   to the display name of the item before normalization, as `{$var}` does, so
   the hash never sees a reference.
-- Item entries. The items of a node are those its own description refers to,
-  and, transitively, those the bodies of these items refer to. Each is an
-  entry of four fields: the kind (`term`, `figure` or `table`); the display
-  name, NFC-normalized; the body, interpolated and normalized as a description
-  is; and, for a figure, the SHA-256 of the bytes of its file, raw 32 bytes, or
-  an empty field for a term or a table. The entries are sorted bytewise by
-  their framed bytes and written as a list. Ids and tags of items are not in
-  it, so renaming an item changes no hash.
+- Item entries. One entry for each reference, in the order the references
+  appear: for each `{@id}` of the node's own description, in order, the entry
+  of that item, followed by the entries of the references in the item's body,
+  in the same way, depth first. A reference repeated gives a repeated entry,
+  so which item stands at which place is part of the hash: two items with the
+  same display name cannot be swapped unseen. Each entry has five fields: the
+  kind (`term`, `figure` or `table`); the display name, NFC-normalized; the
+  body, interpolated and normalized as a description is; the comment on the
+  item, merged as a block comment is (empty when there is none); and, for a
+  figure, the SHA-256 of the bytes of its file, raw 32 bytes, or an empty field
+  for a term or a table. The entries are written as a list. Ids and tags of
+  items are not in it, so renaming an item changes no hash.
 - Framing as in v2, with the domain tags `inka:objective:v3` /
   `inka:structure:v3` / `inka:fiat:v3` / `inka:bind:v3`, and the tags and the
   items after the annotations:
@@ -489,9 +494,12 @@ the items it refers to added.
   do not share their acceptances.
 - The items enter the hash of the node that refers to them, not the hash of
   the nodes that list it: a list entry carries the listed node's description,
-  in which a reference is already its display name. Changing an item changes
-  the hash of every node that refers to it, directly or transitively, and of
-  no other.
+  in which a reference is already its display name. Changing the body, the
+  comment or the image of an item changes the hash of every node that refers
+  to it, directly or transitively, and of no other. Changing its display name
+  changes, besides, the description of every node whose own description refers
+  to it, and so the hash of each node that lists such a node, as editing the
+  description would.
 - The vectors live in `tests/golden/hash/v3/`. The v2 vectors stay as they
   are.
 

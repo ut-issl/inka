@@ -131,8 +131,11 @@ The local view is the unit both surfaces present a node in. It is what an approv
 - A reference to a term, a figure or a table (`spec.md`, Terms, figures and tables) is rendered as its display
   name, linked to the item; pointing at it previews the item. The local view of a target shows the items it refers
   to, and a page lists every item with the nodes that refer to it. The image of a figure is a file of the project,
-  not a remote resource: it is served from the project — by `inka serve`, or read from the repository by the Web
-  UI opened directly in a browser — with the media type of its kind, and shown only as an image element, so an
+  not a remote resource, and it is fetched by the digest the local view holds: `inka serve` serves the file only
+  while its bytes have that digest, and the Web UI opened directly in a browser reads it from the commit the page
+  was built from. When the digest no longer matches, the page shows that the image has changed instead of an
+  image, and the target cannot be accepted until the page is reloaded. So the image a reviewer sees is the one the
+  view they accept holds. It is served with the media type of its kind and shown only as an image element, so an
   SVG can run no script.
 - The description's source — the interpolated, normalized text the hash is computed from — is one control away
   from its rendering. Rendering is for reading: every word of the description is on screen in it, but Markdown
