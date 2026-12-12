@@ -270,7 +270,9 @@ Hold that fails the overall result と呼ぶ。それぞれを、記録した人
 - レビューする人がすでに判断した対象には Change decision を表示する。理由を求め、レコードを追記する。
 - 退けられていない defeater への Release hold は、解除すると何ができるようになるかを示す。その defeater を、
   hold を残さずに論証から消せるのは、その defeater の hold がすべて解除されてからである。ページは
-  ほかにいくつ残っているか、誰のものかを、解除の前と後に示す。
+  ほかにいくつ残っているか、誰のものかを、解除の前と後に示す。誰のものかは core が求める。core は人を
+  レコードと同じ規則で区別し、表示名では区別しない。ページはそれをノードの `holders` と、各 hold の
+  `remaining_holders` で受け取り、Web UI は示すだけである。
 
 ## 判断の記録
 

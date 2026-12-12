@@ -274,7 +274,9 @@ say: the page carries it for every node a record can be made on.
   further record.
 - Release hold on a defeater that is not defeated says what the release leads to: the defeater can be removed
   from the argument without leaving a block behind only once every hold on it has been released, and the page
-  says how many others remain and whose they are, before the release and after it.
+  says how many others remain and whose they are, before the release and after it. Whose they are is worked
+  out by the core, which tells people apart as records are and never by display name: the page carries it as
+  `holders` on the node and as `remaining_holders` on each hold, and the Web UI only shows it.
 
 ## Recording a decision
 

@@ -116,6 +116,7 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
       view_hash: `sha256:${'0'.repeat(64)}`,
       side: spec.side === undefined ? 'pro' : spec.side,
       holds: [],
+      holders: [],
       local: {
         id,
         mode: spec.mode,

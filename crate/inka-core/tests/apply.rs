@@ -840,7 +840,12 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
             "tags": [],
             "without_target": false,
             "same_as_now": true,
+            "remaining_holders": [],
         }])
+    );
+    assert_eq!(
+        node(&sent, "leaf")["holders"],
+        serde_json::json!([{"reviewer": "bob", "display_name": null, "frontend": "review-args"}])
     );
     assert_eq!(view.description, "taken as given");
     assert_eq!(node(&sent, "root")["holds"], serde_json::json!([]));

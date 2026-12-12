@@ -752,12 +752,29 @@ pub mod test_issuer {
     /// Panics if the fields do not make a record.
     #[must_use]
     pub fn signed(fields: RecordFields, account: &str, device: u8) -> Record {
+        let display_name = fields.approver.clone();
+        signed_as(fields, account, device, &display_name)
+    }
+
+    /// As [`signed`], under a certificate whose display name is
+    /// `display_name`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the fields do not make a record.
+    #[must_use]
+    pub fn signed_as(
+        fields: RecordFields,
+        account: &str,
+        device: u8,
+        display_name: &str,
+    ) -> Record {
         let key = device_key(device);
         let certificate = Grant {
             reviewer: &fields.approver,
             provider: Provider::GitHub,
             account,
-            display_name: &fields.approver,
+            display_name,
             valid_after: 0,
             valid_before: u64::MAX,
         }

@@ -121,6 +121,53 @@ describe('App', () => {
     expect(screen.queryByText(/started without --as/)).not.toBeInTheDocument()
   })
 
+  test('names who records as the text it is, without the controls a display name may carry', async () => {
+    // Arrange: a server that signs under a display name with a right-to-left
+    // override in it, and a hold that opens the walk.
+    window.location.hash = ''
+    const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
+    for (const each of built.nodes) each.side = 'pro'
+    built.queue = { walk: ['b', 'a'], groups: [{ state: 'not_accepted', targets: ['b', 'a'] }] }
+    built.failing_holds = [
+      {
+        id: 'sha256:ff',
+        by: unsigned('sato'),
+        target: 'objective:gone',
+        comment: 'too strong',
+        in_force_on: [],
+        lost_at: [],
+        side: 'pro',
+        text: null,
+        abstained: false,
+        tags: [],
+        without_target: true,
+        destinations: ['b'],
+      },
+    ]
+    const reviewer = { approver: 'iwata', display_name: 'Iwata ‮Taro', token: 't' }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        Promise.resolve(
+          Response.json(String(url).includes('session') ? { reviewer } : { kind: 'argument', ...built }),
+        ),
+      ),
+    )
+
+    // Act
+    render(<App />)
+    await waitFor(() => expect(window.location.hash).toBe('#/review/hold/sha256%3Aff'))
+
+    // Assert: the masthead and the decision say who records, with the
+    // override dropped.
+    const banner = screen.getByRole('banner')
+    expect(banner).toHaveTextContent('recording as ✓ Iwata Taro <iwata>')
+    expect(banner.textContent).not.toContain('‮')
+    const decision = await screen.findByRole('group', { name: 'Decision' })
+    expect(decision).toHaveTextContent('Recording as ✓ Iwata Taro <iwata>')
+    expect(decision.textContent).not.toContain('‮')
+  })
+
   test('says a server records as nobody once it has said so', async () => {
     window.location.hash = ''
     const built = snapshot([node('a', { mode: 'objective', root: true })])

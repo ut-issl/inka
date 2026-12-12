@@ -198,6 +198,28 @@ impl Project {
         record
     }
 
+    /// As [`Project::append_signed`], under a certificate whose display name
+    /// is `display_name`.
+    fn append_signed_as(
+        &mut self,
+        fields: RecordFields,
+        account: &str,
+        device: u8,
+        display_name: &str,
+    ) -> Record {
+        let record = test_issuer::signed_as(
+            RecordFields {
+                timestamp: self.now(),
+                ..fields
+            },
+            account,
+            device,
+            display_name,
+        );
+        self.write_record(&record);
+        record
+    }
+
     /// A release of `hold` by `approver`.
     fn release(&mut self, approver: &str, hold: &Record) -> Record {
         self.append(RecordFields {
@@ -1943,6 +1965,64 @@ fn a_signed_acceptance_under_the_reviewers_name_is_not_shown_as_the_sessions_own
             );
         }
     }
+}
+
+#[test]
+fn the_page_groups_the_holders_of_a_node_by_who_they_are_and_not_by_display_name() {
+    // Arrange: one signed reviewer holds `leaf` twice, under certificates
+    // with two display names, and `abe` holds it unsigned.
+    let mut project = Project::new(&[
+        block("objective", "root", "the claim", &["leaf"], &[]),
+        fiat("leaf", "taken as given"),
+    ]);
+    let first = project.hold("zed", "leaf", "not given");
+    let second = project.hold("zed", "leaf", "nor shown");
+    fs::remove_file(project.store().join("zed.jsonl")).expect("the file is removed");
+    for (hold, display_name) in [(&first, "Iwata Taro"), (&second, "Taro Iwata")] {
+        project.append_signed_as(
+            RecordFields {
+                approver: "iwata".to_owned(),
+                ..fields_of(hold)
+            },
+            "1001",
+            1,
+            display_name,
+        );
+    }
+    project.hold("abe", "leaf", "too strong");
+    let signed = |display_name: &str| inka_core::judge::Judge {
+        reviewer: "iwata".to_owned(),
+        display_name: Some(display_name.to_owned()),
+        frontend: Frontend::Review,
+    };
+
+    // Act
+    let leaf = on_the_page(&project, "carol", "leaf");
+
+    // Assert: the reviewer is one holder, shown as their last hold has
+    // them, beside `abe`.
+    assert_eq!(leaf.holds.len(), 3);
+    assert_eq!(
+        leaf.holders,
+        [unsigned("abe"), signed("Taro Iwata")],
+        "{leaf:?}"
+    );
+    // Released, each hold leaves the others, in the order of the store
+    // (`abe` first): the reviewer's other hold keeps them a holder, under
+    // the display name it carries.
+    let remaining: Vec<&[inka_core::judge::Judge]> = leaf
+        .holds
+        .iter()
+        .map(|hold| hold.remaining_holders.as_slice())
+        .collect();
+    assert_eq!(
+        remaining,
+        [
+            &[signed("Taro Iwata")][..],
+            &[unsigned("abe"), signed("Taro Iwata")][..],
+            &[unsigned("abe"), signed("Iwata Taro")][..],
+        ]
+    );
 }
 
 #[test]

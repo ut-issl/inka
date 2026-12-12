@@ -54,7 +54,7 @@ use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash};
 use crate::identity::{Device, Issuers, SignError, SignatureError};
-use crate::judge::Judge;
+use crate::judge::{Judge, judges_of};
 use crate::manifest::{Format, PhasesSection};
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Timestamp};
@@ -690,6 +690,12 @@ pub(crate) struct Reviewed {
     pub targets: HashSet<String>,
     /// The unreleased holds the reviewer has abstained on, by identifier.
     pub abstained: HashSet<String>,
+    /// Who holds each node a hold is in force on, by its id, as judges are
+    /// listed ([`crate::judge::judges_of`]).
+    pub holders: HashMap<String, Vec<Judge>>,
+    /// Who would still hold a node were one hold on it released, by the id
+    /// of the node and the identifier of the hold, as judges are listed.
+    pub remaining_holders: HashMap<(String, String), Vec<Judge>>,
     /// The reviewer's last judgement on each node as it reads now, by id.
     pub own: HashMap<String, wire::OwnJudgement>,
     /// The local view of each node as the reviewer last accepted it, by id,
@@ -830,6 +836,34 @@ fn reviewed(
         })
         .collect();
     let held = holds_by_id(records);
+    // Who holds each node, and who would were one of its holds released:
+    // worked out here, by the rule a person is told apart by, so that no
+    // front end groups the holders of a node itself.
+    let mut on: HashMap<&str, Vec<&v2::Record>> = HashMap::new();
+    for hold in &evaluation.holds {
+        let Some(record) = held.get(&hold.id) else {
+            continue;
+        };
+        for node in &hold.in_force_on {
+            on.entry(node.as_str()).or_default().push(record);
+        }
+    }
+    for (node, holds) in &on {
+        found
+            .holders
+            .insert((*node).to_owned(), judges_of(holds.iter().copied()));
+        for released in holds {
+            found.remaining_holders.insert(
+                ((*node).to_owned(), released.id().to_string()),
+                judges_of(
+                    holds
+                        .iter()
+                        .copied()
+                        .filter(|other| other.id() != released.id()),
+                ),
+            );
+        }
+    }
     for hold in &evaluation.holds {
         let Some(record) = held.get(&hold.id) else {
             continue;

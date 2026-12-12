@@ -435,14 +435,9 @@ pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<St
         .filter(|node| matches!(node.status, Status::DefeaterStanding { .. }))
         .map(|node| {
             let target = format!("{}:{}", node.mode.name(), node.id);
-            // Each judge once, in the order the holds were recorded.
-            let mut by: Vec<Judge> = Vec::new();
-            for hold in &node.holds {
-                if !by.contains(&hold.by) {
-                    by.push(hold.by.clone());
-                }
-            }
-            let by = judge::list(&by);
+            // Who holds it, as the page groups them: the core tells people
+            // apart, not this front end.
+            let by = judge::list(&node.holders);
             match node.holds.len() {
                 0 => format!("no hold remains on {target}: it can be removed"),
                 1 => format!("1 hold remains on {target}: by {}", sanitize(&by)),

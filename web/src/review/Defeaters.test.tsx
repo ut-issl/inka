@@ -53,6 +53,7 @@ function hold(comment: string): HoldData {
     tags: [],
     without_target: false,
     same_as_now: true,
+    remaining_holders: [],
   }
 }
 

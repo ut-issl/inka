@@ -47,7 +47,8 @@
       "without_evidence": {
         "cause": "veriq_not_evaluated"
       },
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "aocs_ok",
@@ -112,7 +113,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "attitude_knowledge_ok",
@@ -157,7 +159,8 @@
       "without_evidence": {
         "cause": "veriq_not_evaluated"
       },
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "control_law_ok",
@@ -202,7 +205,8 @@
       "without_evidence": {
         "cause": "veriq_not_evaluated"
       },
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "detumble_convergence_ok",
@@ -247,7 +251,8 @@
       "without_evidence": {
         "cause": "veriq_not_evaluated"
       },
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "detumble_ok",
@@ -310,7 +315,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "disturbance_model_valid",
@@ -349,7 +355,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "fdir_transition_ok",
@@ -394,7 +401,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "mass_properties_valid",
@@ -439,7 +447,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "momentum_ok",
@@ -500,7 +509,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "mtq_authority_ok",
@@ -545,7 +555,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "pointing_ok",
@@ -620,7 +631,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "rate_sensor_available",
@@ -658,7 +670,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "safe_mode_ok",
@@ -721,7 +734,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "safemode_power_positive",
@@ -759,7 +773,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "sun_pointing_stable",
@@ -804,7 +819,8 @@
       "without_evidence": {
         "cause": "veriq_not_evaluated"
       },
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "unloading_plan_ok",
@@ -849,7 +865,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     }
   ],
   "roots": [

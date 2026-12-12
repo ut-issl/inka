@@ -66,6 +66,7 @@ function hold(id: string, approver: string, comment: string, overrides: Partial<
     tags: [],
     without_target: false,
     same_as_now: false,
+    remaining_holders: [],
     ...overrides,
   }
 }
@@ -473,12 +474,15 @@ describe('the review of a project of format 2', () => {
     const user = userEvent.setup()
     answer()
     const page = format2()
+    // Who holds it, and who would were one hold released, as the core says.
     find(page, 'doubt').holds = [
-      hold('sha256:aa', 'sato', 'raised', { target: 'fiat:doubt' }),
-      hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt' }),
+      hold('sha256:aa', 'sato', 'raised', { target: 'fiat:doubt', remaining_holders: [unsigned('abe')] }),
+      hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt', remaining_holders: [unsigned('sato')] }),
     ]
+    find(page, 'doubt').holders = [unsigned('sato'), unsigned('abe')]
     const after = format2()
     find(after, 'doubt').holds = [hold('sha256:bb', 'abe', 'raised too', { target: 'fiat:doubt' })]
+    find(after, 'doubt').holders = [unsigned('abe')]
 
     const none = format2()
     renderAt('/review/doubt', [page, after, none])

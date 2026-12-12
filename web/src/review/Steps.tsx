@@ -427,7 +427,7 @@ export function Steps({
 
   if (step === 'holds' && hold && node) {
     // What the release would leave, without the holds released on this visit.
-    const after = remainingAfter({ ...node, holds: node.holds.filter((other) => !releasedHere.has(other.id)) }, hold)
+    const after = remainingAfter(node, hold, releasedHere)
     return (
       <section className="steps" aria-label="A hold in force on the node">
         <h3 ref={heading} tabIndex={-1} className="steps__heading">
@@ -675,7 +675,7 @@ export function Choices({
   return (
     <div className="decision" role="group" aria-label="Decision">
       <p className="decision__reviewer">
-        Recording as <strong>{person(reviewer.approver, reviewer.display_name)}</strong>
+        Recording as <strong>{neutralize(person(reviewer.approver, reviewer.display_name))}</strong>
       </p>
       <label className="decision__label" htmlFor={commentId}>
         Comment

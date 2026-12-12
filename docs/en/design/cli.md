@@ -23,9 +23,11 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   `on hold by ✓ Iwata Taro <iwata> in inka serve, placed on fiat:leaf: …` and
   `fiat:leaf  ? sato on the command line accepted an earlier version`. Several are separated by commas, each
   approver once for each front end their records were made in, sorted by reviewer name, the signed before the
-  unsigned. Two reviewers who share a display name are told apart by the reviewer name beside it. In
-  `inka eval --json` each is an object: `reviewer`, the record's `approver`; `display_name`, that of its
-  verified certificate, `null` when the record is not signed; and `frontend`, as the record spells it.
+  unsigned. A signed and an unsigned record under the same name and front end are two entries, since the name
+  on an unsigned record is not verified. Two reviewers who share a display name are told apart by the reviewer
+  name beside it. In `inka eval --json` each is an object: `reviewer`, the record's `approver`;
+  `display_name`, that of its verified certificate, `null` when the record is not signed; and `frontend`, as
+  the record spells it.
 
 ## One decision on the command line
 

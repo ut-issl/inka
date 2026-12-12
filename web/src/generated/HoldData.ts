@@ -51,6 +51,12 @@ without_target: boolean,
  */
 same_as_now: boolean,
 /**
+ * Who would still hold the node it is listed under were it released,
+ * as judges are listed ([`crate::judge::judges_of`]): what a release of
+ * it is said to leave. Empty when no other hold is in force there.
+ */
+remaining_holders: Array<Judge>,
+/**
  * Why its comment cannot be the text of a defeater written from it
  * (Turn into defeater), which then starts empty. Left out when it can.
  */

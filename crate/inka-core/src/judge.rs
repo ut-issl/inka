@@ -129,6 +129,71 @@ pub fn judges_of<'r>(records: impl Iterator<Item = &'r Record>) -> Vec<Judge> {
 mod tests {
     use super::*;
 
+    use crate::graph::Side;
+    use crate::record::Target;
+    use crate::record::v2::{Label, RecordFields};
+    use crate::view::Mode;
+
+    /// An unsigned hold of `fiat:leaf` by `approver`, made in `frontend`,
+    /// saying `comment`.
+    fn hold(approver: &str, frontend: Frontend, comment: &str) -> Record {
+        Record::new(RecordFields {
+            target: Target::new(Mode::Fiat, "leaf").expect("a valid target"),
+            view_hash: format!("sha256:{}", "0".repeat(64))
+                .parse()
+                .expect("a view hash"),
+            side: Side::Pro,
+            label: Label::Hold,
+            comment: Some(comment.to_owned()),
+            re: None,
+            ancestors: Vec::new(),
+            tags: Vec::new(),
+            approver: approver.to_owned(),
+            timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
+            phase: "M1".to_owned(),
+            until: None,
+            policy_hash: None,
+            frontend,
+            signature: None,
+        })
+        .expect("a valid record")
+    }
+
+    #[test]
+    fn one_reviewer_is_listed_once_for_each_front_end_in_the_declared_order() {
+        // Arrange: one reviewer's records through every front end, given in
+        // the reverse of the declared order, each front end twice.
+        let records: Vec<Record> = [
+            Frontend::ReviewArgs,
+            Frontend::Review,
+            Frontend::Serve,
+            Frontend::Browser,
+        ]
+        .into_iter()
+        .flat_map(|frontend| {
+            [
+                hold("sato", frontend, "once"),
+                hold("sato", frontend, "again"),
+            ]
+        })
+        .collect();
+
+        // Act
+        let judges = judges_of(records.iter());
+
+        // Assert: every front end survives, the repeats within one collapse,
+        // and they come in the order `Frontend` declares.
+        assert_eq!(
+            judges,
+            [
+                judge("sato", None, Frontend::Browser),
+                judge("sato", None, Frontend::Serve),
+                judge("sato", None, Frontend::Review),
+                judge("sato", None, Frontend::ReviewArgs),
+            ]
+        );
+    }
+
     fn judge(reviewer: &str, display_name: Option<&str>, frontend: Frontend) -> Judge {
         Judge {
             reviewer: reviewer.to_owned(),
