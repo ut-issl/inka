@@ -1,28 +1,27 @@
 //! Subprocess tests for `inka eval`: exit status, the human summary, the
 //! blame list, and the JSON report.
 //!
-//! The `unestablished` fixture is run with the fixture directory as the
-//! working directory and `.` as the path argument, so any path the command
-//! prints is relative and stable across machines. The clean-project test
-//! builds its records programmatically against the current view hashes, so no
-//! checked-in hash can drift out of date.
+//! Every project is evaluated outside the repository the tests run in, so
+//! that no verdict depends on what the checkout has of its git history: a
+//! fixture is copied to a temporary directory first. A fixture is run with
+//! that copy as the working directory and `.` as the path argument, so any
+//! path the command prints is relative and stable across machines. The
+//! clean-project tests record their accepts through the binary against the
+//! current view hashes, so no checked-in hash can drift out of date.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use assert_cmd::Command;
 use predicates::prelude::*;
 
-use inka_core::approvals;
-use inka_core::evidence;
-use inka_core::graph::Graph;
-use inka_core::hash::LocalView;
-use inka_core::project::load_project;
-use inka_core::record::{Record, RecordFields, Target};
-use inka_core::storage::WorkingTree;
-use inka_core::view::ArgumentView;
-
 mod common;
-use common::{local_fixture, workspace_fixture};
+use common::{local_fixture, outside_the_repository, workspace_fixture};
+
+/// What `inka eval` says of a project outside any git repository, which is
+/// where every project here is evaluated: its records are not held against a
+/// history. Nothing else is said of a project here.
+const NO_REPOSITORY: &str = "warning: the records were not checked against the history: the \
+                             project is not in a git repository\n";
 
 /// A fresh `inka` command bound to the crate's built binary.
 fn inka() -> Command {
@@ -35,20 +34,22 @@ fn dogfood_project_establishes_its_first_real_bind() {
     // backed by adapter-emitted, capsula-delivered evidence (#75); the rest
     // of the argument stays unapproved, so the verdict still blames and the
     // exit status stays non-zero.
+    let project = outside_the_repository(&workspace_fixture("dogfood"));
     inka()
         .arg("eval")
-        .arg(workspace_fixture("dogfood"))
+        .arg(project.path())
         .assert()
         .failure()
         .code(1)
         .stdout(predicate::str::starts_with("established 1/"))
-        .stderr("");
+        .stderr(NO_REPOSITORY);
 }
 
 #[test]
 fn path_defaults_to_the_current_directory() {
+    let project = outside_the_repository(&workspace_fixture("dogfood"));
     inka()
-        .current_dir(workspace_fixture("dogfood"))
+        .current_dir(project.path())
         .arg("eval")
         .assert()
         .failure()
@@ -59,16 +60,17 @@ fn path_defaults_to_the_current_directory() {
 #[test]
 fn each_failure_kind_is_blamed_on_the_failing_node_alone() {
     // Act: the fixture holds one node per failure kind — missing, stale,
-    // declined, expired, and binds with missing, failing and incomplete
+    // on hold, expired, and binds with missing, failing and incomplete
     // evidence plus the veriq stub — under one unapproved objective.
-    // The declined leaf also has a current approval, exercising the veto.
+    // The held leaf also has a current accept, which the hold outweighs.
+    let project = outside_the_repository(&local_fixture("unestablished"));
     let assert = inka()
-        .current_dir(local_fixture("unestablished"))
+        .current_dir(project.path())
         .args(["eval", "."])
         .assert()
         .failure()
         .code(1)
-        .stderr("");
+        .stderr(NO_REPOSITORY);
 
     // Assert: freeze the whole report so wording and ordering drift is caught.
     let stdout = String::from_utf8(assert.get_output().stdout.clone())
@@ -81,44 +83,45 @@ fn a_project_with_defeaters_evaluates_with_nothing_recorded_on_it() {
     // Act & Assert: the command answers for every block, the ones only a
     // `defeaters:` list names included. Nothing is approved, so nothing is
     // in a good state.
+    let project = outside_the_repository(&local_fixture("defeaters"));
     inka()
-        .current_dir(local_fixture("defeaters"))
+        .current_dir(project.path())
         .args(["eval", "."])
         .assert()
         .failure()
         .code(1)
         .stdout(predicate::str::starts_with("established 0/11\n"))
-        .stderr(predicate::str::contains("project format 2 is experimental"));
+        .stderr(NO_REPOSITORY);
 }
 
 #[test]
 fn a_fully_approved_project_is_clean_and_exits_zero() {
     // Arrange
-    let project = approved_project("clean");
+    let project = approved_project();
 
     // Act & Assert
     inka()
         .arg("eval")
-        .arg(&project)
+        .arg(project.path())
         .assert()
         .success()
         .stdout("established 2/2\n")
-        .stderr("");
+        .stderr(NO_REPOSITORY);
 }
 
 #[test]
 fn the_json_report_matches_the_human_verdict() {
     // Arrange
-    let project = approved_project("clean-json");
+    let project = approved_project();
 
     // Act
     let assert = inka()
         .arg("eval")
         .arg("--json")
-        .arg(&project)
+        .arg(project.path())
         .assert()
         .success()
-        .stderr("");
+        .stderr(NO_REPOSITORY);
 
     // Assert
     let json: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout)
@@ -131,15 +134,16 @@ fn the_json_report_matches_the_human_verdict() {
 
 #[test]
 fn a_project_that_imports_no_test_evidence_is_said_so_in_the_report() {
-    // Act: the fixture, of format 1, names no evidence file; `unestablished`
-    // names one that lacks a test, and keeps its words.
+    // Act: the fixture names no evidence file; `unestablished` names one
+    // that lacks a test, and keeps its words.
+    let project = outside_the_repository(&local_fixture("no-evidence"));
     let assert = inka()
-        .current_dir(local_fixture("no-evidence"))
+        .current_dir(project.path())
         .args(["eval", "."])
         .assert()
         .failure()
         .code(1)
-        .stderr("");
+        .stderr(NO_REPOSITORY);
 
     // Assert
     let stdout = String::from_utf8(assert.get_output().stdout.clone())
@@ -150,13 +154,14 @@ fn a_project_that_imports_no_test_evidence_is_said_so_in_the_report() {
 #[test]
 fn the_json_report_names_a_project_that_imports_no_test_evidence_apart() {
     // Act
+    let project = outside_the_repository(&local_fixture("no-evidence"));
     let assert = inka()
-        .current_dir(local_fixture("no-evidence"))
+        .current_dir(project.path())
         .args(["eval", "--json", "."])
         .assert()
         .failure()
         .code(1)
-        .stderr("");
+        .stderr(NO_REPOSITORY);
 
     // Assert: its own cause, not `missing_evidence`.
     let stdout = String::from_utf8(assert.get_output().stdout.clone())
@@ -167,15 +172,16 @@ fn the_json_report_names_a_project_that_imports_no_test_evidence_apart() {
 #[test]
 fn the_json_report_spells_every_blame_cause() {
     // Act: the fixture exercises every blame cause the JSON contract has —
-    // missing, stale, declined, expired, missing/failed/incomplete evidence,
+    // missing, stale, on hold, expired, missing/failed/incomplete evidence,
     // and the veriq stub.
+    let project = outside_the_repository(&local_fixture("unestablished"));
     let assert = inka()
-        .current_dir(local_fixture("unestablished"))
+        .current_dir(project.path())
         .args(["eval", "--json", "."])
         .assert()
         .failure()
         .code(1)
-        .stderr("");
+        .stderr(NO_REPOSITORY);
 
     // Assert: freeze the machine-readable shape so a field rename is caught.
     let stdout = String::from_utf8(assert.get_output().stdout.clone())
@@ -187,8 +193,9 @@ fn the_json_report_spells_every_blame_cause() {
 fn a_broken_argument_reports_diagnostics_and_no_verdict() {
     // Act & Assert: eval holds the same bar as check — an argument that does
     // not load has no verdict, only findings.
+    let project = outside_the_repository(&local_fixture("undefined-reference"));
     inka()
-        .current_dir(local_fixture("undefined-reference"))
+        .current_dir(project.path())
         .args(["eval", "."])
         .assert()
         .failure()
@@ -198,49 +205,29 @@ fn a_broken_argument_reports_diagnostics_and_no_verdict() {
 }
 
 #[test]
-fn a_malformed_approvals_file_fails_loudly_with_file_and_line() {
-    // Arrange: a valid argument whose approvals directory holds garbage.
-    let project = approved_project("malformed-approvals");
-    std::fs::write(
-        project.join("approvals").join("sato.jsonl"),
-        "not a record\n",
-    )
-    .expect("the fixture should be writable");
-
-    // Act & Assert
-    inka()
-        .arg("eval")
-        .arg(&project)
-        .assert()
-        .failure()
-        .code(1)
-        .stdout("")
-        .stderr(predicate::str::contains("sato.jsonl:1"));
-}
-
-#[test]
 fn a_bind_established_through_loaded_evidence_evaluates_clean() {
     // Arrange: the manifest's [evidence] file carries a passing test, and the
     // bind approval is bound to the interface-bearing view hash.
-    let project = evidence_project("evidence-clean");
+    let project = evidence_project();
 
     // Act & Assert: the one new CLI behavior end to end — evidence loaded
     // from disk through the manifest establishes the bind.
     inka()
         .arg("eval")
-        .arg(&project)
+        .arg(project.path())
         .assert()
         .success()
         .stdout("established 2/2\n")
-        .stderr("");
+        .stderr(NO_REPOSITORY);
 }
 
 #[test]
 fn an_invalid_evidence_file_fails_before_any_verdict() {
     // Act & Assert: a configured evidence file with an unsupported version is
     // a CLI input error, not a verdict.
+    let project = outside_the_repository(&local_fixture("broken-evidence"));
     inka()
-        .current_dir(local_fixture("broken-evidence"))
+        .current_dir(project.path())
         .args(["eval", "."])
         .assert()
         .failure()
@@ -254,13 +241,12 @@ const EVIDENCE_TEST_ID: &str = "tests/clean.rs::holds";
 const EVIDENCE_BODY: &str = "#[test]\nfn holds() {}\n";
 
 /// Builds a project whose bind is established through loaded test evidence:
-/// a manifest with `[evidence]`, a passing evidence file, and approvals
-/// bound to the current view hashes including the bind's interface hash.
-fn evidence_project(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("eval-{name}"));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("the old fixture should be removable");
-    }
+/// a manifest with `[evidence]`, a passing evidence file, and accepts of
+/// the current view hashes including the bind's interface hash. Like every
+/// project here it is outside the repository (see [`outside_the_repository`]).
+fn evidence_project() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path();
     std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");
     std::fs::write(
         dir.join("inka.toml"),
@@ -285,46 +271,29 @@ fn evidence_project(name: &str) -> PathBuf {
     )
     .expect("the evidence should be writable");
 
-    let project = load_project(&dir)
-        .result
-        .expect("the fixture project should load");
-    let graph = Graph::build(&project.blocks).expect("the fixture graph should build");
-    let view = ArgumentView::build(&graph, &project.source_map);
-    let interface = evidence::interface_hash(EVIDENCE_TEST_ID, EVIDENCE_BODY, &["default"]);
-    for node in &view.nodes {
-        let bind_interface = (node.mode == inka_core::view::Mode::Bind).then_some(interface);
-        let hash = LocalView::of_node(&view, node, bind_interface)
-            .expect("fixture nodes should be hashable")
-            .view_hash();
-        let record = Record::approve(
-            RecordFields {
-                target: Target::new(node.mode, &node.id).expect("a valid target"),
-                view_hash: hash,
-                approver: "iwata".to_owned(),
-                key_id: "iwata-2026".to_owned(),
-                timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
-                phase: "M1".to_owned(),
-                until: None,
-                policy_hash: None,
-            },
-            None,
-        )
-        .expect("a valid record");
-        approvals::append(&WorkingTree::new(&dir), &dir.join("approvals"), &record)
-            .expect("the record should be appendable");
-    }
-    dir
+    accept(dir, &["tested", "root"]);
+    temp
 }
 
-/// Builds a two-node project under `CARGO_TARGET_TMPDIR` and approves every
-/// node against its current view hash, the way the recording command will.
-fn approved_project(name: &str) -> PathBuf {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("eval-{name}"));
-    // A fresh directory per run: a leftover approvals file from an earlier
-    // test run would otherwise leak into this one.
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir).expect("the old fixture should be removable");
+/// Records iwata's accept of each of `ids`, through the binary, as one
+/// decision given on the command line each.
+fn accept(dir: &Path, ids: &[&str]) {
+    for id in ids {
+        inka()
+            .args(["review", "--path"])
+            .arg(dir)
+            .args(["--as", "iwata", id, "--accept"])
+            .assert()
+            .success();
     }
+}
+
+/// Builds a two-node project in a temporary directory, outside the
+/// repository (see [`outside_the_repository`]), and accepts every node, the
+/// way a reviewer records it.
+fn approved_project() -> tempfile::TempDir {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path();
     std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");
     std::fs::write(
         dir.join("inka.toml"),
@@ -339,31 +308,6 @@ fn approved_project(name: &str) -> PathBuf {
     )
     .expect("the argument should be writable");
 
-    let project = load_project(&dir)
-        .result
-        .expect("the fixture project should load");
-    let graph = Graph::build(&project.blocks).expect("the fixture graph should build");
-    let view = ArgumentView::build(&graph, &project.source_map);
-    for node in &view.nodes {
-        let hash = LocalView::of_node(&view, node, None)
-            .expect("fixture nodes should be hashable")
-            .view_hash();
-        let record = Record::approve(
-            RecordFields {
-                target: Target::new(node.mode, &node.id).expect("a valid target"),
-                view_hash: hash,
-                approver: "iwata".to_owned(),
-                key_id: "iwata-2026".to_owned(),
-                timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
-                phase: "M1".to_owned(),
-                until: None,
-                policy_hash: None,
-            },
-            None,
-        )
-        .expect("a valid record");
-        approvals::append(&WorkingTree::new(&dir), &dir.join("approvals"), &record)
-            .expect("the record should be appendable");
-    }
-    dir
+    accept(dir, &["leaf", "root"]);
+    temp
 }

@@ -13,13 +13,8 @@ use lsp_types::{
     SemanticTokens, Uri,
 };
 
-use inka_core::approvals::{self, APPROVALS_DIR};
-use inka_core::graph::Graph;
 use inka_core::hash::LocalView;
-use inka_core::project::load_project;
-use inka_core::record::{Record, RecordFields, Target};
 use inka_core::storage::WorkingTree;
-use inka_core::view::ArgumentView;
 
 use common::{Client, MANIFEST, uri_of};
 
@@ -108,6 +103,12 @@ fn semantic_tokens_color_ids_and_description_markup() {
     client.shutdown();
 }
 
+/// Whether `hint` is the one before a block's keyword that names its side,
+/// which the tests of the hints on references leave aside.
+fn names_a_side(hint: &InlayHint) -> bool {
+    matches!(&hint.label, InlayHintLabel::String(label) if label == "(pro)" || label == "(con)")
+}
+
 #[test]
 fn inlay_hints_carry_the_referenced_first_contract_line() {
     // Arrange
@@ -128,10 +129,15 @@ fn inlay_hints_carry_the_referenced_first_contract_line() {
     );
     let response = client.receive_response(2);
 
-    // Assert: one hint, right after the `leaf` reference, padded off the id.
+    // Assert: one hint, right after the `leaf` reference, padded off the id,
+    // beside the hints that name each block's side.
     let hints: Vec<InlayHint> =
         serde_json::from_value(response.response_result.expect("hints are answered"))
             .expect("valid inlay hints");
+    let hints: Vec<InlayHint> = hints
+        .into_iter()
+        .filter(|hint| !names_a_side(hint))
+        .collect();
     assert_eq!(hints.len(), 1, "got {hints:?}");
     assert_eq!(hints[0].position, Position::new(6, 18));
     let InlayHintLabel::String(label) = &hints[0].label else {
@@ -233,6 +239,7 @@ fn inlay_hints_annotate_every_child_on_one_line() {
             .expect("valid inlay hints");
     let seen: Vec<(Position, String, Option<String>)> = hints
         .into_iter()
+        .filter(|hint| !names_a_side(hint))
         .map(|hint| {
             let InlayHintLabel::String(label) = hint.label else {
                 panic!("expected a string label, got {:?}", hint.label);
@@ -628,30 +635,6 @@ fn a_reference_to_nothing_takes_no_side_hint_away() {
 }
 
 #[test]
-fn a_project_of_format_1_gets_no_side_hint() {
-    // Arrange: the manifest names no format, which is format 1.
-    let temp = tempfile::tempdir().expect("temp dir");
-    std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
-    std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
-    let a = temp.path().join("argument/a.inka");
-    let text = [
-        block("objective", "root", "leaf", ""),
-        block("fiat", "leaf", "", ""),
-    ]
-    .concat();
-    std::fs::write(&a, text).expect("a.inka");
-    let client = Client::start();
-
-    // Act
-    let hints = all_hints(&client, 2, &uri_of(&a));
-
-    // Assert: the entry's hint only; neither block carries a side.
-    assert_eq!(hints, [(Position::new(4, 18), "leaf".to_owned())]);
-
-    client.shutdown();
-}
-
-#[test]
 fn code_lenses_follow_the_approval_state() {
     // Arrange
     let (temp, a, b) = marked_project();
@@ -880,11 +863,11 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
 }
 
 #[test]
-fn an_unreadable_approvals_file_is_one_loud_lens() {
+fn an_unreadable_records_file_is_one_loud_lens() {
     // Arrange: a record line no loader accepts.
     let (temp, a, _b) = marked_project();
-    std::fs::create_dir_all(temp.path().join(APPROVALS_DIR)).expect("approvals dir");
-    std::fs::write(temp.path().join("approvals/broken.jsonl"), "not a record\n")
+    std::fs::create_dir_all(temp.path().join("records")).expect("records dir");
+    std::fs::write(temp.path().join("records/broken.jsonl"), "not a record\n")
         .expect("broken records");
     let client = Client::start();
 
@@ -895,7 +878,7 @@ fn an_unreadable_approvals_file_is_one_loud_lens() {
     assert_eq!(lenses.len(), 1);
     assert_eq!(lenses[0].range, Range::default());
     let title = lens_title(&lenses[0]);
-    assert!(title.starts_with("approvals unreadable:"), "got: {title}");
+    assert!(title.starts_with("records unreadable:"), "got: {title}");
 
     client.shutdown();
 }
@@ -997,25 +980,27 @@ fn lens_title(lens: &CodeLens) -> String {
 /// Approves every node as `approver`, with hashes computed the way eval
 /// computes them.
 fn approve_all(root: &Path, approver: &str) {
-    let project = load_project(root).result.expect("project loads");
-    let graph = Graph::build(&project.blocks).expect("graph builds");
-    let view = ArgumentView::build(&graph, &project.source_map);
-    for node in &view.nodes {
-        let hash = LocalView::of_node(&view, node, None)
+    let argument = inka_core::argument::load_argument(root).expect("the project loads");
+    for node in &argument.view.nodes {
+        let hash = LocalView::of_node(&argument.view, node, None)
             .expect("nodes here carry no evidence")
             .view_hash();
-        let fields = RecordFields {
-            target: Target::new(node.mode, &node.id).expect("valid target"),
-            view_hash: hash,
-            approver: approver.to_owned(),
-            key_id: approver.to_owned(),
-            timestamp: "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
-            phase: "P0".to_owned(),
-            until: None,
-            policy_hash: None,
-        };
-        let record = Record::approve(fields, None).expect("valid record");
-        approvals::append(&WorkingTree::new(root), &root.join(APPROVALS_DIR), &record)
-            .expect("record appends");
+        let response = inka_core::wire::decide(
+            root,
+            approver,
+            None,
+            inka_core::wire::DecisionRequest {
+                target: Some(node.id.clone()),
+                view_hash: Some(hash.to_string()),
+                side: node.side,
+                decision: inka_core::wire::DecisionData::Approve { comment: None },
+            },
+            "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+        );
+        assert!(
+            matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
+            "{}: {response:?}",
+            node.id
+        );
     }
 }

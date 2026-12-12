@@ -11,7 +11,6 @@ use lsp_types::{
 };
 
 use inka_core::approvals::{self, APPROVALS_DIR};
-use inka_core::eval::evaluate;
 use inka_core::graph::Graph;
 use inka_core::hash::LocalView;
 use inka_core::project::load_project;
@@ -178,58 +177,6 @@ fn rename_to_an_existing_id_is_refused_with_the_reason() {
 }
 
 #[test]
-fn rename_rewrites_sources_and_approvals_and_invalidates_nothing() {
-    // Arrange: an argument fully approved by two approvers — the established
-    // count is the thing the rename must not move.
-    let (temp, a, b) = two_file_project();
-    approve_all(temp.path(), "alice");
-    approve_all(temp.path(), "bob");
-    assert_eq!(established(temp.path()), 2, "both nodes start established");
-    let client = Client::start();
-
-    // Act: rename `leaf` to `sheet` from a *reference* site.
-    client.request::<Rename>(
-        2,
-        serde_json::json!({
-            "textDocument": { "uri": uri_of(&a) },
-            "position": { "line": 4, "character": 15 },
-            "newName": "sheet",
-        }),
-    );
-    let edit: WorkspaceEdit =
-        serde_json::from_value(result_of(&client, 2)).expect("a workspace edit comes back");
-    client.shutdown();
-    apply(&edit);
-
-    // Assert: the definition, the reference, and both approvers' records all
-    // moved to the new name...
-    assert!(
-        std::fs::read_to_string(&b)
-            .expect("b.inka")
-            .starts_with("fiat sheet {")
-    );
-    assert!(
-        std::fs::read_to_string(&a)
-            .expect("a.inka")
-            .contains("supporters: sheet")
-    );
-    for approver in ["alice", "bob"] {
-        let records =
-            std::fs::read_to_string(temp.path().join(format!("approvals/{approver}.jsonl")))
-                .expect("approvals");
-        assert!(records.contains("\"target\":\"fiat:sheet\""), "{records}");
-        assert!(!records.contains("leaf"), "{records}");
-    }
-
-    // ...and nothing needed re-approval: ids are filing, not contract.
-    assert_eq!(
-        established(temp.path()),
-        2,
-        "the rename invalidated nothing"
-    );
-}
-
-#[test]
 fn in_a_project_of_format_2_rename_rewrites_sources_and_no_record_and_loses_no_approval() {
     // Arrange: v1 records left under `approvals/` from before the project
     // moved to format 2, which name `leaf` and are read by nothing...
@@ -388,17 +335,6 @@ fn approve_all(root: &Path, approver: &str) {
         approvals::append(&WorkingTree::new(root), &root.join(APPROVALS_DIR), &record)
             .expect("record appends");
     }
-}
-
-/// The established count of the project on disk, straight through core eval.
-fn established(root: &Path) -> usize {
-    let project = load_project(root).result.expect("project loads");
-    let graph = Graph::build(&project.blocks).expect("graph builds");
-    let view = ArgumentView::build(&graph, &project.source_map);
-    let records = approvals::load_dir(&root.join(APPROVALS_DIR)).expect("records load");
-    evaluate(&view, &project.manifest.phases, &records, &project.evidence)
-        .expect("eval runs")
-        .established_count()
 }
 
 /// Applies a workspace edit to the files on disk, the way an editor would.

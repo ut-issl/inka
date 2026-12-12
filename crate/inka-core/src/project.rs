@@ -147,16 +147,12 @@ pub fn load_project(project_dir: &Path) -> LoadOutcome {
 /// through, so the write is conditional on these reads — see [`ReadText`].
 #[must_use]
 pub fn load_project_with(project_dir: &Path, reader: &dyn ReadText) -> LoadOutcome {
-    let result = load(project_dir, reader);
-    // The only load-stage warning: a project that asks for a format still
-    // being built is told so wherever it is loaded.
-    let warnings = match &result {
-        Ok(project) if project.format().is_experimental() => {
-            vec![experimental_format_warning(project.format())]
-        }
-        _ => Vec::new(),
-    };
-    LoadOutcome { warnings, result }
+    // No load-stage warning is made at present: the field is where one that
+    // is about the project as a whole would go.
+    LoadOutcome {
+        warnings: Vec::new(),
+        result: load(project_dir, reader),
+    }
 }
 
 /// Why a text written for a block cannot be shown as the block would read.
@@ -208,14 +204,6 @@ pub fn render_text(
             errors.into_iter().map(|error| error.message).collect(),
         )),
     }
-}
-
-fn experimental_format_warning(format: Format) -> Warning {
-    Warning::unanchored(format!(
-        "project format {} is experimental: what inka does under it changes between \
-         releases until the format is complete",
-        format.number()
-    ))
 }
 
 /// Reads and validates `inka.toml`, and refuses a project that names another

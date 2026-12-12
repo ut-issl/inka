@@ -179,28 +179,27 @@ test('the comment of a record is text wherever it is shown, on both surfaces', a
     '<img src="https://outside.invalid/record.png" onerror="window.__inka_ran = \'record img\'">' +
     "<script>window.__inka_ran = 'record script'</script> [x](javascript:window.__inka_ran='record-link')"
 
-  // Arrange: decline the leaf with a comment that carries payloads.
+  // Arrange: hold the leaf with a comment that carries payloads.
   await page.goto('/#/review/hostile_leaf')
-  await page.getByLabel('Comment').fill(comment)
-  await page.getByRole('button', { name: 'Decline' }).click()
-  await expect(page.getByRole('status')).toHaveText('Recorded decline of fiat:hostile_leaf.')
+  const decision = page.getByRole('group', { name: 'Decision' })
+  await decision.getByLabel('Comment').fill(comment)
+  await decision.getByRole('button', { name: 'Place hold' }).click()
+  await expect(page.getByText('Recorded place hold of fiat:hostile_leaf.')).toBeVisible()
   await expectInert(page, seen)
 
-  // On the declined node itself, read from the project again.
+  // On the held node itself, read from the project again.
   await page.goto('/#/review/hostile_leaf')
   await page.reload()
-  await expect(page.locator('.local__details')).toContainText(`declined by e2e: ${comment}`)
+  await expect(page.locator('.local__details')).toContainText(comment)
   await expectInert(page, seen)
 
   // Under its parent, where the child's status is spelled out.
   await page.goto('/#/review/hostile_markdown')
-  await expect(page.getByRole('note', { name: 'Status of hostile_leaf' })).toContainText(`declined by e2e: ${comment}`)
+  await expect(page.getByRole('note', { name: 'Status of hostile_leaf' })).toContainText(comment)
   await expectInert(page, seen)
 
   // And beside the graph.
   await page.goto('/#/graph/hostile_leaf')
-  await expect(page.getByRole('region', { name: 'Selected node' }).locator('.local__details')).toContainText(
-    `declined by e2e: ${comment}`,
-  )
+  await expect(page.getByRole('region', { name: 'Selected node' }).locator('.local__details')).toContainText(comment)
   await expectInert(page, seen)
 })

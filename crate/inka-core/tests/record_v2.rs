@@ -1689,30 +1689,6 @@ fn a_file_among_the_views_that_is_not_a_view_is_reported() {
     );
 }
 
-#[test]
-fn a_project_of_format_2_with_an_approvals_directory_is_told_the_new_name() {
-    // Arrange
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    fs::create_dir(dir.path().join(approvals::APPROVALS_DIR)).expect("the directory creates");
-
-    // Act
-    let format_2 = records::check(dir.path(), Format::V2);
-    let format_1 = records::check(dir.path(), Format::V1);
-
-    // Assert: a warning, since nothing is wrong with the argument.
-    assert!(!format_2.has_errors());
-    assert_eq!(format_2.warnings.len(), 1);
-    assert!(
-        format_2.warnings[0].message.contains("`records/`"),
-        "{}",
-        format_2.warnings[0].message
-    );
-    // Under format 1 that directory is the store.
-    assert!(format_1.is_empty());
-    assert_eq!(records::store_name(Format::V1), "approvals");
-    assert_eq!(records::store_name(Format::V2), "records");
-}
-
 // --- The served page records through the same store ------------------------
 
 #[test]
@@ -1898,74 +1874,6 @@ fn a_decision_whose_view_cannot_be_stored_appends_no_record() {
         1
     );
     assert!(path.is_file());
-}
-
-const WITH_AN_ORPHAN: &str = "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
-     fiat leaf {\n    ```\n    given\n    ```\n}\n\n\
-     fiat orphan {\n    ```\n    reached by nothing\n    ```\n}\n";
-
-#[test]
-fn a_node_on_neither_side_is_blocked_in_the_queue_of_format_2_and_offered_in_format_1() {
-    use inka_core::review::BlockedReason;
-    use inka_core::wire::{self, DecisionResponse, ReviewGroup, ReviewState};
-
-    let state_of = |root: &Path| {
-        let wire::Page::Argument(snapshot) = wire::page(root, Some("iwata")) else {
-            panic!("the project presents");
-        };
-        let review = |id: &str| {
-            snapshot
-                .nodes
-                .iter()
-                .find(|node| node.id == id)
-                .expect("the node is on the page")
-                .review
-                .clone()
-        };
-        (review("orphan"), review("leaf"), snapshot.queue.clone())
-    };
-
-    // Format 2: the orphan is blocked, with the reason; what is on a side
-    // is offered as before.
-    let two = project_of(2, WITH_AN_ORPHAN);
-    let (orphan, leaf, queue) = state_of(two.path());
-    assert_eq!(
-        orphan,
-        Some(ReviewState::Blocked {
-            reasons: vec![BlockedReason::OnNeitherSide],
-            held_by: Vec::new(),
-        })
-    );
-    assert_eq!(leaf, Some(ReviewState::Unapproved));
-    assert_eq!(queue.walk, ["leaf", "root"]);
-    assert!(
-        queue
-            .groups
-            .iter()
-            .any(|group| group.state == ReviewGroup::Blocked && group.targets == ["orphan"]),
-        "{queue:?}"
-    );
-    // And a decision on it asked for all the same is refused, as it was.
-    let response = approve_from_the_page(two.path(), "orphan");
-    let DecisionResponse::Refused { message, .. } = response else {
-        panic!("expected a refusal, got {response:?}");
-    };
-    assert!(message.contains("is on neither side"), "{message}");
-    assert!(!two.path().join(RECORDS_DIR).exists());
-
-    // Format 1 has no sides: the orphan is offered, and takes a record.
-    let one = project_of(1, WITH_AN_ORPHAN);
-    let (orphan, _, queue) = state_of(one.path());
-    assert_eq!(orphan, Some(ReviewState::Unapproved));
-    assert!(queue.walk.iter().any(|id| id == "orphan"), "{queue:?}");
-    // A page of format 1 has no holds, and is spelled without their list.
-    let sent =
-        serde_json::to_string(&wire::page(one.path(), Some("iwata"))).expect("a page serializes");
-    assert!(!sent.contains("failing_holds"), "{sent}");
-    assert!(matches!(
-        approve_from_the_page(one.path(), "orphan"),
-        DecisionResponse::Recorded { .. }
-    ));
 }
 
 /// The identifier of the first hold the page gives on the node `id`.

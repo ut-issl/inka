@@ -125,7 +125,7 @@ fn an_approval_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() {
 }
 
 #[test]
-fn an_email_address_given_with_as_is_an_approver_under_format_2_only() {
+fn an_email_address_given_with_as_is_an_approver() {
     // Arrange
     let dir = project();
     let email = "shun.iwata+inka@example.com";
@@ -150,25 +150,6 @@ fn an_email_address_given_with_as_is_an_approver_under_format_2_only() {
         .stderr(predicate::str::contains(
             "approver `../alice` cannot name a record file: it contains `/`",
         ));
-
-    // A project of format 1 keeps the rule it had: no `@` in a name.
-    let manifest = dir.path().join("inka.toml");
-    let text = fs::read_to_string(&manifest).expect("reads");
-    fs::write(&manifest, text.replace("format = 2\n", "")).expect("writes");
-    fs::write(
-        dir.path().join("argument/arg.inka"),
-        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-    )
-    .expect("writes");
-    review(dir.path(), email)
-        .args(["leaf", "--approve"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "must be non-empty and usable as a file name",
-        ));
-    assert!(!dir.path().join("approvals").exists());
 }
 
 #[test]
@@ -570,8 +551,9 @@ fn check_reports_an_edited_stored_view_naming_the_file_and_eval_does_not_read_it
 }
 
 #[test]
-fn a_project_with_an_approvals_directory_is_told_the_new_name_and_its_v1_records_do_not_count() {
-    // Arrange: the records a project of format 1 would have kept.
+fn a_directory_of_format_1_records_is_not_read_and_not_mentioned() {
+    // Arrange: the records a project of format 1 would have kept, which
+    // inka does not look at.
     let dir = project();
     fs::create_dir(dir.path().join("approvals")).expect("the directory creates");
     fs::write(
@@ -580,12 +562,12 @@ fn a_project_with_an_approvals_directory_is_told_the_new_name_and_its_v1_records
     )
     .expect("the record writes");
 
-    // Act & Assert
-    let told = || {
-        predicate::str::contains("`approvals/` is not read in a project of format 2")
-            .and(predicate::str::contains("`records/`"))
-    };
-    inka().arg("check").arg(dir.path()).assert().stderr(told());
+    // Act & Assert: nothing is said of it, and nothing in it counts.
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .stderr(predicate::str::contains("approvals").not());
     inka()
         .arg("eval")
         .arg(dir.path())
@@ -593,7 +575,7 @@ fn a_project_with_an_approvals_directory_is_told_the_new_name_and_its_v1_records
         .failure()
         .code(1)
         .stdout(predicate::str::starts_with("established 0/5"))
-        .stderr(told());
+        .stderr(predicate::str::contains("approvals").not());
 }
 
 #[test]

@@ -138,7 +138,5 @@ bind control_law_ok {
   - An entry under `records/` whose kind cannot be found out — in a
     directory that can be listed and not searched — fails the run, with
     `--check` too: it is not passed over.
-  - The `approvals/` of a project of format 1 is not compared with the
-    history, and is not touched.
 - The language server answers `textDocument/formatting` with the same output
   for the open document.

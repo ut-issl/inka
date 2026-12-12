@@ -2025,7 +2025,7 @@ mod tests {
     }
 
     fn record_lines(dir: &Path) -> Vec<String> {
-        fs::read_to_string(dir.join("approvals/alice.jsonl"))
+        fs::read_to_string(dir.join("records/alice.jsonl"))
             .map(|text| text.lines().map(str::to_owned).collect())
             .unwrap_or_default()
     }
@@ -2174,45 +2174,12 @@ mod tests {
     }
 
     #[test]
-    fn a_target_another_reviewer_declined_is_walked_until_this_one_has_judged_it() {
-        // Arrange: alice vetoes the leaf.
-        let dir = scenario_project();
-        run_interactive(dir.path(), "d\nnot so\nq\n");
-
-        // Act: bob walks the queue and approves the first target; alice and
-        // bob each look again.
-        let (_, bob) = run_interactive_as("bob", dir.path(), b"a\nq\n");
-        let (_, alice) = run_interactive_as("alice", dir.path(), b"q\n");
-        let (_, bob_again) = run_interactive_as("bob", dir.path(), b"q\n");
-
-        // Assert: bob is prompted on the declined leaf, not merely told of
-        // it, and his approval is recorded.
-        assert!(!bob.contains("Declined (1)"), "{bob}");
-        assert!(bob.contains("[1/3] fiat:leaf ── declined"), "{bob}");
-        assert!(bob.contains("   by alice\n"), "{bob}");
-        assert!(bob.contains("recorded approve of fiat:leaf"), "{bob}");
-        // Whoever has judged it is told of the veto and prompted on the rest.
-        for transcript in [&alice, &bob_again] {
-            assert!(
-                transcript.starts_with(
-                    "Declined (1)\n  fiat:leaf  by alice (edit or retract to resolve)\n"
-                ),
-                "{transcript}"
-            );
-            assert!(
-                transcript.contains("[1/2] structure:branch"),
-                "{transcript}"
-            );
-        }
-    }
-
-    #[test]
     fn a_single_decision_is_not_recorded_when_another_approver_s_file_gains_a_line_meanwhile() {
         // Arrange: bob has a record; a second line lands in his file after
         // the single form has read the store, before it records.
         let dir = scenario_project();
         run_interactive_as("bob", dir.path(), b"a\nq\n");
-        let theirs = dir.path().join("approvals").join("bob.jsonl");
+        let theirs = dir.path().join("records").join("bob.jsonl");
         let doubled = fs::read_to_string(&theirs)
             .expect("bob's file reads")
             .repeat(2);
@@ -2221,7 +2188,7 @@ mod tests {
             key_id: None,
             tags: Vec::new(),
             action: Action::Single {
-                decision: Decision::Approve {
+                decision: Decision::Accept {
                     target: "leaf".to_owned(),
                     comment: None,
                 },
@@ -2257,7 +2224,7 @@ mod tests {
         );
         assert_eq!(out, b"");
         assert_eq!(record_lines(dir.path()), [] as [String; 0]);
-        let own = dir.path().join("approvals").join("alice.jsonl");
+        let own = dir.path().join("records").join("alice.jsonl");
         assert!(!own.exists(), "no record file is created");
     }
 
@@ -2293,61 +2260,6 @@ mod tests {
             String::from_utf8(out).expect("the transcript is UTF-8"),
             String::from_utf8(err).expect("UTF-8"),
         )
-    }
-
-    fn instant() -> Timestamp {
-        "2026-11-01T00:00:00Z"
-            .parse()
-            .expect("the fixed instant parses")
-    }
-
-    #[test]
-    fn a_project_edited_under_a_target_stops_that_decision_and_no_later_one() {
-        // Arrange: the argument is edited after the session read it, at the
-        // moment the first decision is about to be recorded.
-        let dir = scenario_project();
-        let file = dir.path().join("argument").join("arg.inka");
-        let edited = fs::read_to_string(&file).expect("the argument reads") + "\n";
-        let mut asked = 0;
-        let mut now = || -> Timestamp {
-            asked += 1;
-            if asked == 1 {
-                fs::write(&file, &edited).expect("the argument is edited");
-            }
-            instant()
-        };
-
-        // Act: approve whatever is shown.
-        let (outcome, transcript, err) =
-            run_session("alice", dir.path(), b"a\na\na\na\n", &mut now);
-
-        // Assert: the first decision is not recorded — the project is not
-        // the one it was taken on — and that is said once. The project is
-        // read again, the same target is shown as it reads now, and it and
-        // the two after it are recorded. Nothing failed.
-        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
-        assert_eq!(err, "");
-        let said = format!(
-            "{} changed after it was read; nothing was recorded; showing fiat:leaf again as it \
-             reads now\n",
-            file.display()
-        );
-        assert_eq!(transcript.matches(&said).count(), 1, "{transcript}");
-        assert_eq!(
-            transcript.matches("[1/3] fiat:leaf").count(),
-            2,
-            "{transcript}"
-        );
-        assert_eq!(
-            transcript.matches("recorded approve of").count(),
-            3,
-            "{transcript}"
-        );
-        assert!(
-            transcript.ends_with("decisions recorded: 3; targets remaining: 0\n"),
-            "{transcript}"
-        );
-        assert_eq!(record_lines(dir.path()).len(), 3);
     }
 
     /// Records `operation` as `approver` the way another interactive
@@ -2393,26 +2305,9 @@ mod tests {
         assert!(transcript.contains("[2/3] structure:branch"));
         assert!(transcript.contains("[3/3] objective:root"));
         assert!(transcript.contains("the branch claim"));
-        assert!(transcript.contains("children:"));
+        assert!(transcript.contains("supporters:"));
         assert!(transcript.contains("decisions recorded: 3; targets remaining: 0"));
         assert_eq!(record_lines(dir.path()).len(), 3);
-    }
-
-    #[test]
-    fn a_decline_demands_a_comment_until_one_is_given() {
-        // Arrange & Act: decline the first target, first with a blank comment.
-        let dir = scenario_project();
-        let transcript = run_interactive(dir.path(), "d\n\nthe leaf claim is wrong\nq\n");
-
-        // Assert: the blank was refused, the decline recorded, and quit left
-        // the remaining targets untouched.
-        assert!(transcript.contains("a decline must say why"));
-        assert!(transcript.contains("recorded decline of fiat:leaf"));
-        assert!(transcript.contains("decisions recorded: 1; targets remaining: 2"));
-        let lines = record_lines(dir.path());
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains("\"label\":\"decline\""));
-        assert!(lines[0].contains("the leaf claim is wrong"));
     }
 
     #[test]
@@ -2466,7 +2361,7 @@ fiat leaf {
   ║ the branch claim ║
   ╚══════════════════╝
   // one entry per hazard
-  children:
+  supporters:
   └─ // the only hazard so far
      ╭─ leaf ── blamed ───────────────────────╮
      │ checked in CI                          │
@@ -2623,7 +2518,7 @@ fiat leaf {
 
     #[test]
     fn a_target_header_names_the_state_and_fills_the_terminal_width() {
-        // Arrange: approve everything, then edit the leaf so it is stale.
+        // Arrange: accept everything, then edit the leaf.
         let dir = scenario_project();
         run_interactive(dir.path(), "a\na\na\n");
         let argument = dir.path().join("argument/arg.inka");
@@ -2634,8 +2529,9 @@ fiat leaf {
         // Act
         let transcript = run_interactive(dir.path(), "s\ns\n");
 
-        // Assert: every header is exactly as wide as the screen, and a stale
-        // target says who approved the earlier version under it.
+        // Assert: every header is exactly as wide as the screen, and a target
+        // changed since it was accepted says who accepted the earlier version
+        // under it.
         let headers: Vec<&str> = transcript
             .lines()
             .filter(|line| line.starts_with("── ["))
@@ -2646,10 +2542,9 @@ fiat leaf {
         }
         assert!(
             transcript.contains(
-                "── [1/2] fiat:leaf ── stale ────────────────────────────────\n   \
+                "── [1/2] fiat:leaf ── pro ── changed since accepted ────────\n   \
                  alice approved an earlier version\n\n  \
-                 ╔═══════════════╗\n  ║ taken, edited ║\n  ╚═══════════════╝\n\n\
-                 [a]pprove  [d]ecline  [s]kip  [q]uit > "
+                 ╔═══════════════╗\n  ║ taken, edited ║\n  ╚═══════════════╝\n"
             ),
             "{transcript}"
         );
@@ -2713,9 +2608,8 @@ fiat leaf {
 
     #[test]
     fn colour_marks_the_state_and_leaves_the_text_unchanged() {
-        // Arrange: a declined leaf, so the prelude and a target both render.
+        // Arrange
         let dir = scenario_project();
-        run_interactive(dir.path(), "d\nnot so\nq\n");
         let render = |color: bool| {
             let request = Request {
                 approver: "alice".to_owned(),
@@ -2748,30 +2642,24 @@ fiat leaf {
             String::from_utf8(out).expect("the transcript is UTF-8")
         };
 
-        // Act: the same session twice, on a throwaway copy of the records.
-        let records = dir.path().join("approvals/alice.jsonl");
-        let before = fs::read_to_string(&records).expect("the records read");
+        // Act: the same session twice, the records of the first removed.
         let coloured = render(true);
-        fs::write(&records, before).expect("the records restore");
+        fs::remove_dir_all(dir.path().join("records")).expect("the records remove");
         let plain = render(false);
 
-        // Assert: red for the decline, yellow for the unapproved target,
-        // green for the approval, cyan for a property key — and nothing but
-        // styling differs from the plain rendering.
-        assert!(
-            coloured.contains("\u{1b}[31m\u{1b}[1mDeclined (1)\u{1b}[0m"),
-            "{coloured:?}"
-        );
+        // Assert: yellow for the unapproved target, green for the accept,
+        // cyan for a property key — and nothing but styling differs from the
+        // plain rendering.
         assert!(
             coloured.contains("\u{1b}[33munapproved\u{1b}[0m"),
             "{coloured:?}"
         );
         assert!(
-            coloured.contains("\u{1b}[32mrecorded approve\u{1b}[0m"),
+            coloured.contains("\u{1b}[32mrecorded accept\u{1b}[0m"),
             "{coloured:?}"
         );
         assert!(
-            coloured.contains("\u{1b}[36mchildren:\u{1b}[0m"),
+            coloured.contains("\u{1b}[36msupporters:\u{1b}[0m"),
             "{coloured:?}"
         );
         assert!(
@@ -2784,10 +2672,6 @@ fiat leaf {
         );
         assert!(!plain.contains('\u{1b}'), "{plain:?}");
         assert_eq!(console::strip_ansi_codes(&coloured), plain);
-        assert!(
-            plain.starts_with("Declined (1)\n  fiat:leaf  by alice (edit or retract to resolve)\n"),
-            "{plain}"
-        );
     }
 
     #[test]
@@ -2815,7 +2699,7 @@ fiat leaf {
   ║ the root claim is long enough that it cannot fit on ║
   ║ one line of a sixty column terminal                 ║
   ╚═════════════════════════════════════════════════════╝
-  children:
+  supporters:
   ├─ ╭─ first ── blamed ───────────────────────────────────╮
   │  │ the first child also says rather more than a single │
   │  │ line of the terminal can hold                       │
@@ -2844,15 +2728,16 @@ fiat leaf {
         // three of them blocked and so never offered as targets themselves.
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unestablished");
 
-        // Act: skip all five targets; nothing is written to the fixture.
-        let transcript = run_interactive(&dir, "s\ns\ns\ns\ns\n");
+        // Act: skip every target and the hold; nothing is written to the
+        // fixture.
+        let transcript = run_interactive(&dir, "s\ns\ns\ns\ns\ns\ns\ns\ns\n");
 
         // Assert: the status follows the id in the top edge and the reasons
         // stand under a rule, in the words of `inka eval`.
         let root = transcript
             .split("objective:root")
             .nth(1)
-            .expect("the root is the last target");
+            .unwrap_or_else(|| panic!("the root is the last target:\n{transcript}"));
         assert!(
             root.contains(
                 "\
@@ -2881,42 +2766,12 @@ fiat leaf {
             "{transcript}"
         );
         assert!(
-            root.contains("declined by sato: the margin calculation omits"),
+            root.contains("on hold by sato, placed on fiat:held_leaf: the"),
             "{transcript}"
         );
         for line in root.lines().filter(|line| line.starts_with("  ")) {
             assert!(measure_text_width(line) <= PLAIN.width, "{line}");
         }
-    }
-
-    #[test]
-    fn a_declined_structure_says_who_declined_it_and_not_why() {
-        // Arrange
-        let dir = scenario_project();
-
-        // Act: leave the leaf, decline the branch, then look at the root.
-        let transcript = run_interactive(dir.path(), "s\nd\nthe leaf does not carry it\ns\n");
-
-        // Assert: the comment is about what lies below the branch, which the
-        // root's local view does not show, so the root does not quote it.
-        let root = transcript
-            .split("objective:root")
-            .nth(1)
-            .expect("the root is the last target");
-        assert!(
-            root.contains(
-                "\
-  children:
-  └─ ╭─ branch ── blamed ─╮
-     │ the branch claim   │
-     ├────────────────────┤
-     │ declined by alice  │
-     ╰────────────────────╯
-"
-            ),
-            "{transcript}"
-        );
-        assert!(!root.contains("the leaf does not carry it"), "{transcript}");
     }
 
     #[test]
@@ -2931,7 +2786,7 @@ fiat leaf {
         assert!(
             transcript.contains(
                 "\
-  children:
+  supporters:
   └─ ╭─ leaf ── established ─╮
      │ taken as given        │
      ╰───────────────────────╯
@@ -2954,7 +2809,7 @@ fiat leaf {
         assert!(
             transcript.contains(
                 "\
-  children:
+  supporters:
   └─ ╭─ branch ── not established ─╮
      │ the branch claim            │
      ├─────────────────────────────┤
@@ -3080,7 +2935,7 @@ fiat leaf {
         let transcript = run_interactive(dir.path(), "x\ns\nq\n");
 
         // Assert
-        assert!(transcript.contains("please answer a, d, s or q"));
+        assert!(transcript.contains("please answer a, h, b, d, s or q"));
         assert!(transcript.contains("decisions recorded: 0; targets remaining: 3"));
         assert_eq!(record_lines(dir.path()).len(), 0);
     }
@@ -3093,7 +2948,7 @@ fiat leaf {
 
         // Assert: the session survives the byte and records nothing.
         assert!(matches!(outcome, Outcome::Ok));
-        assert!(transcript.contains("please answer a, d, s or q"));
+        assert!(transcript.contains("please answer a, h, b, d, s or q"));
         assert_eq!(record_lines(dir.path()).len(), 0);
     }
 
@@ -3102,18 +2957,18 @@ fiat leaf {
     fn a_store_failure_fails_the_command_instead_of_exiting_zero() {
         use std::os::unix::fs::PermissionsExt;
 
-        // Arrange: an approvals directory nothing can write into.
+        // Arrange: an records directory nothing can write into.
         let dir = scenario_project();
-        let approvals = dir.path().join("approvals");
-        fs::create_dir(&approvals).expect("the approvals directory creates");
-        fs::set_permissions(&approvals, fs::Permissions::from_mode(0o555))
+        let records = dir.path().join("records");
+        fs::create_dir(&records).expect("the records directory creates");
+        fs::set_permissions(&records, fs::Permissions::from_mode(0o555))
             .expect("the permissions set");
 
         // Act: the reviewer approves, the store refuses.
         let (outcome, transcript) = run_interactive_bytes(dir.path(), b"a\nq\n");
 
         // Assert: the decision that was not kept must not exit zero.
-        fs::set_permissions(&approvals, fs::Permissions::from_mode(0o755))
+        fs::set_permissions(&records, fs::Permissions::from_mode(0o755))
             .expect("the permissions restore");
         assert!(
             matches!(outcome, Outcome::Failed),
@@ -3193,7 +3048,7 @@ fiat leaf {
     fn walked(approver: &str, dir: &Path, answers: &str) -> String {
         let (outcome, transcript, err) = session(approver, dir, false, answers);
         assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
-        // Only the warning that the format is experimental is reported.
+        // Nothing that is an error is reported.
         assert!(!err.contains("error"), "{transcript}{err}");
         transcript
     }
@@ -3892,15 +3747,6 @@ fiat leaf {
         let written = records_of(dir.path(), "alice");
         assert_eq!(written[1]["label"], "accept");
         assert_eq!(written[1]["comment"], "I have read it now");
-
-        // A project of format 1 does not take the flag.
-        let old = scenario_project();
-        let (outcome, _, err) = session("alice", old.path(), true, "");
-        assert!(matches!(outcome, Outcome::Failed));
-        assert!(
-            err.contains("`--all` is a flag of format 2; this project is of format 1"),
-            "{err}"
-        );
     }
 
     #[test]
@@ -4443,29 +4289,20 @@ fiat leaf {
 
             // Assert: the walk says what it is narrowed to, and that what
             // remains to review is not narrowed.
-            assert!(matches!(outcome, Outcome::Ok), "{format}: {transcript}");
+            assert!(matches!(outcome, Outcome::Ok), "{transcript}");
             assert!(
                 transcript.starts_with(
                     "showing only what carries #given #mass: 1 of 3 targets and 0 of 0 holds \
                      are listed; what remains to review is of the whole argument\n"
                 ),
-                "{format}: {transcript}"
+                "{transcript}"
             );
-            assert!(
-                transcript.contains("[1/1] fiat:leaf"),
-                "{format}: {transcript}"
-            );
-            assert!(
-                !transcript.contains("fiat:twin ──"),
-                "{format}: {transcript}"
-            );
-            assert!(
-                !transcript.contains("objective:root ──"),
-                "{format}: {transcript}"
-            );
+            assert!(transcript.contains("[1/1] fiat:leaf"), "{transcript}");
+            assert!(!transcript.contains("fiat:twin ──"), "{transcript}");
+            assert!(!transcript.contains("objective:root ──"), "{transcript}");
             assert!(
                 transcript.contains("decisions recorded: 1;"),
-                "{format}: {transcript}"
+                "{transcript}"
             );
 
             // Without the tags, the two others are still to review.
@@ -4489,12 +4326,12 @@ fiat leaf {
 
             // Assert: the twin and the root are still to review, and are
             // counted; none of what remains carries the tag.
-            assert!(matches!(outcome, Outcome::Ok), "{format}: {transcript}");
+            assert!(matches!(outcome, Outcome::Ok), "{transcript}");
             assert!(
                 transcript.ends_with(
                     "decisions recorded: 1; targets remaining: 2 (0 of them with #mass)\n"
                 ),
-                "{format}: {transcript}"
+                "{transcript}"
             );
 
             // A target that carries the tag and was skipped is counted in
@@ -4765,54 +4602,43 @@ fiat leaf {
     }
 
     #[test]
-    fn a_target_that_loses_the_tag_during_the_session_is_left_out_in_either_format() {
+    fn a_target_that_loses_the_tag_during_the_session_is_left_out() {
+        // Arrange: the leaf and the twin both carry `mass`. While alice
+        // judges the leaf, the tag is taken off the twin.
         let both = TAGGED.replace("fiat twin #given {", "fiat twin #mass #given {");
-        for format in [1, 2] {
-            // Arrange: the leaf and the twin both carry `mass`. While alice
-            // judges the leaf, the tag is taken off the twin.
-            let dir = if format == 2 {
-                project_of_format_2(&both)
-            } else {
-                project_with(&both)
-            };
-            // A session of format 2 reads the clock once when it starts.
-            let first_record = if format == 2 { 2 } else { 1 };
-            let mut asked = 0;
-            let mut now = || -> Timestamp {
-                asked += 1;
-                if asked == first_record {
-                    fs::write(
-                        dir.path().join("argument/arg.inka"),
-                        both.replace("fiat twin #mass #given {", "fiat twin #given {"),
-                    )
-                    .expect("the argument writes");
-                }
-                tick()
-            };
+        let dir = project_of_format_2(&both);
+        // The session reads the clock once when it starts.
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(
+                    dir.path().join("argument/arg.inka"),
+                    both.replace("fiat twin #mass #given {", "fiat twin #given {"),
+                )
+                .expect("the argument writes");
+            }
+            tick()
+        };
 
-            // Act: approve the leaf, and again as it is shown again.
-            let (outcome, transcript) =
-                tagged_at("alice", dir.path(), &["mass"], "a\na\nq\n", &mut now);
+        // Act: accept the leaf, and again as it is shown again.
+        let (outcome, transcript) =
+            tagged_at("alice", dir.path(), &["mass"], "a\na\nq\n", &mut now);
 
-            // Assert: the twin, which carried the tag when the walk was
-            // built, is not shown for a judgement, and that is said. What
-            // remains is counted over the whole argument all the same.
-            assert!(matches!(outcome, Outcome::Ok), "{format}: {transcript}");
-            assert!(
-                transcript.contains("fiat:twin no longer carries #mass: left out of this walk\n"),
-                "{format}: {transcript}"
-            );
-            assert!(
-                !transcript.contains("] fiat:twin ──"),
-                "{format}: {transcript}"
-            );
-            assert!(
-                transcript.ends_with(
-                    "decisions recorded: 1; targets remaining: 2 (0 of them with #mass)\n"
-                ),
-                "{format}: {transcript}"
-            );
-        }
+        // Assert: the twin, which carried the tag when the walk was
+        // built, is not shown for a judgement, and that is said. What
+        // remains is counted over the whole argument all the same.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(
+            transcript.contains("fiat:twin no longer carries #mass: left out of this walk\n"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("] fiat:twin ──"), "{transcript}");
+        assert!(
+            transcript
+                .ends_with("decisions recorded: 1; targets remaining: 2 (0 of them with #mass)\n"),
+            "{transcript}"
+        );
     }
 
     #[test]
@@ -5061,42 +4887,6 @@ fiat leaf {
             done.matches("nothing needs a decision").count(),
             1,
             "{done}"
-        );
-    }
-
-    #[test]
-    fn a_project_that_becomes_one_of_format_1_under_a_session_ends_the_session() {
-        // Arrange: while the leaf is on screen, the manifest stops naming
-        // format 2. The argument is a valid one of format 1 too.
-        let dir = project_of_format_2(CLAIM);
-        let manifest = dir.path().join("inka.toml");
-        let mut asked = 0;
-        let mut now = || -> Timestamp {
-            asked += 1;
-            if asked == 2 {
-                let text = fs::read_to_string(&manifest).expect("the manifest reads");
-                fs::write(&manifest, text.replace("\nformat = 2", ""))
-                    .expect("the manifest writes");
-            }
-            tick()
-        };
-
-        // Act: she accepts the leaf, and would go on.
-        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\na\na\n", &mut now);
-
-        // Assert: nothing is recorded on a project the walk is not of, and
-        // the session ends with what happened, without a panic.
-        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
-        assert!(
-            err.contains("the project is no longer of format 2: the session ends here"),
-            "{err}"
-        );
-        assert!(!dir.path().join("records").join("alice.jsonl").exists());
-        assert!(!dir.path().join("approvals").exists());
-        assert_eq!(
-            transcript.matches("fiat:leaf ── pro").count(),
-            1,
-            "{transcript}"
         );
     }
 

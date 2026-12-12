@@ -15,7 +15,7 @@
 //!
 //! Started plainly, the server is read-only: the router answers `GET` and
 //! offers no route that writes anything — neither to the argument, nor to
-//! approvals, nor to any other state.
+//! the records, nor to any other state.
 //!
 //! Started with an approver (`--as`), it also records decisions: one route
 //! through the core's [`wire::decide`], the code path `inka review` writes
@@ -239,7 +239,7 @@ fn started_in_part(failed: &crate::review::StartFailed) -> Vec<String> {
 /// The identity `--as` and `--key-id` give a recording server.
 #[derive(Debug, Clone)]
 pub struct ReviewerOptions {
-    /// Who is reviewing; records append to `approvals/<approver>.jsonl`.
+    /// Who is reviewing; records append to `records/<approver>.jsonl`.
     pub approver: String,
     /// The key id records name; the approver name when not given.
     pub key_id: Option<String>,
@@ -853,18 +853,23 @@ mod tests {
             .as_str()
             .expect("the leaf can be approved");
 
-        // Act: a record appended by anything else, here by hand.
-        std::fs::create_dir(dir.path().join("approvals")).expect("the store is created");
-        std::fs::write(
-            dir.path().join("approvals/iwata.jsonl"),
-            format!(
-                "{{\"v\":1,\"target\":\"fiat:leaf\",\"view_hash\":\"{hash}\",\"label\":\"approve\",\
-                 \"comment\":null,\"approver\":\"iwata\",\"key_id\":\"iwata\",\
-                 \"timestamp\":\"2026-09-10T08:30:00Z\",\"phase\":\"M1\",\"until\":null,\
-                 \"policy_hash\":null,\"sig\":\"\"}}\n"
-            ),
-        )
-        .expect("the record is written");
+        // Act: a record appended by anything else, here through the core.
+        let response = inka_core::wire::decide(
+            dir.path(),
+            "iwata",
+            None,
+            inka_core::wire::DecisionRequest {
+                target: Some("leaf".to_owned()),
+                view_hash: Some(hash.to_owned()),
+                side: Some(inka_core::graph::Side::Pro),
+                decision: inka_core::wire::DecisionData::Approve { comment: None },
+            },
+            "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
+        );
+        assert!(
+            matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
+            "{response:?}"
+        );
         let after = page_of(app).await;
 
         // Assert
@@ -955,7 +960,7 @@ mod tests {
 
     fn approval(target: &str, view_hash: &str) -> String {
         format!(
-            r#"{{"target":"{target}","view_hash":"{view_hash}","decision":{{"label":"approve","comment":null}}}}"#
+            r#"{{"target":"{target}","view_hash":"{view_hash}","side":"pro","decision":{{"label":"approve","comment":null}}}}"#
         )
     }
 
@@ -990,7 +995,7 @@ mod tests {
     ];
 
     fn records(dir: &Path) -> Vec<serde_json::Value> {
-        std::fs::read_to_string(dir.join("approvals/iwata.jsonl"))
+        std::fs::read_to_string(dir.join("records/iwata.jsonl"))
             .unwrap_or_default()
             .lines()
             .map(|line| serde_json::from_str(line).expect("a record is JSON"))
@@ -1064,21 +1069,26 @@ mod tests {
 
         // Assert: one record, in the form and the file `inka review` uses.
         assert_eq!(response.status(), StatusCode::OK);
-        // The answer of format 1 is as it was: it names no records.
+        // The answer names the one record written.
         let answer: serde_json::Value =
             serde_json::from_str(&body_of(response).await).expect("the answer is JSON");
         assert_eq!(answer["outcome"], "recorded");
-        assert!(answer.get("records").is_none(), "{answer}");
+        assert_eq!(
+            answer["records"].as_array().map(Vec::len),
+            Some(1),
+            "{answer}"
+        );
         let written = records(dir.path());
         assert_eq!(written.len(), 1);
         let record = &written[0];
-        assert_eq!(record["v"], 1);
+        assert_eq!(record["v"], 2);
         assert_eq!(record["target"], "fiat:leaf");
         assert_eq!(record["view_hash"], hash.as_str());
-        assert_eq!(record["label"], "approve");
+        assert_eq!(record["side"], "pro");
+        assert_eq!(record["label"], "accept");
         assert_eq!(record["approver"], "iwata");
-        assert_eq!(record["key_id"], "iwata");
         assert_eq!(record["phase"], "M1");
+        assert_eq!(record["frontend"], "serve");
         // And the next page reflects it.
         let page = send(app, Method::GET, PAGE_PATH, &[("host", HOST)], None).await;
         let page: serde_json::Value =
@@ -1654,14 +1664,14 @@ mod tests {
         let app = recording(dir.path());
         let hash = hash_of(app.clone(), "leaf").await;
         let body = format!(
-            r#"{{"target":"leaf","view_hash":"{hash}","approver":"mallory","key_id":"mallory","decision":{{"label":"approve","comment":null}}}}"#
+            r#"{{"target":"leaf","view_hash":"{hash}","side":"pro","approver":"mallory","key_id":"mallory","decision":{{"label":"approve","comment":null}}}}"#
         );
 
         // Act
         send(app, Method::POST, DECISIONS_PATH, &OWN_PAGE, Some(&body)).await;
 
         // Assert: whatever was recorded, it was recorded as the server's reviewer.
-        assert!(!dir.path().join("approvals/mallory.jsonl").exists());
+        assert!(!dir.path().join("records/mallory.jsonl").exists());
         for record in records(dir.path()) {
             assert_eq!(record["approver"], "iwata");
         }
@@ -1749,7 +1759,7 @@ mod tests {
         let app = recording(dir.path());
         let hash = hash_of(app.clone(), "leaf").await;
         let body = format!(
-            r#"{{"target":"leaf","view_hash":"{hash}","decision":{{"label":"decline","comment":" "}}}}"#
+            r#"{{"target":"leaf","view_hash":"{hash}","side":"pro","decision":{{"label":"decline","comment":" "}}}}"#
         );
 
         // Act

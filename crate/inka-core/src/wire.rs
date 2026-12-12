@@ -23,11 +23,6 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-// The tests read the store directly, through `super::*`.
-#[cfg(test)]
-use crate::approvals;
-#[cfg(test)]
-use crate::approvals::APPROVALS_DIR;
 use crate::approvals::StoreError;
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, Evaluation};
@@ -1575,7 +1570,7 @@ mod tests {
 
     fn approve(dir: &Path, targets: &[&str]) {
         let argument = load_argument(dir).expect("the project loads");
-        let approvals_dir = dir.join(APPROVALS_DIR);
+        let approvals_dir = dir.join(crate::records::RECORDS_DIR);
         let reviewer = Reviewer {
             storage: &WorkingTree::new(dir),
             approvals_dir: &approvals_dir,
@@ -1688,7 +1683,7 @@ mod tests {
         // Arrange: `shared` is declined, the leaves-first rest is unapproved.
         let dir = diamond();
         let argument = load_argument(dir.path()).expect("the project loads");
-        let approvals_dir = dir.path().join(APPROVALS_DIR);
+        let approvals_dir = dir.path().join(crate::records::RECORDS_DIR);
         record(
             &Reviewer {
                 storage: &WorkingTree::new(dir.path()),
@@ -1727,16 +1722,15 @@ mod tests {
                     ],
                 },
                 QueueGroup {
-                    state: ReviewGroup::Declined,
+                    state: ReviewGroup::OnHold,
                     targets: vec!["shared".to_owned()],
                 },
             ]
         );
         assert_eq!(
             node(&snapshot, "shared").review,
-            Some(ReviewState::Declined {
+            Some(ReviewState::OnHold {
                 by: vec!["iwata".to_owned()],
-                ended_by: EndedBy::EditOrRetraction,
                 undecided: false,
             })
         );
@@ -1814,11 +1808,11 @@ mod tests {
     }
 
     #[test]
-    fn a_node_others_declined_is_walked_by_a_reviewer_who_has_not_judged_it() {
+    fn a_node_others_hold_is_walked_by_a_reviewer_who_has_not_judged_it() {
         // Arrange: iwata declines `lonely`.
         let dir = diamond();
         let argument = load_argument(dir.path()).expect("the project loads");
-        let approvals_dir = dir.path().join(APPROVALS_DIR);
+        let approvals_dir = dir.path().join(crate::records::RECORDS_DIR);
         record(
             &Reviewer {
                 storage: &WorkingTree::new(dir.path()),
@@ -1842,10 +1836,9 @@ mod tests {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("the fixture presents: {rejection:?}"),
         };
-        let declined = |undecided: bool| {
-            Some(ReviewState::Declined {
+        let held = |undecided: bool| {
+            Some(ReviewState::OnHold {
                 by: vec!["iwata".to_owned()],
-                ended_by: EndedBy::EditOrRetraction,
                 undecided,
             })
         };
@@ -1855,13 +1848,15 @@ mod tests {
         let iwata = snapshot_for(Some("iwata"));
         let nobody = snapshot_for(None);
 
-        // Assert: listed as declined for everyone, walked only by sato.
-        assert_eq!(node(&sato, "lonely").review, declined(true));
-        assert!(sato.queue.walk.contains(&"lonely".to_owned()));
-        for snapshot in [&iwata, &nobody] {
-            assert_eq!(node(snapshot, "lonely").review, declined(false));
-            assert!(!snapshot.queue.walk.contains(&"lonely".to_owned()));
+        // Assert: listed as on hold for everyone, and walked by each who has
+        // neither released the hold nor abstained on it — iwata, who placed
+        // it, among them; a page with no reviewer walks nothing.
+        for snapshot in [&sato, &iwata] {
+            assert_eq!(node(snapshot, "lonely").review, held(true));
+            assert!(snapshot.queue.walk.contains(&"lonely".to_owned()));
         }
+        assert_eq!(node(&nobody, "lonely").review, held(false));
+        assert!(!nobody.queue.walk.contains(&"lonely".to_owned()));
     }
 
     #[test]
@@ -1893,9 +1888,13 @@ mod tests {
         // Arrange
         let empty = tempfile::tempdir().expect("a temporary directory");
         let broken = diamond();
-        fs::create_dir(broken.path().join(APPROVALS_DIR)).expect("the store is created");
+        fs::create_dir(broken.path().join(crate::records::RECORDS_DIR))
+            .expect("the store is created");
         fs::write(
-            broken.path().join(APPROVALS_DIR).join("iwata.jsonl"),
+            broken
+                .path()
+                .join(crate::records::RECORDS_DIR)
+                .join("iwata.jsonl"),
             "not json\n",
         )
         .expect("the record file is written");
@@ -1921,9 +1920,11 @@ mod tests {
         let dir = diamond();
         let stray = dir.path().join("argument/c.inka");
         fs::write(&stray, block("fiat", "stray", &[])).expect("the stray node is written");
-        fs::create_dir(dir.path().join(APPROVALS_DIR)).expect("the store is created");
+        fs::create_dir(dir.path().join(crate::records::RECORDS_DIR)).expect("the store is created");
         fs::write(
-            dir.path().join(APPROVALS_DIR).join("iwata.jsonl"),
+            dir.path()
+                .join(crate::records::RECORDS_DIR)
+                .join("iwata.jsonl"),
             "not json\n",
         )
         .expect("the record file is written");
@@ -2165,7 +2166,7 @@ mod tests {
         DecisionRequest {
             target: Some(target.to_owned()),
             view_hash: Some(view_hash.to_owned()),
-            side: None,
+            side: Some(Side::Pro),
             decision,
         }
     }
@@ -2200,16 +2201,19 @@ mod tests {
             stamp(),
         );
 
-        // Assert: the answer of a project of format 1 is spelled as it was.
+        // Assert: the answer names the one record written.
+        let answer = serde_json::to_value(&response).expect("JSON");
+        assert_eq!(answer["outcome"], "recorded");
         assert_eq!(
-            serde_json::to_value(&response).expect("JSON"),
-            serde_json::json!({ "outcome": "recorded" })
+            answer["records"].as_array().map(Vec::len),
+            Some(1),
+            "{answer}"
         );
-        let records =
-            approvals::load_dir(&dir.path().join(APPROVALS_DIR)).expect("the store reads");
+        let records = crate::records::load_dir(&dir.path().join(crate::records::RECORDS_DIR))
+            .expect("the store reads");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].approver(), "iwata");
-        assert_eq!(records[0].key_id(), "iwata");
+        assert_eq!(records[0].label(), crate::record::v2::Label::Accept);
         assert_eq!(node(&snapshot_of(dir.path()), "lonely").review, None);
     }
 
@@ -2235,7 +2239,7 @@ mod tests {
 
         // Assert
         assert_eq!(response, DecisionResponse::Changed);
-        assert!(!dir.path().join(APPROVALS_DIR).exists());
+        assert!(!dir.path().join(crate::records::RECORDS_DIR).exists());
     }
 
     #[test]
@@ -2266,13 +2270,13 @@ mod tests {
             ))
             .contains("comment")
         );
-        assert!(!dir.path().join(APPROVALS_DIR).exists());
+        assert!(!dir.path().join(crate::records::RECORDS_DIR).exists());
     }
 
     #[test]
     fn a_request_is_read_from_the_json_a_page_sends() {
         // Arrange
-        let json = r#"{"target":"leaf","view_hash":"sha256:00","decision":{"label":"decline","comment":"not yet"}}"#;
+        let json = r#"{"target":"leaf","view_hash":"sha256:00","side":"pro","decision":{"label":"decline","comment":"not yet"}}"#;
 
         // Act
         let parsed: DecisionRequest = serde_json::from_str(json).expect("the request parses");

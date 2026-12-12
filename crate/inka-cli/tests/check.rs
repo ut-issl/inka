@@ -115,26 +115,32 @@ fn errors_and_warnings_interleave_in_source_order() {
 }
 
 #[test]
-fn a_project_naming_format_1_checks_clean_with_no_output() {
-    // Assert: naming the default changes nothing, so no diagnostic is printed.
+fn a_project_naming_format_1_is_refused_and_told_how_to_move() {
+    // Arrange: a project that names format 1, which is no longer read.
+    let dir = scratch(Some(1), &two_blocks("supporters"));
+
+    // Act & Assert: one error, which says what to do.
     inka()
-        .current_dir(local_fixture("format-1"))
-        .args(["check", "."])
+        .arg("check")
+        .arg(dir.path())
         .assert()
-        .success()
-        .stdout(predicate::str::is_empty())
-        .stderr(predicate::str::is_empty());
+        .failure()
+        .code(1)
+        .stdout("")
+        .stderr(predicate::str::contains(
+            inka_core::manifest::FORMAT_1_MOVED,
+        ));
 }
 
 #[test]
-fn a_project_of_format_2_is_read_and_told_the_format_is_experimental() {
-    // Assert: the project loads and passes, with the warning on the way.
+fn a_project_of_format_2_checks_clean_with_no_output() {
     inka()
         .current_dir(local_fixture("format-2"))
         .args(["check", "."])
         .assert()
         .success()
-        .stderr(predicate::str::contains("project format 2 is experimental"));
+        .stdout("")
+        .stderr("");
 }
 
 /// A project written to a temporary directory, not checked in: its argument
@@ -187,45 +193,20 @@ fn an_argument_written_with_children_fails_the_check_naming_supporters() {
 }
 
 #[test]
-fn an_argument_written_with_supporters_checks_clean_under_either_format() {
-    // Arrange
-    let format_1 = scratch(None, &two_blocks("supporters"));
-    let format_2 = scratch(Some(2), &two_blocks("supporters"));
+fn an_argument_written_with_supporters_checks_clean_whether_the_manifest_names_the_format_or_not() {
+    // Arrange: a manifest without the key reads as format 2.
+    for format in [None, Some(2)] {
+        let dir = scratch(format, &two_blocks("supporters"));
 
-    // Act & Assert: nothing but the note every project of format 2 gets.
-    inka()
-        .arg("check")
-        .arg(format_1.path())
-        .assert()
-        .success()
-        .stdout("")
-        .stderr("");
-    inka()
-        .arg("check")
-        .arg(format_2.path())
-        .assert()
-        .success()
-        .stderr(predicate::str::contains("project format 2 is experimental"));
-}
-
-#[test]
-fn defeaters_in_a_project_of_format_1_fails_the_check_naming_the_format() {
-    // Arrange: the argument of the `defeaters` fixture, in a project that
-    // names no format.
-    let argument = std::fs::read_to_string(local_fixture("defeaters").join("argument/main.inka"))
-        .expect("read the fixture");
-    let dir = scratch(None, &argument);
-
-    // Act & Assert
-    inka()
-        .arg("check")
-        .arg(dir.path())
-        .assert()
-        .failure()
-        .code(1)
-        .stderr(predicate::str::contains(
-            "`defeaters:` belongs to project format 2",
-        ));
+        // Act & Assert
+        inka()
+            .arg("check")
+            .arg(dir.path())
+            .assert()
+            .success()
+            .stdout("")
+            .stderr("");
+    }
 }
 
 #[test]
@@ -257,10 +238,7 @@ fn defeaters_on_a_block_of_every_mode_are_taken_and_are_to_be_registered() {
         .assert()
         .code(1)
         .stdout("")
-        .stderr(format!(
-            "{unregistered}warning: project format 2 is experimental: what inka does under it \
-             changes between releases until the format is complete\n"
-        ));
+        .stderr(unregistered);
 }
 
 /// A root with a bind as its supporter and a bind as its defeater, and a
@@ -477,36 +455,6 @@ fn a_bind_without_evidence_that_only_supports_a_claim_checks_under_either_format
 }
 
 #[test]
-fn the_check_of_a_project_of_format_1_does_not_read_its_approvals() {
-    // Arrange: a project of format 1 whose store holds a file that is no
-    // record file at all.
-    let supported = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
-                     fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
-    for format in [None, Some(1)] {
-        let dir = scratch(format, supported);
-        std::fs::create_dir(dir.path().join("approvals")).expect("create approvals/");
-        std::fs::write(dir.path().join("approvals/alice.jsonl"), "not a record\n")
-            .expect("write the file");
-
-        // Act & Assert: a project of format 1 has no defeaters to look
-        // for in its records, and the check says nothing of the store, as
-        // it never did. The evaluation is what reads it.
-        inka()
-            .current_dir(dir.path())
-            .args(["check", "."])
-            .assert()
-            .success()
-            .stdout("")
-            .stderr("");
-        inka()
-            .current_dir(dir.path())
-            .args(["eval", "."])
-            .assert()
-            .failure();
-    }
-}
-
-#[test]
 fn a_node_reachable_on_both_sides_fails_and_renders_a_snippet() {
     // Act: `shared` supports the objective and argues against one of the
     // objective's supporters.
@@ -603,7 +551,7 @@ fn an_unknown_format_fails_the_check_naming_the_value() {
         .failure()
         .code(1)
         .stderr(predicate::str::contains("unknown project format 3"))
-        .stderr(predicate::str::contains("formats 1 and 2"));
+        .stderr(predicate::str::contains("this inka knows format 2"));
 }
 
 #[test]

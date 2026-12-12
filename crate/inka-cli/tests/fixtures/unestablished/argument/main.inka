@@ -4,7 +4,7 @@ objective root {
     ```
     supporters:
         branch,
-        declined_leaf,
+        held_leaf,
         expired_leaf,
         tested,
         failing,
@@ -60,7 +60,7 @@ bind modelled {
     veriq: "aocs.verify_detumble"
 }
 
-fiat declined_leaf {
+fiat held_leaf {
     ```
     the margin is sufficient
     ```

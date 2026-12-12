@@ -33,8 +33,7 @@ pub struct Manifest {
 pub struct ProjectSection {
     pub name: String,
     /// How the project's hashes and records are laid out. A manifest that
-    /// does not say is format 1, so a project written before the key existed
-    /// keeps evaluating as it did.
+    /// does not say is format 2, the one format there is.
     #[serde(default)]
     pub format: Format,
     /// The version of inka the project uses, when it names one. An inka of
@@ -57,13 +56,18 @@ pub struct ProjectSection {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(try_from = "i64")]
 pub enum Format {
-    /// The hash v1 and the record v1.
-    #[default]
+    /// The hash v1 and the record v1, which no manifest names any more: a
+    /// project of format 1 is refused with how to move ([`FORMAT_1_MOVED`]).
     V1,
-    /// The hash v2 and the record v2. Experimental until every part of it
-    /// has landed: see [`Format::is_experimental`].
+    /// The hash v2 and the record v2.
+    #[default]
     V2,
 }
+
+/// What a project that names format 1 is told: how to move to format 2.
+pub const FORMAT_1_MOVED: &str = "format 1 is no longer read: write `format = 2` in inka.toml, \
+     write `supporters:` where the argument says `children:`, and make the records again under \
+     `records/` with `inka review`; the changelog says more";
 
 impl Format {
     /// The number `inka.toml` writes for this format.
@@ -80,13 +84,6 @@ impl Format {
     pub fn has_defeaters(self) -> bool {
         matches!(self, Self::V2)
     }
-
-    /// Whether the format is still being built, so that a project asking for
-    /// it is told its behaviour may change between releases.
-    #[must_use]
-    pub fn is_experimental(self) -> bool {
-        matches!(self, Self::V2)
-    }
 }
 
 impl TryFrom<i64> for Format {
@@ -94,10 +91,10 @@ impl TryFrom<i64> for Format {
 
     fn try_from(value: i64) -> Result<Self, Self::Error> {
         match value {
-            1 => Ok(Self::V1),
+            1 => Err(FORMAT_1_MOVED.to_owned()),
             2 => Ok(Self::V2),
             other => Err(format!(
-                "unknown project format {other}: this inka knows formats 1 and 2"
+                "unknown project format {other}: this inka knows format 2"
             )),
         }
     }
@@ -339,7 +336,7 @@ mod tests {
     }
 
     #[test]
-    fn format_is_1_when_the_manifest_does_not_say() {
+    fn format_is_2_when_the_manifest_does_not_say() {
         // Arrange
         let text = manifest_text(Some(PROJECT), Some(PHASES), Some(VALUES));
 
@@ -347,23 +344,44 @@ mod tests {
         let manifest = parse_manifest(&text).expect("manifest should parse");
 
         // Assert
-        assert_eq!(manifest.project.format, Format::V1);
+        assert_eq!(manifest.project.format, Format::V2);
     }
 
     #[test]
-    fn reads_each_known_format() {
-        for (number, expected) in [(1, Format::V1), (2, Format::V2)] {
-            // Arrange
-            let project = format!("{PROJECT}\nformat = {number}");
-            let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+    fn reads_format_2() {
+        // Arrange
+        let project = format!("{PROJECT}\nformat = 2");
+        let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
 
-            // Act
-            let manifest = parse_manifest(&text).expect("known format should parse");
+        // Act
+        let manifest = parse_manifest(&text).expect("format 2 should parse");
 
-            // Assert
-            assert_eq!(manifest.project.format, expected);
-            assert_eq!(i64::from(expected.number()), number);
-        }
+        // Assert
+        assert_eq!(manifest.project.format, Format::V2);
+        assert_eq!(Format::V2.number(), 2);
+    }
+
+    #[test]
+    fn format_1_is_refused_with_how_to_move() {
+        // Arrange
+        let project = format!("{PROJECT}\nformat = 1");
+        let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
+
+        // Act
+        let error = parse_manifest(&text).expect_err("format 1 should be refused");
+
+        // Assert: one message, which says what to do.
+        assert!(matches!(error, ManifestError::Toml(_)));
+        assert!(error.to_string().contains(FORMAT_1_MOVED), "{error}");
+        // In an order that can be followed: `inka review` reads the manifest,
+        // so the manifest is changed before the records are made again.
+        let step = |words: &str| {
+            FORMAT_1_MOVED
+                .find(words)
+                .unwrap_or_else(|| panic!("the message names `{words}`"))
+        };
+        assert!(step("write `format = 2`") < step("`supporters:`"));
+        assert!(step("`supporters:`") < step("`inka review`"));
     }
 
     #[test]
@@ -380,7 +398,7 @@ mod tests {
             assert!(matches!(error, ManifestError::Toml(_)));
             let message = error.to_string();
             assert!(message.contains(&format!("unknown project format {value}")));
-            assert!(message.contains("formats 1 and 2"));
+            assert!(message.contains("this inka knows format 2"));
         }
     }
 
@@ -395,12 +413,6 @@ mod tests {
 
         // Assert
         assert!(matches!(error, ManifestError::Toml(_)));
-    }
-
-    #[test]
-    fn only_format_2_is_experimental() {
-        assert!(!Format::V1.is_experimental());
-        assert!(Format::V2.is_experimental());
     }
 
     #[test]

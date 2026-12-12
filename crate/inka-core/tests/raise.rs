@@ -491,17 +491,6 @@ fn a_defeater_that_cannot_be_written_as_asked_writes_nothing() {
         Err(DecideError::Refused(Refusal::HashMissing { .. }))
     ));
     assert_eq!(everything(&storage), before);
-
-    // A project of format 1 has no defeaters.
-    let old = project(
-        1,
-        "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-    );
-    assert!(matches!(
-        raise(&old, "alice", None, &defeater("leaf", "x", "text"), 2),
-        Err(DecideError::Refused(Refusal::Format1))
-    ));
 }
 
 #[test]

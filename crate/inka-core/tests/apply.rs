@@ -12,10 +12,10 @@ use inka_core::approvals::StoreError;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::hash::{LocalView, StoredView, ViewHash};
+use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::record::{Label as LabelV1, Timestamp};
 use inka_core::records::{self, Records, VIEWS_DIR};
-use inka_core::review::{self, DecideError, Decision, Expected, Operation, Refusal, Reviewer};
+use inka_core::review::{self, DecideError, Expected, Operation, Refusal, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
@@ -470,118 +470,6 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
         "{error}"
     );
     assert_eq!(lines(&storage, "alice"), [] as [String; 0]);
-}
-
-#[test]
-fn in_a_project_of_format_1_an_approval_and_a_decline_are_applied_and_nothing_else() {
-    let argument_1 = "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
-    let storage = project(1, argument_1);
-    let record_file = Path::new(PROJECT).join("approvals").join("alice.jsonl");
-    let stored = |storage: &InMemory| {
-        storage
-            .get(&record_file)
-            .map(|content| String::from_utf8(content).expect("text"))
-            .unwrap_or_default()
-    };
-
-    // An approval, and a hold, which is a decline there.
-    let Ok(Records::V1(approved)) = apply(&storage, "alice", None, approve("leaf"), 1) else {
-        panic!("an approval writes one v1 record");
-    };
-    let Ok(Records::V1(declined)) = apply(&storage, "alice", None, hold("root", "too strong"), 2)
-    else {
-        panic!("a hold writes one v1 record");
-    };
-    assert_eq!(approved.len(), 1);
-    assert_eq!(approved[0].label(), LabelV1::Approve);
-    assert_eq!(declined.len(), 1);
-    assert_eq!(declined[0].label(), LabelV1::Decline);
-    assert_eq!(declined[0].comment(), Some("too strong"));
-    let lines: Vec<String> = [&approved[0], &declined[0]]
-        .iter()
-        .map(|record| serde_json::to_string(record).expect("JSON"))
-        .collect();
-    assert_eq!(stored(&storage), format!("{}\n{}\n", lines[0], lines[1]));
-
-    // The same two, asked for as the decisions they are, are the same
-    // records to the byte: one write path.
-    let other = project(1, argument_1);
-    let loaded = load_argument_with(Path::new(PROJECT), &other).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), loaded.view.format);
-    let reviewer = Reviewer {
-        storage: &other,
-        approvals_dir: &store,
-        approver: "alice",
-        key_id: None,
-        phase: "M1",
-        frontend: Frontend::ReviewArgs,
-    };
-    for (target, decision, second) in [
-        ("leaf", Decision::Approve { comment: None }, 1),
-        (
-            "root",
-            Decision::Decline {
-                comment: "too strong".to_owned(),
-            },
-            2,
-        ),
-    ] {
-        review::decide(
-            &reviewer,
-            &loaded.view,
-            &loaded.evidence,
-            target,
-            None,
-            decision,
-            instant(second),
-        )
-        .expect("the decision is recorded");
-    }
-    assert_eq!(stored(&other), stored(&storage));
-
-    // Everything else is refused, and writes nothing: that format has an
-    // approval and a decline, and no more.
-    let digest: inka_core::record::v2::RecordId = approved[0]
-        .view_hash()
-        .to_string()
-        .parse()
-        .expect("a digest");
-    for operation in [
-        Operation::Abstain {
-            target: "leaf".to_owned(),
-            comment: None,
-        },
-        Operation::AbstainOnHold {
-            hold: digest,
-            comment: None,
-        },
-        Operation::Release {
-            hold: digest,
-            comment: Some("why".to_owned()),
-        },
-        Operation::Reattach {
-            hold: digest,
-            to: "leaf".to_owned(),
-            comment: None,
-        },
-    ] {
-        let refusal = refused(&storage, "alice", operation, 3);
-        assert_eq!(refusal, Refusal::Format1);
-    }
-    let refusal = refused(
-        &storage,
-        "alice",
-        Operation::Hold {
-            target: "leaf".to_owned(),
-            comment: None,
-        },
-        4,
-    );
-    assert!(
-        matches!(refusal, Refusal::CommentRequired { .. }),
-        "{refusal:?}"
-    );
 }
 
 // --- Through the request a page sends ---------------------------------------
@@ -1065,34 +953,6 @@ fn a_page_says_which_judgements_a_node_takes_and_which_defeaters_are_not_registe
     // Assert: the page leaves the key out.
     let sent = page(&storage, "carol");
     assert_eq!(sent.get("unregistered"), None, "{sent}");
-}
-
-#[test]
-fn a_page_of_format_1_has_neither_sides_nor_holds() {
-    let storage = project(
-        1,
-        "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-    );
-    assert!(matches!(
-        apply(&storage, "alice", None, hold("leaf", "not given"), 1),
-        Ok(Records::V1(_))
-    ));
-
-    let sent = page(&storage, "bob");
-
-    // The keys are not there at all: the page is spelled as it was before
-    // a project could have sides and holds.
-    for id in ["root", "leaf"] {
-        let node = node(&sent, id).as_object().expect("an object");
-        assert!(!node.contains_key("side"), "{id}");
-        assert!(!node.contains_key("holds"), "{id}");
-        assert!(!node.contains_key("situation"), "{id}");
-    }
-    let text = sent.to_string();
-    for key in ["side", "holds", "situation", "unregistered", "deadlines"] {
-        assert!(!text.contains(&format!("\"{key}\"")), "{text}");
-    }
 }
 
 // --- Findings of the review of the page and the request ------------------------
@@ -1763,33 +1623,6 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         answer(&reading_of(&storage), &approval(r#","side":"con""#)),
         DecisionResponse::Recorded { .. }
     ));
-    let old = project(
-        1,
-        "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-    );
-    let hash = hash_of(&old, "leaf");
-    let request = format!(
-        r#"{{"target":"leaf","view_hash":"{hash}","decision":{{"label":"approve","comment":null}}}}"#
-    );
-    assert!(matches!(
-        answer(&reading_of(&old), &request),
-        DecisionResponse::Recorded { .. }
-    ));
-    // A project of format 1 has no sides: a request that states one there
-    // is refused, and writes nothing.
-    let with_a_side = request.replace(r#","decision""#, r#","side":"pro","decision""#);
-    let reading = reading_of(&old);
-    assert_eq!(
-        answer(&reading, &with_a_side),
-        DecisionResponse::Refused {
-            comment_required: None,
-            message: "a project of format 1 has no sides: `side` does not belong in a decision \
-                      on it"
-                .to_owned()
-        }
-    );
-    assert_eq!(every_content(&reading), every_content(&old));
 }
 
 #[test]

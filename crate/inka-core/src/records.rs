@@ -32,7 +32,7 @@ use crate::hash::{StoredView, ViewHash};
 use crate::manifest::Format;
 use crate::record::v2::{self, Label, RecordId};
 use crate::record::{Record as RecordV1, RecordFields as FieldsV1};
-use crate::source::{Diagnostics, Error, Warning};
+use crate::source::{Diagnostics, Error};
 use crate::storage::{DiskText, EntryKind, FileWrite, ReadText, Storage, WriteError};
 
 /// The directory v2 records live under, relative to the project root.
@@ -907,9 +907,6 @@ pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
     if format != Format::V2 {
         return diagnostics;
     }
-    diagnostics
-        .warnings
-        .extend(leftover_approvals(project_dir, format));
     let records_dir = store_dir(project_dir, format);
     let views = match files_with_extension(&records_dir.join(VIEWS_DIR), "json", &DiskText) {
         Ok(views) => views,
@@ -928,20 +925,6 @@ pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
         }
     }
     diagnostics
-}
-
-/// The warning for a project of format 2 that still has an `approvals/`
-/// directory, which this format does not read.
-#[must_use]
-pub fn leftover_approvals(project_dir: &Path, format: Format) -> Option<Warning> {
-    // A directory that can be listed is there.
-    let leftover = format == Format::V2 && DiskText.list(&project_dir.join(APPROVALS_DIR)).is_ok();
-    leftover.then(|| {
-        Warning::unanchored(format!(
-            "`{APPROVALS_DIR}/` is not read in a project of format 2: its records live under \
-             `{RECORDS_DIR}/`, and are v2 records, which v1 records are not converted to"
-        ))
-    })
 }
 
 /// Recomputes the hash of one stored view and holds it against its name.
