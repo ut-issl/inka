@@ -102,9 +102,29 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 ### Signing
 
-- A record made on the command line is unsigned, under the name given with `--as`. Signing with the
-  certificate on the device (`spec.md`, Identity) is not built yet; when it is, a device that holds a valid
-  certificate signs, and `--as` is what a device without one records under.
+- The device key and its certificate (`spec.md`, Identity) are two files in inka's configuration directory:
+  `device_ed25519`, an OpenSSH private key without a passphrase, and `device_ed25519-cert.pub`, its OpenSSH
+  certificate. The directory is `~/.config/inka/` on Linux (`$XDG_CONFIG_HOME/inka/` when that is set),
+  `~/Library/Application Support/inka/` on macOS and `%APPDATA%\inka\` on Windows; the environment variable
+  `INKA_CONFIG_DIR` names another. `inka auth` puts them there; `inka review` and `inka serve` only read them.
+- A certificate is valid when it certifies the key beside it, verifies under an issuer key inka ships, has the
+  form of a certificate (`spec.md`, Identity) and is valid at the time on the device's clock. With a valid
+  certificate, every record `inka review` and `inka serve --as` write is signed — decisions, holds, releases,
+  the holds a session registers and covers with — under the certificate's reviewer:
+  - without `--as`, `inka review` records as the certificate's reviewer;
+  - `--as` with the certificate's name, in any case, records as the certificate spells it;
+  - `--as` with another name is refused before anything is read, and nothing is written:
+    `` error: the certificate on this device is for `iwata`; `--as sato` cannot record under another name ``.
+- A certificate that cannot be used — expired, not valid yet, not verifying under an issuer key, for another
+  key, with a key protected by a passphrase, or a file that cannot be read — is warned of with the reason, and
+  records are written unsigned under `--as`:
+  `` warning: the certificate on this device cannot sign: the certificate expired at 2026-12-08T00:00:00Z;
+  records are written unsigned, under --as; `inka auth` gets a new certificate ``. Without `--as` there is
+  then no reviewer, and the command stops with the usage error for a missing `--as`, which exits with 2.
+- With no certificate on the device, records are written unsigned under `--as`, and nothing is said of it.
+- A session takes the time of each record from the clock. A record whose time is past the end of the
+  certificate's validity — a session that outlived its certificate — is refused and not written, with the
+  reason and that `inka auth` gets a new certificate.
 
 ## The interactive walk
 

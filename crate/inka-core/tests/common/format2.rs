@@ -153,6 +153,19 @@ impl Project {
         operation: Operation,
         timestamp: Timestamp,
     ) -> Result<Vec<Record>, DecideError> {
+        self.apply_signed(approver, None, operation, timestamp)
+    }
+
+    /// As [`Project::apply_at`], signing every record with `device` when
+    /// one is given.
+    #[allow(dead_code)]
+    pub fn apply_signed(
+        &mut self,
+        approver: &str,
+        device: Option<&inka_core::identity::Device>,
+        operation: Operation,
+        timestamp: Timestamp,
+    ) -> Result<Vec<Record>, DecideError> {
         let argument = self.argument();
         let store = self.store();
         let storage = inka_core::storage::WorkingTree::new(self.dir.path());
@@ -163,6 +176,7 @@ impl Project {
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
+            device,
         };
         recording::apply(
             &reviewer,

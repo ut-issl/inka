@@ -10,14 +10,24 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
-use inka_core::identity::test_issuer;
+use inka_core::identity::Provider;
+use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::record::v2::{Record, RecordFields};
 use predicates::prelude::*;
 use serde_json::Value;
 
+mod common;
+use common::{device, valid_device};
+
 /// A fresh `inka` command bound to the crate's built binary.
 fn inka() -> Command {
-    Command::cargo_bin("inka").expect("the inka binary should build")
+    let mut command = Command::cargo_bin("inka").expect("the inka binary should build");
+    // No key of the person running the tests signs what they record.
+    command.env(
+        "INKA_CONFIG_DIR",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+    );
+    command
 }
 
 /// A project of format 2: `root` rests on `leaf` and `twin`, which say the
@@ -1173,3 +1183,218 @@ fn a_signed_record_whose_signature_does_not_verify_is_rejected_with_the_file_and
         .stderr(rejected());
     assert!(!dir.path().join("records/bob.jsonl").exists());
 }
+
+// --- Signed with the key on the device ---------------------------------------
+
+/// `inka review` on `dir` with the configuration directory `config`, and
+/// `--as` only when `given` names someone.
+fn review_on(dir: &Path, config: &Path, given: Option<&str>) -> Command {
+    let mut command = inka();
+    command
+        .env("INKA_CONFIG_DIR", config)
+        .arg("review")
+        .arg("--path")
+        .arg(dir);
+    if let Some(given) = given {
+        command.arg("--as").arg(given);
+    }
+    command
+}
+
+/// The records of `approver`'s file, read and verified as `inka eval` reads
+/// them.
+fn read_back(dir: &Path, approver: &str) -> Vec<Record> {
+    lines(dir, approver)
+        .iter()
+        .map(|line| {
+            Record::from_line(&line.to_string())
+                .expect("the line reads")
+                .verified(&test_issuer::issuers())
+                .expect("the line verifies")
+        })
+        .collect()
+}
+
+#[test]
+fn a_device_with_a_valid_certificate_signs_as_its_reviewer_without_as() {
+    // Arrange
+    let dir = project();
+    let config = valid_device("iwata");
+
+    // Act
+    review_on(dir.path(), config.path(), None)
+        .arg("leaf")
+        .arg("--accept")
+        .assert()
+        .success()
+        .stderr("");
+
+    // Assert: the record is iwata's, carries the certificate without its
+    // comment, and verifies offline; `inka eval` reads it and counts it.
+    let read = read_back(dir.path(), "iwata");
+    assert_eq!(read.len(), 1);
+    let signer = read[0].signer().expect("the record is signed");
+    assert_eq!(signer.reviewer(), "iwata");
+    assert_eq!(signer.account(), "1001");
+    let cert = &read[0].signature().expect("a signature").cert;
+    assert!(!cert.contains("laptop"), "{cert}");
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .code(1)
+        .stdout(predicate::str::starts_with("established 2/5\n"));
+}
+
+#[test]
+fn as_may_repeat_the_name_of_the_certificate_and_names_no_one_else() {
+    let dir = project();
+    let config = valid_device("iwata");
+
+    // The certificate's name, in any case, signs as the certificate has it.
+    review_on(dir.path(), config.path(), Some("Iwata"))
+        .arg("leaf")
+        .arg("--accept")
+        .assert()
+        .success()
+        .stderr("");
+    let read = read_back(dir.path(), "iwata");
+    assert_eq!(read[0].approver(), "iwata");
+    assert!(read[0].signer().is_some());
+
+    // Another name writes nothing.
+    review_on(dir.path(), config.path(), Some("sato"))
+        .arg("twin")
+        .arg("--accept")
+        .assert()
+        .failure()
+        .code(1)
+        .stdout("")
+        .stderr(
+            "error: the certificate on this device is for `iwata`; `--as sato` cannot record \
+             under another name\n",
+        );
+    assert!(!dir.path().join("records/sato.jsonl").exists());
+    assert_eq!(lines(dir.path(), "iwata").len(), 1);
+}
+
+#[test]
+fn with_no_certificate_as_writes_an_unsigned_record_and_says_nothing() {
+    let dir = project();
+    let config = tempfile::tempdir().expect("a temp dir creates");
+
+    review_on(dir.path(), config.path(), Some("sato"))
+        .arg("leaf")
+        .arg("--accept")
+        .assert()
+        .success()
+        .stderr("");
+
+    let read = read_back(dir.path(), "sato");
+    assert_eq!(read[0].approver(), "sato");
+    assert!(read[0].signature().is_none());
+}
+
+#[test]
+fn a_certificate_that_cannot_be_used_is_warned_of_and_as_writes_unsigned() {
+    // An expired certificate, one not valid yet, one of an issuer inka does
+    // not trust, and a key with a passphrase.
+    let expired = device("iwata", 0, 1);
+    let early = device("iwata", u64::MAX - 1, u64::MAX);
+    let untrusted = valid_device("iwata");
+    let key = test_issuer::device_key(5);
+    let foreign = Grant {
+        reviewer: "iwata",
+        provider: Provider::GitHub,
+        account: "1001",
+        display_name: "iwata",
+        valid_after: 0,
+        valid_before: u64::MAX,
+    }
+    .issue(key.public_key(), &test_issuer::device_key(9));
+    fs::write(
+        untrusted.path().join("device_ed25519-cert.pub"),
+        foreign.to_openssh().expect("the certificate writes"),
+    )
+    .expect("the certificate file writes");
+    let encrypted = valid_device("iwata");
+    fs::write(encrypted.path().join("device_ed25519"), ENCRYPTED_KEY).expect("the key file writes");
+    let cases = [
+        (
+            expired.path(),
+            "the certificate expired at 1970-01-01T00:00:01Z",
+        ),
+        (early.path(), "the certificate is not valid until"),
+        (
+            untrusted.path(),
+            "the certificate does not verify under any of the issuer keys inka trusts",
+        ),
+        (
+            encrypted.path(),
+            "the key is protected by a passphrase, which inka does not ask for",
+        ),
+    ];
+
+    for (config, why) in cases {
+        let dir = project();
+
+        // Act & Assert: unsigned, under --as, with a warning that says why
+        // and what gets a new certificate.
+        review_on(dir.path(), config, Some("sato"))
+            .arg("leaf")
+            .arg("--accept")
+            .assert()
+            .success()
+            .stderr(predicate::str::starts_with(format!(
+                "warning: the certificate on this device cannot sign: {why}"
+            )))
+            .stderr(predicate::str::ends_with(
+                "; records are written unsigned, under --as; `inka auth` gets a new \
+                 certificate\n",
+            ));
+        let read = read_back(dir.path(), "sato");
+        assert!(read[0].signature().is_none(), "{why}");
+
+        // Without --as there is no reviewer: the usage error, after the
+        // warning.
+        review_on(dir.path(), config, None)
+            .arg("twin")
+            .arg("--accept")
+            .assert()
+            .failure()
+            .code(2)
+            .stderr(predicate::str::contains(why))
+            .stderr(predicate::str::contains(
+                "the following required arguments were not provided",
+            ))
+            .stderr(predicate::str::contains("--as <REVIEWER>"));
+        assert_eq!(lines(dir.path(), "sato").len(), 1);
+    }
+}
+
+#[test]
+fn without_as_and_without_a_certificate_the_reviewer_is_missing() {
+    let dir = project();
+    let config = tempfile::tempdir().expect("a temp dir creates");
+    review_on(dir.path(), config.path(), None)
+        .arg("--list")
+        .assert()
+        .failure()
+        .code(2)
+        .stdout("")
+        .stderr(predicate::str::starts_with(
+            "error: the following required arguments were not provided:\n  --as <REVIEWER>\n",
+        ));
+}
+
+/// An ed25519 key protected by the passphrase `test passphrase`, as
+/// `ssh-keygen -N` writes one.
+const ENCRYPTED_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABAWn+DdJ9
+duL6QXbciW/O/sAAAAGAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIIXdN7ucv0T3F2T3
+6h2kg1xq4mIBLT+ZhE3nwDadfmrbAAAAkAitxNGVUkV78DyVWhEyDQSxN0u3oBojqr6CUB
+IrKaDYnGSesE5RmWI1xTTaqM3j341sbXPzPcBm8yjvm943SIWsa3ZrLMPh4Uu/BQNAAbAl
+jr68SJkW0Pza69Y6p3s7g7+Ti4D5Y3UOriwlwRGg1V6hmSjTd5DWltbfP9bI9hvq2GHAf0
+prfe5UX62t15usWg==
+-----END OPENSSH PRIVATE KEY-----
+";

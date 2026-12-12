@@ -1107,6 +1107,7 @@ dependencies = [
  "predicates",
  "serde",
  "serde_json",
+ "ssh-key",
  "tempfile",
  "termtree 1.0.0",
  "textwrap",
