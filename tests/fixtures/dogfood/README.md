@@ -3,8 +3,10 @@
 inka's own design claims written in the inka DSL (ut-issl/inka#6).
 This is the canonical example project and the primary fixture for the PoC
 ([docs/en/design/poc-plan.md](../../docs/en/design/poc-plan.md)): the goal loop —
-write → check → approve → eval → edit → stale → re-approve — runs against this
-project.
+write → check → review → eval → edit → changed since accepted → accept again —
+runs against this project. The loop of holds and defeaters — a hold, its
+release, a defeater and its answer — runs in
+[`tests/fixtures/review-loop`](../review-loop/README.md).
 
 Japanese version: [README_ja.md](README_ja.md)
 
@@ -59,6 +61,6 @@ cp "$(capsula run-dir <RUN_NAME>)/post-0-capture-file/evidence.json" \
     tests/fixtures/dogfood/evidence/test-evidence.json
 ```
 
-Editing the referenced test changes its contract body, so the approval in
-`approvals/shimomura.jsonl` goes stale and `bind:hash_vectors_replay`
-needs fresh approval against the regenerated evidence.
+Editing the referenced test changes its contract body, so the acceptance in
+`records/shimomura.jsonl` no longer covers it, and `bind:hash_vectors_replay`
+needs a fresh acceptance against the regenerated evidence.

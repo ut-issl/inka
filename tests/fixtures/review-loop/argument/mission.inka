@@ -1,0 +1,63 @@
+objective mission {
+    ```
+    the probe returns its samples
+    ```
+    supporters:
+        power,
+        link
+}
+
+structure power {
+    ```
+    the probe has power for the whole cruise
+    ```
+    supporters:
+        array,
+        battery
+    defeaters: shading
+}
+
+fiat array {
+    ```
+    the solar array gives 120 W at Mars
+    ```
+}
+
+fiat battery {
+    ```
+    the battery covers every eclipse
+    ```
+}
+
+fiat shading {
+    ```
+    the high-gain antenna shades the array at some attitudes
+    ```
+    defeaters: attitude_rule
+}
+
+fiat attitude_rule {
+    ```
+    flight rules keep the antenna out of the array's view
+    ```
+}
+
+structure link {
+    ```
+    the link closes from Mars
+    ```
+    supporters: margin
+    defeaters: pointing_doubt
+}
+
+fiat margin {
+    ```
+    the link budget keeps 3 dB of margin in clear weather
+    ```
+}
+
+fiat pointing_doubt {
+    ```
+    the pointing error at Mars is not known yet
+    ```
+}

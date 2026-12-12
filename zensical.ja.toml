@@ -15,6 +15,7 @@ Copyright &copy; 2026 Shunsuke Shimomura
 
 nav = [
   { "ホーム" = "index.md" },
+  { "形式 2 への移行" = "migrating-to-format-2.md" },
   { "設計" = [
     { "コンセプト" = "design/concept.md" },
     { "確定仕様" = "design/spec.md" },

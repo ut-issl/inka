@@ -9,6 +9,7 @@ inka は、設計論証を構造化されたレビュー可能なテキストと
 
 ## ドキュメント
 
+* [形式 2 への移行](migrating-to-format-2.md)
 * [コンセプト](design/concept.md)
 * [確定仕様](design/spec.md)
 * [フォーマット](design/formatting.md)

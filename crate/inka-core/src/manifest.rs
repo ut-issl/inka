@@ -62,7 +62,8 @@ pub enum Format {
 /// What a project that names format 1 is told: how to move to format 2.
 pub const FORMAT_1_MOVED: &str = "format 1 is no longer read: write `format = 2` in inka.toml, \
      write `supporters:` where the argument says `children:`, and make the records again under \
-     `records/` with `inka review`; the changelog says more";
+     `records/` with `inka review`; see \
+     https://www.space.t.u-tokyo.ac.jp/inka/migrating-to-format-2/";
 
 impl TryFrom<i64> for Format {
     type Error = String;

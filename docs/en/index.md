@@ -9,6 +9,7 @@ inka is a DSL for writing design arguments as structured, reviewable text.
 
 ## Documentation
 
+* [Moving to format 2](migrating-to-format-2.md)
 * [Concept](design/concept.md)
 * [Specification](design/spec.md)
 * [Formatting](design/formatting.md)
