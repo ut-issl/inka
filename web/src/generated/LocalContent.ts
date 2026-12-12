@@ -26,6 +26,6 @@ evidence: EvidenceContent | null,
 children: ChildrenContent | null,
 /**
  * Present when the node lists defeaters: the `defeaters:` property, in
- * the form of `children`. Left out of the JSON when absent.
+ * the form of `children`.
  */
-defeaters?: ChildrenContent, deadline: DeadlineContent | null, };
+defeaters: ChildrenContent | null, deadline: DeadlineContent | null, };

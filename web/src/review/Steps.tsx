@@ -1,5 +1,5 @@
 /**
- * One target of a project of format 2, taken in the order of `web-ui.md`
+ * One target, taken in the order of `web-ui.md`
  * (The order of one target), as `inka review` takes it:
  *
  * 1. the local view, and the judgement the node's situation offers;
@@ -676,7 +676,6 @@ export function Choices({
     <div className="decision" role="group" aria-label="Decision">
       <p className="decision__reviewer">
         Recording as <strong>{reviewer.approver}</strong>
-        {reviewer.key_id !== reviewer.approver ? <span> (key {reviewer.key_id})</span> : null}
       </p>
       <label className="decision__label" htmlFor={commentId}>
         Comment

@@ -736,12 +736,10 @@ fn a_reattachment_asked_for_by_a_page_names_the_destination_as_its_target() {
         response,
         DecisionResponse::Recorded {
             defeaters: None,
-            records: Some(
-                written
-                    .iter()
-                    .map(|record| record.id().to_string())
-                    .collect()
-            ),
+            records: written
+                .iter()
+                .map(|record| record.id().to_string())
+                .collect(),
         }
     );
 }
@@ -879,8 +877,8 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
         assert_eq!(shown["holds"], serde_json::json!([]), "{}", shown["id"]);
     }
     // Nor is it among the holds that fail the overall result: the page
-    // has none, and leaves the key out.
-    assert_eq!(sent.get("failing_holds"), None);
+    // has none.
+    assert_eq!(sent["failing_holds"], serde_json::json!([]));
 }
 
 #[test]
@@ -946,9 +944,9 @@ fn a_page_says_which_judgements_a_node_takes_and_which_defeaters_are_not_registe
     // Act: a session registers it.
     taken(&storage, "carol", Operation::Register, 1);
 
-    // Assert: the page leaves the key out.
+    // Assert: the page lists none.
     let sent = page(&storage, "carol");
-    assert_eq!(sent.get("unregistered"), None, "{sent}");
+    assert_eq!(sent["unregistered"], serde_json::json!([]), "{sent}");
 }
 
 // --- Findings of the review of the page and the request ------------------------
@@ -1749,12 +1747,10 @@ fn a_defeater_raised_from_a_page_is_written_as_inka_review_writes_it() {
     assert_eq!(
         response,
         DecisionResponse::Recorded {
-            records: Some(
-                page_records
-                    .iter()
-                    .map(|record| record.id().to_string())
-                    .collect()
-            ),
+            records: page_records
+                .iter()
+                .map(|record| record.id().to_string())
+                .collect(),
             defeaters: Some(vec!["fiat:overreach".to_owned()]),
         }
     );

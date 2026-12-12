@@ -2338,10 +2338,10 @@ fn the_page_carries_a_hold_that_fails_the_overall_result_when_no_target_shows_it
     // Act: the hold is released.
     project.release("carol", &hold);
 
-    // Assert: nothing fails, and the page is spelled without the list.
+    // Assert: nothing fails, and the page lists nothing as failing.
     assert!(project.evaluate().is_clean());
     let page = sent_page(&project, "alice");
-    assert!(page.get("failing_holds").is_none(), "{page}");
+    assert_eq!(page["failing_holds"], serde_json::json!([]), "{page}");
     assert_eq!(page["established"], 2);
 }
 
@@ -2353,7 +2353,7 @@ fn the_page_says_where_the_climb_of_a_failing_hold_was_lost_and_leaves_out_a_sou
     // Assert: in force on D and nothing lost — the hold is on the page as
     // the state of D, and is not listed as failing.
     let page = sent_page(&project, "carol");
-    assert!(page.get("failing_holds").is_none(), "{page}");
+    assert_eq!(page["failing_holds"], serde_json::json!([]), "{page}");
 
     // Act: D is renamed with its text kept, and every node recorded above
     // it is gone.

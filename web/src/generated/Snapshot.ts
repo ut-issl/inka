@@ -42,35 +42,29 @@ order: Array<string>, queue: QueueData,
 /**
  * The defeaters of the source that are not registered: no hold names
  * them (`spec.md`, Sides). A review session registers them when it
- * starts; until then `inka check` fails on them. `None`, and left out of
- * the JSON, when there is none, as for every project of format 1.
+ * starts; until then `inka check` fails on them.
  */
-unregistered?: Array<string>,
+unregistered: Array<string>,
 /**
  * The places a hold stands on by its text and does not reach: a node
  * that came to share its text after it was placed, under a node no
  * record of it names (`spec.md`, Recording). A review session covers
- * them when it starts; until then `inka check` fails on them. `None`,
- * and left out of the JSON, when there is none, as for every project
- * of format 1.
+ * them when it starts; until then `inka check` fails on them.
  */
-uncovered?: Array<UncoveredPlace>,
+uncovered: Array<UncoveredPlace>,
 /**
  * The holds that fail the overall result though no node is theirs to
  * fail: each is in force on no node, or a path of its climb was lost.
  * `inka eval` fails for them, and no target in the queue shows them, so
- * a review is told of them here. `None`, and left out of the JSON, when
- * there is none, as for every project of format 1, whose page is
- * spelled as it was before the field existed.
+ * a review is told of them here.
  */
-failing_holds?: Array<FailingHold>,
+failing_holds: Array<FailingHold>,
 /**
  * Suspicions raised while loading; the argument stands despite them.
  */
 warnings: Array<Finding>,
 /**
  * The phases the `until:` of a defeater written from a review may
- * name, and those it may not. Only a project of format 2 has them: the
- * key is left out of the JSON for a project of format 1.
+ * name, and those it may not.
  */
-deadlines?: Deadlines, };
+deadlines: Deadlines, };

@@ -35,9 +35,7 @@ pub struct LocalContent {
     /// Present when the node has children.
     pub children: Option<ChildrenContent>,
     /// Present when the node lists defeaters: the `defeaters:` property, in
-    /// the form of `children`. Left out of the JSON when absent.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
+    /// the form of `children`.
     pub defeaters: Option<ChildrenContent>,
     pub deadline: Option<DeadlineContent>,
 }
@@ -386,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_without_defeaters_serializes_without_the_field() {
+    fn a_node_without_defeaters_serializes_the_field_as_null() {
         // Arrange
         let view = view(vec![node("leaf", Mode::Fiat, &[])]);
 
@@ -394,9 +392,17 @@ mod tests {
         let content = LocalContent::of(&view, &view.nodes[0]);
         let json = serde_json::to_value(&content).expect("serializes");
 
-        // Assert: the page of a project of format 1 does not change shape.
+        // Assert: the key is there, and `null`, as for `children`.
         assert_eq!(content.defeaters, None);
-        assert!(json.get("defeaters").is_none(), "{json}");
-        assert!(json.get("children").is_some(), "{json}");
+        assert_eq!(
+            json.get("defeaters"),
+            Some(&serde_json::Value::Null),
+            "{json}"
+        );
+        assert_eq!(
+            json.get("children"),
+            Some(&serde_json::Value::Null),
+            "{json}"
+        );
     }
 }

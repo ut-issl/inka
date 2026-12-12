@@ -1,5 +1,5 @@
 /**
- * The review surface of a project of format 2.
+ * The review surface.
  *
  * The walk starts with the holds that fail the overall result and that the
  * reviewer has not abstained on, each on a screen of its own, every time the

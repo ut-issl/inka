@@ -34,7 +34,7 @@ export async function loadSession(url: string, signal?: AbortSignal): Promise<Se
 
 /**
  * Asks the server to record one decision on `target`, taken on the content
- * that hashed to `viewHash` and, in a project of format 2, on the `side` the
+ * that hashed to `viewHash` and on the `side` the
  * target was shown on. Never throws: a request that could not be made
  * or was turned away is a `failed` outcome with the reason.
  */
@@ -47,8 +47,8 @@ export async function recordDecision(
   side: Side | null = null,
 ): Promise<DecisionResponse> {
   // The side the target was shown on goes with the hash: the server records
-  // only on a target that is still on it. A project of format 1 has none,
-  // and its request is spelled as it always was.
+  // only on a target that is still on it. A node on neither side has none,
+  // and takes no record, which the server says.
   const request: DecisionRequest =
     side === null
       ? { target, view_hash: viewHash, decision }

@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest'
 import type { HoldData } from '../generated/HoldData'
 import type { NodeData } from '../generated/NodeData'
 import { node, snapshot } from '../test/factory'
-import { isFormat2Page, remainingAfter, remainingHolds, statusName } from './format2'
+import { remainingAfter, remainingHolds, statusName } from './format2'
 import { groupHeading, reviewLabel } from './wording'
 
 function defeaterStanding(holds: HoldData[]): NodeData {
@@ -29,7 +29,7 @@ function hold(id: string, approver: string): HoldData {
   }
 }
 
-describe('the words of format 2', () => {
+describe('the words of a review', () => {
   test('a status names every state that applies, in the order of web-ui.md', () => {
     const onHold = { cause: 'on_hold', by: 'b', comment: 'c', target: 'fiat:x' } as const
     expect(
@@ -64,11 +64,9 @@ describe('the words of format 2', () => {
     ).toBe('On hold · Changed since accepted')
   })
 
-  test('an approval of an earlier text is Changed since accepted, in format 2 only', () => {
-    expect(groupHeading('stale', true)).toBe('Changed since accepted')
-    expect(groupHeading('stale')).toBe('Stale')
-    expect(reviewLabel({ state: 'stale', approvers: [] }, true)).toBe('changed since accepted')
-    expect(reviewLabel({ state: 'stale', approvers: [] })).toBe('stale')
+  test('an approval of an earlier text is Changed since accepted', () => {
+    expect(groupHeading('stale')).toBe('Changed since accepted')
+    expect(reviewLabel({ state: 'stale', approvers: [] })).toBe('changed since accepted')
   })
 
   test('says what a release leaves on a defeater that stands, before and after it', () => {
@@ -87,12 +85,5 @@ describe('the words of format 2', () => {
     settled.status = { state: 'defeater_resolved' }
     expect(remainingHolds(settled)).toBeNull()
     expect(remainingAfter(settled, one)).toBeNull()
-  })
-
-  test('a page of format 1 is told by its nodes, which have no side', () => {
-    const page = snapshot([node('a')])
-    expect(isFormat2Page(page)).toBe(false)
-    page.nodes[0]!.side = null
-    expect(isFormat2Page(page)).toBe(true)
   })
 })

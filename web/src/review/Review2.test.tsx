@@ -14,7 +14,7 @@ import { defeater, edge, node, snapshot } from '../test/factory'
 import { expectInert, PAYLOADS } from '../test/hostile'
 import { ReviewSurface } from './ReviewSurface'
 
-const reviewer = { approver: 'iwata', key_id: 'iwata', token: 'the-token' }
+const reviewer = { approver: 'iwata', token: 'the-token' }
 const HASH = `sha256:${'0'.repeat(64)}`
 
 /** A page of format 2: the root rests on a leaf and is argued against by a doubt. */

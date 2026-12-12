@@ -201,12 +201,4 @@ describe('GraphSurface on a narrow screen', () => {
     renderFormat2('/graph/leaf')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
-
-  test('keeps the layout of a page of format 1', () => {
-    narrow()
-    renderAt('/graph/leaf')
-
-    expect(document.querySelector('.graph-surface')).not.toHaveClass('graph-surface--narrow')
-    expect(screen.queryByRole('button', { name: 'Queue and nodes' })).toBeNull()
-  })
 })

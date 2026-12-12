@@ -317,7 +317,10 @@ fn a_defeater_without_its_evidence_is_registered_and_its_hold_lands_on_its_liste
     // source.
     let registered = apply(&storage, "carol", Operation::Register, 1).expect("registered");
     assert_eq!(registered.len(), 2);
-    assert_eq!(page(&storage, "carol").get("unregistered"), None);
+    assert_eq!(
+        page(&storage, "carol")["unregistered"],
+        serde_json::json!([])
+    );
     storage.put(
         Path::new(PROJECT).join("argument").join("a.inka"),
         ARGUMENT

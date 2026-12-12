@@ -84,20 +84,8 @@ pub enum QueueState {
         /// Who approved the current content, sorted and deduplicated.
         approvers: Vec<String>,
     },
-    /// A decline of the target's current content is in force: format 1
-    /// only. Approving over it does not lift it; an edit of the target
-    /// leaves it behind, and so does retracting it.
-    Declined {
-        /// Who declined the current content, sorted and deduplicated.
-        by: Vec<String>,
-        /// Whether the reviewer has yet to judge the current content: no
-        /// record of theirs, approval or decline, names it. `false` when the
-        /// queue is derived for no reviewer.
-        undecided: bool,
-    },
-    /// A hold is in force on the target: format 2 only. It stays until a
-    /// release names it; neither an approval nor an edit of the target ends
-    /// it.
+    /// A hold is in force on the target. It stays until a release names
+    /// it; neither an approval nor an edit of the target ends it.
     OnHold {
         /// Who holds the target, sorted and deduplicated.
         by: Vec<String>,
@@ -109,16 +97,13 @@ pub enum QueueState {
 
 impl QueueState {
     /// Whether a walk of the queue offers the target for a decision. Only a
-    /// declined or held target the reviewer has already judged, or that is
-    /// read for no reviewer, is listed for information alone.
+    /// held target the reviewer has already dealt with, or that is read for
+    /// no reviewer, is listed for information alone.
     #[must_use]
     pub const fn takes_decision(&self) -> bool {
         !matches!(
             self,
-            QueueState::Declined {
-                undecided: false,
-                ..
-            } | QueueState::OnHold {
+            QueueState::OnHold {
                 undecided: false,
                 ..
             }
@@ -157,17 +142,6 @@ pub struct QueueItem {
     /// an abstain and, on the con side, a dismissal, and no accept or
     /// resolved. `None` for every other target.
     pub without_evidence: Option<BlockedReason>,
-}
-
-/// What ends a judgement against a target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum EndedBy {
-    /// A decline of format 1 is on the content it was made on: an edit of
-    /// the target leaves it behind, and so does retracting it.
-    EditOrRetraction,
-    /// A hold of format 2 is in force until a release names it. An edit of
-    /// the target does not end it.
-    Release,
 }
 
 /// Why review cannot act on an unestablished target.
@@ -384,21 +358,13 @@ fn derive_queue_by(
                 reasons: blocked_for(BlockedReason::UntilExpired { until }),
                 held_by: by,
             }),
-            Standing::Stopped { by, ended_by, .. } => {
-                let state = match ended_by {
-                    EndedBy::EditOrRetraction => QueueState::Declined {
-                        by,
-                        undecided: reviewer
-                            .is_some_and(|reviewer| !rule.judged(node, current_hash, reviewer)),
-                    },
-                    // A target on hold stays with a reviewer who
-                    // has neither released nor abstained on each
-                    // hold in force on it.
-                    EndedBy::Release => QueueState::OnHold {
-                        by,
-                        undecided: reviewer
-                            .is_some_and(|reviewer| rule.holds_to_deal_with(node, reviewer)),
-                    },
+            Standing::Stopped { by, .. } => {
+                // A target on hold stays with a reviewer who has neither
+                // released nor abstained on each hold in force on it.
+                let state = QueueState::OnHold {
+                    by,
+                    undecided: reviewer
+                        .is_some_and(|reviewer| rule.holds_to_deal_with(node, reviewer)),
                 };
                 queue.push_item(node, current_hash, state, without_evidence.clone());
             }

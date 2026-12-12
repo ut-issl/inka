@@ -4,7 +4,7 @@
  * The identity a recording server was started with. The page shows it and
  * cannot choose or change it.
  */
-export type ReviewerSession = { approver: string, key_id: string,
+export type ReviewerSession = { approver: string,
 /**
  * Proof that a request comes from a page this server served for this
  * run; sent back with every decision.

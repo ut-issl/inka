@@ -53,7 +53,7 @@ describe('Sidebar', () => {
     const entry = within(screen.getByRole('navigation', { name: 'All nodes' })).getByRole('link', { name: /sensor/ })
     expect(entry).toHaveTextContent('fiat:sensor')
     expect(entry).toHaveTextContent('pointing')
-    expect(entry).toHaveTextContent('established')
+    expect(entry).toHaveTextContent('Established')
   })
 
   test('opens a node on the surface the sidebar is on', () => {

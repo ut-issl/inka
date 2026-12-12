@@ -20,12 +20,10 @@ target: string | null,
  */
 view_hash: string | null,
 /**
- * The side `target` was shown on, in a project of format 2: `pro` or
- * `con`. The decision is recorded only if the target is still on it:
- * the view hash does not cover the side, and the side decides whether
- * an approval is an accept or a resolved. A decision on a node of a
- * project of format 2 states it, and is refused without it. A project
- * of format 1 has no sides: there it is left out, and is refused when
- * it is given. A decision about a hold never carries it.
+ * The side `target` was shown on: `pro` or `con`. The decision is
+ * recorded only if the target is still on it: the view hash does not
+ * cover the side, and the side decides whether an approval is an
+ * accept or a resolved. A decision on a node states it, and is refused
+ * without it. A decision about a hold never carries it.
  */
 side?: Side, decision: DecisionData, };

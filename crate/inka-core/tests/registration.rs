@@ -164,7 +164,6 @@ fn holds_on(storage: &InMemory, id: &str) -> Vec<String> {
         .unwrap_or_else(|| panic!("`{id}` is on the page"))
         .holds
         .iter()
-        .flatten()
         .map(|hold| hold.id.clone())
         .collect()
 }

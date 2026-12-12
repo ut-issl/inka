@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { loadSession, recordDecision } from './session'
 
-const reviewer = { approver: 'iwata', key_id: 'iwata', token: 'the-token' }
+const reviewer = { approver: 'iwata', token: 'the-token' }
 
 afterEach(() => vi.unstubAllGlobals())
 

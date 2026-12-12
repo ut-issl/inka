@@ -103,32 +103,6 @@ describe('useView', () => {
     await waitFor(() => expect(result.current.state.status).toBe('rejected'))
   })
 
-  test('reports a page of format 1 that cannot be read again, as it always did', async () => {
-    const fetcher = vi
-      .fn()
-      .mockResolvedValueOnce(Response.json({ kind: 'argument', ...snapshot([node('a')]) }))
-      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
-    vi.stubGlobal('fetch', fetcher)
-    const { result } = renderHook(() => usePage('./api/page'))
-    await waitFor(() => expect(result.current.state.status).toBe('ready'))
-
-    result.current.reload()
-
-    await waitFor(() => expect(result.current.state.status).toBe('error'))
-  })
-
-  test('reads a page of format 1 only when asked, as it always did', async () => {
-    const fetcher = vi.fn(() => Promise.resolve(Response.json({ kind: 'argument', ...snapshot([node('a')]) })))
-    vi.stubGlobal('fetch', fetcher)
-
-    const { result } = renderHook(() => usePage('./api/page'))
-    await waitFor(() => expect(result.current.state.status).toBe('ready'))
-    window.dispatchEvent(new Event('focus'))
-    await new Promise((settle) => setTimeout(settle, 20))
-
-    expect(fetcher).toHaveBeenCalledTimes(1)
-  })
-
   test('ignores a response that arrives after unmount', async () => {
     let settle: (response: Response) => void = () => {}
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => (settle = resolve))))

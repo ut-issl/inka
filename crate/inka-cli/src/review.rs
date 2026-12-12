@@ -165,7 +165,7 @@ impl Screen {
             Group::Unapproved => Style::new().yellow(),
             Group::Stale => Style::new().magenta(),
             Group::ApprovedByOthers => Style::new().green(),
-            Group::Declined | Group::OnHold => Style::new().red(),
+            Group::OnHold => Style::new().red(),
             Group::Blocked => Style::new().dim(),
         })
     }
@@ -204,7 +204,6 @@ enum Group {
     Unapproved,
     Stale,
     ApprovedByOthers,
-    Declined,
     OnHold,
     Blocked,
 }
@@ -215,7 +214,6 @@ impl Group {
             QueueState::Missing => Group::Unapproved,
             QueueState::Stale { .. } => Group::Stale,
             QueueState::ApprovedByOthers { .. } => Group::ApprovedByOthers,
-            QueueState::Declined { .. } => Group::Declined,
             QueueState::OnHold { .. } => Group::OnHold,
         }
     }
@@ -227,7 +225,6 @@ impl Group {
             Group::Unapproved => "unapproved",
             Group::Stale => "changed since accepted",
             Group::ApprovedByOthers => "approved by others",
-            Group::Declined => "declined",
             Group::OnHold => "on hold",
             Group::Blocked => "blocked",
         }
@@ -239,7 +236,6 @@ impl Group {
             Group::Unapproved => "Unapproved",
             Group::Stale => "Changed since accepted",
             Group::ApprovedByOthers => "Approved by others",
-            Group::Declined => "Declined",
             Group::OnHold => "On hold",
             Group::Blocked => "Blocked",
         }
@@ -483,7 +479,7 @@ fn write_queue(
     out: &mut impl Write,
 ) -> io::Result<()> {
     let queue = &page.queue;
-    let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+    let failing = &page.snapshot.failing_holds;
     let mut summary = match (queue.items.len(), failing.is_empty()) {
         (0, true) => "nothing needs review".to_owned(),
         (0, false) => "no target needs review".to_owned(),
@@ -530,7 +526,6 @@ fn write_queue(
                 Group::Unapproved,
                 Group::Stale,
                 Group::ApprovedByOthers,
-                Group::Declined,
                 Group::OnHold,
                 Group::Blocked,
             ],
@@ -578,7 +573,7 @@ struct InForce<'p> {
 fn holds_in_force<'p>(nodes: &'p [NodeData], failing: &[FailingHold]) -> Vec<InForce<'p>> {
     let mut found: Vec<InForce<'_>> = Vec::new();
     for node in nodes {
-        for hold in node.holds.iter().flatten() {
+        for hold in &node.holds {
             if failing.iter().any(|failing| failing.id == hold.id) {
                 continue;
             }
@@ -596,7 +591,7 @@ fn holds_in_force<'p>(nodes: &'p [NodeData], failing: &[FailingHold]) -> Vec<InF
 
 /// How many holds are in force, or fail the overall result, in `page`.
 fn every_hold(page: &PageData) -> usize {
-    let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+    let failing = &page.snapshot.failing_holds;
     holds_in_force(&page.snapshot.nodes, failing).len() + failing.len()
 }
 
@@ -665,7 +660,7 @@ fn write_failing_holds(
     writeln!(
         out,
         "{}",
-        screen.group(Group::Declined).bold().apply_to(heading)
+        screen.group(Group::OnHold).bold().apply_to(heading)
     )?;
     for hold in failing {
         write_failing_hold(hold, screen, out)?;
@@ -798,12 +793,7 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         // The prelude lists what the walk will not prompt on.
         .filter(|item| !(prelude && item.state.takes_decision()))
         .map(|item| {
-            let detail = state_detail(&item.state).map(|detail| match &item.state {
-                QueueState::Declined { .. } if prelude => {
-                    format!("{detail} ({DECLINE_ENDS})")
-                }
-                _ => detail,
-            });
+            let detail = state_detail(&item.state);
             // A bind whose evidence is not there says so, and why, on a line
             // of its own.
             let evidence = item
@@ -1217,9 +1207,6 @@ fn status_detail(node: &NodeData) -> Vec<String> {
         reasons
             .iter()
             .map(|reason| match reason {
-                BlameReason::Declined { by, .. } if node.mode == Mode::Structure => {
-                    format!("declined by {by}")
-                }
                 BlameReason::OnHold { by, .. } if node.mode == Mode::Structure => {
                     format!("on hold by {by}")
                 }
@@ -1284,13 +1271,8 @@ fn state_detail(state: &QueueState) -> Option<String> {
         QueueState::OnHold { by, .. } => {
             Some(format!("by {} ({HOLD_ENDS})", sanitize(&by.join(", "))))
         }
-        QueueState::Declined { by, .. } => Some(format!("by {}", sanitize(&by.join(", ")))),
     }
 }
-
-/// What ends a decline of format 1, as the row of a target the walk will not
-/// prompt on says it.
-const DECLINE_ENDS: &str = "edit or retract to resolve";
 
 /// What ends a hold, as a target on hold says it.
 // Nothing writes a release yet, so no command is named.
@@ -2500,8 +2482,7 @@ fiat leaf {
         page.nodes
             .iter()
             .find(|node| node.id == id)
-            .and_then(|node| node.holds.as_ref())
-            .and_then(|holds| holds.first())
+            .and_then(|node| node.holds.first())
             .unwrap_or_else(|| panic!("a hold is in force on `{id}`"))
             .id
             .clone()
@@ -3595,7 +3576,6 @@ fiat leaf {
         let holders: Vec<&str> = leaf
             .holds
             .iter()
-            .flatten()
             .map(|hold| hold.approver.as_str())
             .collect();
         assert_eq!(holders, ["alice"]);
@@ -4651,7 +4631,6 @@ fiat leaf {
             .unwrap_or_else(|| panic!("`{id}` is on the page"))
             .holds
             .iter()
-            .flatten()
             .map(|hold| (hold.approver.clone(), hold.comment.clone()))
             .collect()
     }

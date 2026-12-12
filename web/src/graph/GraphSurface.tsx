@@ -31,7 +31,6 @@ import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
 import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
-import { isFormat2Page } from '../model/format2'
 import { DISCHARGE_MODES } from '../model/modes'
 import { graphPath, reviewPath } from '../paths'
 import { CardGraph } from './CardGraph'
@@ -68,8 +67,7 @@ export function GraphSurface({ snapshot, nodes }: Props) {
   // Counts the times the panes were resized, so the canvas frames its view again.
   const [resized, setResized] = useState(0)
 
-  // The narrow layout is that of a page of format 2; one of format 1 keeps its own.
-  const narrow = useNarrow() && isFormat2Page(snapshot)
+  const narrow = useNarrow()
   // Choosing a node closes the drawer.
   const drawer = useDrawer(selectedId)
   const drawerId = useId()
@@ -172,7 +170,7 @@ export function GraphSurface({ snapshot, nodes }: Props) {
     </section>
   ) : null
 
-  // On a narrow screen, in a project of format 2, the sidebar is the drawer
+  // On a narrow screen, the sidebar is the drawer
   // the review surface has, the graph takes the whole width, and a selected
   // node's local view lies over it. The graph itself is drawn as on a wide
   // one, and is reached by pinching and dragging.

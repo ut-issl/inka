@@ -10,6 +10,7 @@
  */
 
 import type { NodeData } from '../generated/NodeData'
+import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
 import { viewOf, type ArgumentView } from '../model/view'
 
@@ -36,6 +37,8 @@ interface NodeSpec {
   readonly root: boolean
   readonly evidence?: { kind: 'veriq' | 'test'; target: string }
   readonly deadline?: { until: string; promote?: Mode }
+  /** The side of the node; the pro side unless a test says otherwise. */
+  readonly side?: Side | null
   readonly comments: CommentSpec
 }
 
@@ -109,6 +112,8 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
       status: { state: 'blamed', reasons: [{ cause: 'missing_approval' }] },
       review: { state: 'unapproved' },
       view_hash: `sha256:${'0'.repeat(64)}`,
+      side: spec.side === undefined ? 'pro' : spec.side,
+      holds: [],
       local: {
         id,
         mode: spec.mode,
@@ -128,20 +133,17 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
                 })),
               }
             : null,
-        // Absent, not null, for a node that lists no defeater: the server
-        // leaves the field out.
-        ...(defeaters.length > 0
-          ? {
-              defeaters: {
+        defeaters:
+          defeaters.length > 0
+            ? {
                 comment: spec.comments.defeaters ?? null,
                 entries: defeaters.map((entry) => ({
                   id: entry.target,
                   comment: entry.comment,
                   description: byId.get(entry.target)?.description ?? null,
                 })),
-              },
-            }
-          : {}),
+              }
+            : null,
         deadline: spec.deadline
           ? {
               until: spec.deadline.until,
@@ -166,7 +168,11 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
     ),
     order,
     queue: { walk: [], groups: [] },
+    unregistered: [],
+    uncovered: [],
+    failing_holds: [],
     warnings: [],
+    deadlines: { offered: [], passed: [], unnamable: [] },
   }
 }
 

@@ -1788,8 +1788,7 @@ fn first_hold_on(dir: &Path, id: &str) -> String {
     page.nodes
         .iter()
         .find(|node| node.id == id)
-        .and_then(|node| node.holds.as_ref())
-        .and_then(|holds| holds.first())
+        .and_then(|node| node.holds.first())
         .expect("the hold is on the page")
         .id
         .clone()

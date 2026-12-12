@@ -558,7 +558,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             // The holds are those `--list` counts: every one in force that
             // was recorded on a node that carried the tags, and those that
             // fail the overall result.
-            let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+            let failing = &page.snapshot.failing_holds;
             let in_force = holds_of_the_page(&page.snapshot.nodes, failing)
                 .iter()
                 .filter(|hold| crate::eval::carries(&hold.hold.tags, tags))
@@ -583,7 +583,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .failing_holds
             .iter()
-            .flatten()
             .filter(carried)
             .filter(|hold| hold.abstained)
             .cloned()
@@ -605,7 +604,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .failing_holds
             .iter()
-            .flatten()
             .filter(carried)
             .any(|hold| !hold.abstained);
         Ok(Opened {
@@ -671,7 +669,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             return Vec::new();
         }
         let page = &self.reading.page;
-        let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+        let failing = &page.snapshot.failing_holds;
         holds_of_the_page(&page.snapshot.nodes, failing)
             .into_iter()
             .filter(|found| !found.hold.abstained)
@@ -686,7 +684,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// and the reviewer has not abstained on it.
     fn beside(&self, id: &str) -> Option<(HoldData, Vec<String>)> {
         let page = &self.reading.page;
-        let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+        let failing = &page.snapshot.failing_holds;
         holds_of_the_page(&page.snapshot.nodes, failing)
             .into_iter()
             .find(|found| found.hold.id == id && !found.hold.abstained)
@@ -1185,7 +1183,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .nodes
             .iter()
-            .filter(|node| node.holds.iter().flatten().any(|hold| hold.id == id))
+            .filter(|node| node.holds.iter().any(|hold| hold.id == id))
             .map(|node| node.id.clone())
             .collect()
     }
@@ -1202,7 +1200,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .failing_holds
             .iter()
-            .flatten()
             .filter(|hold| crate::eval::carries(&hold.tags, &self.request.tags))
             .filter(|hold| !hold.abstained)
             .map(|hold| hold.id.clone())
@@ -1282,7 +1279,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .failing_holds
             .iter()
-            .flatten()
             .find(|hold| hold.id == id && !hold.abstained)
             .cloned()
     }
@@ -1345,7 +1341,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             page.targets
                 .iter()
                 .filter_map(|id| page.snapshot.nodes.iter().find(|node| &node.id == id))
-                .filter(|node| node.side == Some(Some(hold.side)))
+                .filter(|node| node.side == Some(hold.side))
                 .map(|node| (node.id.clone(), hash_of(node)))
                 .collect()
         };
@@ -1604,8 +1600,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .nodes
             .iter()
             .find(|node| node.id == id)
-            .and_then(|node| node.holds.as_deref())
-            .unwrap_or_default()
+            .map_or(&[], |node| node.holds.as_slice())
     }
 
     /// Steps 3 and 4: each hold in force on the node `id` that the reviewer
@@ -1796,7 +1791,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 state: status_name(&data.status),
                 group: match data.status {
                     Status::Established | Status::DefeaterResolved => Group::ApprovedByOthers,
-                    _ => Group::Declined,
+                    _ => Group::OnHold,
                 },
                 detail: None,
                 without_evidence: data.without_evidence.clone(),
