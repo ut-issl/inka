@@ -30,6 +30,8 @@ unicode-normalization.workspace = true
 inka-core = { path = ".", features = ["test-issuer"] }
 insta = { workspace = true }
 proptest = { workspace = true }
+# With a key of another algorithm than ed25519, which a record refuses.
+ssh-key = { workspace = true, features = ["p256"] }
 tempfile = { workspace = true }
 ts-rs = { workspace = true }
 
