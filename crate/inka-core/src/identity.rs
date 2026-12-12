@@ -653,6 +653,24 @@ pub mod test_issuer {
         key([seed; 32])
     }
 
+    /// [`device_key`]`(seed)` protected by the passphrase `passphrase`, as
+    /// `ssh-keygen -N` protects one: a key inka cannot use.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the key cannot be encrypted.
+    #[must_use]
+    pub fn encrypted_device_key(seed: u8, passphrase: &str) -> PrivateKey {
+        // A fixed salt and few rounds: the same key every run, made fast.
+        let kdf = ssh_key::Kdf::Bcrypt {
+            salt: vec![seed; 16],
+            rounds: 1,
+        };
+        device_key(seed)
+            .encrypt_with(ssh_key::Cipher::Aes256Ctr, kdf, u32::from(seed), passphrase)
+            .expect("a test key encrypts")
+    }
+
     fn key(seed: [u8; 32]) -> PrivateKey {
         PrivateKey::from(Ed25519Keypair::from_seed(&seed))
     }
@@ -1366,18 +1384,6 @@ mod tests {
             ..grant()
         })));
     }
-    /// An ed25519 key protected by the passphrase `test passphrase`, as
-    /// `ssh-keygen -N` writes one: inka cannot decrypt it.
-    const ENCRYPTED_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
-b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABAWn+DdJ9
-duL6QXbciW/O/sAAAAGAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIIXdN7ucv0T3F2T3
-6h2kg1xq4mIBLT+ZhE3nwDadfmrbAAAAkAitxNGVUkV78DyVWhEyDQSxN0u3oBojqr6CUB
-IrKaDYnGSesE5RmWI1xTTaqM3j341sbXPzPcBm8yjvm943SIWsa3ZrLMPh4Uu/BQNAAbAl
-jr68SJkW0Pza69Y6p3s7g7+Ti4D5Y3UOriwlwRGg1V6hmSjTd5DWltbfP9bI9hvq2GHAf0
-prfe5UX62t15usWg==
------END OPENSSH PRIVATE KEY-----
-";
-
     /// The device of [`key`] under `certificate`, at [`AT`].
     fn device_under(certificate: Certificate) -> Result<Device, DeviceError> {
         Device::new(key(), certificate, &test_issuer::issuers(), AT)
@@ -1462,7 +1468,11 @@ prfe5UX62t15usWg==
 
     #[test]
     fn a_key_with_a_passphrase_does_not_sign() {
-        let key = PrivateKey::from_openssh(ENCRYPTED_KEY).expect("an encrypted key reads");
+        // Written out and read back, as a key file is.
+        let written = test_issuer::encrypted_device_key(1, "test passphrase")
+            .to_openssh(ssh_key::LineEnding::LF)
+            .expect("the key writes");
+        let key = PrivateKey::from_openssh(&written).expect("an encrypted key reads");
         let certificate = grant().issue(key.public_key(), &test_issuer::current());
         assert_eq!(
             Device::new(key, certificate, &test_issuer::issuers(), AT).map(|_| ()),
