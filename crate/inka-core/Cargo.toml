@@ -7,6 +7,12 @@ description = "Core library for inka"
 repository.workspace = true
 license.workspace = true
 
+[features]
+# Trusts the test issuer keys of `identity::test_issuer` beside the shipped
+# ones. Only tests enable it, through the dev-dependencies of this crate and
+# of inka-cli, so no released binary trusts a test key.
+test-issuer = []
+
 [dependencies]
 inka-evidence.workspace = true
 jiff.workspace = true
@@ -18,12 +24,6 @@ ssh-key.workspace = true
 thiserror.workspace = true
 toml.workspace = true
 unicode-normalization.workspace = true
-
-[features]
-# Trusts the test issuer keys of `identity::test_issuer` beside the shipped
-# ones. Only tests enable it, through the dev-dependencies of this crate and
-# of inka-cli, so no released binary trusts a test key.
-test-issuer = []
 
 [dev-dependencies]
 # Itself with the test issuer, for the integration tests under `tests/`.
