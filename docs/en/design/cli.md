@@ -116,7 +116,9 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   - without `--as`, `inka serve` on a loopback address records as the certificate's reviewer too, and says so
     as it starts: ``inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the
     certificate on this device``. On any other address it stays read-only, since a recording server listens on
-    a loopback address only;
+    a loopback address only, and when a certificate file is on the device, valid or not, it says so:
+    `inka serve: read-only: a server that listens beyond this machine does not record, even with the
+    certificate on this device`;
   - `--as` with the certificate's name, in any case, records as the certificate spells it;
   - `--as` with another name is refused before anything is read, and nothing is written:
     `` error: the certificate on this device is for `iwata`; `--as sato` cannot record under another name ``.

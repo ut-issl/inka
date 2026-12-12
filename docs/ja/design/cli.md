@@ -117,7 +117,9 @@
   - `--as` がなければ、ループバックアドレスの `inka serve` も証明書のレビューする人として記録し、起動時に
     そう示す: ``inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the
     certificate on this device``。記録するサーバーはループバックアドレスでだけ待ち受けるので、それ以外の
-    アドレスでは read-only のままである。
+    アドレスでは read-only のままである。端末に証明書のファイルがあれば(有効かどうかは問わない)、そのことを
+    示す: `inka serve: read-only: a server that listens beyond this machine does not record, even with the
+    certificate on this device`。
   - `--as` に証明書の名前を指定したとき(大文字小文字は問わない)は、証明書の綴りで記録する。
   - `--as` に別の名前を指定したときは、何も読む前に拒否し、何も書かない:
     `` error: the certificate on this device is for `iwata`; `--as sato` cannot record under another name ``。

@@ -573,6 +573,14 @@ fn a_server_beyond_loopback_without_as_stays_read_only_whatever_the_device_holds
 
     let server = Server::start_configured(dir.path(), config.path(), &["--host", "0.0.0.0"]);
     assert!(
+        server.startup.contains(
+            "inka serve: read-only: a server that listens beyond this machine does not record, \
+             even with the certificate on this device\n"
+        ),
+        "{}",
+        server.startup
+    );
+    assert!(
         !server.startup.contains("recording decisions"),
         "{}",
         server.startup
@@ -583,4 +591,23 @@ fn a_server_beyond_loopback_without_as_stays_read_only_whatever_the_device_holds
         server.startup
     );
     assert!(!dir.path().join("records").exists());
+}
+
+#[test]
+fn a_server_beyond_loopback_without_a_certificate_file_says_nothing_of_one() {
+    let dir = with_a_defeater();
+    let config = tempfile::tempdir().expect("a temp dir creates");
+
+    let server = Server::start_configured(dir.path(), config.path(), &["--host", "0.0.0.0"]);
+
+    assert!(
+        !server.startup.contains("certificate"),
+        "{}",
+        server.startup
+    );
+    assert!(
+        !server.startup.contains("recording decisions"),
+        "{}",
+        server.startup
+    );
 }

@@ -214,6 +214,12 @@ fn unsigned(approver: &str) -> Identity {
     }
 }
 
+/// Whether a certificate file is in [`config_dir`], valid or not.
+#[must_use]
+pub fn certificate_on_this_device() -> bool {
+    config_dir().is_some_and(|dir| dir.join(CERTIFICATE_FILE).exists())
+}
+
 /// What this device has to sign with now: the certificate in
 /// [`config_dir`], held against the issuer keys inka ships and the clock.
 #[must_use]
