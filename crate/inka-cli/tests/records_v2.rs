@@ -10,6 +10,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
+use inka_core::identity::test_issuer;
+use inka_core::record::v2::{Record, RecordFields};
 use predicates::prelude::*;
 use serde_json::Value;
 
@@ -1071,4 +1073,103 @@ fn a_node_no_objective_reaches_takes_no_record() {
         .stdout(predicate::str::contains(
             "no objective reaches it, so it is on neither side and takes no record",
         ));
+}
+
+/// The fields of `record`, to build another from.
+fn fields_of(record: &Record) -> RecordFields {
+    RecordFields {
+        target: record.target().clone(),
+        view_hash: record.view_hash(),
+        side: record.side(),
+        label: record.label(),
+        comment: record.comment().map(str::to_owned),
+        re: record.re(),
+        ancestors: record.ancestors().to_vec(),
+        tags: record.tags().to_vec(),
+        approver: record.approver().to_owned(),
+        timestamp: record.timestamp().clone(),
+        phase: record.phase().to_owned(),
+        until: record.until().map(str::to_owned),
+        policy_hash: record.policy_hash().map(str::to_owned),
+        frontend: record.frontend(),
+        signature: None,
+    }
+}
+
+/// The acceptance of `leaf` by `carol`, signed under a certificate of the
+/// test issuer, which the binary of these tests trusts. Made from an
+/// acceptance `inka review` wrote, whose file is then removed.
+fn signed_accept(dir: &Path) -> Record {
+    accept(dir, "zed", "leaf").success();
+    let written = Record::from_line(&lines(dir, "zed")[0].to_string()).expect("the accept reads");
+    fs::remove_file(dir.join("records/zed.jsonl")).expect("the file is removed");
+    test_issuer::signed(
+        RecordFields {
+            approver: "carol".to_owned(),
+            ..fields_of(&written)
+        },
+        "1001",
+        1,
+    )
+}
+
+/// Writes `record` as the one line of its approver's file.
+fn write_alone(dir: &Path, record: &Record) {
+    fs::write(
+        dir.join(format!("records/{}.jsonl", record.approver())),
+        format!("{}\n", serde_json::to_string(record).expect("JSON")),
+    )
+    .expect("the record writes");
+}
+
+#[test]
+fn a_signed_record_is_verified_on_load_and_counts() {
+    // Arrange
+    let dir = project();
+    write_alone(dir.path(), &signed_accept(dir.path()));
+
+    // Act & Assert: it is read, and counts as the acceptance of `leaf` and
+    // of `twin`, which has the same text.
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(predicate::str::starts_with("established 2/5\n"));
+}
+
+#[test]
+fn a_signed_record_whose_signature_does_not_verify_is_rejected_with_the_file_and_the_line() {
+    // Arrange: the signed accept with a comment added after it was signed.
+    let dir = project();
+    let record = signed_accept(dir.path());
+    let changed = Record::new(RecordFields {
+        comment: Some("added afterwards".to_owned()),
+        signature: record.signature().cloned(),
+        ..fields_of(&record)
+    })
+    .expect("a valid record");
+    write_alone(dir.path(), &changed);
+
+    // Act & Assert: loud, as a malformed line is; nothing is evaluated and
+    // nothing more is recorded into a store that does not read.
+    let rejected = || {
+        predicate::str::contains(
+            "carol.jsonl:1: the signature of the record does not verify: the signature does not \
+             match the record",
+        )
+    };
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stdout("")
+        .stderr(rejected());
+    accept(dir.path(), "bob", "leaf")
+        .failure()
+        .stderr(rejected());
+    assert!(!dir.path().join("records/bob.jsonl").exists());
 }

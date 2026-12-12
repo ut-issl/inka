@@ -1,0 +1,7 @@
+# The issuer keys inka trusts, compiled into every build: one OpenSSH public
+# key per line, past keys kept, so a record certified under a key that has
+# since been replaced still verifies. Lines starting with `#` and blank lines
+# are passed over.
+#
+# None yet: the issuer does not exist yet (#437). Until a key is here, no
+# signed record verifies.

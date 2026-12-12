@@ -115,8 +115,12 @@ fn the_page_names_the_cause_of_a_counterclaim_that_stands() {
     project.accept_all("alice");
 
     // Act
-    let page = serde_json::to_value(wire::page(project.dir.path(), Some("bob")))
-        .expect("a page serializes");
+    let page = serde_json::to_value(wire::page(
+        project.dir.path(),
+        Some("bob"),
+        inka_core::identity::Issuers::shipped(),
+    ))
+    .expect("a page serializes");
 
     // Assert: the counterclaim is standing, with its cause — not sent as
     // failing through nodes below it, of which it has none.
@@ -1113,6 +1117,7 @@ fn apply_through<S: inka_core::storage::Storage>(
         approver,
         phase: "M1",
         frontend: Frontend::Serve,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
     inka_core::recording::apply(
         &reviewer,
@@ -1165,7 +1170,8 @@ fn a_record_that_lands_after_the_store_was_checked_stops_the_operation_and_nothi
     .expect("the hold is placed")
     .remove(0);
     let store = std::path::Path::new("project/records");
-    inka_core::records::load_dir_with(store, &storage).expect("the store is checked");
+    inka_core::records::load_dir_with(store, &storage, inka_core::identity::Issuers::shipped())
+        .expect("the store is checked");
     let checked = Pinned::new(&storage);
 
     // Act: carol releases the hold through the same storage, and then the
@@ -1199,7 +1205,8 @@ fn a_record_that_lands_after_the_store_was_checked_stops_the_operation_and_nothi
     assert_eq!(held(&storage), before);
 
     // Act & Assert: checked again, the same operation is recorded.
-    inka_core::records::load_dir_with(store, &storage).expect("the store is checked");
+    inka_core::records::load_dir_with(store, &storage, inka_core::identity::Issuers::shipped())
+        .expect("the store is checked");
     let written = apply_through(
         &storage,
         &Pinned::new(&storage),
@@ -1260,7 +1267,8 @@ fn the_two_records_of_a_reattachment_are_one_conditional_write() {
 
     // Act: the store is checked, another record lands, and the
     // reattachment is asked for.
-    inka_core::records::load_dir_with(store, &storage).expect("the store is checked");
+    inka_core::records::load_dir_with(store, &storage, inka_core::identity::Issuers::shipped())
+        .expect("the store is checked");
     let checked = Pinned::new(&storage);
     apply_through(&storage, &storage, "dave", acceptance("leaf", None), 2)
         .expect("the approval is recorded");
@@ -1658,6 +1666,7 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
         approver: "alice",
         phase: "M1",
         frontend: Frontend::ReviewArgs,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
     let from_review = recording::apply(
         &reviewer,
@@ -1682,6 +1691,7 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
             decision: DecisionData::Accept { comment: None },
         },
         "2026-12-08T00:00:00Z".parse().expect("a valid timestamp"),
+        inka_core::identity::Issuers::shipped(),
     );
 
     // Assert: the same rule refuses both, in the same words, and neither

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use inka_core::argument::load_argument;
 use inka_core::eval::evaluate;
+use inka_core::identity::Issuers;
 use inka_core::records;
 use inka_core::review::{QueueState, derive_queue};
 use inka_core::wire::{Page, ReviewGroup, Snapshot, Status, page};
@@ -16,7 +17,7 @@ use common::fixture_dir;
 const FIXTURES: [&str; 2] = ["aocs", "dogfood"];
 
 fn snapshot(name: &str) -> Snapshot {
-    match page(&fixture_dir(name), None) {
+    match page(&fixture_dir(name), None, Issuers::shipped()) {
         Page::Argument(snapshot) => snapshot,
         Page::Rejected(rejection) => panic!("fixture `{name}` should present: {rejection:?}"),
     }
@@ -39,8 +40,9 @@ fn the_front_end_fixtures_are_the_pages_of_the_fixture_projects() {
         let path = fixture_file(name);
 
         // Act
-        let mut fresh = serde_json::to_string_pretty(&page(&fixture_dir(name), None))
-            .expect("a page serializes");
+        let mut fresh =
+            serde_json::to_string_pretty(&page(&fixture_dir(name), None, Issuers::shipped()))
+                .expect("a page serializes");
         fresh.push('\n');
 
         // Assert
@@ -74,8 +76,12 @@ fn statuses_agree_with_eval() {
         let dir = fixture_dir(name);
         let argument = load_argument(&dir).expect("the fixture loads");
         let format = argument.view.format;
-        let records =
-            records::load(&records::store_dir(&dir, format), format).expect("the records load");
+        let records = records::load(
+            &records::store_dir(&dir, format),
+            format,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the records load");
         let evaluation = evaluate(
             &argument.view,
             &argument.manifest.phases,
@@ -127,8 +133,12 @@ fn the_queue_agrees_with_review() {
         let dir = fixture_dir(name);
         let argument = load_argument(&dir).expect("the fixture loads");
         let format = argument.view.format;
-        let records =
-            records::load(&records::store_dir(&dir, format), format).expect("the records load");
+        let records = records::load(
+            &records::store_dir(&dir, format),
+            format,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the records load");
         let queue = derive_queue(
             &argument.view,
             &argument.manifest.phases,
@@ -147,7 +157,7 @@ fn the_queue_agrees_with_review() {
         };
 
         // Act
-        let snapshot = match page(&dir, reviewer) {
+        let snapshot = match page(&dir, reviewer, Issuers::shipped()) {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("fixture `{name}` should present: {rejection:?}"),
         };

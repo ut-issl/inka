@@ -110,6 +110,7 @@ fn raise(
         approver,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
     let written = review::apply(
         &reviewer,
@@ -136,6 +137,7 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
         approver,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
     let written = review::apply(
         &reviewer,
@@ -175,7 +177,14 @@ fn page(storage: &InMemory, reviewer: &str) -> serde_json::Value {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let page = review::page(&argument, &store, &reading, Some(reviewer)).expect("the page reads");
+    let page = review::page(
+        &argument,
+        &store,
+        &reading,
+        Some(reviewer),
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the page reads");
     serde_json::to_value(&page.snapshot).expect("a page serializes")
 }
 
@@ -266,6 +275,7 @@ fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_ho
         &records::store_dir(Path::new(PROJECT), argument.view.format),
         argument.view.format,
         &reading_of(&storage),
+        inka_core::identity::Issuers::shipped(),
     ) else {
         panic!("the records read");
     };
@@ -501,6 +511,7 @@ fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hol
         approver: "alice",
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
     storage.put(source(), format!("// edited meanwhile\n{ARGUMENT}"));
     let before = everything(&storage);
@@ -540,6 +551,7 @@ fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_noth
         approver: "alice",
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
     let before = everything(&storage);
 
@@ -576,6 +588,7 @@ fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on()
         approver: "alice",
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
     let before = everything(&storage);
     // What was shown is the hash and the side together.

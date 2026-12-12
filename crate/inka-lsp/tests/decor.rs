@@ -708,6 +708,7 @@ fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defea
                 },
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+            inka_core::identity::Issuers::shipped(),
         );
         assert!(
             matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
@@ -768,6 +769,7 @@ fn decide_v2(root: &Path, approver: &str, target: &str, decision: inka_core::wir
             decision,
         },
         "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+        inka_core::identity::Issuers::shipped(),
     );
     assert!(
         matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
@@ -835,7 +837,7 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
 
     // Act: a release that names the hold, which no command writes yet.
     let store = temp.path().join(records::RECORDS_DIR);
-    let hold = records::load_dir(&store)
+    let hold = records::load_dir(&store, inka_core::identity::Issuers::shipped())
         .expect("the store loads")
         .into_iter()
         .find(|record| record.label() == Label::Hold)
@@ -883,6 +885,96 @@ fn an_unreadable_records_file_is_one_loud_lens() {
     assert_eq!(lenses[0].range, Range::default());
     let title = lens_title(&lenses[0]);
     assert!(title.starts_with("records unreadable:"), "got: {title}");
+
+    client.shutdown();
+}
+
+#[test]
+fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() {
+    use inka_core::record::v2::{Record as RecordV2, RecordFields as FieldsV2};
+
+    // Arrange: a project of format 2 whose one record is the acceptance of
+    // `answer` by carol, signed, with a comment added after it was signed.
+    let temp = tempfile::tempdir().expect("temp dir");
+    std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
+    std::fs::write(
+        temp.path().join("inka.toml"),
+        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
+    )
+    .expect("manifest");
+    let a = temp.path().join("argument/a.inka");
+    std::fs::write(&a, argued("it was never given")).expect("a.inka");
+    decide_v2(
+        temp.path(),
+        "zed",
+        "answer",
+        inka_core::wire::DecisionData::Accept { comment: None },
+    );
+    let zed = temp.path().join("records/zed.jsonl");
+    let unsigned = std::fs::read_to_string(&zed).expect("zed's file");
+    std::fs::remove_file(&zed).expect("the file is removed");
+    let written = RecordV2::from_line(unsigned.trim_end()).expect("the record reads");
+    let fields = FieldsV2 {
+        target: written.target().clone(),
+        view_hash: written.view_hash(),
+        side: written.side(),
+        label: written.label(),
+        comment: None,
+        re: None,
+        ancestors: written.ancestors().to_vec(),
+        tags: written.tags().to_vec(),
+        approver: "carol".to_owned(),
+        timestamp: written.timestamp().clone(),
+        phase: written.phase().to_owned(),
+        until: None,
+        policy_hash: None,
+        frontend: written.frontend(),
+        signature: None,
+    };
+    let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
+    let tampered = RecordV2::new(FieldsV2 {
+        comment: Some("added afterwards".to_owned()),
+        signature: signed.signature().cloned(),
+        ..fields
+    })
+    .expect("a valid record");
+    let carol = temp.path().join("records/carol.jsonl");
+    std::fs::write(
+        &carol,
+        format!("{}\n", serde_json::to_string(&tampered).expect("JSON")),
+    )
+    .expect("carol's file");
+    let client = Client::start();
+    let uri = uri_of(&a);
+
+    // Act & Assert: one file-level notice that names the file and the line,
+    // and no verdict of any node.
+    let lenses = request_lenses(&client, 2, &uri);
+    assert_eq!(lenses.len(), 1);
+    assert_eq!(lenses[0].range, Range::default());
+    let title = lens_title(&lenses[0]);
+    assert!(title.starts_with("records unreadable:"), "got: {title}");
+    assert!(
+        title.contains("carol.jsonl:1: the signature of the record does not verify"),
+        "got: {title}"
+    );
+
+    // Act: the record replaced by a valid unsigned one.
+    std::fs::remove_file(&carol).expect("the file is removed");
+    std::fs::write(&zed, unsigned).expect("zed's file");
+
+    // Assert: a verdict on each block again, in file order: root, leaf,
+    // doubt, answer.
+    let titles: Vec<String> = request_lenses(&client, 3, &uri)
+        .iter()
+        .map(lens_title)
+        .collect();
+    assert_eq!(titles.len(), 4, "{titles:?}");
+    assert!(
+        titles.iter().all(|title| title.starts_with(['✓', '✗'])),
+        "{titles:?}"
+    );
+    assert_eq!(titles[3], "✓ established");
 
     client.shutdown();
 }
@@ -1004,6 +1096,7 @@ fn accept_all(root: &Path, approver: &str) {
                 },
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+            inka_core::identity::Issuers::shipped(),
         );
         assert!(
             matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),

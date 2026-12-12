@@ -342,18 +342,23 @@ impl<'a> Climb<'a> {
 /// whatever the names, so a name that is merely given cannot replace a
 /// judgement of the account that holds it.
 ///
-/// Two signed records are compared by approver name, in the same way, and
-/// key id for now.
-/// What makes them one approver is the provider and the account number in
-/// their certificates, which nothing reads yet; a key id is the nearest
-/// thing a record says by itself, and it errs toward two approvers, so no
-/// judgement is replaced that should have stood.
+/// Two signed records are, when the reviewer name, the provider and the
+/// account number in their verified certificates are all equal
+/// ([`crate::identity::Signer::same_reviewer`]): a name that was freed and
+/// taken by another account is another approver. They are compared as read
+/// when the records were verified, which every record loaded from a store
+/// has been; nothing is copied to compare them. A signed record that has not
+/// been verified is of no approver another record is of, which errs toward
+/// two approvers, so no judgement is replaced that should have stood.
 #[must_use]
 pub fn same_approver(one: &Record, other: &Record) -> bool {
     match (one.signature(), other.signature()) {
         (None, None) => same_name(one.approver(), other.approver()),
         (Some(_), None) | (None, Some(_)) => false,
-        (Some(a), Some(b)) => same_name(one.approver(), other.approver()) && a.key_id == b.key_id,
+        (Some(_), Some(_)) => match (one.signer(), other.signer()) {
+            (Some(a), Some(b)) => a.same_reviewer(b),
+            _ => false,
+        },
     }
 }
 

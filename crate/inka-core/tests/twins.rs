@@ -91,6 +91,7 @@ fn apply(
         approver,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
     let applied = review::apply(
         &reviewer,
@@ -113,8 +114,13 @@ fn uncovered(storage: &InMemory) -> Vec<review::Uncovered> {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let Records::V2(recorded) =
-        records::load_with(&store, argument.view.format, &reading).expect("the store reads");
+    let Records::V2(recorded) = records::load_with(
+        &store,
+        argument.view.format,
+        &reading,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the store reads");
     review::uncovered(&argument.view, &argument.evidence, &recorded)
 }
 
@@ -123,7 +129,14 @@ fn page(storage: &InMemory) -> serde_json::Value {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let page = review::page(&argument, &store, &reading, Some("carol")).expect("the page reads");
+    let page = review::page(
+        &argument,
+        &store,
+        &reading,
+        Some("carol"),
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the page reads");
     serde_json::to_value(&page.snapshot).expect("a page serializes")
 }
 
@@ -512,9 +525,13 @@ fn edited_moved_and_removed() -> String {
 fn the_hold(storage: &InMemory, id: RecordId) -> Record {
     let reading = reading_of(storage);
     let store = records::store_dir(Path::new(PROJECT), inka_core::manifest::Format::V2);
-    let Records::V2(recorded) =
-        records::load_with(&store, inka_core::manifest::Format::V2, &reading)
-            .expect("the store reads");
+    let Records::V2(recorded) = records::load_with(
+        &store,
+        inka_core::manifest::Format::V2,
+        &reading,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the store reads");
     recorded
         .into_iter()
         .find(|record| record.id() == id)

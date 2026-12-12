@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use inka_core::argument::{Argument, load_argument};
 use inka_core::counting::{Current, Placement, climbed, place, same_approver};
 use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
-use inka_core::record::v2::{Frontend, Label, Record, RecordFields, Signature};
+use inka_core::identity::test_issuer;
+use inka_core::record::v2::{Frontend, Label, Record, RecordFields};
 use inka_core::recording::{self, Expected, Operation};
 use inka_core::records::{self, RECORDS_DIR, Records};
 use inka_core::review::{
@@ -118,6 +119,7 @@ impl Project {
             approver,
             phase: "M1",
             frontend: Frontend::Review,
+            issuers: inka_core::identity::Issuers::shipped(),
         };
         recording::apply(
             &reviewer,
@@ -179,6 +181,22 @@ impl Project {
         record
     }
 
+    /// Appends a record built in the test, signed with the device key
+    /// `device` of the GitHub account `account` under a certificate of the
+    /// test issuer for the reviewer the fields name.
+    fn append_signed(&mut self, fields: RecordFields, account: &str, device: u8) -> Record {
+        let record = test_issuer::signed(
+            RecordFields {
+                timestamp: self.now(),
+                ..fields
+            },
+            account,
+            device,
+        );
+        self.write_record(&record);
+        record
+    }
+
     /// A release of `hold` by `approver`.
     fn release(&mut self, approver: &str, hold: &Record) -> Record {
         self.append(RecordFields {
@@ -191,13 +209,19 @@ impl Project {
     }
 
     fn records(&self) -> Vec<Record> {
-        records::load_dir(&self.store()).expect("the store loads")
+        records::load_dir(&self.store(), inka_core::identity::Issuers::shipped())
+            .expect("the store loads")
     }
 
     /// The review queue of `reviewer`.
     fn queue(&self, reviewer: Option<&str>) -> ReviewQueue {
         let argument = self.argument();
-        let records = records::load(&self.store(), argument.view.format).expect("the store loads");
+        let records = records::load(
+            &self.store(),
+            argument.view.format,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the store loads");
         derive_queue(
             &argument.view,
             &argument.manifest.phases,
@@ -235,8 +259,12 @@ impl Project {
     /// The review state the served page gives the node `id` for `reviewer`,
     /// as it is sent.
     fn sent_review(&self, reviewer: &str, id: &str) -> serde_json::Value {
-        let page = serde_json::to_value(inka_core::wire::page(self.dir.path(), Some(reviewer)))
-            .expect("a page serializes");
+        let page = serde_json::to_value(inka_core::wire::page(
+            self.dir.path(),
+            Some(reviewer),
+            inka_core::identity::Issuers::shipped(),
+        ))
+        .expect("a page serializes");
         page["nodes"]
             .as_array()
             .expect("the page lists its nodes")
@@ -270,7 +298,12 @@ impl Project {
 
     fn evaluate(&self) -> Evaluation {
         let argument = self.argument();
-        let records = records::load(&self.store(), argument.view.format).expect("the store loads");
+        let records = records::load(
+            &self.store(),
+            argument.view.format,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the store loads");
         assert!(matches!(records, Records::V2(_)));
         evaluate(
             &argument.view,
@@ -300,7 +333,8 @@ fn fields_of(record: &Record) -> RecordFields {
         until: record.until().map(str::to_owned),
         policy_hash: record.policy_hash().map(str::to_owned),
         frontend: record.frontend(),
-        signature: record.signature(),
+        // Not carried over: a signature is over the fields it was made for.
+        signature: None,
     }
 }
 
@@ -545,30 +579,24 @@ fn one_approver_has_one_judgement_on_a_kind_and_hash_whichever_side_it_was_given
     );
 }
 
-fn signature(key_id: &str) -> Signature {
-    Signature {
-        key_id: key_id.to_owned(),
-        sig: "a-signature".to_owned(),
-        cert: "a-certificate".to_owned(),
-    }
-}
-
 #[test]
 fn an_unsigned_record_under_the_name_of_a_signed_approver_does_not_displace_the_signed_judgement() {
     // Arrange: an accept by `alice`, signed.
     let mut project = Project::new(&twins());
     let written = project.accept("bob", "leaf");
-    let signed = project.append(RecordFields {
-        approver: "alice".to_owned(),
-        signature: Some(signature("SHA256:one")),
-        ..fields_of(&written)
-    });
+    let signed = project.append_signed(
+        RecordFields {
+            approver: "alice".to_owned(),
+            ..fields_of(&written)
+        },
+        "1001",
+        1,
+    );
 
     // Act: someone gives the name `alice` and abstains, unsigned; bob, whose
     // accept was unsigned, abstains too.
     let unsigned = project.append(RecordFields {
         label: Label::Abstain,
-        signature: None,
         ..fields_of(&signed)
     });
     project.append(RecordFields {
@@ -583,37 +611,49 @@ fn an_unsigned_record_under_the_name_of_a_signed_approver_does_not_displace_the_
 }
 
 #[test]
-fn two_signed_records_under_one_name_and_two_keys_are_two_approvers_for_now() {
-    // Arrange: a signed accept under one key.
+fn two_signed_records_under_one_name_and_two_accounts_are_two_approvers() {
+    // Arrange: a signed accept of the account 1001.
     let mut project = Project::new(&twins());
     let written = project.accept("bob", "leaf");
-    let first = project.append(RecordFields {
-        approver: "alice".to_owned(),
-        signature: Some(signature("SHA256:one")),
-        ..fields_of(&written)
-    });
+    let first = project.append_signed(
+        RecordFields {
+            approver: "alice".to_owned(),
+            ..fields_of(&written)
+        },
+        "1001",
+        1,
+    );
     project.append(RecordFields {
         label: Label::Abstain,
         ..fields_of(&written)
     });
 
-    // Act: an abstain under the same name and another key.
-    let second = project.append(RecordFields {
-        label: Label::Abstain,
-        signature: Some(signature("SHA256:two")),
-        ..fields_of(&first)
-    });
+    // Act: an abstain under the same name from another account, as when a
+    // freed login name is taken by someone else.
+    let second = project.append_signed(
+        RecordFields {
+            label: Label::Abstain,
+            ..fields_of(&first)
+        },
+        "2002",
+        2,
+    );
 
-    // Assert: each has a judgement of its own. What tells two signed
-    // approvers apart is to be the account in the certificate; the key id
-    // stands in for it until certificates are read.
+    // Assert: each has a judgement of its own, told apart by the account
+    // number in the certificates, so the earlier accept stands.
     assert!(!same_approver(&first, &second));
     assert_eq!(established(&project.evaluate()), ["leaf", "twin"]);
-    // The same key is the same approver, and its abstain does displace.
-    project.append(RecordFields {
-        label: Label::Abstain,
-        ..fields_of(&first)
-    });
+    // The same account is the same approver, from another device too, and
+    // its abstain does displace.
+    let third = project.append_signed(
+        RecordFields {
+            label: Label::Abstain,
+            ..fields_of(&first)
+        },
+        "1001",
+        3,
+    );
+    assert!(same_approver(&first, &third));
     assert_eq!(established(&project.evaluate()), [] as [&str; 0]);
 }
 
@@ -1788,10 +1828,7 @@ fn a_signed_judgement_under_the_reviewers_name_is_not_the_reviewers_own() {
         approver: "alice".to_owned(),
         ..fields_of(&hold)
     };
-    project.append(RecordFields {
-        signature: Some(signature("SHA256:a-key")),
-        ..abstain.clone()
-    });
+    project.append_signed(abstain.clone(), "1001", 1);
     let declined = |undecided: bool| {
         Some(QueueState::OnHold {
             by: vec!["bob".to_owned()],
@@ -1816,6 +1853,7 @@ fn on_the_page(project: &Project, reviewer: &str, id: &str) -> inka_core::wire::
         &project.store(),
         &storage,
         Some(reviewer),
+        inka_core::identity::Issuers::shipped(),
     )
     .expect("the page reads");
     page.snapshot
@@ -1838,11 +1876,14 @@ fn a_signed_acceptance_under_the_reviewers_name_is_not_shown_as_the_sessions_own
         if signed {
             let accept = project.accept("zed", "leaf");
             fs::remove_file(project.store().join("zed.jsonl")).expect("the file is removed");
-            project.append(RecordFields {
-                approver: "alice".to_owned(),
-                signature: Some(signature("SHA256:a-key")),
-                ..fields_of(&accept)
-            });
+            project.append_signed(
+                RecordFields {
+                    approver: "alice".to_owned(),
+                    ..fields_of(&accept)
+                },
+                "1001",
+                1,
+            );
         } else {
             project.accept("alice", "leaf");
         }
@@ -1913,11 +1954,14 @@ fn a_signed_acceptance_under_the_reviewers_name_does_not_take_the_node_off_their
     ]);
     let accept = project.accept("zed", "leaf");
     fs::remove_file(project.store().join("zed.jsonl")).expect("the file is removed");
-    project.append(RecordFields {
-        approver: "alice".to_owned(),
-        signature: Some(signature("SHA256:a-key")),
-        ..fields_of(&accept)
-    });
+    project.append_signed(
+        RecordFields {
+            approver: "alice".to_owned(),
+            ..fields_of(&accept)
+        },
+        "1001",
+        1,
+    );
     assert_eq!(established(&project.evaluate()), ["leaf"]);
 
     // Assert: the acceptance counts, under the name it carries, and is not
@@ -2052,25 +2096,41 @@ fn a_judgement_written_to_a_store_with_two_files_for_one_approver_is_their_last(
 fn two_names_are_one_approver_only_when_case_is_all_that_differs_and_both_are_signed_or_neither() {
     let mut project = Project::new(&twins());
     let small = project.accept(SMALL, "leaf");
-    let with = |approver: &str, key: Option<&str>| {
-        Record::new(RecordFields {
+    let with = |approver: &str, account: Option<&str>| {
+        let fields = RecordFields {
             approver: approver.to_owned(),
-            signature: key.map(signature),
             ..fields_of(&small)
-        })
-        .expect("a valid record")
+        };
+        match account {
+            Some(account) => test_issuer::signed(fields, account, 1),
+            None => Record::new(fields).expect("a valid record"),
+        }
     };
 
     assert!(same_approver(&small, &with(CAPITAL, None)));
     assert!(same_approver(&small, &with("ALICE@EXAMPLE.COM", None)));
     assert!(!same_approver(&small, &with("alice@example.org", None)));
     assert!(!same_approver(&small, &with("alice2@example.com", None)));
-    // Signed: the name the same way, and the key as it was.
-    let signed = with(SMALL, Some("SHA256:one"));
-    assert!(same_approver(&signed, &with(CAPITAL, Some("SHA256:one"))));
-    assert!(!same_approver(&signed, &with(CAPITAL, Some("SHA256:two"))));
+    // Signed: the name the same way, and the account as well.
+    let signed = with(SMALL, Some("1001"));
+    assert!(same_approver(&signed, &with(CAPITAL, Some("1001"))));
+    assert!(!same_approver(&signed, &with(CAPITAL, Some("2002"))));
+    assert!(!same_approver(
+        &signed,
+        &with("alice@example.org", Some("1001"))
+    ));
     assert!(!same_approver(&signed, &with(CAPITAL, None)));
-    assert!(!same_approver(&small, &with(CAPITAL, Some("SHA256:one"))));
+    assert!(!same_approver(&small, &with(CAPITAL, Some("1001"))));
+    // A signed record that has not been verified is of no approver another
+    // record is of.
+    let unverified = Record::new(RecordFields {
+        approver: SMALL.to_owned(),
+        signature: signed.signature().cloned(),
+        ..fields_of(&small)
+    })
+    .expect("a valid record");
+    assert!(unverified.signer().is_none());
+    assert!(!same_approver(&signed, &unverified));
 }
 
 #[test]
@@ -2152,8 +2212,12 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
         .collect();
     assert_eq!(holders, ["Bob@Example.com", "bob@example.com"]);
     // The page is sent the same names.
-    let page = serde_json::to_string(&inka_core::wire::page(project.dir.path(), Some("carol")))
-        .expect("a page serializes");
+    let page = serde_json::to_string(&inka_core::wire::page(
+        project.dir.path(),
+        Some("carol"),
+        inka_core::identity::Issuers::shipped(),
+    ))
+    .expect("a page serializes");
     assert!(
         page.contains(r#""by":"Bob@Example.com","comment":"not given""#),
         "{page}"
@@ -2229,6 +2293,7 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
             approver,
             phase: "M1",
             frontend: Frontend::Serve,
+            issuers: inka_core::identity::Issuers::shipped(),
         };
         recording::apply(
             &reviewer,
@@ -2260,7 +2325,14 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
     );
 
     // Act: the page, read through that storage.
-    let page = review::page(&argument, &store, &storage, Some("carol")).expect("the page reads");
+    let page = review::page(
+        &argument,
+        &store,
+        &storage,
+        Some("carol"),
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the page reads");
 
     // Assert: the hold and the acceptance it read are the ones in memory.
     let state_of = |id: &str| {
@@ -2291,8 +2363,12 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
 
 /// The page of the project for `reviewer`, as it is sent.
 fn sent_page(project: &Project, reviewer: &str) -> serde_json::Value {
-    serde_json::to_value(inka_core::wire::page(project.dir.path(), Some(reviewer)))
-        .expect("a page serializes")
+    serde_json::to_value(inka_core::wire::page(
+        project.dir.path(),
+        Some(reviewer),
+        inka_core::identity::Issuers::shipped(),
+    ))
+    .expect("a page serializes")
 }
 
 #[test]
@@ -2415,7 +2491,11 @@ fn the_served_page_and_the_queue_show_a_hold_as_a_hold() {
     ]);
 
     // Act
-    let page = wire::page(project.dir.path(), Some("alice"));
+    let page = wire::page(
+        project.dir.path(),
+        Some("alice"),
+        inka_core::identity::Issuers::shipped(),
+    );
     let queue = project.queue(Some("alice"));
 
     // Assert: the page is sent who holds, why and where the hold was

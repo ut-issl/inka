@@ -76,7 +76,11 @@ pub fn run(
         Ok(history) => history,
         Err(outcome) => return Ok(outcome),
     };
-    let records = match records::load(&records::store_dir(project_dir, format), format) {
+    let records = match records::load(
+        &records::store_dir(project_dir, format),
+        format,
+        inka_core::identity::Issuers::shipped(),
+    ) {
         Ok(records) => records,
         Err(error) => return fail(&error.to_string(), err, color),
     };

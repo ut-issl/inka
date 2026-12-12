@@ -162,6 +162,7 @@ impl Project {
             approver,
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,
+            issuers: inka_core::identity::Issuers::shipped(),
         };
         recording::apply(
             &reviewer,
@@ -241,12 +242,18 @@ impl Project {
     }
 
     pub fn records(&self) -> Vec<Record> {
-        records::load_dir(&self.store()).expect("the store loads")
+        records::load_dir(&self.store(), inka_core::identity::Issuers::shipped())
+            .expect("the store loads")
     }
 
     pub fn evaluate(&self) -> Evaluation {
         let argument = self.argument();
-        let records = records::load(&self.store(), argument.view.format).expect("the store loads");
+        let records = records::load(
+            &self.store(),
+            argument.view.format,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the store loads");
         evaluate(
             &argument.view,
             &argument.manifest.phases,
