@@ -1124,6 +1124,7 @@ dependencies = [
  "inka-evidence",
  "insta",
  "jiff",
+ "p256",
  "petgraph",
  "proptest",
  "serde",

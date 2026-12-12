@@ -29,6 +29,8 @@ unicode-normalization.workspace = true
 # Itself with the test issuer, for the integration tests under `tests/`.
 inka-core = { path = ".", features = ["test-issuer"] }
 insta = { workspace = true }
+# A key of another algorithm than ed25519, made from a fixed scalar.
+p256 = { workspace = true }
 proptest = { workspace = true }
 # With a key of another algorithm than ed25519, which a record refuses.
 ssh-key = { workspace = true, features = ["p256"] }

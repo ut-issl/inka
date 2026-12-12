@@ -1055,20 +1055,17 @@ mod tests {
         }
     }
 
-    /// An ECDSA (NIST P-256) key, made by `ssh-keygen` for these tests
-    /// alone: of another algorithm than ed25519.
-    const ECDSA_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
-b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAaAAAABNlY2RzYS
-1zaGEyLW5pc3RwMjU2AAAACG5pc3RwMjU2AAAAQQQpBvPSsCeJol3Fi65fl8jpAVncYF00
-T1vETVnAu9hcVr/DXlh/OTxVfpehUVR46xyvSOrjnxMz6nteosW7vawAAAAAoLc8hBK3PI
-QSAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCkG89KwJ4miXcWL
-rl+XyOkBWdxgXTRPW8RNWcC72FxWv8NeWH85PFV+l6FRVHjrHK9I6uOfEzPqe16ixbu9rA
-AAAAAhAMwLSrCEJbgEyS9BjwB/WWnzyrk1At7fHmmQgcH43cmtAAAAAAECAwQFBgc=
------END OPENSSH PRIVATE KEY-----
-";
-
+    /// An ECDSA (NIST P-256) key, of another algorithm than ed25519, made
+    /// from a fixed scalar.
     fn ecdsa_key() -> PrivateKey {
-        PrivateKey::from_openssh(ECDSA_KEY).expect("an ECDSA key")
+        use p256::elliptic_curve::sec1::ToSec1Point;
+        use ssh_key::private::{EcdsaKeypair, EcdsaPrivateKey};
+        let secret = p256::SecretKey::from_slice(&[0x17; 32]).expect("a valid scalar");
+        let public = secret.public_key().to_sec1_point(false);
+        PrivateKey::from(EcdsaKeypair::NistP256 {
+            public,
+            private: EcdsaPrivateKey::from(secret),
+        })
     }
 
     #[test]
