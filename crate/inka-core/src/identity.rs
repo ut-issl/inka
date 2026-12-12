@@ -229,6 +229,11 @@ pub enum SignatureError {
     #[error("the certificate does not verify under any of the issuer keys inka trusts")]
     UntrustedCertificate,
     #[error(
+        "the record's timestamp {0} cannot be held against the certificate's validity: it is \
+         not an instant inka can compare"
+    )]
+    UnreadableTimestamp(String),
+    #[error(
         "the record's timestamp {timestamp} lies outside the certificate's validity, \
          {valid_after} to {valid_before}"
     )]
@@ -268,8 +273,8 @@ pub enum SignatureError {
 /// - `cert` is an OpenSSH user certificate of an ed25519 key, stored without
 ///   a comment, with no critical option;
 /// - it verifies under one of `issuers`;
-/// - the record's `timestamp` lies within its validity, `valid after`
-///   included and `valid before` not;
+/// - the record's `timestamp` is an instant that can be compared, and lies
+///   within its validity, `valid after` included and `valid before` not;
 /// - its one principal is the record's `approver`, its key id is
 ///   `<provider>:<account number>` with the provider `github` or `google`,
 ///   and it has the extension [`DISPLAY_NAME_EXTENSION`];
@@ -317,15 +322,21 @@ pub fn verify(record: &Record, issuers: &Issuers) -> Result<Option<Signer>, Sign
     {
         return Err(SignatureError::UntrustedCertificate);
     }
-    // A record's timestamp is an instant jiff reads; one before 1970 lies
-    // before every validity.
-    let within = record
+    // A record's timestamp need not be one jiff reads: it may have more
+    // digits of a second than jiff keeps, or lie past jiff's last instant.
+    // Such a record is unsigned or refused here, never placed in a validity.
+    let instant = record
         .timestamp()
         .as_str()
         .parse::<jiff::Timestamp>()
-        .ok()
-        .and_then(|instant| u64::try_from(instant.as_second()).ok())
-        .is_some_and(|second| valid_after <= second && second < valid_before);
+        .map_err(|_| SignatureError::UnreadableTimestamp(record.timestamp().to_string()))?;
+    // One before 1970 lies before every validity, its fraction included:
+    // the whole seconds of `1969-12-31T23:59:59.5Z` are 0, which is not
+    // where it lies. From 1970 on, its whole seconds are within the validity
+    // exactly when it is, since the bounds are whole seconds.
+    let within = instant >= jiff::Timestamp::UNIX_EPOCH
+        && u64::try_from(instant.as_second())
+            .is_ok_and(|second| valid_after <= second && second < valid_before);
     if !within {
         return Err(SignatureError::OutsideValidity {
             timestamp: record.timestamp().to_string(),
@@ -1042,6 +1053,136 @@ mod tests {
                 "{sig}"
             );
         }
+    }
+
+    /// An ECDSA (NIST P-256) key, made by `ssh-keygen` for these tests
+    /// alone: of another algorithm than ed25519.
+    const ECDSA_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAaAAAABNlY2RzYS
+1zaGEyLW5pc3RwMjU2AAAACG5pc3RwMjU2AAAAQQQpBvPSsCeJol3Fi65fl8jpAVncYF00
+T1vETVnAu9hcVr/DXlh/OTxVfpehUVR46xyvSOrjnxMz6nteosW7vawAAAAAoLc8hBK3PI
+QSAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBCkG89KwJ4miXcWL
+rl+XyOkBWdxgXTRPW8RNWcC72FxWv8NeWH85PFV+l6FRVHjrHK9I6uOfEzPqe16ixbu9rA
+AAAAAhAMwLSrCEJbgEyS9BjwB/WWnzyrk1At7fHmmQgcH43cmtAAAAAAECAwQFBgc=
+-----END OPENSSH PRIVATE KEY-----
+";
+
+    fn ecdsa_key() -> PrivateKey {
+        PrivateKey::from_openssh(ECDSA_KEY).expect("an ECDSA key")
+    }
+
+    #[test]
+    fn a_certificate_of_a_key_other_than_ed25519_does_not_verify() {
+        // Arrange: a record signed as `sign` would, but with an ECDSA key
+        // under a certificate of that key from a trusted issuer.
+        let ecdsa = ecdsa_key();
+        let certificate = grant().issue(ecdsa.public_key(), &test_issuer::current());
+        let bytes = signed().canonical_bytes();
+        let sig = ecdsa
+            .sign(NAMESPACE, HashAlg::Sha512, &bytes)
+            .expect("signs")
+            .encode_vec()
+            .expect("encodes");
+        let record = with_signature(&signed(), |signature| {
+            signature.key_id = ecdsa.fingerprint(HashAlg::Sha256).to_string();
+            signature.sig = Base64::encode_string(&sig);
+            signature.cert = certificate.to_openssh().expect("a line");
+        });
+
+        // Assert
+        assert_eq!(
+            error(&record),
+            SignatureError::NotEd25519("ecdsa-sha2-nistp256".to_owned())
+        );
+    }
+
+    #[test]
+    fn signing_with_a_key_other_than_ed25519_is_refused() {
+        let ecdsa = ecdsa_key();
+        let certificate = grant().issue(ecdsa.public_key(), &test_issuer::current());
+
+        assert!(matches!(
+            sign(fields(), &ecdsa, &certificate),
+            Err(SignError::NotEd25519)
+        ));
+    }
+
+    #[test]
+    fn a_signature_with_bytes_after_the_sshsig_blob_does_not_verify() {
+        // Arrange: a signature that verifies, with one byte appended.
+        let original = signed();
+        let mut blob =
+            Base64::decode_vec(&original.signature().expect("signed").sig).expect("base64");
+        blob.push(0);
+        let record = with_signature(&original, |signature| {
+            signature.sig = Base64::encode_string(&blob);
+        });
+
+        // Assert
+        assert!(
+            matches!(error(&record), SignatureError::UnreadableSignature(_)),
+            "{}",
+            error(&record)
+        );
+    }
+
+    /// The record of [`fields`] at `timestamp`, signed under a certificate
+    /// valid from the start of 1970 to the end of time.
+    fn signed_at(timestamp: &str) -> Record {
+        let certificate = Grant {
+            valid_after: 0,
+            valid_before: u64::MAX,
+            ..grant()
+        }
+        .issue(key().public_key(), &test_issuer::current());
+        sign(
+            RecordFields {
+                timestamp: timestamp.parse().expect("a valid timestamp"),
+                ..fields()
+            },
+            &key(),
+            &certificate,
+        )
+        .expect("the record signs")
+    }
+
+    #[test]
+    fn a_timestamp_before_1970_lies_before_a_validity_from_1970_whatever_its_fraction() {
+        for timestamp in ["1969-12-31T23:59:59.5Z", "1969-12-31T23:59:59Z"] {
+            assert!(
+                matches!(
+                    error(&signed_at(timestamp)),
+                    SignatureError::OutsideValidity { .. }
+                ),
+                "{timestamp}"
+            );
+        }
+        assert!(
+            verify(
+                &signed_at("1970-01-01T00:00:00.5Z"),
+                &test_issuer::issuers()
+            )
+            .is_ok()
+        );
+        assert!(verify(&signed_at("1970-01-01T00:00:00Z"), &test_issuer::issuers()).is_ok());
+    }
+
+    #[test]
+    fn a_timestamp_that_cannot_be_compared_is_said_so() {
+        // A record keeps a timestamp with more digits of a second than an
+        // instant has, or one past the last instant that can be compared.
+        for timestamp in ["2026-12-07T08:30:00.1234567890Z", "9999-12-31T23:59:59Z"] {
+            assert_eq!(
+                error(&signed_at(timestamp)),
+                SignatureError::UnreadableTimestamp(timestamp.to_owned()),
+                "{timestamp}"
+            );
+        }
+        assert_eq!(
+            SignatureError::UnreadableTimestamp("9999-12-31T23:59:59Z".to_owned()).to_string(),
+            "the record's timestamp 9999-12-31T23:59:59Z cannot be held against the \
+             certificate's validity: it is not an instant inka can compare"
+        );
     }
 
     #[test]
