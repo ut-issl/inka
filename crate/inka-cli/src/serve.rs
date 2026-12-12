@@ -281,6 +281,14 @@ impl Recording {
         })
     }
 
+    /// Who the session is, as its records are told apart.
+    fn reviewing(&self) -> inka_core::counting::Reviewing<'_> {
+        match &self.device {
+            Some(device) => inka_core::counting::Reviewing::signed(device.signer()),
+            None => inka_core::counting::Reviewing::unsigned(&self.approver),
+        }
+    }
+
     fn session(&self) -> ReviewerSession {
         ReviewerSession {
             approver: self.approver.clone(),
@@ -514,11 +522,10 @@ fn routes(app: App, assets: Assets) -> Router {
 /// changed by the next request.
 async fn page(State(app): State<App>) -> Response {
     let read = move || {
-        let reviewer = app
-            .recording
-            .as_deref()
-            .map(|recording| &*recording.approver);
-        wire::page(
+        // A server that signs owns the signed records of its certificate's
+        // reviewer, as its records are told apart.
+        let reviewer = app.recording.as_deref().map(Recording::reviewing);
+        wire::page_for(
             &app.project_dir,
             reviewer,
             inka_core::identity::Issuers::shipped(),
@@ -1121,24 +1128,9 @@ mod tests {
 
     #[tokio::test]
     async fn a_decision_on_a_server_with_a_device_is_signed_by_it() {
-        // Arrange: iwata's device, with a certificate valid at any time.
-        let key = inka_core::identity::test_issuer::device_key(4);
-        let certificate = inka_core::identity::test_issuer::Grant {
-            reviewer: "iwata",
-            provider: inka_core::identity::Provider::GitHub,
-            account: "1001",
-            display_name: "Iwata Satoru",
-            valid_after: 0,
-            valid_before: u64::MAX,
-        }
-        .issue(
-            key.public_key(),
-            &inka_core::identity::test_issuer::current(),
-        );
-        let device = Device::new(key, certificate, inka_core::identity::Issuers::shipped(), 0)
-            .expect("the device signs");
+        // Arrange
         let dir = project();
-        let app = recording_signed("iwata", Some(device), dir.path());
+        let app = recording_signed("iwata", Some(iwata_s_device()), dir.path());
         let hash = hash_of(app.clone(), "leaf").await;
 
         // Act
@@ -1163,6 +1155,105 @@ mod tests {
             record.signer().map(inka_core::identity::Signer::reviewer),
             Some("iwata")
         );
+    }
+
+    /// iwata's device, with a certificate valid at any time.
+    fn iwata_s_device() -> Device {
+        let key = inka_core::identity::test_issuer::device_key(4);
+        let certificate = inka_core::identity::test_issuer::Grant {
+            reviewer: "iwata",
+            provider: inka_core::identity::Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: 0,
+            valid_before: u64::MAX,
+        }
+        .issue(
+            key.public_key(),
+            &inka_core::identity::test_issuer::current(),
+        );
+        Device::new(key, certificate, inka_core::identity::Issuers::shipped(), 0)
+            .expect("the device signs")
+    }
+
+    /// The page a server signing with iwata's device sends.
+    async fn signed_page(dir: &Path) -> serde_json::Value {
+        let page = send(
+            recording_signed("iwata", Some(iwata_s_device()), dir),
+            Method::GET,
+            PAGE_PATH,
+            &[("host", HOST)],
+            None,
+        )
+        .await;
+        serde_json::from_str(&body_of(page).await).expect("the page is JSON")
+    }
+
+    /// Posts `decision` on `target` to a server signing with iwata's device.
+    async fn decide_signed(
+        dir: &Path,
+        target: Option<&str>,
+        decision: serde_json::Value,
+    ) -> serde_json::Value {
+        let page = signed_page(dir).await;
+        let view_hash = target.map(|id| node_of(&page, id)["view_hash"].clone());
+        let side = target.map(|id| node_of(&page, id)["side"].clone());
+        let body = serde_json::json!({
+            "target": target,
+            "view_hash": view_hash,
+            "side": side,
+            "decision": decision,
+        })
+        .to_string();
+        let response = send(
+            recording_signed("iwata", Some(iwata_s_device()), dir),
+            Method::POST,
+            DECISIONS_PATH,
+            &OWN_PAGE,
+            Some(&body),
+        )
+        .await;
+        serde_json::from_str(&body_of(response).await).expect("the answer is JSON")
+    }
+
+    #[tokio::test]
+    async fn a_signing_server_reads_its_own_signed_acceptance_and_abstain_as_its_own() {
+        // Arrange
+        let dir = project_of_format_2();
+
+        // Act: iwata's signing server accepts `answer`; sato holds `leaf`,
+        // and iwata's server abstains on that hold.
+        let accept = serde_json::json!({"label": "accept", "comment": null});
+        assert_eq!(
+            decide_signed(dir.path(), Some("answer"), accept).await["outcome"],
+            "recorded"
+        );
+        let hold = serde_json::json!({"label": "hold", "comment": "not given at all"});
+        let placed = decide_as("sato", dir.path(), Some("leaf"), hold).await;
+        assert_eq!(placed["outcome"], "recorded", "{placed}");
+        let id = placed["records"][0].clone();
+        let on_hold = serde_json::json!({"label": "abstain", "comment": null, "hold": id});
+        assert_eq!(
+            decide_signed(dir.path(), None, on_hold).await["outcome"],
+            "recorded"
+        );
+
+        // Assert: the page read again gives the acceptance as iwata's own,
+        // not as one of others, and the hold as dealt with.
+        let page = signed_page(dir.path()).await;
+        let answer = node_of(&page, "answer");
+        assert_eq!(answer["own"]["label"], "accept", "{answer}");
+        assert_eq!(answer["review"], serde_json::Value::Null, "{answer}");
+        let leaf = node_of(&page, "leaf");
+        assert_eq!(
+            leaf["review"],
+            serde_json::json!({"state": "on_hold", "by": ["sato"], "undecided": false})
+        );
+        assert_eq!(leaf["holds"][0]["abstained"], true, "{leaf}");
+        // Both records are signed.
+        for record in records_of(dir.path(), "iwata") {
+            assert!(record.get("sig").is_some(), "{record}");
+        }
     }
 
     /// A project of format 2: a root with a supporter and a counterclaim

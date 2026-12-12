@@ -314,11 +314,11 @@ fn one_of(digits: &str, holds: &[Named<'_>]) -> Result<RecordId, String> {
 /// when the page does not evaluate, which stops no release.
 fn in_force_on(context: &Reviewer<'_>, argument: &Argument, id: RecordId) -> Vec<String> {
     let id = id.to_string();
-    core_review::page(
+    core_review::page_for(
         argument,
         context.records_dir,
         context.storage,
-        Some(context.approver),
+        Some(context.reviewing()),
         context.issuers,
     )
     .map(|page| {

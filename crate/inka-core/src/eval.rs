@@ -100,11 +100,10 @@ pub(crate) enum Standing {
     Satisfied {
         /// Whose acceptances count, sorted and deduplicated.
         approvers: Vec<String>,
-        /// Those of them a review session can be: the approvers of the
-        /// counted acceptances that are not signed. A session names its
-        /// approver without a signature, and a signed record under the same
-        /// name is another approver's.
-        sessions: Vec<String>,
+        /// Who gave each counted acceptance, as a review session is told
+        /// apart: by name for an unsigned one, by its certificate for a
+        /// signed one.
+        acceptors: Vec<crate::counting::Acceptor>,
     },
     /// A judgement against the node is in force: a hold.
     Stopped {

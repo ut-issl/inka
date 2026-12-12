@@ -28,6 +28,7 @@ use crate::eval::{BlameReason, EvalError, HoldStanding, PhaseOrder, Standing, ex
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
+use crate::identity::Signer;
 use crate::record::v2::{Label, Record, RecordId, same_name};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -362,28 +363,91 @@ pub fn same_approver(one: &Record, other: &Record) -> bool {
     }
 }
 
-/// Whether a record can be that of a review session, which names its
-/// approver and signs nothing: an unsigned record. A signed record and an
-/// unsigned one are never of the same approver (see [`same_approver`]), so a
-/// signed record is not a session's own, whatever name it carries.
-fn of_a_session(record: &Record) -> bool {
-    record.signature().is_none()
+/// Who a review session is: the name it records under, and, when it signs
+/// what it records, who signs.
+///
+/// A record is the session's own by the rule of [`same_approver`]: an
+/// unsigned session owns the unsigned records under its name, and a signed
+/// one the signed records whose certificate names the same reviewer, the
+/// same provider and the same account. A signed record is never an unsigned
+/// session's, nor an unsigned one a signed session's, whatever the names.
+#[derive(Debug, Clone, Copy)]
+pub struct Reviewing<'a> {
+    name: &'a str,
+    signer: Option<&'a Signer>,
 }
 
-/// Whether a session under the name `reviewer` has abstained on the hold
-/// `hold`: said that it does not judge whether the hold should be released.
-/// The review does not ask it about that hold again.
+impl<'a> Reviewing<'a> {
+    /// A session that records unsigned under `name`.
+    #[must_use]
+    pub fn unsigned(name: &'a str) -> Self {
+        Self { name, signer: None }
+    }
+
+    /// A session that signs what it records, as `signer`, under its
+    /// reviewer name.
+    #[must_use]
+    pub fn signed(signer: &'a Signer) -> Self {
+        Self {
+            name: signer.reviewer(),
+            signer: Some(signer),
+        }
+    }
+
+    /// The name the session records under.
+    #[must_use]
+    pub fn name(&self) -> &'a str {
+        self.name
+    }
+
+    /// Whether `record` is the session's own.
+    #[must_use]
+    pub fn owns(&self, record: &Record) -> bool {
+        self.is(
+            record.approver(),
+            record.signature().is_some(),
+            record.signer(),
+        )
+    }
+
+    /// Whether the approver `name`, signed or not, and when signed by
+    /// `verified` as its certificate was verified, is this session. A signed record that has not
+    /// been verified is no session's.
+    fn is(&self, name: &str, signed: bool, verified: Option<&Signer>) -> bool {
+        match self.signer {
+            None => !signed && same_name(name, self.name),
+            Some(own) => signed && verified.is_some_and(|other| other.same_reviewer(own)),
+        }
+    }
+}
+
+/// Who gave an acceptance that counts, as a session is told apart by
+/// ([`Reviewing`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Acceptor {
+    name: String,
+    signed: bool,
+    signer: Option<Signer>,
+}
+
+impl Acceptor {
+    /// Whether the session `reviewer` gave this acceptance.
+    pub(crate) fn is(&self, reviewer: Reviewing<'_>) -> bool {
+        reviewer.is(&self.name, self.signed, self.signer.as_ref())
+    }
+}
+
+/// Whether the session `reviewer` has abstained on the hold `hold`: said
+/// that it does not judge whether the hold should be released. The review
+/// does not ask it about that hold again.
 #[must_use]
-pub fn abstained_on(records: &[Record], hold: RecordId, reviewer: &str) -> bool {
+pub fn abstained_on(records: &[Record], hold: RecordId, reviewer: Reviewing<'_>) -> bool {
     records.iter().any(|record| {
-        record.label() == Label::Abstain
-            && record.re() == Some(hold)
-            && of_a_session(record)
-            && same_name(record.approver(), reviewer)
+        record.label() == Label::Abstain && record.re() == Some(hold) && reviewer.owns(record)
     })
 }
 
-/// The judgement a session under the name `reviewer` has on the text of
+/// The judgement the session `reviewer` has on the text of
 /// `kind` that hashes to `hash`, on a node that is on `side`: the last one
 /// it recorded on that text, in the order of `records`.
 ///
@@ -400,12 +464,11 @@ pub fn own_judgement<'r>(
     kind: Mode,
     hash: ViewHash,
     side: Option<Side>,
-    reviewer: &str,
+    reviewer: Reviewing<'_>,
 ) -> Option<&'r Record> {
     let last = records.iter().rev().find(|record| {
         is_judgement(record)
-            && of_a_session(record)
-            && same_name(record.approver(), reviewer)
+            && reviewer.owns(record)
             && record.target().kind() == kind
             && record.view_hash() == hash
     })?;
@@ -417,8 +480,8 @@ pub fn own_judgement<'r>(
     fits.then_some(last)
 }
 
-/// The last acceptance — an accept or a resolved — a session under the name
-/// `reviewer` has recorded on the node `id` of `kind` when its text was not
+/// The last acceptance — an accept or a resolved — the session `reviewer`
+/// has recorded on the node `id` of `kind` when its text was not
 /// the one that hashes to `hash`: what they agreed to before it changed.
 #[must_use]
 pub fn accepted_before<'r>(
@@ -426,12 +489,11 @@ pub fn accepted_before<'r>(
     kind: Mode,
     id: &str,
     hash: ViewHash,
-    reviewer: &str,
+    reviewer: Reviewing<'_>,
 ) -> Option<&'r Record> {
     records.iter().rev().find(|record| {
         matches!(record.label(), Label::Accept | Label::Resolved)
-            && of_a_session(record)
-            && same_name(record.approver(), reviewer)
+            && reviewer.owns(record)
             && record.target().kind() == kind
             && record.target().id() == id
             && record.view_hash() != hash
@@ -619,12 +681,14 @@ impl Counting<'_> {
         if !acceptances.is_empty() {
             return Ok(Standing::Satisfied {
                 approvers: names(acceptances.iter().copied()),
-                sessions: names(
-                    acceptances
-                        .iter()
-                        .copied()
-                        .filter(|record| of_a_session(record)),
-                ),
+                acceptors: acceptances
+                    .iter()
+                    .map(|record| Acceptor {
+                        name: record.approver().to_owned(),
+                        signed: record.signature().is_some(),
+                        signer: record.signer().cloned(),
+                    })
+                    .collect(),
             });
         }
 
@@ -659,7 +723,7 @@ impl Counting<'_> {
     /// Whether a hold is in force on `node` that `reviewer` has yet to deal
     /// with: one they have not abstained on. A hold that was released is in
     /// force nowhere.
-    pub(crate) fn holds_to_deal_with(&self, node: &ViewNode, reviewer: &str) -> bool {
+    pub(crate) fn holds_to_deal_with(&self, node: &ViewNode, reviewer: Reviewing<'_>) -> bool {
         self.holds_on(node)
             .any(|hold| !abstained_on(self.records, hold.id(), reviewer))
     }

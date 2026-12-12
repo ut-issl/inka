@@ -24,6 +24,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
+use crate::counting::Reviewing;
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
 use crate::hash::{StoredEntry, StoredView, ViewHash};
@@ -1034,6 +1035,13 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), Strin
 /// does not order — is the content of a [`Page::Rejected`].
 #[must_use]
 pub fn page(project_dir: &Path, reviewer: Option<&str>, issuers: &Issuers) -> Page {
+    page_for(project_dir, reviewer.map(Reviewing::unsigned), issuers)
+}
+
+/// [`page`] for a session told apart as [`Reviewing`] says: one that signs
+/// what it records sees its own signed judgements as its own.
+#[must_use]
+pub fn page_for(project_dir: &Path, reviewer: Option<Reviewing<'_>>, issuers: &Issuers) -> Page {
     let argument = match load_argument(project_dir) {
         Ok(argument) => argument,
         Err(Rejected {
@@ -1047,7 +1055,7 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>, issuers: &Issuers) -> Pa
         }
     };
     let store = records::store_dir(project_dir, argument.view.format);
-    match review::page(&argument, &store, &DiskText, reviewer, issuers) {
+    match review::page_for(&argument, &store, &DiskText, reviewer, issuers) {
         Ok(page) => Page::Argument(page.snapshot),
         Err(error) => rejected(&argument, &error.to_string()),
     }

@@ -5,6 +5,7 @@
 
 use std::fs;
 
+use inka_core::counting::Reviewing;
 use inka_core::graph::Side;
 use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider, SignatureError};
@@ -1819,4 +1820,96 @@ fn a_device_signs_only_under_its_reviewer_and_within_its_validity() {
 
     // Nothing was written.
     assert_eq!(project.records().len(), 0);
+}
+
+/// The node `id` as the page of the session `reviewer` gives it.
+fn as_seen_by(project: &Project, reviewer: Reviewing<'_>, id: &str) -> wire::NodeData {
+    let storage = inka_core::storage::WorkingTree::new(project.dir.path());
+    let page = inka_core::review::page_for(
+        &project.argument(),
+        &project.store(),
+        &storage,
+        Some(reviewer),
+        Issuers::shipped(),
+    )
+    .expect("the page reads");
+    page.snapshot
+        .nodes
+        .into_iter()
+        .find(|node| node.id == id)
+        .unwrap_or_else(|| panic!("`{id}` is on the page"))
+}
+
+#[test]
+fn a_signed_session_reads_its_own_signed_acceptance_as_its_own() {
+    // Arrange: iwata's signed session accepts `answer`.
+    let mut project = Project::new(&argument());
+    let device = iwata_s_device();
+    project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            acceptance("answer", None),
+            at("2026-12-07T08:30:00Z"),
+        )
+        .expect("the acceptance records");
+
+    // Act: the page is read again, for the signed session and for an
+    // unsigned one under the same name.
+    let signed = as_seen_by(&project, Reviewing::signed(device.signer()), "answer");
+    let unsigned = as_seen_by(&project, Reviewing::unsigned("iwata"), "answer");
+
+    // Assert: the signed session's own, not asked again; the unsigned
+    // session is someone else, as the rule of the same reviewer says.
+    assert_eq!(
+        signed.own.as_ref().map(|own| own.label),
+        Some(Label::Accept)
+    );
+    assert_eq!(signed.review, None);
+    assert_eq!(unsigned.own, None);
+    assert!(matches!(
+        unsigned.review,
+        Some(wire::ReviewState::AcceptedByOthers { .. })
+    ));
+}
+
+#[test]
+fn a_signed_session_reads_its_own_signed_abstain_on_a_hold_as_dealt_with() {
+    // Arrange: bob holds `answer`, and iwata's signed session abstains on
+    // that hold.
+    let mut project = Project::new(&argument());
+    let held = project.hold("bob", "answer", "is it?");
+    let device = iwata_s_device();
+    project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            Operation::AbstainOnHold {
+                hold: held.id(),
+                comment: None,
+            },
+            at("2026-12-07T08:30:00Z"),
+        )
+        .expect("the abstain records");
+
+    // Act
+    let signed = as_seen_by(&project, Reviewing::signed(device.signer()), "answer");
+    let unsigned = as_seen_by(&project, Reviewing::unsigned("iwata"), "answer");
+
+    // Assert: dealt with for the signed session; not for an unsigned one.
+    assert_eq!(
+        signed.review,
+        Some(wire::ReviewState::OnHold {
+            by: vec!["bob".to_owned()],
+            undecided: false,
+        })
+    );
+    assert!(signed.holds.iter().all(|hold| hold.abstained));
+    assert_eq!(
+        unsigned.review,
+        Some(wire::ReviewState::OnHold {
+            by: vec!["bob".to_owned()],
+            undecided: true,
+        })
+    );
 }
