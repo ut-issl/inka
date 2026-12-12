@@ -5,6 +5,102 @@ Each `## v<version>` section becomes the body of its GitHub Release, and `CHANGE
 GitHub Releases keep line breaks, so write one sentence per line.
 See [RELEASING.md](RELEASING.md) for how a release is cut.
 
+## v0.0.11
+
+This release makes format 2 the only format.
+Every project is read as format 2, and format 1 and `children:` are no longer read.
+An existing project of format 1 has to move before this version can read it.
+[Migrating to format 2](https://www.space.t.u-tokyo.ac.jp/inka/migrating-to-format-2/) gives the steps.
+A project that names its `inka-version` in `inka.toml` keeps working with that version.
+The release also brings the review of format 2 to the browser and checks the records against the git history.
+It says "acceptance" where format 1 said "approval".
+
+### Breaking changes
+
+- A project without a `format` key is of format 2, and `inka init` writes `format = 2`.
+  The warning that format 2 is experimental is gone.
+- `format = 1` is an error, and the project does not load.
+  To move a project, write `supporters:` where the argument says `children:`, make the records again under `records/`
+  with `inka review`, and write `format = 2` in `inka.toml`.
+  The records under `approvals/` are not read, and inka says nothing about the directory.
+- `children:` is a parse error: `` `children:` is no longer read: write `supporters:` ``.
+  `inka fmt` cannot rewrite a file that does not parse, so the list has to be renamed by hand.
+- `--approve`, `--decline` and `--key-id` are gone from `inka review`, and `--key-id` from `inka serve`.
+  An accept is recorded with `--accept`, a resolved with `--resolved`, and a hold with `--hold`.
+- The word "approval" is gone from what inka prints and sends; an accept or a resolved is an acceptance.
+  - In the output: `no acceptance covers the current content`, `changed since accepted: X accepted an earlier version`,
+    `acceptances no longer count: …`, and the queue groups Not accepted, Changed since accepted and Accepted by others.
+  - In `inka eval --json` and the page: the blame causes `missing_acceptance` and `changed_since_accepted` (with the
+    field `by`), the review states and groups `not_accepted`, `changed_since_accepted` and `accepted_by_others` (with
+    the field `by`), and the node fields `accepted_before` and `changed_since_accepted`.
+  - The labels of a decision request are those of format 2: `accept` on the pro side, `resolved` on the con side, and
+    `hold`.
+    A label that is not the one of the side stated is refused, and nothing is written.
+- The page and the decision response have the one shape of format 2.
+  The fields format 1 left out are always sent: `unregistered`, `uncovered`, `failing_holds` and `deadlines` on the
+  page, `side` and `holds` on a node, `defeaters` in a local view, and `records` in a `recorded` answer.
+  The declined state and group are gone.
+- A blocked target gives every reason it is blocked for: its review state has `reasons`, a list, in place of `reason`.
+- `inka export --json` names the list `supporters`.
+- In `inka-core`, the format-1 code is removed: the v1 hash and record, the `approvals` module, `review::decide`, and
+  the counting of v1 records.
+  `eval::evaluate` and `review::derive_queue` are the functions of format 2, and `Reviewer::approvals_dir` is
+  `Reviewer::records_dir`.
+  `enum Format` keeps the one variant `V2`.
+
+### The records and the git history
+
+- `inka eval` checks the records against the git history before it reads them.
+  Every line a parent commit of HEAD has in `records/<reviewer>.jsonl` must be in HEAD, every line HEAD has must be in
+  the working tree, and a stored view under `records/views/` must keep its bytes.
+  Each line that is missing is an error, and the command exits with 1.
+  When the history cannot be read, a warning says why and the evaluation goes on.
+  `inka eval --json` gives `history_check`, `"made"` or `"not made"`.
+- `inka eval --since <commit>` checks every commit after `<commit>` up to HEAD the same way, which is what CI runs over
+  the commits of a pull request.
+  `--json` then gives `history_range`.
+  The READMEs show the CI step.
+- `inka init` writes a `.gitattributes` that keeps git from converting the line endings of the records.
+  `inka fmt` gives the records LF line endings, and `inka eval` says so when the only difference it finds is one of line
+  endings.
+- A rename by the language server rewrites no record and loses no acceptance or hold; tests now hold it to that.
+
+### Review in the browser
+
+- `inka serve` reviews a target in the order `inka review` does, with the words of each situation.
+  Holds that fail the overall result come first, and each takes Release hold, Reattach hold or Abstain.
+  An accept or a resolved waits until every hold in force on the target has been taken, and is recorded only when none
+  is left.
+- The browser shows what changed since you accepted a node, line by line, and what a release leaves on a defeater.
+- Sides have colours of their own, an edge to a defeater is dashed and labelled `defeater`, and a defeater that stands
+  and one that is resolved each have a word, a symbol and a shading.
+- Raise defeater, Answer defeater and Turn into defeater are offered in the browser, through the same write as `inka
+  review`.
+  The text of a defeater is previewed as the local view will render it.
+- Below 720 CSS pixels the review is one column, the queue is a drawer, and the operations of the step on screen stay at
+  the bottom edge.
+
+### Holds and binds
+
+- A bind whose evidence is not imported has a view hash, made from its reference, and takes records.
+  A counterclaim of that kind no longer has to be written as a `fiat`.
+  It takes a hold and an abstain, and on the con side the new label `dismiss`, which needs a comment and defeats it
+  while no hold is in force on it.
+  Once the evidence is imported, the bind has another hash and stands or falls on its evidence.
+- A project that imports no test evidence is told apart from evidence that lacks a test: `the project imports no test
+  evidence: nothing provides <test-id>`.
+- A hold now covers every node that lists a node it stands on.
+  When a node comes to share the text of a hold, or a held node whose text changed is moved under another lister, a
+  review session or a recording `inka serve` writes a hold that covers the new place.
+  `inka check` reports a place that no session can cover, because the text the hold was placed on is not stored.
+
+### Fixes
+
+- The write of a review operation is conditional on every file the operation read for its own view.
+  A file that reads otherwise after the operation checked the project than before stops the write.
+- On Unix, a file that a write to a working tree replaces keeps its group.
+  When the group cannot be kept, nothing is written.
+
 ## v0.0.10
 
 This release brings format 2 to the command line, as an opt-in.
