@@ -104,7 +104,8 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 - The device key and its certificate (`spec.md`, Identity) are two files in inka's configuration directory:
   `device_ed25519`, an OpenSSH private key without a passphrase, and `device_ed25519-cert.pub`, its OpenSSH
-  certificate. The directory is `~/.config/inka/` on Linux (`$XDG_CONFIG_HOME/inka/` when that is set),
+  certificate. The directory is `~/.config/inka/` on Linux (`$XDG_CONFIG_HOME/inka/` when `XDG_CONFIG_HOME`
+  is an absolute path; a relative one is ignored),
   `~/Library/Application Support/inka/` on macOS and `%APPDATA%\inka\` on Windows; the environment variable
   `INKA_CONFIG_DIR` names another. `inka auth` puts them there; `inka review` and `inka serve` only read them.
 - A certificate is valid when it certifies the key beside it, verifies under an issuer key inka ships, has the

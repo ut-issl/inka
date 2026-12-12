@@ -597,9 +597,11 @@ the key on the device, sign records with that key.
   existing SSH key can be named instead. The private key never leaves the
   device. The key is the file `device_ed25519`, without a passphrase, and its
   certificate the file `device_ed25519-cert.pub`, both in inka's
-  configuration directory: `~/.config/inka/` on Linux, `~/Library/Application
-  Support/inka/` on macOS, `%APPDATA%\inka\` on Windows, or the directory
-  the environment variable `INKA_CONFIG_DIR` names.
+  configuration directory: `~/.config/inka/` on Linux, or
+  `$XDG_CONFIG_HOME/inka/` when `XDG_CONFIG_HOME` is set to an absolute path
+  (a relative one is ignored), `~/Library/Application Support/inka/` on
+  macOS, `%APPDATA%\inka\` on Windows, or the directory the environment
+  variable `INKA_CONFIG_DIR` names.
 - Recording with a certificate. With a valid certificate on the device, the
   reviewer is the certificate's: `--as` may only repeat its name, and another
   name is refused; `inka review` and `inka serve` started without `--as`

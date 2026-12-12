@@ -464,7 +464,8 @@ fiat <id> {
 - 端末の鍵。端末に署名の鍵がないとき、inka はその端末で鍵を生成する。すでにある SSH の鍵を
   指定することもできる。秘密鍵は端末の外に送られない。鍵はパスフレーズのないファイル
   `device_ed25519`、証明書はファイル `device_ed25519-cert.pub` で、どちらも inka の設定ディレクトリに
-  ある。設定ディレクトリは、Linux では `~/.config/inka/`、macOS では `~/Library/Application Support/inka/`、
+  ある。設定ディレクトリは、Linux では `~/.config/inka/`(`XDG_CONFIG_HOME` が絶対パスなら
+  `$XDG_CONFIG_HOME/inka/` で、相対パスは無視する)、macOS では `~/Library/Application Support/inka/`、
   Windows では `%APPDATA%\inka\`、または環境変数 `INKA_CONFIG_DIR` が指定するディレクトリである。
 - 証明書があるときの記録。端末に有効な証明書があるとき、レビューする人は証明書のものである。`--as` は
   その名前を繰り返せるだけで、別の名前は拒否する。`--as` なしで起動した `inka review` と `inka serve` は
