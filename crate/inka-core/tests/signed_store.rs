@@ -93,6 +93,7 @@ fn apply(
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
         issuers,
+        device: None,
     };
     let written = review::apply(
         &reviewer,
@@ -271,6 +272,7 @@ fn send(storage: &InMemory, issuers: &Issuers) -> (DecisionResponse, InMemory) {
         },
         instant(4),
         issuers,
+        None,
     );
     (response, reading)
 }
