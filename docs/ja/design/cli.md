@@ -649,6 +649,53 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   それまであったコミットがもうないので、それらが持っていたものは何とも比べない。これはホスティング
   サービスのブランチ保護に任せる。
 
+## 鍵で署名されたレコード
+
+鍵を停止しても、その鍵が署名したレコードは無効にならない。それらを一覧し、人が決める(`spec.md` の
+「本人確認」)。`inka eval --signed-by <fingerprint>` は、評価の代わりにそれらを一覧し、0 で終了する。
+
+```text
+3 records signed by SHA256:nThbg6…
+  2026-12-07T08:30:00Z  accept  fiat:drag_model_valid  1a2b3c4        records/iwata.jsonl:4
+  2026-12-08T10:02:11Z  hold    bind:margin_ok         5d6e7f8        records/iwata.jsonl:7
+  2026-12-12T09:15:40Z  accept  fiat:attitude_rule     not committed  records/iwata.jsonl:9
+```
+
+- `<fingerprint>` は鍵の SHA-256 の指紋である。レコードの `key_id` が持ち、`ssh-keygen -l` が出力する
+  形で、`SHA256:` と base64 の 43 文字である。それ以外は使い方の誤りである。
+- `key_id` がその指紋であるレコードをすべて一覧し、それ以外は一覧しない。レコードは `inka eval` と同じ
+  ように読んで検証し、読めないストアはエラーで、1 で終了する。見出しでレコードの数を示す。1 件のときは
+  `1 record signed by …` である。何も署名していない鍵では見出しだけになり、
+  `0 records signed by SHA256:…` である。
+- レコード 1 件につき 1 行で、タイムスタンプの順に並べ、列を揃える。列は、タイムスタンプ、ラベル、
+  対象、その行を最初に追加したコミット、プロジェクトのディレクトリからのファイルと行である。
+- コミットは、その行を追加したコミットの短い id である。HEAD のファイルについて `git blame` が示す
+  ものである。HEAD にない行は `not committed` で、作業ツリーにだけある。
+- プロジェクトは評価のときと同じように読み込み、読み込めないプロジェクトも同じように報告する。評価は
+  せず、レコードと履歴の照合もしない。
+- 履歴を読めないときは、コミットをすべて `unknown` とし、その理由を `warning:` の 1 行として標準エラーに
+  出力する。レコードと履歴の照合と同じ書き方である。
+  - `warning: the commits that added the records were not read from the history: the project is not in a git
+    repository`
+  - `warning: the commits that added the records were not read from the history: an earlier commit of the
+    history cannot be read`。浅い clone がこれにあたる。そこでは端のコミットが、持っている行をすべて
+    追加したように見える
+  - ``warning: the commits that added the records were not read from the history: `git` cannot be run``
+- `--json` は、同じレコードを同じ順に JSON の配列で出力する。1 件につき 1 つのオブジェクトである。
+
+  | キー | 値 |
+  | --- | --- |
+  | `timestamp` | レコードのタイムスタンプ。保存されている形のまま |
+  | `label` | レコードのラベル |
+  | `target` | レコードが判断する対象。`<kind>:<id>` |
+  | `commit` | その行を追加したコミットの短い id。コミットされていないときと分からないときは `null` |
+  | `commit_status` | `"committed"`、`"not committed"`、または履歴を読めないときの `"unknown"` |
+  | `file` | プロジェクトのディレクトリからのレコードのファイル |
+  | `line` | ファイルでのレコードの行。1 から数える |
+
+- `--signed-by` は `--json` と併用できる。`--since` や `--tag` との併用は使い方の誤りである。評価をしない
+  ので、その前に検査する範囲がなく、レコードはノードが何を持っているかに関わらず一覧するからである。
+
 ## タグで絞り込む
 
 `inka eval` と `inka review`(一覧と対話的なレビュー)の `--tag <tag>` は、一覧する対象と辿る対象を絞り込む。

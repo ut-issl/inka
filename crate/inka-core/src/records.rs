@@ -483,12 +483,44 @@ pub fn load_dir_with(
     reader: &dyn ReadText,
     issuers: &Issuers,
 ) -> Result<Vec<v2::Record>, StoreError> {
+    Ok(load_placed_with(records_dir, reader, issuers)?
+        .into_iter()
+        .map(|placed| placed.record)
+        .collect())
+}
+
+/// One record as it was read, with where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub record: v2::Record,
+    /// Its file, by the path the core forms for it.
+    pub path: PathBuf,
+    /// Its line in the file, from 1.
+    pub line: usize,
+}
+
+/// As [`load_dir_with`], each record with its file and its line: the first
+/// line of the record, when it stands on several.
+///
+/// # Errors
+///
+/// As [`load_dir`].
+pub fn load_placed_with(
+    records_dir: &Path,
+    reader: &dyn ReadText,
+    issuers: &Issuers,
+) -> Result<Vec<Placed>, StoreError> {
     let mut seen: HashSet<RecordId> = HashSet::new();
     let mut records = Vec::new();
     for file in files_with_extension(records_dir, "jsonl", reader)? {
-        for record in load_file(&file, reader, issuers)? {
+        // Every line is a record: a blank one is an error.
+        for (index, record) in load_file(&file, reader, issuers)?.into_iter().enumerate() {
             if seen.insert(record.id()) {
-                records.push(record);
+                records.push(Placed {
+                    record,
+                    path: file.clone(),
+                    line: index + 1,
+                });
             }
         }
     }

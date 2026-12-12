@@ -705,8 +705,9 @@ the key on the device, sign records with that key.
   provider, sees the keys certified for the account, and stops one. The issuer
   records the stop in its public log and certifies that key no more, and the
   check above then stops its records. Records that key signed before are not
-  invalidated automatically: a command lists the records signed by a given
-  key, with target, label, time and commit, and people decide.
+  invalidated automatically: `inka eval --signed-by <fingerprint>` lists the
+  records signed by a given key, with target, label, time and the commit that
+  added each, and people decide (`cli.md`, Records signed by a key).
 - The issuer is run by the inka project. If its key were broken, a certificate
   could be forged for anyone in every project, so: every certificate issued is
   logged in public by its hash, the fingerprint of the key and the date, with

@@ -11,6 +11,7 @@ mod load;
 mod render;
 mod review;
 mod serve;
+mod signed;
 
 use std::io::{self, IsTerminal, Write};
 use std::process::ExitCode;
@@ -73,19 +74,15 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             json,
             tags,
             since,
+            signed_by,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
-            let mut out = io::BufWriter::new(io::stdout().lock());
-            let mut err = io::BufWriter::new(io::stderr().lock());
             let shown = eval::Shape {
                 json,
                 tags: &tags,
                 since: since.as_deref(),
             };
-            let outcome = eval::run(&path, &shown, &mut out, &mut err, color)?;
-            err.flush()?;
-            out.flush()?;
-            Ok(outcome)
+            run_eval(&path, &shown, signed_by.as_deref(), color)
         }
         Command::Review {
             path,
@@ -319,6 +316,25 @@ fn run_review(
     let mut out = io::BufWriter::new(io::stdout().lock());
     let mut err = io::BufWriter::new(io::stderr().lock());
     let outcome = review::run(path, request, session, &mut out, &mut err, color)?;
+    err.flush()?;
+    out.flush()?;
+    Ok(outcome)
+}
+
+/// `inka eval`: the evaluation `shown` asks for, or, with `--signed-by`,
+/// the list of the records that key signed in its place.
+fn run_eval(
+    path: &std::path::Path,
+    shown: &eval::Shape<'_>,
+    signed_by: Option<&str>,
+    color: bool,
+) -> io::Result<Outcome> {
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    let mut err = io::BufWriter::new(io::stderr().lock());
+    let outcome = match signed_by {
+        Some(key_id) => signed::run(path, key_id, shown.json, &mut out, &mut err, color)?,
+        None => eval::run(path, shown, &mut out, &mut err, color)?,
+    };
     err.flush()?;
     out.flush()?;
     Ok(outcome)

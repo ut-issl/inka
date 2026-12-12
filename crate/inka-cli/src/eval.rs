@@ -279,7 +279,7 @@ fn against_the_history(
 }
 
 /// Reports one unanchored error through the shared rendering path.
-fn fail(message: &str, err: &mut impl Write, color: bool) -> io::Result<Outcome> {
+pub(crate) fn fail(message: &str, err: &mut impl Write, color: bool) -> io::Result<Outcome> {
     let diagnostics = Diagnostics {
         errors: vec![Error::unanchored(message.to_owned())],
         warnings: Vec::new(),
