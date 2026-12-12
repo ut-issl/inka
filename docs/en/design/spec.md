@@ -52,6 +52,8 @@ itself accepts any layout.
 - Mode-required properties, enforced at parse time: `structure`/`objective` →
   `supporters:` required; `bind` → exactly one of `test:` / `veriq:` required;
   `fiat` → neither allowed.
+- `children:`, the earlier name of `supporters:`, is not read: it is a parse
+  error, at the keyword, that names `supporters:`.
 - `defeaters:` is optional on a block of every mode. It lists the nodes that
   argue against the block; see [Sides](#sides).
 - Annotations form a group anchored on `until:` — `promote:` may only appear

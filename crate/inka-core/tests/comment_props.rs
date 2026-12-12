@@ -14,8 +14,8 @@ use inka_core::source::SourceMap;
 use proptest::prelude::*;
 
 /// An argument that exercises every anchor: block headers with tags, a
-/// description, a multi-line `supporters:` list, one under its earlier name
-/// `children:`, `defeaters:` lists, an evidence reference, and the full
+/// description, multi-line `supporters:` lists, `defeaters:` lists, an
+/// evidence reference, and the full
 /// deadline group.
 const ARGUMENT: &str = "\
 objective root #mission {
@@ -34,7 +34,7 @@ structure branch {
   ```
   power holds // not a comment: this is description text
   ```
-  children: leaf, checked
+  supporters: leaf, checked
 }
 
 bind checked {

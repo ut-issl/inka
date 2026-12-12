@@ -73,8 +73,9 @@ bind control_law_ok {
 - **Block body.** The description, then `supporters:` / `test:` / `veriq:`,
   then `defeaters:`, then `until:`, then `promote:`. One property per line,
   written `key: value`. No blank lines inside a block.
-- **The earlier name.** `children:`, the earlier name of `supporters:`, is
-  written `supporters:`.
+- **The earlier name.** `children:`, the earlier name of `supporters:`, is a
+  parse error, so a file that has it is not formatted; it is written
+  `supporters:` by hand.
 - **Description.** The fences sit at level 1. The opening fence keeps its
   length and info string, and the closing fence takes the opening fence's
   length. The content loses its common leading-space indent and every

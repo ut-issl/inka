@@ -518,13 +518,13 @@ objective z_root #top #reviewed {
   ```
   the root claim
   ```
-  children: b_branch, a_leaf
+  supporters: b_branch, a_leaf
 }
 structure b_branch {
   ```
   a branch
   ```
-  children: a_leaf
+  supporters: a_leaf
 }
 fiat a_leaf {
   ```
@@ -621,7 +621,7 @@ objective root {
   ```
   detumbling completes within {$limit}
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -648,7 +648,7 @@ objective root {
   ```
   the claim
   ```
-  children: verified, asserted
+  supporters: verified, asserted
 }
 bind verified {
   ```
@@ -686,7 +686,7 @@ objective root {
   ```
   the claim
   ```
-  children: tested
+  supporters: tested
 }
 bind tested {
   ```
@@ -732,7 +732,7 @@ objective root {
   ```
   the root claim
   ```
-  children:
+  supporters:
     // why a
     a,
     b
@@ -789,7 +789,7 @@ objective root {
   ```
   until: M3
   promote: structure
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -817,13 +817,13 @@ objective root {
   ```
   the root claim
   ```
-  children: sub
+  supporters: sub
 }
 objective sub {
   ```
   a claim inside the argument
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -849,7 +849,7 @@ objective root {
   - the sun angle within 30 deg
     - measured from the array normal
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```

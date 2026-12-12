@@ -474,7 +474,7 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
 
 #[test]
 fn in_a_project_of_format_1_an_approval_and_a_decline_are_applied_and_nothing_else() {
-    let argument_1 = "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
+    let argument_1 = "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
     let storage = project(1, argument_1);
     let record_file = Path::new(PROJECT).join("approvals").join("alice.jsonl");
@@ -1071,7 +1071,7 @@ fn a_page_says_which_judgements_a_node_takes_and_which_defeaters_are_not_registe
 fn a_page_of_format_1_has_neither_sides_nor_holds() {
     let storage = project(
         1,
-        "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
+        "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
     );
     assert!(matches!(
@@ -1765,7 +1765,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     ));
     let old = project(
         1,
-        "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
+        "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf\n}\n\n\
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
     );
     let hash = hash_of(&old, "leaf");

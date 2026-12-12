@@ -1538,7 +1538,10 @@ mod tests {
         let children = if children.is_empty() {
             String::new()
         } else {
-            format!("    children:\n        {}\n", children.join(",\n        "))
+            format!(
+                "    supporters:\n        {}\n",
+                children.join(",\n        ")
+            )
         };
         format!("{keyword} {id} {{\n    ```\n    {id} holds\n    ```\n{children}}}\n\n")
     }

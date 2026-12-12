@@ -36,8 +36,8 @@ fn scenario_project(dir: &Path) {
 /// (Re)writes the argument file with `leaf_description` as the leaf contract.
 fn write_argument(dir: &Path, leaf_description: &str) {
     let text = format!(
-        "objective root {{\n  ```\n  the root claim\n  ```\n  children: branch\n}}\n\n\
-         structure branch {{\n  ```\n  the branch claim\n  ```\n  children: leaf\n}}\n\n\
+        "objective root {{\n  ```\n  the root claim\n  ```\n  supporters: branch\n}}\n\n\
+         structure branch {{\n  ```\n  the branch claim\n  ```\n  supporters: leaf\n}}\n\n\
          fiat leaf {{\n  ```\n  {leaf_description}\n  ```\n}}\n"
     );
     fs::write(dir.join("argument/arg.inka"), text).expect("the argument writes");
@@ -412,8 +412,8 @@ fn an_unknown_target_is_an_error() {
 /// The scenario's manifest declares `M0` and `M1`.
 fn write_argument_with_deadline(dir: &Path, phase: &str) {
     let text = format!(
-        "objective root {{\n  ```\n  the root claim\n  ```\n  children: branch\n}}\n\n\
-         structure branch {{\n  ```\n  the branch claim\n  ```\n  children: leaf\n}}\n\n\
+        "objective root {{\n  ```\n  the root claim\n  ```\n  supporters: branch\n}}\n\n\
+         structure branch {{\n  ```\n  the branch claim\n  ```\n  supporters: leaf\n}}\n\n\
          fiat leaf {{\n  ```\n  taken as given\n  ```\n  until: {phase}\n}}\n"
     );
     fs::write(dir.join("argument/arg.inka"), text).expect("the argument writes");

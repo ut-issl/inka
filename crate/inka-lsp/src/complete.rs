@@ -294,12 +294,10 @@ struct Property {
     excluded_by: &'static [&'static str],
 }
 
-/// `children` is the earlier name of `supporters`: it is not offered, and a
-/// block that has it has its supporters.
 const SUPPORTERS: Property = Property {
     name: "supporters",
     detail: "the nodes this one is discharged by",
-    excluded_by: &["supporters", "children"],
+    excluded_by: &["supporters"],
 };
 const DEFEATERS: Property = Property {
     name: "defeaters",
@@ -578,7 +576,7 @@ impl Body {
 /// Whether a property takes a list of block ids: `supporters:`, under either
 /// of its names, and `defeaters:`.
 fn is_list(property: &str) -> bool {
-    matches!(property, "supporters" | "children" | "defeaters")
+    matches!(property, "supporters" | "defeaters")
 }
 
 /// A block an argument file declares, as far as its tokens tell.
@@ -765,26 +763,51 @@ mod tests {
     }
 
     #[test]
-    fn children_take_ids_after_the_colon_and_each_comma() {
+    fn supporters_take_ids_after_the_colon_and_each_comma() {
         assert_eq!(at_end(&format!("{HEAD}    supporters:")), child("s", &[]));
         assert_eq!(
             at_end(&format!("{HEAD}    supporters: le")),
             child("s", &[])
         );
         // The earlier name of the list still takes ids.
-        assert_eq!(at_end(&format!("{HEAD}    children:")), child("s", &[]));
+        assert_eq!(at_end(&format!("{HEAD}    supporters:")), child("s", &[]));
         assert_eq!(
             at_end(&format!(
-                "{HEAD}    children:\n        a,\n        b,\n        "
+                "{HEAD}    supporters:\n        a,\n        b,\n        "
             )),
             child("s", &["a", "b"])
         );
     }
 
     #[test]
+    fn children_is_no_list_and_does_not_stand_for_supporters() {
+        // No block ids after the earlier name, nor after an entry of it.
+        for after in ["children:", "children: a,"] {
+            let found = at_end(&format!("{HEAD}    {after}"));
+            assert!(
+                !matches!(found, Some(Context::Entry { .. })),
+                "{after}: {found:?}"
+            );
+        }
+
+        // On the next line, `supporters` is still offered: the earlier name
+        // does not rule it out.
+        let Some(Context::Property { mode, present }) =
+            at_end(&format!("{HEAD}    children: a\n    "))
+        else {
+            panic!("a property is expected on the next line");
+        };
+        let offered: Vec<String> = property_names(mode, &present, Format::V2)
+            .into_iter()
+            .map(|candidate| candidate.label)
+            .collect();
+        assert!(offered.contains(&"supporters".to_owned()), "{offered:?}");
+    }
+
+    #[test]
     fn a_child_without_a_comma_may_be_followed_by_a_property() {
-        let text = format!("{HEAD}    children: a\n    ");
-        assert_eq!(at_end(&text), property(Mode::Structure, &["children"]));
+        let text = format!("{HEAD}    supporters: a\n    ");
+        assert_eq!(at_end(&text), property(Mode::Structure, &["supporters"]));
     }
 
     #[test]

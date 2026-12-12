@@ -733,7 +733,7 @@ mod tests {
         std::fs::write(
             dir.join("argument/a.inka"),
             format!(
-                "objective root {{\n    ```\n    {claim}\n    ```\n    children:\n        leaf\n}}\n\n\
+                "objective root {{\n    ```\n    {claim}\n    ```\n    supporters:\n        leaf\n}}\n\n\
                  fiat leaf {{\n    ```\n    given\n    ```\n}}\n"
             ),
         )

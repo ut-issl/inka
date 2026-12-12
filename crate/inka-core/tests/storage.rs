@@ -25,7 +25,7 @@ use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
 const MANIFEST: &str = "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = [\"values.toml\"]\n";
 const VALUES: &str = "limit = 5\n";
-const ROOT: &str = "objective root {\n    ```\n    stays under {$limit}\n    ```\n    children:\n        leaf\n}\n";
+const ROOT: &str = "objective root {\n    ```\n    stays under {$limit}\n    ```\n    supporters:\n        leaf\n}\n";
 const LEAF: &str = "fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
 
 /// The files of a small project — a manifest, a values file, and an argument

@@ -1959,8 +1959,8 @@ mod tests {
     /// Writes the three-node scenario project and returns its directory.
     fn scenario_project() -> tempfile::TempDir {
         project_with(
-            "objective root {\n  ```\n  the root claim\n  ```\n  children: branch\n}\n\n\
-             structure branch {\n  ```\n  the branch claim\n  ```\n  children: leaf\n}\n\n\
+            "objective root {\n  ```\n  the root claim\n  ```\n  supporters: branch\n}\n\n\
+             structure branch {\n  ```\n  the branch claim\n  ```\n  supporters: leaf\n}\n\n\
              fiat leaf {\n  ```\n  taken as given\n  ```\n}\n",
         )
     }
@@ -2426,7 +2426,7 @@ objective root {
   ```
   the root claim
   ```
-  children: branch
+  supporters: branch
 }
 
 // shared with the thermal argument
@@ -2435,7 +2435,7 @@ structure branch {
   the branch claim
   ```
   // one entry per hazard
-  children:
+  supporters:
     // the only hazard so far
     leaf
   // revisit at CDR
@@ -2796,7 +2796,7 @@ fiat leaf {
         // them Japanese, which has no spaces to break at.
         let dir = project_with(
             "objective root {\n  ```\n  the root claim is long enough that it cannot fit on \
-             one line of a sixty column terminal\n  ```\n  children: first, second\n}\n\n\
+             one line of a sixty column terminal\n  ```\n  supporters: first, second\n}\n\n\
              fiat first {\n  ```\n  the first child also says rather more than a single \
              line of the terminal can hold\n  ```\n}\n\n\
              fiat second {\n  ```\n  評価はコミット済みの入力だけから再現でき、\
@@ -3021,7 +3021,7 @@ fiat leaf {
         // Arrange: an escape sequence and a right-to-left override in a
         // comment, a line of nothing but control characters, and a tab.
         let dir = project_with(
-            "objective root {\n  ```\n  the root claim\n  ```\n  children: leaf\n}\n\n\
+            "objective root {\n  ```\n  the root claim\n  ```\n  supporters: leaf\n}\n\n\
              fiat leaf {\n  ```\n  taken\tas given\n  ```\n  \
              // red \u{1b}[31malert\u{202E} reversed\n  // \u{1b}\u{7}\n  until: M0\n}\n",
         );
@@ -4428,7 +4428,7 @@ fiat leaf {
             let dir = if format == 2 {
                 project_of_format_2(TAGGED)
             } else {
-                project_with(&TAGGED.replace("supporters:", "children:"))
+                project_with(TAGGED)
             };
             // `a` is an accept in one walk and an approval in the other.
             let key = "a";
@@ -4481,7 +4481,7 @@ fiat leaf {
             let dir = if format == 2 {
                 project_of_format_2(TAGGED)
             } else {
-                project_with(&TAGGED.replace("supporters:", "children:"))
+                project_with(TAGGED)
             };
 
             // Act: the one target that carries the tag is approved.
@@ -4770,15 +4770,10 @@ fiat leaf {
         for format in [1, 2] {
             // Arrange: the leaf and the twin both carry `mass`. While alice
             // judges the leaf, the tag is taken off the twin.
-            let argued = if format == 2 {
-                both.clone()
-            } else {
-                both.replace("supporters:", "children:")
-            };
             let dir = if format == 2 {
-                project_of_format_2(&argued)
+                project_of_format_2(&both)
             } else {
-                project_with(&argued)
+                project_with(&both)
             };
             // A session of format 2 reads the clock once when it starts.
             let first_record = if format == 2 { 2 } else { 1 };
@@ -4788,7 +4783,7 @@ fiat leaf {
                 if asked == first_record {
                     fs::write(
                         dir.path().join("argument/arg.inka"),
-                        argued.replace("fiat twin #mass #given {", "fiat twin #given {"),
+                        both.replace("fiat twin #mass #given {", "fiat twin #given {"),
                     )
                     .expect("the argument writes");
                 }

@@ -386,21 +386,21 @@ fn a_text_with_a_lex_error_is_not_formatted() {
 }
 
 #[test]
-fn children_is_rewritten_to_supporters_with_its_comments() {
+fn supporters_are_written_with_their_comments() {
     let input = concat!(
         "structure s {\n",
         "```\n",
         "x\n",
         "```\n",
         "// why these\n",
-        "children: a, // the first\n",
+        "supporters: a, // the first\n",
         "  b\n",
         "}\n",
         "structure t {\n",
         "```\n",
         "y\n",
         "```\n",
-        "children: a\n",
+        "supporters: a\n",
         "}\n",
     );
     let expected = concat!(
@@ -731,7 +731,7 @@ structure branch {
   ```
   power holds // not a comment: this is description text
   ```
-  children: leaf, checked
+  supporters: leaf, checked
 }
 
 bind checked {
