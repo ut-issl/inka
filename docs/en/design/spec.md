@@ -597,8 +597,9 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   project without a policy, and on the acceptances of a first version or a
   restart. The roles of the record's reviewer are read from that version.
 - Stored local views. A stored local view of format 3 also holds the tags and
-  the item table and positions of the node — for a figure, the digest of its image, not the
-  image — so the hash recomputed from the file still equals its name.
+  the item table and positions of the node — for a figure, the digest of its
+  image, not the image — so the hash recomputed from the file still equals its
+  name.
 - Stored versions. Writing a record on a part also writes the canonical text of
   the version it accepts to `records/policies/<hash in hex>.inkapolicy`, so
   the hash recomputed from a file equals its name. The directory is add-only.
