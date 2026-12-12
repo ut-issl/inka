@@ -7,11 +7,13 @@ Web UI が保つ不変条件。Web UI は 2 つの面を持つ 1 つのアプリ
 
 ## 画面
 
-![レビュー面: サイドバーにキュー、中央に対象 1 つの局所ビューと、その下に判断を記録する操作。](https://www.space.t.u-tokyo.ac.jp/inka/design/assets/web-ui/review.png)
+![レビュー面: サイドバーにキュー、中央に対象 1 つの局所ビュー。supporters と defeaters は分けて示し、その下に受け付ける判断を置く。](https://www.space.t.u-tokyo.ac.jp/inka/design/assets/web-ui/review.png)
 
-![グラフ面: 論証をカードとして objective から下へ展開した状態。折りたたまれたカードは下にあるものを示す。](https://www.space.t.u-tokyo.ac.jp/inka/design/assets/web-ui/graph.png)
+![スマートフォンの幅のレビュー面: 1 列で、キューはドロワーに入り、判断の操作は下にある。](https://www.space.t.u-tokyo.ac.jp/inka/design/assets/web-ui/review-narrow.png)
 
-![カードの選択: その局所ビューがグラフの横に開き、グラフはそのまま残る。](https://www.space.t.u-tokyo.ac.jp/inka/design/assets/web-ui/graph-selected.png)
+![グラフ面: 論証をカードとして objective から下へ展開した状態。defeater は反論するノードから破線でつながる。](https://www.space.t.u-tokyo.ac.jp/inka/design/assets/web-ui/graph.png)
+
+![カードの選択: その局所ビューがグラフの横に開き、グラフはそのまま残る。そのノードに置かれた hold も示す。](https://www.space.t.u-tokyo.ac.jp/inka/design/assets/web-ui/graph-selected.png)
 
 ## 基盤
 

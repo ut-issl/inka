@@ -2,10 +2,11 @@
 source: crate/inka-cli/tests/review.rs
 expression: "String::from_utf8(output.stdout).expect(\"the queue is UTF-8\")"
 ---
-29 targets need review
+30 targets need review
 
-Not accepted (29)
+Not accepted (30)
   fiat:local_view_binding
+  fiat:hold_survives_edits
   fiat:local_view_hash_sound
   structure:invalidation_exact
   fiat:id_not_in_contract

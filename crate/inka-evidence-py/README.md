@@ -73,15 +73,15 @@ file can never pass for the run's evidence.
 For example `tests/test_hash.py::TestRoundtrip::test_roundtrip`. Each
 parametrization is one required execution whose case is the parameter id
 (`3-ascii`, ...); an unparametrized test has the single case `default`.
-The parameter set is part of the approval interface: adding or removing
-parametrizations requires fresh approval.
+The parameter set is part of the interface an acceptance binds to: adding or
+removing parametrizations requires a fresh acceptance.
 
 ### Contract bodies
 
 The body is the test function's own definition, decorators included,
 exactly as `inspect.getsource` reads it (indentation and trailing newline
 preserved — moving a test into or out of a class changes the body and so
-the approval interface). Fixture and helper bodies stay excluded: the
+the interface an acceptance binds to). Fixture and helper bodies stay excluded: the
 contract assigns dependency capture elsewhere. A decorator that replaces
 the function without `functools.wraps` would hide the real source and is
 rejected explicitly.

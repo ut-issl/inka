@@ -1,6 +1,6 @@
 # inka
 
-説明付きの承認プロセスによって論証化の構造化をするツール
+説明付きの受け入れを記録しながら論証を構造化するツール
 テキストベースかつLSP対応で、反復的な開発に適した設計
 
 ## インストール
@@ -28,16 +28,17 @@ Linux，x86_64 と aarch64 の macOS，x86_64 の Windows 向けに配布しま�
 ## QuickStart
 
 inka のプロジェクトは，`inka.toml` と `argument/` 以下の `*.inka` を持つディレクトリです。
-このリポジトリには 2 つ入っているので，以下はリポジトリのルートでそのまま実行できます。
-`tests/fixtures/aocs`(衛星の姿勢制御の論証)と `tests/fixtures/dogfood`(inka 自身についての論証)です。
+このリポジトリには 3 つ入っているので，以下はリポジトリのルートでそのまま実行できます。
+`tests/fixtures/aocs`(衛星の姿勢制御の論証)，`tests/fixtures/dogfood`(inka 自身についての論証)，
+`tests/fixtures/review-loop`(手順 6 のレビューを一度通した論証)です。
 
 コマンドには Rust ツールチェイン，手順 3 の Web UI には Node.js が必要です。
 
 ### 1. 論証を検査する
 
 `check` はプロジェクトを読み込み，構造上の問題をすべて報告します。未定義の参照，id の重複，依存の
-循環，objective の不在，どの objective からも到達できないノードなどです。問題がなければ何も出力
-せず，終了コード 0 で終わります。
+循環，objective の不在，どの objective からも到達できないノード，まだどの hold にも登録されていない
+defeater などです。問題がなければ何も出力せず，終了コード 0 で終わります。
 
 ```console
 cargo run -p inka-cli -- check tests/fixtures/aocs
@@ -64,9 +65,11 @@ inka export tests/fixtures/aocs > aocs.elements.json
 ```
 
 各ノードは id・discharge モード・namespace・展開済みの description・タグ・objective の根かどうか・
-証拠ターゲット・期限・付随するコメントを持ち，各辺は親から 1 つの子を指して，その子の項目に付いた
-コメントを持ちます。出力は決定的なので，実行ごとの差分がきれいに取れます。
-`check` を通らない論証は何も書き出しません。
+証拠ターゲット・期限・付随するコメントを持ちます。各辺は `supporters:` か `defeaters:` のリストの項目 1 つで，
+そのリストを持つブロックから項目が指すブロックへ向かい，その項目に付いたコメントを持ちます。defeater への辺は
+`"kind": "defeater"` を持ちます。出力は決定的なので，実行ごとの差分がきれいに取れます。
+読み込めない論証や，グラフにエラーがある論証は何も書き出しません。登録されていない defeater のように
+`check` だけが見るものでは止まりません。
 
 ### 3. Web UI をビルドする
 
@@ -88,8 +91,8 @@ cargo build -p inka-cli
 ### 4. ブラウザでレビューし，探索する
 
 `serve` は Web UI を配信し，そこに論証を渡します。このように起動した場合は read-only で，配信される
-どこからも論証・承認・その他の状態は変更できません。ページを読み込むたびにプロジェクトを読み直すので，編集や新しい
-承認はサーバを再起動しなくても再読み込みで反映されます。`check` に通らないプロジェクトは，直るまで
+どこからも論証・レコード・その他の状態は変更できません。ページを読み込むたびにプロジェクトを読み直すので，編集や
+新しいレコードはサーバを再起動しなくても再読み込みで反映されます。`check` に通らないプロジェクトは，直るまで
 その診断として表示されます。
 
 ```console
@@ -100,25 +103,28 @@ inka serve tests/fixtures/aocs
 全ノードを一覧し，id と description で検索できます。
 
 - **Review** は `inka review --list` が出力するキューを，対象 1 つずつ辿ります。各対象は局所ビュー
-  (description，証拠への参照，直接の子の description，期限と，それぞれに付いたコメント)として表示され，
-  description は Markdown として描画されます。
+  (description，証拠への参照，supporter と defeater の description，期限と，それぞれに付いたコメント)として
+  表示され，description は Markdown として描画されます。対象に適用されている hold も表示されます。
 - **Graph** は論証全体を，各ノードのモード・id・ステータス・description を載せたカードとして表示
-  します。objective とその直接の子が見える状態で開き，カードを展開して深く進み，カードをクリックすると
+  します。objective とそれが並べるノードが見える状態で開き，カードを展開して深く進み，カードをクリックすると
   その局所ビューがグラフの横に開きます。`Esc` で閉じます。
 
 すべてのノードは `inka eval` の評価結果を示し，`established n/m` の件数は常に表示されます。
 
-ブラウザでレビューするには，承認者を指定して起動します。
+ブラウザでレビューするには，レビューする人を指定して起動します。
 
 ```console
 inka serve tests/fixtures/dogfood --as iwata
 ```
 
-このときレビュー面は，判断を受けられる各対象の下に承認と decline を出し，判断は
-`inka review --as iwata` が書くのと同じレコードを `approvals/iwata.jsonl` に追記します。サーバが変更
-できるのはこれだけです。誰として記録するかはサーバ起動時に固定され(`--key-id` は `inka review` と
-同じく key id を指定します)，記録するサーバはループバックアドレスでのみ待ち受け，自分のページからの
-判断だけを受け付けます。また，対象が画面に出ていた内容のままである場合にだけ記録します。
+このときレビュー面は，`inka review` と同じ順で各対象を扱います。まずノードへの判断(賛成の立場では Accept，
+Place hold，Abstain，Raise defeater，反対の立場では Mark resolved，Not resolved，Answer defeater)を受け，
+次にノードに適用されている hold を 1 つずつ，Release hold，Abstain，Turn into defeater で扱います。判断は
+`inka review --as iwata` が書くのと同じレコードを `records/iwata.jsonl` に追記し，そこで書いた defeater は
+hold 付きで論証に書き込まれます。サーバが変更できるのはこれだけです。誰として記録するかはサーバ起動時に
+固定されます。記録するサーバは，起動時にまだどの hold にも登録されていない defeater を登録し，ループバック
+アドレスでのみ待ち受け，自分のページからの判断だけを受け付けます。また，対象が画面に出ていた内容のままで
+ある場合にだけ記録します。
 
 主なオプション: `--port`(既定 8080)，`--host`(既定はループバック。査読中の論証をネットワークに
 公開しない)，`--assets <DIR>`(内蔵のバンドルの代わりにディスク上のものを配信する)。手順 2 の
@@ -126,8 +132,8 @@ cytoscape JSON は `inka export` でのみ得られ，サーバは配信しま�
 
 ### 5. 自分のプロジェクトを始める
 
-`init` は新しいプロジェクトの雛形を作ります。`inka.toml`，空の `values.toml`，そして
-`argument/objective.inka` の最初の論証(fiat を 1 つ子に持つ objective)で，そのままで `check` と
+`init` は新しいプロジェクトの雛形を作ります。`format = 2` と書いた `inka.toml`，空の `values.toml`，そして
+`argument/objective.inka` の最初の論証(fiat を 1 つ supporter に持つ objective)で，そのままで `check` と
 `fmt --check` を通ります。
 
 ```console
@@ -164,7 +170,7 @@ inka fmt my-argument
 
 もう一度 `inka eval` を実行し，ファイルが表示されなくなったら，いつものようにコミットします。
 
-### 6. 評価して承認する
+### 6. 評価してレビューする
 
 `check` が問うのは論証が正しい形をしているかで，`eval` が問うのはそれが今成り立っているかです。
 成立しているノードの数と，成立していない各ノードについてその理由を報告します。すべてのノードが成立
@@ -174,34 +180,111 @@ inka fmt my-argument
 inka eval my-argument
 ```
 
-作ったばかりのプロジェクトは，まだ誰も承認していないので何も成立していません。`review` は判断を
-待っている対象を示し，それに対する判断を記録します。
+作ったばかりのプロジェクトは，まだ誰も受け入れていないので何も成立していません。
+
+```text
+established 0/2
+blame:
+  objective:goal: no acceptance covers the current content
+  fiat:premise: no acceptance covers the current content
+```
+
+`review` は判断を待っている対象を示し，`--as` で指定したレビューする人として，それに対する判断を記録します。
 
 ```console
 inka review --path my-argument --as alice --list
-inka review --path my-argument --as alice premise --approve
-inka review --path my-argument --as alice goal --decline --comment "state a real objective"
+inka review --path my-argument --as alice premise --accept
+inka review --path my-argument --as alice goal --accept
 ```
 
 `--list` も対象も指定しなければ，`review` は待ち行列を対話的に順に巡ります。待ち行列は部分木ごとに
-葉から根へ向かって並ぶので，あるブロックはその下にあるすべてのブロックの後に出てきます。
-まだ判断できないブロック（証拠のない bind など）は提示されないので，親のほうが先に出てくることが
-あります。親は直接の子それぞれを，`inka eval` が与える状態とともに示し，子が blame されている
-場合はその理由も示します。判断はすべて
-`approvals/<approver>.jsonl` に追記され，書き換えられることはありません。承認はそのとき示された内容に
-対するものなので，ブロックを編集するとその承認は古くなり，そのブロックの契約に依拠する親の承認も
-古くなります。承認が古くなったブロックは待ち行列に戻ります。
+葉から根へ向かって並ぶので，あるブロックはその下にあるすべてのブロックの後に出てきます。判断を受けられない
+ブロック(期限が過ぎたもの，どの objective からも届かないもの)は，その理由とともに一覧に示され，提示は
+されません。対象は，自分が並べている各ノードを `inka eval` が与える状態とともに示し，そのノードが blame
+されている場合はその理由も示します。
+
+判断はすべて `records/<reviewer>.jsonl` に追記され，判断を与えた局所ビューは `records/views/` に保存されます。
+書き換えられることはありません。賛成の立場での accept と反対の立場での resolved が*受け入れ*で，受け入れは
+そのとき示された内容に対するものです。ブロックを編集するとその受け入れは changed since accepted になり，
+局所ビューにその文面を含むブロックの受け入れも同じになります。そうなったブロックは待ち行列に戻ります。
 
 判断を記録すると，プロジェクトのディレクトリに空のファイル `.inka.lock` が残ります。inka は書き込みの間
 このファイルをロックし，削除はしません。データは入っていないので，git に表示させたくない場合は
 プロジェクトの `.gitignore` に `.inka.lock` を追加してください。
 
-待ち行列は `--as` で指定したレビュー担当者ごとのものです。どのブロックも全員がレビューできるので，
-ほかの人が承認済みのブロックも，自分が現在の内容を承認するまでは「approved by others」として
-提示されます。ほかの人が decline したブロックも，自分の判断を記録するまでは提示されます。ただし
-承認しても拒否は解除されず，解除には編集か撤回が必要です。
+待ち行列は `--as` で指定したレビューする人ごとのものです。どのブロックも全員がレビューできるので，
+ほかの人が受け入れたブロックも，自分が現在の内容を受け入れるまでは「accepted by others」として
+提示されます。
 
-フォーマット 2 のプロジェクトでは，`eval` はレコードを git の履歴とも照合します。コミットにあった
+異議のあるレビューする人は hold を置きます。hold には理由が必要です。hold は release がそれを指定するまで
+有効なままで，受け入れても編集しても解除されません。
+
+```console
+inka review --path my-argument --as bob premise --hold --comment "cite the source of this claim"
+inka eval my-argument
+```
+
+```text
+established 0/2
+blame:
+  fiat:premise: on hold by bob, placed on fiat:premise: cite the source of this claim
+holds:
+  sha256:abde1d21… by bob on fiat:premise: cite the source of this claim (in force on premise)
+```
+
+release は，`inka eval` と `inka review --list` が表示する識別子か，その数字の先頭 8 桁以上で hold を指定し，
+これも理由が必要です。解除したあとは，`inka eval` は `established 2/2` を報告します。
+
+```console
+inka review --path my-argument --as bob --release abde1d21 --comment "the source is cited now"
+```
+
+それ自体が主張である異議は，defeater として書きます。defeater は，反論する相手のノードの `defeaters:` に
+並べたブロックです。defeater は反対の立場にあり，defeater が立っているあいだは，そのノードは成立しません。
+
+````text
+fiat premise {
+    ```
+    A claim taken as given until structure or evidence supports it
+    ```
+    defeaters: doubt
+}
+
+fiat doubt {
+    ```
+    The claim was only checked at room temperature
+    ```
+}
+````
+
+すると `inka check` は ``defeater `doubt` is not registered`` で失敗します。最初のセッション(判断を付けない
+`inka review --as alice`，または `inka serve --as alice`)が専用の hold でこれを登録し，
+`registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl` と表示します。defeater には，
+その defeater の `defeaters:` に並べたノードで答えます。対話的な walk では `answer [d]efeater` がそれを書きます。
+ここでは `doubt` が `thermal_test`(熱真空試験が温度範囲全体をカバーするというブロック)を並べ，次の
+セッションがそれも登録します。defeater は，resolved が記録され，どの hold も適用されておらず，その答えが
+成立しているときに退けられます。
+
+```console
+inka review --path my-argument --as alice --release <hold on thermal_test> --comment "the report is attached"
+inka review --path my-argument --as alice thermal_test --accept --comment "test report TV-12 read"
+inka review --path my-argument --as alice --release <hold on doubt> --comment "answered by thermal_test"
+inka review --path my-argument --as alice doubt --resolved --comment "the thermal test answers it"
+inka review --path my-argument --as alice premise --accept
+inka eval my-argument
+```
+
+`premise` は `doubt` を並べたことで局所ビューが変わったので，もう一度 accept します。`thermal_test` の
+accept に理由が付いているのは，alice がそれを登録した hold という記録をすでに持っているからです。このあと
+`inka eval` は `established 4/4` を報告します。`tests/fixtures/review-loop` はこのループを 3 人のレビューする
+人で一度通したもので，その README に `inka eval` の出力があります。
+
+ほかの判断: `--abstain` は判断しないことを，ノードに対して，または `--on <hold>` で hold に対して記録します。
+`--reattach <hold> --to <node>` は，ノードがなくなった hold を別のノードに置き直します。`--dismiss` は，証拠を
+集められない反対の立場の bind を退けます。`--all` は判断済みのものも含めてすべての対象を巡り，`--tag` は
+一覧と walk をタグの付いた対象に絞ります。
+
+`eval` はレコードを git の履歴とも照合します。コミットにあった
 レコードの行がなくなっていると，評価は止まります。この検査が見るのは最後のコミットだけです。
 `--since <commit>` を付けると，指定したコミットより後のすべてのコミットを検査します。共有ブランチは，
 履歴をすべて取得した clone の上で，プルリクエストのコミットに対して CI でこれを実行して保護します。
@@ -220,15 +303,15 @@ inka review --path my-argument --as alice goal --decline --comment "state a real
 ### 7. 整形して編集する
 
 `fmt` はすべての論証ファイルを正準のレイアウトに書き換えます。`fmt --check` は変更されるファイルを
-列挙し，1 つでもあれば失敗するので CI に向いています。フォーマット 2 のプロジェクトでは，5 で述べた
-とおり，git の変換で CRLF になったレコードのファイルの改行も LF に戻します。
+列挙し，1 つでもあれば失敗するので CI に向いています。5 で述べたとおり，git の変換で CRLF になった
+レコードのファイルの改行も LF に戻します。
 
 ```console
 inka fmt my-argument
 ```
 
 編集には [VS Code 拡張](editors/vscode/README.md) が `inka-lsp` を動かします。入力に追従する診断，
-補完，ホバー，定義へ移動，参照の検索，リネーム，インレイヒント，承認状態のコードレンズ，そして `inka fmt`
+補完，ホバー，定義へ移動，参照の検索，リネーム，インレイヒント，各ブロックの状態を示すコードレンズ，そして `inka fmt`
 と全く同じ出力の整形を提供します。
 
 ### 次に読むもの

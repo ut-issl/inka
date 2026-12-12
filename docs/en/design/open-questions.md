@@ -36,7 +36,7 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 
 - **bind description vs. statement duplication.** The description (human-side
   contract) tends to restate what the evidence claims. By design both are
-  presented at approval; recorded as a writing-experience observation to watch.
+  presented at review; recorded as a writing-experience observation to watch.
 - **veriq contract-hash scope.** How much of a Python function's context enters
   its contract hash. Settled by the veriq integration.
 - **Environment-node granularity.** External libraries are currently imagined
@@ -83,6 +83,6 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   which repository and branch to open is undecided.
 - **LLM-lint override UX.** A human override with a logged reason exists as a
   concept; its concrete interface is undecided.
-- **Large assumption sets at approval time.** How to present a large aggregated
-  assumption set in the approval UI (grouping, diff-only views) — build the
+- **Large assumption sets at review time.** How to present a large aggregated
+  assumption set in the review UI (grouping, diff-only views) — build the
   naive version first and decide from use.

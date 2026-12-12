@@ -7,11 +7,13 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 
 ## Screens
 
-![Review surface: the queue in the sidebar, and one target's local view with the controls that record a decision under it.](assets/web-ui/review.png)
+![Review surface: the queue in the sidebar, and one target's local view, its supporters and its defeaters set apart, with the judgements it takes under it.](assets/web-ui/review.png)
 
-![Graph surface: the argument as cards, expanded from the objective down; collapsed cards say what lies below them.](assets/web-ui/graph.png)
+![The review surface at a phone's width: one column, the queue in a drawer, the judgements at the bottom.](assets/web-ui/review-narrow.png)
 
-![A selected card: its local view opens beside the graph, which stays in place.](assets/web-ui/graph-selected.png)
+![Graph surface: the argument as cards, expanded from the objective down; a defeater hangs from the node it argues against by a dashed edge.](assets/web-ui/graph.png)
+
+![A selected card: its local view opens beside the graph, which stays in place, with the holds in force on it.](assets/web-ui/graph-selected.png)
 
 ## Foundation
 

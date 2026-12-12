@@ -1,6 +1,6 @@
 # inka
 
-Structured argumentation with accountable approvals.
+Structured argumentation with accountable acceptances.
 Text-based, LSP-powered, built for iterative development.
 
 ## Overview

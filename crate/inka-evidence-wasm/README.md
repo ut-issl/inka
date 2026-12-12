@@ -90,7 +90,7 @@ project is named, matching
 Vitest's own display. Each `test.each` instance is its own test under its
 formatted name: changing the table changes the declared set. Dynamically
 declared tests (loops, conditions) are declared exactly as collected in
-this run; nondeterministic names produce new, unapproved test-ids rather
+this run; nondeterministic names produce new test-ids, not yet accepted, rather
 than silent reuse. Duplicate names at the same position collide and fail
 explicitly.
 

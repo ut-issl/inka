@@ -1,8 +1,9 @@
 # inka web UI
 
 The Web UI of an inka argument: a review surface that walks the review queue one local view at a time, and a
-graph of the whole argument. Read-only unless `inka serve` was started with an approver; then the review
-surface records decisions, and that is the only thing the Web UI can change.
+graph of the whole argument. Read-only unless `inka serve` was started with a reviewer; then the review
+surface records decisions and writes the defeaters raised in it, and those are the only things the Web UI can
+change.
 This bundle is the single implementation of the Web UI invariants in
 [`docs/design/web-ui.md`](../docs/en/design/web-ui.md) — behaviour described
 there is decided here, and nowhere else.
@@ -15,7 +16,7 @@ are resized by `react-resizable-panels`. All are
 vendored into the bundle, with the Inter typeface, so text measures the same on every machine.
 `inka serve` ([#43](https://github.com/ut-issl/inka/issues/43)) serves the built
 files and the page that describes the argument. Nothing here parses or mutates the argument; the one
-write the UI can reach is a decision, on a server that records.
+write the UI can reach is a decision — a record, or a defeater with its hold — on a server that records.
 
 ## Getting started
 
@@ -38,8 +39,9 @@ npm run build                    # static bundle in ../crate/inka-cli/web-dist/,
 
 Edit the project `inka serve` points at and reload the page: the server reads it again on every request.
 `npm run e2e` starts its own servers, each on a port of its own, and never reuses one that is already running:
-a read-only `inka serve` on the aocs fixture, a recording one on a throwaway copy of it, and a dev server in
-front of each. A third `inka serve` has no dev server in front of it: it serves a bundle built for the run,
+a read-only `inka serve` on the aocs fixture, a recording one on a throwaway copy of it, a recording one on a
+throwaway copy of `e2e/fixtures/format-2`, and a dev server in front of each. A fourth `inka serve` has no dev
+server in front of it: it serves a bundle built for the run,
 under the content security policy `inka serve` sets, on a throwaway copy of `e2e/fixtures/hostile` — a project
 whose descriptions and comments try to run script and load outside resources.
 
@@ -51,21 +53,25 @@ fails `inka check`, the findings that rejected it:
 
 ```jsonc
 { "kind": "argument",
-  "established": 1, "total": 17,
+  "established": 0, "total": 17,
   "nodes": [
     { "id": "detumble_ok", "mode": "structure", "namespace": "safety", "tags": ["safety"], "root": false,
-      "parents": ["aocs_ok"], "children": ["detumble_convergence_ok", "mtq_authority_ok"],
+      "parents": ["aocs_ok"],
+      "children": ["detumble_convergence_ok", "mtq_authority_ok", "rate_sensor_available"],
       "below": 3, "blamed_below": 3,
-      "status": { "state": "blamed", "reasons": [{ "cause": "missing_approval" }] },
-      "review": { "state": "unapproved" },
+      "status": { "state": "blamed", "reasons": [{ "cause": "missing_acceptance" }] },
+      "review": { "state": "not_accepted" },
       "view_hash": "sha256:…",
-      "local": { "description": "…", "children": { "comment": null, "entries": [ … ] }, … } }
+      "local": { "description": "…", "children": { "comment": null, "entries": [ … ] },
+                 "defeaters": null, … },
+      "side": "pro", "situation": "pro", "holds": [] }
   ],
   "roots": ["aocs_ok"],
+  "unreachable_roots": [],
   "order": ["aocs_ok", "detumble_ok", … ],
-  "namespaces": [{ "name": "objective", "nodes": ["aocs_ok"] }, … ],
-  "queue": { "walk": [ … ], "groups": [{ "state": "unapproved", "targets": [ … ] }] },
-  "warnings": [] }
+  "queue": { "walk": [ … ], "groups": [{ "state": "not_accepted", "targets": [ … ] }] },
+  "unregistered": [], "uncovered": [], "failing_holds": [],
+  "warnings": [], "deadlines": { … } }
 ```
 
 ```jsonc
@@ -75,7 +81,8 @@ fails `inka check`, the findings that rejected it:
 ```
 
 Everything that carries meaning arrives worked out: each node's parents, the parents-first `order`, the
-namespace groups, the verdict of `inka eval`, the review queue, and each node's local view. The bundle indexes
+verdict of `inka eval`, each node's side and the judgements it takes, the holds in force on it, the review
+queue, and each node's local view. The bundle indexes
 and draws; it derives none of it. Descriptions arrive interpolated; no `{$var}` reaches the viewer.
 
 The page is fetched on load and never cached or embedded in the served HTML: it is a reading of the repository
@@ -84,16 +91,22 @@ at the time of the request.
 ### Recording a decision
 
 `GET ./api/session` says who the server records as: `{ "reviewer": null }` on a read-only server, or the
-approver, the key id and a session token on one started with `--as`. On such a server a decision is one request:
+reviewer — in the field `approver`, the name the record keeps — and a session token on one started with
+`--as`. On such a server a decision is one request:
 
 ```jsonc
 // POST ./api/decisions, with the token in `X-Inka-Session`
-{ "target": "detumble_ok", "view_hash": "sha256:…", "decision": { "label": "approve", "comment": null } }
-// → { "outcome": "recorded" } | { "outcome": "changed" } | { "outcome": "refused", "message": "…" }
+{ "target": "detumble_ok", "view_hash": "sha256:…", "side": "pro",
+  "decision": { "label": "accept", "comment": null } }
+// → { "outcome": "recorded", "records": [ … ] } | { "outcome": "changed" }
+//   | { "outcome": "refused", "message": "…" } | { "outcome": "failed", "message": "…" }
 ```
 
-`view_hash` is the hash of the local view that was on screen; `changed` means the target no longer has that
-content, so nothing was written and the page asks for the current one. The request cannot say who is deciding.
+The label is one of `accept`, `resolved`, `hold`, `abstain`, `release`, `dismiss`, `reattach` and `raise`, the
+last of which writes a defeater. A release, and an abstain on a hold, name the hold and no node. `view_hash` is
+the hash of the local view that was on screen, and `side` the side the target was shown on; `changed` means
+the target no longer has that content or is no longer on that side, so nothing was written and the page asks
+for the current one. The request cannot say who is deciding.
 The server refuses a request that is not addressed to it or does not come from one of its own pages, so in
 development the proxy in `vite.config.ts` addresses requests to the real server and names it as their origin.
 
@@ -162,9 +175,9 @@ overlap, a child is below its parent), never pixels.
 | Queue as `inka review --list`; walk in queue order | `review/ReviewSurface.tsx` | `ReviewSurface.test.tsx` |
 | Status and review state spelled out, never colour alone | `model/wording.ts` | `LocalView.test.tsx` |
 | A child says where it stands, and why when it is blamed | `components/LocalView.tsx` | `LocalView.test.tsx` |
-| Decisions only on a recording server, under a whole local view | `review/ReviewSurface.tsx` | `Decisions.test.tsx` |
+| Decisions only on a recording server, on a whole local view | `review/ReviewSurface.tsx` | `ReviewSurface.test.tsx` |
 | A decision names the hash on screen; identity is the server's | `model/session.ts` | `session.test.ts`, `serve.rs` |
-| A decline needs a reason; one decision is one append | `review/DecisionBar.tsx` | `recording.spec.ts` |
+| A hold needs a reason; one decision is one append | `review/Steps.tsx` | `recording.spec.ts` |
 | Deterministic identity and ordering | `inka-core` `wire.rs` | its Rust tests; `fixtures.test.ts` |
 | One card per node; a multi-parent node appears once | `graph/visibility.ts` | `visibility.test.ts`, `graph.spec.ts` |
 | Visible iff a root or a child of an expanded, visible node | `graph/visibility.ts` | `visibility.test.ts` |
@@ -182,4 +195,4 @@ overlap, a child is below its parent), never pixels.
 | Sidebar: queue, every node, search by id and description | `components/Sidebar.tsx` | `Sidebar.test.tsx` |
 | A preview offers no decision | `components/NodeReference.tsx` | `NodeReference.test.tsx` |
 | Each surface leads to the same node on the other | both surfaces | `graph.spec.ts` |
-| Read-only without `--as` | everywhere | `Decisions.test.tsx`, `graph.spec.ts`, `review.spec.ts` |
+| Read-only without `--as` | everywhere | `ReviewSurface.test.tsx`, `graph.spec.ts`, `review.spec.ts` |

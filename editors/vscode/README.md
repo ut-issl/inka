@@ -5,8 +5,9 @@ deliberately simple TextMate grammar, and a client for the `inka-lsp`
 language server. The server provides:
 
 - diagnostics that follow every edit, saved or not;
-- hover, go to definition, find references, and rename (which also rewrites
-  approval record targets, so renaming invalidates nothing);
+- hover, go to definition, find references, and rename (which touches no
+  record and loses no acceptance: an acceptance counts for the content it was
+  given on, whatever the block is called);
 - semantic tokens — ids read as type names (teal in the default dark theme),
   and the CommonMark inside fenced descriptions is highlighted the way the
   current theme styles Markdown;
@@ -16,12 +17,16 @@ language server. The server provides:
   combined hint length per line and drops hints past the cap, so this
   extension sets `editor.inlayHints.maximumLength` to `0` (no cap) for inka
   files only — override it under `"[inka]"` in your settings if you prefer;
-- in a project of format 2, an inlay hint before each block's keyword showing
+- an inlay hint before each block's keyword showing
   the side the block is on, `(pro)` or `(con)`, as in `(con) fiat <id> {`. A
   block reachable on both sides has no hint, and the `check` error on it says
   why;
-- read-only code lenses with every block's approval state (established, or
-  the reason it is not), refreshed when approval records change on disk;
+- read-only code lenses with every block's state (established, or the reason
+  it is not), refreshed when the records under `records/` change on disk.
+  The extension watches files in the workspace folders only: open the
+  project directory, the one holding `inka.toml`, and not `argument/` alone,
+  or a change on disk to `records/`, `inka.toml`, the values or the
+  evidence beside it refreshes neither the lenses nor the diagnostics;
 - document formatting (Format Document) with exactly the output of
   `inka fmt`; a document that does not parse, or whose project's manifest or
   values cannot be loaded, is left as it is. Formatting on save is not turned
