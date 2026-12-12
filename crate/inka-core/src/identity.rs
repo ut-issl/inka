@@ -30,7 +30,9 @@ use ssh_key::encoding::base64::{Base64, Encoding};
 use ssh_key::encoding::{Decode, Decoder, Encode};
 use ssh_key::{Algorithm, Certificate, Fingerprint, HashAlg, PrivateKey, PublicKey, SshSig};
 
-use crate::record::v2::{Record, RecordError, RecordFields, Signature, same_name};
+use crate::record::v2::{
+    ApproverNameError, Record, RecordError, RecordFields, Signature, approver_name, same_name,
+};
 
 /// The sshsig namespace of a record's signature, so that a signature the
 /// same key made for another purpose — a git commit, say — is not the
@@ -527,6 +529,11 @@ pub enum DeviceError {
     Expired(String),
     #[error("the certificate is not valid until {0}")]
     NotYetValid(String),
+    #[error("the certificate's reviewer `{name}` is not a reviewer name: {reason}")]
+    ReviewerName {
+        name: String,
+        reason: ApproverNameError,
+    },
     #[error(transparent)]
     Certificate(SignatureError),
 }
@@ -567,6 +574,12 @@ impl Device {
                 )));
             }
         };
+        // A record under the name could not be written: inka refuses it as
+        // the approver of a record.
+        approver_name(&reviewer).map_err(|reason| DeviceError::ReviewerName {
+            name: reviewer.clone(),
+            reason,
+        })?;
         let signer = signer(&certificate, &reviewer).map_err(DeviceError::Certificate)?;
         if now < certificate.valid_after() {
             return Err(DeviceError::NotYetValid(unix_time(
@@ -1463,6 +1476,22 @@ mod tests {
             Err(DeviceError::Certificate(SignatureError::InvalidKeyId(
                 "iwata".to_owned()
             )))
+        );
+    }
+
+    #[test]
+    fn a_certificate_for_a_name_no_record_can_carry_does_not_sign() {
+        let bad = Grant {
+            reviewer: "bad/name",
+            ..grant()
+        }
+        .issue(key().public_key(), &test_issuer::current());
+        assert_eq!(
+            device_under(bad).map(|_| ()),
+            Err(DeviceError::ReviewerName {
+                name: "bad/name".to_owned(),
+                reason: crate::record::v2::ApproverNameError::Character('/'),
+            })
         );
     }
 

@@ -1295,10 +1295,13 @@ fn with_no_certificate_as_writes_an_unsigned_record_and_says_nothing() {
     assert!(read[0].signature().is_none());
 }
 
-#[test]
-fn a_certificate_that_cannot_be_used_is_warned_of_and_as_writes_unsigned() {
+/// Configuration directories each holding a certificate that cannot be
+/// used, with the start of why: kept alive with the reason.
+fn unusable_devices() -> (Vec<tempfile::TempDir>, Vec<(PathBuf, String)>) {
     // An expired certificate, one not valid yet, one of an issuer inka does
-    // not trust, and a key with a passphrase.
+    // not trust, a key with a passphrase, a certificate for a name no record
+    // can carry, a certificate and a key that do not read, and a key that is
+    // not there beside its certificate.
     let expired = device("iwata", 0, 1);
     let early = device("iwata", u64::MAX - 1, u64::MAX);
     let untrusted = valid_device("iwata");
@@ -1327,23 +1330,74 @@ fn a_certificate_that_cannot_be_used_is_warned_of_and_as_writes_unsigned() {
     )
     .expect("the key file writes");
     owner_only(&encrypted.path().join("device_ed25519"));
-    let cases = [
+    let misnamed = valid_device("bad/name");
+    let garbled_certificate = valid_device("iwata");
+    let certificate = garbled_certificate.path().join("device_ed25519-cert.pub");
+    fs::write(
+        &certificate,
+        "ssh-ed25519-cert-v01@openssh.com not-base64\n",
+    )
+    .expect("the certificate file writes");
+    let garbled_key = valid_device("iwata");
+    let key_file = garbled_key.path().join("device_ed25519");
+    fs::write(&key_file, "not a key\n").expect("the key file writes");
+    owner_only(&key_file);
+    let keyless = valid_device("iwata");
+    let missing_key = keyless.path().join("device_ed25519");
+    fs::remove_file(&missing_key).expect("the key file is removed");
+    let cases = vec![
         (
-            expired.path(),
-            "the certificate expired at 1970-01-01T00:00:01Z",
+            expired.path().to_path_buf(),
+            "the certificate expired at 1970-01-01T00:00:01Z".to_owned(),
         ),
-        (early.path(), "the certificate is not valid until"),
         (
-            untrusted.path(),
-            "the certificate does not verify under any of the issuer keys inka trusts",
+            early.path().to_path_buf(),
+            "the certificate is not valid until".to_owned(),
         ),
         (
-            encrypted.path(),
-            "the key is protected by a passphrase, which inka does not ask for",
+            untrusted.path().to_path_buf(),
+            "the certificate does not verify under any of the issuer keys inka trusts".to_owned(),
+        ),
+        (
+            encrypted.path().to_path_buf(),
+            "the key is protected by a passphrase, which inka does not ask for".to_owned(),
+        ),
+        (
+            misnamed.path().to_path_buf(),
+            "the certificate's reviewer `bad/name` is not a reviewer name".to_owned(),
+        ),
+        (
+            garbled_certificate.path().to_path_buf(),
+            format!("{} is not an OpenSSH certificate", certificate.display()),
+        ),
+        (
+            garbled_key.path().to_path_buf(),
+            format!("{} is not an OpenSSH private key", key_file.display()),
+        ),
+        (
+            keyless.path().to_path_buf(),
+            format!("{} cannot be read", missing_key.display()),
         ),
     ];
+    let dirs = vec![
+        expired,
+        early,
+        untrusted,
+        encrypted,
+        misnamed,
+        garbled_certificate,
+        garbled_key,
+        keyless,
+    ];
+    (dirs, cases)
+}
+
+#[test]
+fn a_certificate_that_cannot_be_used_is_warned_of_and_as_writes_unsigned() {
+    let (_dirs, cases) = unusable_devices();
 
     for (config, why) in cases {
+        let config = config.as_path();
         let dir = project();
 
         // Act & Assert: unsigned, under --as, with a warning that says why
@@ -1371,7 +1425,7 @@ fn a_certificate_that_cannot_be_used_is_warned_of_and_as_writes_unsigned() {
             .assert()
             .failure()
             .code(2)
-            .stderr(predicate::str::contains(why))
+            .stderr(predicate::str::contains(why.clone()))
             .stderr(predicate::str::contains(
                 "the following required arguments were not provided",
             ))
