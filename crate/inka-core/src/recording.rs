@@ -138,6 +138,18 @@ pub struct Raise {
     pub from_hold: Option<RecordId>,
 }
 
+impl Raise {
+    /// The full id of the new defeater: it is written in the namespace of
+    /// the node it argues against, so `id` is qualified with that namespace.
+    #[must_use]
+    pub fn raised_id(&self) -> String {
+        match self.on.rsplit_once("::") {
+            Some((namespace, _)) => format!("{namespace}::{}", self.id),
+            None => self.id.clone(),
+        }
+    }
+}
+
 /// Why a defeater was not written. Nothing was written.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RaiseError {
@@ -212,9 +224,19 @@ fn source_with(
         description: &raise.description,
         until: raise.until.as_deref(),
     };
+    // The block is found in the files of its namespace, by its id as that
+    // file writes it.
+    let (namespace, local) = raise
+        .on
+        .rsplit_once("::")
+        .unwrap_or(("", raise.on.as_str()));
+    let argument_dir = project_dir.join("argument");
     let mut written = None;
     for (file_id, file) in argument.source_map.files() {
-        match crate::format::with_defeater(file_id, &file.text, &raise.on, &new, &values) {
+        if crate::project::namespace_of(&argument_dir, &file.path) != namespace {
+            continue;
+        }
+        match crate::format::with_defeater(file_id, &file.text, local, &new, &values) {
             Ok(Some(text)) => {
                 written = Some((file.path.clone(), text));
                 break;
@@ -389,8 +411,11 @@ pub(crate) fn raise<S: Storage>(
         })?,
         timestamp,
     };
+    // The new block is written in the namespace of the block it argues
+    // against, so its id is qualified with that namespace.
+    let raised = raise.raised_id();
     let (hold, stored) = state.judgement(
-        &raise.id,
+        &raised,
         Some(Label::Hold),
         Some(RAISED_IN_REVIEW.to_owned()),
         Expected::default(),
@@ -401,7 +426,7 @@ pub(crate) fn raise<S: Storage>(
         records.push(state.about(
             old,
             Label::Release,
-            Some(format!("turned into defeater {}", raise.id)),
+            Some(format!("turned into defeater {raised}")),
         )?);
     }
     records::record_beside(

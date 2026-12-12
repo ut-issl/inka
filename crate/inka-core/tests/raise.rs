@@ -756,3 +756,40 @@ fn a_deadline_is_not_written_with_a_phase_name_the_grammar_does_not_take() {
     );
     assert_eq!(everything(&storage), before);
 }
+
+#[test]
+fn a_defeater_is_written_in_the_namespace_of_the_block_it_argues_against() {
+    // Arrange: the root lists a block of `power`, which is in its own file.
+    let storage = project(
+        2,
+        "objective root {\n    ```\n    the claim\n    ```\n    supporters: power::bus\n}\n",
+    );
+    let power = Path::new(PROJECT)
+        .join("argument")
+        .join("power")
+        .join("bus.inka");
+    storage.put(
+        power.clone(),
+        "fiat bus {\n    ```\n    the bus holds\n    ```\n}\n",
+    );
+
+    // Act
+    let written = raise(
+        &storage,
+        "alice",
+        None,
+        &defeater("power::bus", "sags", "the bus sags under load"),
+        1,
+    )
+    .expect("the defeater is written");
+
+    // Assert: written in the file of `power`, listed by its local id, and
+    // held under its full id.
+    let text = String::from_utf8(storage.get(&power).expect("held")).expect("the file is text");
+    assert_eq!(
+        text,
+        "fiat bus {\n    ```\n    the bus holds\n    ```\n    defeaters: sags\n}\n\n\
+         fiat sags {\n    ```\n    the bus sags under load\n    ```\n}\n"
+    );
+    assert_eq!(written[0].target().to_string(), "fiat:power::sags");
+}

@@ -849,7 +849,7 @@ pub fn decide_with<S: Storage>(
         Operation::Raise(raise) => Some(raise.clone()),
         _ => None,
     };
-    let raised = raising.as_ref().map(|raise| raise.id.clone());
+    let raised = raising.as_ref().map(crate::recording::Raise::raised_id);
     let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };

@@ -109,7 +109,7 @@ pub enum LoadError {
     Evidence(#[from] EvidenceError),
     #[error("argument directory not found: {}", .path.display())]
     MissingArgumentDir { path: PathBuf },
-    #[error("a directory under argument/ is a namespace, and its name is not an identifier: {}", .path.display())]
+    #[error("a directory under argument/ is a namespace: its name must be an identifier other than a mode keyword, and it must not lead back to a directory it is in: {}", .path.display())]
     UnsupportedSubdirectory { path: PathBuf },
     /// The sources were readable but their content is broken. Constructed
     /// only from a non-empty error batch: a stage that found no error keeps
@@ -394,6 +394,29 @@ fn collect_argument_files(
     reader: &dyn ReadText,
     files: &mut Vec<PathBuf>,
 ) -> Result<(), LoadError> {
+    collect_under(argument_dir, dir, reader, files, &mut Vec::new())
+}
+
+/// [`collect_argument_files`], with the real paths of the directories it is
+/// inside of, so that a directory reached again through a link is refused
+/// instead of read for ever.
+fn collect_under(
+    argument_dir: &Path,
+    dir: &Path,
+    reader: &dyn ReadText,
+    files: &mut Vec<PathBuf>,
+    inside: &mut Vec<PathBuf>,
+) -> Result<(), LoadError> {
+    let real = reader.real_path(dir).map_err(|source| LoadError::Read {
+        path: dir.to_path_buf(),
+        source,
+    })?;
+    if inside.contains(&real) {
+        return Err(LoadError::UnsupportedSubdirectory {
+            path: dir.to_path_buf(),
+        });
+    }
+    inside.push(real);
     // No existence pre-check: listing directly and classifying the error
     // avoids reporting a directory that vanished in between as a plain read
     // failure, and matches how the manifest read is handled.
@@ -421,25 +444,47 @@ fn collect_argument_files(
     // depends on the order the storage lists in.
     entries.sort();
     for Entry { path, kind } in entries {
-        if kind == EntryKind::Directory {
-            let named = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(is_identifier);
-            if !named {
-                return Err(LoadError::UnsupportedSubdirectory { path });
+        match kind {
+            EntryKind::Directory => {
+                let named = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(is_namespace_name);
+                if !named {
+                    return Err(LoadError::UnsupportedSubdirectory { path });
+                }
+                collect_under(argument_dir, &path, reader, files, inside)?;
             }
-            collect_argument_files(argument_dir, &path, reader, files)?;
-        } else if path.extension().is_some_and(|ext| ext == "inka") {
-            files.push(path);
+            // An entry whose kind cannot be found out may be a directory of
+            // argument files: it is not passed over.
+            EntryKind::Uninspected(kind) => {
+                return Err(LoadError::Read {
+                    path,
+                    source: std::io::Error::from(kind),
+                });
+            }
+            EntryKind::File if path.extension().is_some_and(|ext| ext == "inka") => {
+                if path.file_name().and_then(|name| name.to_str()).is_none() {
+                    return Err(LoadError::Read {
+                        path,
+                        source: std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "the name of an argument file must be valid UTF-8",
+                        ),
+                    });
+                }
+                files.push(path);
+            }
+            EntryKind::File | EntryKind::Other => {}
         }
     }
+    inside.pop();
     Ok(())
 }
 
 /// The namespace of an argument file: its directories under `argument/`,
 /// joined by `::`, or empty for a file at the root.
-fn namespace_of(argument_dir: &Path, path: &Path) -> String {
+pub(crate) fn namespace_of(argument_dir: &Path, path: &Path) -> String {
     let relative = path.strip_prefix(argument_dir).unwrap_or(path);
     relative
         .parent()
@@ -448,6 +493,12 @@ fn namespace_of(argument_dir: &Path, path: &Path) -> String {
         .map(|component| component.as_os_str().to_string_lossy().into_owned())
         .collect::<Vec<_>>()
         .join("::")
+}
+
+/// Whether `name` can name a namespace: an identifier that is not a mode
+/// keyword, since a reference reads `fiat::x` as the keyword `fiat`.
+fn is_namespace_name(name: &str) -> bool {
+    is_identifier(name) && !matches!(name, "objective" | "structure" | "bind" | "fiat")
 }
 
 /// Whether `name` is an identifier: `[A-Za-z_][A-Za-z0-9_-]*`.
