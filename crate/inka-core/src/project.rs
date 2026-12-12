@@ -389,12 +389,26 @@ fn policy_files(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<PathBuf
         source,
     })?;
     entries.sort();
-    Ok(entries
-        .into_iter()
-        .filter(|entry| entry.kind == EntryKind::File)
-        .map(|entry| entry.path)
-        .filter(|path| path.extension().is_some_and(|ext| ext == "inkapolicy"))
-        .collect())
+    let mut files = Vec::new();
+    for Entry { path, kind } in entries {
+        if path.extension().is_none_or(|ext| ext != "inkapolicy") {
+            continue;
+        }
+        match kind {
+            EntryKind::File => files.push(path),
+            // A policy file whose kind cannot be found out is not passed
+            // over: the storage contract says a caller that would have read
+            // the entry fails.
+            EntryKind::Uninspected(kind) => {
+                return Err(LoadError::Read {
+                    path,
+                    source: std::io::Error::from(kind),
+                });
+            }
+            EntryKind::Directory | EntryKind::Other => {}
+        }
+    }
+    Ok(files)
 }
 
 /// Every `*.inka` directly under `argument/`, sorted by path.

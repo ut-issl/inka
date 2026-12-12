@@ -196,3 +196,124 @@ fn a_project_without_a_manifest_is_not_formatted() {
     // Assert
     assert!(matches!(result, Err(LoadError::Read { .. })));
 }
+
+/// The disk, with the root of the project listed as `entries` say, the
+/// files of `texts` readable, and a failure for every listing of the root
+/// when `entries` is `None`.
+struct PolicyRoot {
+    root: PathBuf,
+    entries: Option<Vec<Entry>>,
+    texts: Vec<(PathBuf, String)>,
+}
+
+impl ReadText for PolicyRoot {
+    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        match self.texts.iter().find(|(file, _)| file == path) {
+            Some((_, text)) => Ok(text.clone().into_bytes()),
+            None => DiskText.read(path),
+        }
+    }
+
+    fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        if dir != self.root {
+            return DiskText.list(dir);
+        }
+        match &self.entries {
+            Some(entries) => {
+                let mut listed = DiskText.list(dir)?;
+                listed.extend(entries.iter().cloned());
+                Ok(listed)
+            }
+            None => Err(io::Error::from(io::ErrorKind::PermissionDenied)),
+        }
+    }
+}
+
+fn policy_paths(reader: &PolicyRoot) -> Vec<PathBuf> {
+    format_project(&reader.root, reader)
+        .expect("the project formats")
+        .files
+        .into_iter()
+        .map(|file| file.path)
+        .filter(|path| path.extension().is_some_and(|ext| ext == "inkapolicy"))
+        .collect()
+}
+
+#[test]
+fn policy_files_are_the_regular_inkapolicy_files_of_the_root_in_path_order() {
+    // Arrange: two policies listed out of order, a directory and a broken
+    // link with the extension, and a file with another extension.
+    let root = fixture_dir("aocs");
+    let entry = |name: &str, kind| Entry {
+        path: root.join(name),
+        kind,
+    };
+    let reader = PolicyRoot {
+        root: root.clone(),
+        entries: Some(vec![
+            entry("z.inkapolicy", EntryKind::File),
+            entry("a.inkapolicy", EntryKind::File),
+            entry("dir.inkapolicy", EntryKind::Directory),
+            entry("link.inkapolicy", EntryKind::Other),
+            entry("notes.policy", EntryKind::File),
+        ]),
+        texts: vec![
+            (root.join("z.inkapolicy"), "current b\n".to_owned()),
+            (root.join("a.inkapolicy"), "current a\n".to_owned()),
+        ],
+    };
+
+    // Act
+    let actual = policy_paths(&reader);
+
+    // Assert
+    assert_eq!(
+        actual,
+        [root.join("a.inkapolicy"), root.join("z.inkapolicy")]
+    );
+}
+
+#[test]
+fn a_policy_entry_whose_kind_is_unknown_is_a_read_error() {
+    // Arrange
+    let root = fixture_dir("aocs");
+    let reader = PolicyRoot {
+        root: root.clone(),
+        entries: Some(vec![Entry {
+            path: root.join("project.inkapolicy"),
+            kind: EntryKind::Uninspected(io::ErrorKind::PermissionDenied),
+        }]),
+        texts: Vec::new(),
+    };
+
+    // Act
+    let actual = format_project(&root, &reader);
+
+    // Assert
+    assert!(
+        matches!(&actual, Err(LoadError::Read { path, .. }) if path.ends_with("project.inkapolicy")),
+        "{:?}",
+        actual.map(|format| format.files.len())
+    );
+}
+
+#[test]
+fn a_root_that_cannot_be_listed_is_a_read_error() {
+    // Arrange
+    let root = fixture_dir("aocs");
+    let reader = PolicyRoot {
+        root: root.clone(),
+        entries: None,
+        texts: Vec::new(),
+    };
+
+    // Act
+    let actual = format_project(&root, &reader);
+
+    // Assert
+    assert!(
+        matches!(&actual, Err(LoadError::Read { path, .. }) if *path == root),
+        "{:?}",
+        actual.map(|format| format.files.len())
+    );
+}
