@@ -9,11 +9,14 @@
 use std::fs;
 use std::path::PathBuf;
 
-use inka_core::eval::{BlameReason, Evaluation, evaluate};
+use inka_core::eval::{BlameReason, Evaluation, evaluate_records};
 use inka_core::evidence::{self, EvidenceSet};
+use inka_core::graph::Side;
 use inka_core::hash::LocalView;
 use inka_core::manifest::PhasesSection;
-use inka_core::record::{Record, RecordFields, Target};
+use inka_core::record::Target;
+use inka_core::record::v2::{Frontend, Label, Record, RecordFields};
+use inka_core::records::Records;
 use inka_core::view::{ArgumentView, Evidence, EvidenceKind, Mode, NodeComments, ViewNode};
 
 /// The bind under test and its contract fixtures.
@@ -82,14 +85,14 @@ fn bind_view() -> ArgumentView {
         deadline: None,
         children: Vec::new(),
         defeaters: Vec::new(),
-        side: None,
+        side: Some(Side::Pro),
         comments: NodeComments::default(),
     };
     ArgumentView {
         nodes: vec![node],
         edges: Vec::new(),
         roots: Vec::new(),
-        format: inka_core::manifest::Format::V1,
+        format: inka_core::manifest::Format::V2,
     }
 }
 
@@ -105,24 +108,34 @@ fn phases() -> PhasesSection {
 fn approval_for(body: &str, cases: &[&str]) -> Record {
     let interface = evidence::interface_hash(TEST_ID, body, cases);
     let view_hash = LocalView::bind(DESCRIPTION, None, interface).view_hash();
-    Record::approve(
-        RecordFields {
-            target: Target::new(Mode::Bind, BIND_ID).expect("a valid target"),
-            view_hash,
-            approver: "iwata".to_owned(),
-            key_id: "iwata-2026".to_owned(),
-            timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
-            phase: "M1".to_owned(),
-            until: None,
-            policy_hash: None,
-        },
-        None,
-    )
+    Record::new(RecordFields {
+        target: Target::new(Mode::Bind, BIND_ID).expect("a valid target"),
+        view_hash,
+        side: Side::Pro,
+        label: Label::Accept,
+        comment: None,
+        re: None,
+        ancestors: Vec::new(),
+        tags: Vec::new(),
+        approver: "iwata".to_owned(),
+        timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
+        phase: "M1".to_owned(),
+        until: None,
+        policy_hash: None,
+        frontend: Frontend::Review,
+        signature: None,
+    })
     .expect("a valid record")
 }
 
 fn run(records: &[Record], evidence: &EvidenceSet) -> Evaluation {
-    evaluate(&bind_view(), &phases(), records, evidence).expect("evaluation runs")
+    evaluate_records(
+        &bind_view(),
+        &phases(),
+        &Records::V2(records.to_vec()),
+        evidence,
+    )
+    .expect("evaluation runs")
 }
 
 fn bind_reasons(evaluation: &Evaluation) -> Vec<BlameReason> {
@@ -369,8 +382,13 @@ fn a_veriq_bind_stays_unevaluated() {
         target: "aocs.verify_detumble".to_owned(),
     });
 
-    let evaluation =
-        evaluate(&view, &phases(), &[], &EvidenceSet::default()).expect("evaluation runs");
+    let evaluation = evaluate_records(
+        &view,
+        &phases(),
+        &Records::V2(Vec::new()),
+        &EvidenceSet::default(),
+    )
+    .expect("evaluation runs");
 
     assert!(!bind_established(&evaluation));
     assert_eq!(bind_reasons(&evaluation), [BlameReason::VeriqNotEvaluated]);
@@ -394,7 +412,8 @@ fn the_same_body_under_a_different_test_id_stales_the_approval() {
     });
     let records = [approval_for(BODY_A, &["default"])];
 
-    let evaluation = evaluate(&view, &phases(), &records, &evidence).expect("evaluation runs");
+    let evaluation = evaluate_records(&view, &phases(), &Records::V2(records.to_vec()), &evidence)
+        .expect("evaluation runs");
 
     assert!(!bind_established(&evaluation));
     assert_eq!(

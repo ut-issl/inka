@@ -23,26 +23,19 @@
 表示しない。レコードはそのことを示す。`frontend` は `review-args` であり、これは、人がページを見ずに
 レコードを作れる唯一のフロントエンドの値である(`spec.md` の「本人確認」)。
 
-### フラグはプロジェクトの形式で決まる
+### フラグ
 
-| 形式 | 判断 | 引数 |
-| --- | --- | --- |
-| 1 | Approve | `<node> --approve [--comment <text>]` |
-| 1 | Decline | `<node> --decline --comment <text>` |
-| 2 | Accept | `<node> --accept [--comment <text>]` |
-| 2 | Mark resolved | `<node> --resolved [--comment <text>]` |
-| 2 | Place hold | `<node> --hold --comment <text>` |
-| 2 | ノードへの Abstain | `<node> --abstain [--comment <text>]` |
-| 2 | hold への Abstain | `--abstain --on <hold> [--comment <text>]` |
-| 2 | Dismiss | `<node> --dismiss --comment <text>` |
-| 2 | Release hold | `--release <hold> --comment <text>` |
-| 2 | Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
+| 判断 | 引数 |
+| --- | --- |
+| Accept | `<node> --accept [--comment <text>]` |
+| Mark resolved | `<node> --resolved [--comment <text>]` |
+| Place hold | `<node> --hold --comment <text>` |
+| ノードへの Abstain | `<node> --abstain [--comment <text>]` |
+| hold への Abstain | `--abstain --on <hold> [--comment <text>]` |
+| Dismiss | `<node> --dismiss --comment <text>` |
+| Release hold | `--release <hold> --comment <text>` |
+| Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
 
-- 形式 1 のプロジェクトは、これまでどおり `--approve` と `--decline` を受け取る。形式 2 のプロジェクトは、
-  それ以外のフラグだけを受け取る。
-- もう一方の形式のフラグは、どのフラグにも共通の 1 文で拒否し、何も書かない。
-  `` `--approve` is a flag of format 1; this project is of format 2 `` である。フラグをもう一方の形式の
-  フラグに読み替えることはしない。
 - `--hold` は hold を置くことだけを意味する。すでにある hold は、それに対して行う操作のフラグで指定する。
   `--release <hold>`、`--abstain --on <hold>`、`--reattach <hold>` である。hold についての判断は、ノードを
   指定しない。
@@ -115,9 +108,8 @@
 
 ## 対話的なレビュー
 
-判断のフラグを付けない `inka review --as <approver>` は、ターミナルでレビューを順に進める。形式 1 の
-プロジェクトでは、これまでと同じ `[a]pprove  [d]ecline  [s]kip  [q]uit` である。以下は形式 2 のプロジェクトの
-場合である。ここで作ったレコードの `frontend` は `review` になる。
+判断のフラグを付けない `inka review --as <approver>` は、ターミナルでレビューを順に進める。ここで作った
+レコードの `frontend` は `review` になる。
 
 ### セッションの開始時
 
@@ -207,8 +199,8 @@
 - 見出しは、何番目か、対象、立場、状態を示す。`── [1/3] fiat:leaf ── pro ── unapproved ──` である。
   立場は言葉で示し、色はそれを繰り返すだけである。状態はキューの状態で、`web-ui.md` の名前で示す。
   unapproved、changed since accepted、approved by others、on hold である。`inka review --list` の節の
-  見出しも同じ名前を使う。フォーマット 1 のプロジェクトでは、以前の文面への承認を引き続き stale と呼ぶ。
-- 形式 2 の bind は、証拠がないことだけでは blocked にならない。ほかの点で判断できる bind(立場があり、
+  見出しも同じ名前を使う。
+- bind は、証拠がないことだけでは blocked にならない。ほかの点で判断できる bind(立場があり、
   `until:` を過ぎていない bind)は、ほかと同じ対象であり、見出しは状態のあとにそのことを示す。
   `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` である。見出しの下の 1 行が、
   blocked の理由と同じ言葉で、その理由を示す。`` no imported test evidence provides `t::contrary` `` である。
@@ -218,16 +210,11 @@
   テストを含まない証拠を取り込んでいるときは `` no imported test evidence provides `t::shown` ``、
   `[evidence]` 節がファイルを指定していないときは
   `` the project imports no test evidence: nothing provides `t::shown` `` である(`test-evidence.md`)。
-  そのような bind が blocked になる形式 1 のプロジェクトでは、その承認を、することを示して拒否する。
-  `` bind `shown` has no imported evidence for `t::shown`: the project imports no test evidence; configure it
-  under `[evidence]` first `` である。証拠を取り込んでいるときは `; deliver the evidence first` と示す。
 - blocked の対象は、`inka review --list` と walk の冒頭の一覧に、blocked になっている理由をすべて、最初の
   理由の下に 1 行に 1 つずつ、どちらの立場でもないことを先に、そのあとを `inka eval` と同じ順(過ぎた期限、証拠)で示し、
-  最後の理由のあとに hold を記録した人を示す。形式 2 の veriq の証拠による bind も、ほかと同じく、期限を
+  最後の理由のあとに hold を記録した人を示す。veriq の証拠による bind も、ほかと同じく、期限を
   証拠より先に示す。その bind はレコードを受け取るので、それを取り上げるのは期限だからである。
   期限を過ぎると、その bind への dismiss は数えられなくなる。`inka eval` も、この 2 つを同じ順で示す。
-  形式 1 のプロジェクトでは、veriq の証拠による bind は、証拠の理由だけで blocked になり、`inka eval` はその期限を
-  示さない。
   `--all` の walk には冒頭の一覧がなく、blocked の対象は walk しないので、そこには理由を示さない。理由は
   `inka review --list` が示す。手順 5 で blocked と分かった対象は、どちらの場合も、理由とともに、いまは
   判断できないと示す。
@@ -260,8 +247,6 @@
   ビューハッシュは立場を含まず、承認が accept になるか resolved になるかは立場で決まるからである。
   そのあとでプロジェクトが変わっていれば(編集、またはほかの人が書いたレコード)、何も記録せず、
   そのことを示し、対象を現在の内容でもう一度表示する。これは失敗ではない。
-- セッションは形式 2 のプロジェクトのものである。どの読み取りでも、プロジェクトがほかの形式になって
-  いれば、セッションはそこでエラーとして終わり、それ以上は何も記録しない。
 
 ### 言葉とキー
 
@@ -399,7 +384,6 @@
 - `inka review --all` は、レコードを書けるすべてのノードを、レビューの順に辿る。レビューする人がすでに
   判断したものも含む。blocked の対象(期限を過ぎた対象、またはどちらの立場でもない対象)は含まない。
   セッションの途中で blocked になった対象も、判断を尋ねない。レビューする人のキューにない対象は、そのノードのステータスの下に表示する。
-  このフラグを受け取るのは形式 2 のプロジェクトだけである。
 - `--all` で辿っているあいだに書いた defeater は、辿りはじめたときにはなかった対象である。次に、
   そのあとに続くはずだった対象より先に辿る。対話的なレビューは、過ぎた期限を選ばせないので、最初から
   blocked になる defeater を書かない。コアは、過ぎた期限を指定されれば受け付ける(プロジェクトの

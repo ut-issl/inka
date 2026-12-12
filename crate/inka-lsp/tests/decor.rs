@@ -696,7 +696,6 @@ fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defea
         let response = inka_core::wire::decide(
             temp.path(),
             "alice",
-            None,
             inka_core::wire::DecisionRequest {
                 target: Some(node.id.clone()),
                 view_hash: Some(hash.to_string()),
@@ -757,7 +756,6 @@ fn decide_v2(root: &Path, approver: &str, target: &str, decision: inka_core::wir
     let response = inka_core::wire::decide(
         root,
         approver,
-        None,
         inka_core::wire::DecisionRequest {
             target: Some(target.to_owned()),
             view_hash: Some(hash.to_string()),
@@ -894,7 +892,7 @@ fn a_watched_change_nudges_a_refresh_capable_client() {
     // Act: an approval record appears on disk.
     approve_all(temp.path(), "alice");
     client.notify::<DidChangeWatchedFiles>(serde_json::json!({
-        "changes": [{ "uri": uri_of(&temp.path().join("approvals/alice.jsonl")), "type": 1 }]
+        "changes": [{ "uri": uri_of(&temp.path().join("records/alice.jsonl")), "type": 1 }]
     }));
 
     // Assert: the server asks this client to re-request its lenses, as a
@@ -988,7 +986,6 @@ fn approve_all(root: &Path, approver: &str) {
         let response = inka_core::wire::decide(
             root,
             approver,
-            None,
             inka_core::wire::DecisionRequest {
                 target: Some(node.id.clone()),
                 view_hash: Some(hash.to_string()),

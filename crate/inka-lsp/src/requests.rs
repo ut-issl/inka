@@ -39,7 +39,7 @@ use inka_core::source::{FileId, SourceMap, Span};
 use inka_core::storage::ReadText as _;
 
 use crate::state::Overlays;
-use crate::{complete, hints, lens, navigate, position, rename, roots, tokens, uri};
+use crate::{complete, hints, lens, navigate, position, roots, tokens, uri};
 
 /// Answers one request, or hands it back when the method is not one of ours.
 pub fn answer(overlays: &Overlays, request: Request) -> Result<Response, Request> {
@@ -81,7 +81,6 @@ fn dispatch<P: DeserializeOwned, R: Serialize>(
 
 /// A request position resolved against a freshly loaded project.
 struct Located {
-    root: std::path::PathBuf,
     project: Project,
     file: FileId,
     offset: usize,
@@ -109,13 +108,12 @@ fn locate(
     text_document: &TextDocumentIdentifier,
     at: Position,
 ) -> Option<Located> {
-    let (root, project, file) = load_document(overlays, text_document)?;
+    let (_, project, file) = load_document(overlays, text_document)?;
     let offset = {
         let source = project.source_map.file(file)?;
         position::offset_of(source, at)
     };
     Some(Located {
-        root,
         project,
         file,
         offset,
@@ -333,9 +331,8 @@ fn rename_to(overlays: &Overlays, params: RenameParams) -> Result<Option<Workspa
     if new == old {
         return Ok(None);
     }
-    let block = navigate::definition(&located.project, &old)
+    navigate::definition(&located.project, &old)
         .ok_or("the definition disappeared while renaming")?;
-    let mode_keyword = navigate::mode_keyword(block);
 
     // `Uri` hashes by its string; the interior mutability clippy sees is a
     // parse cache inside fluent-uri, and `WorkspaceEdit` fixes this key type.
@@ -354,44 +351,12 @@ fn rename_to(overlays: &Overlays, params: RenameParams) -> Result<Option<Workspa
         });
     }
 
-    // In a project of format 1 the approvals move with the node: ids are
-    // filing, not contract, so the records keep expressing the same judgement
-    // under the new name.
-    //
-    // In a project of format 2 a rename touches no record, and loses none. A
-    // record line is never rewritten: the identifier of a v2 record is taken
-    // over its target among the rest, so a rewritten line would be another
-    // record, and what refers to it would refer to nothing. And none needs
-    // to be: an approval counts for the node whose kind and view hash it
-    // names, whatever the node is called (see `inka_core::counting`). The
-    // v1 records such a project may still have under `approvals/` are read
-    // by nothing, and are left as they are.
-    let rewrites = if located.project.format() == inka_core::manifest::Format::V1 {
-        rename::approval_rewrites(&located.root, mode_keyword, &old, overlays)?
-    } else {
-        Vec::new()
-    };
-    for rewrite in rewrites {
-        let uri =
-            uri::from_path(&rewrite.path).ok_or("an approvals path cannot be named as a URI")?;
-        let mut map = SourceMap::new();
-        let file_id = map.add_file(rewrite.path, rewrite.text);
-        let file = map.file(file_id).expect("the file was just added");
-        let edits = changes.entry(uri).or_default();
-        for (start, end) in rewrite.ranges {
-            edits.push(TextEdit {
-                range: position::range(
-                    file,
-                    Span {
-                        file_id,
-                        start,
-                        end,
-                    },
-                ),
-                new_text: new.clone(),
-            });
-        }
-    }
+    // A rename touches no record, and loses none. A record line is never
+    // rewritten: the identifier of a v2 record is taken over its target
+    // among the rest, so a rewritten line would be another record, and what
+    // refers to it would refer to nothing. And none needs to be: an approval
+    // counts for the node whose kind and view hash it names, whatever the
+    // node is called (see `inka_core::counting`).
 
     Ok(Some(WorkspaceEdit {
         changes: Some(changes),

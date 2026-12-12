@@ -41,21 +41,20 @@
 //! the claims under it. The status is not part of the local view and no
 //! approval binds to it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use console::{Alignment, Style, measure_text_width, pad_str};
-use inka_core::approvals::StoreError;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::eval::BlameReason;
 use inka_core::graph::Side;
 use inka_core::local::{ChildrenContent, LocalContent};
-use inka_core::manifest::Format;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::Frontend;
-use inka_core::recording::Refusal;
+use inka_core::records::StoreError;
+
 use inka_core::records;
 use inka_core::review::{
     self as core_review, BlockedReason, DecideError, PageData, QueueItem, QueueState, ReviewQueue,
@@ -80,10 +79,8 @@ pub use walk::{StartFailed, StartStep, Uncovered, register, uncovered, unregiste
 /// What one `inka review` invocation was asked to do.
 #[derive(Debug)]
 pub struct Request {
-    /// Who is reviewing; records append to `approvals/<approver>.jsonl`.
+    /// Who is reviewing; records append to `records/<approver>.jsonl`.
     pub approver: String,
-    /// The key id records name; the approver name when not given.
-    pub key_id: Option<String>,
     /// The tags the list and the walk are narrowed by: only the nodes that
     /// carry every one of them, and the holds recorded on nodes that did.
     /// The counts are not narrowed.
@@ -105,7 +102,7 @@ pub enum Action {
     /// Walk the queue one target at a time.
     Interactive {
         /// Walk every target, those the reviewer has judged among them:
-        /// `--all`, which only a project of format 2 takes.
+        /// `--all`.
         all: bool,
     },
 }
@@ -191,13 +188,6 @@ impl Screen {
         })
     }
 
-    fn label(self, label: ReviewLabel) -> Style {
-        self.styled(match label {
-            ReviewLabel::Approve => Style::new().green(),
-            ReviewLabel::Decline => Style::new().red(),
-        })
-    }
-
     /// A target as `mode:id`, the mode receding behind the id.
     fn target(self, mode: Mode, id: &str) -> String {
         format!(
@@ -230,16 +220,12 @@ impl Group {
         }
     }
 
-    /// The state as a target's header spells it, in a project of `format`:
-    /// an approval of an earlier text is stale in format 1, and changed
-    /// since accepted in format 2, as `web-ui.md` names it.
-    const fn name(self, format: Format) -> &'static str {
+    /// The state as a target's header spells it: an approval of an earlier
+    /// text is changed since accepted, as `web-ui.md` names it.
+    const fn name(self) -> &'static str {
         match self {
             Group::Unapproved => "unapproved",
-            Group::Stale => match format {
-                Format::V1 => "stale",
-                Format::V2 => "changed since accepted",
-            },
+            Group::Stale => "changed since accepted",
             Group::ApprovedByOthers => "approved by others",
             Group::Declined => "declined",
             Group::OnHold => "on hold",
@@ -247,14 +233,11 @@ impl Group {
         }
     }
 
-    /// The state as a section heading spells it, in a project of `format`.
-    const fn heading(self, format: Format) -> &'static str {
+    /// The state as a section heading spells it.
+    const fn heading(self) -> &'static str {
         match self {
             Group::Unapproved => "Unapproved",
-            Group::Stale => match format {
-                Format::V1 => "Stale",
-                Format::V2 => "Changed since accepted",
-            },
+            Group::Stale => "Changed since accepted",
             Group::ApprovedByOthers => "Approved by others",
             Group::Declined => "Declined",
             Group::OnHold => "On hold",
@@ -284,14 +267,12 @@ pub fn run(
     let Some(argument) = load_project_view_with(project_dir, &storage, err, color)? else {
         return Ok(Outcome::Failed);
     };
-    // The store of the project's format: `approvals/` or `records/`.
     let format = argument.view.format;
     let approvals_dir = records::store_dir(project_dir, format);
     let context = Reviewer {
         storage: &storage,
         approvals_dir: &approvals_dir,
         approver: &request.approver,
-        key_id: request.key_id.as_deref(),
         phase: &argument.manifest.phases.current,
         // A decision given on the command line is one no page was shown for.
         frontend: match request.action {
@@ -312,20 +293,9 @@ pub fn run(
         };
     }
 
-    // The walk of a project of format 2 is its own: the words, the order
-    // of one target and what a session writes when it starts differ.
     if let Action::Interactive { all } = request.action {
-        if format == Format::V2 {
-            drop(storage);
-            return walk::run(project_dir, request, all, &mut session, out, err, color);
-        }
-        if all {
-            return fail(
-                "`--all` is a flag of format 2; this project is of format 1",
-                err,
-                color,
-            );
-        }
+        drop(storage);
+        return walk::run(project_dir, request, all, &mut session, out, err, color);
     }
 
     // The page is this reviewer's: what only others approved is theirs to
@@ -335,17 +305,8 @@ pub fn run(
         Ok(page) => page,
         Err(error) => return fail(&error.to_string(), err, color),
     };
-    if matches!(request.action, Action::List) {
-        write_queue(&page, &request.tags, screen, out)?;
-        return Ok(Outcome::Ok);
-    }
-    let first = Reading {
-        storage,
-        store: approvals_dir,
-        argument,
-        page,
-    };
-    interactive(project_dir, request, first, &mut session, out, err, color)
+    write_queue(&page, &request.tags, screen, out)?;
+    Ok(Outcome::Ok)
 }
 
 /// One reading of the project: the argument, and the reviewer's page of it,
@@ -360,7 +321,7 @@ pub fn run(
 /// it is told that the project has changed.
 struct Reading {
     storage: WorkingTree,
-    /// The record directory of the project, by its format.
+    /// The record directory of the project.
     store: PathBuf,
     argument: Argument,
     page: PageData,
@@ -395,27 +356,12 @@ impl Reading {
         Some((item, self.argument.view.node(id)?))
     }
 
-    /// Records the answer of the reviewer of `request` on `item`, a target
-    /// of this reading, through this reading.
-    fn record(
-        &self,
-        request: &Request,
-        item: &QueueItem,
-        label: ReviewLabel,
-        comment: Option<String>,
-        session: &mut Session<'_>,
-    ) -> Result<(), DecideError> {
-        let context = self.reviewer(request);
-        write_record(&context, &self.argument, item, label, comment, session)
-    }
-
     /// The reviewer of `request`, recording through this reading.
     fn reviewer<'a>(&'a self, request: &'a Request) -> Reviewer<'a> {
         Reviewer {
             storage: &self.storage,
             approvals_dir: &self.store,
             approver: &request.approver,
-            key_id: request.key_id.as_deref(),
             phase: &self.argument.manifest.phases.current,
             frontend: Frontend::Review,
         }
@@ -441,178 +387,6 @@ fn statuses_of(nodes: &[NodeData]) -> Statuses<'_> {
     nodes.iter().map(|node| (node.id.as_str(), node)).collect()
 }
 
-/// Walks the actionable queue one target at a time, reading `a`/`d`/`s`/`q`.
-///
-/// The walk starts as the queue of `first`, the reading the session was
-/// loaded with. Each target is shown from, and its decision is conditional
-/// on, a reading of the project taken for it: the one in hand, which is
-/// replaced after every write the session attempts. The statuses shown on a
-/// target's children are therefore the current ones, and a target that a
-/// decision settled — another node with the same local view, in a project
-/// of format 2 — leaves the walk instead of being asked about again.
-///
-/// A decision that finds the project changed — by an edit, or by a record
-/// someone else wrote while the target was on screen — is not recorded.
-/// The project is read again and the target shown as it reads now, to be
-/// decided again; that is no failure. The same holds for a decision a rule
-/// refuses on a record the reviewer was not shown: a hold placed while the
-/// target was on screen refuses the approval, and when the target reads
-/// differently in the new reading, that is what is said and the target is
-/// shown again. A rule that refuses a decision on the project as it was
-/// shown is a failure.
-///
-/// On a target the rules take no approval of, none is offered (see
-/// [`QueueState::offers_approval`]). Where they take a record only with a
-/// reason — a further record of the reviewer on the same target — the reason
-/// is asked for and the same decision is tried again.
-fn interactive(
-    project_dir: &Path,
-    request: &Request,
-    first: Reading,
-    session: &mut Session<'_>,
-    out: &mut impl Write,
-    err: &mut impl Write,
-    color: bool,
-) -> io::Result<Outcome> {
-    if !session.input_is_tty {
-        return fail(
-            "standard input is not a terminal; use --list to see the queue, or \
-             `<id> --approve` / `<id> --decline --comment \"...\"` to record one decision",
-            err,
-            color,
-        );
-    }
-
-    let screen = session.screen;
-    // The targets still to walk, and those of the walk that still take a
-    // decision, shown or not: a target that was skipped is one of them
-    // until something settles it.
-    let mut remaining: VecDeque<(Mode, String)> =
-        open_walk(&first.page, &request.tags, screen, out)?.into();
-    if remaining.is_empty() {
-        return Ok(Outcome::Ok);
-    }
-    let mut open: HashSet<String> = remaining.iter().map(|(_, id)| id.clone()).collect();
-
-    let mut shown = 0usize;
-    let mut recorded = 0usize;
-    let mut failed = 0usize;
-    let mut reading = first;
-    'walk: while let Some((mode, id)) = remaining.pop_front() {
-        shown += 1;
-        // A decision to try again as it was given, with the reason it lacked.
-        let mut again_with: Option<(ReviewLabel, Option<String>)> = None;
-        // One target, until its decision is recorded, given up or fails.
-        loop {
-            let view = &reading.argument.view;
-            let Some((item, node)) = reading.target(&id) else {
-                writeln!(out, "{}", settled_line(mode, &id, screen))?;
-                open.remove(&id);
-                break;
-            };
-            // Under a filter, a target is one that carries every tag as the
-            // project reads now.
-            if !crate::eval::carries(&node.tags, &request.tags) {
-                writeln!(out, "{}", untagged_line(mode, &id, &request.tags, screen))?;
-                open.remove(&id);
-                break;
-            }
-            let (label, comment) = if let Some(decision) = again_with.take() {
-                decision
-            } else {
-                let statuses = statuses_of(&reading.page.snapshot.nodes);
-                let total = shown + remaining.len();
-                write_target(node, item, shown, total, view, &statuses, screen, out)?;
-                // What the rules refuse on this target is not offered on it.
-                match ask(session, item.state.offers_approval(), out)? {
-                    Asked::Decision(label, comment) => (label, comment),
-                    Asked::Skip => break,
-                    Asked::Quit => break 'walk,
-                }
-            };
-            // What was on screen, to hold the next reading against.
-            let shown = item.clone();
-            let outcome = reading.record(request, item, label, comment.clone(), session);
-            let came = match &outcome {
-                Ok(()) => {
-                    let word = label_word(view, &node.id, label);
-                    let line = recorded_line(label, word, node.mode, &node.id, screen);
-                    writeln!(out, "{line}")?;
-                    recorded += 1;
-                    Came::Recorded
-                }
-                // A further record of this reviewer on the target must say
-                // why. That is not a failure, and nothing was written: the
-                // reason is asked for here, and the same decision is tried
-                // again with it, on the same reading.
-                Err(DecideError::Refused(refusal @ Refusal::CommentRequiredAgain { .. }))
-                    if comment.is_none() =>
-                {
-                    let Some(reason) = ask_reason(refusal, session, out)? else {
-                        break;
-                    };
-                    again_with = Some((label, Some(reason)));
-                    continue;
-                }
-                Err(error) if has_changed(error) => Came::Changed(error.to_string()),
-                // A rule refused it. Whether that is a failure is known once
-                // the project is read again: the rule may have read a record
-                // that landed after the target was shown.
-                Err(DecideError::Refused(refusal)) => Came::Refused(refusal.to_string()),
-                Err(error) => Came::Failed(error.to_string()),
-            };
-            // A write was attempted: whatever came of it, the next decision
-            // is made on a reading of its own, and the walk is brought up to
-            // it.
-            let Some(next) = read_again(project_dir, request, err, color)? else {
-                if let Came::Refused(said) | Came::Failed(said) = &came {
-                    fail(said, err, color)?;
-                }
-                failed += 1;
-                break 'walk;
-            };
-            reading = next;
-            settle(&mut remaining, &mut open, &reading.page.queue, screen, out)?;
-            let reads_as_shown = reading.target(&id).map(|(item, _)| item) == Some(&shown);
-            let target = screen.target(shown.mode, &shown.id);
-            match conclude(came, reads_as_shown, &target, out, err, color)? {
-                Concluded::Done => break,
-                // The target on screen is still to decide, whatever the new
-                // reading says of the others.
-                Concluded::ShownAgain => {}
-                Concluded::Failed => {
-                    failed += 1;
-                    break;
-                }
-            }
-        }
-    }
-    // What remains is counted in the reading the session ends on, over
-    // the whole argument: a filter narrows the walk, not this figure.
-    let left = remaining_line(&reading.page, &request.tags);
-    writeln!(out, "decisions recorded: {recorded}; {left}")?;
-    Ok(if failed == 0 {
-        Outcome::Ok
-    } else {
-        Outcome::Failed
-    })
-}
-
-/// Says that a record was refused for want of a reason, and asks for the
-/// reason: `None`, said too, when none is given.
-fn ask_reason(
-    refusal: &Refusal,
-    session: &mut Session<'_>,
-    out: &mut impl Write,
-) -> io::Result<Option<String>> {
-    writeln!(out, "{}", sanitize(&refusal.to_string()))?;
-    let reason = prompt_comment(session, "a further record must say why", out)?;
-    if reason.is_none() {
-        writeln!(out, "no comment given; skipped")?;
-    }
-    Ok(reason)
-}
-
 /// What is said of a target that no longer takes a decision.
 fn settled_line(mode: Mode, id: &str, screen: Screen) -> String {
     format!("{} needs no decision any more", screen.target(mode, id))
@@ -630,194 +404,6 @@ fn untagged_line(mode: Mode, id: &str, tags: &[String], screen: Screen) -> Strin
         screen.target(mode, id),
         named.join(" ")
     )
-}
-
-/// Brings the targets still to walk up to `queue`, the queue as the project
-/// reads after a write of the session: a target that no longer takes a
-/// decision leaves the walk, and is said to. A decision can settle more
-/// than its own target: in a project of format 2 an approval counts for
-/// every node with the same kind and local view.
-///
-/// `open` is every target of the walk that still took a decision, the ones
-/// already shown among them: those `queue` no longer offers leave it too,
-/// without a word — a target that was shown and skipped is not walked again,
-/// and is not counted as remaining once something else has settled it.
-fn settle(
-    remaining: &mut VecDeque<(Mode, String)>,
-    open: &mut HashSet<String>,
-    queue: &ReviewQueue,
-    screen: Screen,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    // By id, once: the walk is then gone through in its own order.
-    let actionable: HashSet<&str> = queue
-        .items
-        .iter()
-        .filter(|item| item.state.takes_decision())
-        .map(|item| item.id.as_str())
-        .collect();
-    open.retain(|id| actionable.contains(id.as_str()));
-    let mut kept = VecDeque::with_capacity(remaining.len());
-    for (mode, id) in remaining.drain(..) {
-        if actionable.contains(id.as_str()) {
-            kept.push_back((mode, id));
-        } else {
-            writeln!(out, "{}", settled_line(mode, &id, screen))?;
-        }
-    }
-    *remaining = kept;
-    Ok(())
-}
-
-/// Opens an interactive session: says what the walk will not ask about —
-/// the holds in `failing`, which fail the overall result with no target to
-/// show them on, first — and returns the targets it will, in the order of
-/// `queue`. When there are none it says so, and the session has nothing
-/// more to do.
-fn open_walk(
-    page: &PageData,
-    tags: &[String],
-    screen: Screen,
-    out: &mut impl Write,
-) -> io::Result<Vec<(Mode, String)>> {
-    // Under a filter, only the targets that carry every tag; what remains
-    // to review is not narrowed, and that is said first.
-    let queue = &narrowed(&page.queue, &page.snapshot.nodes, tags);
-    if !tags.is_empty() {
-        let said = crate::eval::filter_line(
-            tags,
-            &listed(page, queue, (0, 0)),
-            "what remains to review is",
-        );
-        writeln!(out, "{said}")?;
-    }
-    // What no target shows comes first: a hold that fails the overall
-    // result is said before anything is asked.
-    let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
-    if !failing.is_empty() {
-        write_failing_holds(failing, screen, out)?;
-        writeln!(out)?;
-    }
-    write_sections(
-        queue,
-        &[Group::Declined, Group::OnHold, Group::Blocked],
-        true,
-        Format::V1,
-        screen,
-        out,
-    )?;
-    let walk: Vec<(Mode, String)> = queue
-        .items
-        .iter()
-        .filter(|item| item.state.takes_decision())
-        .map(|item| (item.mode, item.id.clone()))
-        .collect();
-    if walk.is_empty() {
-        if failing.is_empty() {
-            if tags.is_empty() {
-                writeln!(out, "nothing needs a decision")?;
-            } else {
-                writeln!(out, "nothing that is listed needs a decision")?;
-            }
-        } else {
-            writeln!(
-                out,
-                "no target needs a decision; the argument does not pass while the holds above stand"
-            )?;
-        }
-    }
-    Ok(walk)
-}
-
-/// What came of trying to record one decision.
-enum Came {
-    Recorded,
-    /// Not recorded: the project is no longer what was read for it.
-    Changed(String),
-    /// Not recorded: a rule refuses it, in these words.
-    Refused(String),
-    /// Not recorded, for any other reason.
-    Failed(String),
-}
-
-/// What is to be done about a target after an attempt to record on it.
-enum Concluded {
-    /// Recorded: the walk goes on.
-    Done,
-    /// Not recorded, and no failure: the target is shown again.
-    ShownAgain,
-    /// Not recorded, and that is a failure of the session: the walk goes on.
-    Failed,
-}
-
-/// Says what came of an attempt to record on `target`, now that the project
-/// has been read again, and what follows. `reads_as_shown` is whether the
-/// target reads in the new reading as it did when it was shown.
-fn conclude(
-    came: Came,
-    reads_as_shown: bool,
-    target: &str,
-    out: &mut impl Write,
-    err: &mut impl Write,
-    color: bool,
-) -> io::Result<Concluded> {
-    match came {
-        Came::Recorded => Ok(Concluded::Done),
-        // Not a failure: nothing was recorded on what is no longer there,
-        // and the target is shown again as it is.
-        Came::Changed(said) => {
-            let said = sanitize(&said);
-            writeln!(out, "{said}; showing {target} again as it reads now")?;
-            Ok(Concluded::ShownAgain)
-        }
-        // Nor is this: the rule spoke of a project the reviewer was not
-        // shown. What it said is passed on, and the target is shown as it
-        // reads now — without what the rule refuses.
-        Came::Refused(said) if !reads_as_shown => {
-            let said = sanitize(&said);
-            writeln!(
-                out,
-                "{said}; the project has changed since {target} was shown: showing it again as \
-                 it reads now"
-            )?;
-            Ok(Concluded::ShownAgain)
-        }
-        Came::Refused(said) | Came::Failed(said) => {
-            // Surface the failure next to the prompt it answers, not after
-            // the whole session, and fail the command: a decision the
-            // reviewer took but the store did not keep must not exit zero.
-            fail(&said, err, color)?;
-            err.flush()?;
-            Ok(Concluded::Failed)
-        }
-    }
-}
-
-/// What the reviewer answered on one target.
-enum Asked {
-    /// A decision to record: an approval, or a decline with its comment.
-    Decision(ReviewLabel, Option<String>),
-    Skip,
-    Quit,
-}
-
-/// Prompts for a decision on the target on screen, and for the comment a
-/// decline must carry. A decline with no comment given is a skip. With
-/// `approval` false an approval is not among the answers.
-fn ask(session: &mut Session<'_>, approval: bool, out: &mut impl Write) -> io::Result<Asked> {
-    Ok(match prompt_decision(session, approval, out)? {
-        Answer::Approve => Asked::Decision(ReviewLabel::Approve, None),
-        Answer::Decline => {
-            if let Some(comment) = prompt_comment(session, "a decline must say why", out)? {
-                Asked::Decision(ReviewLabel::Decline, Some(comment))
-            } else {
-                writeln!(out, "no comment given; skipped")?;
-                Asked::Skip
-            }
-        }
-        Answer::Skip => Asked::Skip,
-        Answer::Quit => Asked::Quit,
-    })
 }
 
 /// A new reading of the project for the session, or `None`, with the reason
@@ -838,55 +424,6 @@ fn read_again(
     }
 }
 
-/// The two record labels, spelled for construction and confirmation lines.
-#[derive(Clone, Copy)]
-enum ReviewLabel {
-    Approve,
-    Decline,
-}
-
-impl ReviewLabel {
-    const fn name(self) -> &'static str {
-        match self {
-            ReviewLabel::Approve => "approve",
-            ReviewLabel::Decline => "decline",
-        }
-    }
-}
-
-/// The word for the record an answer on the node named `id` is written as,
-/// which follows the format of the project: see
-/// [`written_label`](core_review::written_label).
-fn label_word(view: &ArgumentView, id: &str, label: ReviewLabel) -> &'static str {
-    let decision = match label {
-        ReviewLabel::Approve => core_review::Decision::Approve { comment: None },
-        ReviewLabel::Decline => core_review::Decision::Decline {
-            comment: String::new(),
-        },
-    };
-    view.node(id).map_or(label.name(), |node| {
-        core_review::written_label(view, node, &decision)
-    })
-}
-
-/// The confirmation of one recorded decision, the decision in its colour,
-/// under the `word` the record carries.
-fn recorded_line(label: ReviewLabel, word: &str, mode: Mode, id: &str, screen: Screen) -> String {
-    format!(
-        "{} of {}",
-        screen.label(label).apply_to(format!("recorded {word}")),
-        screen.target(mode, id)
-    )
-}
-
-/// One interactive answer.
-enum Answer {
-    Approve,
-    Decline,
-    Skip,
-    Quit,
-}
-
 /// Reads one input line, tolerating invalid UTF-8: a stray byte becomes the
 /// replacement character instead of aborting the session mid-queue. `None`
 /// means end of input.
@@ -896,45 +433,6 @@ fn read_answer(session: &mut Session<'_>) -> io::Result<Option<String>> {
         return Ok(None);
     }
     Ok(Some(String::from_utf8_lossy(&bytes).trim().to_owned()))
-}
-
-/// Prompts until one of the answers on offer is read; end of input quits.
-/// With `approval` they are `a`/`d`/`s`/`q`. Without it — on a target the
-/// rules take no approval of — `a` is neither shown nor taken.
-fn prompt_decision(
-    session: &mut Session<'_>,
-    approval: bool,
-    out: &mut impl Write,
-) -> io::Result<Answer> {
-    loop {
-        let screen = session.screen;
-        let approve = screen.label(ReviewLabel::Approve).bold();
-        let decline = screen.label(ReviewLabel::Decline).bold();
-        let key = screen.bold();
-        if approval {
-            write!(out, "[{}]pprove  ", approve.apply_to('a'))?;
-        }
-        write!(
-            out,
-            "[{}]ecline  [{}]kip  [{}]uit > ",
-            decline.apply_to('d'),
-            key.apply_to('s'),
-            key.apply_to('q')
-        )?;
-        out.flush()?;
-        let Some(line) = read_answer(session)? else {
-            writeln!(out)?;
-            return Ok(Answer::Quit);
-        };
-        match line.as_str() {
-            "a" if approval => return Ok(Answer::Approve),
-            "d" => return Ok(Answer::Decline),
-            "s" => return Ok(Answer::Skip),
-            "q" => return Ok(Answer::Quit),
-            _ if approval => writeln!(out, "please answer a, d, s or q")?,
-            _ => writeln!(out, "please answer d, s or q")?,
-        }
-    }
 }
 
 /// Prompts for a comment that is required, saying `why` when it is left
@@ -958,35 +456,6 @@ fn prompt_comment(
     }
 }
 
-/// Records the reviewer's answer on one queued target, at the hash the
-/// queue showed it with; the only write path the interactive loop has.
-fn write_record(
-    context: &Reviewer<'_>,
-    argument: &Argument,
-    item: &QueueItem,
-    label: ReviewLabel,
-    comment: Option<String>,
-    session: &mut Session<'_>,
-) -> Result<(), DecideError> {
-    let decision = match label {
-        ReviewLabel::Approve => core_review::Decision::Approve { comment },
-        ReviewLabel::Decline => core_review::Decision::Decline {
-            comment: comment.expect("a decline carries a comment"),
-        },
-    };
-    let timestamp = (session.now)();
-    core_review::decide(
-        context,
-        &argument.view,
-        &argument.evidence,
-        &item.id,
-        Some(item.current_hash),
-        decision,
-        timestamp,
-    )
-    .map(|_| ())
-}
-
 /// The `--list` rendering: a summary line, then one section per state.
 ///
 /// The state comes first: a reader of the list wants to know what is
@@ -1001,23 +470,13 @@ fn write_record(
 /// there is one the list does not say that nothing needs review: no target
 /// does, and the argument does not pass.
 ///
-/// In a project of format 2 every hold in force is listed: under `Holds in
+/// Every hold in force is listed: under `Holds in
 /// force`, each with where it is in force, and those that fail the overall
 /// result in a section of their own.
 ///
 /// `tags` narrow what is listed below the summary, which they do not
 /// narrow: the nodes that carry every tag, and the holds recorded on nodes
 /// that carried them. The list says so while they are given.
-/// The format of the project `page` was read from: only a page of format 2
-/// gives its nodes a side.
-fn format_of(page: &PageData) -> Format {
-    if page.snapshot.nodes.iter().any(|node| node.side.is_some()) {
-        Format::V2
-    } else {
-        Format::V1
-    }
-}
-
 fn write_queue(
     page: &PageData,
     tags: &[String],
@@ -1077,7 +536,6 @@ fn write_queue(
                 Group::Blocked,
             ],
             false,
-            format_of(page),
             screen,
             out,
         )?;
@@ -1269,7 +727,6 @@ fn write_sections(
     queue: &ReviewQueue,
     groups: &[Group],
     prelude: bool,
-    format: Format,
     screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -1290,7 +747,7 @@ fn write_sections(
         if index > 0 {
             writeln!(out)?;
         }
-        let heading = format!("{} ({})", group.heading(format), rows.len());
+        let heading = format!("{} ({})", group.heading(), rows.len());
         writeln!(out, "{}", screen.group(*group).bold().apply_to(heading))?;
         for row in rows {
             match &row.detail {
@@ -1366,46 +823,6 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
             }
         })
         .collect()
-}
-
-/// One queued target, rendered as the local view the decision would judge:
-/// the expanded description, the evidence reference, where the local view
-/// includes them the direct children's descriptions, and the deadline, each
-/// with the comment attached to it written above it as `//` lines, the way
-/// the formatter places comments in a source file. Nothing deeper is shown —
-/// the local view is all an approval binds to. The one addition is each
-/// child's status from `statuses`, which no approval binds to.
-///
-/// A ruled header as wide as the terminal opens the target, so one target
-/// does not run into the next; a blank line closes it, ahead of the prompt.
-#[allow(clippy::too_many_arguments)]
-fn write_target(
-    node: &ViewNode,
-    item: &QueueItem,
-    position: usize,
-    total: usize,
-    view: &ArgumentView,
-    statuses: &Statuses<'_>,
-    screen: Screen,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    let group = Group::of(&item.state);
-    let heading = Heading {
-        side: None,
-        state: group.name(Format::V1),
-        group,
-        detail: state_detail(&item.state),
-        without_evidence: None,
-    };
-    write_shown(
-        node,
-        &heading,
-        (position, total),
-        view,
-        statuses,
-        screen,
-        out,
-    )
 }
 
 /// What the header of a target says beside its place and its name.
@@ -1489,14 +906,13 @@ fn write_shown(
             out,
         )?;
     }
-    // The lists under the names the project's format gives them: the
-    // supporters are `children:` in a project of format 1.
+    // The lists under the names the DSL gives them.
     if let Some(children) = &content.children {
-        let name = Property::Children.name_in(view.format);
+        let name = Property::Supporters.name();
         write_list(name, children, statuses, screen, out)?;
     }
     if let Some(defeaters) = &content.defeaters {
-        let name = Property::Defeaters.name_in(view.format);
+        let name = Property::Defeaters.name();
         write_list(name, defeaters, statuses, screen, out)?;
     }
     if let Some(deadline) = &content.deadline {
@@ -1943,6 +1359,8 @@ pub fn now() -> Timestamp {
 mod tests {
     use super::*;
 
+    use std::collections::VecDeque;
+
     use std::collections::BTreeMap;
     use std::fs;
     use std::io::Cursor;
@@ -1988,7 +1406,6 @@ mod tests {
     fn run_interactive_as(approver: &str, dir: &Path, answers: &[u8]) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -2185,7 +1602,6 @@ mod tests {
             .repeat(2);
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Single {
                 decision: Decision::Accept {
@@ -2241,7 +1657,6 @@ mod tests {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -2277,7 +1692,6 @@ mod tests {
             storage: &storage,
             approvals_dir: &store,
             approver,
-            key_id: None,
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,
         };
@@ -2417,7 +1831,7 @@ fiat leaf {
             nodes: vec![node.clone()],
             edges: Vec::new(),
             roots: Vec::new(),
-            format: inka_core::manifest::Format::V1,
+            format: inka_core::manifest::Format::V2,
         };
         let mut out = Vec::new();
 
@@ -2436,9 +1850,8 @@ fiat leaf {
         );
     }
 
-    /// A structure with one supporter and one commented defeater, as a view
-    /// of a project of `format`.
-    fn view_with_a_defeater(format: inka_core::manifest::Format) -> ArgumentView {
+    /// A structure with one supporter and one commented defeater.
+    fn view_with_a_defeater() -> ArgumentView {
         let node = |id: &str, mode: Mode, description: &str| ViewNode {
             id: id.to_owned(),
             mode,
@@ -2468,8 +1881,40 @@ fiat leaf {
             ],
             edges: Vec::new(),
             roots: Vec::new(),
-            format,
+            format: inka_core::manifest::Format::V2,
         }
+    }
+
+    /// Writes `node`, the target at `position` of `total`, with the header
+    /// its queue state gives it.
+    #[allow(clippy::too_many_arguments)]
+    fn write_target(
+        node: &ViewNode,
+        item: &QueueItem,
+        position: usize,
+        total: usize,
+        view: &ArgumentView,
+        statuses: &Statuses<'_>,
+        screen: Screen,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        let group = Group::of(&item.state);
+        let heading = Heading {
+            side: node.side,
+            state: group.name(),
+            group,
+            detail: state_detail(&item.state),
+            without_evidence: None,
+        };
+        write_shown(
+            node,
+            &heading,
+            (position, total),
+            view,
+            statuses,
+            screen,
+            out,
+        )
     }
 
     fn written(view: &ArgumentView) -> String {
@@ -2488,9 +1933,9 @@ fiat leaf {
     }
 
     #[test]
-    fn a_target_shows_its_defeaters_after_its_supporters_under_the_names_of_format_2() {
+    fn a_target_shows_its_defeaters_after_its_supporters() {
         // Arrange & Act
-        let text = written(&view_with_a_defeater(inka_core::manifest::Format::V2));
+        let text = written(&view_with_a_defeater());
 
         // Assert: the supporters, then the comment on the property, the
         // property, and the entry under its own comment with its text.
@@ -2504,16 +1949,6 @@ fiat leaf {
         assert!(listed.contains("doubt"), "{text}");
         assert!(listed.contains("the eclipse is too long"), "{text}");
         assert!(!text.contains("children:"), "{text}");
-    }
-
-    #[test]
-    fn the_supporters_are_still_called_children_in_a_project_of_format_1() {
-        // Arrange & Act: the same content; only the format differs.
-        let text = written(&view_with_a_defeater(inka_core::manifest::Format::V1));
-
-        // Assert
-        assert!(text.contains("  children:\n"), "{text}");
-        assert!(!text.contains("supporters:"), "{text}");
     }
 
     #[test]
@@ -2577,7 +2012,7 @@ fiat leaf {
             nodes: vec![node.clone()],
             edges: Vec::new(),
             roots: Vec::new(),
-            format: inka_core::manifest::Format::V1,
+            format: inka_core::manifest::Format::V2,
         };
         let narrow = Screen {
             color: false,
@@ -2613,7 +2048,6 @@ fiat leaf {
         let render = |color: bool| {
             let request = Request {
                 approver: "alice".to_owned(),
-                key_id: None,
                 tags: Vec::new(),
                 action: Action::Interactive { all: false },
             };
@@ -2827,7 +2261,6 @@ fiat leaf {
         let dir = scenario_project();
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -3022,7 +2455,6 @@ fiat leaf {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Interactive { all },
         };
@@ -3136,13 +2568,11 @@ fiat leaf {
         // register nothing.
         let list = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::List,
         };
         let single = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Single {
                 decision: Decision::Accept {
@@ -4245,7 +3675,6 @@ fiat leaf {
     ) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
             action,
         };
@@ -4484,7 +3913,6 @@ fiat leaf {
     ) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
             action: Action::Interactive { all: false },
         };
@@ -4830,11 +4258,6 @@ fiat leaf {
         assert!(!passes, "{said}");
         assert!(said.contains("records"), "{said}");
         assert!(said.contains("alice.jsonl"), "{said}");
-
-        // A project of format 1 has no defeaters, and nothing to say here.
-        let old = scenario_project();
-        assert!(checked(old.path()).0);
-        assert_eq!(unregistered(old.path()), Ok(Vec::new()));
     }
 
     #[test]
@@ -5394,7 +4817,7 @@ fiat leaf {
 
     #[test]
     fn a_write_that_was_not_all_put_back_tells_the_reviewer_only_what_is_known() {
-        use inka_core::approvals::StoreError;
+        use inka_core::records::StoreError;
 
         let raise = |from_hold: Option<&str>| core_review::Raise {
             on: "leaf".to_owned(),
@@ -5512,7 +4935,7 @@ fiat leaf {
 
     #[test]
     fn a_record_file_left_behind_makes_the_note_say_that_the_records_may_be_there() {
-        use inka_core::approvals::StoreError;
+        use inka_core::records::StoreError;
 
         let hold = format!("sha256:{}", "a".repeat(64));
         let raise = |from_hold: bool| core_review::Raise {
@@ -5584,7 +5007,7 @@ fiat leaf {
 
     #[test]
     fn the_commands_of_the_note_name_the_project_and_never_release_first() {
-        use inka_core::approvals::StoreError;
+        use inka_core::records::StoreError;
 
         let hold = format!("sha256:{}", "a".repeat(64));
         let raise = core_review::Raise {
@@ -5647,7 +5070,6 @@ fiat leaf {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             action: Action::Interactive { all },
             tags: Vec::new(),
         };
@@ -6145,7 +5567,6 @@ fiat leaf {
     fn run_single(approver: &str, dir: &Path, decision: Decision) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Single { decision },
         };
@@ -6603,7 +6024,6 @@ fiat leaf {
     fn review_list(dir: &Path) -> String {
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::List,
         };
@@ -6905,7 +6325,6 @@ fiat leaf {
         let hold = hold_on(dir.path(), "leaf");
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };

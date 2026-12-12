@@ -8,12 +8,12 @@
 
 use std::path::{Path, PathBuf};
 
-use inka_core::approvals::StoreError;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::hash::{LocalView, StoredView, ViewHash};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::records::StoreError;
 use inka_core::records::{self, Records, VIEWS_DIR};
 use inka_core::review::{self, DecideError, Expected, Operation, Refusal, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};
@@ -80,7 +80,6 @@ fn apply(
         storage,
         approvals_dir: &store,
         approver,
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
     };
@@ -446,7 +445,6 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
         storage: &storage,
         approvals_dir: &store,
         approver: "alice",
-        key_id: None,
         phase: "M1",
         frontend: Frontend::ReviewArgs,
     };
@@ -510,7 +508,6 @@ fn send(
         &reading,
         Path::new(PROJECT),
         approver,
-        None,
         DecisionRequest {
             target: target.map(str::to_owned),
             view_hash,
@@ -685,7 +682,6 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
         &reading,
         Path::new(PROJECT),
         "alice",
-        None,
         DecisionRequest {
             target: Some("answer".to_owned()),
             view_hash: Some(placed.view_hash().to_string()),
@@ -990,7 +986,6 @@ fn a_request_about_a_hold_that_names_a_node_or_a_hash_is_refused_before_anything
             storage,
             Path::new(PROJECT),
             "carol",
-            None,
             DecisionRequest {
                 target: target.map(str::to_owned),
                 view_hash: view_hash.map(str::to_owned),
@@ -1413,7 +1408,6 @@ fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_
             storage,
             approvals_dir: &store,
             approver: "alice",
-            key_id: None,
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Serve,
         };
@@ -1521,7 +1515,6 @@ fn a_request_that_states_a_side_and_no_view_hash_is_refused_and_writes_nothing()
         &reading,
         Path::new(PROJECT),
         "alice",
-        None,
         serde_json::from_str(request).expect("a request"),
         instant(1),
     );
@@ -1550,7 +1543,6 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
             storage,
             Path::new(PROJECT),
             "alice",
-            None,
             serde_json::from_str(request).expect("a request"),
             instant(1),
         )
@@ -1825,7 +1817,6 @@ fn a_defeater_is_not_written_on_a_block_the_page_showed_as_it_no_longer_reads() 
         &reading_of(&storage),
         Path::new(PROJECT),
         "carol",
-        None,
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(shown),
@@ -1908,7 +1899,6 @@ fn a_defeater_whose_write_failed_part_way_is_answered_with_what_it_left_and_what
         &LeavesTheSource(&reading),
         Path::new(PROJECT),
         "carol",
-        None,
         request,
         instant(1),
     );
@@ -2012,7 +2002,6 @@ fn a_defeater_whose_values_read_otherwise_while_it_is_written_is_not_written() {
         &changing,
         Path::new(PROJECT),
         "carol",
-        None,
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(shown),
@@ -2114,7 +2103,6 @@ fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
         &rewriting,
         Path::new(PROJECT),
         "bob",
-        None,
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(hash.to_string()),

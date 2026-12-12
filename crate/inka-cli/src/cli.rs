@@ -61,19 +61,14 @@ pub enum Command {
         /// Check the records of every commit after this one up to HEAD
         /// against its parents first, and stop when one of them removed a
         /// record line. The commit is an ancestor of HEAD, named as git
-        /// names one; for a project of format 2.
+        /// names one.
         #[arg(long, value_name = "COMMIT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         since: Option<String>,
     },
     /// Review approval targets: list the queue, walk it interactively, or
     /// record one decision on one target.
-    ///
-    /// The flags that record a decision follow the format of the project:
-    /// --approve and --decline in a project of format 1, the others in a
-    /// project of format 2.
     #[command(group = ArgGroup::new("decision").args([
-        "approve", "decline", "accept", "resolved", "hold", "abstain", "dismiss", "release",
-        "reattach",
+        "accept", "resolved", "hold", "abstain", "dismiss", "release", "reattach",
     ]))]
     #[command(group = ArgGroup::new("abstained").args(["target", "on"]))]
     Review {
@@ -81,17 +76,14 @@ pub enum Command {
         /// directory.
         #[arg(long, default_value = ".")]
         path: PathBuf,
-        /// Who is reviewing; records append to `approvals/<approver>.jsonl`.
+        /// Who is reviewing; records append to `records/<approver>.jsonl`.
         #[arg(long = "as", value_name = "APPROVER")]
         approver: String,
-        /// The key id records name; defaults to the approver name.
-        #[arg(long, value_parser = clap::builder::NonEmptyStringValueParser::new())]
-        key_id: Option<String>,
         /// Show the review queue and exit.
-        #[arg(long, conflicts_with_all = ["target", "decision", "on", "to", "comment", "key_id"])]
+        #[arg(long, conflicts_with_all = ["target", "decision", "on", "to", "comment"])]
         list: bool,
-        /// Format 2: walk every target, those already judged among them,
-        /// instead of only those that still take a decision.
+        /// Walk every target, those already judged among them, instead of
+        /// only those that still take a decision.
         #[arg(long, conflicts_with_all = ["list", "target", "decision", "on", "to", "comment"])]
         all: bool,
         /// List and walk only the targets that carry this tag and the holds
@@ -103,7 +95,7 @@ pub enum Command {
         decision: ReviewFlags,
     },
     /// Rewrite every argument file in the canonical layout, and give the
-    /// record files of a project of format 2 LF line endings.
+    /// record files LF line endings.
     Fmt {
         /// Project directory holding `inka.toml`; defaults to the current
         /// directory.
@@ -140,13 +132,10 @@ pub enum Command {
         #[arg(long)]
         assets: Option<PathBuf>,
         /// Record decisions made in the browser as this approver, appending to
-        /// `approvals/<approver>.jsonl`. Without it the server is read-only.
+        /// `records/<approver>.jsonl`. Without it the server is read-only.
         /// A recording server listens on a loopback address only.
         #[arg(long = "as", value_name = "APPROVER", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         approver: Option<String>,
-        /// The key id records name; defaults to the approver name.
-        #[arg(long, requires = "approver", value_parser = clap::builder::NonEmptyStringValueParser::new())]
-        key_id: Option<String>,
     },
 }
 
@@ -188,28 +177,22 @@ pub struct ReviewFlags {
     /// decision.
     #[arg(requires = "decision", conflicts_with_all = ["release", "reattach"])]
     pub target: Option<String>,
-    /// Format 1: record an approval of the target.
-    #[arg(long, requires = "target")]
-    pub approve: bool,
-    /// Format 1: record a decline of the target; a comment is mandatory.
-    #[arg(long, requires = "target", requires = "comment")]
-    pub decline: bool,
-    /// Format 2: record an accept of the target, a node of the pro side.
+    /// Record an accept of the target, a node of the pro side.
     #[arg(long, requires = "target")]
     pub accept: bool,
-    /// Format 2: record a resolved on the target, a node of the con side.
+    /// Record a resolved on the target, a node of the con side.
     #[arg(long, requires = "target")]
     pub resolved: bool,
-    /// Format 2: place a hold on the target; it must say why, with
+    /// Place a hold on the target; it must say why, with
     /// --comment.
     #[arg(long, requires = "target")]
     pub hold: bool,
-    /// Format 2: dismiss the target, a bind of the con side whose evidence
+    /// Dismiss the target, a bind of the con side whose evidence
     /// is not imported, because the evidence cannot be gathered; it must
     /// say why, with --comment.
     #[arg(long, requires = "target")]
     pub dismiss: bool,
-    /// Format 2: record that no judgement is made, on the target or,
+    /// Record that no judgement is made, on the target or,
     /// with --on, on a hold.
     #[arg(long, requires = "abstained")]
     pub abstain: bool,
@@ -217,20 +200,20 @@ pub struct ReviewFlags {
     /// first 8 or more of its digits.
     #[arg(long, value_name = "HOLD", requires = "abstain", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub on: Option<String>,
-    /// Format 2: release a hold, named by the identifier of its record or
+    /// Release a hold, named by the identifier of its record or
     /// the first 8 or more of its digits; it must say why, with
     /// --comment.
     #[arg(long, value_name = "HOLD", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub release: Option<String>,
-    /// Format 2: place a hold that fails the overall result on the node
+    /// Place a hold that fails the overall result on the node
     /// --to names, and release the old one.
     #[arg(long, value_name = "HOLD", requires = "to", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub reattach: Option<String>,
     /// The block id a --reattach places the hold on.
     #[arg(long, value_name = "NODE", requires = "reattach", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub to: Option<String>,
-    /// The comment the record carries; required by --decline, and by the
-    /// rules for a hold and a release.
+    /// The comment the record carries; required by the rules for a hold
+    /// and a release.
     #[arg(long, requires = "decision", value_parser = clap::builder::NonEmptyStringValueParser::new())]
     pub comment: Option<String>,
 }
@@ -240,8 +223,8 @@ impl ReviewFlags {
     /// is the queue or the interactive walk.
     ///
     /// What clap requires of the flags is relied on here: a target comes
-    /// with one flag of a decision, `--decline` with a comment, `--abstain`
-    /// with a target or `--on`, and `--reattach` with `--to`.
+    /// with one flag of a decision, `--abstain` with a target or `--on`, and
+    /// `--reattach` with `--to`.
     #[must_use]
     pub fn decision(self) -> Option<crate::review::Decision> {
         use crate::review::Decision;
@@ -258,14 +241,7 @@ impl ReviewFlags {
             return Some(Decision::AbstainOn { hold, comment });
         }
         let target = self.target?;
-        Some(if self.approve {
-            Decision::Approve { target, comment }
-        } else if self.decline {
-            Decision::Decline {
-                target,
-                comment: comment.expect("clap makes --decline require --comment"),
-            }
-        } else if self.accept {
+        Some(if self.accept {
             Decision::Accept { target, comment }
         } else if self.resolved {
             Decision::Resolved { target, comment }
@@ -300,6 +276,51 @@ mod tests {
     }
 
     #[test]
+    fn the_flags_of_format_1_and_the_key_id_are_no_arguments_any_more() {
+        // Control: what stays is taken.
+        for args in [
+            vec!["review", "--as", "alice", "leaf", "--accept"],
+            vec![
+                "review",
+                "--as",
+                "alice",
+                "leaf",
+                "--hold",
+                "--comment",
+                "why",
+            ],
+            vec!["serve", "--as", "alice"],
+        ] {
+            let parsed = Cli::try_parse_from(std::iter::once("inka").chain(args.iter().copied()));
+            assert!(parsed.is_ok(), "{args:?}: {parsed:?}");
+        }
+
+        // What went is an argument clap does not know.
+        for args in [
+            vec!["review", "--as", "alice", "leaf", "--approve"],
+            vec![
+                "review",
+                "--as",
+                "alice",
+                "leaf",
+                "--decline",
+                "--comment",
+                "why",
+            ],
+            vec!["review", "--as", "alice", "--key-id", "key-1"],
+            vec!["serve", "--as", "alice", "--key-id", "key-1"],
+        ] {
+            let error = Cli::try_parse_from(std::iter::once("inka").chain(args.iter().copied()))
+                .expect_err("the argument is not taken");
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{args:?}"
+            );
+        }
+    }
+
+    #[test]
     fn all_goes_with_the_walk_and_with_nothing_else() {
         // Alone, it asks for the walk of every target.
         let parsed = Cli::try_parse_from(["inka", "review", "--as", "alice", "--all"])
@@ -319,7 +340,6 @@ mod tests {
         for rest in [
             vec!["--all", "--list"],
             vec!["--all", "leaf", "--accept"],
-            vec!["--all", "leaf", "--approve"],
             vec!["--all", "--release", "sha256:00"],
             vec!["--all", "--comment", "why"],
         ] {

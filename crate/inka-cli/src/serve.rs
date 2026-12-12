@@ -202,7 +202,6 @@ fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) ->
     match crate::review::register(
         project_dir,
         &reviewer.approver,
-        reviewer.key_id.as_deref(),
         inka_core::record::v2::Frontend::Serve,
         &crate::review::now(),
     ) {
@@ -236,20 +235,17 @@ fn started_in_part(failed: &crate::review::StartFailed) -> Vec<String> {
         .collect()
 }
 
-/// The identity `--as` and `--key-id` give a recording server.
+/// The identity `--as` gives a recording server.
 #[derive(Debug, Clone)]
 pub struct ReviewerOptions {
     /// Who is reviewing; records append to `records/<approver>.jsonl`.
     pub approver: String,
-    /// The key id records name; the approver name when not given.
-    pub key_id: Option<String>,
 }
 
 /// What a recording server holds for the length of its run.
 #[derive(Debug)]
 struct Recording {
     approver: String,
-    key_id: Option<String>,
     /// Proof a request comes from a page served for this run.
     token: String,
     /// The names this server answers to, as a `Host` header spells them.
@@ -269,7 +265,6 @@ impl Recording {
         });
         Ok(Self {
             approver: reviewer.approver.clone(),
-            key_id: reviewer.key_id.clone(),
             token,
             hosts: loopback_hosts(bound),
         })
@@ -278,7 +273,9 @@ impl Recording {
     fn session(&self) -> ReviewerSession {
         ReviewerSession {
             approver: self.approver.clone(),
-            key_id: self.key_id.clone().unwrap_or_else(|| self.approver.clone()),
+            // An unsigned record names no key: the session's is the
+            // approver's name, as the page has always been told.
+            key_id: self.approver.clone(),
             token: self.token.clone(),
         }
     }
@@ -531,13 +528,7 @@ async fn decide(State(app): State<App>, Json(request): Json<DecisionRequest>) ->
         return StatusCode::NOT_FOUND.into_response();
     };
     let outcome = tokio::task::spawn_blocking(move || {
-        wire::decide(
-            &app.project_dir,
-            &recording.approver,
-            recording.key_id.as_deref(),
-            request,
-            now(),
-        )
+        wire::decide(&app.project_dir, &recording.approver, request, now())
     })
     .await;
     let Ok(response) = outcome else {
@@ -857,7 +848,6 @@ mod tests {
         let response = inka_core::wire::decide(
             dir.path(),
             "iwata",
-            None,
             inka_core::wire::DecisionRequest {
                 target: Some("leaf".to_owned()),
                 view_hash: Some(hash.to_owned()),
@@ -933,7 +923,6 @@ mod tests {
                 project_dir: project_dir.to_path_buf(),
                 recording: Some(Arc::new(Recording {
                     approver: approver.to_owned(),
-                    key_id: None,
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(local(8080)),
                 })),
@@ -1212,7 +1201,6 @@ mod tests {
                 storage: &storage,
                 approvals_dir: &store,
                 approver: "bob",
-                key_id: None,
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
             },
@@ -1253,7 +1241,6 @@ mod tests {
                 dir.path(),
                 Some(&ReviewerOptions {
                     approver: "iwata".to_owned(),
-                    key_id: None,
                 }),
             ),
             [format!(
@@ -1298,7 +1285,6 @@ mod tests {
                 storage: &storage,
                 approvals_dir: &store,
                 approver: "bob",
-                key_id: None,
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
             },
@@ -1312,9 +1298,7 @@ mod tests {
             crate::review::now(),
         )
         .expect("a hold");
-        let inka_core::records::Records::V2(written) = written else {
-            panic!("v2 records");
-        };
+        let inka_core::records::Records::V2(written) = written;
         let hold = written[0].id();
         let hash = written[0].view_hash().to_string();
         let hex = hash.rsplit(':').next().expect("a digest");
@@ -1367,7 +1351,6 @@ mod tests {
             storage: &storage,
             approvals_dir: &store,
             approver: "bob",
-            key_id: None,
             phase: &argument.manifest.phases.current,
             frontend: inka_core::record::v2::Frontend::ReviewArgs,
         };
@@ -1416,7 +1399,6 @@ mod tests {
             dir.path(),
             Some(&ReviewerOptions {
                 approver: "iwata".to_owned(),
-                key_id: None,
             }),
         );
 
@@ -1479,7 +1461,6 @@ mod tests {
         // Act: a server that records starts.
         let reviewer = ReviewerOptions {
             approver: "iwata".to_owned(),
-            key_id: None,
         };
         let said = defeaters_at_start(dir.path(), Some(&reviewer));
 
@@ -1884,7 +1865,6 @@ mod tests {
                 project_dir: project_dir.to_path_buf(),
                 recording: Some(Arc::new(Recording {
                     approver: "iwata".to_owned(),
-                    key_id: None,
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(bound),
                 })),
@@ -1945,7 +1925,6 @@ mod tests {
     fn each_run_records_under_a_token_of_its_own() {
         let reviewer = ReviewerOptions {
             approver: "iwata".to_owned(),
-            key_id: Some("key-1".to_owned()),
         };
 
         let first = Recording::new(&reviewer, local(8080)).expect("a session starts");
@@ -1953,7 +1932,7 @@ mod tests {
 
         assert_eq!(first.token.len(), 64);
         assert_ne!(first.token, second.token);
-        assert_eq!(first.session().key_id, "key-1");
+        assert_eq!(first.session().key_id, "iwata");
     }
 
     #[tokio::test]

@@ -1,12 +1,10 @@
 //! The form of `inka review` that records one decision, given whole on the
 //! command line: no page is shown for it.
 //!
-//! The flags follow the format of the project. A project of format 1 takes
-//! `--approve` and `--decline`. One of format 2 takes the five labels:
-//! `--accept`, `--resolved`, `--hold` and `--abstain` on a node, `--abstain
-//! --on <hold>` and `--release <hold>` on a hold, and `--reattach <hold> --to
-//! <node>`, which writes a hold and a release together. A flag of the other
-//! format is refused, and nothing is written.
+//! The flags are the labels a record can carry: `--accept`, `--resolved`,
+//! `--hold`, `--abstain` and `--dismiss` on a node, `--abstain --on <hold>`
+//! and `--release <hold>` on a hold, and `--reattach <hold> --to <node>`,
+//! which writes a hold and a release together.
 //!
 //! Every decision is applied by [`core_review::apply`], the function `inka
 //! serve` applies a page's request by: what is recorded, what is refused and
@@ -18,33 +16,17 @@ use std::path::Path;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::manifest::Format;
-use inka_core::record::Record as RecordV1;
 use inka_core::record::v2::{Label, Record, RecordId};
 use inka_core::records::{self, Records};
 use inka_core::review::{self as core_review, Operation, Reviewer};
 use inka_core::storage::WorkingTree;
 use inka_core::wire::{NodeData, Snapshot, Status};
 
-use super::{ReviewLabel, Screen, Session, recorded_line, sanitize};
+use super::{Screen, Session, sanitize};
 
 /// A decision the non-interactive form records, as its flags give it.
 #[derive(Debug)]
 pub enum Decision {
-    /// `<node> --approve`, with an optional comment. Format 1.
-    Approve {
-        /// The block id the decision targets.
-        target: String,
-        /// An optional note the record carries.
-        comment: Option<String>,
-    },
-    /// `<node> --decline`; the comment is mandatory and clap enforces it.
-    /// Format 1.
-    Decline {
-        /// The block id the decision targets.
-        target: String,
-        /// Why the content is vetoed.
-        comment: String,
-    },
     /// `<node> --accept`: the node, which is on the pro side, is accepted.
     Accept {
         target: String,
@@ -95,39 +77,6 @@ pub enum Decision {
     },
 }
 
-impl Decision {
-    /// The flag that selects the decision.
-    const fn flag(&self) -> &'static str {
-        match self {
-            Decision::Approve { .. } => "--approve",
-            Decision::Decline { .. } => "--decline",
-            Decision::Accept { .. } => "--accept",
-            Decision::Resolved { .. } => "--resolved",
-            Decision::Hold { .. } => "--hold",
-            Decision::Abstain { .. } | Decision::AbstainOn { .. } => "--abstain",
-            Decision::Dismiss { .. } => "--dismiss",
-            Decision::Release { .. } => "--release",
-            Decision::Reattach { .. } => "--reattach",
-        }
-    }
-
-    /// The format whose flag it is.
-    const fn format(&self) -> Format {
-        match self {
-            Decision::Approve { .. } | Decision::Decline { .. } => Format::V1,
-            _ => Format::V2,
-        }
-    }
-}
-
-/// The number a format is written as in `inka.toml`.
-const fn number(format: Format) -> u8 {
-    match format {
-        Format::V1 => 1,
-        Format::V2 => 2,
-    }
-}
-
 /// Records `decision` in the project read as `argument` through the storage
 /// of `context`, and returns the lines that confirm it, or what refused it.
 ///
@@ -143,15 +92,6 @@ pub(super) fn run(
     session: &mut Session<'_>,
 ) -> Result<Vec<String>, String> {
     let format = argument.view.format;
-    // A flag of the other format: one sentence for every such flag.
-    if decision.format() != format {
-        return Err(format!(
-            "`{}` is a flag of format {}; this project is of format {}",
-            decision.flag(),
-            number(decision.format()),
-            number(format)
-        ));
-    }
     core_review::check_store(context.approvals_dir, format, context.storage)
         .map_err(|error| error.to_string())?;
     let operation = operation_of(context, argument, decision)?;
@@ -171,15 +111,11 @@ pub(super) fn run(
     let file = format!(
         "{}/{}.jsonl",
         records::store_name(format),
-        // The file the record is in, which under format 2 may spell the
-        // approver's name in another case than it was given in.
+        // The file the record is in, which may spell the approver's name in
+        // another case than it was given in.
         records::file_stem(context.approvals_dir, format, context.approver)
     );
     let mut lines: Vec<String> = match &written {
-        Records::V1(records) => records
-            .iter()
-            .map(|record| format!("{} in {file}", line_v1(record, session.screen)))
-            .collect(),
         Records::V2(records) => records
             .iter()
             .map(|record| format!("{} in {file}", line_v2(record, session.screen)))
@@ -205,14 +141,6 @@ fn operation_of(
 ) -> Result<Operation, String> {
     let hold = |named: &str| hold_named(context, argument.view.format, named);
     Ok(match decision {
-        Decision::Approve { target, comment } => Operation::Approve {
-            target: target.clone(),
-            comment: comment.clone(),
-        },
-        Decision::Decline { target, comment } => Operation::Hold {
-            target: target.clone(),
-            comment: Some(comment.clone()),
-        },
         Decision::Accept { target, comment } => {
             on_the_side(argument, target, Side::Pro)?;
             Operation::Approve {
@@ -321,9 +249,7 @@ fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<Rec
     }
     let recorded = records::load_with(context.approvals_dir, format, context.storage)
         .map_err(|error| error.to_string())?;
-    let Records::V2(recorded) = recorded else {
-        return Err("a project of format 1 has no holds".to_owned());
-    };
+    let Records::V2(recorded) = recorded;
     let holds: Vec<Named> = recorded
         .iter()
         .filter(|record| record.label() == Label::Hold)
@@ -513,22 +439,7 @@ pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<St
         .collect()
 }
 
-/// The confirmation of one record of format 1, as it has always read.
-fn line_v1(record: &RecordV1, screen: Screen) -> String {
-    let label = match record.label() {
-        inka_core::record::Label::Approve => ReviewLabel::Approve,
-        inka_core::record::Label::Decline => ReviewLabel::Decline,
-    };
-    recorded_line(
-        label,
-        label.name(),
-        record.target().kind(),
-        record.target().id(),
-        screen,
-    )
-}
-
-/// The confirmation of one record of format 2: the label and what it is on.
+/// The confirmation of one record: the label and what it is on.
 /// A record about a hold — a release, an abstain on a hold — names the hold,
 /// and in brackets what the hold was placed on.
 pub(super) fn line_v2(record: &Record, screen: Screen) -> String {
@@ -605,20 +516,5 @@ mod tests {
                 id("aaaaaaaa22")
             )
         );
-    }
-
-    #[test]
-    fn a_flag_names_the_format_it_belongs_to() {
-        let old = Decision::Approve {
-            target: "leaf".to_owned(),
-            comment: None,
-        };
-        let new = Decision::Release {
-            hold: "aaaaaaaa".to_owned(),
-            comment: None,
-        };
-
-        assert_eq!((old.flag(), old.format()), ("--approve", Format::V1));
-        assert_eq!((new.flag(), new.format()), ("--release", Format::V2));
     }
 }

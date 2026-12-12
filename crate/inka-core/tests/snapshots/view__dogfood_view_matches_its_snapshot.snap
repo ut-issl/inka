@@ -899,5 +899,5 @@ ArgumentView {
     roots: [
         "inka_ok",
     ],
-    format: V1,
+    format: V2,
 }

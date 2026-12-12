@@ -2,24 +2,23 @@
 //!
 //! `inka review` walks every approval target — objective, structure, fiat and
 //! bind nodes alike — and asks the same question evaluation asks: does a valid
-//! approval cover the current content? The judgement is [`approval_status`](crate::eval::approval_status),
-//! the validity function shared with `inka eval`, so the queue and the
-//! evaluation can never disagree about which approvals are live.
+//! approval cover the current content? The judgement is the counting rule
+//! [`crate::counting`] gives evaluation, so the queue and the evaluation can
+//! never disagree about which approvals are live.
 //!
 //! A target enters the queue when it is missing an approval, when its
-//! approvals cover only earlier content, or when a decline vetoes the current
-//! content. The way out of a veto is an edit or a retraction, not another
-//! approval, so a declined target is listed whoever reads the queue.
+//! approvals cover only earlier content, or when a hold is in force on it.
+//! The way out of a hold is its release, not another approval, so a held
+//! target is listed whoever reads the queue.
 //!
 //! The queue is one reviewer's: every reviewer is entitled to judge every
 //! target, whatever the others have said of it. A target someone else's
 //! approval already satisfies still enters the queue of a reviewer who has
 //! not approved its current content, and leaves it when they do. A target
-//! someone else declined still takes the judgement of a reviewer who has
-//! recorded none on its current content — an approval that will count once
-//! the veto is gone, or a veto of their own. Derived for no reviewer in
-//! particular, the queue holds exactly the targets evaluation blames,
-//! satisfied targets stay out, and a declined target is information only.
+//! someone else holds is theirs to deal with until they have released the
+//! hold or abstained on it. Derived for no reviewer in particular, the queue
+//! holds exactly the targets evaluation blames, satisfied targets stay out,
+//! and a held target is information only.
 //!
 //! Some unestablished targets cannot be acted on from the queue at all: a bind
 //! whose evidence has not been delivered has no interface hash and therefore
@@ -46,7 +45,6 @@ use std::path::Path;
 
 use serde::Serialize;
 
-use crate::approvals::{self, StoreError};
 use crate::argument::Argument;
 use crate::counting;
 use crate::eval::{
@@ -57,9 +55,9 @@ use crate::graph::Side;
 use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash};
 use crate::manifest::{Format, PhasesSection};
 use crate::record::v2::{self, Frontend};
-use crate::record::{InvalidTarget, Label, Record, RecordError, RecordFields, Target, Timestamp};
+use crate::record::{InvalidTarget, Timestamp};
 use crate::recording;
-use crate::records::{self, Records};
+use crate::records::{self, Records, StoreError};
 use crate::storage::{ReadText, Storage, WorkingTree};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 use crate::wire::{self, Snapshot};
@@ -136,8 +134,7 @@ impl QueueState {
     ///
     /// This is read off the state the queue already gives: a target on hold
     /// is one a hold is in force on, placed by the same
-    /// [`crate::counting::place`] the rule asks. A decline of format 1
-    /// refuses nothing, and an approval beside it is offered as it was.
+    /// [`crate::counting::place`] the rule asks.
     #[must_use]
     pub const fn offers_approval(&self) -> bool {
         !matches!(self, QueueState::OnHold { .. })
@@ -198,8 +195,7 @@ pub enum BlockedReason {
         until: String,
     },
     /// No objective reaches the node, so it is on neither side, and a record
-    /// of a project of format 2 says which side its target is on: nothing
-    /// can be recorded on it. A project of format 1 has no such state.
+    /// says which side its target is on: nothing can be recorded on it.
     OnNeitherSide,
 }
 
@@ -216,7 +212,7 @@ pub struct BlockedItem {
     pub reasons: Vec<BlockedReason>,
     /// Who holds the target, sorted and deduplicated: a hold is in force on
     /// a target whether or not a decision can be recorded on it. Empty when
-    /// none is, as it always is under format 1.
+    /// none is.
     pub held_by: Vec<String>,
 }
 
@@ -235,9 +231,10 @@ pub struct ReviewQueue {
 ///
 /// `reviewer` is whose queue it is. A target the approvals of others satisfy
 /// is queued for a reviewer who has not approved its current content, as
-/// [`QueueState::ApprovedByOthers`], and a target others declined is theirs to
-/// judge until a record of theirs names its current content. With `None` no
-/// satisfied target is queued, no declined target takes a decision, and the
+/// [`QueueState::ApprovedByOthers`], and a target others hold is theirs to
+/// deal with until they have released the hold or abstained on it. With
+/// `None` no satisfied target is queued, no held target takes a decision, and
+/// the
 /// queue is the same for everyone.
 ///
 /// # Errors
@@ -246,32 +243,8 @@ pub struct ReviewQueue {
 /// is not in the declared order, or when a hand-built view names a bind
 /// without an evidence reference. A view projected from a checked project
 /// only trips the phase errors.
-pub fn derive_queue(
-    view: &ArgumentView,
-    phases: &PhasesSection,
-    records: &[Record],
-    evidence: &EvidenceSet,
-    reviewer: Option<&str>,
-) -> Result<ReviewQueue, EvalError> {
-    // Counted by the rule of v1 records, as `derive_queue_records` does for
-    // a project of format 1; the clone is the price of one rule for both.
-    derive_queue_records(
-        view,
-        phases,
-        &Records::V1(records.to_vec()),
-        evidence,
-        reviewer,
-    )
-}
-
-/// Derives the review queue against the records of a project, by the rule
-/// of the project's format: see [`derive_queue`], which this is for v1
-/// records. Under format 2 a target a hold is in force on is queued as on
-/// hold; one that is blocked is listed as blocked, with who holds it.
-///
-/// # Errors
-///
-/// As [`derive_queue`].
+/// A target a hold is in force on is queued as on hold; one that is
+/// blocked is listed as blocked, with who holds it.
 pub fn derive_queue_records(
     view: &ArgumentView,
     phases: &PhasesSection,
@@ -286,9 +259,8 @@ pub fn derive_queue_records(
 
 /// Every reason `node`, which takes no record, is blocked for: on neither
 /// side first, then a deadline that has passed, then the evidence that is
-/// not there. A bind on veriq evidence of a project of format 1 is blocked
-/// for that alone, as `inka eval` gives it; one of format 2 takes records,
-/// so its deadline is said as any other's.
+/// not there. A bind on veriq evidence takes records, so its deadline is said
+/// as any other's.
 fn blocked_reasons(
     node: &crate::view::ViewNode,
     neither_side: bool,
@@ -330,8 +302,8 @@ fn derive_queue_by(
         // What `decide` would refuse is not offered for a decision: a node
         // on neither side, and one without a hash, with every reason it is
         // blocked for.
-        let neither_side = view.format == Format::V2 && node.side.is_none();
-        let resolution = interface_hash(node, evidence, view.format)?;
+        let neither_side = node.side.is_none();
+        let resolution = interface_hash(node, evidence)?;
         if neither_side || matches!(resolution, Resolution::Blocked(_)) {
             // A target without a hash takes no record, and a hold on it is
             // in force all the same: it is shown, not offered.
@@ -465,9 +437,8 @@ impl ReviewQueue {
 ///
 /// What a node lists is its supporters and then its defeaters, each in the
 /// order their block declares them: a counterclaim is visited before the
-/// node it argues against, as a supporter is before the node it supports. A
-/// project of format 1 has no defeaters, and its order is that of the
-/// supporters alone. Roots are taken in the view's order. A node several
+/// node it argues against, as a supporter is before the node it supports.
+/// Roots are taken in the view's order. A node several
 /// parents share is placed where the first of them reaches it. Nodes no root reaches follow, walked the same way in the
 /// view's node order, so nothing is left out. A child the view does not
 /// define is skipped, and a cycle in a hand-built view is cut where the walk
@@ -530,35 +501,25 @@ enum Resolution {
 
 /// Resolves the interface hash a node's view hash folds in, mirroring how
 /// evaluation treats binds: delivered test evidence hashes; anything else is
-/// hashed with its reference in a project of format 2, and blocked rather
-/// than guessed in a project of format 1.
-fn interface_hash(
-    node: &ViewNode,
-    evidence: &EvidenceSet,
-    format: Format,
-) -> Result<Resolution, EvalError> {
+/// hashed with its reference.
+fn interface_hash(node: &ViewNode, evidence: &EvidenceSet) -> Result<Resolution, EvalError> {
     Ok(match plain_interface_hash(node, evidence)? {
-        Resolution::Blocked(reason) if format == Format::V2 => Resolution::WithoutEvidence(reason),
+        Resolution::Blocked(reason) => Resolution::WithoutEvidence(reason),
         resolution => resolution,
     })
 }
 
-/// Why the evidence of `node`, a bind of a project of format 2, is not
-/// there; `None` for a node whose evidence is imported, for a node that is
-/// not a bind, and for every node of a project of format 1.
-pub(crate) fn without_evidence(
-    view: &ArgumentView,
-    node: &ViewNode,
-    evidence: &EvidenceSet,
-) -> Option<BlockedReason> {
-    match interface_hash(node, evidence, view.format) {
+/// Why the evidence of `node`, a bind, is not there; `None` for a node whose
+/// evidence is imported and for a node that is not a bind.
+pub(crate) fn without_evidence(node: &ViewNode, evidence: &EvidenceSet) -> Option<BlockedReason> {
+    match interface_hash(node, evidence) {
         Ok(Resolution::WithoutEvidence(reason)) => Some(reason),
         _ => None,
     }
 }
 
-/// [`interface_hash`] as format 1 reads it: evidence that is not there
-/// blocks the node.
+/// [`interface_hash`] before a bind without its evidence is given its
+/// reference: evidence that is not there blocks the node.
 fn plain_interface_hash(node: &ViewNode, evidence: &EvidenceSet) -> Result<Resolution, EvalError> {
     if node.mode != Mode::Bind {
         return Ok(Resolution::Hashable(None));
@@ -671,7 +632,7 @@ pub fn page(
     let blocked: HashSet<&str> = queue.blocked.iter().map(|item| item.id.as_str()).collect();
     let targets: Vec<String> = leaves_first(view)
         .into_iter()
-        .filter(|node| view.format == Format::V1 || node.side.is_some())
+        .filter(|node| node.side.is_some())
         .filter(|node| current_hash(view, node, evidence).is_ok())
         .filter(|node| !blocked.contains(node.id.as_str()))
         .map(|node| node.id.clone())
@@ -685,8 +646,7 @@ pub fn page(
 }
 
 /// What a page says of the records beyond the evaluation: read from the
-/// store for the holds in force and for the page's reviewer. Empty for a
-/// project of format 1.
+/// store for the holds in force and for the page's reviewer.
 #[derive(Debug, Default)]
 pub(crate) struct Reviewed {
     /// The view hash each unreleased hold names, by its identifier.
@@ -828,9 +788,7 @@ fn reviewed(
     reader: &dyn ReadText,
     reviewer: Option<&str>,
 ) -> Reviewed {
-    let Records::V2(records) = records else {
-        return Reviewed::default();
-    };
+    let Records::V2(records) = records;
     let stored = |hash: ViewHash| {
         records::load_view_with(records_dir, hash, reader)
             .ok()
@@ -914,7 +872,7 @@ fn holds_by_id(records: &[v2::Record]) -> HashMap<String, &v2::Record> {
 /// `format`, read through `reader`, can be read, and nothing else: no
 /// argument is evaluated and no page is generated.
 ///
-/// [`decide`] appends to the reviewer's own file and reads no other, so it
+/// [`apply`] appends to the reviewer's own file and reads no other, so it
 /// records whatever state the rest of the store is in. A front end that must
 /// not record into a store that does not read, and has generated no [`page`]
 /// to tell it so, asks here first — through the storage it records through,
@@ -931,32 +889,6 @@ pub fn check_store(
     records::load_to_record_with(approvals_dir, format, reader).map(|_| ())
 }
 
-/// A judgement on one target.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Decision {
-    /// An approval, with an optional note.
-    Approve {
-        /// The note the record carries.
-        comment: Option<String>,
-    },
-    /// A veto; it must say why.
-    Decline {
-        /// Why the content is vetoed.
-        comment: String,
-    },
-}
-
-impl Decision {
-    /// The label the record of this decision carries.
-    #[must_use]
-    pub const fn label(&self) -> Label {
-        match self {
-            Decision::Approve { .. } => Label::Approve,
-            Decision::Decline { .. } => Label::Decline,
-        }
-    }
-}
-
 /// Who is deciding, and where their decisions are kept: everything a record
 /// needs besides the target, its hash, the decision and the instant.
 #[derive(Debug)]
@@ -966,16 +898,13 @@ pub struct Reviewer<'a, S = WorkingTree> {
     /// decision is made on has to be loaded through it too.
     pub storage: &'a S,
     /// The directory records append to, one file per approver: the store
-    /// of the project, `approvals/` or `records/` by its format.
+    /// of the project, `records/`.
     pub approvals_dir: &'a Path,
     /// Who is reviewing.
     pub approver: &'a str,
-    /// The key id records name; the approver name when not given.
-    pub key_id: Option<&'a str>,
     /// The project's current phase, which every record carries.
     pub phase: &'a str,
-    /// The front end the decision is made in, which a v2 record names. A v1
-    /// record has no place for it.
+    /// The front end the decision is made in, which a record names.
     pub frontend: Frontend,
 }
 
@@ -1026,8 +955,6 @@ pub enum DecideError {
     LocalView(#[from] LocalViewError),
     #[error(transparent)]
     Target(#[from] InvalidTarget),
-    #[error(transparent)]
-    Record(#[from] RecordError),
     #[error(transparent)]
     RecordV2(#[from] v2::RecordError),
     /// A rule for what may be recorded refuses the operation.
@@ -1108,7 +1035,7 @@ pub(crate) fn current_local<'a>(
     node: &'a ViewNode,
     evidence: &EvidenceSet,
 ) -> Result<LocalView<'a>, DecideError> {
-    let interface = match interface_hash(node, evidence, view.format).map_err(local_view_error)? {
+    let interface = match interface_hash(node, evidence).map_err(local_view_error)? {
         Resolution::Hashable(interface) => interface,
         // Hashed with its reference.
         Resolution::WithoutEvidence(_) => None,
@@ -1127,60 +1054,6 @@ fn local_view_error(error: EvalError) -> DecideError {
     match error {
         EvalError::LocalView(error) => DecideError::LocalView(error),
         other => unreachable!("resolving an interface hash reads no phase and no graph: {other}"),
-    }
-}
-
-/// Builds the v1 record of `decision` on `node` at `view_hash` and appends
-/// it to the reviewer's file: the write path of a project of format 1.
-/// Nothing existing is rewritten or removed, and nothing is written if what
-/// was read through the reviewer's storage has changed since (see
-/// [`approvals::append`]).
-///
-/// The instant is passed in rather than read here, so the core stays free of
-/// a clock.
-///
-/// # Errors
-///
-/// Returns [`DecideError::Record`] when the fields do not make a valid record
-/// and [`DecideError::Store`] when the append fails.
-fn record_decision<S: Storage>(
-    reviewer: &Reviewer<'_, S>,
-    node: &ViewNode,
-    view_hash: ViewHash,
-    decision: Decision,
-    timestamp: Timestamp,
-) -> Result<Record, DecideError> {
-    let fields = RecordFields {
-        target: Target::new(node.mode, &node.id)?,
-        view_hash,
-        approver: reviewer.approver.to_owned(),
-        key_id: reviewer.key_id.unwrap_or(reviewer.approver).to_owned(),
-        timestamp,
-        phase: reviewer.phase.to_owned(),
-        until: None,
-        policy_hash: None,
-    };
-    let record = match decision {
-        Decision::Approve { comment } => Record::approve(fields, comment),
-        Decision::Decline { comment } => Record::decline(fields, comment),
-    }?;
-    approvals::append(reviewer.storage, reviewer.approvals_dir, &record)?;
-    Ok(record)
-}
-
-/// The word for the record a `decision` on `node` is written as: `approve`
-/// or `decline` in a project of format 1; in one of format 2 `accept` on a
-/// node of the pro side, `resolved` on one of the con side, and
-/// `hold` for a decline.
-#[must_use]
-pub fn written_label(view: &ArgumentView, node: &ViewNode, decision: &Decision) -> &'static str {
-    match (view.format, decision) {
-        (Format::V1, Decision::Approve { .. }) => "approve",
-        (Format::V1, Decision::Decline { .. }) => "decline",
-        (Format::V2, Decision::Decline { .. }) => v2::Label::Hold.name(),
-        (Format::V2, Decision::Approve { .. }) => {
-            v2::Label::approval_on(node.side.unwrap_or(crate::graph::Side::Pro)).name()
-        }
     }
 }
 
@@ -1223,19 +1096,11 @@ pub(crate) fn ancestors_of(view: &ArgumentView, ids: &[&str]) -> Vec<[String; 2]
 ///
 /// The operation is any of those a review is made of ([`Operation`]): the
 /// five labels a record can carry, the hold a release or an abstain refers
-/// to, and the reattachment of a hold. Whether it is recorded is for the
-/// rules of the project's format:
-///
-/// - In a project of format 2 it passes through [`recording::apply`], which
-///   writes the records it stands for — one, or the two of a reattachment —
-///   or refuses it with the rule that is not met.
-/// - In a project of format 1 an approval is recorded as an approval and a
-///   hold, which there is a decline, as a decline, on the target whatever
-///   its queue state: an extra approval or a veto is a judgement too, and
-///   counting is eval's job. Nothing else can be said in that format, and
-///   every other operation is refused.
-///
-/// A refused operation writes nothing.
+/// to, the reattachment of a hold, and a defeater raised into the source.
+/// It passes through [`recording::apply`], or [`recording::raise`] for a
+/// defeater, which writes the records it stands for — one, or the two of a
+/// reattachment — or refuses it with the rule that is not met. A refused
+/// operation writes nothing.
 ///
 /// The function is given the project it applies the operation to: where it
 /// is, `project_dir`, and `argument`, as it was read through the reviewer's
@@ -1246,9 +1111,7 @@ pub(crate) fn ancestors_of(view: &ArgumentView, ids: &[&str]) -> Vec<[String; 2]
 /// With `expected`, an operation on a node is recorded only if the node is
 /// still what was shown — its current hash and its side ([`Expected`]) — the
 /// guard a caller needs when the node was shown at one moment and judged at
-/// a later one. In a project of format 2 a hash is given with the side: one
-/// without it is refused. In a project of format 1, which has no sides, the
-/// hash is given alone.
+/// a later one. A hash is given with the side: one without it is refused.
 ///
 /// # Errors
 ///
@@ -1256,8 +1119,8 @@ pub(crate) fn ancestors_of(view: &ArgumentView, ids: &[&str]) -> Vec<[String; 2]
 /// operation, [`DecideError::UnknownTarget`] when the view has no node the
 /// operation names, [`DecideError::Changed`] when `expected` is not the
 /// current hash, [`DecideError::SideChanged`] when it is not the node's
-/// side, and otherwise whatever [`current_hash`],
-/// [`record_decision`] or [`recording::apply`] return.
+/// side, and otherwise whatever [`current_hash`] or [`recording::apply`]
+/// return.
 pub fn apply<S: Storage>(
     reviewer: &Reviewer<'_, S>,
     project_dir: &Path,
@@ -1300,115 +1163,17 @@ fn judge<S: Storage>(
     operation: Operation,
     timestamp: Timestamp,
 ) -> Result<Records, DecideError> {
-    if view.format == Format::V2 {
-        return recording::apply(reviewer, view, evidence, expected, operation, timestamp)
-            .map(Records::V2);
-    }
-    let (target, decision) = match operation {
-        Operation::Approve { target, comment } => (target, Decision::Approve { comment }),
-        Operation::Hold {
-            target,
-            comment: Some(comment),
-        } => (target, Decision::Decline { comment }),
-        Operation::Hold { comment: None, .. } => {
-            return Err(Refusal::CommentRequired {
-                label: v2::Label::Hold,
-            }
-            .into());
-        }
-        Operation::Abstain { .. }
-        | Operation::Dismiss { .. }
-        | Operation::AbstainOnHold { .. }
-        | Operation::Release { .. }
-        | Operation::Reattach { .. }
-        | Operation::Raise(_) => return Err(Refusal::Format1.into()),
-        // A project of format 1 has no defeaters to register, and no holds
-        // to cover.
-        Operation::Register | Operation::Cover => return Ok(Records::V1(Vec::new())),
-    };
-    // A project of format 1 has no sides: one that is stated belongs to
-    // nothing, and is not taken as if it had been read.
-    if expected.side.is_some() {
-        return Err(Refusal::SideInFormat1.into());
-    }
-    let Some(node) = view.node(&target) else {
-        return Err(DecideError::UnknownTarget { target });
-    };
-    let local = current_local(view, node, evidence)?;
-    let current = local.view_hash();
-    // Only the hash is held.
-    if let Some(expected) = expected.view_hash
-        && expected != current
-    {
-        return Err(DecideError::Changed {
-            id: node.id.clone(),
-            expected,
-            current,
-        });
-    }
-    record_decision(reviewer, node, current, decision, timestamp)
-        .map(|record| Records::V1(vec![record]))
-}
-
-/// Records `decision` on the target named `target`: [`apply`] for the two
-/// decisions every format has, an approval and a decline, answered with the
-/// record in the shape the two versions share. In a project of format 2 the
-/// approval is an accept or a resolved by the side of the node, and the
-/// decline a hold.
-///
-/// # Errors
-///
-/// As [`apply`].
-///
-/// # Panics
-///
-/// Never in practice: an approval or a decline that was recorded is one
-/// record, with the shape of a v1 one.
-pub fn decide<S: Storage>(
-    reviewer: &Reviewer<'_, S>,
-    view: &ArgumentView,
-    evidence: &EvidenceSet,
-    target: &str,
-    expected: Option<ViewHash>,
-    decision: Decision,
-    timestamp: Timestamp,
-) -> Result<Record, DecideError> {
-    // The view given is the one the target was shown from, so the side it
-    // was shown on is the one it has there: in a project of format 2 the
-    // hash is held together with it. A node on neither side takes no
-    // record, which the rules say for themselves.
-    let shown = match (view.format, view.node(target).and_then(|node| node.side)) {
-        (Format::V1, _) => expected.into(),
-        (Format::V2, Some(side)) => Expected {
-            view_hash: expected,
-            side: expected.map(|_| side),
-        },
-        (Format::V2, None) => Expected::default(),
-    };
-    let target = target.to_owned();
-    let operation = match decision {
-        Decision::Approve { comment } => Operation::Approve { target, comment },
-        Decision::Decline { comment } => Operation::Hold {
-            target,
-            comment: Some(comment),
-        },
-    };
-    let written = judge(reviewer, view, evidence, shown, operation, timestamp)?;
-    // What the callers of this function read of a record is what the two
-    // versions share.
-    let record = match written {
-        Records::V1(mut written) => written.pop(),
-        Records::V2(written) => written.first().and_then(records::as_counted),
-    };
-    Ok(record.expect("an approval or a decline is one record, with the shape of a v1 one"))
+    recording::apply(reviewer, view, evidence, expected, operation, timestamp).map(Records::V2)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    use crate::record::Target;
+    use crate::record::v2::Record;
+
     use crate::graph::EdgeKind;
-    use crate::storage::InMemory;
     use crate::view::{Deadline, Evidence, NodeComments, ViewEdge};
 
     fn phases(current: &str) -> PhasesSection {
@@ -1435,7 +1200,7 @@ mod tests {
             deadline: None,
             children: children.iter().map(|&child| child.to_owned()).collect(),
             defeaters: Vec::new(),
-            side: None,
+            side: Some(Side::Pro),
             comments: NodeComments::default(),
         }
     }
@@ -1465,7 +1230,7 @@ mod tests {
             nodes,
             edges,
             roots,
-            format: crate::manifest::Format::V1,
+            format: crate::manifest::Format::V2,
         }
     }
 
@@ -1476,26 +1241,57 @@ mod tests {
             .view_hash()
     }
 
-    fn fields(kind: Mode, id: &str, hash: ViewHash, approver: &str) -> RecordFields {
-        RecordFields {
+    fn record(
+        kind: Mode,
+        id: &str,
+        hash: ViewHash,
+        approver: &str,
+        label: v2::Label,
+        comment: Option<&str>,
+    ) -> Record {
+        Record::new(v2::RecordFields {
             target: Target::new(kind, id).expect("a valid target"),
             view_hash: hash,
+            side: Side::Pro,
+            label,
+            comment: comment.map(str::to_owned),
+            re: None,
+            ancestors: Vec::new(),
+            tags: Vec::new(),
             approver: approver.to_owned(),
-            key_id: approver.to_owned(),
             timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
             phase: "M1".to_owned(),
             until: None,
             policy_hash: None,
-        }
+            frontend: Frontend::Review,
+            signature: None,
+        })
+        .expect("a valid record")
     }
 
     fn approve(kind: Mode, id: &str, hash: ViewHash, approver: &str) -> Record {
-        Record::approve(fields(kind, id, hash, approver), None).expect("a valid record")
+        record(kind, id, hash, approver, v2::Label::Accept, None)
     }
 
-    fn decline(kind: Mode, id: &str, hash: ViewHash, approver: &str, comment: &str) -> Record {
-        Record::decline(fields(kind, id, hash, approver), comment.to_owned())
-            .expect("a valid record")
+    fn hold(kind: Mode, id: &str, hash: ViewHash, approver: &str, comment: &str) -> Record {
+        record(kind, id, hash, approver, v2::Label::Hold, Some(comment))
+    }
+
+    /// The queue of `view` against `records`.
+    fn derive_queue(
+        view: &ArgumentView,
+        phases: &PhasesSection,
+        records: &[Record],
+        evidence: &EvidenceSet,
+        reviewer: Option<&str>,
+    ) -> Result<ReviewQueue, EvalError> {
+        derive_queue_records(
+            view,
+            phases,
+            &Records::V2(records.to_vec()),
+            evidence,
+            reviewer,
+        )
     }
 
     /// objective root → structure branch → fiat leaf.
@@ -1516,150 +1312,6 @@ mod tests {
 
     fn queued_ids(queue: &ReviewQueue) -> Vec<&str> {
         queue.items.iter().map(|item| item.id.as_str()).collect()
-    }
-
-    /// Where the tests' reviewer keeps records, in an [`InMemory`] storage.
-    const STORE: &str = "project/approvals";
-
-    fn reviewer(storage: &InMemory) -> Reviewer<'_, InMemory> {
-        Reviewer {
-            storage,
-            approvals_dir: Path::new(STORE),
-            approver: "iwata",
-            key_id: None,
-            phase: "M1",
-            frontend: Frontend::Review,
-        }
-    }
-
-    fn now() -> Timestamp {
-        "2026-09-10T08:30:00Z".parse().expect("a valid timestamp")
-    }
-
-    fn approval() -> Decision {
-        Decision::Approve { comment: None }
-    }
-
-    #[test]
-    fn a_decision_is_appended_at_the_current_hash_under_the_reviewer() {
-        // Arrange
-        let view = chain();
-        let storage = InMemory::new();
-
-        // Act
-        let record = decide(
-            &reviewer(&storage),
-            &view,
-            &EvidenceSet::default(),
-            "leaf",
-            None,
-            approval(),
-            now(),
-        )
-        .expect("the decision records");
-
-        // Assert
-        assert_eq!(record.view_hash(), hash_of(&view, "leaf"));
-        assert_eq!(record.key_id(), "iwata");
-        assert_eq!(record.phase(), "M1");
-        let stored =
-            approvals::load_dir_with(Path::new(STORE), &storage).expect("the store reads back");
-        assert_eq!(stored, [record]);
-    }
-
-    #[test]
-    fn a_decision_on_content_that_changed_since_it_was_shown_is_refused_and_writes_nothing() {
-        // Arrange: the hash on screen was the branch's, the target is the leaf.
-        let view = chain();
-        let storage = InMemory::new();
-        let shown = hash_of(&view, "branch");
-
-        // Act
-        let error = decide(
-            &reviewer(&storage),
-            &view,
-            &EvidenceSet::default(),
-            "leaf",
-            Some(shown),
-            approval(),
-            now(),
-        )
-        .expect_err("the hash on screen is not the current one");
-
-        // Assert
-        assert!(matches!(
-            error,
-            DecideError::Changed { expected, current, .. }
-                if expected == shown && current == hash_of(&view, "leaf")
-        ));
-        let stored =
-            approvals::load_dir_with(Path::new(STORE), &storage).expect("the store reads back");
-        assert_eq!(stored, []);
-    }
-
-    #[test]
-    fn a_decision_naming_the_current_hash_is_recorded() {
-        // Arrange
-        let view = chain();
-        let storage = InMemory::new();
-
-        // Act
-        let result = decide(
-            &reviewer(&storage),
-            &view,
-            &EvidenceSet::default(),
-            "leaf",
-            Some(hash_of(&view, "leaf")),
-            Decision::Decline {
-                comment: "not yet".to_owned(),
-            },
-            now(),
-        );
-
-        // Assert
-        let record = result.expect("the hash matches");
-        assert_eq!(record.label(), Label::Decline);
-        assert_eq!(record.comment(), Some("not yet"));
-    }
-
-    #[test]
-    fn a_decision_on_an_unknown_target_or_an_undelivered_bind_says_why() {
-        // Arrange
-        let view = view(vec![
-            node("bound", Mode::Bind, "evidence says so", &[]),
-            node("root", Mode::Objective, "the root claim", &["bound"]),
-        ]);
-        let storage = InMemory::new();
-        let configured = EvidenceSet::configured_without_tests();
-        let decide_with = |evidence: &EvidenceSet, target: &str| {
-            decide(
-                &reviewer(&storage),
-                &view,
-                evidence,
-                target,
-                None,
-                approval(),
-                now(),
-            )
-            .expect_err("no decision can be recorded")
-            .to_string()
-        };
-
-        // Act & Assert
-        assert_eq!(
-            decide_with(&configured, "absent"),
-            "no block named `absent` in the argument"
-        );
-        assert_eq!(
-            decide_with(&configured, "bound"),
-            "bind `bound` has no imported evidence for `tests/x.rs`; deliver the evidence first"
-        );
-        // The project imports no test evidence at all.
-        assert_eq!(
-            decide_with(&EvidenceSet::default(), "bound"),
-            "bind `bound` has no imported evidence for `tests/x.rs`: the project imports no test \
-             evidence; configure it under `[evidence]` first"
-        );
     }
 
     #[test]
@@ -1840,37 +1492,6 @@ mod tests {
     }
 
     #[test]
-    fn under_format_1_two_names_that_differ_in_case_are_two_approvers() {
-        // Arrange: `alice` approved everything, and declined nothing.
-        let view = chain();
-        let records: Vec<Record> = view
-            .nodes
-            .iter()
-            .map(|node| approve(node.mode, &node.id, hash_of(&view, &node.id), "alice"))
-            .collect();
-        let queue_of = |reviewer: &str| {
-            derive_queue(
-                &view,
-                &phases("M1"),
-                &records,
-                &EvidenceSet::default(),
-                Some(reviewer),
-            )
-            .expect("the queue derives")
-        };
-
-        // Act & Assert: nothing is left for `alice`, and all of it is left
-        // for `Alice`, approved by another.
-        assert_eq!(queued_ids(&queue_of("alice")), [] as [&str; 0]);
-        let capital = queue_of("Alice");
-        assert_eq!(queued_ids(&capital), ["leaf", "branch", "root"]);
-        assert!(capital.items.iter().all(|item| item.state
-            == QueueState::ApprovedByOthers {
-                approvers: vec!["alice".to_owned()]
-            }));
-    }
-
-    #[test]
     fn an_approval_of_earlier_content_does_not_count_as_the_reviewer_s_own() {
         // Arrange: sato approved an earlier wording of the leaf, iwata the
         // current one.
@@ -1935,24 +1556,6 @@ mod tests {
     }
 
     #[test]
-    fn blocked_targets_are_listed_leaves_first_too() {
-        // Arrange: two undelivered binds whose ids sort against the tree.
-        let view = view(vec![
-            node("a_upper", Mode::Bind, "checked in CI", &["z_lower"]),
-            node("root", Mode::Objective, "the root claim", &["a_upper"]),
-            node("z_lower", Mode::Bind, "checked in CI", &[]),
-        ]);
-
-        // Act
-        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
-            .expect("the queue derives");
-
-        // Assert
-        let blocked: Vec<&str> = queue.blocked.iter().map(|item| item.id.as_str()).collect();
-        assert_eq!(blocked, ["z_lower", "a_upper"]);
-    }
-
-    #[test]
     fn a_cycle_in_a_hand_built_view_still_lists_every_node_once() {
         // Arrange: a checked project cannot contain a cycle; the walk must
         // end all the same.
@@ -2002,82 +1605,6 @@ mod tests {
     }
 
     #[test]
-    fn a_declined_target_is_shown_as_declined() {
-        // Arrange: approved everywhere, then one veto on the current leaf.
-        let view = chain();
-        let mut records = approve_all(&view);
-        records.push(decline(
-            Mode::Fiat,
-            "leaf",
-            hash_of(&view, "leaf"),
-            "sato",
-            "the margin math is wrong",
-        ));
-
-        // Act
-        let queue = derive_queue(
-            &view,
-            &phases("M1"),
-            &records,
-            &EvidenceSet::default(),
-            None,
-        )
-        .expect("the queue derives");
-
-        // Assert
-        assert_eq!(queued_ids(&queue), ["leaf"]);
-        assert_eq!(
-            queue.items[0].state,
-            QueueState::Declined {
-                by: vec!["sato".to_owned()],
-                undecided: false,
-            }
-        );
-    }
-
-    #[test]
-    fn a_target_others_declined_takes_the_decision_of_a_reviewer_who_has_recorded_none() {
-        // Arrange: iwata approved the leaf, sato declined it; abe has said
-        // nothing of its current content, only of an earlier wording.
-        let view = chain();
-        let old_hash = LocalView::fiat("an earlier wording", None).view_hash();
-        let leaf = hash_of(&view, "leaf");
-        let records = vec![
-            approve(Mode::Fiat, "leaf", leaf, "iwata"),
-            decline(Mode::Fiat, "leaf", leaf, "sato", "the margin math is wrong"),
-            approve(Mode::Fiat, "leaf", old_hash, "abe"),
-        ];
-        let state_for = |reviewer: Option<&str>| {
-            derive_queue(
-                &view,
-                &phases("M1"),
-                &records,
-                &EvidenceSet::default(),
-                reviewer,
-            )
-            .expect("the queue derives")
-            .items
-            .into_iter()
-            .find(|item| item.id == "leaf")
-            .expect("a declined target is queued")
-            .state
-        };
-        let declined = |undecided: bool| QueueState::Declined {
-            by: vec!["sato".to_owned()],
-            undecided,
-        };
-
-        // Act & Assert: abe may still judge it; the one who declined it, the
-        // one who approved it and a queue without a reviewer may not.
-        assert_eq!(state_for(Some("abe")), declined(true));
-        assert!(state_for(Some("abe")).takes_decision());
-        assert_eq!(state_for(Some("sato")), declined(false));
-        assert_eq!(state_for(Some("iwata")), declined(false));
-        assert_eq!(state_for(None), declined(false));
-        assert!(!state_for(None).takes_decision());
-    }
-
-    #[test]
     fn an_expired_target_is_blocked_not_queued() {
         // Arrange: a new approval would not count past the deadline, so the
         // queue must not invite one.
@@ -2108,52 +1635,8 @@ mod tests {
     }
 
     #[test]
-    fn a_bind_without_imported_evidence_is_blocked() {
-        // Arrange & Act: the project imports evidence that lacks the test.
-        let view = view(vec![node("tested", Mode::Bind, "checked in CI", &[])]);
-        let queue = derive_queue(
-            &view,
-            &phases("M1"),
-            &[],
-            &EvidenceSet::configured_without_tests(),
-            None,
-        )
-        .expect("the queue derives");
-
-        // Assert: no interface hash, so nothing to decide on.
-        assert_eq!(queue.items, []);
-        assert_eq!(
-            queue.blocked,
-            [BlockedItem {
-                id: "tested".to_owned(),
-                mode: Mode::Bind,
-                reasons: vec![BlockedReason::MissingEvidence {
-                    target: "tests/x.rs".to_owned(),
-                }],
-                held_by: Vec::new(),
-            }]
-        );
-
-        // A project that imports no test evidence is blocked for that, in
-        // other words.
-        let none = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
-            .expect("the queue derives");
-        let reason = &none.blocked[0].reasons[0];
-        assert_eq!(
-            *reason,
-            BlockedReason::NoEvidenceConfigured {
-                target: "tests/x.rs".to_owned(),
-            }
-        );
-        assert_eq!(
-            blocked_words(reason),
-            "the project imports no test evidence: nothing provides `tests/x.rs`"
-        );
-    }
-
-    #[test]
     fn a_node_on_neither_side_is_blocked_for_that_first_and_then_for_every_other_reason() {
-        // Arrange: in a project of format 2, in M2, two nodes no objective
+        // Arrange: in M2, two nodes no objective
         // reaches and that are past until:M1 — a bind without its evidence
         // and a fiat — and a bind on veriq evidence that is.
         let deadline = || {
@@ -2173,7 +1656,9 @@ mod tests {
         });
         orphan_calc.deadline = deadline();
         let mut view = view(vec![tested, given, orphan_calc]);
-        view.format = crate::manifest::Format::V2;
+        for node in &mut view.nodes {
+            node.side = None;
+        }
 
         // Act
         let queue = derive_queue(&view, &phases("M2"), &[], &EvidenceSet::default(), None)
@@ -2229,8 +1714,7 @@ mod tests {
             promote: None,
         });
         calc.side = Some(Side::Pro);
-        let mut view = view(vec![calc]);
-        view.format = crate::manifest::Format::V2;
+        let view = view(vec![calc]);
 
         // Act
         let queue = derive_queue(&view, &phases("M2"), &[], &EvidenceSet::default(), None)
@@ -2284,32 +1768,6 @@ mod tests {
     }
 
     #[test]
-    fn a_veriq_bind_is_blocked_as_not_evaluated() {
-        // Arrange
-        let mut nodes = vec![node("calc", Mode::Bind, "verified by calc", &[])];
-        nodes[0].evidence = Some(Evidence {
-            kind: EvidenceKind::Veriq,
-            target: "calc/margin".to_owned(),
-        });
-        let view = view(nodes);
-
-        // Act
-        let queue = derive_queue(&view, &phases("M1"), &[], &EvidenceSet::default(), None)
-            .expect("the queue derives");
-
-        // Assert
-        assert_eq!(
-            queue.blocked,
-            [BlockedItem {
-                id: "calc".to_owned(),
-                mode: Mode::Bind,
-                reasons: vec![BlockedReason::VeriqNotEvaluated],
-                held_by: Vec::new(),
-            }]
-        );
-    }
-
-    #[test]
     fn the_queue_and_eval_agree_on_which_approvals_are_live() {
         // Arrange: one stale approval, one live, one decline — the shared
         // validity function must sort them the same way eval does.
@@ -2318,7 +1776,7 @@ mod tests {
         let records = vec![
             approve(Mode::Fiat, "leaf", old_hash, "iwata"),
             approve(Mode::Structure, "branch", hash_of(&view, "branch"), "iwata"),
-            decline(
+            hold(
                 Mode::Objective,
                 "root",
                 hash_of(&view, "root"),
@@ -2336,9 +1794,13 @@ mod tests {
             None,
         )
         .expect("the queue derives");
-        let evaluation =
-            crate::eval::evaluate(&view, &phases("M1"), &records, &EvidenceSet::default())
-                .expect("evaluation runs");
+        let evaluation = crate::eval::evaluate_records(
+            &view,
+            &phases("M1"),
+            &Records::V2(records.clone()),
+            &EvidenceSet::default(),
+        )
+        .expect("evaluation runs");
 
         // Assert: branch is satisfied in both; leaf stale, root declined, and
         // eval blames exactly the queued targets.

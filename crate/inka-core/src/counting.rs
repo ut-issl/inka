@@ -30,7 +30,6 @@ use crate::eval::{
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
-use crate::manifest::Format;
 use crate::record::v2::{Label, Record, RecordId, same_name};
 use crate::review::EndedBy;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
@@ -82,9 +81,8 @@ impl Current {
     }
 }
 
-/// The current view hash of `node`, or `None` when it has none: a bind of a
-/// project of format 1 whose evidence is not delivered, or is not evaluated.
-/// Under format 2 such a bind is hashed with its reference.
+/// The current view hash of `node`. A bind whose evidence is not delivered,
+/// or is not evaluated, is hashed with its reference.
 fn hash_of(
     view: &ArgumentView,
     node: &ViewNode,
@@ -96,11 +94,7 @@ fn hash_of(
             .as_ref()
             .filter(|reference| reference.kind == EvidenceKind::Test)
             .and_then(|reference| evidence.get(&reference.target));
-        match delivered {
-            Some(test) => Some(test.interface_hash),
-            None if view.format == Format::V2 => None,
-            None => return Ok(None),
-        }
+        delivered.map(|test| test.interface_hash)
     } else {
         None
     };
@@ -518,7 +512,7 @@ impl<'a> Counting<'a> {
             without_evidence: view
                 .nodes
                 .iter()
-                .filter(|node| crate::review::without_evidence(view, node, evidence).is_some())
+                .filter(|node| crate::review::without_evidence(node, evidence).is_some())
                 .map(|node| node.id.clone())
                 .collect(),
         })

@@ -57,14 +57,13 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             port,
             assets,
             approver,
-            key_id,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let options = serve::Options {
                 host,
                 port,
                 assets,
-                reviewer: approver.map(|approver| serve::ReviewerOptions { approver, key_id }),
+                reviewer: approver.map(|approver| serve::ReviewerOptions { approver }),
             };
             // Unbuffered: the listening address and any warning must reach the
             // operator before the server blocks.
@@ -93,7 +92,6 @@ fn run(cli: Cli) -> io::Result<Outcome> {
         Command::Review {
             path,
             approver,
-            key_id,
             list,
             all,
             tags,
@@ -107,7 +105,6 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             };
             let request = review::Request {
                 approver,
-                key_id,
                 tags,
                 action,
             };

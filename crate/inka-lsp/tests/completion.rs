@@ -155,7 +155,7 @@ fn a_block_body_offers_the_properties_its_mode_still_lacks() {
 
 #[test]
 fn a_structure_is_offered_supporters_and_not_its_earlier_name() {
-    // Arrange: a project of format 1, which the manifest above is.
+    // Arrange
     let (_temp, uri) = project();
     let client = Client::start();
     client.open(&uri, "structure s {\n    ```\n    ok\n    ```\n    \n}\n");

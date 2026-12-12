@@ -9,12 +9,12 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use inka_core::approvals::StoreError;
 use inka_core::argument::load_argument_with;
 use inka_core::format::format_source;
 use inka_core::graph::Side;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::records::StoreError;
 use inka_core::records::{self, Records};
 use inka_core::review::{
     self, DecideError, Expected, Operation, Raise, RaiseError, Refusal, Reviewer,
@@ -108,7 +108,6 @@ fn raise(
         storage: &reading,
         approvals_dir: &store,
         approver,
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
     };
@@ -123,7 +122,6 @@ fn raise(
     keep(storage, &reading);
     written.map(|written| match written {
         Records::V2(records) => records,
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     })
 }
 
@@ -136,7 +134,6 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
         storage: &reading,
         approvals_dir: &store,
         approver,
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
     };
@@ -155,7 +152,6 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
     keep(storage, &reading);
     match written {
         Records::V2(mut records) => records.remove(0),
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     }
 }
 
@@ -503,7 +499,6 @@ fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hol
         storage: &storage,
         approvals_dir: &store,
         approver: "alice",
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
     };
@@ -543,7 +538,6 @@ fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_noth
         storage: &storage,
         approvals_dir: &store,
         approver: "alice",
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
     };
@@ -580,7 +574,6 @@ fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on()
         storage: &storage,
         approvals_dir: &store,
         approver: "alice",
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
     };

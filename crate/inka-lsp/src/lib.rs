@@ -13,7 +13,6 @@ mod hints;
 mod lens;
 mod navigate;
 mod position;
-mod rename;
 mod requests;
 mod roots;
 mod server;

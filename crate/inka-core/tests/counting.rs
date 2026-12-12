@@ -13,10 +13,10 @@ use inka_core::argument::{Argument, load_argument};
 use inka_core::counting::{Current, Placement, climbed, place, same_approver};
 use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate_records};
 use inka_core::record::v2::{Frontend, Label, Record, RecordFields, Signature};
+use inka_core::recording::{self, Expected, Operation};
 use inka_core::records::{self, RECORDS_DIR, Records};
 use inka_core::review::{
-    BlockedItem, BlockedReason, Decision, QueueState, ReviewQueue, Reviewer, decide,
-    derive_queue_records,
+    BlockedItem, BlockedReason, QueueState, ReviewQueue, Reviewer, derive_queue_records,
 };
 
 /// One block in source form.
@@ -87,9 +87,27 @@ impl Project {
         .expect("a valid timestamp")
     }
 
-    /// Records `decision` by `approver` on the node named `id`, as a review
-    /// does, and returns the record that was written.
-    fn decide(&mut self, approver: &str, id: &str, decision: Decision) -> Record {
+    /// Records the approval of `approver` on the node named `id` — with
+    /// `hold`, a hold that says so — as a review does, and returns the
+    /// record that was written. `comment` goes with an approval.
+    fn decide(
+        &mut self,
+        approver: &str,
+        id: &str,
+        comment: Option<&str>,
+        hold: Option<&str>,
+    ) -> Record {
+        let target = id.to_owned();
+        let operation = match hold {
+            None => Operation::Approve {
+                target,
+                comment: comment.map(str::to_owned),
+            },
+            Some(comment) => Operation::Hold {
+                target,
+                comment: Some(comment.to_owned()),
+            },
+        };
         let argument = self.argument();
         let store = self.store();
         let timestamp = self.now();
@@ -98,17 +116,15 @@ impl Project {
             storage: &storage,
             approvals_dir: &store,
             approver,
-            key_id: None,
             phase: "M1",
             frontend: Frontend::Review,
         };
-        decide(
+        recording::apply(
             &reviewer,
             &argument.view,
             &argument.evidence,
-            id,
-            None,
-            decision,
+            Expected::default(),
+            operation,
             timestamp,
         )
         .unwrap_or_else(|error| panic!("`{id}` takes the decision: {error}"));
@@ -120,18 +136,12 @@ impl Project {
 
     /// An accept or a resolved, by the side of the node.
     fn approve(&mut self, approver: &str, id: &str) -> Record {
-        self.decide(approver, id, Decision::Approve { comment: None })
+        self.decide(approver, id, None, None)
     }
 
     /// An approval that says why, which a second record on a target must.
     fn approve_again(&mut self, approver: &str, id: &str) -> Record {
-        self.decide(
-            approver,
-            id,
-            Decision::Approve {
-                comment: Some("on reflection".to_owned()),
-            },
-        )
+        self.decide(approver, id, Some("on reflection"), None)
     }
 
     fn approve_all(&mut self, approver: &str) {
@@ -148,13 +158,7 @@ impl Project {
     }
 
     fn hold(&mut self, approver: &str, id: &str, comment: &str) -> Record {
-        self.decide(
-            approver,
-            id,
-            Decision::Decline {
-                comment: comment.to_owned(),
-            },
-        )
+        self.decide(approver, id, None, Some(comment))
     }
 
     /// Appends `record` to the store as it stands, through the working
@@ -1983,13 +1987,7 @@ fn an_abstain_under_one_spelling_replaces_the_accept_under_the_other() {
     );
 
     // Act & Assert: and an accept under the first spelling replaces that.
-    project.decide(
-        SMALL,
-        "twin",
-        Decision::Approve {
-            comment: Some("looked again".to_owned()),
-        },
-    );
+    project.decide(SMALL, "twin", Some("looked again"), None);
     assert_eq!(established(&project.evaluate()), ["leaf", "twin"]);
 }
 
@@ -2171,13 +2169,7 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
             approvers: vec![CAPITAL.to_owned()]
         })
     );
-    project.decide(
-        SMALL,
-        "root",
-        Decision::Approve {
-            comment: Some("looked again".to_owned()),
-        },
-    );
+    project.decide(SMALL, "root", Some("looked again"), None);
     assert_eq!(
         queued(&project, "carol", "root"),
         Some(QueueState::ApprovedByOthers {
@@ -2221,34 +2213,39 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
     );
     let argument = load_argument_with(project, &storage).expect("the project loads");
     let store = records::store_dir(project, argument.view.format);
-    let record_as = |approver: &str, id: &str, decision: Decision, second: u32| {
+    let record_as = |approver: &str, operation: Operation, second: u32| {
         let reviewer = Reviewer {
             storage: &storage,
             approvals_dir: &store,
             approver,
-            key_id: None,
             phase: "M1",
             frontend: Frontend::Serve,
         };
-        decide(
+        recording::apply(
             &reviewer,
             &argument.view,
             &argument.evidence,
-            id,
-            None,
-            decision,
+            Expected::default(),
+            operation,
             format!("2026-12-07T08:00:{second:02}Z")
                 .parse()
                 .expect("a valid timestamp"),
         )
         .expect("the decision is recorded");
     };
-    record_as("alice", "root", Decision::Approve { comment: None }, 1);
+    record_as(
+        "alice",
+        Operation::Approve {
+            target: "root".to_owned(),
+            comment: None,
+        },
+        1,
+    );
     record_as(
         "bob",
-        "leaf",
-        Decision::Decline {
-            comment: "not given".to_owned(),
+        Operation::Hold {
+            target: "leaf".to_owned(),
+            comment: Some("not given".to_owned()),
         },
         2,
     );

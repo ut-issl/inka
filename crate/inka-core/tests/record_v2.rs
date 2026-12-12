@@ -11,7 +11,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use inka_core::approvals::{self, StoreError};
 use inka_core::graph::Side;
 use inka_core::hash::{
     InterfaceHash, LocalView, StoredEntry, StoredEvidence, StoredView, StoredViewError, ViewHash,
@@ -21,7 +20,7 @@ use inka_core::record::Target;
 use inka_core::record::v2::{
     Frontend, Label, Record, RecordError, RecordFields, RecordId, Signature,
 };
-use inka_core::records::{self, RECORDS_DIR, VIEWS_DIR};
+use inka_core::records::{self, RECORDS_DIR, StoreError, VIEWS_DIR};
 use inka_core::storage::{InMemory, LOCK_FILE, Pinned, WorkingTree};
 use inka_core::view::{Deadline, EvidenceKind, Mode};
 use serde::Deserialize;
@@ -49,11 +48,6 @@ fn append(records_dir: &Path, record: &Record) -> Result<(), StoreError> {
 /// Stores one local view in the store on disk, as one operation.
 fn store_view(records_dir: &Path, hash: ViewHash, view: &StoredView) -> Result<(), StoreError> {
     records::store_view(&tree(records_dir), records_dir, hash, view)
-}
-
-/// Appends one v1 record to a store of format 1 on disk.
-fn append_v1(approvals_dir: &Path, record: &inka_core::record::Record) -> Result<(), StoreError> {
-    approvals::append(&tree(approvals_dir), approvals_dir, record)
 }
 
 /// The names of the entries of `directory` as a reader of the project sees
@@ -677,16 +671,13 @@ fn a_release_without_re_is_a_loud_read_error_with_the_file_and_the_line() {
 
 #[test]
 fn a_v1_record_is_rejected_with_an_error_that_names_the_version() {
-    // Arrange: a line a project of format 1 reads.
+    // Arrange: a line of the record v1, which format 1 had.
     let v1 = format!(
         "{{\"v\":1,\"target\":\"fiat:mass_margin\",\"view_hash\":\"{VIEW_HASH}\",\
          \"label\":\"approve\",\"comment\":null,\"approver\":\"iwata\",\"key_id\":\"iwata\",\
          \"timestamp\":\"2026-09-10T08:30:00Z\",\"phase\":\"M3\",\"until\":null,\
          \"policy_hash\":null,\"sig\":\"\"}}\n"
     );
-    let v1_dir = tempfile::tempdir().expect("a temporary directory");
-    fs::write(v1_dir.path().join("iwata.jsonl"), &v1).expect("the file writes");
-
     // Act
     let (_, line, message, _dir) = malformed(&v1);
 
@@ -697,13 +688,6 @@ fn a_v1_record_is_rejected_with_an_error_that_names_the_version() {
         "{message}"
     );
     assert!(message.contains("no compatibility"), "{message}");
-    // Under format 1 the same file reads as it always did, and a v2 line is
-    // what is refused there.
-    let loaded = records::load(v1_dir.path(), Format::V1).expect("format 1 reads v1");
-    assert!(matches!(&loaded, records::Records::V1(read) if read.len() == 1));
-    let v2_dir = tempfile::tempdir().expect("a temporary directory");
-    append(v2_dir.path(), &record(fields("iwata"))).expect("the record appends");
-    assert!(approvals::load_dir(v2_dir.path()).is_err());
 }
 
 #[test]
@@ -1150,9 +1134,7 @@ fn two_files_whose_names_differ_only_in_case_are_read_as_one_approver_capitals_f
 }
 
 #[test]
-fn a_record_in_a_file_of_another_name_is_still_refused_and_format_1_tells_case_apart() {
-    use inka_core::record::{Record as V1, RecordFields as V1Fields};
-
+fn a_record_in_a_file_of_another_name_is_still_refused() {
     // A name that differs by more than case is another approver's.
     let dir = tempfile::tempdir().expect("a temporary directory");
     fs::write(
@@ -1164,77 +1146,6 @@ fn a_record_in_a_file_of_another_name_is_still_refused_and_format_1_tells_case_a
         records::load_dir(dir.path()).expect_err("the wrong file"),
         StoreError::ApproverMismatch { line: 1, .. }
     ));
-
-    // The store of format 1 keeps its rule: `Alice` is not `alice`, in the
-    // file check and in the file a record is written to.
-    let v1 = |approver: &str| {
-        V1::approve(
-            V1Fields {
-                target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
-                view_hash: VIEW_HASH.parse().expect("a valid digest"),
-                approver: approver.to_owned(),
-                key_id: approver.to_owned(),
-                timestamp: "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
-                phase: "M3".to_owned(),
-                until: None,
-                policy_hash: None,
-            },
-            None,
-        )
-        .expect("a valid v1 record")
-    };
-    let one = tempfile::tempdir().expect("a temporary directory");
-    fs::write(
-        one.path().join("alice.jsonl"),
-        format!("{}\n", serde_json::to_string(&v1("Alice")).expect("JSON")),
-    )
-    .expect("the file writes");
-    assert!(matches!(
-        approvals::load_dir(one.path()).expect_err("`Alice` is not `alice` under format 1"),
-        StoreError::ApproverMismatch { line: 1, .. }
-    ));
-    let written = tempfile::tempdir().expect("a temporary directory");
-    append_v1(written.path(), &v1("alice")).expect("the record appends");
-    append_v1(written.path(), &v1("Alice")).expect("the record appends");
-    let alice = fs::read_to_string(written.path().join("alice.jsonl")).expect("reads");
-    // Where the file system holds both names there are two files; where it
-    // does not, the one file is then refused when it is read. Either way
-    // nothing was redirected by name.
-    if entries(written.path()).len() == 2 {
-        assert_eq!(alice.lines().count(), 1);
-        assert_eq!(approvals::load_dir(written.path()).expect("loads").len(), 2);
-    } else {
-        assert!(approvals::load_dir(written.path()).is_err());
-    }
-}
-
-#[test]
-fn a_v1_record_keeps_the_narrower_rule_for_its_approver() {
-    use inka_core::record::{Record as V1, RecordError as V1Error, RecordFields as V1Fields};
-
-    // Arrange: what a v1 record is built from, under an email address.
-    let fields = |approver: &str| V1Fields {
-        target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
-        view_hash: VIEW_HASH.parse().expect("a valid digest"),
-        approver: approver.to_owned(),
-        key_id: "key".to_owned(),
-        timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
-        phase: "M3".to_owned(),
-        until: None,
-        policy_hash: None,
-    };
-
-    // Act & Assert: `@` and `+` are not in a v1 name; what was one still is,
-    // a name that starts with `.` included.
-    for name in ["iwata@example.com", "iwata+inka"] {
-        assert_eq!(
-            V1::approve(fields(name), None),
-            Err(V1Error::InvalidApprover(name.to_owned()))
-        );
-    }
-    for name in ["iwata", "shun.iwata", ".iwata", "iwata."] {
-        assert!(V1::approve(fields(name), None).is_ok(), "{name}");
-    }
 }
 
 // --- Stored local views ---------------------------------------------------
@@ -1253,7 +1164,7 @@ fn local_views(deadline: &Deadline) -> Vec<LocalView<'_>> {
         LocalView::fiat("taken as given", Some(deadline)),
     ]
     .into_iter()
-    .map(|local| local.with_defeaters(defeaters).in_format(Format::V2))
+    .map(|local| local.with_defeaters(defeaters))
     .collect()
 }
 
@@ -1306,7 +1217,7 @@ fn a_stored_view_has_the_shape_the_documents_give() {
         block: Some("on the block".to_owned()),
         properties: [
             (
-                inka_core::view::Property::Children,
+                inka_core::view::Property::Supporters,
                 "on the list".to_owned(),
             ),
             (inka_core::view::Property::Until, "why then".to_owned()),
@@ -1326,8 +1237,7 @@ fn a_stored_view_has_the_shape_the_documents_give() {
         ],
     )
     .with_comments(&comments)
-    .with_defeaters(["the eclipse is too long"])
-    .in_format(Format::V2);
+    .with_defeaters(["the eclipse is too long"]);
     let hash = local.view_hash();
 
     // Act
@@ -1392,7 +1302,7 @@ fn view_files(records_dir: &Path) -> Vec<String> {
 fn the_same_view_is_stored_once_and_nothing_is_left_beside_it() {
     // Arrange
     let dir = tempfile::tempdir().expect("a temporary directory");
-    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
     let path = view_path(dir.path(), hash);
 
@@ -1414,10 +1324,10 @@ fn the_same_view_is_stored_once_and_nothing_is_left_beside_it() {
 #[test]
 fn a_file_under_the_name_of_a_view_that_is_not_that_view_is_an_error_and_is_left_alone() {
     let dir = tempfile::tempdir().expect("a temporary directory");
-    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
     let path = view_path(dir.path(), hash);
-    let other = LocalView::fiat("something else", None).in_format(Format::V2);
+    let other = LocalView::fiat("something else", None);
     let other_text = serde_json::to_string_pretty(&other.stored()).expect("serializes");
     fs::create_dir_all(dir.path().join(VIEWS_DIR)).expect("the directory creates");
 
@@ -1455,7 +1365,7 @@ fn a_view_that_could_not_be_written_leaves_no_file_and_is_stored_on_the_next_try
     let dir = tempfile::tempdir().expect("a temporary directory");
     let views = dir.path().join(VIEWS_DIR);
     fs::create_dir_all(&views).expect("the directory creates");
-    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
     let path = view_path(dir.path(), hash);
     fs::set_permissions(&views, fs::Permissions::from_mode(0o555)).expect("permissions set");
@@ -1488,9 +1398,7 @@ fn a_view_that_could_not_be_written_leaves_no_file_and_is_stored_on_the_next_try
 
 /// The stored form of a fiat, to break one way at a time.
 fn stored_fiat() -> StoredView {
-    LocalView::fiat("taken as given", None)
-        .in_format(Format::V2)
-        .stored()
+    LocalView::fiat("taken as given", None).stored()
 }
 
 #[test]
@@ -1565,7 +1473,6 @@ fn a_stored_view_that_no_local_view_gives_does_not_recompute() {
             EvidenceKind::Test,
             "t::shown"
         )
-        .in_format(Format::V2)
         .view_hash())
     );
     // Supporters on the two kinds that list none.
@@ -1622,7 +1529,7 @@ fn a_stored_view_that_does_not_recompute_is_reported_with_the_reason() {
 fn project_with_a_stored_view() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("a temporary directory");
     let records_dir = dir.path().join(RECORDS_DIR);
-    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
     store_view(&records_dir, hash, &local.stored()).expect("the view is stored");
     let path = view_path(&records_dir, hash);
@@ -1720,7 +1627,6 @@ fn a_decision_from_the_served_page_is_a_v2_record_that_names_that_front_end() {
     let response = wire::decide(
         dir.path(),
         "iwata",
-        None,
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(hash.to_string()),
@@ -1740,7 +1646,6 @@ fn a_decision_from_the_served_page_is_a_v2_record_that_names_that_front_end() {
     assert_eq!(stored[0].frontend(), Frontend::Serve);
     assert_eq!(stored[0].view_hash(), hash);
     assert!(view_path(&records_dir, hash).is_file());
-    assert!(!dir.path().join(approvals::APPROVALS_DIR).exists());
     let wire::Page::Argument(snapshot) = wire::page(dir.path(), Some("iwata")) else {
         panic!("the project presents");
     };
@@ -1793,7 +1698,6 @@ fn approve_from_the_page_as(
     wire::decide(
         root,
         approver,
-        None,
         DecisionRequest {
             target: Some(target.to_owned()),
             view_hash: Some(hash.to_string()),
@@ -1930,7 +1834,6 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
     let declined = wire::decide(
         dir.path(),
         "alice@example.com",
-        None,
         DecisionRequest {
             target: Some("other".to_owned()),
             view_hash: Some(hash.to_string()),
@@ -1960,7 +1863,6 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
     let abstained = wire::decide(
         dir.path(),
         "Alice@Example.com",
-        None,
         DecisionRequest {
             target: None,
             view_hash: None,
@@ -2188,7 +2090,7 @@ fn a_view_and_its_record_are_written_together_and_a_stored_view_is_never_written
     // Arrange
     let storage = InMemory::new();
     let dir = in_memory_store();
-    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
     let stored = local.stored();
     let view_path = view_path(dir, hash);
@@ -2258,11 +2160,9 @@ fn a_view_that_does_not_hash_to_the_name_it_is_given_is_not_published() {
     // Arrange: an empty store, the hash of one view, and another view.
     let storage = InMemory::new();
     let dir = in_memory_store();
-    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
-    let other = LocalView::fiat("something else", None)
-        .in_format(Format::V2)
-        .stored();
+    let other = LocalView::fiat("something else", None).stored();
     let entry = record(RecordFields {
         view_hash: hash,
         ..fields("iwata")
@@ -2319,7 +2219,7 @@ fn a_view_that_does_not_hash_to_the_name_it_is_given_is_not_published() {
     assert_eq!(held(&storage, &dir.join("iwata.jsonl")), None);
 
     // One wrong view among several stops them all.
-    let second = LocalView::fiat("a second view", None).in_format(Format::V2);
+    let second = LocalView::fiat("a second view", None);
     let error = records::record(
         &storage,
         dir,
@@ -2350,12 +2250,10 @@ fn a_file_under_the_name_of_a_view_that_is_not_that_view_stops_the_record_too() 
     // Arrange: under the name of the view, another view.
     let storage = InMemory::new();
     let dir = in_memory_store();
-    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
     let view_path = view_path(dir, hash);
-    let other = LocalView::fiat("something else", None)
-        .in_format(Format::V2)
-        .stored();
+    let other = LocalView::fiat("something else", None).stored();
     let other_text = serde_json::to_string_pretty(&other).expect("JSON");
     storage.put(&view_path, other_text.clone());
 
@@ -2382,7 +2280,7 @@ fn a_view_that_appears_between_the_check_and_the_write_stops_the_write() {
     // Arrange: a store that was checked with no view in it.
     let storage = InMemory::new();
     let dir = in_memory_store();
-    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
     let view_path = view_path(dir, hash);
     records::load_dir_with(dir, &storage).expect("the store is checked");
@@ -2455,9 +2353,10 @@ fn project_in_memory() -> InMemory {
 fn approve_leaf_after(
     storage: &InMemory,
     meanwhile: impl FnOnce(),
-) -> Result<inka_core::record::Record, inka_core::review::DecideError> {
+) -> Result<Vec<inka_core::record::v2::Record>, inka_core::review::DecideError> {
     use inka_core::argument::load_argument_with;
-    use inka_core::review::{self, Decision, Reviewer};
+    use inka_core::recording::{Expected, Operation};
+    use inka_core::review::{self, Reviewer};
 
     let project = Path::new("project");
     let argument = load_argument_with(project, storage).expect("the project loads");
@@ -2467,18 +2366,19 @@ fn approve_leaf_after(
         storage,
         approvals_dir: &store,
         approver: "iwata",
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
     };
     meanwhile();
-    review::decide(
+    inka_core::recording::apply(
         &reviewer,
         &argument.view,
         &argument.evidence,
-        "leaf",
-        None,
-        Decision::Approve { comment: None },
+        Expected::default(),
+        Operation::Approve {
+            target: "leaf".to_owned(),
+            comment: None,
+        },
         "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
     )
 }
@@ -2539,7 +2439,7 @@ fn a_write_to_a_working_tree_leaves_only_the_files_of_the_store_and_the_lock() {
     // Arrange & Act: a view and a record, through a working tree.
     let dir = tempfile::tempdir().expect("a temporary directory");
     let records_dir = dir.path().join(RECORDS_DIR);
-    let local = LocalView::fiat("taken as given", None).in_format(Format::V2);
+    let local = LocalView::fiat("taken as given", None);
     let hash = local.view_hash();
     let written = record(RecordFields {
         view_hash: hash,

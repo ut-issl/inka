@@ -10,13 +10,7 @@ use lsp_types::{
     TextEdit, Uri, WorkspaceEdit,
 };
 
-use inka_core::approvals::{self, APPROVALS_DIR};
-use inka_core::graph::Graph;
 use inka_core::hash::LocalView;
-use inka_core::project::load_project;
-use inka_core::record::{Record, RecordFields, Target};
-use inka_core::storage::WorkingTree;
-use inka_core::view::ArgumentView;
 
 mod common;
 use common::{Client, MANIFEST, path_of, uri_of};
@@ -177,20 +171,9 @@ fn rename_to_an_existing_id_is_refused_with_the_reason() {
 }
 
 #[test]
-fn in_a_project_of_format_2_rename_rewrites_sources_and_no_record_and_loses_no_approval() {
-    // Arrange: v1 records left under `approvals/` from before the project
-    // moved to format 2, which name `leaf` and are read by nothing...
+fn rename_rewrites_sources_and_no_record_and_loses_no_approval() {
+    // Arrange: every node approved the way the served page records it.
     let (temp, a, b) = two_file_project();
-    approve_all(temp.path(), "carol");
-    let leftover = temp.path().join("approvals/carol.jsonl");
-    let leftover_before = std::fs::read(&leftover).expect("the leftover records");
-    assert!(String::from_utf8_lossy(&leftover_before).contains("\"target\":\"fiat:leaf\""));
-    std::fs::write(
-        temp.path().join("inka.toml"),
-        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-    )
-    .expect("manifest");
-    // ...and every node approved the way the served page records it.
     let argument = inka_core::argument::load_argument(temp.path()).expect("the project loads");
     for node in &argument.view.nodes {
         let hash = LocalView::of_node(&argument.view, node, None)
@@ -199,7 +182,6 @@ fn in_a_project_of_format_2_rename_rewrites_sources_and_no_record_and_loses_no_a
         let response = inka_core::wire::decide(
             temp.path(),
             "alice",
-            None,
             inka_core::wire::DecisionRequest {
                 target: Some(node.id.clone()),
                 view_hash: Some(hash.to_string()),
@@ -257,14 +239,10 @@ fn in_a_project_of_format_2_rename_rewrites_sources_and_no_record_and_loses_no_a
             .expect("a.inka")
             .contains("supporters: sheet")
     );
-    // ...not a byte of a record changed, of this format or of the other...
+    // ...not a byte of a record changed...
     assert_eq!(
         std::fs::read(&records).expect("the records"),
         records_before
-    );
-    assert_eq!(
-        std::fs::read(&leftover).expect("the leftover records"),
-        leftover_before
     );
     // ...and the approval addressed to `leaf` counts for `sheet`: it is
     // matched by what it was made on.
@@ -309,32 +287,6 @@ fn a_duplicated_id_refuses_rename_and_lists_every_definition() {
     );
 
     client.shutdown();
-}
-
-/// Approves every node as `approver`, with hashes computed the way eval
-/// computes them.
-fn approve_all(root: &Path, approver: &str) {
-    let project = load_project(root).result.expect("project loads");
-    let graph = Graph::build(&project.blocks).expect("graph builds");
-    let view = ArgumentView::build(&graph, &project.source_map);
-    for node in &view.nodes {
-        let hash = LocalView::of_node(&view, node, None)
-            .expect("nodes here carry no evidence")
-            .view_hash();
-        let fields = RecordFields {
-            target: Target::new(node.mode, &node.id).expect("valid target"),
-            view_hash: hash,
-            approver: approver.to_owned(),
-            key_id: approver.to_owned(),
-            timestamp: "2026-11-02T00:00:00Z".parse().expect("valid timestamp"),
-            phase: "P0".to_owned(),
-            until: None,
-            policy_hash: None,
-        };
-        let record = Record::approve(fields, None).expect("valid record");
-        approvals::append(&WorkingTree::new(root), &root.join(APPROVALS_DIR), &record)
-            .expect("record appends");
-    }
 }
 
 /// Applies a workspace edit to the files on disk, the way an editor would.
@@ -408,7 +360,6 @@ fn decide(root: &Path, approver: &str, id: &str, decision: inka_core::wire::Deci
     let response = inka_core::wire::decide(
         root,
         approver,
-        None,
         inka_core::wire::DecisionRequest {
             target: Some(id.to_owned()),
             view_hash: Some(hash.to_string()),

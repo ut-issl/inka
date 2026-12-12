@@ -10,14 +10,13 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use inka_core::approvals::{self, APPROVALS_DIR, StoreError};
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::hash::ViewHash;
 use inka_core::local::LocalContent;
 use inka_core::record::v2::{self, Frontend};
-use inka_core::record::{Record, RecordFields, Target, Timestamp};
-use inka_core::records::{self, RECORDS_DIR, Records};
+use inka_core::record::{Target, Timestamp};
+use inka_core::records::{self, RECORDS_DIR, Records, StoreError};
 use inka_core::review::{self, DecideError, Expected, Operation, Reviewer};
 use inka_core::storage::{
     Entry, FileWrite, InMemory, LOCK_FILE, Pinned, Read, ReadState, ReadText, Storage, WorkingTree,
@@ -117,7 +116,6 @@ fn approve_leaf_after<S: Storage>(
         storage,
         approvals_dir: &records_dir,
         approver: "iwata",
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
     };
@@ -137,7 +135,6 @@ fn approve_leaf_after<S: Storage>(
     )
     .map(|written| match written {
         Records::V2(mut written) => written.remove(0),
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     })
 }
 
@@ -513,50 +510,57 @@ impl Storage for Failing<'_> {
     }
 }
 
-/// An approval of the leaf by `approver`, at a hash that need not be real.
-fn record_by(approver: &str) -> Record {
-    let fields = RecordFields {
-        target: Target::new(Mode::Fiat, "leaf").expect("a valid target"),
-        view_hash: "sha256:59481b66866b8ca5f21be852caa2f692a757841d5f58221fa189b2e12a6b42a5"
-            .parse()
-            .expect("a valid digest"),
+/// An accept of the fiat `id` by `approver`, at `hash`, which need not be
+/// real.
+fn accept_by(approver: &str, id: &str, hash: &str) -> v2::Record {
+    v2::Record::new(v2::RecordFields {
+        target: Target::new(Mode::Fiat, id).expect("a valid target"),
+        view_hash: hash.parse().expect("a valid digest"),
+        side: Side::Pro,
+        label: v2::Label::Accept,
+        comment: None,
+        re: None,
+        ancestors: Vec::new(),
+        tags: Vec::new(),
         approver: approver.to_owned(),
-        key_id: approver.to_owned(),
         timestamp: now(),
         phase: "M1".to_owned(),
         until: None,
         policy_hash: None,
-    };
-    Record::approve(fields, None).expect("a valid record")
+        frontend: Frontend::Review,
+        signature: None,
+    })
+    .expect("a valid record")
+}
+
+/// An accept of the leaf by `approver`, at a hash that need not be real.
+fn record_by(approver: &str) -> v2::Record {
+    accept_by(
+        approver,
+        "leaf",
+        "sha256:59481b66866b8ca5f21be852caa2f692a757841d5f58221fa189b2e12a6b42a5",
+    )
 }
 
 /// A second record of `approver`'s, on another node than [`record_by`]'s.
-fn another_record_by(approver: &str) -> Record {
-    let fields = RecordFields {
-        target: Target::new(Mode::Fiat, "doubt").expect("a valid target"),
-        view_hash: "sha256:6bb1d1b6c9d6bd4bf9f74a1d0f7b0b1c5c7ab9b0b0e1d1c3d1ae8d8e2c3f4a5b"
-            .parse()
-            .expect("a valid digest"),
-        approver: approver.to_owned(),
-        key_id: approver.to_owned(),
-        timestamp: now(),
-        phase: "M1".to_owned(),
-        until: None,
-        policy_hash: None,
-    };
-    Record::approve(fields, None).expect("a valid record")
+fn another_record_by(approver: &str) -> v2::Record {
+    accept_by(
+        approver,
+        "doubt",
+        "sha256:6bb1d1b6c9d6bd4bf9f74a1d0f7b0b1c5c7ab9b0b0e1d1c3d1ae8d8e2c3f4a5b",
+    )
 }
 
 #[test]
 fn a_pinned_storage_writes_again_after_its_own_write() {
     // Arrange: a project with nothing read yet, and nothing recorded.
     let files = InMemory::new();
-    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let approvals_dir = project_dir().join(RECORDS_DIR);
     let pinned = Pinned::new(&files);
 
     // Act: two records, one after the other, through the one pin.
-    approvals::append(&pinned, &approvals_dir, &record_by("iwata")).expect("the first is appended");
-    let second = approvals::append(&pinned, &approvals_dir, &another_record_by("iwata"));
+    records::append(&pinned, &approvals_dir, &record_by("iwata")).expect("the first is appended");
+    let second = records::append(&pinned, &approvals_dir, &another_record_by("iwata"));
 
     // Assert: the second write is conditional on the first, not refused by it.
     second.expect("the second is appended");
@@ -574,13 +578,13 @@ fn a_pinned_storage_after_its_own_write_still_ignores_what_another_writer_wrote(
     // Arrange: one record through the pin; then another writer appends to
     // another file of the same directory through the storage itself.
     let files = InMemory::new();
-    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let approvals_dir = project_dir().join(RECORDS_DIR);
     let pinned = Pinned::new(&files);
-    approvals::append(&pinned, &approvals_dir, &record_by("iwata")).expect("the first is appended");
-    approvals::append(&files, &approvals_dir, &record_by("sato")).expect("another writer appends");
+    records::append(&pinned, &approvals_dir, &record_by("iwata")).expect("the first is appended");
+    records::append(&files, &approvals_dir, &record_by("sato")).expect("another writer appends");
 
     // Act
-    let second = approvals::append(&pinned, &approvals_dir, &another_record_by("iwata"));
+    let second = records::append(&pinned, &approvals_dir, &another_record_by("iwata"));
 
     // Assert: only its own write was taken in.
     assert!(
@@ -589,7 +593,7 @@ fn a_pinned_storage_after_its_own_write_still_ignores_what_another_writer_wrote(
     );
 }
 
-fn line_of(record: &Record) -> String {
+fn line_of(record: &v2::Record) -> String {
     serde_json::to_string(record).expect("a record serializes") + "\n"
 }
 
@@ -597,7 +601,7 @@ fn line_of(record: &Record) -> String {
 fn a_record_is_not_appended_to_a_directory_that_cannot_be_listed() {
     // Arrange
     let files = InMemory::new();
-    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let approvals_dir = project_dir().join(RECORDS_DIR);
     let file = approvals_dir.join("iwata.jsonl");
     let before = line_of(&record_by("iwata"));
     files.put(&file, before.clone());
@@ -607,7 +611,7 @@ fn a_record_is_not_appended_to_a_directory_that_cannot_be_listed() {
     };
 
     // Act
-    let result = approvals::append(&storage, &approvals_dir, &record_by("iwata"));
+    let result = records::append(&storage, &approvals_dir, &record_by("iwata"));
 
     // Assert
     assert!(
@@ -625,11 +629,11 @@ fn a_record_is_not_appended_to_a_directory_that_cannot_be_listed() {
 fn a_record_is_appended_to_a_directory_that_does_not_exist_yet() {
     // Arrange
     let storage = InMemory::new();
-    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let approvals_dir = project_dir().join(RECORDS_DIR);
     let record = record_by("iwata");
 
     // Act
-    let result = approvals::append(&storage, &approvals_dir, &record);
+    let result = records::append(&storage, &approvals_dir, &record);
 
     // Assert
     result.expect("a missing directory is a project with no record yet");
@@ -643,7 +647,7 @@ fn a_record_is_appended_to_a_directory_that_does_not_exist_yet() {
 fn a_record_that_meets_a_lock_another_writer_keeps_fails_as_locked_and_changes_nothing() {
     // Arrange
     let files = InMemory::new();
-    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let approvals_dir = project_dir().join(RECORDS_DIR);
     let file = approvals_dir.join("iwata.jsonl");
     let before = line_of(&record_by("iwata"));
     files.put(&file, before.clone());
@@ -654,7 +658,7 @@ fn a_record_that_meets_a_lock_another_writer_keeps_fails_as_locked_and_changes_n
     };
 
     // Act
-    let result = approvals::append(&storage, &approvals_dir, &record_by("iwata"));
+    let result = records::append(&storage, &approvals_dir, &record_by("iwata"));
 
     // Assert
     assert!(
@@ -669,7 +673,7 @@ fn a_record_that_meets_a_lock_another_writer_keeps_fails_as_locked_and_changes_n
 struct SecondAppendAfterRead {
     inner: Arc<InMemory>,
     approvals_dir: PathBuf,
-    second: Record,
+    second: v2::Record,
     /// The second append, once started.
     started: Mutex<Option<JoinHandle<Result<(), StoreError>>>>,
 }
@@ -683,7 +687,7 @@ impl ReadText for SecondAppendAfterRead {
             let (approvals_dir, second) = (self.approvals_dir.clone(), self.second.clone());
             let (done, finished) = mpsc::channel();
             *started = Some(std::thread::spawn(move || {
-                let result = approvals::append(&*inner, &approvals_dir, &second);
+                let result = records::append(&*inner, &approvals_dir, &second);
                 let _ = done.send(());
                 result
             }));
@@ -723,7 +727,7 @@ impl Storage for SecondAppendAfterRead {
 fn two_appends_at_once_through_one_storage_both_keep_their_record() {
     // Arrange
     let files = Arc::new(InMemory::new());
-    let approvals_dir = project_dir().join(APPROVALS_DIR);
+    let approvals_dir = project_dir().join(RECORDS_DIR);
     let file = approvals_dir.join("iwata.jsonl");
     let (first, second) = (record_by("iwata"), record_by("iwata"));
     let storage = SecondAppendAfterRead {
@@ -734,7 +738,7 @@ fn two_appends_at_once_through_one_storage_both_keep_their_record() {
     };
 
     // Act: the first append reads the file; the second is started there.
-    let first_result = approvals::append(&storage, &approvals_dir, &first);
+    let first_result = records::append(&storage, &approvals_dir, &first);
     let second_result = storage
         .started
         .lock()
@@ -791,7 +795,7 @@ fn a_decision_from_a_page_is_recorded_through_the_storage_it_is_given() {
     let request = request(&storage);
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
 
     // Assert
     assert!(matches!(response, DecisionResponse::Recorded { .. }));
@@ -812,7 +816,7 @@ fn a_decision_from_a_page_answers_changed_when_the_project_is_edited_after_its_h
     };
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
 
     // Assert: the page is told to read the project again.
     assert_eq!(response, DecisionResponse::Changed);
@@ -836,7 +840,7 @@ fn a_decision_from_a_page_answers_changed_when_another_approver_s_file_gains_a_l
     };
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
 
     // Assert: the page is told to read the project again.
     assert_eq!(response, DecisionResponse::Changed);
@@ -852,7 +856,7 @@ fn a_decision_from_a_page_is_refused_while_another_approver_s_file_does_not_read
     storage.put(project_dir().join("records/suzuki.jsonl"), "not json\n");
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
 
     // Assert
     assert!(
@@ -905,7 +909,7 @@ fn a_decision_from_a_page_answers_failed_when_the_storage_stays_locked() {
     };
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
 
     // Assert: nothing on the page is out of date, so it is not `changed`.
     assert!(
@@ -986,7 +990,7 @@ fn a_decision_from_a_page_answers_changed_when_a_record_is_written_through_its_o
     };
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
+    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
 
     // Assert: the record the check did not see stops the decision.
     assert_eq!(response, DecisionResponse::Changed);
@@ -1008,8 +1012,8 @@ fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded(
     };
 
     // Act: the second, on a target iwata has judged, says why.
-    let first = wire::decide_with(&storage, project_dir(), "iwata", None, request, now());
-    let second = wire::decide_with(&storage, project_dir(), "iwata", None, again, now());
+    let first = wire::decide_with(&storage, project_dir(), "iwata", request, now());
+    let second = wire::decide_with(&storage, project_dir(), "iwata", again, now());
 
     // Assert
     assert!(matches!(first, DecisionResponse::Recorded { .. }));

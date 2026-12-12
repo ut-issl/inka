@@ -46,19 +46,14 @@ pub struct ProjectSection {
 
 /// The layout of a project's hashes and records, named by `project.format`.
 ///
-/// This is the one thing a project says about which of inka's behaviours it
-/// asks for: code that differs between the two asks [`Project::format`]
-/// rather than reading the manifest itself. It is not the version of inka —
-/// the format says how records and hashes are laid out, not which release
-/// computes them.
-///
-/// [`Project::format`]: crate::project::Project::format
+/// There is one, format 2: the hash v2 and the record v2. The type stays so
+/// that a later format has a place to go, and so that the manifest can
+/// refuse format 1 with how to move ([`FORMAT_1_MOVED`]). It is not the
+/// version of inka — the format says how records and hashes are laid out,
+/// not which release computes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(try_from = "i64")]
 pub enum Format {
-    /// The hash v1 and the record v1, which no manifest names any more: a
-    /// project of format 1 is refused with how to move ([`FORMAT_1_MOVED`]).
-    V1,
     /// The hash v2 and the record v2.
     #[default]
     V2,
@@ -68,23 +63,6 @@ pub enum Format {
 pub const FORMAT_1_MOVED: &str = "format 1 is no longer read: write `format = 2` in inka.toml, \
      write `supporters:` where the argument says `children:`, and make the records again under \
      `records/` with `inka review`; the changelog says more";
-
-impl Format {
-    /// The number `inka.toml` writes for this format.
-    #[must_use]
-    pub fn number(self) -> u8 {
-        match self {
-            Self::V1 => 1,
-            Self::V2 => 2,
-        }
-    }
-
-    /// Whether a block of a project of this format may carry `defeaters:`.
-    #[must_use]
-    pub fn has_defeaters(self) -> bool {
-        matches!(self, Self::V2)
-    }
-}
 
 impl TryFrom<i64> for Format {
     type Error = String;
@@ -358,7 +336,6 @@ mod tests {
 
         // Assert
         assert_eq!(manifest.project.format, Format::V2);
-        assert_eq!(Format::V2.number(), 2);
     }
 
     #[test]

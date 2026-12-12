@@ -120,7 +120,6 @@ fn apply_on(
         storage,
         approvals_dir: &store,
         approver,
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
     };
@@ -134,7 +133,6 @@ fn apply_on(
     )
     .map(|written| match written {
         Records::V2(written) => written,
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     })
 }
 

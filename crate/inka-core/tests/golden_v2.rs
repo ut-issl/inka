@@ -1,9 +1,16 @@
 //! Replays the frozen v2 hash vectors.
 //!
-//! The vectors under `tests/golden/hash/v2/` freeze the layout a project of
-//! format 2 hashes under, the way `golden.rs` and `tests/golden/hash/v1/`
-//! freeze v1. The directory is append-only like the rest of `tests/golden`,
-//! and a failure here is never fixed by updating a file: see `golden.rs`.
+//! The vectors under `tests/golden/hash/v2/` are what makes "frozen" mean
+//! something. Every approval anyone records names a hash; if the layout that
+//! produced it ever shifted — a reordered field, a dropped length prefix, a
+//! normalization step that composes one character differently — every one of
+//! those approvals would silently stop matching content nobody edited. So the
+//! vectors are checked in, the directory is append-only like the rest of
+//! `tests/golden`, and a failure here is never fixed by updating a file:
+//! either the change that caused it is wrong, or the layout moves on as a
+//! parallel layout with its own domain tags and its own vector directory.
+//! The v1 vectors beside them are of the layout format 1 had, which is no
+//! longer computed; they stay as they were frozen.
 //!
 //! The recorded hashes were not produced by the code under test. They were
 //! computed from the text of the specification ("Hashing (v2)") by a separate
@@ -14,7 +21,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use inka_core::hash::{ChildContract, InterfaceHash, LocalView};
-use inka_core::manifest::Format;
 use inka_core::normalize;
 use inka_core::view::{Deadline, EvidenceKind, Mode, NodeComments, Property};
 use serde::Deserialize;
@@ -83,7 +89,7 @@ struct Comments {
 impl Comments {
     fn node_comments(&self) -> NodeComments {
         let properties = [
-            (Property::Children, &self.supporters),
+            (Property::Supporters, &self.supporters),
             (Property::Defeaters, &self.defeaters),
             (Property::Test, &self.test),
             (Property::Veriq, &self.veriq),
@@ -214,7 +220,6 @@ fn local_view<'a>(
     local
         .with_comments(comments)
         .with_defeaters(contracts(&vector.defeaters))
-        .in_format(Format::V2)
 }
 
 #[test]
@@ -270,19 +275,4 @@ fn the_vector_set_covers_all_four_kinds_with_and_without_defeaters() {
         covered, [[true; 2]; 4],
         "every hash kind needs a vector without defeaters and one with them"
     );
-}
-
-#[test]
-fn no_vector_hashes_to_the_same_value_under_v1() {
-    // Assert: the two layouts are kept apart by their domain tags, so a v1
-    // record can never be taken for an approval of a v2 view.
-    for path in vector_files() {
-        let vector = read_vector(&path);
-        let deadline = vector.annotations.deadline();
-        let comments = vector.comments.node_comments();
-        let v2 = local_view(&vector, deadline.as_ref(), &comments);
-        let v1 = v2.clone().in_format(Format::V1);
-
-        assert_ne!(v1.view_hash(), v2.view_hash(), "{}", path.display());
-    }
 }

@@ -35,9 +35,7 @@
 //! (`block`) and on its properties (keyed by property name), and a supporter
 //! edge carries the comment on its entry. Both are omitted when there is
 //! none; a defeater edge carries the comment on its entry the same way. The
-//! comment on the `supporters:` property is keyed `children` in a project of
-//! format 1, the name the property had when this shape was fixed, and
-//! `supporters` in a project of format 2.
+//! comment on the `supporters:` property is keyed `supporters`.
 //!
 //! Two properties consumers rely on: node elements come in the view's sorted
 //! block-ID order, and edge elements come parent by parent in each parent's
@@ -150,12 +148,12 @@ fn node_element<'v>(view: &'v ArgumentView, node: &'v ViewNode) -> Element<'v> {
             root: view.roots.iter().any(|root| root == &node.id),
             evidence: node.evidence.as_ref().map(evidence_data),
             deadline: node.deadline.as_ref().map(deadline_data),
-            comments: comments_data(view, node),
+            comments: comments_data(node),
         },
     }
 }
 
-fn comments_data<'v>(view: &ArgumentView, node: &'v ViewNode) -> BTreeMap<&'static str, &'v str> {
+fn comments_data(node: &ViewNode) -> BTreeMap<&'static str, &str> {
     let comments = &node.comments;
     comments
         .block
@@ -166,7 +164,7 @@ fn comments_data<'v>(view: &ArgumentView, node: &'v ViewNode) -> BTreeMap<&'stat
             comments
                 .properties
                 .iter()
-                .map(|(property, text)| (property.name_in(view.format), text.as_str())),
+                .map(|(property, text)| (property.name(), text.as_str())),
         )
         .collect()
 }
@@ -265,7 +263,7 @@ mod tests {
                     comments: NodeComments {
                         block: Some("the mission statement".to_owned()),
                         properties: BTreeMap::from([(
-                            Property::Children,
+                            Property::Supporters,
                             "one per hazard".to_owned(),
                         )]),
                         children: BTreeMap::from([(
@@ -320,7 +318,7 @@ mod tests {
                 },
             ],
             roots: vec!["root".to_owned()],
-            format: inka_core::manifest::Format::V1,
+            format: inka_core::manifest::Format::V2,
         }
     }
 
@@ -426,7 +424,7 @@ mod tests {
         let objective = data_of(&elements[0]);
 
         assert_eq!(objective["comments"]["block"], "the mission statement");
-        assert_eq!(objective["comments"]["children"], "one per hazard");
+        assert_eq!(objective["comments"]["supporters"], "one per hazard");
     }
 
     #[test]
@@ -438,16 +436,16 @@ mod tests {
                 block: Some("b".to_owned()),
                 properties: BTreeMap::from([
                     (Property::Until, "u".to_owned()),
-                    (Property::Children, "c".to_owned()),
+                    (Property::Supporters, "c".to_owned()),
                 ]),
                 children: BTreeMap::new(),
             },
             ..view().nodes[0].clone()
         };
 
-        let json = serde_json::to_string(&comments_data(&view(), &node)).expect("serializes");
+        let json = serde_json::to_string(&comments_data(&node)).expect("serializes");
 
-        assert_eq!(json, r#"{"block":"b","children":"c","until":"u"}"#);
+        assert_eq!(json, r#"{"block":"b","supporters":"c","until":"u"}"#);
     }
 
     #[test]
@@ -580,7 +578,7 @@ mod tests {
         let json = to_json(&view).expect("the view should serialize");
         let elements: Vec<Value> = serde_json::from_str(&json).expect("valid JSON");
 
-        // Assert: `supporters`, where a project of format 1 says `children`.
+        // Assert: each comment under the name of its property.
         let comments = &data_of(&elements[0])["comments"];
         assert_eq!(comments["supporters"], "one per hazard");
         assert_eq!(comments["defeaters"], "what argues against it");

@@ -7,9 +7,9 @@ use std::fs;
 
 use inka_core::graph::Side;
 use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::recording::{HoldInForce, Operation, Refusal};
+use inka_core::recording::{self, Expected, HoldInForce, Operation, Refusal};
 use inka_core::records::VIEWS_DIR;
-use inka_core::review::{DecideError, Decision, Reviewer, decide};
+use inka_core::review::{DecideError, Reviewer};
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
 mod common;
@@ -1111,7 +1111,6 @@ fn apply_through<S: inka_core::storage::Storage>(
         storage: through,
         approvals_dir: &store,
         approver,
-        key_id: None,
         phase: "M1",
         frontend: Frontend::Serve,
     };
@@ -1193,7 +1192,7 @@ fn a_record_that_lands_after_the_store_was_checked_stops_the_operation_and_nothi
     assert!(
         matches!(
             error,
-            DecideError::Store(inka_core::approvals::StoreError::Changed { .. })
+            DecideError::Store(inka_core::records::StoreError::Changed { .. })
         ),
         "{error}"
     );
@@ -1274,7 +1273,7 @@ fn the_two_records_of_a_reattachment_are_one_conditional_write() {
     assert!(
         matches!(
             error,
-            DecideError::Store(inka_core::approvals::StoreError::Changed { .. })
+            DecideError::Store(inka_core::records::StoreError::Changed { .. })
         ),
         "{error}"
     );
@@ -1451,7 +1450,7 @@ fn a_hold_placed_through_the_same_storage_after_the_rules_were_applied_stops_the
     assert!(
         matches!(
             error,
-            DecideError::Store(inka_core::approvals::StoreError::Changed { .. })
+            DecideError::Store(inka_core::records::StoreError::Changed { .. })
         ),
         "{error}"
     );
@@ -1605,7 +1604,7 @@ fn the_two_records_of_a_reattachment_reach_the_storage_in_one_write_or_not_at_al
     assert!(
         matches!(
             error,
-            DecideError::Store(inka_core::approvals::StoreError::Write { .. })
+            DecideError::Store(inka_core::records::StoreError::Write { .. })
         ),
         "{error}"
     );
@@ -1657,17 +1656,18 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
         storage: &storage,
         approvals_dir: &records_dir,
         approver: "alice",
-        key_id: None,
         phase: "M1",
         frontend: Frontend::ReviewArgs,
     };
-    let from_review = decide(
+    let from_review = recording::apply(
         &reviewer,
         &loaded.view,
         &loaded.evidence,
-        "leaf",
-        None,
-        Decision::Approve { comment: None },
+        Expected::default(),
+        Operation::Approve {
+            target: "leaf".to_owned(),
+            comment: None,
+        },
         "2026-12-08T00:00:00Z".parse().expect("a valid timestamp"),
     )
     .expect_err("the node is on hold");
@@ -1675,7 +1675,6 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
     let from_serve = wire::decide(
         project.dir.path(),
         "alice",
-        None,
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(hash.to_string()),
