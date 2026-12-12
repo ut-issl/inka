@@ -149,6 +149,10 @@ impl Sandbox {
     fn inka(&self, dir: &Path) -> Command {
         let mut command = Command::cargo_bin("inka").expect("the inka binary should build");
         command.current_dir(dir);
+        command.env(
+            "INKA_CONFIG_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+        );
         for name in INHERITED {
             command.env_remove(name);
         }

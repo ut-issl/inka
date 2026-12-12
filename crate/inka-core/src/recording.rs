@@ -965,7 +965,7 @@ impl<S> State<'_, S> {
     /// first. Appending it would succeed and mean nothing, so it is refused,
     /// whatever its label.
     fn candidate(&self, said: Said) -> Result<Record, DecideError> {
-        let record = Record::new(RecordFields {
+        let fields = RecordFields {
             target: said.target,
             view_hash: said.view_hash,
             side: said.side,
@@ -980,10 +980,16 @@ impl<S> State<'_, S> {
             until: None,
             policy_hash: None,
             frontend: self.reviewer.frontend,
-            // Signing is not done yet: every record written is unsigned,
-            // whatever key id the reviewer names.
             signature: None,
-        })?;
+        };
+        // Every record a reviewer writes is built here, so every one is
+        // signed when the reviewer has a device to sign with; and checked
+        // as it will be read, so a record that would not load is never
+        // written.
+        let record = match self.reviewer.device {
+            None => Record::new(fields)?,
+            Some(device) => device.sign(fields)?.verified(self.reviewer.issuers)?,
+        };
         let id = record.id();
         if self.existing.iter().any(|earlier| earlier.id() == id) {
             return Err(Refusal::AlreadyRecorded {

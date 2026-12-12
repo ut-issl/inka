@@ -13,7 +13,13 @@ use common::{local_fixture, workspace_fixture};
 
 /// A fresh `inka` command bound to the crate's built binary.
 fn inka() -> Command {
-    Command::cargo_bin("inka").expect("the inka binary should build")
+    let mut command = Command::cargo_bin("inka").expect("the inka binary should build");
+    // No key of the person running the tests signs what they record.
+    command.env(
+        "INKA_CONFIG_DIR",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+    );
+    command
 }
 
 #[test]

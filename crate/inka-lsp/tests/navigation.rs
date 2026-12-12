@@ -190,6 +190,7 @@ fn rename_rewrites_sources_and_no_record_and_loses_no_acceptance() {
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
             inka_core::identity::Issuers::shipped(),
+            None,
         );
         assert!(
             matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
@@ -370,6 +371,7 @@ fn decide(root: &Path, approver: &str, id: &str, decision: inka_core::wire::Deci
         },
         "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
     assert!(
         matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),

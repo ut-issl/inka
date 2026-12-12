@@ -92,6 +92,7 @@ fn apply(
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     let applied = review::apply(
         &reviewer,

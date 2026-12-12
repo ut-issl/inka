@@ -102,9 +102,40 @@
 
 ### 署名
 
-- コマンドラインで作ったレコードには署名がなく、`--as` で指定した名前で書く。端末にある証明書での署名
-  (`spec.md` の「本人確認」)はまだ実装していない。実装したあとは、有効な証明書を持つ端末は署名し、
-  `--as` は、証明書を持たない端末が記録するときの名前になる。
+- 端末の鍵とその証明書(`spec.md` の「本人確認」)は、inka の設定ディレクトリにある 2 つのファイルである。
+  `device_ed25519` はパスフレーズのない OpenSSH の秘密鍵、`device_ed25519-cert.pub` はその OpenSSH の
+  証明書である。ディレクトリは、Linux では `~/.config/inka/`(`XDG_CONFIG_HOME` が絶対パスなら
+  `$XDG_CONFIG_HOME/inka/` で、相対パスは無視する)、macOS では `~/Library/Application Support/inka/`、Windows では
+  `%APPDATA%\inka\` で、環境変数 `INKA_CONFIG_DIR` で別のディレクトリを指定できる。ファイルを置くのは
+  `inka auth` で、`inka review` と `inka serve` は読むだけである。
+- 証明書が有効なのは、隣にある鍵を証明し、inka が同梱する発行者の鍵で検証でき、証明書の形
+  (`spec.md` の「本人確認」)を満たし、端末の時計の時刻で有効期間内にあるときである。Unix では、ssh が
+  秘密鍵に求めるのと同じく、鍵のファイルを所有者だけが読み書きできることも要る。有効な証明書があるとき、
+  `inka review` と記録する `inka serve` が書くレコードはすべて、証明書のレビューする人として署名される。
+  判断、hold、release、セッションが登録や被覆のために置く hold も含む。
+  - `--as` がなければ、`inka review` は証明書のレビューする人として記録する。
+  - `--as` がなければ、ループバックアドレスの `inka serve` も証明書のレビューする人として記録し、起動時に
+    そう示す: ``inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the
+    certificate on this device``。記録するサーバーはループバックアドレスでだけ待ち受けるので、それ以外の
+    アドレスでは read-only のままである。端末に証明書のファイルがあれば(有効かどうかは問わない)、そのことを
+    示す: `inka serve: read-only: a server that listens beyond this machine does not record, even with the
+    certificate on this device`。
+  - `--as` に証明書の名前を指定したとき(大文字小文字は問わない)は、証明書の綴りで記録する。
+  - `--as` に別の名前を指定したときは、何も読む前に拒否し、何も書かない:
+    `` error: the certificate on this device is for `iwata`; `--as sato` cannot record under another name ``。
+- 使えない証明書(期限切れ、まだ有効でない、発行者の鍵で検証できない、別の鍵の証明書、鍵にパスフレーズが
+  ある、鍵を所有者以外が読み書きできる、ファイルが読めない)は、理由とともに警告し、レコードは `--as` の
+  名前で署名なしで書く:
+  `` warning: the certificate on this device cannot sign: the certificate expired at 2026-12-08T00:00:00Z;
+  records are written unsigned, under --as; `inka auth` gets a new certificate ``。所有者以外が触れられる
+  鍵は、すべきことと一緒に示す: `` …: ~/.config/inka/device_ed25519 can be read or changed by others than
+  its owner; `chmod 600` it; … ``。このとき `--as` がなければレビューする人がいない。`inka review` は
+  `--as` がないときの使い方のエラーで止まり、終了コードは 2 である。`inka serve` は read-only になり、警告は
+  署名なしのレコードの代わりにそのことを示す: `the server is read-only`。
+- 端末に証明書がなければ、レコードは `--as` の名前で署名なしで書き、そのことは何も言わない。`--as` の
+  ない `inka serve` は read-only である。
+- セッションは、レコードごとに時刻を時計から取る。時刻が証明書の有効期間の終わりを過ぎたレコード
+  (証明書より長く続いたセッション)は拒否して書かず、理由と、`inka auth` で新しい証明書を得られることを示す。
 
 ## 対話的なレビュー
 
@@ -131,7 +162,8 @@
   次のセッションは 2 つめの hold を書かず、その defeater の行も出力しない。別のノードの下に足した
   場合は、hold を書く。
 - 登録するのはセッションだけである。`inka review --list` と、コマンドラインで指定した判断は、この hold を
-  書かない。`--as` を付けて起動した `inka serve` はセッションであり、起動時に、アドレスを確保してから
+  書かない。記録する `inka serve`(`--as` を付けて起動したもの、または有効な証明書のある端末で `--as` なしで
+  起動したもの。「署名」を参照)はセッションであり、起動時に、アドレスを確保してから
   登録する。待ち受けられなかったサーバーは何も登録しない。read-only で起動した `inka serve` は何も書かず、
   登録されていない defeater を警告する。
 - セッションは、登録のあとで、hold が文面によって(あるいは編集のあとに id によって)適用されていながら
@@ -140,7 +172,7 @@
   それぞれについて 1 行を出力する。
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`
   である。すべてを一緒に書くか、何も書かないかのどちらかである。もう一度始めたセッションは何も書かない。
-  `--as` を付けて起動した `inka serve` は、登録と同じく覆う。read-only で起動したときは何も書かず、場所ごとに
+  記録する `inka serve` は、登録と同じく覆う。read-only で起動したときは何も書かず、場所ごとに
   警告する。`` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
   writes nothing: start `inka review`, or `inka serve` with --as, to cover it `` である。
 - `inka check` は、そのような場所ごとにエラーにし、それを示す。

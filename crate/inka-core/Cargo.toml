@@ -10,8 +10,9 @@ license.workspace = true
 [features]
 # Trusts the test issuer keys of `identity::test_issuer` beside the shipped
 # ones. Only tests enable it, through the dev-dependencies of this crate and
-# of inka-cli, so no released binary trusts a test key.
-test-issuer = []
+# of inka-cli, so no released binary trusts a test key. It also lets the tests
+# make a device key protected by a passphrase, which inka itself never makes.
+test-issuer = ["ssh-key/encryption"]
 
 [dependencies]
 inka-evidence.workspace = true

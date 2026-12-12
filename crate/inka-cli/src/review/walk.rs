@@ -214,6 +214,7 @@ pub(super) fn run(
     match register(
         project_dir,
         &request.approver,
+        request.device.as_ref(),
         Frontend::Review,
         &(session.now)(),
     ) {
@@ -333,6 +334,7 @@ impl std::fmt::Display for StartFailed {
 pub fn register(
     project_dir: &Path,
     approver: &str,
+    device: Option<&inka_core::identity::Device>,
     frontend: Frontend,
     timestamp: &inka_core::record::Timestamp,
 ) -> Result<Vec<String>, StartFailed> {
@@ -362,6 +364,7 @@ pub fn register(
         phase: &argument.manifest.phases.current,
         frontend,
         issuers: inka_core::identity::Issuers::shipped(),
+        device,
     };
     let file = format!(
         "{}/{}.jsonl",

@@ -102,9 +102,41 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 ### Signing
 
-- A record made on the command line is unsigned, under the name given with `--as`. Signing with the
-  certificate on the device (`spec.md`, Identity) is not built yet; when it is, a device that holds a valid
-  certificate signs, and `--as` is what a device without one records under.
+- The device key and its certificate (`spec.md`, Identity) are two files in inka's configuration directory:
+  `device_ed25519`, an OpenSSH private key without a passphrase, and `device_ed25519-cert.pub`, its OpenSSH
+  certificate. The directory is `~/.config/inka/` on Linux (`$XDG_CONFIG_HOME/inka/` when `XDG_CONFIG_HOME`
+  is an absolute path; a relative one is ignored),
+  `~/Library/Application Support/inka/` on macOS and `%APPDATA%\inka\` on Windows; the environment variable
+  `INKA_CONFIG_DIR` names another. `inka auth` puts them there; `inka review` and `inka serve` only read them.
+- A certificate is valid when it certifies the key beside it, verifies under an issuer key inka ships, has the
+  form of a certificate (`spec.md`, Identity) and is valid at the time on the device's clock. On Unix, the key
+  file must also be readable and writable by its owner only, as ssh requires of a private key. With a valid
+  certificate, every record `inka review` and a recording `inka serve` write is signed — decisions, holds,
+  releases, the holds a session registers and covers with — under the certificate's reviewer:
+  - without `--as`, `inka review` records as the certificate's reviewer;
+  - without `--as`, `inka serve` on a loopback address records as the certificate's reviewer too, and says so
+    as it starts: ``inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the
+    certificate on this device``. On any other address it stays read-only, since a recording server listens on
+    a loopback address only, and when a certificate file is on the device, valid or not, it says so:
+    `inka serve: read-only: a server that listens beyond this machine does not record, even with the
+    certificate on this device`;
+  - `--as` with the certificate's name, in any case, records as the certificate spells it;
+  - `--as` with another name is refused before anything is read, and nothing is written:
+    `` error: the certificate on this device is for `iwata`; `--as sato` cannot record under another name ``.
+- A certificate that cannot be used — expired, not valid yet, not verifying under an issuer key, for another
+  key, with a key protected by a passphrase or that others than its owner can read or change, or a file that
+  cannot be read — is warned of with the reason, and records are written unsigned under `--as`:
+  `` warning: the certificate on this device cannot sign: the certificate expired at 2026-12-08T00:00:00Z;
+  records are written unsigned, under --as; `inka auth` gets a new certificate ``. A key others can reach is
+  named with what to do: `` …: ~/.config/inka/device_ed25519 can be read or changed by others than its owner;
+  `chmod 600` it; … ``. Without `--as` there is then no reviewer: `inka review` stops with the usage error for
+  a missing `--as`, which exits with 2, and `inka serve` is read-only, which the warning says in place of the
+  unsigned records: `the server is read-only`.
+- With no certificate on the device, records are written unsigned under `--as`, and nothing is said of it;
+  `inka serve` without `--as` is read-only.
+- A session takes the time of each record from the clock. A record whose time is past the end of the
+  certificate's validity — a session that outlived its certificate — is refused and not written, with the
+  reason and that `inka auth` gets a new certificate.
 
 ## The interactive walk
 
@@ -127,7 +159,8 @@ has the `frontend` value `review`.
   and view hash is therefore registered by the hold that is there: the next session writes no second hold
   and prints no line for it. Added under another node, it gets a hold.
 - Only a session registers: `inka review --list` and a decision given on the command line write no such hold.
-  `inka serve` started with `--as` is a session and registers as it starts, once it has its address: a
+  A recording `inka serve` — started with `--as`, or without it on a device with a valid certificate (Signing)
+  — is a session and registers as it starts, once it has its address: a
   server that cannot listen registers nothing. Started read-only it writes nothing and warns of the
   defeaters that are not registered.
 - After the registrations, a session covers each place a hold stands on, by its text or by its id after an
@@ -135,7 +168,7 @@ has the `frontend` value `review`.
   `covers <hold> on <lister>`, and a line for each:
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`.
   All of them are written together or not at all, and a session started again writes nothing more.
-  `inka serve` started with `--as` covers as it registers. Started read-only it writes nothing and warns of
+  A recording `inka serve` covers as it registers. Started read-only it writes nothing and warns of
   each place: `` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
   writes nothing: start `inka review`, or `inka serve` with --as, to cover it ``.
 - `inka check` fails on each such place and names it:

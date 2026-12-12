@@ -77,8 +77,10 @@ pub enum Command {
         #[arg(long, default_value = ".")]
         path: PathBuf,
         /// Who is reviewing; records append to `records/<reviewer>.jsonl`.
+        /// Required unless this device has a valid certificate, whose
+        /// reviewer signs every record and which this may only repeat.
         #[arg(long = "as", value_name = "REVIEWER")]
-        approver: String,
+        approver: Option<String>,
         /// Show the review queue and exit.
         #[arg(long, conflicts_with_all = ["target", "decision", "on", "to", "comment"])]
         list: bool,
@@ -132,8 +134,12 @@ pub enum Command {
         #[arg(long)]
         assets: Option<PathBuf>,
         /// Record decisions made in the browser as this reviewer, appending to
-        /// `records/<reviewer>.jsonl`. Without it the server is read-only.
-        /// A recording server listens on a loopback address only.
+        /// `records/<reviewer>.jsonl`. A recording server listens on a
+        /// loopback address only. When this device has a valid certificate,
+        /// every record is signed, this may only name the certificate's
+        /// reviewer, and a server on a loopback address started without it
+        /// records as that reviewer. Otherwise, without it the server is
+        /// read-only.
         #[arg(long = "as", value_name = "REVIEWER", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         approver: Option<String>,
     },

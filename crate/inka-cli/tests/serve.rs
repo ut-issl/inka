@@ -18,7 +18,7 @@ use std::process::{Child, Command, Stdio};
 use serde_json::Value;
 
 mod common;
-use common::{local_fixture, workspace_fixture};
+use common::{device, local_fixture, valid_device, workspace_fixture};
 
 /// A running `inka serve`, stopped when the test drops it.
 struct Server {
@@ -42,7 +42,18 @@ impl Server {
 
     /// As [`Server::start_in`], with extra arguments.
     fn start_with(project: &Path, arguments: &[&str]) -> Self {
+        Self::start_configured(
+            project,
+            Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device")),
+            arguments,
+        )
+    }
+
+    /// As [`Server::start_with`], with `config` as inka's configuration
+    /// directory.
+    fn start_configured(project: &Path, config: &Path, arguments: &[&str]) -> Self {
         let mut process = Command::new(env!("CARGO_BIN_EXE_inka"))
+            .env("INKA_CONFIG_DIR", config)
             .arg("serve")
             .arg(project)
             .args(["--port", "0"])
@@ -221,6 +232,10 @@ fn a_project_that_fails_the_check_is_reported_to_the_operator_at_startup() {
 #[test]
 fn a_recording_server_refuses_to_listen_beyond_loopback() {
     let output = Command::new(env!("CARGO_BIN_EXE_inka"))
+        .env(
+            "INKA_CONFIG_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+        )
         .arg("serve")
         .arg(workspace_fixture("aocs"))
         .args(["--port", "0", "--host", "0.0.0.0", "--as", "iwata"])
@@ -262,6 +277,10 @@ fn a_recording_server_that_cannot_listen_registers_no_defeater() {
 
     // Act: a recording server is started on that port.
     let mut process = Command::new(env!("CARGO_BIN_EXE_inka"))
+        .env(
+            "INKA_CONFIG_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+        )
         .arg("serve")
         .arg(dir.path())
         .args(["--host", "127.0.0.1", "--port", &port, "--as", "alice"])
@@ -345,6 +364,10 @@ fn a_recording_server_names_the_record_file_the_reviewer_has() {
     )
     .expect("the argument writes");
     let recorded = Command::new(env!("CARGO_BIN_EXE_inka"))
+        .env(
+            "INKA_CONFIG_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+        )
         .args(["review", "--path"])
         .arg(dir.path())
         .args(["--as", "alice", "leaf", "--accept"])
@@ -380,6 +403,10 @@ fn a_recording_server_names_the_record_file_the_reviewer_has() {
 #[test]
 fn an_assets_directory_that_is_not_there_is_reported() {
     let output = Command::new(env!("CARGO_BIN_EXE_inka"))
+        .env(
+            "INKA_CONFIG_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+        )
         .arg("serve")
         .arg(workspace_fixture("aocs"))
         .args(["--port", "0", "--assets", "definitely/not/a/bundle"])
@@ -390,5 +417,197 @@ fn an_assets_directory_that_is_not_there_is_reported() {
     assert!(
         String::from_utf8_lossy(&output.stderr).contains("definitely/not/a/bundle"),
         "the operator should learn which path was wrong"
+    );
+}
+
+/// A project of format 2 with a defeater no record registers.
+fn with_a_defeater() -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"t\"\nformat = 2\n\n[phases]\norder = [\"M0\"]\ncurrent = \"M0\"\n\n[values]\nfiles = []\n",
+    )
+    .expect("the manifest writes");
+    std::fs::create_dir(dir.path().join("argument")).expect("the directory creates");
+    std::fs::write(
+        dir.path().join("argument/arg.inka"),
+        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
+         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
+         fiat doubt {\n    ```\n    the claim is too strong\n    ```\n}\n",
+    )
+    .expect("the argument writes");
+    dir
+}
+
+#[test]
+fn a_recording_server_on_a_device_with_a_certificate_signs_what_it_records() {
+    // Arrange
+    let dir = with_a_defeater();
+    let config = valid_device("iwata");
+
+    // Act: started under the certificate's name, it registers the defeater.
+    let server = Server::start_configured(dir.path(), config.path(), &["--as", "iwata"]);
+
+    // Assert: the hold it wrote is signed by the device, and verifies.
+    assert!(
+        server
+            .startup
+            .contains("inka serve: registered fiat:doubt from source"),
+        "{}",
+        server.startup
+    );
+    assert!(
+        server.startup.contains(
+            "inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the \
+             certificate on this device\n"
+        ),
+        "{}",
+        server.startup
+    );
+    let text = std::fs::read_to_string(dir.path().join("records/iwata.jsonl"))
+        .expect("the hold is written");
+    let record = inka_core::record::v2::Record::from_line(text.trim_end())
+        .expect("the line reads")
+        .verified(&inka_core::identity::test_issuer::issuers())
+        .expect("the line verifies");
+    assert_eq!(
+        record.signer().map(inka_core::identity::Signer::reviewer),
+        Some("iwata")
+    );
+}
+
+#[test]
+fn a_recording_server_cannot_record_under_another_name_than_the_certificate_s() {
+    let dir = with_a_defeater();
+    let config = valid_device("iwata");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_inka"))
+        .env("INKA_CONFIG_DIR", config.path())
+        .arg("serve")
+        .arg(dir.path())
+        .args(["--port", "0", "--as", "sato"])
+        .output()
+        .expect("the inka binary should run");
+
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(
+        stderr,
+        "error: the certificate on this device is for `iwata`; `--as sato` cannot record under \
+         another name\n"
+    );
+    assert!(!dir.path().join("records").exists());
+}
+
+#[test]
+fn a_server_started_without_as_records_as_the_reviewer_of_a_valid_certificate() {
+    // Arrange
+    let dir = with_a_defeater();
+    let config = valid_device("iwata");
+
+    // Act
+    let server = Server::start_configured(dir.path(), config.path(), &[]);
+
+    // Assert: it says it records, as whom, and that it signs; and it
+    // registers the defeater under a signed hold.
+    assert!(
+        server.startup.contains(
+            "inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the \
+             certificate on this device\n"
+        ),
+        "{}",
+        server.startup
+    );
+    let text = std::fs::read_to_string(dir.path().join("records/iwata.jsonl"))
+        .expect("the hold is written");
+    let record = inka_core::record::v2::Record::from_line(text.trim_end())
+        .expect("the line reads")
+        .verified(&inka_core::identity::test_issuer::issuers())
+        .expect("the line verifies");
+    assert!(record.signer().is_some());
+    let (status, body) = server.get("/api/session");
+    assert!(status.contains("200 OK"), "{status}");
+    let session: Value = serde_json::from_str(&body).expect("the session should be JSON");
+    assert_eq!(session["reviewer"]["approver"], "iwata");
+}
+
+#[test]
+fn a_server_started_without_as_and_an_unusable_certificate_is_read_only_and_says_why() {
+    // Arrange: a certificate that expired long ago.
+    let dir = with_a_defeater();
+    let config = device("iwata", 0, 1);
+
+    // Act
+    let server = Server::start_configured(dir.path(), config.path(), &[]);
+
+    // Assert: warned of, read-only, and nothing written.
+    assert!(
+        server.startup.starts_with(
+            "warning: the certificate on this device cannot sign: the certificate expired at \
+             1970-01-01T00:00:01Z; the server is read-only; `inka auth` gets a new certificate\n"
+        ),
+        "{}",
+        server.startup
+    );
+    assert!(
+        !server.startup.contains("recording decisions"),
+        "{}",
+        server.startup
+    );
+    assert!(!dir.path().join("records").exists());
+}
+
+#[test]
+fn a_server_beyond_loopback_without_as_stays_read_only_whatever_the_device_holds() {
+    let dir = with_a_defeater();
+    let config = valid_device("iwata");
+
+    let server = Server::start_configured(dir.path(), config.path(), &["--host", "127.0.0.1"]);
+    assert!(
+        server.startup.contains("recording decisions"),
+        "{}",
+        server.startup
+    );
+    drop(server);
+    std::fs::remove_dir_all(dir.path().join("records")).expect("the records are removed");
+
+    let server = Server::start_configured(dir.path(), config.path(), &["--host", "0.0.0.0"]);
+    assert!(
+        server.startup.contains(
+            "inka serve: read-only: a server that listens beyond this machine does not record, \
+             even with the certificate on this device\n"
+        ),
+        "{}",
+        server.startup
+    );
+    assert!(
+        !server.startup.contains("recording decisions"),
+        "{}",
+        server.startup
+    );
+    assert!(
+        !server.startup.contains("warning: the certificate"),
+        "{}",
+        server.startup
+    );
+    assert!(!dir.path().join("records").exists());
+}
+
+#[test]
+fn a_server_beyond_loopback_without_a_certificate_file_says_nothing_of_one() {
+    let dir = with_a_defeater();
+    let config = tempfile::tempdir().expect("a temp dir creates");
+
+    let server = Server::start_configured(dir.path(), config.path(), &["--host", "0.0.0.0"]);
+
+    assert!(
+        !server.startup.contains("certificate"),
+        "{}",
+        server.startup
+    );
+    assert!(
+        !server.startup.contains("recording decisions"),
+        "{}",
+        server.startup
     );
 }
