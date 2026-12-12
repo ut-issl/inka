@@ -474,6 +474,17 @@ mod tests {
     /// test issuer for `reviewer` of the GitHub account `account`, valid at
     /// any time, as `inka auth` leaves them.
     fn configured(reviewer: &str, account: &str, seed: u8) -> tempfile::TempDir {
+        configured_until(reviewer, account, seed, u64::MAX)
+    }
+
+    /// As [`configured`], with a certificate valid up to `valid_before`
+    /// (Unix seconds).
+    fn configured_until(
+        reviewer: &str,
+        account: &str,
+        seed: u8,
+        valid_before: u64,
+    ) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temp dir creates");
         let key = test_issuer::device_key(seed);
         let certificate = test_issuer::Grant {
@@ -482,7 +493,7 @@ mod tests {
             account,
             display_name: "Iwata Satoru",
             valid_after: 0,
-            valid_before: u64::MAX,
+            valid_before,
         }
         .issue(key.public_key(), &test_issuer::current());
         let key_file = dir.path().join(device::KEY_FILE);
@@ -525,12 +536,22 @@ mod tests {
 
     /// Runs `request` over `dir` with `answers` typed on a terminal.
     fn run_request(dir: &Path, request: &Request, answers: &str) -> (Outcome, String, String) {
+        run_request_at(dir, request, answers, &mut tick)
+    }
+
+    /// As [`run_request`], with the clock `now`, which is read once for
+    /// each record, just before it is written.
+    fn run_request_at(
+        dir: &Path,
+        request: &Request,
+        answers: &str,
+        now: &mut dyn FnMut() -> Timestamp,
+    ) -> (Outcome, String, String) {
         let mut input = Cursor::new(answers.as_bytes().to_owned());
-        let mut now = tick;
         let session = Session {
             input: &mut input,
             input_is_tty: true,
-            now: &mut now,
+            now,
             screen: PLAIN,
         };
         let (mut out, mut err) = (Vec::new(), Vec::new());
@@ -816,6 +837,95 @@ mod tests {
             )),
             "{out}"
         );
+    }
+
+    #[test]
+    fn a_release_recorded_after_a_hold_is_shown_stops_the_write_and_the_session_goes_on() {
+        // Arrange: kato's hold is offered first, sato's next.
+        let dir = project();
+        let released = hold(dir.path(), "kato", "doubt", "too strong");
+        let next = hold(dir.path(), "sato", "leaf", "not given yet");
+        let before = store(dir.path());
+        // Just before the signed hold is written, suzuki releases kato's
+        // hold, signed: what was offered is no longer what the records say.
+        let mut first = true;
+        let mut now = || {
+            if std::mem::take(&mut first) {
+                let suzuki = device_in(configured("suzuki", "2002", 7).path());
+                decide(
+                    dir.path(),
+                    "suzuki",
+                    Some(suzuki),
+                    Decision::Release {
+                        hold: released.clone(),
+                        comment: Some("weaker now".to_owned()),
+                    },
+                );
+            }
+            tick()
+        };
+        let iwata = iwata();
+        let request = Request {
+            approver: iwata.signer().reviewer().to_owned(),
+            device: Some(iwata),
+            tags: Vec::new(),
+            action: Action::SignHolds,
+        };
+
+        // Act: kato's hold is signed, and sato's skipped.
+        let (outcome, out, err) = run_request_at(dir.path(), &request, "g\ns\n", &mut now);
+
+        // Assert: nothing was written for kato's hold, which is not offered
+        // again; sato's comes next, and the session ends well.
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert_eq!(err, "");
+        // The rule read the release and refused, and the refusal is taken
+        // for the change it is.
+        assert!(
+            out.contains(&format!(
+                "> the hold {released} is not signed again: a signed release refers to it; the \
+                 records have changed since this hold was shown: showing what is offered as they \
+                 read now\n"
+            )),
+            "{out}"
+        );
+        assert_eq!(offered(&out), [released, next], "{out}");
+        assert!(out.contains("── [1/1] Unsigned hold"), "{out}");
+        assert!(
+            out.ends_with("holds signed: 0; 1 unsigned hold is left to sign\n"),
+            "{out}"
+        );
+        assert!(!dir.path().join("records/iwata.jsonl").exists(), "{out}");
+        // The store is what it was, and suzuki's release.
+        let after = store(dir.path());
+        assert_eq!(after.len(), before.len() + 1);
+        assert!(before.iter().all(|file| after.contains(file)));
+        assert!(after.iter().any(|(path, _)| path == "records/suzuki.jsonl"));
+    }
+
+    #[test]
+    fn a_hold_that_cannot_be_signed_fails_the_session_which_goes_on_to_the_next() {
+        // Arrange: a certificate that ends before the records are made
+        // (2026-11-30), on a device that finds it valid when it is read.
+        let dir = project();
+        let first = hold(dir.path(), "kato", "doubt", "too strong");
+        let second = hold(dir.path(), "sato", "leaf", "not given yet");
+        let before = store(dir.path());
+        let ending = device_in(configured_until("iwata", "1001", 6, 1_795_996_800).path());
+
+        // Act: both are chosen.
+        let (outcome, out, err) = sign_holds(dir.path(), ending, "g\ng\n");
+
+        // Assert: each is said to have failed, the session went on to the
+        // second, nothing was written, and the command fails.
+        assert!(matches!(outcome, Outcome::Failed), "{out}{err}");
+        assert_eq!(offered(&out), [first, second], "{out}");
+        assert_eq!(err.matches("error").count(), 2, "{err}");
+        assert!(
+            out.ends_with("holds signed: 0; 2 unsigned holds are left to sign\n"),
+            "{out}"
+        );
+        assert_eq!(store(dir.path()), before);
     }
 
     #[test]
