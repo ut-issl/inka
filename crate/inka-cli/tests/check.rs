@@ -376,7 +376,7 @@ fn a_bind_without_evidence_is_no_error_on_the_con_side_nor_under_defeaters() {
             "bind:shown: the project imports no test evidence: nothing provides `t::shown`",
         ))
         .stdout(predicate::str::contains(
-            "bind:contrary: on hold by alice, placed on bind:contrary: registered from source",
+            "bind:contrary: on hold by ? alice on the command line, placed on bind:contrary: registered from source",
         ));
 }
 

@@ -11,8 +11,8 @@ test.describe.configure({ mode: 'serial' })
 test('the page says who decisions are recorded as', async ({ page }) => {
   await page.goto('/')
 
-  await expect(page.locator('.masthead__reviewer')).toHaveText('recording as e2e')
-  await expect(page.getByRole('group', { name: 'Decision' })).toContainText('Recording as e2e')
+  await expect(page.locator('.masthead__reviewer')).toHaveText('recording as ? e2e')
+  await expect(page.getByRole('group', { name: 'Decision' })).toContainText('Recording as ? e2e')
 })
 
 test('the controls sit under the whole local view, and a hold waits for its reason', async ({ page }) => {

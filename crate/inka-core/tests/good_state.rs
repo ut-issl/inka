@@ -585,7 +585,11 @@ fn adding_a_defeater_expires_that_nodes_own_acceptance_and_no_other_record() {
     assert_eq!(
         reasons(&evaluation, "leaf"),
         [BlameReason::ChangedSinceAccepted {
-            by: vec!["alice".to_owned()]
+            by: vec![inka_core::judge::Judge {
+                reviewer: "alice".to_owned(),
+                display_name: None,
+                frontend: inka_core::record::v2::Frontend::Review,
+            }]
         }]
     );
     assert_eq!(reasons(&evaluation, "root"), []);

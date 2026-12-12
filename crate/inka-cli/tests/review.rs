@@ -142,8 +142,8 @@ fn editing_a_description_returns_the_target_and_its_direct_parent_as_stale() {
         .stdout(predicate::str::starts_with("2 targets need review\n"))
         .stdout(predicate::str::contains(
             "Changed since accepted (2)\n  \
-             fiat:leaf         alice accepted an earlier version\n  \
-             structure:branch  alice accepted an earlier version\n",
+             fiat:leaf         ? alice on the command line accepted an earlier version\n  \
+             structure:branch  ? alice on the command line accepted an earlier version\n",
         ))
         .stdout(predicate::str::contains("root").not());
 }
@@ -186,8 +186,8 @@ fn a_target_another_reviewer_accepted_is_still_queued_for_the_next_one() {
     list("bob").stdout(
         "2 targets need review\n\n\
          Accepted by others (2)\n  \
-         structure:branch  by alice\n  \
-         objective:root    by alice\n",
+         structure:branch  by ? alice on the command line\n  \
+         objective:root    by ? alice on the command line\n",
     );
     list("alice").stdout("nothing needs review\n");
 
@@ -469,7 +469,7 @@ fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no
         .success()
         .stdout(predicate::str::starts_with("1 target needs review\n"))
         .stdout(predicate::str::contains(
-            "fiat:leaf  alice accepted an earlier version\n",
+            "fiat:leaf  ? alice on the command line accepted an earlier version\n",
         ))
         .stdout(predicate::str::contains("root").not())
         .stdout(predicate::str::contains("doubt").not());

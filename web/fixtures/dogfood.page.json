@@ -74,7 +74,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "approver_unforgeable",
@@ -119,7 +120,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "approvers_follow_norm",
@@ -157,7 +159,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "assumptions_surfaced",
@@ -202,7 +205,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "bind_validity_by_human",
@@ -240,7 +244,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "browser_review_sound",
@@ -307,7 +312,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "description_is_contract",
@@ -362,7 +368,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "edit_cost_proportional",
@@ -417,7 +424,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "eval_reproducible",
@@ -462,7 +470,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "git_hosting_intact",
@@ -500,7 +509,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "hash_vectors_replay",
@@ -535,7 +545,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "hold_survives_edits",
@@ -573,7 +584,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "id_not_in_contract",
@@ -611,7 +623,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "inka_ok",
@@ -676,7 +689,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "invalidation_exact",
@@ -743,7 +757,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "labels_cover_reality",
@@ -781,7 +796,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "lint_flags_leaky_contracts",
@@ -826,7 +842,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "local_view_binding",
@@ -871,7 +888,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "local_view_hash_sound",
@@ -918,7 +936,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "log_tamper_evident",
@@ -963,7 +982,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "policy_is_reviewable",
@@ -1008,7 +1028,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "queue_minimizes_friction",
@@ -1053,7 +1074,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "records_auditable",
@@ -1126,7 +1148,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "surface_edits_free",
@@ -1181,7 +1204,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "target_unswappable",
@@ -1230,7 +1254,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "truth_validity_separated",
@@ -1291,7 +1316,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "verification_truth_by_machine",
@@ -1336,7 +1362,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "web_binds_hash_on_screen",
@@ -1381,7 +1408,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "web_identity_is_servers",
@@ -1426,7 +1454,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "web_only_own_pages_record",
@@ -1471,7 +1500,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     },
     {
       "id": "web_shows_whole_local_view",
@@ -1516,7 +1546,8 @@
       },
       "side": "pro",
       "situation": "pro",
-      "holds": []
+      "holds": [],
+      "holders": []
     }
   ],
   "roots": [

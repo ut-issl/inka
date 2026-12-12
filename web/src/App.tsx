@@ -20,6 +20,8 @@ import type { Snapshot } from './generated/Snapshot'
 import { GraphSurface } from './graph/GraphSurface'
 import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
+import { person } from './model/wording'
+import { neutralize } from './text/neutralize'
 import { ReviewSurface } from './review/ReviewSurface'
 
 export function App() {
@@ -108,7 +110,7 @@ function Masthead({
       <span className="masthead__reviewer">
         {reviewer ? (
           <>
-            recording as <strong>{reviewer.approver}</strong>
+            recording as <strong>{neutralize(person(reviewer.approver, reviewer.display_name))}</strong>
           </>
         ) : unsaid ? null : (
           'read-only'

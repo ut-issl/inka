@@ -652,6 +652,17 @@ the key on the device, sign records with that key.
   name taken over later is told apart by the account number.
 - Unsigned records. They are shown as not verified wherever a judgement is
   shown. With no policy, they count.
+- Showing who made a judgement. Every front end shows a person with a
+  symbol: one whose record is signed, and whose signature was verified, as
+  `✓ <display name> <<reviewer>>`, as in `✓ Iwata Taro <iwata>`, and one
+  whose record is not as `? <reviewer>`, as in `? sato`. A judgement is
+  followed by the front end it was made in: `in the browser`,
+  `in inka serve`, `in inka review`, or `on the command line`, as in
+  `✓ Iwata Taro <iwata> in inka serve`. Two reviewers who share a display
+  name are told apart by the reviewer name beside it. In JSON a judgement's
+  author is `{"reviewer", "display_name", "frontend"}`: the record's
+  `approver`, the display name of its verified certificate or `null`, and its
+  `frontend`.
 - Records that do not count. A policy can say that unsigned records do not
   count, and it can limit the front ends whose records count. A record such a
   policy leaves out counts for nothing, whatever its label: not as an

@@ -52,6 +52,7 @@ use inka_core::counting::Reviewing;
 use inka_core::eval::BlameReason;
 use inka_core::graph::Side;
 use inka_core::identity::{Device, Issuers};
+use inka_core::judge::{self, Judge};
 use inka_core::local::{ChildrenContent, LocalContent};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::Frontend;
@@ -580,7 +581,7 @@ fn write_queue(
                 out,
                 "  {} by {} on {}: {} ({})",
                 sanitize(&hold.id),
-                sanitize(&hold.approver),
+                sanitize(&hold.by.to_string()),
                 sanitize(&hold.target),
                 sanitize(&hold.comment),
                 sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
@@ -714,7 +715,7 @@ fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) 
             out,
             "  {} by {} on {}: {} ({place})",
             sanitize(&hold.id),
-            sanitize(&hold.approver),
+            sanitize(&hold.by.to_string()),
             sanitize(&hold.target),
             sanitize(&hold.comment),
         )?;
@@ -1296,13 +1297,13 @@ fn state_detail(state: &QueueState) -> Option<String> {
         QueueState::NotAccepted => None,
         QueueState::ChangedSinceAccepted { by: approvers } => Some(format!(
             "{} accepted an earlier version",
-            sanitize(&approvers.join(", "))
+            sanitize(&judge::list(approvers))
         )),
         QueueState::AcceptedByOthers { by: approvers } => {
-            Some(format!("by {}", sanitize(&approvers.join(", "))))
+            Some(format!("by {}", sanitize(&judge::list(approvers))))
         }
         QueueState::OnHold { by, .. } => {
-            Some(format!("by {} ({HOLD_ENDS})", sanitize(&by.join(", "))))
+            Some(format!("by {} ({HOLD_ENDS})", sanitize(&judge::list(by))))
         }
     }
 }
@@ -1312,11 +1313,11 @@ fn state_detail(state: &QueueState) -> Option<String> {
 const HOLD_ENDS: &str = "until a release of the hold; neither an acceptance nor an edit ends it";
 
 /// The hold on a blocked target, when one is in force on it.
-fn held_line(held_by: &[String]) -> Option<String> {
+fn held_line(held_by: &[Judge]) -> Option<String> {
     (!held_by.is_empty()).then(|| {
         format!(
             "on hold by {} until a release of the hold",
-            sanitize(&held_by.join(", "))
+            sanitize(&judge::list(held_by))
         )
     })
 }
@@ -1997,7 +1998,7 @@ fiat leaf {
         assert!(
             transcript.contains(
                 "── [1/2] fiat:leaf ── pro ── changed since accepted ────────\n   \
-                 alice accepted an earlier version\n\n  \
+                 ? alice in inka review accepted an earlier version\n\n  \
                  ╔═══════════════╗\n  ║ taken, edited ║\n  ╚═══════════════╝\n"
             ),
             "{transcript}"
@@ -2220,7 +2221,7 @@ fiat leaf {
             "{transcript}"
         );
         assert!(
-            root.contains("on hold by sato, placed on fiat:held_leaf: the"),
+            root.contains("on hold by ? sato on the command line, placed"),
             "{transcript}"
         );
         for line in root.lines().filter(|line| line.starts_with("  ")) {
@@ -2369,6 +2370,43 @@ fiat leaf {
             none,
             "the project imports no test evidence: nothing provides `t::[31mred::x`"
         );
+    }
+
+    /// The list says who made each judgement, and where, in the words the
+    /// Web UI is tested on for the same judges (`web/fixtures/wording.json`).
+    #[test]
+    fn the_list_words_who_and_where_as_the_web_ui_does() {
+        // Arrange
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/fixtures/wording.json");
+        let wording: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("the fixture reads"))
+                .expect("the fixture is JSON");
+        let by: Vec<Judge> = wording["judges"]
+            .as_array()
+            .expect("judges")
+            .iter()
+            .map(|case| serde_json::from_value(case["judge"].clone()).expect("a judge"))
+            .collect();
+        let review = &wording["review"];
+
+        // Act & Assert
+        assert_eq!(
+            state_detail(&QueueState::ChangedSinceAccepted { by: by.clone() }).as_deref(),
+            review["changed_since_accepted"].as_str()
+        );
+        assert_eq!(
+            state_detail(&QueueState::AcceptedByOthers { by: by.clone() }).as_deref(),
+            review["accepted_by_others"].as_str()
+        );
+        assert_eq!(
+            state_detail(&QueueState::OnHold {
+                by: by.clone(),
+                undecided: true
+            })
+            .as_deref(),
+            review["on_hold"].as_str()
+        );
+        assert_eq!(held_line(&by).as_deref(), review["held_by"].as_str());
     }
 
     #[test]
@@ -2865,7 +2903,7 @@ fiat leaf {
         let order = [
             "── [1/2] fiat:leaf ── pro ── on hold ─",
             LEAF_PROMPT,
-            &format!("  hold {hold} by bob on fiat:leaf: not given at all\n"),
+            &format!("  hold {hold} by ? bob in inka review on fiat:leaf: not given at all\n"),
             "    the text it was placed on:\n",
             "│ taken as given │",
             HOLD_PROMPT,
@@ -2969,7 +3007,7 @@ fiat leaf {
             .find("recorded hold of fiat:leaf\n")
             .expect("the hold");
         let shown = alice
-            .find(&format!("  hold {hold} by bob"))
+            .find(&format!("  hold {hold} by ? bob in inka review"))
             .expect("bob's hold");
         assert!(recorded < shown, "{alice}");
         assert_eq!(alice.matches("\n  hold sha256:").count(), 1, "{alice}");
@@ -3000,7 +3038,7 @@ fiat leaf {
         // Act & Assert: the leaf is listed for her, and not walked.
         let again = walked("alice", dir.path(), "q\n");
         assert!(
-            again.contains("On hold (1)\n  fiat:leaf  by bob"),
+            again.contains("On hold (1)\n  fiat:leaf  by ? bob in inka review"),
             "{again}"
         );
         assert!(!again.contains("fiat:leaf ── pro"), "{again}");
@@ -3062,7 +3100,9 @@ fiat leaf {
         let (before, after) = alice.split_once(prompt).expect("the hold is asked about");
         assert!(before.contains("── Hold without a target ─"), "{alice}");
         assert!(
-            before.contains(&format!("{hold} by bob on fiat:leaf: not given at all")),
+            before.contains(&format!(
+                "{hold} by ? bob in inka review on fiat:leaf: not given at all"
+            )),
             "{alice}"
         );
         assert!(before.contains("│ taken as given │"), "{alice}");
@@ -3767,7 +3807,7 @@ fiat leaf {
         let holders: Vec<&str> = leaf
             .holds
             .iter()
-            .map(|hold| hold.approver.as_str())
+            .map(|hold| hold.by.reviewer.as_str())
             .collect();
         assert_eq!(holders, ["alice"]);
         // No accept was recorded on the view she was first shown: the leaf
@@ -4005,7 +4045,7 @@ fiat leaf {
         );
         assert!(
             transcript.contains(&format!(
-                "  {hold} by bob on fiat:leaf: not given (in force on leaf)\n    the text it was \
+                "  {hold} by ? bob in inka review on fiat:leaf: not given (in force on leaf)\n    the text it was \
                  placed on:\n"
             )),
             "{transcript}"
@@ -4067,7 +4107,7 @@ fiat leaf {
         // Narrowed to `given`, which the hold was recorded under, it is.
         let (_, given) = tagged("alice", dir.path(), &["given"], "a\ns\nq\n");
         assert!(
-            given.contains(" by bob on fiat:leaf: not given\n"),
+            given.contains(" by ? bob in inka review on fiat:leaf: not given\n"),
             "{given}"
         );
         assert!(given.contains("re[l]ease hold"), "{given}");
@@ -4400,7 +4440,10 @@ fiat leaf {
         // A structure on hold says who holds it and not why: the comment
         // argues about what the structure lists, which is not shown here.
         assert!(shown.contains("╭─ part ── blamed ─"), "{shown}");
-        assert!(shown.contains("│ on hold by bob"), "{shown}");
+        assert!(
+            shown.contains("│ on hold by ? bob in inka review"),
+            "{shown}"
+        );
         assert!(!shown.contains("the split is wrong"), "{shown}");
         assert!(!shown.contains("placed on structure:part"), "{shown}");
     }
@@ -4822,7 +4865,7 @@ fiat leaf {
             .unwrap_or_else(|| panic!("`{id}` is on the page"))
             .holds
             .iter()
-            .map(|hold| (hold.approver.clone(), hold.comment.clone()))
+            .map(|hold| (hold.by.reviewer.clone(), hold.comment.clone()))
             .collect()
     }
 
@@ -5404,7 +5447,7 @@ fiat leaf {
             "{transcript}"
         );
         assert!(
-            after.contains(" by bob on fiat:leaf: not given\n"),
+            after.contains(" by ? bob in inka review on fiat:leaf: not given\n"),
             "{transcript}"
         );
         assert!(!transcript.contains("recorded accept"), "{transcript}");
@@ -5837,7 +5880,7 @@ fiat leaf {
         assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
         assert!(
             said.contains(&format!(
-                "hold {cover} by carol remains on fiat:twin: it was placed to cover the released \
+                "hold {cover} by ? carol in inka review remains on fiat:twin: it was placed to cover the released \
                  hold on structure:right, and is released on its own\n"
             )),
             "{said}"
@@ -5885,7 +5928,7 @@ fiat leaf {
         // Assert: carol's hold is said to remain, once.
         assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
         let line = format!(
-            "hold {cover} by carol remains on fiat:twin: it was placed to cover the released hold \
+            "hold {cover} by ? carol in inka review remains on fiat:twin: it was placed to cover the released hold \
              on structure:right, and is released on its own\n"
         );
         assert_eq!(said.matches(&line).count(), 1, "{said}");
@@ -6253,7 +6296,7 @@ fiat leaf {
         assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
         assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
         assert!(
-            transcript.contains(" by carol on fiat:leaf: not shown either\n"),
+            transcript.contains(" by ? carol in inka review on fiat:leaf: not shown either\n"),
             "{transcript}"
         );
         assert_eq!(transcript.matches(HOLD_PROMPT).count(), 3, "{transcript}");
@@ -6600,7 +6643,7 @@ fiat leaf {
         );
         assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
         assert!(
-            transcript.contains(" by carol on fiat:leaf: not given, says carol\n"),
+            transcript.contains(" by ? carol in inka review on fiat:leaf: not given, says carol\n"),
             "{transcript}"
         );
         assert!(

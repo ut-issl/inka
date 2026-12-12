@@ -29,6 +29,7 @@ use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
 use crate::hash::{StoredEntry, StoredView, ViewHash};
 use crate::identity::{Device, Issuers};
+use crate::judge::Judge;
 use crate::lines::LineDifference;
 use crate::local::LocalContent;
 use crate::record::Timestamp;
@@ -164,8 +165,8 @@ pub struct UncoveredPlace {
 pub struct FailingHold {
     /// The identifier of the hold record, which a release names it by.
     pub id: String,
-    /// Who placed it, as the name was entered on the hold.
-    pub approver: String,
+    /// Who placed it, and where.
+    pub by: Judge,
     /// What it was placed on when it was recorded, `<kind>:<id>`.
     pub target: String,
     /// Why it was placed.
@@ -262,6 +263,11 @@ pub struct NodeData {
     /// those placed on it, and those that came to it from a node that is
     /// gone.
     pub holds: Vec<HoldData>,
+    /// Who holds the node, as judges are listed
+    /// ([`crate::judge::judges_of`]): one entry for each approver and front
+    /// end of `holds`, told apart as records are, never by display name.
+    /// Empty when no hold is in force on it.
+    pub holders: Vec<Judge>,
     /// The judgement the page's reviewer has recorded on the node as it
     /// reads now. Left out when they have recorded none, and on a page read
     /// for no reviewer.
@@ -404,8 +410,8 @@ pub struct ListedNow {
 pub struct HoldData {
     /// The identifier of the hold record, which a release names it by.
     pub id: String,
-    /// Who placed it, as the name was entered on the hold.
-    pub approver: String,
+    /// Who placed it, and where.
+    pub by: Judge,
     /// Why it was placed.
     pub comment: String,
     /// What it was placed on when it was recorded, `<kind>:<id>`: another
@@ -428,6 +434,10 @@ pub struct HoldData {
     /// Whether it was placed on the local view the node has now: its text
     /// is then the node's own, and need not be read twice.
     pub same_as_now: bool,
+    /// Who would still hold the node it is listed under were it released,
+    /// as judges are listed ([`crate::judge::judges_of`]): what a release of
+    /// it is said to leave. Empty when no other hold is in force there.
+    pub remaining_holders: Vec<Judge>,
     /// Why its comment cannot be the text of a defeater written from it
     /// (Turn into defeater), which then starts empty. Left out when it can.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -468,23 +478,23 @@ pub enum ReviewState {
     NotAccepted,
     /// Acceptances exist, but only for earlier content: `by` accepted an
     /// earlier version.
-    ChangedSinceAccepted { by: Vec<String> },
+    ChangedSinceAccepted { by: Vec<Judge> },
     /// Acceptances cover the current content, by `by`, but none is the
     /// reviewer's own. Only a page read for a reviewer carries it.
-    AcceptedByOthers { by: Vec<String> },
+    AcceptedByOthers { by: Vec<Judge> },
     /// A hold is in force on the node. A release ends it;
     /// neither an acceptance nor an edit does, and no acceptance is offered
     /// while it is in force. `undecided` says whether the page's reviewer
     /// has yet to deal with a hold on the node; otherwise the state is
     /// shown for information.
-    OnHold { by: Vec<String>, undecided: bool },
+    OnHold { by: Vec<Judge>, undecided: bool },
     /// No decision can be recorded until something else changes, for every
     /// reason in `reasons`, in the order of the queue (see
     /// [`crate::review::BlockedItem::reasons`]). `held_by` names who holds
     /// the node all the same, and is empty when no one does.
     Blocked {
         reasons: Vec<BlockedReason>,
-        held_by: Vec<String>,
+        held_by: Vec<Judge>,
     },
 }
 
@@ -589,6 +599,10 @@ pub struct Session {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ReviewerSession {
     pub approver: String,
+    /// The display name of the certificate the server signs with; `null`
+    /// when it records unsigned. The page shows the reviewer as every front
+    /// end shows a person ([`crate::judge::person`]).
+    pub display_name: Option<String>,
     /// Proof that a request comes from a page this server served for this
     /// run; sent back with every decision.
     pub token: String,
@@ -1146,6 +1160,7 @@ pub(crate) fn snapshot(
                     .flatten(),
                 without_evidence: without,
                 holds: holds_on(&node.id, view_hash, evaluation, reviewed),
+                holders: reviewed.holders.get(&node.id).cloned().unwrap_or_default(),
                 view_hash,
                 own: reviewed.own.get(&node.id).cloned(),
                 accepted_before: reviewed.accepted_before.get(&node.id).cloned(),
@@ -1225,7 +1240,7 @@ fn failing_holds(
         })
         .map(|(hold, side)| FailingHold {
             id: hold.id.clone(),
-            approver: hold.approver.clone(),
+            by: hold.by.clone(),
             target: hold.target.clone(),
             comment: hold.comment.clone(),
             in_force_on: hold.in_force_on.clone(),
@@ -1289,7 +1304,7 @@ fn holds_on(
         .filter(|hold| hold.in_force_on.contains(id))
         .map(|hold| HoldData {
             id: hold.id.clone(),
-            approver: hold.approver.clone(),
+            by: hold.by.clone(),
             comment: hold.comment.clone(),
             target: hold.target.clone(),
             text: reviewed.texts.get(&hold.id).cloned(),
@@ -1297,6 +1312,11 @@ fn holds_on(
             tags: hold.tags.clone(),
             without_target: !reviewed.targets.contains(&hold.target),
             same_as_now: now.is_some() && reviewed.hashes.get(&hold.id).copied() == now,
+            remaining_holders: reviewed
+                .remaining_holders
+                .get(&(id.clone(), hold.id.clone()))
+                .cloned()
+                .unwrap_or_default(),
             comment_not_text: crate::defeater_notes::comment_not_text(&hold.comment)
                 .map(str::to_owned),
         })
@@ -1505,6 +1525,15 @@ fn findings(source_map: &SourceMap, diagnostics: &Diagnostics) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An unsigned judge, as the records of these tests are made.
+    fn unsigned(reviewer: &str) -> crate::judge::Judge {
+        crate::judge::Judge {
+            reviewer: reviewer.to_owned(),
+            display_name: None,
+            frontend: crate::record::v2::Frontend::Serve,
+        }
+    }
 
     use std::collections::BTreeMap;
     use std::fs;
@@ -1745,7 +1774,7 @@ mod tests {
         assert_eq!(
             node(&snapshot, "shared").review,
             Some(ReviewState::OnHold {
-                by: vec!["iwata".to_owned()],
+                by: vec![unsigned("iwata")],
                 undecided: false,
             })
         );
@@ -1813,7 +1842,7 @@ mod tests {
         assert_eq!(
             node(&sato, "lonely").review,
             Some(ReviewState::AcceptedByOthers {
-                by: vec!["iwata".to_owned()],
+                by: vec![unsigned("iwata")],
             })
         );
         assert!(sato.queue.walk.contains(&"lonely".to_owned()));
@@ -1859,7 +1888,7 @@ mod tests {
         };
         let held = |undecided: bool| {
             Some(ReviewState::OnHold {
-                by: vec!["iwata".to_owned()],
+                by: vec![unsigned("iwata")],
                 undecided,
             })
         };
@@ -2111,14 +2140,14 @@ mod tests {
         assert_eq!(
             lonely.review,
             Some(ReviewState::ChangedSinceAccepted {
-                by: vec!["iwata".to_owned()],
+                by: vec![unsigned("iwata")],
             })
         );
         assert_eq!(
             lonely.status,
             Status::Blamed {
                 reasons: vec![BlameReason::ChangedSinceAccepted {
-                    by: vec!["iwata".to_owned()],
+                    by: vec![unsigned("iwata")],
                 }],
             }
         );

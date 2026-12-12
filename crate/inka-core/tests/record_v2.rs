@@ -2059,14 +2059,14 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
     assert_eq!(
         review_of("alice@example.org", "leaf"),
         Some(ReviewState::AcceptedByOthers {
-            by: vec!["alice@example.com".to_owned()]
+            by: vec![unsigned_in("alice@example.com", Frontend::Serve)]
         })
     );
     let state = review_of("alice@example.org", "other");
     assert!(
         matches!(
             &state,
-            Some(ReviewState::OnHold { by, undecided: true }) if by == &["alice@example.com"]
+            Some(ReviewState::OnHold { by, undecided: true }) if by == &[unsigned_in("alice@example.com", Frontend::Serve)]
         ),
         "{state:?}"
     );
@@ -2761,4 +2761,13 @@ fn the_vector_set_covers_every_label_a_signed_record_and_a_reference_to_a_hold()
     ids.sort_unstable();
     ids.dedup();
     assert_eq!(ids.len(), records.len() - 1);
+}
+
+/// An unsigned judge, as a record made in `frontend` is shown.
+fn unsigned_in(reviewer: &str, frontend: Frontend) -> inka_core::judge::Judge {
+    inka_core::judge::Judge {
+        reviewer: reviewer.to_owned(),
+        display_name: None,
+        frontend,
+    }
 }

@@ -491,7 +491,7 @@ fn releasing_a_hold_on_a_node_of_the_con_side_that_stands_says_what_holds_remain
         .success()
         .stdout(format!(
             "recorded release of {first} (on fiat:doubt) in records/erin.jsonl\n\
-             2 holds remain on fiat:doubt: by carol, dave\n"
+             2 holds remain on fiat:doubt: by ? carol on the command line, ? dave on the command line\n"
         ));
     review(path, "erin")
         .args(["--release", &second, "--comment", "it is argued"])
@@ -499,7 +499,7 @@ fn releasing_a_hold_on_a_node_of_the_con_side_that_stands_says_what_holds_remain
         .success()
         .stdout(format!(
             "recorded release of {second} (on fiat:doubt) in records/erin.jsonl\n\
-             1 hold remains on fiat:doubt: by dave\n"
+             1 hold remains on fiat:doubt: by ? dave on the command line\n"
         ));
     // With none left, it can be removed.
     review(path, "erin")

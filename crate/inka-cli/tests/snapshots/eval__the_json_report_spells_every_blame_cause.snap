@@ -94,7 +94,11 @@ expression: stdout
       "reasons": [
         {
           "cause": "on_hold",
-          "by": "sato",
+          "by": {
+            "reviewer": "sato",
+            "display_name": null,
+            "frontend": "review-args"
+          },
           "comment": "the margin calculation omits thermal losses",
           "target": "fiat:held_leaf"
         }
@@ -107,7 +111,11 @@ expression: stdout
         {
           "cause": "changed_since_accepted",
           "by": [
-            "iwata"
+            {
+              "reviewer": "iwata",
+              "display_name": null,
+              "frontend": "review-args"
+            }
           ]
         }
       ]
@@ -162,7 +170,11 @@ expression: stdout
       "id": "sha256:cf9e5f03c057a55b484642eee0e874b987be8d8850c4455eac79409837941d7e",
       "target": "fiat:held_leaf",
       "view_hash": "sha256:4b987450ff1351ac2314ba15832944b34a3c5fa9a3e78d1523365858d9d7e806",
-      "approver": "sato",
+      "by": {
+        "reviewer": "sato",
+        "display_name": null,
+        "frontend": "review-args"
+      },
       "comment": "the margin calculation omits thermal losses",
       "tags": [],
       "in_force_on": [

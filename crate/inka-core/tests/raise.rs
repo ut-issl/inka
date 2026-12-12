@@ -280,7 +280,7 @@ fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_ho
     let raised = node(&sent, "leaf_is_assumed");
     assert_eq!(raised["side"], "con");
     assert_eq!(raised["holds"].as_array().map(Vec::len), Some(1));
-    assert_eq!(raised["holds"][0]["approver"], "alice");
+    assert_eq!(raised["holds"][0]["by"]["reviewer"], "alice");
     assert_eq!(
         raised["holds"][0]["text"]["description"],
         "nothing shows that it is given"
@@ -307,7 +307,7 @@ fn a_hold_is_turned_into_a_defeater_and_released_in_the_same_write() {
     let storage = project(2, ARGUMENT);
     let held = hold(&storage, "bob", "leaf", "nothing shows that it is given", 1);
     assert_eq!(
-        node(&page(&storage, "carol"), "leaf")["holds"][0]["approver"],
+        node(&page(&storage, "carol"), "leaf")["holds"][0]["by"]["reviewer"],
         "bob"
     );
 

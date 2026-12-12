@@ -16,6 +16,56 @@ use common::fixture_dir;
 
 const FIXTURES: [&str; 2] = ["aocs", "dogfood"];
 
+/// The words for who made a judgement and where, as the front ends are tested
+/// on them: the Web UI builds the same words in TypeScript
+/// (`web/src/model/wording.test.ts`), and `inka review` lists them
+/// (`crate/inka-cli/src/review.rs`), from this one file.
+fn wording() -> serde_json::Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/fixtures/wording.json");
+    serde_json::from_str(&fs::read_to_string(&path).expect("the wording fixture reads"))
+        .expect("the wording fixture is JSON")
+}
+
+#[test]
+fn who_and_where_are_worded_as_the_front_ends_are_tested_on() {
+    use inka_core::eval::BlameReason;
+    use inka_core::judge::{self, Judge};
+
+    // Arrange
+    let wording = wording();
+    let cases = wording["judges"].as_array().expect("judges");
+    let judges: Vec<Judge> = cases
+        .iter()
+        .map(|case| serde_json::from_value(case["judge"].clone()).expect("a judge"))
+        .collect();
+
+    // Act & Assert: each judge, and all of them in one line. The two that
+    // share a display name are told apart by the reviewer name beside it.
+    for (case, judge) in cases.iter().zip(&judges) {
+        assert_eq!(judge.to_string(), case["text"], "{case}");
+    }
+    assert_eq!(judges[0].display_name, judges[1].display_name);
+    assert_ne!(judges[0].to_string(), judges[1].to_string());
+    assert_eq!(judge::list(&judges), wording["list"]);
+    // In the reasons `inka eval` gives, and the code lens repeats.
+    assert_eq!(
+        BlameReason::ChangedSinceAccepted { by: judges.clone() }.to_string(),
+        wording["blame"]["changed_since_accepted"]
+    );
+    assert_eq!(
+        BlameReason::OnHold {
+            by: judges[2].clone(),
+            comment: "not given".to_owned(),
+            target: "fiat:leaf".to_owned(),
+        }
+        .to_string(),
+        wording["blame"]["on_hold"]
+    );
+    // And a person alone, as a session that records is named.
+    assert_eq!(judges[0].person(), wording["recording_as"]["signed"]);
+    assert_eq!(judges[2].person(), wording["recording_as"]["unsigned"]);
+}
+
 fn snapshot(name: &str) -> Snapshot {
     match page(&fixture_dir(name), None, Issuers::shipped()) {
         Page::Argument(snapshot) => snapshot,

@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 
 import type { NodeData } from '../generated/NodeData'
-import { defeater, edge, node, snapshot } from '../test/factory'
+import { defeater, edge, node, signed, snapshot, unsigned } from '../test/factory'
 import { expectInert, PAYLOADS } from '../test/hostile'
 import { LocalView } from './LocalView'
 
@@ -61,13 +61,13 @@ describe('LocalView', () => {
         { cause: 'missing_evidence', target: payload },
         { cause: 'no_evidence_configured', target: payload },
       ],
-      held_by: [payload],
+      held_by: [signed(payload, payload)],
     }
     find('declined').status = {
       state: 'blamed',
-      reasons: [{ cause: 'on_hold', by: 'iwata', comment: payload, target: 'fiat:declined' }],
+      reasons: [{ cause: 'on_hold', by: unsigned('iwata'), comment: payload, target: 'fiat:declined' }],
     }
-    find('declined').review = { state: 'on_hold', by: ['iwata'], undecided: false }
+    find('declined').review = { state: 'on_hold', by: [unsigned('iwata')], undecided: false }
     const nodes = new Map(hostile.nodes.map((each) => [each.id, each]))
 
     for (const id of ['target', 'bound', 'declined']) {
@@ -84,15 +84,15 @@ describe('LocalView', () => {
     for (const [, payload] of PAYLOADS) {
       const hostile = snapshot([node('held', { mode: 'fiat' }), node('doubt', { mode: 'fiat' })])
       const [held, doubt] = [hostile.nodes[0]!, hostile.nodes[1]!]
-      const reason = { cause: 'on_hold', by: payload, comment: payload, target: payload } as const
+      const reason = { cause: 'on_hold', by: signed(payload, payload), comment: payload, target: payload } as const
       held.status = { state: 'blamed', reasons: [reason] }
-      held.review = { state: 'on_hold', by: [payload], undecided: true }
+      held.review = { state: 'on_hold', by: [signed(payload, payload)], undecided: true }
       doubt.status = { state: 'defeater_standing', reasons: [reason] }
 
       for (const shown of [held, doubt]) {
         const { container, unmount } = render(<LocalView node={shown} />)
 
-        expect(container.textContent).toContain(`on hold by ${payload}, placed on ${payload}: ${payload}`)
+        expect(container.textContent).toContain(`on hold by ✓ ${payload} <${payload}> in inka serve, placed on ${payload}: ${payload}`)
         expectInert(container)
         unmount()
       }
@@ -323,7 +323,7 @@ describe('LocalView', () => {
   test('says who holds a structure child and not why, and quotes the comment on any other', () => {
     const declined: NodeData['status'] = {
       state: 'blamed',
-      reasons: [{ cause: 'on_hold', by: 'sato', comment: 'the split is wrong', target: 'structure:zeta' }],
+      reasons: [{ cause: 'on_hold', by: unsigned('sato'), comment: 'the split is wrong', target: 'structure:zeta' }],
     }
     const nodes = new Map(page.nodes.map((candidate) => [candidate.id, candidate]))
     nodes.set('zeta', { ...nodes.get('zeta')!, mode: 'structure', status: declined })
@@ -332,9 +332,9 @@ describe('LocalView', () => {
     render(<LocalView node={parent} nodes={nodes} />)
 
     const [zeta, alpha] = within(screen.getByRole('region', { name: 'Contract content' })).getAllByRole('listitem')
-    expect(within(zeta!).getByText('on hold by sato')).toBeInTheDocument()
+    expect(within(zeta!).getByText('on hold by ? sato in inka serve')).toBeInTheDocument()
     expect(
-      within(alpha!).getByText('on hold by sato, placed on structure:zeta: the split is wrong'),
+      within(alpha!).getByText('on hold by ? sato in inka serve, placed on structure:zeta: the split is wrong'),
     ).toBeInTheDocument()
   })
 

@@ -14,6 +14,7 @@ import type { HoldData } from '../generated/HoldData'
 import type { NodeData } from '../generated/NodeData'
 import type { Situation } from '../generated/Situation'
 import type { Status } from '../generated/Status'
+import { judge, judges } from './wording'
 
 /** A judgement a node takes, by what it is recorded as. */
 export type Judgement = 'accept' | 'resolved' | 'hold' | 'not_resolved' | 'abstain' | 'dismiss'
@@ -111,15 +112,9 @@ export function failingHoldName(hold: FailingHold): string {
 
 /** Who placed a hold, on what, and why. */
 export function holdLine(hold: HoldData | FailingHold): string {
-  return `by ${hold.approver} on ${hold.target}: ${hold.comment}`
+  return `by ${judge(hold.by)} on ${hold.target}: ${hold.comment}`
 }
 
-/** Who holds what is left on a node, each once, in the order the holds were recorded. */
-function holders(holds: readonly HoldData[]): string {
-  const by: string[] = []
-  for (const hold of holds) if (!by.includes(hold.approver)) by.push(hold.approver)
-  return by.join(', ')
-}
 
 /**
  * What a release of a hold on a defeater that stands leaves on it, as
@@ -135,25 +130,38 @@ export function remainingHolds(node: NodeData): string | null {
     case 0:
       return `no hold remains on ${target}: it can be removed`
     case 1:
-      return `1 hold remains on ${target}: by ${holders(holds)}`
+      return `1 hold remains on ${target}: by ${judges(node.holders)}`
     default:
-      return `${holds.length} holds remain on ${target}: by ${holders(holds)}`
+      return `${holds.length} holds remain on ${target}: by ${judges(node.holders)}`
   }
 }
 
 /**
- * The same, said before the release of `hold`: what it would leave.
+ * The same, said before the release of `hold`: what it would leave, without
+ * the holds `releasedHere` names, which the page in hand may still list.
+ *
+ * Whose they are is the core's to say (`remaining_holders`), which tells
+ * people apart as records are; the page does not group them itself. While
+ * the page in hand still lists a hold released here, what the core said
+ * counts that hold too, and only how many remain is said until the page is
+ * read again.
  */
-export function remainingAfter(node: NodeData, hold: HoldData): string | null {
+export function remainingAfter(
+  node: NodeData,
+  hold: HoldData,
+  releasedHere: ReadonlySet<string> = new Set(),
+): string | null {
   if (node.status.state !== 'defeater_standing') return null
   const others = node.holds.filter((other) => other.id !== hold.id)
+  const left = others.filter((other) => !releasedHere.has(other.id))
   const target = targetOf(node)
-  switch (others.length) {
+  const whose = left.length === others.length ? `: by ${judges(hold.remaining_holders)}` : ''
+  switch (left.length) {
     case 0:
       return `released, no hold would remain on ${target}: it could be removed`
     case 1:
-      return `released, 1 hold would remain on ${target}: by ${holders(others)}`
+      return `released, 1 hold would remain on ${target}${whose}`
     default:
-      return `released, ${others.length} holds would remain on ${target}: by ${holders(others)}`
+      return `released, ${left.length} holds would remain on ${target}${whose}`
   }
 }

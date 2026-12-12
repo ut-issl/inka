@@ -10,10 +10,46 @@
 import type { BlameReason } from '../generated/BlameReason'
 import type { BlockedReason } from '../generated/BlockedReason'
 import type { FailingHold } from '../generated/FailingHold'
+import type { Frontend } from '../generated/Frontend'
+import type { Judge } from '../generated/Judge'
 import type { NodeData } from '../generated/NodeData'
 import type { ReviewGroup } from '../generated/ReviewGroup'
 import type { ReviewState } from '../generated/ReviewState'
 import type { Status } from '../generated/Status'
+
+/**
+ * A person as every front end shows one, in the words of `inka_core::judge`:
+ * `✓ <display name> <<reviewer>>` when the record is signed and its signature
+ * was verified, `? <reviewer>` when it is not. The display name identifies no
+ * one; the reviewer name beside it tells apart two who share one.
+ */
+export function person(reviewer: string, displayName: string | null): string {
+  return displayName === null ? `? ${reviewer}` : `✓ ${displayName} <${reviewer}>`
+}
+
+/** Where a judgement was made, as it follows the person. */
+export function madeIn(frontend: Frontend): string {
+  switch (frontend) {
+    case 'browser':
+      return 'in the browser'
+    case 'serve':
+      return 'in inka serve'
+    case 'review':
+      return 'in inka review'
+    case 'review-args':
+      return 'on the command line'
+  }
+}
+
+/** Who made a judgement, and where: `✓ Iwata Taro <iwata> in inka serve`, `? sato on the command line`. */
+export function judge(by: Judge): string {
+  return `${person(by.reviewer, by.display_name)} ${madeIn(by.frontend)}`
+}
+
+/** Several judges in one line, as they are listed: separated by `, `. */
+export function judges(by: readonly Judge[]): string {
+  return by.map(judge).join(', ')
+}
 
 /** Why the status is what it is; nothing to add for an established node. */
 export function statusDetail(status: Status): string[] {
@@ -47,7 +83,7 @@ const NOTHING_DEFEATS_IT = 'nothing it lists defeats it yet'
 export function childStatusDetail(child: NodeData): string[] {
   const own = (reasons: BlameReason[]): string[] =>
     reasons.map((reason) => {
-      if (child.mode === 'structure' && reason.cause === 'on_hold') return `on hold by ${reason.by}`
+      if (child.mode === 'structure' && reason.cause === 'on_hold') return `on hold by ${judge(reason.by)}`
       return blameReason(reason)
     })
   switch (child.status.state) {
@@ -73,9 +109,9 @@ export function blameReason(reason: BlameReason): string {
     case 'missing_acceptance':
       return 'no acceptance covers the current content'
     case 'changed_since_accepted':
-      return `changed since accepted: ${reason.by.join(', ')} accepted an earlier version`
+      return `changed since accepted: ${judges(reason.by)} accepted an earlier version`
     case 'on_hold':
-      return `on hold by ${reason.by}, placed on ${reason.target}: ${reason.comment}`
+      return `on hold by ${judge(reason.by)}, placed on ${reason.target}: ${reason.comment}`
     case 'until_expired':
       return `acceptances no longer count: the current phase is past until:${reason.until}`
     case 'missing_evidence':
@@ -138,19 +174,19 @@ export function reviewDetailLines(state: ReviewState): string[] {
     case 'not_accepted':
       return []
     case 'changed_since_accepted':
-      return [`${state.by.join(', ')} accepted an earlier version`]
+      return [`${judges(state.by)} accepted an earlier version`]
     case 'accepted_by_others':
-      return [`by ${state.by.join(', ')}`]
+      return [`by ${judges(state.by)}`]
     case 'on_hold':
       // Nothing in the page writes a release yet, so no control is named.
-      return [`by ${state.by.join(', ')} (until a release of the hold; neither an acceptance nor an edit ends it)`]
+      return [`by ${judges(state.by)} (until a release of the hold; neither an acceptance nor an edit ends it)`]
     case 'blocked': {
       // A hold is in force on a target whether or not a record can be made
       // on it, so it is said beside what blocks the target.
       const lines = state.reasons.map(blockedReason)
       const last = lines.length - 1
       if (state.held_by.length > 0 && last >= 0) {
-        lines[last] = `${lines[last]}; on hold by ${state.held_by.join(', ')} until a release of the hold`
+        lines[last] = `${lines[last]}; on hold by ${judges(state.held_by)} until a release of the hold`
       }
       return lines
     }
