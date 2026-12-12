@@ -63,8 +63,8 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   reserved extension point, adopted if certification demands it.
 - **The form of a certificate.** An OpenSSH certificate is the leading
   option. Also undecided: the spelling of the four `frontend` values, where the
-  issuer's public log lives and how it is read, and the names of the commands
-  that sign a hold again and that check records before a shared branch.
+  issuer's public log lives and how it is read, and the name of the command
+  that checks records before a shared branch.
 - **Login with Google.** Login with GitHub was tried from a terminal and from
   a phone's browser. Login with Google has been tried from neither, and the
   issuer itself — issuing, the log, stopping a key — has not been built.

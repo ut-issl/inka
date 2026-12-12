@@ -671,8 +671,8 @@ the key on the device, sign records with that key.
   project that requires signatures by giving a name. Records left out are
   listed by eval and by the review, each with the reason; none is dropped
   silently.
-- Signing again. A command lets a person take over unsigned holds as signed
-  ones. It offers each unsigned hold that no effective release refers to,
+- Signing again. `inka review --sign-holds` lets a person take over unsigned
+  holds as signed ones. It offers each unsigned hold that no effective release refers to,
   where a release is effective when it is signed, counts under the policy, and
   comes from someone who may release that hold. An unsigned release does not
   settle a hold here even where unsigned records count, since it may have been
@@ -684,7 +684,8 @@ the key on the device, sign records with that key.
   under the reviewer of the certificate; the original line is left as it is.
   The signer takes the hold on as their own judgement, because the name on an
   unsigned record cannot be verified. Acceptances, releases and abstains are
-  not signed again: an acceptance is given afresh on the local view.
+  not signed again: an acceptance is given afresh on the local view. A hold
+  the same person has signed again already is not offered to them again.
 - The front end of a record. A record names the front end it was made in (see
   [Front ends](#front-ends)), in its `frontend` field. There are four values:
   the Web UI opened directly in a browser, the Web UI served by `inka serve`,
