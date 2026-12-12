@@ -155,7 +155,17 @@ fn run_serve(
     // A server that listens beyond loopback records nothing, so without
     // `--as` it is read-only whatever the device holds; with `--as` it is
     // refused as it starts.
-    if given.is_some() || options.host.is_loopback() {
+    if given.is_none() && !options.host.is_loopback() {
+        // Said, so that one who expects the certificate to record knows
+        // why nothing does. Whether the certificate is valid is not asked.
+        if device::certificate_on_this_device() {
+            writeln!(
+                err,
+                "inka serve: read-only: a server that listens beyond this machine does not \
+                 record, even with the certificate on this device"
+            )?;
+        }
+    } else {
         options.reviewer = match recording_identity(given, "the server is read-only", &mut err)? {
             Ok(identity) => identity.map(|identity| serve::ReviewerOptions {
                 approver: identity.approver,
