@@ -101,9 +101,8 @@ fn run(cli: Cli) -> io::Result<Outcome> {
                 None if list => review::Action::List,
                 None => review::Action::Interactive { all },
             };
-            let identity = match recording_identity(approver.as_deref(), &mut io::stderr())? {
-                Ok(Some(identity)) => identity,
-                Ok(None) => return Ok(missing_reviewer()),
+            let identity = match review_identity(approver.as_deref())? {
+                Ok(identity) => identity,
                 Err(outcome) => return Ok(outcome),
             };
             let request = review::Request {
@@ -142,7 +141,8 @@ fn run(cli: Cli) -> io::Result<Outcome> {
 
 /// Runs `inka init`, listing the created paths on standard output.
 /// Runs `inka serve`, recording as the reviewer `--as` gives, `given`, or
-/// read-only without one.
+/// as the reviewer of a valid certificate on this device, signed; read-only
+/// without either.
 fn run_serve(
     path: &std::path::Path,
     mut options: serve::Options,
@@ -152,9 +152,11 @@ fn run_serve(
     // Unbuffered: the listening address and any warning must reach the
     // operator before the server blocks.
     let mut err = io::stderr().lock();
-    // A read-only server records nothing, so it has nothing to sign.
-    if given.is_some() {
-        options.reviewer = match recording_identity(given, &mut err)? {
+    // A server that listens beyond loopback records nothing, so without
+    // `--as` it is read-only whatever the device holds; with `--as` it is
+    // refused as it starts.
+    if given.is_some() || options.host.is_loopback() {
+        options.reviewer = match recording_identity(given, "the server is read-only", &mut err)? {
             Ok(identity) => identity.map(|identity| serve::ReviewerOptions {
                 approver: identity.approver,
                 device: identity.device,
@@ -167,15 +169,17 @@ fn run_serve(
 
 /// Who a session given `given` with `--as` records as, by the certificate
 /// on this device: a warning for a certificate that cannot be used is
-/// written to `err`, and so is the error that ends the command when `--as`
+/// written to `err`, saying `without_as` of what follows when there is no
+/// `--as`, and so is the error that ends the command when `--as`
 /// names another reviewer than the certificate, whose outcome is then the
 /// `Err`. `Ok(None)` when there is no reviewer.
 fn recording_identity(
     given: Option<&str>,
+    without_as: &str,
     err: &mut impl Write,
 ) -> io::Result<Result<Option<device::Identity>, Outcome>> {
     let mut warnings = Vec::new();
-    let identity = device::identity(given, device::on_this_device(), &mut warnings);
+    let identity = device::identity(given, device::on_this_device(), without_as, &mut warnings);
     for warning in warnings {
         writeln!(err, "{warning}")?;
     }
@@ -186,6 +190,22 @@ fn recording_identity(
             Ok(Err(Outcome::Failed))
         }
     }
+}
+
+/// Who `inka review` given `given` with `--as` records as; the outcome
+/// the command ends with when there is no one, or `--as` is refused.
+fn review_identity(given: Option<&str>) -> io::Result<Result<device::Identity, Outcome>> {
+    Ok(
+        match recording_identity(
+            given,
+            "records are written unsigned, under --as",
+            &mut io::stderr(),
+        )? {
+            Ok(Some(identity)) => Ok(identity),
+            Ok(None) => Err(missing_reviewer()),
+            Err(outcome) => Err(outcome),
+        },
+    )
 }
 
 /// Ends `inka review` with the usage error for a missing `--as`, as the

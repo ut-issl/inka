@@ -97,6 +97,7 @@ pub fn device(reviewer: &str, valid_after: u64, valid_before: u64) -> tempfile::
             .as_bytes(),
     )
     .expect("the key file writes");
+    owner_only(&dir.path().join("device_ed25519"));
     std::fs::write(
         dir.path().join("device_ed25519-cert.pub"),
         format!(
@@ -106,6 +107,20 @@ pub fn device(reviewer: &str, valid_after: u64, valid_before: u64) -> tempfile::
     )
     .expect("the certificate file writes");
     dir
+}
+
+/// Lets only its owner read and change the file at `path`, as a private key
+/// must be on Unix.
+#[allow(dead_code)]
+pub fn owner_only(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))
+            .expect("the permissions change");
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// A device of `reviewer` whose certificate is valid at any time.

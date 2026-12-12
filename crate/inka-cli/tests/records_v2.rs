@@ -17,7 +17,7 @@ use predicates::prelude::*;
 use serde_json::Value;
 
 mod common;
-use common::{device, valid_device};
+use common::{device, owner_only, valid_device};
 
 /// A fresh `inka` command bound to the crate's built binary.
 fn inka() -> Command {
@@ -1319,6 +1319,7 @@ fn a_certificate_that_cannot_be_used_is_warned_of_and_as_writes_unsigned() {
     .expect("the certificate file writes");
     let encrypted = valid_device("iwata");
     fs::write(encrypted.path().join("device_ed25519"), ENCRYPTED_KEY).expect("the key file writes");
+    owner_only(&encrypted.path().join("device_ed25519"));
     let cases = [
         (
             expired.path(),
@@ -1370,6 +1371,32 @@ fn a_certificate_that_cannot_be_used_is_warned_of_and_as_writes_unsigned() {
             .stderr(predicate::str::contains("--as <REVIEWER>"));
         assert_eq!(lines(dir.path(), "sato").len(), 1);
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_key_others_can_read_is_not_used_and_as_writes_unsigned() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Arrange: a valid certificate, but a key the group can read.
+    let dir = project();
+    let config = valid_device("iwata");
+    let key = config.path().join("device_ed25519");
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).expect("the permissions change");
+
+    // Act & Assert
+    review_on(dir.path(), config.path(), Some("sato"))
+        .arg("leaf")
+        .arg("--accept")
+        .assert()
+        .success()
+        .stderr(format!(
+            "warning: the certificate on this device cannot sign: {} can be read or changed by \
+             others than its owner; `chmod 600` it; records are written unsigned, under --as; \
+             `inka auth` gets a new certificate\n",
+            key.display()
+        ));
+    assert!(read_back(dir.path(), "sato")[0].signature().is_none());
 }
 
 #[test]

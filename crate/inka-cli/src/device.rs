@@ -97,6 +97,9 @@ pub fn find(dir: &Path, issuers: &Issuers, now: u64) -> Found {
         }
     };
     let key_path = dir.join(KEY_FILE);
+    if let Some(reason) = exposed(&key_path) {
+        return Found::Unusable(reason);
+    }
     let key = match std::fs::read_to_string(&key_path) {
         Ok(text) => text,
         Err(error) => return Found::Unusable(unreadable(&key_path, &error)),
@@ -114,6 +117,26 @@ pub fn find(dir: &Path, issuers: &Issuers, now: u64) -> Found {
         Ok(device) => Found::Valid(Box::new(device)),
         Err(error) => Found::Unusable(error.to_string()),
     }
+}
+
+/// Why the private key at `path` is not used when others than its owner
+/// can read or change it, as ssh refuses such a key; `None` when only its
+/// owner can, or when that cannot be told. Windows is not checked.
+#[cfg(unix)]
+fn exposed(path: &Path) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(path).ok()?.permissions().mode();
+    (mode & 0o077 != 0).then(|| {
+        format!(
+            "{} can be read or changed by others than its owner; `chmod 600` it",
+            path.display()
+        )
+    })
+}
+
+#[cfg(not(unix))]
+fn exposed(_path: &Path) -> Option<String> {
+    None
 }
 
 fn unreadable(path: &Path, error: &io::Error) -> String {
@@ -137,7 +160,7 @@ pub struct Identity {
 /// A valid certificate decides the reviewer: `--as` may only repeat its
 /// name. A certificate that cannot be used is warned of in `warnings`, and
 /// the session records unsigned under `--as`, as one with no certificate
-/// does.
+/// does; without `--as`, the warning says `without_as` of what follows.
 ///
 /// `Ok(None)` when there is no reviewer: no `--as` and no valid
 /// certificate.
@@ -149,15 +172,21 @@ pub struct Identity {
 pub fn identity(
     given: Option<&str>,
     found: Found,
+    without_as: &str,
     warnings: &mut Vec<String>,
 ) -> Result<Option<Identity>, String> {
     let device = match found {
         Found::Valid(device) => device,
         Found::Nothing => return Ok(given.map(unsigned)),
         Found::Unusable(reason) => {
+            let then = if given.is_some() {
+                "records are written unsigned, under --as"
+            } else {
+                without_as
+            };
             warnings.push(format!(
-                "warning: the certificate on this device cannot sign: {reason}; records are \
-                 written unsigned, under --as; `inka auth` gets a new certificate"
+                "warning: the certificate on this device cannot sign: {reason}; {then}; \
+                 `inka auth` gets a new certificate"
             ));
             return Ok(given.map(unsigned));
         }

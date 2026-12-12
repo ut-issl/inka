@@ -18,7 +18,7 @@ use std::process::{Child, Command, Stdio};
 use serde_json::Value;
 
 mod common;
-use common::{local_fixture, valid_device, workspace_fixture};
+use common::{device, local_fixture, valid_device, workspace_fixture};
 
 /// A running `inka serve`, stopped when the test drops it.
 struct Server {
@@ -456,6 +456,14 @@ fn a_recording_server_on_a_device_with_a_certificate_signs_what_it_records() {
         "{}",
         server.startup
     );
+    assert!(
+        server.startup.contains(
+            "inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the \
+             certificate on this device\n"
+        ),
+        "{}",
+        server.startup
+    );
     let text = std::fs::read_to_string(dir.path().join("records/iwata.jsonl"))
         .expect("the hold is written");
     let record = inka_core::record::v2::Record::from_line(text.trim_end())
@@ -487,6 +495,92 @@ fn a_recording_server_cannot_record_under_another_name_than_the_certificate_s() 
         stderr,
         "error: the certificate on this device is for `iwata`; `--as sato` cannot record under \
          another name\n"
+    );
+    assert!(!dir.path().join("records").exists());
+}
+
+#[test]
+fn a_server_started_without_as_records_as_the_reviewer_of_a_valid_certificate() {
+    // Arrange
+    let dir = with_a_defeater();
+    let config = valid_device("iwata");
+
+    // Act
+    let server = Server::start_configured(dir.path(), config.path(), &[]);
+
+    // Assert: it says it records, as whom, and that it signs; and it
+    // registers the defeater under a signed hold.
+    assert!(
+        server.startup.contains(
+            "inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the \
+             certificate on this device\n"
+        ),
+        "{}",
+        server.startup
+    );
+    let text = std::fs::read_to_string(dir.path().join("records/iwata.jsonl"))
+        .expect("the hold is written");
+    let record = inka_core::record::v2::Record::from_line(text.trim_end())
+        .expect("the line reads")
+        .verified(&inka_core::identity::test_issuer::issuers())
+        .expect("the line verifies");
+    assert!(record.signer().is_some());
+    let (status, body) = server.get("/api/session");
+    assert!(status.contains("200 OK"), "{status}");
+    let session: Value = serde_json::from_str(&body).expect("the session should be JSON");
+    assert_eq!(session["reviewer"]["approver"], "iwata");
+}
+
+#[test]
+fn a_server_started_without_as_and_an_unusable_certificate_is_read_only_and_says_why() {
+    // Arrange: a certificate that expired long ago.
+    let dir = with_a_defeater();
+    let config = device("iwata", 0, 1);
+
+    // Act
+    let server = Server::start_configured(dir.path(), config.path(), &[]);
+
+    // Assert: warned of, read-only, and nothing written.
+    assert!(
+        server.startup.starts_with(
+            "warning: the certificate on this device cannot sign: the certificate expired at \
+             1970-01-01T00:00:01Z; the server is read-only; `inka auth` gets a new certificate\n"
+        ),
+        "{}",
+        server.startup
+    );
+    assert!(
+        !server.startup.contains("recording decisions"),
+        "{}",
+        server.startup
+    );
+    assert!(!dir.path().join("records").exists());
+}
+
+#[test]
+fn a_server_beyond_loopback_without_as_stays_read_only_whatever_the_device_holds() {
+    let dir = with_a_defeater();
+    let config = valid_device("iwata");
+
+    let server = Server::start_configured(dir.path(), config.path(), &["--host", "127.0.0.1"]);
+    assert!(
+        server.startup.contains("recording decisions"),
+        "{}",
+        server.startup
+    );
+    drop(server);
+    std::fs::remove_dir_all(dir.path().join("records")).expect("the records are removed");
+
+    let server = Server::start_configured(dir.path(), config.path(), &["--host", "0.0.0.0"]);
+    assert!(
+        !server.startup.contains("recording decisions"),
+        "{}",
+        server.startup
+    );
+    assert!(
+        !server.startup.contains("warning: the certificate"),
+        "{}",
+        server.startup
     );
     assert!(!dir.path().join("records").exists());
 }
