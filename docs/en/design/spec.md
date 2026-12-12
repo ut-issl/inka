@@ -464,18 +464,28 @@ the items it refers to added.
 - References. A `{@id}` in a description, or in the body of an item, expands
   to the display name of the item before normalization, as `{$var}` does, so
   the hash never sees a reference.
-- Item entries. One entry for each reference, in the order the references
-  appear: for each `{@id}` of the node's own description, in order, the entry
-  of that item, followed by the entries of the references in the item's body,
-  in the same way, depth first. A reference repeated gives a repeated entry,
-  so which item stands at which place is part of the hash: two items with the
-  same display name cannot be swapped unseen. Each entry has five fields: the
-  kind (`term`, `figure` or `table`); the display name, NFC-normalized; the
-  body, interpolated and normalized as a description is; the comment on the
-  item, merged as a block comment is (empty when there is none); and, for a
-  figure, the SHA-256 of the bytes of its file, raw 32 bytes, or an empty field
-  for a term or a table. The entries are written as a list. Ids and tags of
-  items are not in it, so renaming an item changes no hash.
+- Items. The items of a node are written as a table and the references as
+  positions in it, so that which item stands at which place is part of the
+  hash — two items with the same display name cannot be swapped unseen — and
+  the size grows with the number of items and references, never with the
+  number of paths through them.
+  - The table holds each item the node reaches once: those its own
+    description refers to and, transitively, those the bodies of these items
+    refer to. They are numbered in the order a walk first meets them: the
+    references of the description in order, each followed, depth first, by
+    the references of the item's body, an item already met being passed over.
+  - Each entry of the table has six fields: the kind (`term`, `figure` or
+    `table`); the display name, NFC-normalized; the body, interpolated and
+    normalized as a description is; the comment on the item, merged as a block
+    comment is (empty when there is none); for a figure, the SHA-256 of the
+    bytes of its file, raw 32 bytes, or an empty field for a term or a table;
+    and the references of the body, as the list of the table positions they
+    name, in their order, each a u64-LE.
+  - The references of the node's own description are the list of the table
+    positions they name, in their order.
+  - `items` in the layout below is the table, written as a list of entries,
+    followed by that list of positions. Ids and tags of items are not in it,
+    so renaming an item changes no hash.
 - Framing as in v2, with the domain tags `inka:objective:v3` /
   `inka:structure:v3` / `inka:fiat:v3` / `inka:bind:v3`, and the tags and the
   items after the annotations:
@@ -587,7 +597,7 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   project without a policy, and on the acceptances of a first version or a
   restart. The roles of the record's reviewer are read from that version.
 - Stored local views. A stored local view of format 3 also holds the tags and
-  the item entries of the node — for a figure, the digest of its image, not the
+  the item table and positions of the node — for a figure, the digest of its image, not the
   image — so the hash recomputed from the file still equals its name.
 - Stored versions. Writing a record on a part also writes the canonical text of
   the version it accepts to `records/policies/<hash in hex>.inkapolicy`, so
