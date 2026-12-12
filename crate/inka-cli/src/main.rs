@@ -92,16 +92,13 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             approver,
             list,
             all,
+            sign_holds,
             tags,
             decision,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
-            let action = match decision.decision() {
-                Some(decision) => review::Action::Single { decision },
-                None if list => review::Action::List,
-                None => review::Action::Interactive { all },
-            };
-            let identity = match review_identity(approver.as_deref())? {
+            let action = review_action(decision, list, all, sign_holds);
+            let identity = match review_identity(approver.as_deref(), sign_holds)? {
                 Ok(identity) => identity,
                 Err(outcome) => return Ok(outcome),
             };
@@ -202,9 +199,31 @@ fn recording_identity(
     }
 }
 
-/// Who `inka review` given `given` with `--as` records as; the outcome
-/// the command ends with when there is no one, or `--as` is refused.
-fn review_identity(given: Option<&str>) -> io::Result<Result<device::Identity, Outcome>> {
+/// The form of `inka review` its flags ask for.
+fn review_action(
+    decision: cli::ReviewFlags,
+    list: bool,
+    all: bool,
+    sign_holds: bool,
+) -> review::Action {
+    match decision.decision() {
+        Some(decision) => review::Action::Single { decision },
+        None if list => review::Action::List,
+        None if sign_holds => review::Action::SignHolds,
+        None => review::Action::Interactive { all },
+    }
+}
+
+/// Who `inka review` given `given` with `--as` records as, and signs as
+/// with `sign_holds`; the outcome the command ends with when there is no
+/// one, or `--as` is refused.
+fn review_identity(
+    given: Option<&str>,
+    sign_holds: bool,
+) -> io::Result<Result<device::Identity, Outcome>> {
+    if sign_holds {
+        return signing_identity(given, device::on_this_device());
+    }
     Ok(
         match recording_identity(
             given,
@@ -216,6 +235,39 @@ fn review_identity(given: Option<&str>) -> io::Result<Result<device::Identity, O
             Err(outcome) => Err(outcome),
         },
     )
+}
+
+/// Who `inka review --sign-holds` given `given` with `--as` signs as, with
+/// `found` on this device: the reviewer of a valid certificate, which
+/// `--as` may only repeat. Without one there is nothing to sign with, which
+/// is said, and the outcome the command ends with is the `Err`.
+fn signing_identity(
+    given: Option<&str>,
+    found: device::Found,
+) -> io::Result<Result<device::Identity, Outcome>> {
+    let mut err = io::stderr();
+    let missing = match &found {
+        device::Found::Valid(_) => None,
+        device::Found::Nothing => Some("there is none".to_owned()),
+        device::Found::Unusable(reason) => Some(format!("it cannot sign: {reason}")),
+    };
+    if let Some(missing) = missing {
+        writeln!(
+            err,
+            "error: --sign-holds signs with the certificate on this device, and {missing}; \
+             nothing is written; `inka auth` gets a certificate"
+        )?;
+        return Ok(Err(Outcome::Failed));
+    }
+    let mut warnings = Vec::new();
+    match device::identity(given, found, "", &mut warnings) {
+        Ok(Some(identity)) => Ok(Ok(identity)),
+        Ok(None) => unreachable!("a valid certificate gives a reviewer"),
+        Err(message) => {
+            writeln!(err, "error: {message}")?;
+            Ok(Err(Outcome::Failed))
+        }
+    }
 }
 
 /// Ends `inka review` with the usage error for a missing `--as`, as the

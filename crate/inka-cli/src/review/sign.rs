@@ -1,0 +1,941 @@
+//! `inka review --sign-holds`: the unsigned holds a person with a valid
+//! certificate takes over as signed ones, one at a time (`spec.md`,
+//! Identity, Signing again).
+//!
+//! Which holds are offered is the core's to say
+//! ([`inka_core::sign_again::offered`]), and the signed hold is written by
+//! [`core_review::apply`], conditional on what was read for it
+//! ([`Operation::SignAgain`]). This module reads, shows, asks and says what
+//! came of it.
+
+use std::collections::HashSet;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use inka_core::argument::{Argument, load_argument_with};
+use inka_core::hash::ViewHash;
+use inka_core::identity::{Issuers, Signer};
+use inka_core::judge::{self, Judge};
+use inka_core::record::v2::{Frontend, Record, RecordId};
+use inka_core::records::{self, Records};
+use inka_core::review::{self as core_review, DecideError, Operation, Reviewer};
+use inka_core::sign_again;
+use inka_core::storage::WorkingTree;
+
+use super::single::line_v2;
+use super::walk::{Offer, QUIT, SKIP, choose, offer};
+use super::{Frame, Request, Screen, Session, fail, frame, has_changed, sanitize, wrap};
+use crate::check::Outcome;
+
+/// Signs the hold on screen again.
+const SIGN: Offer = offer("si", 'g', "n");
+
+/// One reading of the project for one hold: what it is shown from and what
+/// the write of its signing again is conditional on.
+struct Reading {
+    storage: WorkingTree,
+    argument: Argument,
+    store: PathBuf,
+    records: Vec<Record>,
+}
+
+impl Reading {
+    fn take(project_dir: &Path) -> Result<Self, String> {
+        let storage = WorkingTree::new(project_dir);
+        let argument = load_argument_with(project_dir, &storage)
+            .map_err(|_| "the project no longer checks; run `inka check` to see why".to_owned())?;
+        let store = records::store_dir(project_dir, argument.view.format);
+        // Read through the storage the hold is written through, so that the
+        // write is conditional on the records it was offered from.
+        let records = records::load_dir_to_record_with(&store, &storage, Issuers::shipped())
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            storage,
+            argument,
+            store,
+            records,
+        })
+    }
+
+    /// The holds offered to `signer` that this session has not passed by.
+    fn offered(&self, signer: &Signer, passed: &HashSet<RecordId>) -> Vec<&Record> {
+        sign_again::offered(&self.records, signer)
+            .into_iter()
+            .filter(|hold| !passed.contains(&hold.id()))
+            .collect()
+    }
+}
+
+/// Runs `inka review --sign-holds` on the project at `project_dir`, for the
+/// reviewer of `request`, who signs with the device of `request`.
+pub(super) fn run(
+    project_dir: &Path,
+    request: &Request,
+    session: &mut Session<'_>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    color: bool,
+) -> io::Result<Outcome> {
+    let Some(device) = request.device.as_ref() else {
+        return fail(
+            "--sign-holds signs with a valid certificate on this device, and none signs here; \
+             nothing is written",
+            err,
+            color,
+        );
+    };
+    if !session.input_is_tty {
+        return fail(
+            "standard input is not a terminal; --sign-holds asks about each hold, and signs one \
+             only when it is chosen",
+            err,
+            color,
+        );
+    }
+    let signer = device.signer();
+    let screen = session.screen;
+    // The holds passed by — skipped, or not recorded — which are not offered
+    // again in this session.
+    let mut passed: HashSet<RecordId> = HashSet::new();
+    let mut taken = 0usize;
+    let mut failed = 0usize;
+    let mut introduced = false;
+    loop {
+        let reading = match Reading::take(project_dir) {
+            Ok(reading) => reading,
+            Err(message) => return fail(&message, err, color),
+        };
+        let offered = reading.offered(signer, &passed);
+        let Some(hold) = offered.first().copied() else {
+            if introduced {
+                // The holds passed by are still unsigned.
+                let left = reading.offered(signer, &HashSet::new()).len();
+                writeln!(out, "holds signed: {taken}; {}", left_to_sign(left))?;
+            } else {
+                writeln!(out, "no unsigned hold to sign")?;
+            }
+            break;
+        };
+        if !introduced {
+            writeln!(
+                out,
+                "Signing a hold takes it on as your own judgement, as {}: the name an unsigned \
+                 hold was recorded under cannot be verified.",
+                sanitize(&judge::person(
+                    signer.reviewer(),
+                    Some(signer.display_name())
+                ))
+            )?;
+            introduced = true;
+        }
+        let place = (
+            passed.len() + taken + 1,
+            passed.len() + taken + offered.len(),
+        );
+        show(&reading, hold, place, screen, out)?;
+        let id = hold.id();
+        match choose(session, out, &[SIGN, SKIP, QUIT])? {
+            'g' => {}
+            's' => {
+                passed.insert(id);
+                continue;
+            }
+            _ => {
+                let left = reading.offered(signer, &HashSet::new()).len();
+                writeln!(out, "holds signed: {taken}; {}", left_to_sign(left))?;
+                break;
+            }
+        }
+        match sign(project_dir, request, &reading, id, session, out, err, color)? {
+            Signed::Yes => taken += 1,
+            Signed::Changed => {}
+            Signed::Failed => {
+                failed += 1;
+                passed.insert(id);
+            }
+        }
+    }
+    Ok(if failed == 0 {
+        Outcome::Ok
+    } else {
+        Outcome::Failed
+    })
+}
+
+/// What came of signing one hold again.
+enum Signed {
+    Yes,
+    /// Nothing was written, which is no failure: the project is no longer
+    /// what was read for the hold, and that was said.
+    Changed,
+    /// Nothing was written, which is a failure: it was said.
+    Failed,
+}
+
+/// Signs the hold `id` again on `reading`, and says what came of it.
+#[allow(clippy::too_many_arguments)]
+fn sign(
+    project_dir: &Path,
+    request: &Request,
+    reading: &Reading,
+    id: RecordId,
+    session: &mut Session<'_>,
+    out: &mut impl Write,
+    err: &mut impl Write,
+    color: bool,
+) -> io::Result<Signed> {
+    let Some(device) = request.device.as_ref() else {
+        unreachable!("a session that signs holds has a device");
+    };
+    let format = reading.argument.view.format;
+    let reviewer = Reviewer {
+        storage: &reading.storage,
+        records_dir: &reading.store,
+        approver: &request.approver,
+        phase: &reading.argument.manifest.phases.current,
+        frontend: Frontend::Review,
+        issuers: Issuers::shipped(),
+        device: Some(device),
+    };
+    let written = core_review::apply(
+        &reviewer,
+        project_dir,
+        &reading.argument,
+        None,
+        Operation::SignAgain { hold: id },
+        (session.now)(),
+    );
+    match written {
+        Ok(Records::V2(written)) => {
+            let file = format!(
+                "{}/{}.jsonl",
+                records::store_name(format),
+                records::file_stem(&reading.store, format, &request.approver)
+            );
+            for record in &written {
+                writeln!(out, "{} in {file}", line_v2(record, session.screen))?;
+            }
+            Ok(Signed::Yes)
+        }
+        // Nothing was written: the records are read again, and what is
+        // offered then is shown.
+        Err(error) if changed(&error, project_dir, device.signer(), id) => {
+            writeln!(
+                out,
+                "{}; the records have changed since this hold was shown: showing what is \
+                 offered as they read now",
+                sanitize(&error.to_string())
+            )?;
+            Ok(Signed::Changed)
+        }
+        Err(error) => {
+            fail(&error.to_string(), err, color)?;
+            err.flush()?;
+            Ok(Signed::Failed)
+        }
+    }
+}
+
+/// Whether nothing was written because the project is no longer what was
+/// read for the hold `id`. A refusal is one too when the hold is no longer
+/// offered to `signer` as the project reads now: the record that refuses it
+/// landed after the hold was shown.
+fn changed(error: &DecideError, project_dir: &Path, signer: &Signer, id: RecordId) -> bool {
+    has_changed(error)
+        || (matches!(error, DecideError::Refused(_))
+            && Reading::take(project_dir).is_ok_and(|now| {
+                !now.offered(signer, &HashSet::new())
+                    .iter()
+                    .any(|hold| hold.id() == id)
+            }))
+}
+
+fn left_to_sign(left: usize) -> String {
+    match left {
+        0 => "no unsigned hold is left to sign".to_owned(),
+        1 => "1 unsigned hold is left to sign".to_owned(),
+        _ => format!("{left} unsigned holds are left to sign"),
+    }
+}
+
+/// Shows `hold`, the `place.0`th of `place.1`, with the name it was recorded
+/// under, its comment, and the stored local view it was placed on.
+fn show(
+    reading: &Reading,
+    hold: &Record,
+    place: (usize, usize),
+    screen: Screen,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let rule = screen.dim();
+    let header = format!(
+        "{} {} ",
+        rule.apply_to("──"),
+        format_args!("[{}/{}] Unsigned hold", place.0, place.1)
+    );
+    let fill = screen
+        .width
+        .saturating_sub(console::measure_text_width(&header));
+    writeln!(out, "\n{header}{}", rule.apply_to("─".repeat(fill)))?;
+    writeln!(
+        out,
+        "  {} on {}",
+        hold.id(),
+        screen.target(hold.target().kind(), hold.target().id())
+    )?;
+    writeln!(
+        out,
+        "  recorded by {}",
+        sanitize(&Judge::of(hold).to_string())
+    )?;
+    let comment = hold.comment().unwrap_or_default();
+    for (index, line) in wrap(comment, screen.width.saturating_sub(4 + 9))
+        .iter()
+        .enumerate()
+    {
+        let label = if index == 0 { "comment:" } else { "" };
+        writeln!(out, "  {label:<9}{line}")?;
+    }
+    write_stored_view(reading, hold.view_hash(), screen, out)?;
+    writeln!(out)
+}
+
+/// The stored local view `hash` names, as the terminal shows it, or that it
+/// is not stored.
+fn write_stored_view(
+    reading: &Reading,
+    hash: ViewHash,
+    screen: Screen,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    let spelled = hash.to_string();
+    let hex = spelled.rsplit(':').next().unwrap_or(&spelled);
+    let file = format!(
+        "{}/{}/{hex}.json",
+        records::store_name(reading.argument.view.format),
+        records::VIEWS_DIR
+    );
+    let view = match records::load_view_with(&reading.store, hash, &reading.storage) {
+        Ok(Some(view)) => view,
+        Ok(None) => {
+            return writeln!(
+                out,
+                "  the local view it was placed on is not stored: {file} is not there"
+            );
+        }
+        Err(error) => {
+            return writeln!(
+                out,
+                "  the local view it was placed on cannot be shown: {}",
+                sanitize(&error.to_string())
+            );
+        }
+    };
+    writeln!(
+        out,
+        "  the local view it was placed on, as {file} holds it:"
+    )?;
+    // Four columns of indent, then the frame's own four.
+    let width = screen.width.saturating_sub(4 + 4);
+    let comment = |anchor: &str| {
+        view.comments
+            .get(anchor)
+            .map(|text| format!("// {}", sanitize(text)))
+    };
+    if let Some(line) = comment("block") {
+        writeln!(out, "    {}", screen.dim().apply_to(line))?;
+    }
+    for line in frame(
+        &wrap(&view.description, width),
+        None,
+        &[],
+        Frame::Child,
+        screen,
+    ) {
+        writeln!(out, "    {line}")?;
+    }
+    if let Some(deadline) = &view.deadline {
+        writeln!(out, "    until: {}", sanitize(&deadline.until))?;
+        if let Some(promote) = deadline.promote {
+            writeln!(out, "    promote: {}", promote.name())?;
+        }
+    }
+    for (name, entries) in [
+        ("supporters", &view.supporters),
+        ("defeaters", &view.defeaters),
+    ] {
+        if entries.is_empty() {
+            continue;
+        }
+        if let Some(line) = comment(name) {
+            writeln!(out, "    {}", screen.dim().apply_to(line))?;
+        }
+        writeln!(out, "    {}", screen.key().apply_to(format!("{name}:")))?;
+        for entry in entries {
+            if let Some(text) = &entry.comment {
+                writeln!(
+                    out,
+                    "      {}",
+                    screen.dim().apply_to(format!("// {}", sanitize(text)))
+                )?;
+            }
+            for line in frame(
+                &wrap(&entry.description, width.saturating_sub(2)),
+                None,
+                &[],
+                Frame::Child,
+                screen,
+            ) {
+                writeln!(out, "      {line}")?;
+            }
+        }
+    }
+    if let Some(interface) = &view.interface_hash {
+        writeln!(out, "    interface hash: {}", sanitize(interface))?;
+    }
+    if let Some(evidence) = &view.evidence {
+        writeln!(
+            out,
+            "    evidence, not imported: {} {}",
+            evidence.kind.name(),
+            sanitize(&evidence.reference)
+        )?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::io::Cursor;
+    use std::path::Path;
+
+    use inka_core::identity::{Device, Issuers, Provider, test_issuer};
+    use inka_core::record::Timestamp;
+
+    use super::super::{Action, Decision, Request, Screen, Session, run};
+    use crate::check::Outcome;
+    use crate::device::{self, Found};
+
+    const PLAIN: Screen = Screen {
+        color: false,
+        width: 60,
+    };
+
+    /// `root` rests on `leaf` and is argued against by `doubt`, which
+    /// `answer` argues against in turn.
+    const ARGUMENT: &str = "objective root {\n  ```\n  the root claim\n  ```\n  supporters: leaf\n  \
+         defeaters: doubt\n}\n\n\
+         fiat leaf {\n  ```\n  taken as given\n  ```\n}\n\n\
+         fiat doubt {\n  ```\n  the claim is too strong\n  ```\n  defeaters: answer\n}\n\n\
+         fiat answer {\n  ```\n  it is not\n  ```\n}\n";
+
+    fn project() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"sign\"\nformat = 2\n\n[phases]\norder = [\"M0\"]\ncurrent = \
+             \"M0\"\n\n[values]\nfiles = []\n",
+        )
+        .expect("the manifest writes");
+        fs::create_dir(dir.path().join("argument")).expect("the directory creates");
+        fs::write(dir.path().join("argument/arg.inka"), ARGUMENT).expect("the argument writes");
+        dir
+    }
+
+    /// A clock that never gives the same instant twice.
+    fn tick() -> Timestamp {
+        static SECONDS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let seconds = SECONDS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        format!(
+            "2026-12-01T{:02}:{:02}:{:02}Z",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+        .parse()
+        .expect("an instant")
+    }
+
+    /// A configuration directory with a device key and a certificate of the
+    /// test issuer for `reviewer` of the GitHub account `account`, valid at
+    /// any time, as `inka auth` leaves them.
+    fn configured(reviewer: &str, account: &str, seed: u8) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        let key = test_issuer::device_key(seed);
+        let certificate = test_issuer::Grant {
+            reviewer,
+            provider: Provider::GitHub,
+            account,
+            display_name: "Iwata Satoru",
+            valid_after: 0,
+            valid_before: u64::MAX,
+        }
+        .issue(key.public_key(), &test_issuer::current());
+        let key_file = dir.path().join(device::KEY_FILE);
+        fs::write(
+            &key_file,
+            key.to_openssh(ssh_key::LineEnding::LF)
+                .expect("the key writes")
+                .as_bytes(),
+        )
+        .expect("the key file writes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&key_file, fs::Permissions::from_mode(0o600))
+                .expect("the permissions change");
+        }
+        fs::write(
+            dir.path().join(device::CERTIFICATE_FILE),
+            format!(
+                "{}\n",
+                certificate.to_openssh().expect("the certificate writes")
+            ),
+        )
+        .expect("the certificate file writes");
+        dir
+    }
+
+    /// The device the configuration directory `config` holds, as the
+    /// command finds it there.
+    fn device_in(config: &Path) -> Device {
+        match device::find(config, Issuers::shipped(), 1_000) {
+            Found::Valid(device) => *device,
+            other => panic!("a valid device, not {other:?}"),
+        }
+    }
+
+    fn iwata() -> Device {
+        device_in(configured("iwata", "1001", 6).path())
+    }
+
+    /// Runs `request` over `dir` with `answers` typed on a terminal.
+    fn run_request(dir: &Path, request: &Request, answers: &str) -> (Outcome, String, String) {
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        (
+            outcome,
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        )
+    }
+
+    /// Records `decision` as `approver`, signed with `device` when given.
+    fn decide(dir: &Path, approver: &str, device: Option<Device>, decision: Decision) -> String {
+        let request = Request {
+            approver: approver.to_owned(),
+            device,
+            tags: Vec::new(),
+            action: Action::Single { decision },
+        };
+        let (outcome, out, err) = run_request(dir, &request, "");
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        out
+    }
+
+    fn hold(dir: &Path, approver: &str, target: &str, comment: &str) -> String {
+        decide(
+            dir,
+            approver,
+            None,
+            Decision::Hold {
+                target: target.to_owned(),
+                comment: Some(comment.to_owned()),
+            },
+        );
+        last_id(dir, approver)
+    }
+
+    /// The identifier of the last record of `approver`.
+    fn last_id(dir: &Path, approver: &str) -> String {
+        let text = fs::read_to_string(dir.join(format!("records/{approver}.jsonl")))
+            .expect("the records read");
+        let line = text.lines().last().expect("a record");
+        inka_core::record::v2::Record::from_line(line)
+            .expect("a record")
+            .id()
+            .to_string()
+    }
+
+    /// `inka review --sign-holds` over `dir`, signing with `device`, with
+    /// `answers` typed.
+    fn sign_holds(dir: &Path, device: Device, answers: &str) -> (Outcome, String, String) {
+        let request = Request {
+            approver: device.signer().reviewer().to_owned(),
+            device: Some(device),
+            tags: Vec::new(),
+            action: Action::SignHolds,
+        };
+        run_request(dir, &request, answers)
+    }
+
+    /// Every file of the store with its bytes, by path.
+    fn store(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut files = Vec::new();
+        let mut directories = vec![dir.join("records")];
+        while let Some(directory) = directories.pop() {
+            let Ok(entries) = fs::read_dir(&directory) else {
+                continue;
+            };
+            for entry in entries {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    directories.push(path);
+                } else {
+                    let name = path
+                        .strip_prefix(dir)
+                        .expect("in the project")
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    files.push((name, fs::read(&path).expect("the file reads")));
+                }
+            }
+        }
+        files.sort();
+        files
+    }
+
+    fn parsed(dir: &Path, approver: &str) -> Vec<serde_json::Value> {
+        fs::read_to_string(dir.join(format!("records/{approver}.jsonl")))
+            .map(|text| {
+                text.lines()
+                    .map(|line| serde_json::from_str(line).expect("JSON"))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// The holds the session offered, by identifier, in the order shown.
+    fn offered(transcript: &str) -> Vec<String> {
+        transcript
+            .lines()
+            .filter_map(|line| line.strip_prefix("  sha256:"))
+            .map(|rest| {
+                format!(
+                    "sha256:{}",
+                    rest.split_whitespace().next().expect("the digits")
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn an_unsigned_hold_with_no_release_or_only_an_unsigned_one_is_offered() {
+        let dir = project();
+        let plain = hold(dir.path(), "sato", "leaf", "not given yet");
+        let unsigned_release = hold(dir.path(), "kato", "doubt", "too strong");
+        decide(
+            dir.path(),
+            "kato",
+            None,
+            Decision::Release {
+                hold: unsigned_release.clone(),
+                comment: Some("withdrawn".to_owned()),
+            },
+        );
+
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "s\ns\n");
+
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert_eq!(offered(&out), [unsigned_release, plain], "{out}");
+        assert!(
+            out.ends_with("holds signed: 0; 2 unsigned holds are left to sign\n"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn an_unsigned_hold_an_effective_release_refers_to_is_not_offered() {
+        let dir = project();
+        let released = hold(dir.path(), "sato", "leaf", "not given yet");
+        let left = hold(dir.path(), "sato", "doubt", "too strong");
+        let suzuki = device_in(configured("suzuki", "2002", 7).path());
+        decide(
+            dir.path(),
+            "suzuki",
+            Some(suzuki),
+            Decision::Release {
+                hold: released,
+                comment: Some("given now".to_owned()),
+            },
+        );
+
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "s\n");
+
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert_eq!(offered(&out), [left], "{out}");
+    }
+
+    #[test]
+    fn signing_appends_one_signed_hold_that_says_the_same_and_leaves_every_line_as_it_was() {
+        // Arrange: iwata has a signed record already, so the file the hold
+        // is appended to is not new.
+        let dir = project();
+        let id = hold(
+            dir.path(),
+            "sato",
+            "leaf",
+            "not given yet\nask the supplier",
+        );
+        hold(dir.path(), "kato", "doubt", "too strong");
+        decide(
+            dir.path(),
+            "iwata",
+            Some(iwata()),
+            Decision::Abstain {
+                target: "root".to_owned(),
+                comment: None,
+            },
+        );
+        let before = store(dir.path());
+
+        // Act: kato's hold, in the file read first, is skipped, and sato's signed.
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "s\ng\n");
+
+        // Assert: what was said.
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert!(
+            out.starts_with(
+                "Signing a hold takes it on as your own judgement, as ✓ Iwata Satoru <iwata>: \
+                 the name an unsigned hold was recorded under cannot be verified.\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("> recorded hold of fiat:leaf in records/iwata.jsonl\n"),
+            "{out}"
+        );
+        assert!(
+            out.ends_with("holds signed: 1; 1 unsigned hold is left to sign\n"),
+            "{out}"
+        );
+
+        // Every file is as it was, but for one line more in iwata's.
+        let after = store(dir.path());
+        assert_eq!(after.len(), before.len());
+        for ((path, was), (same, is)) in before.iter().zip(&after) {
+            assert_eq!(path, same);
+            if path == "records/iwata.jsonl" {
+                assert!(is.starts_with(was), "{path} keeps its lines");
+                let added = &is[was.len()..];
+                assert_eq!(
+                    String::from_utf8_lossy(added).lines().count(),
+                    1,
+                    "one line is added"
+                );
+            } else {
+                assert_eq!(was, is, "{path} is as it was");
+            }
+        }
+
+        // The line is a signed hold of iwata that says what sato's says.
+        let original = parsed(dir.path(), "sato").remove(0);
+        let signed = parsed(dir.path(), "iwata").pop().expect("the new line");
+        for field in [
+            "target",
+            "view_hash",
+            "side",
+            "comment",
+            "ancestors",
+            "tags",
+        ] {
+            assert_eq!(signed[field], original[field], "{field}");
+        }
+        assert_eq!(signed["label"], "hold");
+        assert_eq!(signed["approver"], "iwata");
+        assert_eq!(signed["frontend"], "review");
+        assert!(signed["sig"].is_string(), "{signed}");
+        assert_eq!(signed["re"], serde_json::Value::Null);
+        assert_ne!(last_id(dir.path(), "iwata"), id);
+    }
+
+    #[test]
+    fn the_local_view_shown_is_the_stored_one_the_hold_names() {
+        // Arrange: the text of `leaf` is edited after the hold was placed.
+        let dir = project();
+        hold(dir.path(), "sato", "leaf", "not given yet");
+        let source = dir.path().join("argument/arg.inka");
+        let text = fs::read_to_string(&source).expect("the argument reads");
+        fs::write(&source, text.replace("taken as given", "given at last"))
+            .expect("the argument writes");
+        let original = parsed(dir.path(), "sato").remove(0);
+        let hash = original["view_hash"].as_str().expect("a hash").to_owned();
+        let hex = hash.trim_start_matches("sha256:");
+
+        // Act
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "s\n");
+
+        // Assert: the text the hold was placed on, from the file it names,
+        // and not the text the node has now.
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert!(
+            out.contains(&format!(
+                "  the local view it was placed on, as records/views/{hex}.json holds it:\n    \
+                 ╭────────────────╮\n    │ taken as given │\n    ╰────────────────╯\n"
+            )),
+            "{out}"
+        );
+        assert!(!out.contains("given at last"), "{out}");
+        assert!(
+            out.contains("  recorded by ? sato on the command line\n  comment: not given yet\n"),
+            "{out}"
+        );
+
+        // When the file is gone, that is said.
+        fs::remove_file(dir.path().join(format!("records/views/{hex}.json")))
+            .expect("the view is removed");
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "s\n");
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert!(
+            out.contains(&format!(
+                "  the local view it was placed on is not stored: records/views/{hex}.json is \
+                 not there\n"
+            )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn a_hold_the_signer_has_signed_again_is_not_offered_to_them_again() {
+        let dir = project();
+        let id = hold(dir.path(), "sato", "leaf", "not given yet");
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "g\n");
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert!(
+            out.ends_with(
+                "recorded hold of fiat:leaf in records/iwata.jsonl\nholds signed: 1; no unsigned \
+                 hold is left to sign\n"
+            ),
+            "{out}"
+        );
+
+        // Run again: nothing is offered to iwata, and nothing is written.
+        let before = store(dir.path());
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "");
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert_eq!(out, "no unsigned hold to sign\n");
+        assert_eq!(store(dir.path()), before);
+
+        // To another reviewer it still is.
+        let suzuki = device_in(configured("suzuki", "2002", 7).path());
+        let (_, out, _) = sign_holds(dir.path(), suzuki, "s\n");
+        assert_eq!(offered(&out), [id], "{out}");
+    }
+
+    #[test]
+    fn unsigned_accepts_resolveds_releases_and_abstains_are_never_offered() {
+        let dir = project();
+        for decision in [
+            Decision::Accept {
+                target: "leaf".to_owned(),
+                comment: None,
+            },
+            Decision::Resolved {
+                target: "doubt".to_owned(),
+                comment: None,
+            },
+            Decision::Abstain {
+                target: "root".to_owned(),
+                comment: None,
+            },
+        ] {
+            decide(dir.path(), "sato", None, decision);
+        }
+        let released = hold(dir.path(), "kato", "answer", "not so");
+        decide(
+            dir.path(),
+            "kato",
+            None,
+            Decision::Release {
+                hold: released.clone(),
+                comment: Some("so after all".to_owned()),
+            },
+        );
+        let abstained = hold(dir.path(), "kato", "root", "too broad");
+        decide(
+            dir.path(),
+            "tanaka",
+            None,
+            Decision::AbstainOn {
+                hold: abstained.clone(),
+                comment: None,
+            },
+        );
+
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "s\ns\n");
+
+        // Only the two holds: the one with an unsigned release, and the one
+        // abstained on.
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert_eq!(offered(&out), [released, abstained], "{out}");
+    }
+
+    #[test]
+    fn quitting_says_how_many_are_left_and_no_device_or_no_terminal_writes_nothing() {
+        let dir = project();
+        hold(dir.path(), "sato", "leaf", "not given yet");
+        hold(dir.path(), "sato", "doubt", "too strong");
+        let before = store(dir.path());
+
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "q\n");
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert!(
+            out.ends_with(
+                "si[g]n  [s]kip  [q]uit > holds signed: 0; 2 unsigned holds are left to sign\n"
+            ),
+            "{out}"
+        );
+        assert_eq!(store(dir.path()), before);
+
+        // Without a device.
+        let request = Request {
+            approver: "iwata".to_owned(),
+            device: None,
+            tags: Vec::new(),
+            action: Action::SignHolds,
+        };
+        let (outcome, _, err) = run_request(dir.path(), &request, "g\n");
+        assert!(matches!(outcome, Outcome::Failed));
+        assert!(
+            err.contains("--sign-holds signs with a valid certificate"),
+            "{err}"
+        );
+        assert_eq!(store(dir.path()), before);
+
+        // Without a terminal.
+        let request = Request {
+            approver: "iwata".to_owned(),
+            device: Some(iwata()),
+            tags: Vec::new(),
+            action: Action::SignHolds,
+        };
+        let mut input = Cursor::new(b"g\n".to_vec());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: false,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir.path(), &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        assert!(matches!(outcome, Outcome::Failed));
+        assert!(
+            String::from_utf8_lossy(&err).contains("standard input is not a terminal"),
+            "{}",
+            String::from_utf8_lossy(&err)
+        );
+        assert_eq!(store(dir.path()), before);
+    }
+}

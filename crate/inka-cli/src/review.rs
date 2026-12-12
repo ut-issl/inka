@@ -73,6 +73,7 @@ use crate::check::Outcome;
 use crate::load::load_project_view_with;
 use crate::render::render;
 
+mod sign;
 mod single;
 mod walk;
 
@@ -107,7 +108,7 @@ impl Request {
     }
 }
 
-/// The three forms of the command.
+/// The forms of the command.
 #[derive(Debug)]
 pub enum Action {
     /// Show the queue and exit.
@@ -123,6 +124,9 @@ pub enum Action {
         /// `--all`.
         all: bool,
     },
+    /// Offer each unsigned hold to be signed again, one at a time:
+    /// `--sign-holds`.
+    SignHolds,
 }
 
 /// The command's connection to the terminal, injected so tests can drive the
@@ -291,7 +295,7 @@ pub fn run(
         // A decision given on the command line is one no page was shown for.
         frontend: match request.action {
             Action::Single { .. } => Frontend::ReviewArgs,
-            Action::List | Action::Interactive { .. } => Frontend::Review,
+            Action::List | Action::Interactive { .. } | Action::SignHolds => Frontend::Review,
         },
         issuers: Issuers::shipped(),
         device: request.device.as_ref(),
@@ -312,6 +316,11 @@ pub fn run(
     if let Action::Interactive { all } = request.action {
         drop(storage);
         return walk::run(project_dir, request, all, &mut session, out, err, color);
+    }
+
+    if let Action::SignHolds = request.action {
+        drop(storage);
+        return sign::run(project_dir, request, &mut session, out, err, color);
     }
 
     // The page is this reviewer's: what only others accepted is theirs to

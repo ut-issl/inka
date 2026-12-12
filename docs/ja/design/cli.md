@@ -310,6 +310,7 @@
 | Answer defeater | `answer [d]efeater` | `d` |
 | Turn into defeater | `[t]urn into defeater` | `t` |
 | Dismiss | `d[i]smiss` | `i` |
+| hold を署名し直す | `si[g]n` | `g` |
 | (次へ進む) | `[s]kip` | `s` |
 | (セッションを終える) | `[q]uit` | `q` |
 
@@ -323,6 +324,7 @@
 | 反対の立場で、証拠がない bind | `place [h]old`、`a[b]stain`、`d[i]smiss`、`answer [d]efeater` |
 | ノードに適用されている hold | `re[l]ease hold`、`a[b]stain`、`[t]urn into defeater` |
 | レビューする人が現在の内容をすでに判断した対象 | `[c]hange decision` と、`raise [d]efeater` か `answer [d]efeater` |
+| `--sign-holds` で示す署名のない hold | `si[g]n  [s]kip  [q]uit` |
 
 証拠がない bind では、その立場の、証拠がない bind の行が、その立場のほかのノードの行の代わりになる。
 立場によらない行は、ほかのノードと同じく当てはまる。レビューする人が現在の内容をすでに判断した bind
@@ -432,6 +434,68 @@
   そのあとに続くはずだった対象より先に辿る。対話的なレビューは、過ぎた期限を選ばせないので、最初から
   blocked になる defeater を書かない。コアは、過ぎた期限を指定されれば受け付ける(プロジェクトの
   フェーズではあるため)。その defeater は blocked になり、対象にはならない。
+
+## hold を署名し直す
+
+`inka review --sign-holds` は、署名のない hold を 1 つずつ示し、端末の証明書を持つ人が、署名のある hold として
+引き受けられるようにする(`spec.md` の「本人確認」の「署名し直し」)。書くレコードの `frontend` の値は
+`review` である。
+
+- 署名には端末の証明書(「署名」)だけを使う。有効な証明書がなければ、プロジェクトを読む前にエラーにし、
+  何も書かない:
+  `` error: --sign-holds signs with the certificate on this device, and there is none; nothing is written;
+  `inka auth` gets a certificate ``。使えない証明書は、`there is none` の代わりに理由とともに示す。たとえば
+  `and it cannot sign: the certificate expired at 2026-12-08T00:00:00Z` である。`--as` はほかと同じく証明書の
+  名前を繰り返すことしかできず、別の名前は「署名」のエラーで拒否する。
+- 受け付けるのは `--as` と `--path` だけで、`inka review` のほかのフラグは受け付けない。`--list`、`--all`、
+  `--tag`、判断のフラグを一緒に指定すると、使い方のエラーになる。
+- 対話的なレビューと同じく、端末からしか尋ねない。パイプからの入力は拒否し、何も書かない。開始時の登録も
+  被覆もしない。書くのは、選ばれた hold だけである。
+- 示すのは、有効な release が 1 つも参照していない、署名のない hold である。ポリシーがなければ、release は
+  署名があるときに有効である。署名のない release は、署名のないレコードを数える場合でも、ここでは hold を
+  解除したものとして扱わない。署名した人がすでに署名し直した hold、つまり同じレビューする人(レビューする人の
+  名前、プロバイダー、アカウントが同じ)の、下の 6 つのフィールドが同じ署名のある hold があるものは、その人には
+  もう示さない。ほかのレビューする人には示す。accept、resolved、dismiss、release、abstain は決して示さない。
+  hold を示す順は、レコードの保存先の順である。ファイルごとに、各ファイルの行の順に示す。
+- 最初の hold の前に一度だけ、署名すると、その hold を署名した人自身の判断として引き受けることになると示す:
+  `Signing a hold takes it on as your own judgement, as ✓ Iwata Taro <iwata>: the name an unsigned hold was
+  recorded under cannot be verified.`
+- hold は 1 つずつ、示す hold のうち何番目かを書いた罫線の下に示す。続けて、識別子と置かれた対象、記録された
+  名前(どのフロントエンドとも同じ言葉)、コメント、置かれたときの保存された局所ビューを示す:
+
+  ```text
+  ── [1/2] Unsigned hold ──────────────────────────────────────
+    sha256:8375… on fiat:leaf
+    recorded by ? sato on the command line
+    comment: not given yet
+    the local view it was placed on, as records/views/4205….json holds it:
+      ╭────────────────╮
+      │ taken as given │
+      ╰────────────────╯
+
+  si[g]n  [s]kip  [q]uit >
+  ```
+
+- 示すビューは、hold がビューハッシュで指すファイル `records/views/<hash>.json` のものであり、ノードの現在の
+  文章ではない。説明を枠に入れ、その上にブロックへのコメントを示す。続けて `until:` と `promote:`、
+  `supporters:` と `defeaters:` の各項目(それぞれのコメントの下に、項目ごとの枠に入れて)、bind の
+  インターフェースハッシュか、取り込まれていない証拠の参照を示す。ファイルがなければそのことを示し、その場合も
+  署名できる:
+  `the local view it was placed on is not stored: records/views/<hash>.json is not there`。
+- 選べるのは `si[g]n`、`[s]kip`、`[q]uit` である。`s` はどこでも skip なので、署名には `g` を使う。
+- Sign は、署名のない hold と `target`・`view_hash`・`side`・`comment`・`ancestors`・`tags` が同じで、
+  証明書のレビューする人として署名した hold を 1 つ、ほかの判断と同じ条件付きの書き込みで追記し、
+  `recorded hold of fiat:leaf in records/iwata.jsonl` と示す。もとからある行は、署名のない hold も含めて
+  すべてそのままで、保存された局所ビューは書かない。署名のない hold も適用されたままであり、別に解除する。
+- skip した hold は、そのセッションではもう示さない。次のセッションではまた示す。Quit はセッションを終える。
+- hold を示したあとでレコードが変わっていれば(たとえば、その hold の署名のある release が書かれた場合)、
+  何も書かず、そのことを示し、現在のレコードで示すものを示し直す。これは失敗ではない。それ以外の拒否は
+  エラーで、セッションは次の hold に進む。
+- 示す hold がなくなると、署名した数と、まだ示される署名のない hold(skip したもの)の数を示して終える:
+  `holds signed: 1; no unsigned hold is left to sign`、または
+  `holds signed: 0; 2 unsigned holds are left to sign`。Quit でも同じ行で終える。最初から示すものがなければ
+  `no unsigned hold to sign` と示す。選んだ hold が記録されなかったとき以外は、0 で終了する。もう一度
+  始めたセッションは、署名し直した hold を示さない。
 
 ## 適用されている hold
 

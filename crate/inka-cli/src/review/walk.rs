@@ -48,13 +48,13 @@ use crate::check::Outcome;
 /// One answer on offer: the words of the operation, with the key that
 /// chooses it set in brackets inside them.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Offer {
+pub(super) struct Offer {
     before: &'static str,
     key: char,
     after: &'static str,
 }
 
-const fn offer(before: &'static str, key: char, after: &'static str) -> Offer {
+pub(super) const fn offer(before: &'static str, key: char, after: &'static str) -> Offer {
     Offer { before, key, after }
 }
 
@@ -72,8 +72,8 @@ const CHANGE_DECISION: Offer = offer("", 'c', "hange decision");
 const RAISE_DEFEATER: Offer = offer("raise ", 'd', "efeater");
 const ANSWER_DEFEATER: Offer = offer("answer ", 'd', "efeater");
 const TURN_INTO_DEFEATER: Offer = offer("", 't', "urn into defeater");
-const SKIP: Offer = offer("", 's', "kip");
-const QUIT: Offer = offer("", 'q', "uit");
+pub(super) const SKIP: Offer = offer("", 's', "kip");
+pub(super) const QUIT: Offer = offer("", 'q', "uit");
 
 /// The judgement chosen on a node in step 1.
 enum Judgement {
@@ -530,6 +530,44 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
 const NO_LONGER_FORMAT_2: &str = "the project is no longer of format 2: the session ends here; \
                                   start `inka review` again to review it as it is now";
 
+/// Prompts on `out` with `offers` until one of them is answered on the
+/// input of `session`, and returns its key; end of input is a quit.
+pub(super) fn choose(
+    session: &mut Session<'_>,
+    out: &mut impl Write,
+    offers: &[Offer],
+) -> io::Result<char> {
+    let key = session.screen.bold();
+    loop {
+        let shown: Vec<String> = offers
+            .iter()
+            .map(|offer| {
+                format!(
+                    "{}[{}]{}",
+                    offer.before,
+                    key.apply_to(offer.key),
+                    offer.after
+                )
+            })
+            .collect();
+        write!(out, "{} > ", shown.join("  "))?;
+        out.flush()?;
+        let Some(line) = read_answer(session)? else {
+            writeln!(out)?;
+            return Ok(QUIT.key);
+        };
+        let mut typed = line.chars();
+        if let (Some(typed), None) = (typed.next(), typed.next())
+            && offers.iter().any(|offer| offer.key == typed)
+        {
+            return Ok(typed);
+        }
+        let keys: Vec<String> = offers.iter().map(|offer| offer.key.to_string()).collect();
+        let (last, rest) = keys.split_last().expect("something is on offer");
+        writeln!(out, "please answer {} or {last}", rest.join(", "))?;
+    }
+}
+
 /// What of `judgement` on the target `id` is recorded at once, in step 2:
 /// a hold, an abstain or a dismissal.
 fn at_once(judgement: &Judgement, id: &str) -> Option<Operation> {
@@ -786,35 +824,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// Prompts with `offers` until one of them is answered, and returns its
     /// key; end of input is a quit.
     fn choose(&mut self, offers: &[Offer]) -> io::Result<char> {
-        let key = self.screen().bold();
-        loop {
-            let shown: Vec<String> = offers
-                .iter()
-                .map(|offer| {
-                    format!(
-                        "{}[{}]{}",
-                        offer.before,
-                        key.apply_to(offer.key),
-                        offer.after
-                    )
-                })
-                .collect();
-            write!(self.out, "{} > ", shown.join("  "))?;
-            self.out.flush()?;
-            let Some(line) = read_answer(self.session)? else {
-                writeln!(self.out)?;
-                return Ok(QUIT.key);
-            };
-            let mut typed = line.chars();
-            if let (Some(typed), None) = (typed.next(), typed.next())
-                && offers.iter().any(|offer| offer.key == typed)
-            {
-                return Ok(typed);
-            }
-            let keys: Vec<String> = offers.iter().map(|offer| offer.key.to_string()).collect();
-            let (last, rest) = keys.split_last().expect("something is on offer");
-            writeln!(self.out, "please answer {} or {last}", rest.join(", "))?;
-        }
+        choose(self.session, self.out, offers)
     }
 
     /// A comment that may be left empty.
@@ -1977,7 +1987,10 @@ fn comment_of(operation: &Operation) -> Option<&String> {
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => comment.as_ref(),
-        Operation::Register | Operation::Cover | Operation::Raise(_) => None,
+        Operation::Register
+        | Operation::Cover
+        | Operation::Raise(_)
+        | Operation::SignAgain { .. } => None,
     }
 }
 
@@ -1990,7 +2003,10 @@ fn with_comment(mut operation: Operation, reason: String) -> Operation {
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => *comment = Some(reason),
-        Operation::Register | Operation::Cover | Operation::Raise(_) => {}
+        Operation::Register
+        | Operation::Cover
+        | Operation::Raise(_)
+        | Operation::SignAgain { .. } => {}
     }
     operation
 }

@@ -124,6 +124,15 @@ pub enum Operation {
     /// the source without its hold, and a hold it was written from
     /// unreleased ([`crate::records::record_beside`]).
     Raise(Raise),
+    /// Takes over the unsigned hold `hold` as a signed one: appends a hold
+    /// signed with the reviewer's device that says what `hold` says — the
+    /// same `target`, `view_hash`, `side`, `comment`, `ancestors` and
+    /// `tags` — and leaves `hold` as it is. Only a hold
+    /// [`crate::sign_again::offered`] to the reviewer is signed again: an
+    /// unsigned one that no effective release refers to, and that they have
+    /// not signed again already. It writes no local view: the hold it
+    /// signs again names one already, or names one that is not stored.
+    SignAgain { hold: RecordId },
 }
 
 /// The comment of the hold a reviewer receives on a defeater they write
@@ -810,6 +819,16 @@ pub enum Refusal {
          evidence is not imported, and `{id}` {why}"
     )]
     NotDismissable { id: String, why: &'static str },
+    /// A hold was to be signed again by a reviewer who has no device to
+    /// sign with.
+    #[error("the hold {id} is signed again with a valid certificate, and none signs here")]
+    SignAgainUnsigned { id: RecordId },
+    /// A hold was to be signed again that is not offered to be.
+    #[error("the hold {id} is not signed again: {}", .why.words())]
+    NotSignedAgain {
+        id: RecordId,
+        why: crate::sign_again::NotOffered,
+    },
 }
 
 fn article(label: Label) -> String {
@@ -1375,6 +1394,35 @@ impl<S> State<'_, S> {
         Ok((record, local.stored()))
     }
 
+    /// The hold `id` names, signed again by the reviewer: a hold that says
+    /// what it says, signed with the reviewer's device. Refused when the
+    /// reviewer has no device, and when the hold is not offered to them
+    /// ([`crate::sign_again::not_offered`]).
+    fn signed_again(&self, id: RecordId) -> Result<Record, DecideError> {
+        let device = self
+            .reviewer
+            .device
+            .ok_or(Refusal::SignAgainUnsigned { id })?;
+        let hold = self
+            .existing
+            .iter()
+            .find(|record| record.label() == Label::Hold && record.id() == id)
+            .ok_or(Refusal::NoSuchHold { id })?;
+        if let Some(why) = crate::sign_again::not_offered(&self.existing, hold, device.signer()) {
+            return Err(Refusal::NotSignedAgain { id, why }.into());
+        }
+        self.record(Said {
+            target: hold.target().clone(),
+            view_hash: hold.view_hash(),
+            side: hold.side(),
+            label: Label::Hold,
+            comment: hold.comment().map(str::to_owned),
+            re: None,
+            ancestors: hold.ancestors().to_vec(),
+            tags: hold.tags().to_vec(),
+        })
+    }
+
     /// A record about `hold`, of `label`: it carries the target, the view
     /// hash and the side of the hold, and where the hold stood.
     fn about(
@@ -1500,6 +1548,7 @@ pub fn apply<S: Storage>(
             state.reattachment(hold, to, comment, expected)?
         }
         Operation::Raise(_) => return Err(DecideError::Raise(RaiseError::NeedsProject)),
+        Operation::SignAgain { hold } => (Vec::new(), vec![state.signed_again(hold)?]),
         Operation::Register => {
             let (views, written) = state.registrations()?;
             if written.is_empty() {

@@ -65,8 +65,8 @@ pub enum Command {
         #[arg(long, value_name = "COMMIT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         since: Option<String>,
     },
-    /// Review the targets: list the queue, walk it interactively, or
-    /// record one decision on one target.
+    /// Review the targets: list the queue, walk it interactively, record
+    /// one decision on one target, or sign unsigned holds again.
     #[command(group = ArgGroup::new("decision").args([
         "accept", "resolved", "hold", "abstain", "dismiss", "release", "reattach",
     ]))]
@@ -88,6 +88,12 @@ pub enum Command {
         /// only those that still take a decision.
         #[arg(long, conflicts_with_all = ["list", "target", "decision", "on", "to", "comment"])]
         all: bool,
+        /// Offer each unsigned hold that no signed release refers to, one at
+        /// a time, to be signed again: a signed hold that says the same is
+        /// appended under the reviewer of the certificate on this device,
+        /// which this needs, and the unsigned one is left as it is.
+        #[arg(long, conflicts_with_all = ["list", "all", "tags", "target", "decision", "on", "to", "comment"])]
+        sign_holds: bool,
         /// List and walk only the targets that carry this tag and the holds
         /// recorded on nodes that carried it; several are needed together.
         /// What remains to review stays that of the whole argument.

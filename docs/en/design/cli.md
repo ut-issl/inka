@@ -307,6 +307,7 @@ A key means one thing wherever it is offered.
 | Answer defeater | `answer [d]efeater` | `d` |
 | Turn into defeater | `[t]urn into defeater` | `t` |
 | Dismiss | `d[i]smiss` | `i` |
+| Sign hold again | `si[g]n` | `g` |
 | (go on) | `[s]kip` | `s` |
 | (end the session) | `[q]uit` | `q` |
 
@@ -320,6 +321,7 @@ A key means one thing wherever it is offered.
 | A con-side bind whose evidence is not there | `place [h]old`, `a[b]stain`, `d[i]smiss`, `answer [d]efeater` |
 | A hold in force on the node | `re[l]ease hold`, `a[b]stain`, `[t]urn into defeater` |
 | A target the reviewer has judged as it reads | `[c]hange decision`, and `raise [d]efeater` or `answer [d]efeater` |
+| An unsigned hold, with `--sign-holds` | `si[g]n  [s]kip  [q]uit` |
 
 For a bind whose evidence is not there, the row of its side for such a bind takes the place of the row of its
 side for any other node. The rows that are not about a node's side apply as they do to any node: a bind the
@@ -430,6 +432,71 @@ Change decision offers the words of the bind's row.
   walked next, before the targets that were to follow. The walk writes no defeater that is blocked from the
   start, since it offers no deadline that has passed. The core takes such a deadline when it is asked
   for one — the phase is one of the project's — and that defeater is then blocked and is no target.
+
+## Signing holds again
+
+`inka review --sign-holds` offers the unsigned holds one at a time, for the person with the certificate on the
+device to take over as signed ones (`spec.md`, Identity, Signing again). A record it writes has the `frontend`
+value `review`.
+
+- It signs with the certificate on the device (Signing), and with nothing else. Without a valid one it is an
+  error before the project is read, and nothing is written:
+  `` error: --sign-holds signs with the certificate on this device, and there is none; nothing is written;
+  `inka auth` gets a certificate ``. A certificate that cannot be used is said with the reason in place of
+  `there is none`, as in `and it cannot sign: the certificate expired at 2026-12-08T00:00:00Z`. `--as` may only
+  repeat the certificate's name, as anywhere else; another name is refused with the error of Signing.
+- It takes `--as` and `--path` and no other flag of `inka review`: `--list`, `--all`, `--tag` and the flag of a
+  decision are a usage error with it.
+- It asks on a terminal only, as the walk does: from a pipe it is refused and writes nothing. It registers and
+  covers nothing when it starts: it writes the holds that are chosen and nothing else.
+- It offers each unsigned hold that no effective release refers to. With no policy, a release is effective when
+  it is signed: an unsigned release does not settle a hold here, even though unsigned records count. A hold
+  the signer has signed again already — a signed hold of the same reviewer, the same reviewer name, provider
+  and account, with the same six fields below — is not offered to them again; to another reviewer it is.
+  Accepts, resolveds, dismissals, releases and abstains are never offered. The holds come in the order of the
+  store: file by file, each in the order of its lines.
+- It says once, before the first hold, that signing takes the hold on as the signer's own judgement:
+  `Signing a hold takes it on as your own judgement, as ✓ Iwata Taro <iwata>: the name an unsigned hold was
+  recorded under cannot be verified.`
+- Each hold is shown under a ruled line with its place among those offered, then its identifier and what it
+  was placed on, the name it was recorded under in the words of every front end, its comment, and the stored
+  local view it was placed on:
+
+  ```text
+  ── [1/2] Unsigned hold ──────────────────────────────────────
+    sha256:8375… on fiat:leaf
+    recorded by ? sato on the command line
+    comment: not given yet
+    the local view it was placed on, as records/views/4205….json holds it:
+      ╭────────────────╮
+      │ taken as given │
+      ╰────────────────╯
+
+  si[g]n  [s]kip  [q]uit >
+  ```
+
+- The view is the one in the file the hold names by its view hash, `records/views/<hash>.json`, and not the
+  text the node has now. Its description is in a frame, under the comment on the block; then `until:` and
+  `promote:`, the entries of `supporters:` and `defeaters:`, each in a frame of its own under its comment, and
+  the interface hash of a bind or the reference of evidence that is not imported. When the file is not there,
+  that is said, and the hold can be signed all the same:
+  `the local view it was placed on is not stored: records/views/<hash>.json is not there`.
+- It takes `si[g]n`, `[s]kip` or `[q]uit`. `s` is skip wherever it is offered, so signing takes `g`.
+- Sign appends one hold, signed under the certificate's reviewer, with the same `target`, `view_hash`, `side`,
+  `comment`, `ancestors` and `tags` as the unsigned one, through the same conditional write as any decision,
+  and prints `recorded hold of fiat:leaf in records/iwata.jsonl`. Every line that was there is left as it was,
+  the unsigned hold among them, and no stored view is written. The unsigned hold stays in force, and is
+  released on its own.
+- A hold that is skipped is not offered again in the session; the next session offers it again. Quit ends the
+  session.
+- When the records have changed since the hold was shown — a signed release of it landed, say — nothing is
+  written, that is said, and what is offered is shown as the records read now. That is not a failure. Any
+  other refusal is an error, and the session goes on with the next hold.
+- When no hold is left to offer, the session ends with how many were signed and how many unsigned holds are
+  still offered, the skipped ones: `holds signed: 1; no unsigned hold is left to sign`, or
+  `holds signed: 0; 2 unsigned holds are left to sign`. Quit ends with the same line. With nothing to offer
+  from the start it says `no unsigned hold to sign`. It exits with 0 unless a hold that was chosen was not
+  recorded. A session started again does not offer the holds it signed.
 
 ## Holds in force
 
