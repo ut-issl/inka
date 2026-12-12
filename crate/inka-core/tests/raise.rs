@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 use inka_core::argument::load_argument_with;
 use inka_core::format::format_source;
 use inka_core::graph::Side;
+use inka_core::identity::test_issuer::{self, Grant};
+use inka_core::identity::{Device, Issuers, Provider};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
 use inka_core::records::StoreError;
@@ -101,6 +103,18 @@ fn raise(
     raise: &Raise,
     second: u32,
 ) -> Result<Vec<Record>, DecideError> {
+    raise_signed(storage, approver, None, expected, raise, second)
+}
+
+/// As [`raise`], signing every record with `device` when one is given.
+fn raise_signed(
+    storage: &InMemory,
+    approver: &str,
+    device: Option<&Device>,
+    expected: impl Into<Expected>,
+    raise: &Raise,
+    second: u32,
+) -> Result<Vec<Record>, DecideError> {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
@@ -111,7 +125,7 @@ fn raise(
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
-        device: None,
+        device,
     };
     let written = review::apply(
         &reviewer,
@@ -755,4 +769,61 @@ fn a_deadline_is_not_written_with_a_phase_name_the_grammar_does_not_take() {
         "the defeater is not written: `until:` cannot be written with the phase name `phase three`"
     );
     assert_eq!(everything(&storage), before);
+}
+
+#[test]
+fn a_hold_turned_into_a_defeater_by_a_signed_session_is_signed_throughout() {
+    // Arrange: bob holds the leaf; carol signs with her device.
+    let storage = project(2, ARGUMENT);
+    let held = hold(&storage, "bob", "leaf", "nothing shows that it is given", 1);
+    let key = test_issuer::device_key(7);
+    let certificate = Grant {
+        reviewer: "carol",
+        provider: Provider::GitHub,
+        account: "1003",
+        display_name: "Carol",
+        valid_after: 0,
+        valid_before: u64::MAX,
+    }
+    .issue(key.public_key(), &test_issuer::current());
+    let device = Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs");
+
+    // Act
+    let written = raise_signed(
+        &storage,
+        "carol",
+        Some(&device),
+        None,
+        &Raise {
+            from_hold: Some(held.id()),
+            ..defeater("leaf", "leaf_is_assumed", "nothing shows that it is given")
+        },
+        2,
+    )
+    .expect("the defeater is written");
+
+    // Assert: the hold on the defeater and the release of bob's hold are
+    // both carol's, signed, as written and as read back.
+    assert_eq!(
+        written.iter().map(Record::label).collect::<Vec<_>>(),
+        [Label::Hold, Label::Release]
+    );
+    let own = |record: &Record| {
+        record
+            .signer()
+            .is_some_and(|signer| signer.same_reviewer(device.signer()))
+    };
+    assert!(written.iter().all(own));
+    let read = records::load_dir_to_record_with(
+        &Path::new(PROJECT).join(records::RECORDS_DIR),
+        &storage,
+        Issuers::shipped(),
+    )
+    .expect("the store reads");
+    let carol: Vec<&Record> = read
+        .iter()
+        .filter(|record| record.approver() == "carol")
+        .collect();
+    assert_eq!(carol.len(), 2);
+    assert!(carol.into_iter().all(own));
 }
