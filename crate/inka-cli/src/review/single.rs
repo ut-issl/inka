@@ -92,8 +92,13 @@ pub(super) fn run(
     session: &mut Session<'_>,
 ) -> Result<Vec<String>, String> {
     let format = argument.view.format;
-    core_review::check_store(context.records_dir, format, context.storage)
-        .map_err(|error| error.to_string())?;
+    core_review::check_store(
+        context.records_dir,
+        format,
+        context.storage,
+        context.issuers,
+    )
+    .map_err(|error| error.to_string())?;
     let operation = operation_of(context, argument, decision)?;
     // Where a hold about to be released is in force, read before it ends.
     let (released, released_on) = match &operation {
@@ -247,8 +252,13 @@ fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<Rec
             sanitize(named)
         ));
     }
-    let recorded = records::load_with(context.records_dir, format, context.storage)
-        .map_err(|error| error.to_string())?;
+    let recorded = records::load_with(
+        context.records_dir,
+        format,
+        context.storage,
+        context.issuers,
+    )
+    .map_err(|error| error.to_string())?;
     let Records::V2(recorded) = recorded;
     let holds: Vec<Named> = recorded
         .iter()
@@ -309,6 +319,7 @@ fn in_force_on(context: &Reviewer<'_>, argument: &Argument, id: RecordId) -> Vec
         context.records_dir,
         context.storage,
         Some(context.approver),
+        context.issuers,
     )
     .map(|page| {
         page.snapshot
@@ -359,7 +370,13 @@ fn remaining_holds(
         return Vec::new();
     };
     let store = records::store_dir(project_dir, argument.view.format);
-    let Ok(page) = core_review::page(&argument, &store, &storage, Some(approver)) else {
+    let Ok(page) = core_review::page(
+        &argument,
+        &store,
+        &storage,
+        Some(approver),
+        inka_core::identity::Issuers::shipped(),
+    ) else {
         return Vec::new();
     };
     let mut lines = remaining_on(&page.snapshot.nodes, released_on);

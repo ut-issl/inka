@@ -348,14 +348,20 @@ pub fn register(
         })?;
     let format = argument.view.format;
     let store = records::store_dir(project_dir, format);
-    core_review::check_store(&store, format, &storage)
-        .map_err(|error| before(error.to_string()))?;
+    core_review::check_store(
+        &store,
+        format,
+        &storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .map_err(|error| before(error.to_string()))?;
     let reviewer = Reviewer {
         storage: &storage,
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
         frontend,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
     let file = format!(
         "{}/{}.jsonl",
@@ -440,7 +446,7 @@ pub fn uncovered(project_dir: &Path) -> Result<Vec<Uncovered>, String> {
     };
     let format = argument.view.format;
     let store = records::store_dir(project_dir, format);
-    match records::load(&store, format) {
+    match records::load(&store, format, inka_core::identity::Issuers::shipped()) {
         Ok(Records::V2(recorded)) => {
             Ok(
                 core_review::uncovered(&argument.view, &argument.evidence, &recorded)
@@ -502,7 +508,11 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
         return Ok(Vec::new());
     };
     let format = argument.view.format;
-    match records::load(&records::store_dir(project_dir, format), format) {
+    match records::load(
+        &records::store_dir(project_dir, format),
+        format,
+        inka_core::identity::Issuers::shipped(),
+    ) {
         Ok(Records::V2(recorded)) => Ok(core_review::unregistered(
             &argument.view,
             &argument.evidence,

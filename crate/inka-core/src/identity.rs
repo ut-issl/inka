@@ -1,0 +1,1254 @@
+//! Signed records: who signed one, and whether its signature holds.
+//!
+//! A signed record carries three fields (`spec.md` → *Records (v2)* and
+//! *Identity*):
+//!
+//! - `cert`, an OpenSSH user certificate of an ed25519 key, as a public-key
+//!   line without a comment (`ssh-ed25519-cert-v01@openssh.com AAAA…`). Its
+//!   one principal is the reviewer name, its key id is
+//!   `<provider>:<account number>` (`github:12345`), its extension
+//!   [`DISPLAY_NAME_EXTENSION`] holds the display name, its `valid after`
+//!   and `valid before` are its validity, and its signature key is the key of
+//!   the issuer.
+//! - `key_id`, the SHA-256 fingerprint of the certified key, as OpenSSH
+//!   spells it (`SHA256:<base64>`).
+//! - `sig`, an sshsig of the record's canonical bytes under the namespace
+//!   [`NAMESPACE`], by the certified key: the binary blob in base64, on one
+//!   line.
+//!
+//! The issuer keys a record is verified under are an argument, [`Issuers`],
+//! never read from anywhere else: inka passes the keys it ships
+//! ([`Issuers::shipped`]). Verifying reads no clock and makes no request: the
+//! record's own `timestamp` is what is held against the certificate's
+//! validity.
+
+use std::fmt;
+use std::sync::LazyLock;
+
+use ssh_key::certificate::CertType;
+use ssh_key::encoding::base64::{Base64, Encoding};
+use ssh_key::encoding::{Decode, Decoder, Encode};
+use ssh_key::{Algorithm, Certificate, Fingerprint, HashAlg, PrivateKey, PublicKey, SshSig};
+
+use crate::record::v2::{Record, RecordError, RecordFields, Signature, same_name};
+
+/// The sshsig namespace of a record's signature, so that a signature the
+/// same key made for another purpose — a git commit, say — is not the
+/// signature of a record.
+pub const NAMESPACE: &str = "record@inka-project.org";
+
+/// The certificate extension that holds the display name of the reviewer.
+pub const DISPLAY_NAME_EXTENSION: &str = "display-name@inka-project.org";
+
+/// The issuer keys inka ships, one OpenSSH public-key line each: the file
+/// `issuer-keys` beside this crate's manifest.
+const SHIPPED: &str = include_str!("../issuer-keys");
+
+/// The issuer keys a certificate is trusted under.
+///
+/// Past keys belong here too: a record signed under a certificate from a key
+/// that has since been replaced still verifies.
+#[derive(Debug, Clone, Default)]
+pub struct Issuers {
+    keys: Vec<PublicKey>,
+}
+
+impl Issuers {
+    /// No issuer key: every signed record fails to verify.
+    #[must_use]
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// The keys given.
+    #[must_use]
+    pub fn new(keys: impl IntoIterator<Item = PublicKey>) -> Self {
+        Self {
+            keys: keys.into_iter().collect(),
+        }
+    }
+
+    /// The keys in `text`, one OpenSSH public-key line each; blank lines and
+    /// lines starting with `#` are passed over.
+    ///
+    /// # Errors
+    ///
+    /// Returns an [`InvalidIssuerKey`] naming the first line that is not a
+    /// public key.
+    pub fn parse(text: &str) -> Result<Self, InvalidIssuerKey> {
+        let mut keys = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            let line = line.trim();
+            if line.is_empty() || line.starts_with('#') {
+                continue;
+            }
+            let key = PublicKey::from_openssh(line).map_err(|error| InvalidIssuerKey {
+                line: index + 1,
+                message: error.to_string(),
+            })?;
+            keys.push(key);
+        }
+        Ok(Self { keys })
+    }
+
+    /// The issuer keys inka ships: those of the file `issuer-keys` of this
+    /// crate, compiled in, read once. Built with the feature `test-issuer`,
+    /// which only tests enable, the keys of `test_issuer` are trusted too.
+    ///
+    /// Nothing in this crate reads them by itself: a caller passes them, or
+    /// other keys, to what loads records.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the shipped file does not parse, which a test rules out.
+    #[must_use]
+    pub fn shipped() -> &'static Self {
+        static SHIPPED_ISSUERS: LazyLock<Issuers> = LazyLock::new(|| {
+            #[cfg_attr(not(feature = "test-issuer"), allow(unused_mut))]
+            let mut issuers = Issuers::parse(SHIPPED).expect("the shipped issuer keys parse");
+            #[cfg(feature = "test-issuer")]
+            issuers.keys.extend(test_issuer::issuers().keys);
+            issuers
+        });
+        &SHIPPED_ISSUERS
+    }
+
+    /// The keys, in the order given.
+    #[must_use]
+    pub fn keys(&self) -> &[PublicKey] {
+        &self.keys
+    }
+
+    fn fingerprints(&self) -> Vec<Fingerprint> {
+        self.keys
+            .iter()
+            .map(|key| key.fingerprint(HashAlg::Sha256))
+            .collect()
+    }
+}
+
+/// A line of a list of issuer keys that is not an OpenSSH public key.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("line {line} is not an OpenSSH public key: {message}")]
+pub struct InvalidIssuerKey {
+    pub line: usize,
+    pub message: String,
+}
+
+/// The provider of the account a certificate was issued for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Provider {
+    GitHub,
+    Google,
+}
+
+impl Provider {
+    /// The provider's one spelling in a certificate's key id.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Provider::GitHub => "github",
+            Provider::Google => "google",
+        }
+    }
+
+    fn from_name(name: &str) -> Option<Self> {
+        match name {
+            "github" => Some(Provider::GitHub),
+            "google" => Some(Provider::Google),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Provider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
+/// Who signed a record, as its verified certificate says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Signer {
+    provider: Provider,
+    account: String,
+    reviewer: String,
+    display_name: String,
+}
+
+impl Signer {
+    /// The provider of the account.
+    #[must_use]
+    pub fn provider(&self) -> Provider {
+        self.provider
+    }
+
+    /// The account's unchanging number at the provider, in decimal digits.
+    #[must_use]
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    /// The reviewer name: the certificate's principal, which is the record's
+    /// `approver`.
+    #[must_use]
+    pub fn reviewer(&self) -> &str {
+        &self.reviewer
+    }
+
+    /// The display name: a label, which plays no part in whose a record is.
+    #[must_use]
+    pub fn display_name(&self) -> &str {
+        &self.display_name
+    }
+
+    /// Whether `self` and `other` are one reviewer: the reviewer name, the
+    /// provider and the account number are all equal. A name is compared as
+    /// every approver name is ([`same_name`]).
+    #[must_use]
+    pub fn same_reviewer(&self, other: &Signer) -> bool {
+        self.provider == other.provider
+            && self.account == other.account
+            && same_name(&self.reviewer, &other.reviewer)
+    }
+}
+
+/// Why the signature of a record does not verify.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SignatureError {
+    #[error("`cert` is not an OpenSSH certificate line: {0}")]
+    UnreadableCertificate(String),
+    #[error("`cert` carries a comment; a certificate is stored without one")]
+    CertificateComment,
+    #[error("the certificate is of a {0} key; a record is signed with an ed25519 key")]
+    NotEd25519(String),
+    #[error("the certificate is a host certificate; a record is signed under a user certificate")]
+    NotUserCertificate,
+    #[error("the certificate has the critical option `{0}`, which inka does not know")]
+    UnknownCriticalOption(String),
+    #[error("the certificate does not verify under any of the issuer keys inka trusts")]
+    UntrustedCertificate,
+    #[error(
+        "the record's timestamp {0} cannot be held against the certificate's validity: it is \
+         not an instant inka can compare"
+    )]
+    UnreadableTimestamp(String),
+    #[error(
+        "the record's timestamp {timestamp} lies outside the certificate's validity, \
+         {valid_after} to {valid_before}"
+    )]
+    OutsideValidity {
+        timestamp: String,
+        valid_after: String,
+        valid_before: String,
+    },
+    #[error("the certificate names {0} reviewers; it names one")]
+    Principals(usize),
+    #[error("the certificate names the reviewer `{certified}`, not `{approver}`")]
+    AnotherReviewer { certified: String, approver: String },
+    #[error(
+        "the certificate's key id `{0}` is not `<provider>:<account number>`, with the provider \
+         `github` or `google`"
+    )]
+    InvalidKeyId(String),
+    #[error("the certificate has no extension `{DISPLAY_NAME_EXTENSION}`")]
+    MissingDisplayName,
+    #[error("`key_id` is `{key_id}`, but the certificate certifies the key {fingerprint}")]
+    KeyIdMismatch { key_id: String, fingerprint: String },
+    #[error("`sig` is not an sshsig blob in base64: {0}")]
+    UnreadableSignature(String),
+    #[error("`sig` is a signature for `{0}`, not for `{NAMESPACE}`")]
+    Namespace(String),
+    #[error("`sig` is made by another key than the one the certificate certifies")]
+    SignatureKey,
+    #[error("the signature does not match the record")]
+    Mismatch,
+}
+
+/// Verifies the signature of `record` under `issuers`, and says who signed
+/// it: `None` for an unsigned record.
+///
+/// A signed record verifies when all of these hold:
+///
+/// - `cert` is an OpenSSH user certificate of an ed25519 key, stored without
+///   a comment, with no critical option;
+/// - it verifies under one of `issuers`;
+/// - the record's `timestamp` is an instant that can be compared, and lies
+///   within its validity, `valid after` included and `valid before` not;
+/// - its one principal is the record's `approver`, its key id is
+///   `<provider>:<account number>` with the provider `github` or `google`,
+///   and it has the extension [`DISPLAY_NAME_EXTENSION`];
+/// - `key_id` is the SHA-256 fingerprint of the certified key;
+/// - `sig` is an sshsig of the record's canonical bytes, under
+///   [`NAMESPACE`], by the certified key.
+///
+/// No clock is read and no request is made.
+///
+/// # Errors
+///
+/// Returns the first [`SignatureError`] found, in the order above.
+pub fn verify(record: &Record, issuers: &Issuers) -> Result<Option<Signer>, SignatureError> {
+    let Some(signature) = record.signature() else {
+        return Ok(None);
+    };
+    let certificate = Certificate::from_openssh(&signature.cert)
+        .map_err(|error| SignatureError::UnreadableCertificate(error.to_string()))?;
+    if !certificate.comment().is_empty() {
+        return Err(SignatureError::CertificateComment);
+    }
+    if certificate.algorithm() != Algorithm::Ed25519 {
+        return Err(SignatureError::NotEd25519(
+            certificate.algorithm().as_str().to_owned(),
+        ));
+    }
+    if certificate.cert_type() != CertType::User {
+        return Err(SignatureError::NotUserCertificate);
+    }
+    if let Some(option) = certificate.critical_options().keys().next() {
+        return Err(SignatureError::UnknownCriticalOption(option.clone()));
+    }
+
+    // The issuer first: what a certificate says counts for nothing unless an
+    // issuer said it. `validate_at` also holds the instant it is given
+    // against the validity, which `valid after` itself always passes when
+    // the validity is not empty; the record's own timestamp is checked
+    // next, on its own, so each failure says which it is.
+    let valid_after = certificate.valid_after();
+    let valid_before = certificate.valid_before();
+    if valid_after < valid_before
+        && certificate
+            .validate_at(valid_after, &issuers.fingerprints())
+            .is_err()
+    {
+        return Err(SignatureError::UntrustedCertificate);
+    }
+    // A record's timestamp need not be one jiff reads: it may have more
+    // digits of a second than jiff keeps, or lie past jiff's last instant.
+    // Such a record is unsigned or refused here, never placed in a validity.
+    let instant = record
+        .timestamp()
+        .as_str()
+        .parse::<jiff::Timestamp>()
+        .map_err(|_| SignatureError::UnreadableTimestamp(record.timestamp().to_string()))?;
+    // One before 1970 lies before every validity, its fraction included:
+    // the whole seconds of `1969-12-31T23:59:59.5Z` are 0, which is not
+    // where it lies. From 1970 on, its whole seconds are within the validity
+    // exactly when it is, since the bounds are whole seconds.
+    let within = instant >= jiff::Timestamp::UNIX_EPOCH
+        && u64::try_from(instant.as_second())
+            .is_ok_and(|second| valid_after <= second && second < valid_before);
+    if !within {
+        return Err(SignatureError::OutsideValidity {
+            timestamp: record.timestamp().to_string(),
+            valid_after: unix_time(valid_after),
+            valid_before: unix_time(valid_before),
+        });
+    }
+
+    let signer = signer(&certificate, record.approver())?;
+
+    let certified = PublicKey::new(certificate.public_key().clone(), "");
+    let fingerprint = certified.fingerprint(HashAlg::Sha256).to_string();
+    if signature.key_id != fingerprint {
+        return Err(SignatureError::KeyIdMismatch {
+            key_id: signature.key_id.clone(),
+            fingerprint,
+        });
+    }
+
+    let sig = decode_sig(&signature.sig)?;
+    if sig.namespace() != NAMESPACE {
+        return Err(SignatureError::Namespace(sig.namespace().to_owned()));
+    }
+    if sig.public_key() != certified.key_data() {
+        return Err(SignatureError::SignatureKey);
+    }
+    certified
+        .verify(NAMESPACE, &record.canonical_bytes(), &sig)
+        .map_err(|_| SignatureError::Mismatch)?;
+    Ok(Some(signer))
+}
+
+/// Who the certificate says signed a record under the name `approver`.
+fn signer(certificate: &Certificate, approver: &str) -> Result<Signer, SignatureError> {
+    let [reviewer] = certificate.valid_principals() else {
+        return Err(SignatureError::Principals(
+            certificate.valid_principals().len(),
+        ));
+    };
+    if reviewer != approver {
+        return Err(SignatureError::AnotherReviewer {
+            certified: reviewer.clone(),
+            approver: approver.to_owned(),
+        });
+    }
+    let key_id = certificate.key_id();
+    let (provider, account) = key_id
+        .split_once(':')
+        .and_then(|(provider, account)| {
+            let provider = Provider::from_name(provider)?;
+            let digits = !account.is_empty() && account.bytes().all(|byte| byte.is_ascii_digit());
+            digits.then(|| (provider, account.to_owned()))
+        })
+        .ok_or_else(|| SignatureError::InvalidKeyId(key_id.to_owned()))?;
+    let display_name = certificate
+        .extensions()
+        .get(DISPLAY_NAME_EXTENSION)
+        .ok_or(SignatureError::MissingDisplayName)?
+        .clone();
+    Ok(Signer {
+        provider,
+        account,
+        reviewer: reviewer.clone(),
+        display_name,
+    })
+}
+
+/// The sshsig blob that `sig` holds in base64.
+fn decode_sig(sig: &str) -> Result<SshSig, SignatureError> {
+    let unreadable =
+        |error: &dyn fmt::Display| SignatureError::UnreadableSignature(error.to_string());
+    let bytes = Base64::decode_vec(sig).map_err(|error| unreadable(&error))?;
+    let mut decoder = Decoder::from_bytes(&bytes).map_err(|error| unreadable(&error))?;
+    let sshsig = SshSig::decode(&mut decoder).map_err(|error| unreadable(&error))?;
+    decoder.finish(sshsig).map_err(|error| unreadable(&error))
+}
+
+/// A Unix time as an RFC3339 UTC instant, or the number when it is out of
+/// that range (`valid before` is often "forever").
+fn unix_time(seconds: u64) -> String {
+    i64::try_from(seconds)
+        .ok()
+        .and_then(|seconds| jiff::Timestamp::from_second(seconds).ok())
+        .map_or_else(|| seconds.to_string(), |instant| instant.to_string())
+}
+
+/// Why a record cannot be signed.
+#[derive(Debug, thiserror::Error)]
+pub enum SignError {
+    #[error("the signing key is not an ed25519 key")]
+    NotEd25519,
+    #[error("the certificate certifies another key than the signing key")]
+    AnotherKey,
+    #[error("the certificate cannot be written as a line: {0}")]
+    Certificate(String),
+    #[error("signing failed: {0}")]
+    Signing(String),
+    #[error(transparent)]
+    Record(#[from] RecordError),
+}
+
+/// Signs the record `fields` describe with `key`, under `certificate`, its
+/// certificate: the record with `key_id`, `sig` and `cert` filled in as
+/// [`verify`] reads them. A signature the fields carry is replaced.
+///
+/// The record is not verified: whether `certificate` holds under an issuer
+/// key, names the record's approver and covers its timestamp is for
+/// [`Record::verified`] to say.
+///
+/// # Errors
+///
+/// Returns [`SignError::NotEd25519`] when `key` is not an ed25519 key,
+/// [`SignError::AnotherKey`] when `certificate` does not certify it, and
+/// [`SignError::Record`] when the fields do not make a record.
+pub fn sign(
+    fields: RecordFields,
+    key: &PrivateKey,
+    certificate: &Certificate,
+) -> Result<Record, SignError> {
+    if key.algorithm() != Algorithm::Ed25519 {
+        return Err(SignError::NotEd25519);
+    }
+    if certificate.public_key() != key.public_key().key_data() {
+        return Err(SignError::AnotherKey);
+    }
+    let key_id = key.fingerprint(HashAlg::Sha256).to_string();
+    let mut cert = certificate.clone();
+    cert.set_comment("");
+    let cert = cert
+        .to_openssh()
+        .map_err(|error| SignError::Certificate(error.to_string()))?;
+    // The canonical bytes leave `sig` and `cert` out, so they are those of
+    // the record with any value in their place.
+    let unsigned = Record::new(RecordFields {
+        signature: Some(Signature {
+            key_id: key_id.clone(),
+            sig: "-".to_owned(),
+            cert: cert.clone(),
+        }),
+        ..fields.clone()
+    })?;
+    let sig = key
+        .sign(NAMESPACE, HashAlg::Sha512, &unsigned.canonical_bytes())
+        .map_err(|error| SignError::Signing(error.to_string()))?;
+    let sig = sig
+        .encode_vec()
+        .map_err(|error| SignError::Signing(error.to_string()))?;
+    Ok(Record::new(RecordFields {
+        signature: Some(Signature {
+            key_id,
+            sig: Base64::encode_string(&sig),
+            cert,
+        }),
+        ..fields
+    })?)
+}
+
+/// Issuer keys and certificates for tests, which no released inka trusts.
+///
+/// Built with the feature `test-issuer` — which only tests enable — or for
+/// this crate's own unit tests. The private keys are public on purpose:
+/// anyone can issue a certificate under them, so nothing signed under them
+/// means anything outside a test.
+#[cfg(any(test, feature = "test-issuer"))]
+pub mod test_issuer {
+    use ssh_key::certificate::{Builder, CertType};
+    use ssh_key::private::Ed25519Keypair;
+    use ssh_key::{Certificate, PrivateKey, PublicKey};
+
+    use super::{DISPLAY_NAME_EXTENSION, Issuers, Provider, sign};
+    use crate::record::v2::{Record, RecordFields};
+
+    /// The seeds of the test issuer keys: an earlier one and the one that
+    /// replaced it, so a test can tell that a record certified under a
+    /// replaced key still verifies.
+    const SEEDS: [[u8; 32]; 2] = [[0x15; 32], [0x16; 32]];
+
+    /// The earlier test issuer key.
+    #[must_use]
+    pub fn earlier() -> PrivateKey {
+        key(SEEDS[0])
+    }
+
+    /// The test issuer key that replaced [`earlier`].
+    #[must_use]
+    pub fn current() -> PrivateKey {
+        key(SEEDS[1])
+    }
+
+    /// Both test issuer keys, as trusted.
+    #[must_use]
+    pub fn issuers() -> Issuers {
+        Issuers::new([earlier(), current()].map(|key| key.public_key().clone()))
+    }
+
+    /// An ed25519 key made from `seed`: a device key of a test.
+    #[must_use]
+    pub fn device_key(seed: u8) -> PrivateKey {
+        key([seed; 32])
+    }
+
+    fn key(seed: [u8; 32]) -> PrivateKey {
+        PrivateKey::from(Ed25519Keypair::from_seed(&seed))
+    }
+
+    /// What a test certificate states.
+    #[derive(Debug, Clone)]
+    pub struct Grant<'a> {
+        pub reviewer: &'a str,
+        pub provider: Provider,
+        pub account: &'a str,
+        pub display_name: &'a str,
+        /// Unix seconds.
+        pub valid_after: u64,
+        /// Unix seconds.
+        pub valid_before: u64,
+    }
+
+    impl Grant<'_> {
+        /// A builder of the certificate of `device` this grant states, to be
+        /// changed before it is signed.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the validity ends before it starts.
+        #[must_use]
+        pub fn builder(&self, device: &PublicKey) -> Builder {
+            let mut builder = Builder::new(
+                [0; 16],
+                device.key_data().clone(),
+                self.valid_after,
+                self.valid_before,
+            )
+            .expect("a validity that does not end before it starts");
+            builder
+                .cert_type(CertType::User)
+                .and_then(|builder| {
+                    builder.key_id(format!("{}:{}", self.provider.name(), self.account))
+                })
+                .and_then(|builder| builder.valid_principal(self.reviewer))
+                .and_then(|builder| builder.extension(DISPLAY_NAME_EXTENSION, self.display_name))
+                .expect("the fields of a test certificate");
+            builder
+        }
+
+        /// The certificate of `device` this grant states, issued under
+        /// `issuer`.
+        ///
+        /// # Panics
+        ///
+        /// Panics if the certificate cannot be signed.
+        #[must_use]
+        pub fn issue(&self, device: &PublicKey, issuer: &PrivateKey) -> Certificate {
+            self.builder(device)
+                .sign(issuer)
+                .expect("a test certificate signs")
+        }
+    }
+
+    /// The record `fields` describe, signed with the device key
+    /// `device_key(device)` of the GitHub account `account`, under a
+    /// certificate the [`current`] test issuer key gave it for the reviewer
+    /// the fields name, valid at any time; verified under [`issuers`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if the fields do not make a record.
+    #[must_use]
+    pub fn signed(fields: RecordFields, account: &str, device: u8) -> Record {
+        let key = device_key(device);
+        let certificate = Grant {
+            reviewer: &fields.approver,
+            provider: Provider::GitHub,
+            account,
+            display_name: &fields.approver,
+            valid_after: 0,
+            valid_before: u64::MAX,
+        }
+        .issue(key.public_key(), &current());
+        sign(fields, &key, &certificate)
+            .expect("the fields make a record")
+            .verified(&issuers())
+            .expect("a record signed under a test issuer key verifies")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use ssh_key::certificate::{Builder, CertType};
+    use ssh_key::encoding::Encode;
+    use ssh_key::encoding::base64::{Base64, Encoding};
+    use ssh_key::{Certificate, HashAlg, PrivateKey};
+
+    use super::test_issuer::{self, Grant, device_key};
+    use super::{
+        DISPLAY_NAME_EXTENSION, Issuers, NAMESPACE, Provider, SHIPPED, SignError, SignatureError,
+        sign, verify,
+    };
+    use crate::graph::Side;
+    use crate::record::Target;
+    use crate::record::v2::{Frontend, Label, Record, RecordFields, Signature};
+    use crate::view::Mode;
+
+    /// 2026-12-07T08:30:00Z, the timestamp of [`fields`].
+    const AT: u64 = 1_796_632_200;
+
+    /// The fields of an unsigned accept by `iwata` at [`AT`].
+    fn fields() -> RecordFields {
+        RecordFields {
+            target: Target::new(Mode::Fiat, "mass_margin").expect("a valid target"),
+            view_hash: "sha256:46cfe84b61664b78e7a65838113d1969e348a105508d33931c5aacf59dcbff29"
+                .parse()
+                .expect("a valid digest"),
+            side: Side::Pro,
+            label: Label::Accept,
+            comment: None,
+            re: None,
+            ancestors: vec![["root".to_owned(), "mass_margin".to_owned()]],
+            tags: Vec::new(),
+            approver: "iwata".to_owned(),
+            timestamp: "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
+            phase: "M3".to_owned(),
+            until: None,
+            policy_hash: None,
+            frontend: Frontend::Review,
+            signature: None,
+        }
+    }
+
+    /// The grant of a certificate to `iwata`, of the GitHub account 1001,
+    /// valid for a day either side of [`AT`].
+    fn grant() -> Grant<'static> {
+        Grant {
+            reviewer: "iwata",
+            provider: Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: AT - 86_400,
+            valid_before: AT + 86_400,
+        }
+    }
+
+    fn key() -> PrivateKey {
+        device_key(1)
+    }
+
+    /// A certificate builder for the device key with the validity around
+    /// [`AT`] and nothing else set.
+    fn bare_builder() -> Builder {
+        Builder::new(
+            [0; 16],
+            key().public_key().key_data().clone(),
+            AT - 1,
+            AT + 1,
+        )
+        .expect("a builder")
+    }
+
+    /// The record of [`fields`] signed under `certificate`.
+    fn signed_under(certificate: &Certificate) -> Record {
+        sign(fields(), &key(), certificate).expect("the record signs")
+    }
+
+    /// The record of [`fields`] signed under a certificate built from
+    /// `builder` and issued under the current test issuer key.
+    fn signed_by(builder: Builder) -> Record {
+        signed_under(&builder.sign(&test_issuer::current()).expect("signs"))
+    }
+
+    fn signed() -> Record {
+        signed_under(&grant().issue(key().public_key(), &test_issuer::current()))
+    }
+
+    /// `record` with its signature fields replaced by `change`.
+    fn with_signature(record: &Record, change: impl FnOnce(&mut Signature)) -> Record {
+        let mut signature = record.signature().cloned().expect("a signed record");
+        change(&mut signature);
+        Record::new(RecordFields {
+            signature: Some(signature),
+            ..fields()
+        })
+        .expect("a valid record")
+    }
+
+    fn error(record: &Record) -> SignatureError {
+        verify(record, &test_issuer::issuers()).expect_err("the signature does not verify")
+    }
+
+    #[test]
+    fn a_record_signed_under_a_certificate_of_a_trusted_issuer_verifies_and_says_who_signed() {
+        // Act
+        let signer = verify(&signed(), &test_issuer::issuers())
+            .expect("verifies")
+            .expect("a signer");
+
+        // Assert
+        assert_eq!(signer.provider(), Provider::GitHub);
+        assert_eq!(signer.account(), "1001");
+        assert_eq!(signer.reviewer(), "iwata");
+        assert_eq!(signer.display_name(), "Iwata Satoru");
+        let verified = signed()
+            .verified(&test_issuer::issuers())
+            .expect("verifies");
+        assert_eq!(verified.signer(), Some(&signer));
+    }
+
+    #[test]
+    fn an_unsigned_record_has_no_signer_and_nothing_to_verify() {
+        let record = Record::new(fields()).expect("a valid record");
+
+        assert_eq!(verify(&record, &Issuers::none()), Ok(None));
+        assert!(record.signer().is_none());
+    }
+
+    #[test]
+    fn the_fields_are_written_as_one_line_each_in_the_decided_encodings() {
+        // Act
+        let record = signed();
+        let signature = record.signature().expect("signed");
+
+        // Assert: the key's fingerprint as OpenSSH spells it.
+        assert_eq!(
+            signature.key_id,
+            key().fingerprint(HashAlg::Sha256).to_string()
+        );
+        assert!(signature.key_id.starts_with("SHA256:"));
+        // The certificate as a public-key line, without a comment.
+        let parts: Vec<&str> = signature.cert.split(' ').collect();
+        assert_eq!(parts.len(), 2, "{}", signature.cert);
+        assert_eq!(parts[0], "ssh-ed25519-cert-v01@openssh.com");
+        // The sshsig blob, in base64 on one line.
+        assert!(!signature.sig.contains(['\n', '\r', ' ']));
+        let blob = Base64::decode_vec(&signature.sig).expect("base64");
+        assert!(blob.starts_with(b"SSHSIG"));
+    }
+
+    #[test]
+    fn a_certificate_comment_is_left_out_of_the_record() {
+        // Arrange
+        let mut certificate = grant().issue(key().public_key(), &test_issuer::current());
+        certificate.set_comment("iwata@laptop");
+
+        // Act
+        let record = signed_under(&certificate);
+
+        // Assert
+        assert!(!record.signature().expect("signed").cert.contains("laptop"));
+        assert!(verify(&record, &test_issuer::issuers()).is_ok());
+    }
+
+    #[test]
+    fn a_certificate_from_an_issuer_key_since_replaced_still_verifies() {
+        // Arrange: certified under the earlier of the two test issuer keys.
+        let record = signed_under(&grant().issue(key().public_key(), &test_issuer::earlier()));
+
+        // Assert: trusted while the earlier key is among those trusted.
+        assert!(verify(&record, &test_issuer::issuers()).is_ok());
+        let current_only = Issuers::new([test_issuer::current().public_key().clone()]);
+        assert_eq!(
+            verify(&record, &current_only),
+            Err(SignatureError::UntrustedCertificate)
+        );
+    }
+
+    #[test]
+    fn a_certificate_of_an_issuer_not_trusted_does_not_verify() {
+        let stranger = device_key(0x77);
+        let record = signed_under(&grant().issue(key().public_key(), &stranger));
+
+        assert_eq!(error(&record), SignatureError::UntrustedCertificate);
+        assert_eq!(
+            verify(&signed(), &Issuers::none()),
+            Err(SignatureError::UntrustedCertificate)
+        );
+    }
+
+    #[test]
+    fn a_changed_record_does_not_match_its_signature() {
+        // Arrange: the same signature on a record with a comment added.
+        let original = signed();
+        let changed = Record::new(RecordFields {
+            comment: Some("added afterwards".to_owned()),
+            signature: original.signature().cloned(),
+            ..fields()
+        })
+        .expect("a valid record");
+
+        // Assert
+        assert_eq!(error(&changed), SignatureError::Mismatch);
+    }
+
+    #[test]
+    fn the_timestamp_lies_within_the_validity_from_valid_after_up_to_valid_before() {
+        let at = |valid_after: u64, valid_before: u64| {
+            let grant = Grant {
+                valid_after,
+                valid_before,
+                ..grant()
+            };
+            verify(
+                &signed_under(&grant.issue(key().public_key(), &test_issuer::current())),
+                &test_issuer::issuers(),
+            )
+        };
+
+        assert!(at(AT, AT + 1).is_ok(), "valid after is included");
+        assert!(at(0, u64::MAX).is_ok());
+        let outside = |result: Result<_, SignatureError>| {
+            matches!(result, Err(SignatureError::OutsideValidity { .. }))
+        };
+        assert!(outside(at(AT - 10, AT)), "valid before is not");
+        assert!(outside(at(AT + 1, AT + 10)), "not yet valid");
+        let Err(error) = at(AT + 1, AT + 10) else {
+            panic!("outside");
+        };
+        assert_eq!(
+            error.to_string(),
+            "the record's timestamp 2026-12-07T08:30:00Z lies outside the certificate's \
+             validity, 2026-12-07T08:30:01Z to 2026-12-07T08:30:10Z"
+        );
+    }
+
+    #[test]
+    fn a_certificate_for_another_reviewer_or_for_several_does_not_verify() {
+        let other = Grant {
+            reviewer: "yamada",
+            ..grant()
+        };
+        assert_eq!(
+            error(&signed_under(
+                &other.issue(key().public_key(), &test_issuer::current())
+            )),
+            SignatureError::AnotherReviewer {
+                certified: "yamada".to_owned(),
+                approver: "iwata".to_owned(),
+            }
+        );
+        // The case of a name too: the certificate names the approver as the
+        // record writes it.
+        let capital = Grant {
+            reviewer: "Iwata",
+            ..grant()
+        };
+        assert!(matches!(
+            error(&signed_under(
+                &capital.issue(key().public_key(), &test_issuer::current())
+            )),
+            SignatureError::AnotherReviewer { .. }
+        ));
+        let mut two = grant().builder(key().public_key());
+        two.valid_principal("yamada").expect("a principal");
+        assert_eq!(error(&signed_by(two)), SignatureError::Principals(2));
+    }
+
+    #[test]
+    fn a_key_id_other_than_a_provider_and_an_account_number_does_not_verify() {
+        for key_id in [
+            "gitlab:1001",
+            "github:",
+            "github:10a1",
+            "github",
+            "1001",
+            "GitHub:1001",
+        ] {
+            let mut builder = bare_builder();
+            builder
+                .cert_type(CertType::User)
+                .and_then(|builder| builder.key_id(key_id))
+                .and_then(|builder| builder.valid_principal("iwata"))
+                .and_then(|builder| builder.extension(DISPLAY_NAME_EXTENSION, "Iwata"))
+                .expect("fields");
+            assert_eq!(
+                error(&signed_by(builder)),
+                SignatureError::InvalidKeyId(key_id.to_owned()),
+                "{key_id}"
+            );
+        }
+        let google = Grant {
+            provider: Provider::Google,
+            account: "123456789012345678901",
+            ..grant()
+        };
+        let signer = verify(
+            &signed_under(&google.issue(key().public_key(), &test_issuer::current())),
+            &test_issuer::issuers(),
+        )
+        .expect("verifies")
+        .expect("a signer");
+        assert_eq!(signer.provider(), Provider::Google);
+        assert_eq!(signer.account(), "123456789012345678901");
+    }
+
+    #[test]
+    fn a_certificate_without_a_display_name_does_not_verify() {
+        let mut builder = bare_builder();
+        builder
+            .cert_type(CertType::User)
+            .and_then(|builder| builder.key_id("github:1001"))
+            .and_then(|builder| builder.valid_principal("iwata"))
+            .and_then(|builder| builder.extension("permit-pty", ""))
+            .expect("fields");
+
+        assert_eq!(
+            error(&signed_by(builder)),
+            SignatureError::MissingDisplayName
+        );
+    }
+
+    #[test]
+    fn a_critical_option_inka_does_not_know_is_refused() {
+        let mut builder = grant().builder(key().public_key());
+        builder
+            .critical_option("force-command", "/bin/true")
+            .expect("an option");
+
+        assert_eq!(
+            error(&signed_by(builder)),
+            SignatureError::UnknownCriticalOption("force-command".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_host_certificate_is_refused() {
+        let mut builder = bare_builder();
+        builder
+            .cert_type(CertType::Host)
+            .and_then(|builder| builder.key_id("github:1001"))
+            .and_then(|builder| builder.valid_principal("iwata"))
+            .expect("fields");
+
+        assert_eq!(
+            error(&signed_by(builder)),
+            SignatureError::NotUserCertificate
+        );
+    }
+
+    #[test]
+    fn a_key_id_that_is_not_the_certified_key_does_not_verify() {
+        let record = with_signature(&signed(), |signature| {
+            signature.key_id = device_key(2).fingerprint(HashAlg::Sha256).to_string();
+        });
+
+        assert!(matches!(
+            error(&record),
+            SignatureError::KeyIdMismatch { .. }
+        ));
+    }
+
+    #[test]
+    fn a_signature_for_another_namespace_or_by_another_key_does_not_verify() {
+        // Arrange: signatures of the right bytes made otherwise.
+        let original = signed();
+        let bytes = original.canonical_bytes();
+        let resigned = |key: &PrivateKey, namespace: &str, hash: HashAlg| {
+            let sig = key
+                .sign(namespace, hash, &bytes)
+                .expect("signs")
+                .encode_vec()
+                .expect("encodes");
+            with_signature(&original, |signature| {
+                signature.sig = Base64::encode_string(&sig);
+            })
+        };
+
+        // Assert
+        assert_eq!(
+            error(&resigned(&key(), "git", HashAlg::Sha512)),
+            SignatureError::Namespace("git".to_owned())
+        );
+        assert_eq!(
+            error(&resigned(&device_key(2), NAMESPACE, HashAlg::Sha512)),
+            SignatureError::SignatureKey
+        );
+        // An sshsig over SHA-256 is one too.
+        assert!(
+            verify(
+                &resigned(&key(), NAMESPACE, HashAlg::Sha256),
+                &test_issuer::issuers()
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn fields_that_cannot_be_read_do_not_verify() {
+        let original = signed();
+        let unreadable_cert = with_signature(&original, |signature| {
+            signature.cert = "certificate-of-2026-12".to_owned();
+        });
+        assert!(matches!(
+            error(&unreadable_cert),
+            SignatureError::UnreadableCertificate(_)
+        ));
+        let commented = with_signature(&original, |signature| {
+            signature.cert.push_str(" iwata@laptop");
+        });
+        assert_eq!(error(&commented), SignatureError::CertificateComment);
+        let plain_key = with_signature(&original, |signature| {
+            signature.cert = key().public_key().to_openssh().expect("a line");
+        });
+        assert!(matches!(
+            error(&plain_key),
+            SignatureError::UnreadableCertificate(_)
+        ));
+        for sig in ["signature-of-the-canonical-bytes", "U1NIU0lH"] {
+            let unreadable_sig = with_signature(&original, |signature| {
+                signature.sig = sig.to_owned();
+            });
+            assert!(
+                matches!(
+                    error(&unreadable_sig),
+                    SignatureError::UnreadableSignature(_)
+                ),
+                "{sig}"
+            );
+        }
+    }
+
+    /// An ECDSA (NIST P-256) key, of another algorithm than ed25519, made
+    /// from a fixed scalar.
+    fn ecdsa_key() -> PrivateKey {
+        use p256::elliptic_curve::sec1::ToSec1Point;
+        use ssh_key::private::{EcdsaKeypair, EcdsaPrivateKey};
+        let secret = p256::SecretKey::from_slice(&[0x17; 32]).expect("a valid scalar");
+        let public = secret.public_key().to_sec1_point(false);
+        PrivateKey::from(EcdsaKeypair::NistP256 {
+            public,
+            private: EcdsaPrivateKey::from(secret),
+        })
+    }
+
+    #[test]
+    fn a_certificate_of_a_key_other_than_ed25519_does_not_verify() {
+        // Arrange: a record signed as `sign` would, but with an ECDSA key
+        // under a certificate of that key from a trusted issuer.
+        let ecdsa = ecdsa_key();
+        let certificate = grant().issue(ecdsa.public_key(), &test_issuer::current());
+        let bytes = signed().canonical_bytes();
+        let sig = ecdsa
+            .sign(NAMESPACE, HashAlg::Sha512, &bytes)
+            .expect("signs")
+            .encode_vec()
+            .expect("encodes");
+        let record = with_signature(&signed(), |signature| {
+            signature.key_id = ecdsa.fingerprint(HashAlg::Sha256).to_string();
+            signature.sig = Base64::encode_string(&sig);
+            signature.cert = certificate.to_openssh().expect("a line");
+        });
+
+        // Assert
+        assert_eq!(
+            error(&record),
+            SignatureError::NotEd25519("ecdsa-sha2-nistp256".to_owned())
+        );
+    }
+
+    #[test]
+    fn signing_with_a_key_other_than_ed25519_is_refused() {
+        let ecdsa = ecdsa_key();
+        let certificate = grant().issue(ecdsa.public_key(), &test_issuer::current());
+
+        assert!(matches!(
+            sign(fields(), &ecdsa, &certificate),
+            Err(SignError::NotEd25519)
+        ));
+    }
+
+    #[test]
+    fn a_signature_with_bytes_after_the_sshsig_blob_does_not_verify() {
+        // Arrange: a signature that verifies, with one byte appended.
+        let original = signed();
+        let mut blob =
+            Base64::decode_vec(&original.signature().expect("signed").sig).expect("base64");
+        blob.push(0);
+        let record = with_signature(&original, |signature| {
+            signature.sig = Base64::encode_string(&blob);
+        });
+
+        // Assert
+        assert!(
+            matches!(error(&record), SignatureError::UnreadableSignature(_)),
+            "{}",
+            error(&record)
+        );
+    }
+
+    /// The record of [`fields`] at `timestamp`, signed under a certificate
+    /// valid from the start of 1970 to the end of time.
+    fn signed_at(timestamp: &str) -> Record {
+        let certificate = Grant {
+            valid_after: 0,
+            valid_before: u64::MAX,
+            ..grant()
+        }
+        .issue(key().public_key(), &test_issuer::current());
+        sign(
+            RecordFields {
+                timestamp: timestamp.parse().expect("a valid timestamp"),
+                ..fields()
+            },
+            &key(),
+            &certificate,
+        )
+        .expect("the record signs")
+    }
+
+    #[test]
+    fn a_timestamp_before_1970_lies_before_a_validity_from_1970_whatever_its_fraction() {
+        for timestamp in ["1969-12-31T23:59:59.5Z", "1969-12-31T23:59:59Z"] {
+            assert!(
+                matches!(
+                    error(&signed_at(timestamp)),
+                    SignatureError::OutsideValidity { .. }
+                ),
+                "{timestamp}"
+            );
+        }
+        assert!(
+            verify(
+                &signed_at("1970-01-01T00:00:00.5Z"),
+                &test_issuer::issuers()
+            )
+            .is_ok()
+        );
+        assert!(verify(&signed_at("1970-01-01T00:00:00Z"), &test_issuer::issuers()).is_ok());
+    }
+
+    #[test]
+    fn a_timestamp_that_cannot_be_compared_is_said_so() {
+        // A record keeps a timestamp with more digits of a second than an
+        // instant has, or one past the last instant that can be compared.
+        for timestamp in ["2026-12-07T08:30:00.1234567890Z", "9999-12-31T23:59:59Z"] {
+            assert_eq!(
+                error(&signed_at(timestamp)),
+                SignatureError::UnreadableTimestamp(timestamp.to_owned()),
+                "{timestamp}"
+            );
+        }
+        assert_eq!(
+            SignatureError::UnreadableTimestamp("9999-12-31T23:59:59Z".to_owned()).to_string(),
+            "the record's timestamp 9999-12-31T23:59:59Z cannot be held against the \
+             certificate's validity: it is not an instant inka can compare"
+        );
+    }
+
+    #[test]
+    fn signing_with_a_key_the_certificate_does_not_certify_is_refused() {
+        let certificate = grant().issue(device_key(2).public_key(), &test_issuer::current());
+
+        assert!(matches!(
+            sign(fields(), &key(), &certificate),
+            Err(SignError::AnotherKey)
+        ));
+    }
+
+    #[test]
+    fn the_shipped_issuer_keys_parse_and_a_list_skips_comments_and_blank_lines() {
+        assert!(Issuers::parse(SHIPPED).is_ok());
+        let line = test_issuer::current()
+            .public_key()
+            .to_openssh()
+            .expect("a line");
+        let issuers = Issuers::parse(&format!("# a comment\n\n{line}\n")).expect("the list parses");
+        assert_eq!(
+            issuers.keys(),
+            [test_issuer::current().public_key().clone()]
+        );
+        assert_eq!(
+            Issuers::parse("# a comment\nnot a key\n")
+                .expect_err("not a key")
+                .line,
+            2
+        );
+    }
+
+    #[test]
+    fn same_reviewer_needs_the_name_the_provider_and_the_account_alike() {
+        let signer = |grant: Grant<'_>| {
+            let record = sign(
+                RecordFields {
+                    approver: grant.reviewer.to_owned(),
+                    ..fields()
+                },
+                &key(),
+                &grant.issue(key().public_key(), &test_issuer::current()),
+            )
+            .expect("signs");
+            verify(&record, &test_issuer::issuers())
+                .expect("verifies")
+                .expect("a signer")
+        };
+        let one = signer(grant());
+
+        assert!(one.same_reviewer(&signer(Grant {
+            display_name: "another label",
+            ..grant()
+        })));
+        assert!(one.same_reviewer(&signer(Grant {
+            reviewer: "Iwata",
+            ..grant()
+        })));
+        assert!(!one.same_reviewer(&signer(Grant {
+            account: "1002",
+            ..grant()
+        })));
+        assert!(!one.same_reviewer(&signer(Grant {
+            provider: Provider::Google,
+            ..grant()
+        })));
+        assert!(!one.same_reviewer(&signer(Grant {
+            reviewer: "yamada",
+            ..grant()
+        })));
+    }
+}

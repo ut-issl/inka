@@ -43,6 +43,9 @@ tower-http = { workspace = true }
 [dev-dependencies]
 assert_cmd = { workspace = true }
 console = { workspace = true }
+# The binary the tests run trusts the test issuer keys too; a binary built
+# without the tests does not. See `inka_core::identity::test_issuer`.
+inka-core = { workspace = true, features = ["test-issuer"] }
 insta = { workspace = true }
 predicates = { workspace = true }
 serde_json = { workspace = true }

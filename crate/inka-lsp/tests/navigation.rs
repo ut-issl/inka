@@ -189,6 +189,7 @@ fn rename_rewrites_sources_and_no_record_and_loses_no_acceptance() {
                 decision: inka_core::wire::DecisionData::Accept { comment: None },
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+            inka_core::identity::Issuers::shipped(),
         );
         assert!(
             matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
@@ -197,7 +198,8 @@ fn rename_rewrites_sources_and_no_record_and_loses_no_acceptance() {
         );
     }
     let established = || {
-        let inka_core::wire::Page::Argument(snapshot) = inka_core::wire::page(temp.path(), None)
+        let inka_core::wire::Page::Argument(snapshot) =
+            inka_core::wire::page(temp.path(), None, inka_core::identity::Issuers::shipped())
         else {
             panic!("the project presents");
         };
@@ -367,6 +369,7 @@ fn decide(root: &Path, approver: &str, id: &str, decision: inka_core::wire::Deci
             decision,
         },
         "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+        inka_core::identity::Issuers::shipped(),
     );
     assert!(
         matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
@@ -397,8 +400,12 @@ fn evaluation(root: &Path) -> inka_core::eval::Evaluation {
 fn evaluation_of(root: &Path, approver: Option<&str>) -> inka_core::eval::Evaluation {
     let argument = inka_core::argument::load_argument(root).expect("the project loads");
     let format = argument.view.format;
-    let records = inka_core::records::load(&inka_core::records::store_dir(root, format), format)
-        .expect("the records load");
+    let records = inka_core::records::load(
+        &inka_core::records::store_dir(root, format),
+        format,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the records load");
     let records = match (records, approver) {
         (inka_core::records::Records::V2(records), Some(approver)) => {
             let own: Vec<_> = records

@@ -115,13 +115,20 @@ fn apply_on(
 ) -> Result<Vec<Record>, DecideError> {
     let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    review::check_store(&store, argument.view.format, storage).expect("the store reads");
+    review::check_store(
+        &store,
+        argument.view.format,
+        storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the store reads");
     let reviewer = Reviewer {
         storage,
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
     review::apply(
         &reviewer,
@@ -148,7 +155,14 @@ fn page(storage: &InMemory, reviewer: &str) -> serde_json::Value {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let page = review::page(&argument, &store, &reading, Some(reviewer)).expect("the page reads");
+    let page = review::page(
+        &argument,
+        &store,
+        &reading,
+        Some(reviewer),
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the page reads");
     serde_json::to_value(&page.snapshot).expect("a page serializes")
 }
 
@@ -555,8 +569,13 @@ fn evaluation(storage: &InMemory) -> Evaluation {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let records =
-        records::load_with(&store, argument.view.format, &reading).expect("the store reads");
+    let records = records::load_with(
+        &store,
+        argument.view.format,
+        &reading,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the store reads");
     evaluate(
         &argument.view,
         &argument.manifest.phases,

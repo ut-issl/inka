@@ -75,13 +75,20 @@ fn apply(
     let argument =
         load_argument_with(Path::new(PROJECT), storage).expect("the project loads through it");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    review::check_store(&store, argument.view.format, storage).expect("the store reads");
+    review::check_store(
+        &store,
+        argument.view.format,
+        storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the store reads");
     let reviewer = Reviewer {
         storage,
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
     review::apply(
         &reviewer,
@@ -440,13 +447,20 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
     let loaded =
         load_argument_with(Path::new(PROJECT), &storage).expect("the project loads through it");
     let store = records::store_dir(Path::new(PROJECT), loaded.view.format);
-    review::check_store(&store, loaded.view.format, &storage).expect("the store reads");
+    review::check_store(
+        &store,
+        loaded.view.format,
+        &storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the store reads");
     let reviewer = Reviewer {
         storage: &storage,
         records_dir: &store,
         approver: "alice",
         phase: "M1",
         frontend: Frontend::ReviewArgs,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
 
     // Act: another writer adds a file to the store, and then the operation
@@ -515,6 +529,7 @@ fn send(
             decision,
         },
         instant(second),
+        inka_core::identity::Issuers::shipped(),
     );
     (response, reading)
 }
@@ -694,6 +709,7 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
             decision: DecisionData::Accept { comment: None },
         },
         instant(7),
+        inka_core::identity::Issuers::shipped(),
     );
     assert_eq!(response, DecisionResponse::Changed);
     assert_eq!(every_content(&reading), before);
@@ -756,7 +772,14 @@ fn page(storage: &InMemory, reviewer: &str) -> serde_json::Value {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let page = review::page(&argument, &store, &reading, Some(reviewer)).expect("the page reads");
+    let page = review::page(
+        &argument,
+        &store,
+        &reading,
+        Some(reviewer),
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the page reads");
     serde_json::to_value(&page.snapshot).expect("a page serializes")
 }
 
@@ -996,6 +1019,7 @@ fn a_request_about_a_hold_that_names_a_node_or_a_hash_is_refused_before_anything
                 decision,
             },
             instant(2),
+            inka_core::identity::Issuers::shipped(),
         )
     };
     let stray = |field: &str| DecisionResponse::Refused {
@@ -1107,9 +1131,15 @@ fn a_hold_whose_stored_view_cannot_be_used_is_kept_on_the_page_with_no_text() {
         path: path.clone(),
     };
     let sent = serde_json::to_value(
-        &review::page(&argument, &store, &unreadable, Some("carol"))
-            .expect("the page reads")
-            .snapshot,
+        &review::page(
+            &argument,
+            &store,
+            &unreadable,
+            Some("carol"),
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the page reads")
+        .snapshot,
     )
     .expect("a page serializes");
     let sent = held(&sent);
@@ -1413,6 +1443,7 @@ fn an_acceptance_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_tha
             approver: "alice",
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Serve,
+            issuers: inka_core::identity::Issuers::shipped(),
         };
         review::apply(
             &reviewer,
@@ -1520,6 +1551,7 @@ fn a_request_that_states_a_side_and_no_view_hash_is_refused_and_writes_nothing()
         "alice",
         serde_json::from_str(request).expect("a request"),
         instant(1),
+        inka_core::identity::Issuers::shipped(),
     );
 
     // Assert: the side would be found right, and the text was not
@@ -1548,6 +1580,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
             "alice",
             serde_json::from_str(request).expect("a request"),
             instant(1),
+            inka_core::identity::Issuers::shipped(),
         )
     };
     // The label is the one of the side stated: a resolved on the con side.
@@ -1639,6 +1672,7 @@ fn a_label_that_does_not_name_the_side_shown_is_refused_and_writes_nothing() {
             "alice",
             serde_json::from_str(request).expect("a request"),
             instant(1),
+            inka_core::identity::Issuers::shipped(),
         )
     };
 
@@ -1882,6 +1916,7 @@ fn a_defeater_is_not_written_on_a_block_the_page_showed_as_it_no_longer_reads() 
             decision: raise_asked(None),
         },
         instant(1),
+        inka_core::identity::Issuers::shipped(),
     );
 
     // Assert
@@ -1959,6 +1994,7 @@ fn a_defeater_whose_write_failed_part_way_is_answered_with_what_it_left_and_what
         "carol",
         request,
         instant(1),
+        inka_core::identity::Issuers::shipped(),
     );
 
     // Assert: the note `inka review` prints, from the same words.
@@ -2072,6 +2108,7 @@ fn a_defeater_whose_values_read_otherwise_while_it_is_written_is_not_written() {
             },
         },
         instant(1),
+        inka_core::identity::Issuers::shipped(),
     );
 
     // Assert: nothing is written, so no hold names the view of a text the
@@ -2170,6 +2207,7 @@ fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
             },
         },
         instant(2),
+        inka_core::identity::Issuers::shipped(),
     );
 
     // Assert: no record names a view whose file no longer holds it.

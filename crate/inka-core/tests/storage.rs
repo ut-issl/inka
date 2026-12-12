@@ -71,8 +71,14 @@ fn now() -> Timestamp {
 /// is generated against a store of its own, with no record in it, so that
 /// nothing is read through the storage of the test.
 fn leaf_hash(argument: &Argument) -> ViewHash {
-    let page = review::page(argument, Path::new("no-records"), &InMemory::new(), None)
-        .expect("the page generates");
+    let page = review::page(
+        argument,
+        Path::new("no-records"),
+        &InMemory::new(),
+        None,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the page generates");
     let leaf = page.queue.items.iter().find(|item| item.id == "leaf");
     leaf.expect("the leaf is queued").current_hash
 }
@@ -111,13 +117,19 @@ fn accept_leaf_after<S: Storage>(
 ) -> Result<v2::Record, DecideError> {
     let argument = load_argument_with(dir, storage).expect("the project loads");
     let records_dir = dir.join(RECORDS_DIR);
-    records::load_dir_with(&records_dir, storage).expect("the records load");
+    records::load_dir_with(
+        &records_dir,
+        storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the records load");
     let reviewer = Reviewer {
         storage,
         records_dir: &records_dir,
         approver: "iwata",
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
     };
 
     meanwhile(&argument);
@@ -165,7 +177,12 @@ fn the_core_loads_records_and_reads_back_a_project_held_in_memory() {
         storage.get(&records_dir.join("iwata.jsonl")),
         Some(format!("{line}\n").into_bytes())
     );
-    let stored = records::load_dir_with(&records_dir, &storage).expect("the records load");
+    let stored = records::load_dir_with(
+        &records_dir,
+        &storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the records load");
     assert_eq!(stored, [record]);
 }
 
@@ -795,12 +812,23 @@ fn a_decision_from_a_page_is_recorded_through_the_storage_it_is_given() {
     let request = request(&storage);
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
+    let response = wire::decide_with(
+        &storage,
+        project_dir(),
+        "iwata",
+        request,
+        now(),
+        inka_core::identity::Issuers::shipped(),
+    );
 
     // Assert
     assert!(matches!(response, DecisionResponse::Recorded { .. }));
-    let stored = records::load_dir_with(&project_dir().join(RECORDS_DIR), &storage)
-        .expect("the records load");
+    let stored = records::load_dir_with(
+        &project_dir().join(RECORDS_DIR),
+        &storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the records load");
     assert_eq!(stored.len(), 1);
 }
 
@@ -816,7 +844,14 @@ fn a_decision_from_a_page_answers_changed_when_the_project_is_edited_after_its_h
     };
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
+    let response = wire::decide_with(
+        &storage,
+        project_dir(),
+        "iwata",
+        request,
+        now(),
+        inka_core::identity::Issuers::shipped(),
+    );
 
     // Assert: the page is told to read the project again.
     assert_eq!(response, DecisionResponse::Changed);
@@ -840,7 +875,14 @@ fn a_decision_from_a_page_answers_changed_when_another_approver_s_file_gains_a_l
     };
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
+    let response = wire::decide_with(
+        &storage,
+        project_dir(),
+        "iwata",
+        request,
+        now(),
+        inka_core::identity::Issuers::shipped(),
+    );
 
     // Assert: the page is told to read the project again.
     assert_eq!(response, DecisionResponse::Changed);
@@ -856,7 +898,14 @@ fn a_decision_from_a_page_is_refused_while_another_approver_s_file_does_not_read
     storage.put(project_dir().join("records/suzuki.jsonl"), "not json\n");
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
+    let response = wire::decide_with(
+        &storage,
+        project_dir(),
+        "iwata",
+        request,
+        now(),
+        inka_core::identity::Issuers::shipped(),
+    );
 
     // Assert
     assert!(
@@ -909,7 +958,14 @@ fn a_decision_from_a_page_answers_failed_when_the_storage_stays_locked() {
     };
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
+    let response = wire::decide_with(
+        &storage,
+        project_dir(),
+        "iwata",
+        request,
+        now(),
+        inka_core::identity::Issuers::shipped(),
+    );
 
     // Assert: nothing on the page is out of date, so it is not `changed`.
     assert!(
@@ -990,7 +1046,14 @@ fn a_decision_from_a_page_answers_changed_when_a_record_is_written_through_its_o
     };
 
     // Act
-    let response = wire::decide_with(&storage, project_dir(), "iwata", request, now());
+    let response = wire::decide_with(
+        &storage,
+        project_dir(),
+        "iwata",
+        request,
+        now(),
+        inka_core::identity::Issuers::shipped(),
+    );
 
     // Assert: the record the check did not see stops the decision.
     assert_eq!(response, DecisionResponse::Changed);
@@ -1012,13 +1075,31 @@ fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded(
     };
 
     // Act: the second, on a target iwata has judged, says why.
-    let first = wire::decide_with(&storage, project_dir(), "iwata", request, now());
-    let second = wire::decide_with(&storage, project_dir(), "iwata", again, now());
+    let first = wire::decide_with(
+        &storage,
+        project_dir(),
+        "iwata",
+        request,
+        now(),
+        inka_core::identity::Issuers::shipped(),
+    );
+    let second = wire::decide_with(
+        &storage,
+        project_dir(),
+        "iwata",
+        again,
+        now(),
+        inka_core::identity::Issuers::shipped(),
+    );
 
     // Assert
     assert!(matches!(first, DecisionResponse::Recorded { .. }));
     assert!(matches!(second, DecisionResponse::Recorded { .. }));
-    let stored = records::load_dir_with(&project_dir().join(RECORDS_DIR), &storage)
-        .expect("the records load");
+    let stored = records::load_dir_with(
+        &project_dir().join(RECORDS_DIR),
+        &storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the records load");
     assert_eq!(stored.len(), 2);
 }

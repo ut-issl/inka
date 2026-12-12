@@ -10,9 +10,11 @@
 //! Beside what a v1 record carries, a v2 record says where the node stood —
 //! its `side`, the edges above it (`ancestors`) and its `tags` — which front
 //! end it was made in, and, when it is signed, by which key. Signing and
-//! verifying are not done here: the three fields of a signature are read and
-//! written as they are, and a record this module builds from fields without
-//! a signature is unsigned.
+//! verifying are not done here but in [`crate::identity`]: the three fields
+//! of a signature are read and written as they are, and a record this module
+//! builds from fields without a signature is unsigned. A signed record
+//! carries who signed it only once it has been verified
+//! ([`Record::verified`]), as every record loaded from a store has.
 //!
 //! An approver of a v2 record may be an email address: see [`approver_name`]
 //! for what a name may be, which is wider than what a v1 record takes.
@@ -36,6 +38,7 @@ use super::{
 };
 use crate::graph::Side;
 use crate::hash::{InvalidDigest, ViewHash};
+use crate::identity::{self, Issuers, SignatureError, Signer};
 use crate::lexer::is_tag_name;
 
 /// The record layout version this module writes and reads.
@@ -164,16 +167,52 @@ impl Serialize for RecordId {
 
 /// The three fields a signed record carries and an unsigned one leaves
 /// `null`. They are kept as written: nothing here checks that `sig` is a
-/// signature of the record, or that `cert` certifies `key_id`.
+/// signature of the record, or that `cert` certifies `key_id`; that is
+/// [`crate::identity::verify`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signature {
-    /// The fingerprint of the signing key.
+    /// The fingerprint of the signing key, `SHA256:<base64>`.
     pub key_id: String,
-    /// The signature over the record's canonical bytes.
+    /// The sshsig blob over the record's canonical bytes, in base64 on one
+    /// line.
     pub sig: String,
-    /// The certificate of the signing key.
+    /// The certificate of the signing key, as an OpenSSH public-key line
+    /// without a comment.
     pub cert: String,
 }
+
+/// The signature fields of a record as they are stored: the three keys of a
+/// [`Signature`], all `null` on an unsigned record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Signed(Option<Signature>);
+
+impl Serialize for Signed {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let signature = self.0.as_ref();
+        let mut map = serializer.serialize_map(Some(3))?;
+        map.serialize_entry("key_id", &signature.map(|s| &s.key_id))?;
+        map.serialize_entry("sig", &signature.map(|s| &s.sig))?;
+        map.serialize_entry("cert", &signature.map(|s| &s.cert))?;
+        map.end()
+    }
+}
+
+/// Who signed a record, once its signature has been verified; nothing for
+/// an unsigned record or one not verified.
+///
+/// Not part of what a record is: it follows from the fields, so two records
+/// with the same fields are equal whether either has been verified or not.
+#[derive(Debug, Clone, Default)]
+struct Verified(Option<Signer>);
+
+impl PartialEq for Verified {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for Verified {}
 
 /// Everything a record is built from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,9 +265,10 @@ pub struct Record {
     until: Option<String>,
     policy_hash: Option<String>,
     frontend: Frontend,
-    key_id: Option<String>,
-    sig: Option<String>,
-    cert: Option<String>,
+    #[serde(flatten)]
+    signature: Signed,
+    #[serde(skip)]
+    signer: Verified,
 }
 
 impl Record {
@@ -239,14 +279,6 @@ impl Record {
     /// Returns a [`RecordError`] when the fields break a record invariant;
     /// see [`RecordError`] for the list.
     pub fn new(fields: RecordFields) -> Result<Self, RecordError> {
-        let (key_id, sig, cert) = match fields.signature {
-            Some(signature) => (
-                Some(signature.key_id),
-                Some(signature.sig),
-                Some(signature.cert),
-            ),
-            None => (None, None, None),
-        };
         let record = Self {
             v: RECORD_VERSION,
             target: fields.target,
@@ -263,9 +295,8 @@ impl Record {
             until: fields.until,
             policy_hash: fields.policy_hash,
             frontend: fields.frontend,
-            key_id,
-            sig,
-            cert,
+            signature: Signed(fields.signature),
+            signer: Verified::default(),
         };
         record.validate()?;
         Ok(record)
@@ -287,12 +318,16 @@ impl Record {
         if self.phase.trim().is_empty() {
             return Err(RecordError::Blank { field: "phase" });
         }
+        let signature = self.signature.0.as_ref();
+        let key_id = signature.map(|s| s.key_id.as_str());
+        let sig = signature.map(|s| s.sig.as_str());
+        let cert = signature.map(|s| s.cert.as_str());
         let optional = [
             ("comment", self.comment.as_deref()),
             ("until", self.until.as_deref()),
-            ("key_id", self.key_id.as_deref()),
-            ("sig", self.sig.as_deref()),
-            ("cert", self.cert.as_deref()),
+            ("key_id", key_id),
+            ("sig", sig),
+            ("cert", cert),
         ];
         for (field, value) in optional {
             if value.is_some_and(|value| value.trim().is_empty()) {
@@ -304,9 +339,9 @@ impl Record {
         let single_valued = [
             ("phase", Some(self.phase.as_str())),
             ("until", self.until.as_deref()),
-            ("key_id", self.key_id.as_deref()),
-            ("sig", self.sig.as_deref()),
-            ("cert", self.cert.as_deref()),
+            ("key_id", key_id),
+            ("sig", sig),
+            ("cert", cert),
         ];
         for (field, value) in single_valued {
             if value.is_some_and(|value| has_forbidden_control(value, false)) {
@@ -330,15 +365,6 @@ impl Record {
         }
         if let Some(id) = self.ancestors.iter().flatten().find(|id| !is_reference(id)) {
             return Err(RecordError::InvalidAncestor(id.clone()));
-        }
-        // Signed or not is one fact, said by three fields together.
-        let signed = [
-            self.key_id.is_some(),
-            self.sig.is_some(),
-            self.cert.is_some(),
-        ];
-        if signed != [true; 3] && signed != [false; 3] {
-            return Err(RecordError::PartialSignature);
         }
         Ok(())
     }
@@ -486,14 +512,34 @@ impl Record {
         self.frontend
     }
 
-    /// The signature fields, or `None` for an unsigned record.
+    /// The signature fields as they are written, or `None` for an unsigned
+    /// record. Whether they verify is [`Record::signer`].
     #[must_use]
-    pub fn signature(&self) -> Option<Signature> {
-        Some(Signature {
-            key_id: self.key_id.clone()?,
-            sig: self.sig.clone()?,
-            cert: self.cert.clone()?,
-        })
+    pub fn signature(&self) -> Option<&Signature> {
+        self.signature.0.as_ref()
+    }
+
+    /// Who signed the record, read from its verified certificate: `None` for
+    /// an unsigned record, and for a signed one that has not been verified
+    /// ([`Record::verified`]). Every record loaded from a store is verified.
+    #[must_use]
+    pub fn signer(&self) -> Option<&Signer> {
+        self.signer.0.as_ref()
+    }
+
+    /// The record with its signature verified against `issuers`, the issuer
+    /// keys trusted: a signed record then carries who signed it
+    /// ([`Record::signer`]). An unsigned record is returned as it is.
+    ///
+    /// Reads no clock and makes no request: see [`crate::identity::verify`].
+    ///
+    /// # Errors
+    ///
+    /// Returns the [`SignatureError`] that says why a signed record does not
+    /// verify.
+    pub fn verified(mut self, issuers: &Issuers) -> Result<Self, SignatureError> {
+        self.signer = Verified(identity::verify(&self, issuers)?);
+        Ok(self)
     }
 }
 
@@ -682,6 +728,12 @@ impl TryFrom<RawRecord> for Record {
     type Error = RecordError;
 
     fn try_from(raw: RawRecord) -> Result<Self, Self::Error> {
+        // Signed or not is one fact, said by three fields together.
+        let signature = match (raw.key_id, raw.sig, raw.cert) {
+            (Some(key_id), Some(sig), Some(cert)) => Some(Signature { key_id, sig, cert }),
+            (None, None, None) => None,
+            _ => return Err(RecordError::PartialSignature),
+        };
         let record = Self {
             v: raw.v,
             target: raw.target.parse()?,
@@ -698,9 +750,8 @@ impl TryFrom<RawRecord> for Record {
             until: raw.until,
             policy_hash: raw.policy_hash,
             frontend: raw.frontend,
-            key_id: raw.key_id,
-            sig: raw.sig,
-            cert: raw.cert,
+            signature: Signed(signature),
+            signer: Verified::default(),
         };
         record.validate()?;
         Ok(record)

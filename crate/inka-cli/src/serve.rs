@@ -500,7 +500,11 @@ async fn page(State(app): State<App>) -> Response {
             .recording
             .as_deref()
             .map(|recording| &*recording.approver);
-        wire::page(&app.project_dir, reviewer)
+        wire::page(
+            &app.project_dir,
+            reviewer,
+            inka_core::identity::Issuers::shipped(),
+        )
     };
     match tokio::task::spawn_blocking(read).await {
         Ok(page) => page_response(&page),
@@ -525,7 +529,13 @@ async fn decide(State(app): State<App>, Json(request): Json<DecisionRequest>) ->
         return StatusCode::NOT_FOUND.into_response();
     };
     let outcome = tokio::task::spawn_blocking(move || {
-        wire::decide(&app.project_dir, &recording.approver, request, now())
+        wire::decide(
+            &app.project_dir,
+            &recording.approver,
+            request,
+            now(),
+            inka_core::identity::Issuers::shipped(),
+        )
     })
     .await;
     let Ok(response) = outcome else {
@@ -852,6 +862,7 @@ mod tests {
                 decision: inka_core::wire::DecisionData::Accept { comment: None },
             },
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
+            inka_core::identity::Issuers::shipped(),
         );
         assert!(
             matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
@@ -1164,6 +1175,139 @@ mod tests {
             .collect()
     }
 
+    /// Turns the one record of `iwata` into `carol`'s, signed under a
+    /// certificate of the test issuer, which the binary of the tests trusts.
+    /// With `tampered`, a comment is added to it after it was signed.
+    fn sign_as_carol(dir: &Path, tampered: bool) {
+        use inka_core::record::v2::{Record, RecordFields};
+        let iwata = dir.join("records").join("iwata.jsonl");
+        let written = Record::from_line(
+            std::fs::read_to_string(&iwata)
+                .expect("iwata's file")
+                .trim_end(),
+        )
+        .expect("the record reads");
+        std::fs::remove_file(&iwata).expect("the file is removed");
+        let fields = RecordFields {
+            target: written.target().clone(),
+            view_hash: written.view_hash(),
+            side: written.side(),
+            label: written.label(),
+            comment: None,
+            re: None,
+            ancestors: written.ancestors().to_vec(),
+            tags: written.tags().to_vec(),
+            approver: "carol".to_owned(),
+            timestamp: written.timestamp().clone(),
+            phase: written.phase().to_owned(),
+            until: None,
+            policy_hash: None,
+            frontend: written.frontend(),
+            signature: None,
+        };
+        let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
+        let record = if tampered {
+            Record::new(RecordFields {
+                comment: Some("added afterwards".to_owned()),
+                signature: signed.signature().cloned(),
+                ..fields
+            })
+            .expect("a valid record")
+        } else {
+            signed
+        };
+        std::fs::write(
+            dir.join("records").join("carol.jsonl"),
+            format!("{}\n", serde_json::to_string(&record).expect("JSON")),
+        )
+        .expect("the record is written");
+    }
+
+    #[tokio::test]
+    async fn a_signed_store_is_read_by_the_page_and_the_decisions_and_refused_when_changed() {
+        // Arrange: the leaf accepted by carol, signed.
+        let dir = project_of_format_2();
+        let accept = serde_json::json!({"label": "accept", "comment": null});
+        assert_eq!(
+            decide_as("iwata", dir.path(), Some("leaf"), accept.clone()).await["outcome"],
+            "recorded"
+        );
+        sign_as_carol(dir.path(), false);
+
+        // Act & Assert: the page counts the signed acceptance, and a
+        // decision is recorded beside it.
+        let page = page_for("bob", dir.path()).await;
+        assert_eq!(page["kind"], "argument", "{page}");
+        assert_eq!(
+            node_of(&page, "leaf")["review"],
+            serde_json::json!({"state": "accepted_by_others", "by": ["carol"]})
+        );
+        let hash = node_of(&page, "leaf")["view_hash"]
+            .as_str()
+            .expect("the leaf can be decided on")
+            .to_owned();
+        assert_eq!(
+            decide_as("bob", dir.path(), Some("leaf"), accept).await["outcome"],
+            "recorded"
+        );
+        assert_eq!(records_of(dir.path(), "bob").len(), 1);
+
+        // Arrange: the signed record changed without being signed again.
+        let dir = project_of_format_2();
+        assert_eq!(
+            decide_as(
+                "iwata",
+                dir.path(),
+                Some("leaf"),
+                serde_json::json!({"label": "accept", "comment": null})
+            )
+            .await["outcome"],
+            "recorded"
+        );
+        sign_as_carol(dir.path(), true);
+
+        // Act & Assert: the page is rejected, naming the file and the line.
+        let page = page_for("bob", dir.path()).await;
+        assert_eq!(page["kind"], "rejected", "{page}");
+        assert!(
+            page.to_string()
+                .contains("carol.jsonl:1: the signature of the record does not verify"),
+            "{page}"
+        );
+        // A decision is refused, and nothing is appended.
+        let response = send(
+            recording_as("bob", dir.path()),
+            Method::POST,
+            DECISIONS_PATH,
+            &OWN_PAGE,
+            Some(&acceptance("leaf", &hash)),
+        )
+        .await;
+        let answer: serde_json::Value =
+            serde_json::from_str(&body_of(response).await).expect("the answer is JSON");
+        assert_eq!(answer["outcome"], "refused", "{answer}");
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("does not verify")),
+            "{answer}"
+        );
+        assert_eq!(
+            records_of(dir.path(), "bob"),
+            Vec::<serde_json::Value>::new()
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("records"))
+                .expect("the store")
+                .filter(|entry| entry
+                    .as_ref()
+                    .is_ok_and(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")))
+                .count(),
+            1,
+            "only carol's file"
+        );
+    }
+
     #[test]
     fn a_recording_server_covers_a_held_node_edited_and_moved_under_another_lister() {
         // Arrange: bob holds the leaf under `left`; the leaf is then edited
@@ -1200,6 +1344,7 @@ mod tests {
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
+                issuers: inka_core::identity::Issuers::shipped(),
             },
             dir.path(),
             &argument,
@@ -1284,6 +1429,7 @@ mod tests {
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
+                issuers: inka_core::identity::Issuers::shipped(),
             },
             dir.path(),
             &argument,
@@ -1350,6 +1496,7 @@ mod tests {
             approver: "bob",
             phase: &argument.manifest.phases.current,
             frontend: inka_core::record::v2::Frontend::ReviewArgs,
+            issuers: inka_core::identity::Issuers::shipped(),
         };
         inka_core::review::apply(
             &reviewer,
