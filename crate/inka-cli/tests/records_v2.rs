@@ -1318,7 +1318,14 @@ fn a_certificate_that_cannot_be_used_is_warned_of_and_as_writes_unsigned() {
     )
     .expect("the certificate file writes");
     let encrypted = valid_device("iwata");
-    fs::write(encrypted.path().join("device_ed25519"), ENCRYPTED_KEY).expect("the key file writes");
+    fs::write(
+        encrypted.path().join("device_ed25519"),
+        test_issuer::encrypted_device_key(5, "test passphrase")
+            .to_openssh(ssh_key::LineEnding::LF)
+            .expect("the key writes")
+            .as_bytes(),
+    )
+    .expect("the key file writes");
     owner_only(&encrypted.path().join("device_ed25519"));
     let cases = [
         (
@@ -1413,15 +1420,3 @@ fn without_as_and_without_a_certificate_the_reviewer_is_missing() {
             "error: the following required arguments were not provided:\n  --as <REVIEWER>\n",
         ));
 }
-
-/// An ed25519 key protected by the passphrase `test passphrase`, as
-/// `ssh-keygen -N` writes one.
-const ENCRYPTED_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
-b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABAWn+DdJ9
-duL6QXbciW/O/sAAAAGAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIIXdN7ucv0T3F2T3
-6h2kg1xq4mIBLT+ZhE3nwDadfmrbAAAAkAitxNGVUkV78DyVWhEyDQSxN0u3oBojqr6CUB
-IrKaDYnGSesE5RmWI1xTTaqM3j341sbXPzPcBm8yjvm943SIWsa3ZrLMPh4Uu/BQNAAbAl
-jr68SJkW0Pza69Y6p3s7g7+Ti4D5Y3UOriwlwRGg1V6hmSjTd5DWltbfP9bI9hvq2GHAf0
-prfe5UX62t15usWg==
------END OPENSSH PRIVATE KEY-----
-";
