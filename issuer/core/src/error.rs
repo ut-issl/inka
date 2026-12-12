@@ -39,6 +39,10 @@ pub enum Error {
     /// The route exists, but not for this method.
     #[error("method not allowed")]
     MethodNotAllowed,
+    /// Too many requests came from one address within the period of the
+    /// rate limit.
+    #[error("too many requests from this address; try again in a minute")]
+    RateLimited,
     /// The body is larger than [`crate::MAX_BODY_BYTES`].
     #[error("the request body is larger than {} bytes", crate::MAX_BODY_BYTES)]
     TooLarge,
@@ -55,6 +59,7 @@ impl Error {
             Error::MethodNotAllowed => 405,
             Error::TooLarge => 413,
             Error::ReviewerName(_) => 422,
+            Error::RateLimited => 429,
             Error::Internal(_) => 500,
             Error::Provider(_) => 502,
         }
@@ -74,6 +79,7 @@ impl Error {
             Error::NotFound => "not_found",
             Error::MethodNotAllowed => "method_not_allowed",
             Error::TooLarge => "too_large",
+            Error::RateLimited => "rate_limited",
         }
     }
 

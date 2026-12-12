@@ -1,6 +1,6 @@
 //! What the tests of the issuer share: the store on SQLite, with the tables
 //! of `issuer/migrations` and the SQL the Worker runs on D1, and a stand-in
-//! for GitHub's `GET /user`.
+//! for GitHub and one for the rate limiter.
 
 // Each test file uses a part of what is here.
 #![allow(dead_code)]
@@ -14,7 +14,7 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
 use inka_issuer::store::{StoreError, sql};
-use inka_issuer::{Http, HttpResponse, LogRow, Store};
+use inka_issuer::{Http, HttpRequest, HttpResponse, Limited, LogRow, RateLimiter, Store};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Runs `future`, which finishes without waiting on anything: every store
@@ -229,60 +229,141 @@ impl Store for SqliteStore {
     }
 }
 
-/// A request the stand-in got: the URL and the headers.
-pub type Requested = (String, Vec<(String, String)>);
+/// The client id of inka's OAuth App in the tests.
+pub const CLIENT_ID: &str = "Ov23liInkaTestApp";
 
-/// A stand-in for GitHub's `GET /user`: it answers `status` and `body` to
-/// every request, and keeps the requests.
+/// Its client secret.
+pub const CLIENT_SECRET: &str = "test-client-secret-never-stored";
+
+/// A request the stand-in got.
+#[derive(Debug, Clone)]
+pub struct Requested {
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Option<String>,
+}
+
+impl Requested {
+    /// The value of the header `name`.
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(header, _)| header == name)
+            .map(|(_, value)| value.as_str())
+    }
+}
+
+/// A stand-in for GitHub: `POST /applications/{client_id}/token` answers
+/// `check`, `GET /user` answers `user`, and every request is kept.
 pub struct MockGitHub {
-    pub status: u16,
-    pub body: String,
-    /// The URL and the headers of each request.
+    pub check: (u16, String),
+    pub user: (u16, String),
     pub requests: RefCell<Vec<Requested>>,
 }
 
 impl MockGitHub {
-    /// GitHub knowing the token as the user `login`, number `id`, with the
-    /// profile name `name`.
+    /// GitHub knowing the token as one of inka's app, of the user `login`,
+    /// number `id`, with the profile name `name`.
     pub fn user(login: &str, id: u64, name: Option<&str>) -> Self {
-        Self::answering(
-            200,
-            serde_json::json!({
-                "login": login,
-                "id": id,
-                "name": name,
-                "email": "someone@example.com",
-                "type": "User",
-            })
-            .to_string(),
-        )
+        Self {
+            check: (200, token_check(CLIENT_ID, login, id)),
+            user: (
+                200,
+                serde_json::json!({
+                    "login": login,
+                    "id": id,
+                    "name": name,
+                    "email": "someone@example.com",
+                    "type": "User",
+                })
+                .to_string(),
+            ),
+            requests: RefCell::new(Vec::new()),
+        }
     }
 
-    pub fn answering(status: u16, body: impl Into<String>) -> Self {
+    /// As [`MockGitHub::user`], with the token check answering `status` and
+    /// `body`.
+    pub fn checking(mut self, status: u16, body: impl Into<String>) -> Self {
+        self.check = (status, body.into());
+        self
+    }
+
+    /// As [`MockGitHub::user`], with `GET /user` answering `status` and
+    /// `body`.
+    pub fn answering_user(mut self, status: u16, body: impl Into<String>) -> Self {
+        self.user = (status, body.into());
+        self
+    }
+
+    /// The requests made to the path ending in `suffix`.
+    pub fn requests_to(&self, suffix: &str) -> Vec<Requested> {
+        self.requests
+            .borrow()
+            .iter()
+            .filter(|request| request.url.ends_with(suffix))
+            .cloned()
+            .collect()
+    }
+}
+
+/// GitHub's answer to checking a token of the app `client_id`, of the user
+/// `login`, number `id`.
+pub fn token_check(client_id: &str, login: &str, id: u64) -> String {
+    serde_json::json!({
+        "id": 1,
+        "token": "gho_echoed",
+        "app": {"client_id": client_id, "name": "inka", "url": "https://github.com/ut-issl/inka"},
+        "scopes": [],
+        "user": {"login": login, "id": id},
+    })
+    .to_string()
+}
+
+impl Http for MockGitHub {
+    async fn send(
+        &self,
+        request: HttpRequest<'_>,
+    ) -> Result<HttpResponse, inka_issuer::provider::HttpError> {
+        self.requests.borrow_mut().push(Requested {
+            method: request.method.to_owned(),
+            url: request.url.to_owned(),
+            headers: request
+                .headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            body: request.body.map(str::to_owned),
+        });
+        let (status, body) = match (request.method, request.url) {
+            ("POST", url) if url.ends_with("/token") => self.check.clone(),
+            ("GET", url) if url.ends_with("/user") => self.user.clone(),
+            _ => (404, String::new()),
+        };
+        Ok(HttpResponse { status, body })
+    }
+}
+
+/// A stand-in for the rate limiter: it allows while `allow` is set, and
+/// keeps what it was asked.
+pub struct MockLimiter {
+    pub allow: Cell<bool>,
+    pub asked: RefCell<Vec<Limited>>,
+}
+
+impl MockLimiter {
+    pub fn allowing() -> Self {
         Self {
-            status,
-            body: body.into(),
-            requests: RefCell::new(Vec::new()),
+            allow: Cell::new(true),
+            asked: RefCell::new(Vec::new()),
         }
     }
 }
 
-impl Http for MockGitHub {
-    async fn get(
-        &self,
-        url: &str,
-        headers: &[(&str, &str)],
-    ) -> Result<HttpResponse, inka_issuer::provider::HttpError> {
-        self.requests.borrow_mut().push((
-            url.to_owned(),
-            headers
-                .iter()
-                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
-                .collect(),
-        ));
-        Ok(HttpResponse {
-            status: self.status,
-            body: self.body.clone(),
-        })
+impl RateLimiter for MockLimiter {
+    async fn allow(&self, route: Limited) -> bool {
+        self.asked.borrow_mut().push(route);
+        self.allow.get()
     }
 }

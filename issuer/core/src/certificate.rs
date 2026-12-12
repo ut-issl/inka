@@ -6,7 +6,7 @@ use ssh_key::encoding::base64::{Base64, Encoding};
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::{Certificate, PrivateKey, PublicKey};
 
-use crate::{DISPLAY_NAME_EXTENSION, VALIDITY_SECONDS, hex};
+use crate::{BACKDATE_SECONDS, DISPLAY_NAME_EXTENSION, VALIDITY_SECONDS, hex};
 
 /// The PEM label of a PKCS #8 private key. Kept apart from the armour so
 /// that no line of this file looks like the start of a key.
@@ -23,7 +23,7 @@ const PKCS8_ED25519_PREFIX: [u8; 16] = [
 #[derive(Clone)]
 pub struct IssuerKey(PrivateKey);
 
-/// Why the secret `ISSUER_KEY` cannot be used.
+/// Why a secret `ISSUER_KEY_A` or `ISSUER_KEY_B` cannot be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum IssuerKeyError {
     #[error("the secret is not a PEM block labelled `{PKCS8_LABEL}`")]
@@ -35,7 +35,7 @@ pub enum IssuerKeyError {
 }
 
 impl IssuerKey {
-    /// The key as the Worker holds it in the secret `ISSUER_KEY`: an
+    /// The key as the Worker holds it in a secret of its slot: an
     /// ed25519 private key in PKCS #8 PEM, as
     /// `openssl genpkey -algorithm ed25519` writes it to its standard output.
     ///
@@ -98,8 +98,9 @@ impl IssuerKey {
     }
 
     /// The certificate of `device` for `reviewer`, the account `key_id`
-    /// (`<provider>:<account number>`) and `display_name`, valid from `now`
-    /// (Unix seconds) for [`VALIDITY_SECONDS`], with `nonce` as its nonce:
+    /// (`<provider>:<account number>`) and `display_name`, issued at `now`
+    /// (Unix seconds): valid after `now` − [`BACKDATE_SECONDS`] and before
+    /// `now` + [`VALIDITY_SECONDS`]. Its nonce is `nonce`. It is
     /// an OpenSSH user certificate with no critical option and no other
     /// extension, signed with this key.
     ///
@@ -116,8 +117,10 @@ impl IssuerKey {
         now: u64,
         nonce: [u8; 32],
     ) -> Result<Certificate, ssh_key::Error> {
+        let valid_after = now.saturating_sub(BACKDATE_SECONDS);
         let valid_before = now.saturating_add(VALIDITY_SECONDS);
-        let mut builder = Builder::new(nonce, device.key_data().clone(), now, valid_before)?;
+        let mut builder =
+            Builder::new(nonce, device.key_data().clone(), valid_after, valid_before)?;
         builder
             .cert_type(CertType::User)?
             .key_id(key_id)?
@@ -133,6 +136,88 @@ impl std::fmt::Debug for IssuerKey {
         f.debug_tuple("IssuerKey")
             .field(&self.0.fingerprint(ssh_key::HashAlg::Sha256))
             .finish()
+    }
+}
+
+/// One of the two places the Worker holds an issuer key in: the secret
+/// `ISSUER_KEY_A` or `ISSUER_KEY_B`. The secret `ISSUER_KEY_SLOT` names the
+/// slot of the current key, the one certificates are signed with; the other
+/// slot holds the next key, if there is one, made ahead so that a release
+/// of inka can trust it before the issuer signs with it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Slot {
+    A,
+    B,
+}
+
+impl Slot {
+    /// The slot `text` names: `a` or `b`, in either case, with whitespace
+    /// around it passed over.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim() {
+            "a" | "A" => Some(Slot::A),
+            "b" | "B" => Some(Slot::B),
+            _ => None,
+        }
+    }
+
+    /// The other slot.
+    #[must_use]
+    pub fn other(self) -> Self {
+        match self {
+            Slot::A => Slot::B,
+            Slot::B => Slot::A,
+        }
+    }
+
+    /// The name of the secret that holds the key of this slot.
+    #[must_use]
+    pub fn secret(self) -> &'static str {
+        match self {
+            Slot::A => "ISSUER_KEY_A",
+            Slot::B => "ISSUER_KEY_B",
+        }
+    }
+}
+
+/// The issuer keys the Worker holds: the current one, which signs, and the
+/// next one, which does not sign until it is promoted.
+#[derive(Debug, Clone)]
+pub struct IssuerKeys {
+    slot: Slot,
+    current: IssuerKey,
+    next: Option<IssuerKey>,
+}
+
+impl IssuerKeys {
+    /// The keys with `current` in `slot` and `next`, if any, in the other.
+    #[must_use]
+    pub fn new(slot: Slot, current: IssuerKey, next: Option<IssuerKey>) -> Self {
+        Self {
+            slot,
+            current,
+            next,
+        }
+    }
+
+    /// The slot of the current key.
+    #[must_use]
+    pub fn slot(&self) -> Slot {
+        self.slot
+    }
+
+    /// The key certificates are signed with.
+    #[must_use]
+    pub fn current(&self) -> &IssuerKey {
+        &self.current
+    }
+
+    /// The key made ahead, which signs nothing yet.
+    #[must_use]
+    pub fn next(&self) -> Option<&IssuerKey> {
+        self.next.as_ref()
     }
 }
 
@@ -171,7 +256,7 @@ mod tests {
     use ssh_key::encoding::base64::{Base64, Encoding};
 
     use super::{IssuerKey, IssuerKeyError, PKCS8_ED25519_PREFIX, PKCS8_LABEL, hash, line};
-    use crate::{DISPLAY_NAME_EXTENSION, VALIDITY_SECONDS, hex};
+    use crate::{BACKDATE_SECONDS, DISPLAY_NAME_EXTENSION, VALIDITY_SECONDS, hex};
 
     /// The PEM `openssl genpkey -algorithm ed25519` would write for `seed`,
     /// made here so that no key is kept in the repository.
@@ -232,7 +317,7 @@ mod tests {
         assert_eq!(certificate.cert_type(), CertType::User);
         assert_eq!(certificate.key_id(), "github:42");
         assert_eq!(certificate.valid_principals(), ["iwata"]);
-        assert_eq!(certificate.valid_after(), 1_000);
+        assert_eq!(certificate.valid_after(), 1_000 - BACKDATE_SECONDS);
         assert_eq!(certificate.valid_before(), 1_000 + VALIDITY_SECONDS);
         assert!(certificate.critical_options().is_empty());
         assert_eq!(certificate.extensions().len(), 1);

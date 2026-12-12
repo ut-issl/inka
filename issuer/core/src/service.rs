@@ -4,24 +4,86 @@
 use serde::Serialize;
 use ssh_key::HashAlg;
 
+use crate::certificate::{IssuerKeys, Slot};
 use crate::challenge::{self, Challenge, ChallengeResponse};
 use crate::log::LogRow;
-use crate::provider::{self, Http};
+use crate::provider::{self, GitHubApp, Http};
 use crate::request::{self, CertificateRequest};
 use crate::route::Route;
 use crate::store::Store;
 use crate::{AccountKey, Error, IssuerKey, certificate};
 
+/// What a request needs of the Worker beside the route and the body: the
+/// store, HTTP, the rate limiter of the client's address, the time and
+/// [`challenge::BYTES`] bytes from a cryptographic source.
+#[derive(Debug, Clone, Copy)]
+pub struct Context<'a, S, H, L> {
+    pub store: &'a S,
+    pub http: &'a H,
+    pub limiter: &'a L,
+    /// Unix seconds.
+    pub now: u64,
+    /// The challenge of `POST /challenge`, or the nonce of the certificate
+    /// of `POST /certificate`.
+    pub random: [u8; challenge::BYTES],
+}
+
+/// The routes whose requests are limited per client address.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limited {
+    /// `POST /challenge`.
+    Challenge,
+    /// `POST /certificate`.
+    Certificate,
+}
+
+/// The rate limit of the address a request comes from: the Workers Rate
+/// Limiting binding in the Worker, a stand-in in the tests.
+///
+/// The address is used as the key of the count, in memory, and nowhere
+/// else: it is not stored and not logged.
+// The Worker runs on one thread, so the futures need not be `Send`.
+#[allow(async_fn_in_trait)]
+pub trait RateLimiter {
+    /// Whether one more request to `route` is allowed now.
+    async fn allow(&self, route: Limited) -> bool;
+}
+
+/// The Worker's secrets and settings, as text, before they are read.
+#[derive(Clone, Copy)]
+pub struct Secrets<'a> {
+    /// `ISSUER_KEY_SLOT`: `a` or `b`, the slot of the current key.
+    pub issuer_key_slot: &'a str,
+    /// `ISSUER_KEY_A`, when it is set.
+    pub issuer_key_a: Option<&'a str>,
+    /// `ISSUER_KEY_B`, when it is set.
+    pub issuer_key_b: Option<&'a str>,
+    /// `ACCOUNT_HMAC_KEY`.
+    pub account_hmac_key: &'a str,
+    /// The variable `GITHUB_CLIENT_ID`.
+    pub github_client_id: &'a str,
+    /// `GITHUB_CLIENT_SECRET`.
+    pub github_client_secret: &'a str,
+}
+
+/// The values are left out.
+impl std::fmt::Debug for Secrets<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secrets(..)")
+    }
+}
+
 /// How many times a row is tried at the end of the log when other rows keep
 /// coming in first.
 const APPEND_ATTEMPTS: usize = 8;
 
-/// The issuer's two secrets: the key it signs with and the key it
-/// transforms account numbers with.
+/// The issuer's keys and settings: the keys it signs with, the key it
+/// transforms account numbers with, and inka's GitHub OAuth App.
 #[derive(Debug, Clone)]
 pub struct Issuer {
-    key: IssuerKey,
+    keys: IssuerKeys,
     accounts: AccountKey,
+    app: GitHubApp,
 }
 
 /// The answer to `POST /certificate`.
@@ -51,37 +113,84 @@ pub struct KeyRows {
 /// The answer to `GET /issuer-key`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct IssuerKeyResponse {
-    /// The public key the issuer signs with now, an OpenSSH line without a
-    /// comment.
+    /// The key the issuer signs with now.
+    pub current: SlotKey,
+    /// The key made ahead, which signs nothing until it is promoted, or
+    /// `null`.
+    pub next: Option<SlotKey>,
+}
+
+/// An issuer key as `GET /issuer-key` shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SlotKey {
+    /// The slot that holds it, `a` or `b`.
+    pub slot: Slot,
+    /// The public key, an OpenSSH line without a comment.
     pub public_key: String,
 }
 
 impl Issuer {
-    /// The issuer of the signing key `key` and the account key `accounts`.
+    /// The issuer of the keys `keys`, the account key `accounts` and the
+    /// app `app`.
     #[must_use]
-    pub fn new(key: IssuerKey, accounts: AccountKey) -> Self {
-        Self { key, accounts }
+    pub fn new(keys: IssuerKeys, accounts: AccountKey, app: GitHubApp) -> Self {
+        Self {
+            keys,
+            accounts,
+            app,
+        }
     }
 
-    /// The issuer of the Worker's secrets: `ISSUER_KEY` and
-    /// `ACCOUNT_HMAC_KEY`.
+    /// The issuer of the Worker's secrets and settings: the current key is
+    /// that of the slot `ISSUER_KEY_SLOT` names, and the next is the other
+    /// slot's, when it is set.
     ///
     /// # Errors
     ///
-    /// Returns [`Error::Internal`] when either secret cannot be read. What
-    /// was wrong with it is not said, to the client or to a log.
-    pub fn from_secrets(issuer_key: &str, account_key: &str) -> Result<Self, Error> {
-        let key =
-            IssuerKey::from_secret(issuer_key).map_err(|_| Error::Internal("read its key"))?;
-        let accounts = AccountKey::from_secret(account_key)
+    /// Returns [`Error::Internal`] when a secret or setting cannot be read,
+    /// or the current slot holds no key. What was wrong is not said, to the
+    /// client or to a log.
+    pub fn from_secrets(secrets: &Secrets<'_>) -> Result<Self, Error> {
+        let slot = Slot::parse(secrets.issuer_key_slot)
+            .ok_or(Error::Internal("read the slot of its key"))?;
+        let key_of = |slot: Slot| match slot {
+            Slot::A => secrets.issuer_key_a,
+            Slot::B => secrets.issuer_key_b,
+        };
+        let read =
+            |text: &str| IssuerKey::from_secret(text).map_err(|_| Error::Internal("read its key"));
+        let current = read(key_of(slot).ok_or(Error::Internal("read its key"))?)?;
+        let next = key_of(slot.other()).map(read).transpose()?;
+        let accounts = AccountKey::from_secret(secrets.account_hmac_key)
             .map_err(|_| Error::Internal("read its account key"))?;
-        Ok(Self::new(key, accounts))
+        let app = GitHubApp::new(secrets.github_client_id, secrets.github_client_secret)
+            .map_err(|_| Error::Internal("read the settings of the GitHub app"))?;
+        Ok(Self::new(
+            IssuerKeys::new(slot, current, next),
+            accounts,
+            app,
+        ))
     }
 
-    /// The signing key.
+    /// The issuer keys.
     #[must_use]
-    pub fn key(&self) -> &IssuerKey {
-        &self.key
+    pub fn keys(&self) -> &IssuerKeys {
+        &self.keys
+    }
+
+    /// The keys as `GET /issuer-key` shows them.
+    #[must_use]
+    pub fn key_response(&self) -> IssuerKeyResponse {
+        IssuerKeyResponse {
+            current: SlotKey {
+                slot: self.keys.slot(),
+                public_key: self.keys.current().public_key_line(),
+            },
+            next: self.keys.next().map(|key| SlotKey {
+                slot: self.keys.slot().other(),
+                public_key: key.public_key_line(),
+            }),
+        }
     }
 
     /// Answers `POST /certificate` with `body`, at `now` (Unix seconds),
@@ -117,13 +226,14 @@ impl Issuer {
             return Err(Error::Challenge);
         }
 
-        let account = provider::confirm(http, &request.login).await?;
+        let account = provider::confirm(http, &request.login, &self.app).await?;
         request::reviewer_name(&account)?;
         let display_name = request::display_name(request.display_name.as_deref(), &account)?;
         let key_id = account.key_id();
 
         let certificate = self
-            .key
+            .keys
+            .current()
             .issue(&device, &key_id, &account.name, &display_name, now, nonce)
             .map_err(|_| Error::Internal("build the certificate"))?;
         let line = certificate::line(&certificate)
@@ -166,26 +276,40 @@ async fn append(
 /// is 200, or the error.
 ///
 /// `issuer` gives the issuer's secrets, read only by the routes that need
-/// them. `random` is [`challenge::BYTES`] bytes from a cryptographic source:
-/// the challenge of `POST /challenge`, or the nonce of the certificate of
-/// `POST /certificate`.
+/// them. `POST /challenge` and `POST /certificate` are first held to the
+/// rate limit of the client's address.
 ///
 /// # Errors
 ///
 /// The [`Error`] the route ends in.
-pub async fn handle(
+pub async fn handle<S: Store, H: Http, L: RateLimiter>(
     route: Route,
     body: &[u8],
     issuer: impl FnOnce() -> Result<Issuer, Error>,
-    store: &impl Store,
-    http: &impl Http,
-    now: u64,
-    random: [u8; challenge::BYTES],
+    context: &Context<'_, S, H, L>,
 ) -> Result<String, Error> {
+    let Context {
+        store,
+        http,
+        limiter,
+        now,
+        random,
+    } = *context;
+    let limited = match route {
+        Route::Challenge => Some(Limited::Challenge),
+        Route::Certificate => Some(Limited::Certificate),
+        _ => None,
+    };
+    if let Some(limited) = limited
+        && !limiter.allow(limited).await
+    {
+        return Err(Error::RateLimited);
+    }
     match route {
         Route::Challenge => {
             let challenge = Challenge::new(random);
             let expires_at = now + challenge::LIFETIME_SECONDS;
+            // Every challenge expired by now is deleted here.
             store
                 .put_challenge(challenge.as_str(), expires_at, now)
                 .await
@@ -199,9 +323,7 @@ pub async fn handle(
             let issuer = issuer()?;
             json(&issuer.certificate(store, http, body, now, random).await?)
         }
-        Route::IssuerKey => json(&IssuerKeyResponse {
-            public_key: issuer()?.key().public_key_line(),
-        }),
+        Route::IssuerKey => json(&issuer()?.key_response()),
         Route::Log { after, limit } => {
             let rows = store
                 .rows_after(after, limit)

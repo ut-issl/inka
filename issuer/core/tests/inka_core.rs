@@ -12,13 +12,16 @@ use inka_core::record::v2::{Frontend, Label, RecordFields, approver_name};
 use inka_core::view::Mode;
 use inka_issuer::provider::Account;
 use inka_issuer::service::handle;
-use inka_issuer::{AccountKey, Issuer, IssuerKey, REQUEST_NAMESPACE, Route, request};
+use inka_issuer::{
+    AccountKey, Context, GitHubApp, Issuer, IssuerKey, IssuerKeys, REQUEST_NAMESPACE, Route, Slot,
+    request,
+};
 use serde_json::json;
 use ssh_key::encoding::Encode;
 use ssh_key::encoding::base64::{Base64, Encoding};
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::{Certificate, HashAlg, PrivateKey};
-use support::{MockGitHub, SqliteStore, block_on};
+use support::{CLIENT_ID, CLIENT_SECRET, MockGitHub, MockLimiter, SqliteStore, block_on};
 
 /// 2026-12-13T09:00:00Z.
 const NOW: u64 = 1_797_152_400;
@@ -32,22 +35,22 @@ fn issuer_key() -> IssuerKey {
 fn issue(key: &PrivateKey, login: &str, id: u64, name: Option<&str>) -> String {
     let store = SqliteStore::new();
     let github = MockGitHub::user(login, id, name);
+    let limiter = MockLimiter::allowing();
     let issuer = || {
         Ok(Issuer::new(
-            issuer_key(),
+            IssuerKeys::new(Slot::A, issuer_key(), None),
             AccountKey::from_bytes(&[0x62; 32]),
+            GitHubApp::new(CLIENT_ID, CLIENT_SECRET).expect("the app"),
         ))
     };
-    let answer = block_on(handle(
-        Route::Challenge,
-        b"",
-        issuer,
-        &store,
-        &github,
-        NOW,
-        [1; 32],
-    ))
-    .expect("a challenge");
+    let context = |random| Context {
+        store: &store,
+        http: &github,
+        limiter: &limiter,
+        now: NOW,
+        random: [random; 32],
+    };
+    let answer = block_on(handle(Route::Challenge, b"", issuer, &context(1))).expect("a challenge");
     let answer: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
     let challenge = answer["challenge"].as_str().expect("a challenge");
     let sig = key
@@ -60,16 +63,8 @@ fn issue(key: &PrivateKey, login: &str, id: u64, name: Option<&str>) -> String {
         "login": {"provider": "github", "access_token": "gho_test"},
     });
     let body = serde_json::to_vec(&body).expect("a body");
-    let answer = block_on(handle(
-        Route::Certificate,
-        &body,
-        issuer,
-        &store,
-        &github,
-        NOW,
-        [2; 32],
-    ))
-    .expect("a certificate");
+    let answer =
+        block_on(handle(Route::Certificate, &body, issuer, &context(2))).expect("a certificate");
     let answer: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
     answer["certificate"].as_str().expect("a line").to_owned()
 }
@@ -120,7 +115,12 @@ fn inka_core_signs_with_an_issued_certificate_and_verifies_the_records() {
     assert_eq!(signer.reviewer(), "Octo-Reviewer");
     assert_eq!(signer.display_name(), "Octo Reviewer");
 
-    for timestamp in ["2026-12-13T09:00:00Z", "2027-01-12T08:59:59Z"] {
+    // Valid from 5 minutes before the issue, 08:55, up to 30 days after it.
+    for timestamp in [
+        "2026-12-13T08:55:00Z",
+        "2026-12-13T09:00:00Z",
+        "2027-01-12T08:59:59Z",
+    ] {
         let record = device
             .sign(fields("Octo-Reviewer", timestamp))
             .expect("the record signs");
@@ -142,7 +142,7 @@ fn inka_core_holds_a_record_to_the_validity_the_issuer_gave() {
     let device = Device::new(key, certificate, &issuers(), NOW).expect("inka takes the device");
     assert_eq!(device.signer().display_name(), "octo");
 
-    for timestamp in ["2026-12-13T08:59:59Z", "2027-01-12T09:00:00Z"] {
+    for timestamp in ["2026-12-13T08:54:59Z", "2027-01-12T09:00:00Z"] {
         let record = device
             .sign(fields("octo", timestamp))
             .expect("the record signs");

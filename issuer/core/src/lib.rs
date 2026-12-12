@@ -24,12 +24,12 @@ pub mod service;
 pub mod store;
 
 pub use account::AccountKey;
-pub use certificate::IssuerKey;
+pub use certificate::{IssuerKey, IssuerKeys, Slot};
 pub use error::Error;
 pub use log::LogRow;
-pub use provider::{Http, HttpResponse};
+pub use provider::{GitHubApp, Http, HttpRequest, HttpResponse};
 pub use route::Route;
-pub use service::Issuer;
+pub use service::{Context, Issuer, Limited, RateLimiter, Secrets};
 pub use store::Store;
 
 /// The sshsig namespace of the signature a device key makes over a
@@ -41,8 +41,14 @@ pub const REQUEST_NAMESPACE: &str = "certificate-request@inka-project.org";
 /// reads it.
 pub const DISPLAY_NAME_EXTENSION: &str = "display-name@inka-project.org";
 
-/// How long a certificate is valid from the moment it is issued: 30 days.
+/// How long after the moment it is issued a certificate stops being valid:
+/// 30 days. Its `valid before` is the issue time plus this.
 pub const VALIDITY_SECONDS: u64 = 30 * 24 * 60 * 60;
+
+/// How long before the moment it is issued a certificate is valid from: 5
+/// minutes, so that a device whose clock is a little behind can use it at
+/// once. Its `valid after` is the issue time minus this.
+pub const BACKDATE_SECONDS: u64 = 5 * 60;
 
 /// The largest request body the issuer reads, in bytes.
 pub const MAX_BODY_BYTES: usize = 16 * 1024;

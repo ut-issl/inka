@@ -83,7 +83,8 @@ GitHub organization から独立させています。Trusted Publisher はリポ
 7. **発行者。** inka をリリースできる人は，デバイスの鍵を証明する発行者 (issuer) も運用します。その初回の準備
    (Cloudflare アカウントと D1 データベース，API トークン，`issuer` environment，発行者の鍵，デバイスフローを有効にした
    GitHub の OAuth App) は [発行者の設計](docs/ja/design/issuer.md#準備) にあります。リリースで発行者はデプロイされません。
-   リリースが `crate/inka-core/issuer-keys` に新しい発行者の鍵を含むときは，リリースノートにそう書きます。
+   リリースが `crate/inka-core/issuer-keys` に新しい発行者の鍵を含むときは，リリースノートにそう書きます。発行者が
+   その鍵で署名するのは，リリースの後に昇格させてからです ([発行者の鍵を取り替える](docs/ja/design/issuer.md#発行者の鍵を取り替える))。
 
 ## リリースの手順
 

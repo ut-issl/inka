@@ -3,12 +3,16 @@
 //! `fetch`, the secrets and the clock.
 //!
 //! It writes no log line: nothing here calls `console_log!`, and nothing of
-//! a request is kept but what [`inka_issuer::Store`] is given.
+//! a request is kept but what [`inka_issuer::Store`] is given. The client's
+//! address is read only as the key of the rate limits, in memory.
 
 use inka_issuer::provider::HttpError;
 use inka_issuer::service::handle;
 use inka_issuer::store::{StoreError, sql};
-use inka_issuer::{Error, Http, HttpResponse, Issuer, LogRow, MAX_BODY_BYTES, Route, Store};
+use inka_issuer::{
+    Error, Http, HttpRequest, HttpResponse, Issuer, Limited, LogRow, MAX_BODY_BYTES, RateLimiter,
+    Route, Secrets, Slot, Store,
+};
 use worker::wasm_bindgen::JsValue;
 use worker::{
     Context, D1Database, D1PreparedStatement, Date, Env, Fetch, Headers, Method, Request,
@@ -17,10 +21,18 @@ use worker::{
 
 /// The binding of the D1 database.
 const DATABASE: &str = "DB";
-/// The secret holding the issuer's private key.
-const ISSUER_KEY: &str = "ISSUER_KEY";
+/// The secret naming the slot of the current issuer key, `a` or `b`.
+const ISSUER_KEY_SLOT: &str = "ISSUER_KEY_SLOT";
 /// The secret the account numbers are transformed with.
 const ACCOUNT_HMAC_KEY: &str = "ACCOUNT_HMAC_KEY";
+/// The variable holding the client id of inka's GitHub OAuth App.
+const GITHUB_CLIENT_ID: &str = "GITHUB_CLIENT_ID";
+/// The secret holding its client secret.
+const GITHUB_CLIENT_SECRET: &str = "GITHUB_CLIENT_SECRET";
+/// The rate limit of `POST /challenge` per client address.
+const CHALLENGE_LIMIT: &str = "CHALLENGE_LIMIT";
+/// The rate limit of `POST /certificate` per client address.
+const CERTIFICATE_LIMIT: &str = "CERTIFICATE_LIMIT";
 
 #[event(fetch)]
 async fn fetch(mut request: Request, env: Env, _context: Context) -> worker::Result<Response> {
@@ -50,14 +62,72 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(|_| Error::Internal("draw a random value"))?;
     let issuer = || {
-        let secret = |name| {
-            env.secret(name)
-                .map(|secret| secret.to_string())
-                .map_err(|_| Error::Internal("read its secrets"))
-        };
-        Issuer::from_secrets(&secret(ISSUER_KEY)?, &secret(ACCOUNT_HMAC_KEY)?)
+        let optional = |name| env.secret(name).ok().map(|secret| secret.to_string());
+        let secret = |name| optional(name).ok_or(Error::Internal("read its secrets"));
+        let slot = secret(ISSUER_KEY_SLOT)?;
+        let key_a = optional(Slot::A.secret());
+        let key_b = optional(Slot::B.secret());
+        let account_hmac_key = secret(ACCOUNT_HMAC_KEY)?;
+        let github_client_id = env
+            .var(GITHUB_CLIENT_ID)
+            .map(|var| var.to_string())
+            .map_err(|_| Error::Internal("read the settings of the GitHub app"))?;
+        let github_client_secret = secret(GITHUB_CLIENT_SECRET)?;
+        Issuer::from_secrets(&Secrets {
+            issuer_key_slot: &slot,
+            issuer_key_a: key_a.as_deref(),
+            issuer_key_b: key_b.as_deref(),
+            account_hmac_key: &account_hmac_key,
+            github_client_id: &github_client_id,
+            github_client_secret: &github_client_secret,
+        })
     };
-    handle(route, &body, issuer, &store, &FetchHttp, now, random).await
+    let limiter = AddressLimiter {
+        env,
+        // Cloudflare sets it on every request that reaches a Worker; a
+        // request without it shares one count with all others without it.
+        address: request
+            .headers()
+            .get("CF-Connecting-IP")
+            .ok()
+            .flatten()
+            .unwrap_or_default(),
+    };
+    let context = inka_issuer::Context {
+        store: &store,
+        http: &FetchHttp,
+        limiter: &limiter,
+        now,
+        random,
+    };
+    handle(route, &body, issuer, &context).await
+}
+
+/// The rate limits of the Workers Rate Limiting bindings, counted per
+/// client address. The address is the key of the count and nothing else:
+/// it is not stored and not logged.
+struct AddressLimiter<'a> {
+    env: &'a Env,
+    address: String,
+}
+
+impl RateLimiter for AddressLimiter<'_> {
+    async fn allow(&self, route: Limited) -> bool {
+        let binding = match route {
+            Limited::Challenge => CHALLENGE_LIMIT,
+            Limited::Certificate => CERTIFICATE_LIMIT,
+        };
+        // A limiter that cannot be asked lets the request through: the
+        // limits keep out floods, and an outage of theirs should not keep
+        // out everyone.
+        match self.env.rate_limiter(binding) {
+            Ok(limiter) => limiter
+                .limit(self.address.clone())
+                .await
+                .map_or(true, |outcome| outcome.success),
+            Err(_) => true,
+        }
+    }
 }
 
 /// The body of `request`, refused when it is larger than [`MAX_BODY_BYTES`].
@@ -92,6 +162,10 @@ fn respond(answer: Result<String, Error>) -> worker::Result<Response> {
     headers.set("Content-Type", "application/json; charset=utf-8")?;
     headers.set("Cache-Control", "no-store")?;
     headers.set("X-Content-Type-Options", "nosniff")?;
+    if status == 429 {
+        // The limits count over a minute.
+        headers.set("Retry-After", "60")?;
+    }
     Ok(Response::ok(body)?
         .with_status(status)
         .with_headers(headers))
@@ -219,15 +293,19 @@ impl Store for D1Store {
 struct FetchHttp;
 
 impl Http for FetchHttp {
-    async fn get(&self, url: &str, headers: &[(&str, &str)]) -> Result<HttpResponse, HttpError> {
-        let request_headers = Headers::new();
-        for (name, value) in headers {
-            request_headers.set(name, value).map_err(|_| HttpError)?;
+    async fn send(&self, request: HttpRequest<'_>) -> Result<HttpResponse, HttpError> {
+        let headers = Headers::new();
+        for (name, value) in request.headers {
+            headers.set(name, value).map_err(|_| HttpError)?;
         }
         let mut init = RequestInit::new();
-        init.with_method(Method::Get).with_headers(request_headers);
-        let request = Request::new_with_init(url, &init).map_err(|_| HttpError)?;
-        let mut response = Fetch::Request(request)
+        init.with_method(Method::from(request.method.to_owned()))
+            .with_headers(headers);
+        if let Some(body) = request.body {
+            init.with_body(Some(JsValue::from_str(body)));
+        }
+        let outgoing = Request::new_with_init(request.url, &init).map_err(|_| HttpError)?;
+        let mut response = Fetch::Request(outgoing)
             .send()
             .await
             .map_err(|_| HttpError)?;

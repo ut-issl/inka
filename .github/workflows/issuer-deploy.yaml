@@ -59,10 +59,14 @@ jobs:
         with:
           node-version: 26
 
-      - name: Refuse the placeholder database id
+      - name: Refuse the placeholders
         run: |
           if grep -q '^database_id = "00000000-0000-0000-0000-000000000000"' wrangler.toml; then
             echo "::error title=Issuer deploy::Set the D1 database id in issuer/wrangler.toml first."
+            exit 1
+          fi
+          if grep -q '^GITHUB_CLIENT_ID = "PLACEHOLDER"' wrangler.toml; then
+            echo "::error title=Issuer deploy::Set the GitHub OAuth App's client id in issuer/wrangler.toml first."
             exit 1
           fi
 
