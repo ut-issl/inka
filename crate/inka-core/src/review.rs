@@ -53,6 +53,7 @@ use crate::eval::{
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash};
+use crate::identity::Issuers;
 use crate::manifest::{Format, PhasesSection};
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Timestamp};
@@ -564,6 +565,8 @@ pub enum PageError {
 /// a reviewer is also offered the targets only others have accepted. `None`
 /// reads the queue that is the same for everyone.
 ///
+/// Signed records are verified under `issuers`.
+///
 /// # Errors
 ///
 /// Returns [`PageError::Store`] when the records cannot be read, and
@@ -575,6 +578,7 @@ pub fn page(
     records_dir: &Path,
     reader: &dyn ReadText,
     reviewer: Option<&str>,
+    issuers: &Issuers,
 ) -> Result<PageData, PageError> {
     let Argument {
         manifest,
@@ -582,7 +586,7 @@ pub fn page(
         view,
         ..
     } = argument;
-    let records = records::load_with(records_dir, view.format, reader)?;
+    let records = records::load_with(records_dir, view.format, reader, issuers)?;
     let evaluation = evaluate(view, &manifest.phases, &records, evidence)?;
     let queue = derive_queue(view, &manifest.phases, &records, evidence, reviewer)?;
     let recorded = reviewed(
@@ -851,8 +855,9 @@ pub fn check_store(
     records_dir: &Path,
     format: Format,
     reader: &dyn ReadText,
+    issuers: &Issuers,
 ) -> Result<(), StoreError> {
-    records::load_to_record_with(records_dir, format, reader).map(|_| ())
+    records::load_to_record_with(records_dir, format, reader, issuers).map(|_| ())
 }
 
 /// Who is deciding, and where their decisions are kept: everything a record
@@ -872,6 +877,8 @@ pub struct Reviewer<'a, S = WorkingTree> {
     pub phase: &'a str,
     /// The front end the decision is made in, which a record names.
     pub frontend: Frontend,
+    /// The issuer keys the signed records of the store are verified under.
+    pub issuers: &'a Issuers,
 }
 
 impl<S> Clone for Reviewer<'_, S> {

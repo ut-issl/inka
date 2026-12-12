@@ -50,6 +50,7 @@ use console::{Alignment, Style, measure_text_width, pad_str};
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::eval::BlameReason;
 use inka_core::graph::Side;
+use inka_core::identity::Issuers;
 use inka_core::local::{ChildrenContent, LocalContent};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::Frontend;
@@ -275,6 +276,7 @@ pub fn run(
             Action::Single { .. } => Frontend::ReviewArgs,
             Action::List | Action::Interactive { .. } => Frontend::Review,
         },
+        issuers: Issuers::shipped(),
     };
 
     if let Action::Single { decision } = &request.action {
@@ -296,7 +298,13 @@ pub fn run(
 
     // The page is this reviewer's: what only others accepted is theirs to
     // judge too.
-    let page = match core_review::page(&argument, &records_dir, &storage, Some(context.approver)) {
+    let page = match core_review::page(
+        &argument,
+        &records_dir,
+        &storage,
+        Some(context.approver),
+        context.issuers,
+    ) {
         Ok(page) => page,
         Err(error) => return fail(&error.to_string(), err, color),
     };
@@ -329,8 +337,14 @@ impl Reading {
         let argument = load_argument_with(project_dir, &storage)
             .map_err(|_| "the project no longer checks; run `inka check` to see why".to_owned())?;
         let store = records::store_dir(project_dir, argument.view.format);
-        let page = core_review::page(&argument, &store, &storage, Some(approver))
-            .map_err(|error| error.to_string())?;
+        let page = core_review::page(
+            &argument,
+            &store,
+            &storage,
+            Some(approver),
+            Issuers::shipped(),
+        )
+        .map_err(|error| error.to_string())?;
         Ok(Self {
             storage,
             store,
@@ -359,6 +373,7 @@ impl Reading {
             approver: &request.approver,
             phase: &self.argument.manifest.phases.current,
             frontend: Frontend::Review,
+            issuers: Issuers::shipped(),
         }
     }
 }
@@ -1675,6 +1690,7 @@ mod tests {
             approver,
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,
+            issuers: inka_core::identity::Issuers::shipped(),
         };
         inka_core::recording::apply(
             &reviewer,
@@ -2476,7 +2492,9 @@ fiat leaf {
 
     /// The identifier of the first hold the page gives on the node `id`.
     fn hold_on(dir: &Path, id: &str) -> String {
-        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {
+        let inka_core::wire::Page::Argument(page) =
+            inka_core::wire::page(dir, None, inka_core::identity::Issuers::shipped())
+        else {
             panic!("the project presents");
         };
         page.nodes
@@ -3384,7 +3402,9 @@ fiat leaf {
 
     /// The hash the page gives the local view of the node `id`.
     fn hash_on_page(dir: &Path, id: &str) -> String {
-        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {
+        let inka_core::wire::Page::Argument(page) =
+            inka_core::wire::page(dir, None, inka_core::identity::Issuers::shipped())
+        else {
             panic!("the project presents");
         };
         page.nodes
@@ -3565,7 +3585,9 @@ fiat leaf {
         assert!(checked(dir.path()).0);
         assert!(formatted(dir.path()));
         // The leaf is stopped by the defeater, and no longer by the hold.
-        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir.path(), None) else {
+        let inka_core::wire::Page::Argument(page) =
+            inka_core::wire::page(dir.path(), None, inka_core::identity::Issuers::shipped())
+        else {
             panic!("the project presents");
         };
         let leaf = page
@@ -4617,7 +4639,9 @@ fiat leaf {
     /// The approvers of the holds the page gives on the node `id`, with the
     /// comment of each.
     fn holders_of(dir: &Path, id: &str) -> Vec<(String, String)> {
-        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {
+        let inka_core::wire::Page::Argument(page) =
+            inka_core::wire::page(dir, None, inka_core::identity::Issuers::shipped())
+        else {
             panic!("the project presents");
         };
         page.nodes

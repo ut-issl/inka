@@ -31,7 +31,11 @@ pub fn lenses(root: &Path, project: &Project, file: FileId) -> Option<Vec<CodeLe
     let graph = Graph::build(&project.blocks).ok()?;
     let view = ArgumentView::of_project(project, &graph);
     let format = project.format();
-    let records = match records::load(&records::store_dir(root, format), format) {
+    let records = match records::load(
+        &records::store_dir(root, format),
+        format,
+        inka_core::identity::Issuers::shipped(),
+    ) {
         Ok(records) => records,
         // A record store that cannot be read is one loud lens, not a guess:
         // judging without the records would misreport every node.
