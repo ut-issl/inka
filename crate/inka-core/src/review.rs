@@ -54,6 +54,7 @@ use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash};
 use crate::identity::{Device, Issuers, SignError, SignatureError};
+use crate::judge::Judge;
 use crate::manifest::{Format, PhasesSection};
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Timestamp};
@@ -75,21 +76,23 @@ pub enum QueueState {
     NotAccepted,
     /// Acceptances exist, but only for earlier content.
     ChangedSinceAccepted {
-        /// Who accepted an earlier version, sorted and deduplicated.
-        by: Vec<String>,
+        /// Who accepted an earlier version, and where, as judges are listed
+        /// ([`crate::judge::judges_of`]).
+        by: Vec<Judge>,
     },
     /// Acceptances cover the current content, but none of them is the
     /// reviewer's own. Evaluation is satisfied; the reviewer has still not
     /// judged the target.
     AcceptedByOthers {
-        /// Who accepted the current content, sorted and deduplicated.
-        by: Vec<String>,
+        /// Who accepted the current content, and where, as judges are
+        /// listed.
+        by: Vec<Judge>,
     },
     /// A hold is in force on the target. It stays until a release names
     /// it; neither an acceptance nor an edit of the target ends it.
     OnHold {
-        /// Who holds the target, sorted and deduplicated.
-        by: Vec<String>,
+        /// Who holds the target, and where, as judges are listed.
+        by: Vec<Judge>,
         /// Whether the reviewer has yet to deal with a hold in force on the
         /// target. `false` when the queue is derived for no reviewer.
         undecided: bool,
@@ -185,10 +188,10 @@ pub struct BlockedItem {
     /// neither side first, then in the order `inka eval` gives them — the
     /// deadline before the evidence.
     pub reasons: Vec<BlockedReason>,
-    /// Who holds the target, sorted and deduplicated: a hold is in force on
-    /// a target whether or not a decision can be recorded on it. Empty when
-    /// none is.
-    pub held_by: Vec<String>,
+    /// Who holds the target, and where, as judges are listed: a hold is in
+    /// force on a target whether or not a decision can be recorded on it.
+    /// Empty when none is.
+    pub held_by: Vec<Judge>,
 }
 
 /// Everything review derives: actionable items and blocked information, both
@@ -1213,6 +1216,15 @@ fn judge<S: Storage>(
 mod tests {
     use super::*;
 
+    /// An unsigned judge, as the records of these tests are made.
+    fn unsigned(reviewer: &str) -> crate::judge::Judge {
+        crate::judge::Judge {
+            reviewer: reviewer.to_owned(),
+            display_name: None,
+            frontend: crate::record::v2::Frontend::Review,
+        }
+    }
+
     use crate::record::Target;
     use crate::record::v2::Record;
 
@@ -1528,7 +1540,7 @@ mod tests {
         assert_eq!(queued_ids(&sato), ["branch", "root"]);
         assert!(sato.items.iter().all(|item| item.state
             == QueueState::AcceptedByOthers {
-                by: vec!["iwata".to_owned()],
+                by: vec![unsigned("iwata")],
             }));
         assert_eq!(iwata, ReviewQueue::default());
         assert_eq!(nobody, ReviewQueue::default());
@@ -1564,7 +1576,7 @@ mod tests {
                 mode: Mode::Fiat,
                 current_hash: hash_of(&view, "leaf"),
                 state: QueueState::AcceptedByOthers {
-                    by: vec!["abe".to_owned(), "iwata".to_owned()],
+                    by: vec![unsigned("abe"), unsigned("iwata")],
                 },
                 without_evidence: None,
             }
@@ -1643,7 +1655,7 @@ mod tests {
         assert_eq!(queued_ids(&queue), ["leaf", "branch"]);
         assert!(queue.items.iter().all(|item| item.state
             == QueueState::ChangedSinceAccepted {
-                by: vec!["iwata".to_owned()],
+                by: vec![unsigned("iwata")],
             }));
     }
 

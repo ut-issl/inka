@@ -16,6 +16,16 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - A decision that is refused writes nothing, prints `error:` and the reason on standard error, and exits
   with 1. Arguments that cannot be told apart at all — a node with no flag of a decision, two decisions at
   once — are a usage error, which exits with 2 before the project is read.
+- Wherever a judgement of a record is shown — by `inka eval`, by `inka review --list` and in the walk — it is
+  shown with who made it and the front end it was made in, in the words of every front end (`spec.md`,
+  Identity): a signed record as `✓ <display name> <<reviewer>>`, an unsigned one as `? <reviewer>`, then
+  `in the browser`, `in inka serve`, `in inka review` or `on the command line`. For example
+  `on hold by ✓ Iwata Taro <iwata> in inka serve, placed on fiat:leaf: …` and
+  `fiat:leaf  ? sato on the command line accepted an earlier version`. Several are separated by commas, each
+  approver once for each front end their records were made in, sorted by reviewer name, the signed before the
+  unsigned. Two reviewers who share a display name are told apart by the reviewer name beside it. In
+  `inka eval --json` each is an object: `reviewer`, the record's `approver`; `display_name`, that of its
+  verified certificate, `null` when the record is not signed; and `frontend`, as the record spells it.
 
 ## One decision on the command line
 
@@ -82,14 +92,15 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 - Reattaching prints two lines, for the two records it writes together: the new hold on the destination, then
   the release of the old hold.
 - After the release of a hold that was in force on a node of the con side that still stands, one more line
-  says how many holds remain on that node and whose they are: `2 holds remain on fiat:doubt: by bob, carol`.
+  says how many holds remain on that node and whose they are:
+  `2 holds remain on fiat:doubt: by ? bob on the command line, ? carol in inka review`.
   When none remains it says so, and that the node can be removed:
   `no hold remains on fiat:doubt: it can be removed`. Such a node can be taken out of the argument without
   leaving a hold without a target only once every hold on it is released.
 - After the release of a hold that a session covered (`spec.md`, Recording), one more line for each hold that
   covers it says that it remains, since it is a hold of its own:
-  `hold sha256:… by carol remains on fiat:twin: it was placed to cover the released hold on structure:right, and
-  is released on its own`.
+  `hold sha256:… by ? carol in inka review remains on fiat:twin: it was placed to cover the released hold on
+  structure:right, and is released on its own`.
 
 ### Reattaching a hold
 
@@ -445,7 +456,7 @@ names them all.
 | `id` | The identifier of the hold record, `sha256:` and 64 hex digits, which a release names it by |
 | `target` | What it was placed on when it was recorded, `<kind>:<id>` |
 | `view_hash` | The hash of the local view it was placed on |
-| `approver` | The reviewer who placed it |
+| `by` | Who placed it, and where: `reviewer`, `display_name` and `frontend` (see [Foundation](#foundation)) |
 | `comment` | Why: the reviewer's instruction to the author of the argument |
 | `tags` | The tags the node carried when the hold was recorded |
 | `in_force_on` | The ids of the nodes it is in force on now, in the order of the argument; empty when there is none |

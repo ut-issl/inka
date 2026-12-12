@@ -95,8 +95,10 @@ impl Label {
     }
 }
 
-/// The front end a record was made in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// The front end a record was made in. They are ordered as they are listed
+/// here, which is the order a list of judges gives them in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "kebab-case")]
 pub enum Frontend {
     /// The Web UI opened directly in a browser.

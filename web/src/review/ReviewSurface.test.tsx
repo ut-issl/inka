@@ -10,11 +10,11 @@ import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
 import type { StoredView } from '../generated/StoredView'
 import { viewOf } from '../model/view'
-import { defeater, edge, node, snapshot } from '../test/factory'
+import { defeater, edge, node, signed, snapshot, unsigned } from '../test/factory'
 import { expectInert, PAYLOADS } from '../test/hostile'
 import { ReviewSurface } from './ReviewSurface'
 
-const reviewer = { approver: 'iwata', token: 'the-token' }
+const reviewer = { approver: 'iwata', display_name: null, token: 'the-token' }
 const HASH = `sha256:${'0'.repeat(64)}`
 
 /** A page of format 2: the root rests on a leaf and is argued against by a doubt. */
@@ -58,7 +58,7 @@ function stored(description: string): StoredView {
 function hold(id: string, approver: string, comment: string, overrides: Partial<HoldData> = {}): HoldData {
   return {
     id,
-    approver,
+    by: unsigned(approver),
     comment,
     target: 'fiat:leaf',
     text: stored('the leaf as it was'),
@@ -73,7 +73,7 @@ function hold(id: string, approver: string, comment: string, overrides: Partial<
 function failing(id: string, overrides: Partial<FailingHold> = {}): FailingHold {
   return {
     id,
-    approver: 'sato',
+    by: unsigned('sato'),
     target: 'objective:gone',
     comment: 'too strong',
     in_force_on: [],
@@ -213,7 +213,7 @@ describe('the review of a project of format 2', () => {
     const page = format2()
     find(page, 'leaf').status = {
       state: 'blamed',
-      reasons: [{ cause: 'on_hold', by: 'sato', comment: 'no', target: 'fiat:leaf' }],
+      reasons: [{ cause: 'on_hold', by: unsigned('sato'), comment: 'no', target: 'fiat:leaf' }],
     }
     renderAt('/review/doubt', page)
     const header = screen.getByRole('article').querySelector('header')!
@@ -249,7 +249,7 @@ describe('the review of a project of format 2', () => {
 
     // Steps 3 and 4: the first hold, with who, why and the text as it was.
     const firstHold = screen.getByRole('region', { name: 'A hold in force on the node' })
-    expect(firstHold).toHaveTextContent('by sato on fiat:leaf: not given')
+    expect(firstHold).toHaveTextContent('by ? sato in inka serve on fiat:leaf: not given')
     expect(firstHold).toHaveTextContent('the leaf as it was')
     expect(within(firstHold).getByRole('heading', { name: /Hold 1 of 2/ })).toHaveFocus()
     const release = within(firstHold).getByRole('button', { name: 'Release hold' })
@@ -259,7 +259,7 @@ describe('the review of a project of format 2', () => {
 
     // The second hold: placed on the text the node has now, which is said
     // once; its heading has the keyboard, as the first's had.
-    const second = await screen.findByText('by abe on fiat:leaf: too strong')
+    const second = await screen.findByText('by ? abe in inka serve on fiat:leaf: too strong')
     expect(screen.getByRole('heading', { name: /in force on fiat:leaf/ })).toHaveFocus()
     expect(screen.getByText('It was placed on the text the node has now, shown above.')).toBeInTheDocument()
     await user.type(screen.getByLabelText('Comment'), 'it is not')
@@ -483,18 +483,18 @@ describe('the review of a project of format 2', () => {
     const none = format2()
     renderAt('/review/doubt', [page, after, none])
 
-    expect(screen.getByText(/2 holds remain on fiat:doubt: by sato, abe/)).toBeInTheDocument()
+    expect(screen.getByText(/2 holds remain on fiat:doubt: by \? sato in inka serve, \? abe in inka serve/)).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Skip judgement' }))
-    expect(screen.getByText('released, 1 hold would remain on fiat:doubt: by abe')).toBeInTheDocument()
+    expect(screen.getByText('released, 1 hold would remain on fiat:doubt: by ? abe in inka serve')).toBeInTheDocument()
     await user.type(screen.getByLabelText('Comment'), 'answered')
     await user.click(screen.getByRole('button', { name: 'Release hold' }))
 
     // After the first release, abe's hold remains, and the page read after
     // it says so.
     const held = await screen.findByRole('region', { name: 'A hold in force on the node' })
-    expect(held).toHaveTextContent('by abe on fiat:doubt: raised too')
+    expect(held).toHaveTextContent('by ? abe in inka serve on fiat:doubt: raised too')
     const outcome = await screen.findByRole('status')
-    await waitFor(() => expect(outcome).toHaveTextContent('1 hold remains on fiat:doubt: by abe'))
+    await waitFor(() => expect(outcome).toHaveTextContent('1 hold remains on fiat:doubt: by ? abe in inka serve'))
 
     // After the last, none remains, which is said and stays said as the walk moves on.
     await user.type(within(held).getByLabelText('Comment'), 'answered too')
@@ -522,7 +522,7 @@ describe('the review of a project of format 2', () => {
     await user.click(screen.getByRole('button', { name: 'Release hold' }))
 
     // Assert
-    await screen.findByText('by abe on fiat:doubt: raised too')
+    await screen.findByText('by ? abe in inka serve on fiat:doubt: raised too')
     expect(screen.getByText('released, no hold would remain on fiat:doubt: it could be removed')).toBeInTheDocument()
   })
 
@@ -554,7 +554,7 @@ describe('the review of a project of format 2', () => {
 
     expect(where()).toBe('/review/hold/sha256%3Aff')
     const screenOfIt = screen.getByRole('region', { name: 'Hold without a target' })
-    expect(screenOfIt).toHaveTextContent('by sato on objective:gone: too strong')
+    expect(screenOfIt).toHaveTextContent('by ? sato in inka serve on objective:gone: too strong')
     expect(screenOfIt).toHaveTextContent('the gone claim')
     const offered = within(screenOfIt).getByRole('group', { name: 'Decision' })
     expect(within(offered).getAllByRole('button').map((button) => button.textContent)).toEqual([
@@ -616,7 +616,7 @@ describe('the review of a project of format 2', () => {
     await user.click(screen.getByRole('button', { name: 'Place hold' }))
 
     const held = await screen.findByRole('region', { name: 'A hold in force on the node' })
-    expect(held).toHaveTextContent('by iwata on fiat:leaf: placed last week')
+    expect(held).toHaveTextContent('by ? iwata in inka serve on fiat:leaf: placed last week')
     expect(held).not.toHaveTextContent('not shown')
   })
 
@@ -766,7 +766,7 @@ describe('the review of a project of format 2', () => {
     const user = userEvent.setup()
     const fetcher = answers(NEEDS_REASON, { outcome: 'recorded' })
     const page = format2()
-    page.failing_holds = [failing('sha256:ff', { approver: 'iwata' })]
+    page.failing_holds = [failing('sha256:ff', { by: unsigned('iwata') })]
     renderAt('/review/hold/sha256%3Aff', page)
 
     // Act
@@ -799,7 +799,7 @@ describe('the review of a project of format 2', () => {
       )
     vi.stubGlobal('fetch', fetcher)
     const page = format2()
-    page.failing_holds = [failing('sha256:ff', { approver: 'iwata' })]
+    page.failing_holds = [failing('sha256:ff', { by: unsigned('iwata') })]
     renderAt('/review/hold/sha256%3Aff', page)
     await user.click(screen.getByRole('button', { name: 'Abstain' }))
     const asked = await screen.findByRole('region', { name: 'A reason is needed' })
@@ -824,7 +824,7 @@ describe('the review of a project of format 2', () => {
     const user = userEvent.setup()
     const fetcher = answers(NEEDS_REASON)
     const page = format2()
-    page.failing_holds = [failing('sha256:ff', { approver: 'iwata' })]
+    page.failing_holds = [failing('sha256:ff', { by: unsigned('iwata') })]
     renderAt('/review/hold/sha256%3Aff', page)
 
     await user.click(screen.getByRole('button', { name: 'Abstain' }))
@@ -1312,7 +1312,7 @@ describe('the review of a project of format 2', () => {
     // And on the screen of a hold that fails the overall result.
     const other = format2()
     other.failing_holds = [
-      failing(payload, { approver: payload, target: payload, comment: payload, text: stored(payload), lost_at: [payload] }),
+      failing(payload, { by: signed(payload, payload), target: payload, comment: payload, text: stored(payload), lost_at: [payload] }),
     ]
     renderAt(`/review/hold/${encodeURIComponent(payload)}`, other, false)
     for (const region of screen.getAllByRole('region', { name: 'Review target' })) expectInert(region)

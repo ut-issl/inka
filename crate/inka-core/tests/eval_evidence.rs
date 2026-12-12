@@ -250,7 +250,7 @@ fn an_acceptance_of_the_old_body_is_stale_even_when_the_new_run_passes() {
     assert_eq!(
         bind_reasons(&evaluation),
         [BlameReason::ChangedSinceAccepted {
-            by: vec!["iwata".to_owned()]
+            by: vec![unsigned("iwata")]
         }],
         "a stale approval must not read as a test failure"
     );
@@ -276,7 +276,7 @@ fn changing_the_required_case_set_stales_the_acceptance() {
     assert_eq!(
         bind_reasons(&evaluation),
         [BlameReason::ChangedSinceAccepted {
-            by: vec!["iwata".to_owned()]
+            by: vec![unsigned("iwata")]
         }]
     );
 }
@@ -419,7 +419,16 @@ fn the_same_body_under_a_different_test_id_stales_the_acceptance() {
     assert_eq!(
         bind_reasons(&evaluation),
         [BlameReason::ChangedSinceAccepted {
-            by: vec!["iwata".to_owned()]
+            by: vec![unsigned("iwata")]
         }]
     );
+}
+
+/// An unsigned judge, as the records of these tests are made.
+fn unsigned(reviewer: &str) -> inka_core::judge::Judge {
+    inka_core::judge::Judge {
+        reviewer: reviewer.to_owned(),
+        display_name: None,
+        frontend: Frontend::Review,
+    }
 }

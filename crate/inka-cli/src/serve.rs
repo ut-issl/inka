@@ -292,6 +292,10 @@ impl Recording {
     fn session(&self) -> ReviewerSession {
         ReviewerSession {
             approver: self.approver.clone(),
+            display_name: self
+                .device
+                .as_ref()
+                .map(|device| device.signer().display_name().to_owned()),
             token: self.token.clone(),
         }
     }
@@ -1247,7 +1251,7 @@ mod tests {
         let leaf = node_of(&page, "leaf");
         assert_eq!(
             leaf["review"],
-            serde_json::json!({"state": "on_hold", "by": ["sato"], "undecided": false})
+            serde_json::json!({"state": "on_hold", "by": [{"reviewer": "sato", "display_name": null, "frontend": "serve"}], "undecided": false})
         );
         assert_eq!(leaf["holds"][0]["abstained"], true, "{leaf}");
         // Both records are signed.
@@ -1403,7 +1407,7 @@ mod tests {
         assert_eq!(page["kind"], "argument", "{page}");
         assert_eq!(
             node_of(&page, "leaf")["review"],
-            serde_json::json!({"state": "accepted_by_others", "by": ["carol"]})
+            serde_json::json!({"state": "accepted_by_others", "by": [{"reviewer": "carol", "display_name": "carol", "frontend": "serve"}]})
         );
         let hash = node_of(&page, "leaf")["view_hash"]
             .as_str()
@@ -1854,18 +1858,18 @@ mod tests {
         assert_eq!(placed["records"], serde_json::json!([id]), "{placed}");
         assert_eq!(
             leaf["review"],
-            serde_json::json!({"state": "on_hold", "by": ["sato"], "undecided": true})
+            serde_json::json!({"state": "on_hold", "by": [{"reviewer": "sato", "display_name": null, "frontend": "serve"}], "undecided": true})
         );
         assert_eq!(
             leaf["status"],
             serde_json::json!({"state": "blamed", "reasons": [{
                 "cause": "on_hold",
-                "by": "sato",
+                "by": {"reviewer": "sato", "display_name": null, "frontend": "serve"},
                 "comment": "not given at all",
                 "target": "fiat:leaf",
             }]})
         );
-        assert_eq!(leaf["holds"][0]["approver"], "sato");
+        assert_eq!(leaf["holds"][0]["by"]["reviewer"], "sato");
         assert_eq!(leaf["holds"][0]["text"]["description"], "taken as given");
         let sent = page.to_string();
         assert!(!sent.contains("declined"), "{sent}");
@@ -1949,7 +1953,7 @@ mod tests {
         // Assert: the leaf is still sato's to judge, and nobody else's.
         assert_eq!(
             for_sato,
-            serde_json::json!({"state": "accepted_by_others", "by": ["iwata"]})
+            serde_json::json!({"state": "accepted_by_others", "by": [{"reviewer": "iwata", "display_name": null, "frontend": "serve"}]})
         );
         assert_eq!(for_iwata, serde_json::Value::Null);
         assert_eq!(for_nobody, serde_json::Value::Null);

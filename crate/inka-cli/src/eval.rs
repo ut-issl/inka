@@ -428,7 +428,7 @@ fn write_holds(holds: &[ShownHold<'_>], out: &mut impl Write) -> io::Result<()> 
             out,
             "  {} by {} on {}: {} ({})",
             hold.id,
-            hold.approver,
+            hold.by,
             hold.target,
             hold.comment,
             place_of_a_hold(shown.without_target, &hold.in_force_on)

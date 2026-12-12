@@ -158,7 +158,9 @@ The local view is the unit both surfaces present a node in. It is what an accept
   whose evidence is not there is offered with what it takes (see [Words](#words)), and the page carries why its
   evidence is not there as `without_evidence`.
 - A target changed since accepted names who accepted the earlier content; a target accepted by others names
-  who accepted the current content; one on hold names who holds it.
+  who accepted the current content; one on hold names who holds it. Each is named as every front end names a
+  judgement (`spec.md`, Identity), with the front end it was made in: `? sato on the command line`,
+  `✓ Iwata Taro <iwata> in inka serve`.
 - Any queued target can also be opened directly; the queue's order is a recommendation, not a gate. Any node a
   record can be made on can be opened too, and one the reviewer has judged offers Change decision.
 - Progress — the position in the queue and what remains — is always visible.
@@ -283,11 +285,14 @@ the same code. Only the `frontend` field tells them apart, and it is there to do
   certificate on the device, or, with no valid certificate, the name given with `--as`, whose records are
   unsigned. Opened directly in a browser, the reviewer is the account that logged in, and every record is
   signed; a visitor who has not logged in gets a read-only page. The page shows who it records as at all times,
-  by display name with the reviewer name beside it, and cannot choose or change it.
+  by display name with the reviewer name beside it, and cannot choose or change it: `Recording as ✓ Iwata Taro
+  <iwata>`, or `Recording as ? sato` for a server that records unsigned.
 - **Not verified is said.** A judgement from an unsigned record is marked as not verified wherever it is shown,
-  and every judgement is shown with the front end it was made in. A record the policy does not count is listed
-  as such, with the reason. This comes with signed records: until a record can be signed, every record is
-  unsigned and the page marks none.
+  and every judgement is shown with the front end it was made in, in the words of `inka review`:
+  `on hold by ? sato on the command line, placed on fiat:leaf: …`. The page carries who made each judgement as
+  an object, `{"reviewer", "display_name", "frontend"}` (`spec.md`, Identity), and the Web UI words it. A
+  record the policy does not count is listed as such, with the reason. Until a record is signed, every
+  judgement is marked as not verified.
 - **Loopback only.** An `inka serve` that records listens on a loopback address; asking for recording on any
   other address is refused at startup. Review over a network is what opening directly in a browser is for.
 - **Own pages only.** Under `inka serve`, a decision is accepted only from a page this server served for this

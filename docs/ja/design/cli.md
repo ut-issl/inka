@@ -16,6 +16,16 @@
 - 拒否した判断は何も書かず、標準エラーに `error:` と理由を出力し、終了コード 1 で終了する。引数だけで
   意味が決まらないもの(判断のフラグがないノード、同時に 2 つの判断など)は使い方の誤りであり、
   プロジェクトを読む前に終了コード 2 で終了する。
+- レコードの判断を示すところでは(`inka eval`、`inka review --list`、対話モードのどこでも)、判断した人と、
+  判断を作成したフロントエンドを、すべてのフロントエンドに共通の言葉で示す(`spec.md` の「本人確認」)。
+  署名のあるレコードは `✓ <表示名> <<レビューする人>>`、署名のないレコードは `? <レビューする人>` と書き、
+  そのあとに `in the browser`、`in inka serve`、`in inka review`、`on the command line` のどれかを続ける。
+  たとえば `on hold by ✓ Iwata Taro <iwata> in inka serve, placed on fiat:leaf: …` や
+  `fiat:leaf  ? sato on the command line accepted an earlier version` である。複数の人はカンマで区切り、
+  同じ人でもレコードを作成したフロントエンドごとに 1 回ずつ示す。並びはレビューする人の名前の順で、
+  署名のあるものを署名のないものより先にする。表示名が同じ 2 人は、併記したレビューする人の名前で区別できる。
+  `inka eval --json` では、それぞれをオブジェクトで表す。`reviewer` はレコードの `approver`、`display_name` は
+  検証した証明書の表示名(署名のないレコードでは `null`)、`frontend` はレコードと同じ綴りである。
 
 ## コマンドラインで 1 つの判断を記録する
 
@@ -82,14 +92,14 @@
 - 付け直しは、同時に書く 2 つのレコードについて 2 行を出力する。付け直し先の新しい hold、次に古い hold の
   release である。
 - 反対の立場にあってまだ退けられていないノードに適用されていた hold を解除したあとは、もう 1 行で、
-  そのノードに残っている hold の数と、誰のものかを示す。`2 holds remain on fiat:doubt: by bob, carol` で
-  ある。1 つも残っていなければ、そのことと、ノードを消せることを示す。
+  そのノードに残っている hold の数と、誰のものかを示す。
+  `2 holds remain on fiat:doubt: by ? bob on the command line, ? carol in inka review` である。1 つも残っていなければ、そのことと、ノードを消せることを示す。
   `no hold remains on fiat:doubt: it can be removed` である。そのようなノードを、宛先を失った hold を
   残さずに論証から消せるのは、そのノードの hold がすべて解除されてからである。
 - セッションが覆った hold(`spec.md` の「記録」)を解除したあとは、それを覆っている hold ごとにもう 1 行で、
   その hold が残ることを示す。独立した hold だからである。
-  `hold sha256:… by carol remains on fiat:twin: it was placed to cover the released hold on structure:right, and
-  is released on its own` である。
+  `hold sha256:… by ? carol in inka review remains on fiat:twin: it was placed to cover the released hold on
+  structure:right, and is released on its own` である。
 
 ### hold の付け直し
 
@@ -448,7 +458,7 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | `id` | hold のレコードの識別子。`sha256:` と 16 進 64 桁で、release はこれで hold を指定する |
 | `target` | 記録したときに置かれた対象。`<kind>:<id>` |
 | `view_hash` | 置かれた局所ビューのハッシュ |
-| `approver` | 置いたレビューする人 |
+| `by` | 置いた人と、置いたフロントエンド。`reviewer`、`display_name`、`frontend`(「基盤」を参照) |
 | `comment` | 理由。レビューする人から、論証を書く人への指示である |
 | `tags` | hold を記録したときにノードが持っていたタグ |
 | `in_force_on` | いま適用されているノードの id。論証の順に並ぶ。1 つもなければ空である |

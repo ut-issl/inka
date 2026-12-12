@@ -8,12 +8,12 @@ blame:
   fiat:expired_leaf: acceptances no longer count: the current phase is past until:M2
   bind:failing: no acceptance covers the current content
   bind:failing: required executions failed: default
-  fiat:held_leaf: on hold by sato, placed on fiat:held_leaf: the margin calculation omits thermal losses
-  fiat:leaf: changed since accepted: iwata accepted an earlier version
+  fiat:held_leaf: on hold by ? sato on the command line, placed on fiat:held_leaf: the margin calculation omits thermal losses
+  fiat:leaf: changed since accepted: ? iwata on the command line accepted an earlier version
   bind:modelled: veriq evidence is not evaluated yet
   bind:partial: no acceptance covers the current content
   bind:partial: required executions were skipped, cancelled or missing: macos, windows
   objective:root: no acceptance covers the current content
   bind:tested: no imported test evidence provides `tests/hash_props.rs`
 holds:
-  sha256:cf9e5f03c057a55b484642eee0e874b987be8d8850c4455eac79409837941d7e by sato on fiat:held_leaf: the margin calculation omits thermal losses (in force on held_leaf)
+  sha256:cf9e5f03c057a55b484642eee0e874b987be8d8850c4455eac79409837941d7e by ? sato on the command line on fiat:held_leaf: the margin calculation omits thermal losses (in force on held_leaf)

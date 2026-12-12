@@ -9,6 +9,8 @@
  * tested there; `fixtures/*.page.json` are their output.
  */
 
+import type { Frontend } from '../generated/Frontend'
+import type { Judge } from '../generated/Judge'
 import type { NodeData } from '../generated/NodeData'
 import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
@@ -179,4 +181,14 @@ export function snapshot(specs: readonly Spec[]): Snapshot {
 /** The view over {@link snapshot}. */
 export function view(specs: readonly Spec[]): ArgumentView {
   return viewOf(snapshot(specs))
+}
+
+/** An unsigned judgement's author, made in `frontend` (`inka serve` unless a test says otherwise). */
+export function unsigned(reviewer: string, frontend: Frontend = 'serve'): Judge {
+  return { reviewer, display_name: null, frontend }
+}
+
+/** A signed judgement's author, whose certificate holds `displayName`. */
+export function signed(reviewer: string, displayName: string, frontend: Frontend = 'serve'): Judge {
+  return { reviewer, display_name: displayName, frontend }
 }

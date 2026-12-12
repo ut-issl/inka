@@ -738,7 +738,7 @@ fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defea
     // text. The root lists `leaf`, whose text did not change: its acceptance
     // stands, and it fails only through what it lists. The answer is as it
     // was.
-    let stale = "✗ changed since accepted: alice accepted an earlier version";
+    let stale = "✗ changed since accepted: ? alice in inka serve accepted an earlier version";
     assert_eq!(
         titles(3),
         [
@@ -830,7 +830,7 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
     assert_eq!(
         titles(3),
         [
-            "✗ on hold by bob, placed on objective:root: the goal is too wide",
+            "✗ on hold by ? bob in inka serve, placed on objective:root: the goal is too wide",
             "✓ established",
             "✓ established",
             "✓ established",

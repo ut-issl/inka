@@ -522,7 +522,7 @@ fn a_hold_on_a_bind_stays_in_force_after_its_evidence_is_imported_and_only_the_s
     // not there; the text is another now, and the hold stays on the node.
     let sent = page(&storage, "carol");
     let held = &node(&sent, "shown")["holds"][0];
-    assert_eq!(held["approver"], "bob");
+    assert_eq!(held["by"]["reviewer"], "bob");
     assert_eq!(held["same_as_now"], false);
     assert_eq!(node(&sent, "shown")["status"]["state"], "blamed");
 
@@ -640,7 +640,7 @@ fn a_counterclaim_without_its_evidence_is_blamed_for_the_evidence_and_a_dismisse
     assert_eq!(
         reasons_of(&evaluation(&storage), "contrary"),
         [
-            "on hold by carol, placed on bind:contrary: it can be gathered",
+            "on hold by ? carol on the command line, placed on bind:contrary: it can be gathered",
             "the project imports no test evidence: nothing provides `t::contrary`",
         ]
     );

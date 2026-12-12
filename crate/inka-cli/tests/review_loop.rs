@@ -66,12 +66,12 @@ fn the_fixture_checks_and_evaluates_as_its_readme_says() {
     assert!(
         said.starts_with(
             "established 5/9\nblame:\n\
-             \x20 structure:link: on hold by carol, placed on fiat:ground: the 34 m antenna is not \
+             \x20 structure:link: on hold by ? carol on the command line, placed on fiat:ground: the 34 m antenna is not \
              booked yet\n\
-             \x20 fiat:margin: on hold by bob, placed on fiat:margin: the margin is computed for \
+             \x20 fiat:margin: on hold by ? bob on the command line, placed on fiat:margin: the margin is computed for \
              clear weather only\n\
              \x20 objective:mission: no acceptance covers the current content\n\
-             \x20 fiat:pointing_doubt: on hold by alice, placed on fiat:pointing_doubt: registered \
+             \x20 fiat:pointing_doubt: on hold by ? alice in inka review, placed on fiat:pointing_doubt: registered \
              from source\n\
              \x20 fiat:pointing_doubt: the counterclaim stands: it lists nothing that could defeat \
              it, so it stops the node it hangs from\nholds:\n"
@@ -81,12 +81,12 @@ fn the_fixture_checks_and_evaluates_as_its_readme_says() {
     // A hold that survives an edit, and one that moved to the node that
     // listed its own.
     assert!(
-        said.contains("by bob on fiat:margin: the margin is computed for clear weather only (in force on margin)\n"),
+        said.contains("by ? bob on the command line on fiat:margin: the margin is computed for clear weather only (in force on margin)\n"),
         "{said}"
     );
     assert!(
         said.contains(
-            "by carol on fiat:ground: the 34 m antenna is not booked yet (hold without a target, \
+            "by ? carol on the command line on fiat:ground: the 34 m antenna is not booked yet (hold without a target, \
              in force on link)\n"
         ),
         "{said}"
@@ -134,14 +134,14 @@ fn removing_a_held_node_moves_its_hold_to_the_node_that_listed_it() {
     // every other hold and acceptance is as it was.
     assert!(
         said.contains(
-            "by alice on fiat:pointing_doubt: registered from source (hold without a target, in \
+            "by ? alice in inka review on fiat:pointing_doubt: registered from source (hold without a target, in \
              force on link)\n"
         ),
         "{said}"
     );
     assert!(said.starts_with("established 5/8\n"), "{said}");
     assert!(
-        said.contains("by bob on fiat:margin: the margin is computed for clear weather only (in force on margin)\n"),
+        said.contains("by ? bob on the command line on fiat:margin: the margin is computed for clear weather only (in force on margin)\n"),
         "{said}"
     );
     assert!(

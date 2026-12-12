@@ -682,7 +682,7 @@ fn an_acceptance_of_an_earlier_text_is_stale_under_the_name_it_was_addressed_to(
     assert_eq!(
         leaf.reasons,
         [BlameReason::ChangedSinceAccepted {
-            by: vec!["alice".to_owned()]
+            by: vec![unsigned("alice")]
         }]
     );
 }
@@ -805,7 +805,7 @@ fn after_the_held_node_is_removed_the_nodes_that_listed_it_are_stopped() {
     assert_eq!(
         a.as_slice(),
         [BlameReason::OnHold {
-            by: "bob".to_owned(),
+            by: unsigned("bob"),
             comment: "D is not shown".to_owned(),
             target: "fiat:D".to_owned(),
         }]
@@ -1016,7 +1016,7 @@ fn a_hold_in_force_on_no_node_fails_the_overall_result_and_eval_reports_every_no
     let standing = the_hold(&evaluation);
     assert_eq!(standing.id, hold.id().to_string());
     assert_eq!(standing.target, "objective:R");
-    assert_eq!(standing.approver, "bob");
+    assert_eq!(standing.by, unsigned("bob"));
     assert_eq!(standing.comment, "the claim is too strong");
     assert_eq!(standing.in_force_on, [] as [String; 0]);
     assert!(standing.fails);
@@ -1171,7 +1171,7 @@ fn reattaching_a_hold_that_fails_leaves_it_released_and_a_new_hold_in_force() {
     let evaluation = project.evaluate();
     let standing = the_hold(&evaluation);
     assert_eq!(standing.id, new.id().to_string());
-    assert_eq!(standing.approver, "carol");
+    assert_eq!(standing.by, unsigned("carol"));
     assert_eq!(standing.in_force_on, ["S"]);
     assert!(!standing.fails);
     assert_eq!(on_hold(&evaluation), ["S"]);
@@ -1568,7 +1568,7 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
     assert!(project.evaluate().is_clean());
     project.hold("bob", "tested", "the test checks nothing");
     let on_hold_by_bob = BlameReason::OnHold {
-        by: "bob".to_owned(),
+        by: unsigned("bob"),
         comment: "the test checks nothing".to_owned(),
         target: "bind:tested".to_owned(),
     };
@@ -1591,7 +1591,7 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
         project.sent_review("carol", "tested"),
         serde_json::json!({
             "state": "on_hold",
-            "by": ["bob"],
+            "by": [{"reviewer": "bob", "display_name": null, "frontend": "review"}],
             "undecided": true,
         })
     );
@@ -1603,7 +1603,7 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
         project.sent_review("carol", "tested"),
         serde_json::json!({
             "state": "on_hold",
-            "by": ["bob"],
+            "by": [{"reviewer": "bob", "display_name": null, "frontend": "review"}],
             "undecided": true,
         })
     );
@@ -1727,7 +1727,7 @@ fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered(
     assert_eq!(
         queued(&project, "carol", "leaf"),
         Some(QueueState::OnHold {
-            by: vec!["bob".to_owned()],
+            by: vec![unsigned("bob")],
             undecided: true,
         })
     );
@@ -1750,7 +1750,7 @@ fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered(
             id: "leaf".to_owned(),
             mode: inka_core::view::Mode::Fiat,
             reasons: vec![expired()],
-            held_by: vec!["bob".to_owned()],
+            held_by: vec![unsigned("bob")],
         }]
     );
     assert_eq!(
@@ -1758,7 +1758,7 @@ fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered(
         serde_json::json!({
             "state": "blocked",
             "reasons": [{"cause": "until_expired", "until": "M1"}],
-            "held_by": ["bob"],
+            "held_by": [{"reviewer": "bob", "display_name": null, "frontend": "review"}],
         })
     );
     // Evaluation still blames the hold: it stops the node whatever its
@@ -1794,7 +1794,7 @@ fn a_held_node_past_its_deadline_is_blocked_with_its_holders_and_is_not_offered(
             id: "branch".to_owned(),
             mode: inka_core::view::Mode::Structure,
             reasons: vec![expired()],
-            held_by: vec!["bob".to_owned()],
+            held_by: vec![unsigned("bob")],
         }]
     );
 }
@@ -1832,7 +1832,7 @@ fn a_signed_judgement_under_the_reviewers_name_is_not_the_reviewers_own() {
     project.append_signed(abstain.clone(), "1001", 1);
     let declined = |undecided: bool| {
         Some(QueueState::OnHold {
-            by: vec!["bob".to_owned()],
+            by: vec![unsigned("bob")],
             undecided,
         })
     };
@@ -1966,11 +1966,16 @@ fn a_signed_acceptance_under_the_reviewers_name_does_not_take_the_node_off_their
     assert_eq!(established(&project.evaluate()), ["leaf"]);
 
     // Assert: the acceptance counts, under the name it carries, and is not
-    // the session's: `leaf` is on its queue as accepted by another.
+    // the session's: `leaf` is on its queue as accepted by another, shown
+    // as verified, with the display name of its certificate.
     assert_eq!(
         queued(&project, "alice", "leaf"),
         Some(QueueState::AcceptedByOthers {
-            by: vec!["alice".to_owned()]
+            by: vec![inka_core::judge::Judge {
+                reviewer: "alice".to_owned(),
+                display_name: Some("alice".to_owned()),
+                frontend: Frontend::Review,
+            }]
         })
     );
 
@@ -1982,7 +1987,11 @@ fn a_signed_acceptance_under_the_reviewers_name_does_not_take_the_node_off_their
     assert_eq!(
         queued(&project, "alice", "sheet"),
         Some(QueueState::AcceptedByOthers {
-            by: vec!["alice".to_owned()]
+            by: vec![inka_core::judge::Judge {
+                reviewer: "alice".to_owned(),
+                display_name: Some("alice".to_owned()),
+                frontend: Frontend::Review,
+            }]
         })
     );
 
@@ -1990,11 +1999,20 @@ fn a_signed_acceptance_under_the_reviewers_name_does_not_take_the_node_off_their
     project.accept("alice", "sheet");
     assert_eq!(queued(&project, "alice", "sheet"), None);
     // For a reviewer of another name it was accepted by others either way,
-    // and a queue read for no one lists nothing that is satisfied.
+    // by two approvers that share a name: the signed one first, shown as
+    // verified, and the unsigned one as not. A queue read for no one lists
+    // nothing that is satisfied.
     assert_eq!(
         queued(&project, "carol", "sheet"),
         Some(QueueState::AcceptedByOthers {
-            by: vec!["alice".to_owned()]
+            by: vec![
+                inka_core::judge::Judge {
+                    reviewer: "alice".to_owned(),
+                    display_name: Some("alice".to_owned()),
+                    frontend: Frontend::Review,
+                },
+                unsigned("alice"),
+            ]
         })
     );
     assert!(
@@ -2160,7 +2178,7 @@ fn a_session_under_one_spelling_sees_the_judgement_under_the_other_as_its_own() 
         assert_eq!(
             queued(&project, reviewer, "root"),
             Some(QueueState::OnHold {
-                by: vec!["bob".to_owned()],
+                by: vec![unsigned("bob")],
                 undecided: false,
             }),
             "{reviewer}"
@@ -2170,7 +2188,7 @@ fn a_session_under_one_spelling_sees_the_judgement_under_the_other_as_its_own() 
     assert_eq!(
         queued(&project, "alice@example.org", "leaf"),
         Some(QueueState::AcceptedByOthers {
-            by: vec![SMALL.to_owned()]
+            by: vec![unsigned(SMALL)]
         })
     );
     assert!(matches!(
@@ -2201,7 +2219,7 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
     let by: Vec<&str> = blamed_for(&evaluation, "leaf")
         .iter()
         .map(|reason| match reason {
-            BlameReason::OnHold { by, .. } => by.as_str(),
+            BlameReason::OnHold { by, .. } => by.reviewer.as_str(),
             other => panic!("expected a hold, got {other:?}"),
         })
         .collect();
@@ -2209,7 +2227,7 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
     let holders: Vec<&str> = evaluation
         .holds
         .iter()
-        .map(|hold| hold.approver.as_str())
+        .map(|hold| hold.by.reviewer.as_str())
         .collect();
     assert_eq!(holders, ["Bob@Example.com", "bob@example.com"]);
     // The page is sent the same names.
@@ -2220,11 +2238,15 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
     ))
     .expect("a page serializes");
     assert!(
-        page.contains(r#""by":"Bob@Example.com","comment":"not given""#),
+        page.contains(
+            r#""by":{"reviewer":"Bob@Example.com","display_name":null,"frontend":"review"},"comment":"not given""#
+        ),
         "{page}"
     );
     assert!(
-        page.contains(r#""by":"bob@example.com","comment":"nor shown""#),
+        page.contains(
+            r#""by":{"reviewer":"bob@example.com","display_name":null,"frontend":"review"},"comment":"nor shown""#
+        ),
         "{page}"
     );
     // Where one name stands for the approver of several records, it is the
@@ -2232,7 +2254,7 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
     assert_eq!(
         queued(&project, "carol", "leaf"),
         Some(QueueState::OnHold {
-            by: vec!["bob@example.com".to_owned()],
+            by: vec![unsigned("bob@example.com")],
             undecided: true,
         })
     );
@@ -2240,14 +2262,14 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
     assert_eq!(
         queued(&project, "carol", "root"),
         Some(QueueState::AcceptedByOthers {
-            by: vec![CAPITAL.to_owned()]
+            by: vec![unsigned(CAPITAL)]
         })
     );
     project.decide(SMALL, "root", Some("looked again"), None);
     assert_eq!(
         queued(&project, "carol", "root"),
         Some(QueueState::AcceptedByOthers {
-            by: vec![SMALL.to_owned()]
+            by: vec![unsigned(SMALL)]
         })
     );
     // Nothing was folded in the store.
@@ -2347,14 +2369,14 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
     assert_eq!(
         state_of("leaf"),
         Some(QueueState::OnHold {
-            by: vec!["bob".to_owned()],
+            by: vec![unsigned_in("bob", Frontend::Serve)],
             undecided: true,
         })
     );
     assert_eq!(
         state_of("root"),
         Some(QueueState::AcceptedByOthers {
-            by: vec!["alice".to_owned()]
+            by: vec![unsigned_in("alice", Frontend::Serve)]
         })
     );
     // And the working tree knows nothing of it.
@@ -2405,7 +2427,7 @@ fn the_page_carries_a_hold_that_fails_the_overall_result_when_no_target_shows_it
         page["failing_holds"],
         serde_json::json!([{
             "id": hold.id().to_string(),
-            "approver": "bob",
+            "by": {"reviewer": "bob", "display_name": null, "frontend": "review"},
             "target": "objective:root",
             "comment": "too strong",
             "in_force_on": [],
@@ -2457,7 +2479,7 @@ fn the_page_says_where_the_climb_of_a_failing_hold_was_lost_and_leaves_out_a_sou
         page["failing_holds"],
         serde_json::json!([{
             "id": hold.id().to_string(),
-            "approver": "bob",
+            "by": {"reviewer": "bob", "display_name": null, "frontend": "review"},
             "target": "fiat:D",
             "comment": "D is not shown",
             "in_force_on": ["E"],
@@ -2519,7 +2541,7 @@ fn the_served_page_and_the_queue_show_a_hold_as_a_hold() {
                 "state": "blamed",
                 "reasons": [{
                     "cause": "on_hold",
-                    "by": "bob",
+                    "by": {"reviewer": "bob", "display_name": null, "frontend": "review"},
                     "comment": "D is not shown",
                     "target": "fiat:D",
                 }],
@@ -2536,7 +2558,7 @@ fn the_served_page_and_the_queue_show_a_hold_as_a_hold() {
             project.sent_review("alice", id),
             serde_json::json!({
                 "state": "on_hold",
-                "by": ["bob"],
+                "by": [{"reviewer": "bob", "display_name": null, "frontend": "review"}],
                 "undecided": true,
             }),
             "{id}"
@@ -2553,8 +2575,26 @@ fn the_served_page_and_the_queue_show_a_hold_as_a_hold() {
     assert_eq!(
         a.state,
         QueueState::OnHold {
-            by: vec!["bob".to_owned()],
+            by: vec![unsigned("bob")],
             undecided: true,
         }
     );
+}
+
+/// An unsigned judge, as the records of these tests are made.
+fn unsigned(reviewer: &str) -> inka_core::judge::Judge {
+    inka_core::judge::Judge {
+        reviewer: reviewer.to_owned(),
+        display_name: None,
+        frontend: Frontend::Review,
+    }
+}
+
+/// An unsigned judge, as a record made in `frontend` is shown.
+fn unsigned_in(reviewer: &str, frontend: Frontend) -> inka_core::judge::Judge {
+    inka_core::judge::Judge {
+        reviewer: reviewer.to_owned(),
+        display_name: None,
+        frontend,
+    }
 }

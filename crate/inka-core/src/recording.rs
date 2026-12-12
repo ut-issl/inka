@@ -39,6 +39,7 @@ use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::ViewHash;
+use crate::judge::Judge;
 use crate::record::v2::{Label, Record, RecordFields, RecordId};
 use crate::record::{Target, Timestamp};
 use crate::records;
@@ -709,8 +710,8 @@ impl From<Option<ViewHash>> for Expected {
 /// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoldInForce {
-    /// Who placed it.
-    pub approver: String,
+    /// Who placed it, and where.
+    pub by: Judge,
     /// Why.
     pub comment: String,
     /// Where it was placed, `<kind>:<id>`.
@@ -818,7 +819,7 @@ fn article(label: Label) -> String {
 fn list(holds: &[HoldInForce]) -> String {
     holds
         .iter()
-        .map(|hold| format!("by {} on {} ({})", hold.approver, hold.target, hold.comment))
+        .map(|hold| format!("by {} on {} ({})", hold.by, hold.target, hold.comment))
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -1356,7 +1357,7 @@ impl<S> State<'_, S> {
                 .unreleased()
                 .filter(|hold| place(hold, &self.current).in_force_on.contains(&node.id))
                 .map(|hold| HoldInForce {
-                    approver: hold.approver().to_owned(),
+                    by: Judge::of(hold),
                     comment: hold.comment().unwrap_or_default().to_owned(),
                     target: hold.target().to_string(),
                 })

@@ -40,7 +40,7 @@ test('a node is taken in order: the judgement, then the hold, then the accept', 
 
   // Steps 3 and 4: bob's hold, with what it says, released with a reason.
   const held = page.getByRole('region', { name: 'A hold in force on the node' })
-  await expect(held).toContainText('by bob on fiat:ground: the ground is not given')
+  await expect(held).toContainText('by ? bob on the command line on fiat:ground: the ground is not given')
   await held.getByLabel('Comment').fill('the ground is given')
   await held.getByRole('button', { name: 'Release hold' }).click()
 

@@ -361,7 +361,7 @@ fn an_operation_the_rules_refuse_writes_nothing_and_returns_the_reason() {
     assert_eq!(
         refusal.to_string(),
         "`leaf` is on hold, and an accept is not recorded on it until every hold on it is \
-         released: by bob on fiat:leaf (not given at all)"
+         released: by ? bob on the command line on fiat:leaf (not given at all)"
     );
     // A hold, and a release, that do not say why.
     let refusal = refused(
@@ -832,7 +832,7 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
         node(&sent, "leaf")["holds"],
         serde_json::json!([{
             "id": placed.id().to_string(),
-            "approver": "bob",
+            "by": {"reviewer": "bob", "display_name": null, "frontend": "review-args"},
             "comment": "not given at all",
             "target": "fiat:leaf",
             "text": serde_json::to_value(&view).expect("JSON"),
@@ -874,7 +874,7 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
     );
     let sent = page(&storage, "carol");
     assert_eq!(node(&sent, "root")["holds"][0]["target"], "fiat:leaf");
-    assert_eq!(node(&sent, "root")["holds"][0]["approver"], "bob");
+    assert_eq!(node(&sent, "root")["holds"][0]["by"]["reviewer"], "bob");
 
     // Act: the stored view is taken away.
     let spelled = placed.view_hash().to_string();
@@ -1117,7 +1117,7 @@ fn a_hold_whose_stored_view_cannot_be_used_is_kept_on_the_page_with_no_text() {
     );
     let sent = held(&page(&storage, "carol"));
     assert_eq!(sent["id"], placed.id().to_string());
-    assert_eq!(sent["approver"], "bob");
+    assert_eq!(sent["by"]["reviewer"], "bob");
     assert_eq!(sent["text"], serde_json::Value::Null);
 
     // A file that is no stored view.

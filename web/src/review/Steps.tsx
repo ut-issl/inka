@@ -37,7 +37,7 @@ import {
   type Judgement,
 } from '../model/format2'
 import { previewText } from '../model/session'
-import { reviewDetail } from '../model/wording'
+import { person, reviewDetail } from '../model/wording'
 import { neutralize } from '../text/neutralize'
 import { useNarrow } from '../hooks/useNarrow'
 import { DefeaterForm } from './DefeaterForm'
@@ -675,7 +675,7 @@ export function Choices({
   return (
     <div className="decision" role="group" aria-label="Decision">
       <p className="decision__reviewer">
-        Recording as <strong>{reviewer.approver}</strong>
+        Recording as <strong>{person(reviewer.approver, reviewer.display_name)}</strong>
       </p>
       <label className="decision__label" htmlFor={commentId}>
         Comment

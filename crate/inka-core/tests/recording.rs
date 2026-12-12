@@ -9,6 +9,7 @@ use inka_core::counting::Reviewing;
 use inka_core::graph::Side;
 use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider, SignatureError};
+use inka_core::judge::Judge;
 use inka_core::record::v2::{Frontend, Label, Record};
 use inka_core::recording::{self, Expected, HoldInForce, Operation, Refusal};
 use inka_core::records::VIEWS_DIR;
@@ -272,7 +273,7 @@ fn a_second_record_under_another_spelling_of_the_approvers_name_must_say_why() {
     assert_eq!(
         holds,
         &[HoldInForce {
-            approver: "Bob@Example.com".to_owned(),
+            by: in_review("Bob@Example.com"),
             comment: "it answers nothing".to_owned(),
             target: "fiat:answer".to_owned(),
         }]
@@ -358,12 +359,12 @@ fn an_acceptance_is_not_recorded_on_a_node_a_hold_is_in_force_on() {
             label: Label::Accept,
             holds: vec![
                 HoldInForce {
-                    approver: "bob".to_owned(),
+                    by: in_review("bob"),
                     comment: "not given at all".to_owned(),
                     target: "fiat:leaf".to_owned(),
                 },
                 HoldInForce {
-                    approver: "carol".to_owned(),
+                    by: in_review("carol"),
                     comment: "nor shown".to_owned(),
                     target: "fiat:leaf".to_owned(),
                 },
@@ -373,7 +374,8 @@ fn an_acceptance_is_not_recorded_on_a_node_a_hold_is_in_force_on() {
     assert_eq!(
         refusal.to_string(),
         "`twin` is on hold, and an accept is not recorded on it until every hold on it is \
-         released: by bob on fiat:leaf (not given at all); by carol on fiat:leaf (nor shown)"
+         released: by ? bob in inka review on fiat:leaf (not given at all); by ? carol in inka \
+         review on fiat:leaf (nor shown)"
     );
 
     // A node nothing holds takes its acceptance as before.
@@ -390,7 +392,7 @@ fn a_resolved_is_refused_on_a_held_node_of_the_con_side_too() {
     assert_eq!(
         refusal.to_string(),
         "`doubt` is on hold, and a resolved is not recorded on it until every hold on it is \
-         released: by bob on fiat:doubt (the doubt is not grounded)"
+         released: by ? bob in inka review on fiat:doubt (the doubt is not grounded)"
     );
 }
 
@@ -1703,7 +1705,7 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
     // Assert: the same rule refuses both, in the same words, and neither
     // wrote anything.
     let message = "`leaf` is on hold, and an accept is not recorded on it until every hold on \
-                   it is released: by bob on fiat:leaf (not given at all)";
+                   it is released: by ? bob in inka review on fiat:leaf (not given at all)";
     assert!(matches!(from_review, DecideError::Refused(_)));
     assert_eq!(from_review.to_string(), message);
     assert_eq!(
@@ -1900,7 +1902,7 @@ fn a_signed_session_reads_its_own_signed_abstain_on_a_hold_as_dealt_with() {
     assert_eq!(
         signed.review,
         Some(wire::ReviewState::OnHold {
-            by: vec!["bob".to_owned()],
+            by: vec![in_review("bob")],
             undecided: false,
         })
     );
@@ -1908,7 +1910,7 @@ fn a_signed_session_reads_its_own_signed_abstain_on_a_hold_as_dealt_with() {
     assert_eq!(
         unsigned.review,
         Some(wire::ReviewState::OnHold {
-            by: vec!["bob".to_owned()],
+            by: vec![in_review("bob")],
             undecided: true,
         })
     );
@@ -1954,4 +1956,13 @@ fn a_signed_session_reads_what_it_accepted_before_an_edit_as_its_own_history() {
     assert_eq!(signed.own, None);
     assert_eq!(unsigned.accepted_before, None);
     assert_eq!(unsigned.changed_since_accepted, None);
+}
+
+/// An unsigned judge, as the test project records in `inka review`.
+fn in_review(reviewer: &str) -> Judge {
+    Judge {
+        reviewer: reviewer.to_owned(),
+        display_name: None,
+        frontend: Frontend::Review,
+    }
 }

@@ -45,6 +45,7 @@ use crate::counting::Counting;
 use crate::evidence::{EvidenceSet, Outcome, TestEvidence};
 use crate::graph::Side;
 use crate::hash::{LocalView, LocalViewError, ViewHash};
+use crate::judge::Judge;
 use crate::manifest::PhasesSection;
 use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
@@ -98,8 +99,9 @@ impl PhaseOrder {
 pub(crate) enum Standing {
     /// At least one acceptance counts, and nothing stops the node.
     Satisfied {
-        /// Whose acceptances count, sorted and deduplicated.
-        approvers: Vec<String>,
+        /// Whose acceptances count, as judges are listed
+        /// ([`crate::judge::judges_of`]).
+        approvers: Vec<Judge>,
         /// Who gave each counted acceptance, as a review session is told
         /// apart: by name for an unsigned one, by its certificate for a
         /// signed one.
@@ -107,8 +109,8 @@ pub(crate) enum Standing {
     },
     /// A judgement against the node is in force: a hold.
     Stopped {
-        /// Who stops it, sorted and deduplicated.
-        by: Vec<String>,
+        /// Who stops it, as judges are listed.
+        by: Vec<Judge>,
         /// What blame says of it, one reason per judgement.
         reasons: Vec<BlameReason>,
         /// The node's `until:`, when it has expired as well: a hold stops a
@@ -119,7 +121,7 @@ pub(crate) enum Standing {
     /// The node's `until:` has expired; no acceptance counts any more.
     Expired { until: String },
     /// Acceptances exist, but only for earlier content.
-    Stale { approvers: Vec<String> },
+    Stale { approvers: Vec<Judge> },
     /// No acceptance was ever given.
     Missing,
 }
@@ -173,12 +175,12 @@ pub enum BlameReason {
     MissingAcceptance,
     /// Acceptances exist, but only for earlier content: `by` accepted an
     /// earlier version.
-    ChangedSinceAccepted { by: Vec<String> },
+    ChangedSinceAccepted { by: Vec<Judge> },
     /// A hold that has not been released is in force on the node. `target`
     /// is where the hold was addressed, `<kind>:<id>`, which is another node
     /// when the hold reached this one through what it was placed on.
     OnHold {
-        by: String,
+        by: Judge,
         comment: String,
         target: String,
     },
@@ -211,7 +213,7 @@ impl fmt::Display for BlameReason {
             BlameReason::ChangedSinceAccepted { by: approvers } => write!(
                 f,
                 "changed since accepted: {} accepted an earlier version",
-                approvers.join(", ")
+                crate::judge::list(approvers)
             ),
             BlameReason::OnHold {
                 by,
@@ -281,8 +283,8 @@ pub struct HoldStanding {
     /// The hash of the local view it was placed on: the name the view is
     /// stored under beside the records.
     pub view_hash: ViewHash,
-    /// Who placed it.
-    pub approver: String,
+    /// Who placed it, and where.
+    pub by: Judge,
     /// Why.
     pub comment: String,
     /// The tags its target carried when it was recorded: what a hold is
@@ -787,6 +789,15 @@ fn acceptance_verdict(standing: Standing) -> (bool, Vec<BlameReason>) {
 mod tests {
     use super::*;
 
+    /// An unsigned judge, as the records of these tests are made.
+    fn unsigned(reviewer: &str) -> crate::judge::Judge {
+        crate::judge::Judge {
+            reviewer: reviewer.to_owned(),
+            display_name: None,
+            frontend: crate::record::v2::Frontend::Review,
+        }
+    }
+
     use crate::graph::EdgeKind;
     use crate::record::Target;
     use crate::record::v2::{Frontend, Label, Record, RecordFields};
@@ -996,7 +1007,7 @@ mod tests {
         assert_eq!(blamed_ids(&evaluation), ["branch", "leaf"]);
         assert!(evaluation.blame.iter().all(|blame| blame.reasons
             == [BlameReason::ChangedSinceAccepted {
-                by: vec!["iwata".to_owned()],
+                by: vec![unsigned("iwata")],
             }]));
         assert_eq!(established_ids(&evaluation), Vec::<&str>::new());
     }

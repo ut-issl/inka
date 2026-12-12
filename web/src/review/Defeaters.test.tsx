@@ -8,11 +8,11 @@ import type { HoldData } from '../generated/HoldData'
 import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
 import { viewOf } from '../model/view'
-import { defeater, edge, node, snapshot } from '../test/factory'
+import { defeater, edge, node, snapshot, unsigned } from '../test/factory'
 import { expectInert, PAYLOADS } from '../test/hostile'
 import { ReviewSurface } from './ReviewSurface'
 
-const reviewer = { approver: 'iwata', token: 'the-token' }
+const reviewer = { approver: 'iwata', display_name: null, token: 'the-token' }
 const FIRST = `sha256:${'1'.repeat(64)}`
 const AFTER = `sha256:${'2'.repeat(64)}`
 
@@ -45,7 +45,7 @@ function find(built: Snapshot, id: string): NodeData {
 function hold(comment: string): HoldData {
   return {
     id: 'sha256:aa',
-    approver: 'sato',
+    by: unsigned('sato'),
     comment,
     target: 'fiat:leaf',
     text: null,

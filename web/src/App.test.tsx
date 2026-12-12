@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { edge, node, snapshot } from './test/factory'
+import { edge, node, snapshot, unsigned } from './test/factory'
 import { App } from './App'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -78,7 +78,7 @@ describe('App', () => {
     built.failing_holds = [
       {
         id: 'sha256:ff',
-        approver: 'sato',
+        by: unsigned('sato'),
         target: 'objective:gone',
         comment: 'too strong',
         in_force_on: [],
@@ -93,7 +93,7 @@ describe('App', () => {
     ]
     let answerSession: () => void = () => {}
     const session = new Promise<Response>((settle) => {
-      answerSession = () => settle(Response.json({ reviewer: { approver: 'iwata', token: 't' } }))
+      answerSession = () => settle(Response.json({ reviewer: { approver: 'iwata', display_name: null, token: 't' } }))
     })
     vi.stubGlobal(
       'fetch',
@@ -117,7 +117,7 @@ describe('App', () => {
 
     // Assert: the hold comes first, and who records is said.
     await waitFor(() => expect(window.location.hash).toBe('#/review/hold/sha256%3Aff'))
-    expect(screen.getByRole('banner')).toHaveTextContent('recording as iwata')
+    expect(screen.getByRole('banner')).toHaveTextContent('recording as ? iwata')
     expect(screen.queryByText(/started without --as/)).not.toBeInTheDocument()
   })
 

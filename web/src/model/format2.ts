@@ -11,9 +11,11 @@
 import type { BlameReason } from '../generated/BlameReason'
 import type { FailingHold } from '../generated/FailingHold'
 import type { HoldData } from '../generated/HoldData'
+import type { Judge } from '../generated/Judge'
 import type { NodeData } from '../generated/NodeData'
 import type { Situation } from '../generated/Situation'
 import type { Status } from '../generated/Status'
+import { judge, judges } from './wording'
 
 /** A judgement a node takes, by what it is recorded as. */
 export type Judgement = 'accept' | 'resolved' | 'hold' | 'not_resolved' | 'abstain' | 'dismiss'
@@ -111,14 +113,23 @@ export function failingHoldName(hold: FailingHold): string {
 
 /** Who placed a hold, on what, and why. */
 export function holdLine(hold: HoldData | FailingHold): string {
-  return `by ${hold.approver} on ${hold.target}: ${hold.comment}`
+  return `by ${judge(hold.by)} on ${hold.target}: ${hold.comment}`
+}
+
+/** Whether two judges are shown as one: the same person, made in the same front end. */
+function sameJudge(one: Judge, other: Judge): boolean {
+  return (
+    one.reviewer === other.reviewer &&
+    one.display_name === other.display_name &&
+    one.frontend === other.frontend
+  )
 }
 
 /** Who holds what is left on a node, each once, in the order the holds were recorded. */
 function holders(holds: readonly HoldData[]): string {
-  const by: string[] = []
-  for (const hold of holds) if (!by.includes(hold.approver)) by.push(hold.approver)
-  return by.join(', ')
+  const by: Judge[] = []
+  for (const hold of holds) if (!by.some((seen) => sameJudge(seen, hold.by))) by.push(hold.by)
+  return judges(by)
 }
 
 /**

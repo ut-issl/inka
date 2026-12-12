@@ -123,7 +123,9 @@ fn a_hold_whose_node_is_removed_is_listed_with_the_node_it_moved_to() {
     let dir = project();
     let path = dir.path();
     let id = hold(path, "bob", "leaf", "not given at all");
-    let line = |place: &str| format!("  {id} by bob on fiat:leaf: not given at all ({place})\n");
+    let line = |place: &str| {
+        format!("  {id} by ? bob on the command line on fiat:leaf: not given at all ({place})\n")
+    };
     assert!(eval(path, &[]).0.contains(&line("in force on leaf")));
     assert!(
         list(path, "alice", &[])
@@ -183,7 +185,7 @@ fn a_hold_that_fails_the_overall_result_is_listed_until_it_is_released_or_reatta
         "holds that fail the overall result:\n  {id} on fiat:kept: what listed its node is gone"
     );
     let in_list = format!(
-        "Holds that fail the overall result (1)\n  {id} by bob on fiat:kept: not shown (hold \
+        "Holds that fail the overall result (1)\n  {id} by ? bob on the command line on fiat:kept: not shown (hold \
          without a target, in force on no node)\n"
     );
 
@@ -231,7 +233,10 @@ fn a_hold_that_fails_the_overall_result_is_listed_until_it_is_released_or_reatta
     let listed = list(path, "carol", &[]);
     assert!(!listed.contains(&id), "{listed}");
     assert!(listed.contains("Holds in force (1)\n"), "{listed}");
-    assert!(listed.contains("by carol on fiat:twin"), "{listed}");
+    assert!(
+        listed.contains("by ? carol on the command line on fiat:twin"),
+        "{listed}"
+    );
 }
 
 #[test]
@@ -291,7 +296,7 @@ fn a_tag_lists_exactly_the_holds_recorded_on_nodes_that_carried_it() {
         )
     );
     assert!(
-        narrowed.contains("  fiat:twin: on hold by bob"),
+        narrowed.contains("  fiat:twin: on hold by ? bob on the command line"),
         "{narrowed}"
     );
     assert!(!narrowed.contains("  fiat:kept:"), "{narrowed}");
@@ -356,7 +361,7 @@ fn the_holds_in_force_are_printed_for_a_program_one_entry_for_each() {
     let entry = &entries[0];
     assert_eq!(entry["id"], kept.as_str());
     assert_eq!(entry["in_force_on"], serde_json::json!(["leaf"]));
-    assert_eq!(entry["approver"], "bob");
+    assert_eq!(entry["by"]["reviewer"], "bob");
     assert_eq!(entry["comment"], "not given\nat all");
     assert_eq!(entry["target"], "fiat:leaf");
     assert_eq!(entry["tags"], serde_json::json!(["given", "mass"]));

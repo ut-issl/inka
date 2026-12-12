@@ -29,6 +29,7 @@ use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
 use crate::identity::Signer;
+use crate::judge::{Judge, judges_of};
 use crate::record::v2::{Label, Record, RecordId, same_name};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -614,28 +615,9 @@ impl<'a> Counting<'a> {
     }
 }
 
-/// The approvers of `records`, which are in stored order, as names to show:
-/// each name once, sorted. A name entered in more than one case among them
-/// is one name (see [`same_name`]), shown as the last of those records has
-/// it. Nothing is folded: every spelling shown is one that was entered.
-fn names<'r>(records: impl Iterator<Item = &'r Record>) -> Vec<String> {
-    let mut names: Vec<&str> = Vec::new();
-    for record in records {
-        match names
-            .iter_mut()
-            .find(|name| same_name(name, record.approver()))
-        {
-            Some(name) => *name = record.approver(),
-            None => names.push(record.approver()),
-        }
-    }
-    names.sort_unstable();
-    names.into_iter().map(str::to_owned).collect()
-}
-
 fn on_hold(hold: &Record) -> BlameReason {
     BlameReason::OnHold {
-        by: hold.approver().to_owned(),
+        by: Judge::of(hold),
         comment: hold
             .comment()
             .expect("a hold record carries a comment")
@@ -652,7 +634,7 @@ impl Counting<'_> {
         let holds: Vec<&Record> = self.holds_on(node).collect();
         if !holds.is_empty() {
             return Ok(Standing::Stopped {
-                by: names(holds.iter().copied()),
+                by: judges_of(holds.iter().copied()),
                 reasons: holds.into_iter().map(on_hold).collect(),
                 expired: expired_deadline(node, self.phases)?,
             });
@@ -680,7 +662,7 @@ impl Counting<'_> {
             .collect();
         if !acceptances.is_empty() {
             return Ok(Standing::Satisfied {
-                approvers: names(acceptances.iter().copied()),
+                approvers: judges_of(acceptances.iter().copied()),
                 acceptors: acceptances
                     .iter()
                     .map(|record| Acceptor {
@@ -700,7 +682,7 @@ impl Counting<'_> {
                 && record.target().id() == node.id
                 && record.view_hash() != hash
         });
-        let approvers = names(earlier);
+        let approvers = judges_of(earlier);
         Ok(if approvers.is_empty() {
             Standing::Missing
         } else {
@@ -714,10 +696,10 @@ impl Counting<'_> {
         self.holds_on(node).map(on_hold).collect()
     }
 
-    /// Who holds `node`, sorted and deduplicated, whether or not it has a
-    /// hash. Empty when nobody does.
-    pub(crate) fn held_by(&self, node: &ViewNode) -> Vec<String> {
-        names(self.holds_on(node))
+    /// Who holds `node`, as judges are listed ([`judges_of`]), whether or
+    /// not it has a hash. Empty when nobody does.
+    pub(crate) fn held_by(&self, node: &ViewNode) -> Vec<Judge> {
+        judges_of(self.holds_on(node))
     }
 
     /// Whether a hold is in force on `node` that `reviewer` has yet to deal
@@ -736,7 +718,7 @@ impl Counting<'_> {
                 id: hold.record.id().to_string(),
                 target: hold.record.target().to_string(),
                 view_hash: hold.record.view_hash(),
-                approver: hold.record.approver().to_owned(),
+                by: Judge::of(hold.record),
                 comment: hold.record.comment().unwrap_or_default().to_owned(),
                 tags: hold.record.tags().to_vec(),
                 in_force_on: self

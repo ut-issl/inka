@@ -15,6 +15,7 @@ use std::path::Path;
 
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
+use inka_core::judge::{self, Judge};
 use inka_core::manifest::Format;
 use inka_core::record::v2::{Label, Record, RecordId};
 use inka_core::records::{self, Records};
@@ -265,7 +266,7 @@ fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<Rec
         .filter(|record| record.label() == Label::Hold)
         .map(|record| Named {
             id: record.id(),
-            approver: record.approver(),
+            by: Judge::of(record),
             target: record.target().to_string(),
         })
         .collect();
@@ -273,18 +274,18 @@ fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<Rec
 }
 
 /// A recorded hold, as a prefix is looked up among them.
-struct Named<'a> {
+struct Named {
     id: RecordId,
-    approver: &'a str,
+    by: Judge,
     target: String,
 }
 
 /// The one hold of `holds` whose identifier starts with `digits`, or why
 /// there is not one: none does, or several do, which are then listed so
 /// that one can be named by more digits.
-fn one_of(digits: &str, holds: &[Named<'_>]) -> Result<RecordId, String> {
+fn one_of(digits: &str, holds: &[Named]) -> Result<RecordId, String> {
     let prefix = format!("sha256:{digits}");
-    let matching: Vec<&Named<'_>> = holds
+    let matching: Vec<&Named> = holds
         .iter()
         .filter(|hold| hold.id.to_string().starts_with(&prefix))
         .collect();
@@ -301,7 +302,7 @@ fn one_of(digits: &str, holds: &[Named<'_>]) -> Result<RecordId, String> {
                 .map(|hold| format!(
                     "{} (by {} on {})",
                     hold.id,
-                    sanitize(hold.approver),
+                    sanitize(&hold.by.to_string()),
                     sanitize(&hold.target)
                 ))
                 .collect::<Vec<_>>()
@@ -398,14 +399,14 @@ pub(super) fn covering_on(page: &Snapshot, released: &str) -> Vec<String> {
         .nodes
         .iter()
         .flat_map(|node| node.holds.iter())
-        .map(|hold| (&hold.id, &hold.approver, &hold.target, &hold.comment));
+        .map(|hold| (&hold.id, &hold.by, &hold.target, &hold.comment));
     let failing = page
         .failing_holds
         .iter()
-        .map(|hold| (&hold.id, &hold.approver, &hold.target, &hold.comment));
+        .map(|hold| (&hold.id, &hold.by, &hold.target, &hold.comment));
     let mut said: Vec<&str> = Vec::new();
     let mut lines = Vec::new();
-    for (id, approver, target, comment) in on_nodes.chain(failing) {
+    for (id, by, target, comment) in on_nodes.chain(failing) {
         let Some(listers) = comment.strip_prefix(&covering) else {
             continue;
         };
@@ -416,7 +417,7 @@ pub(super) fn covering_on(page: &Snapshot, released: &str) -> Vec<String> {
         lines.push(format!(
             "hold {id} by {} remains on {}: it was placed to cover the released hold on {}, and \
              is released on its own",
-            sanitize(approver),
+            sanitize(&by.to_string()),
             sanitize(target),
             sanitize(listers)
         ));
@@ -434,22 +435,18 @@ pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<St
         .filter(|node| matches!(node.status, Status::DefeaterStanding { .. }))
         .map(|node| {
             let target = format!("{}:{}", node.mode.name(), node.id);
-            let mut by: Vec<&str> = Vec::new();
+            // Each judge once, in the order the holds were recorded.
+            let mut by: Vec<Judge> = Vec::new();
             for hold in &node.holds {
-                if !by.contains(&hold.approver.as_str()) {
-                    by.push(&hold.approver);
+                if !by.contains(&hold.by) {
+                    by.push(hold.by.clone());
                 }
             }
+            let by = judge::list(&by);
             match node.holds.len() {
                 0 => format!("no hold remains on {target}: it can be removed"),
-                1 => format!(
-                    "1 hold remains on {target}: by {}",
-                    sanitize(&by.join(", "))
-                ),
-                count => format!(
-                    "{count} holds remain on {target}: by {}",
-                    sanitize(&by.join(", "))
-                ),
+                1 => format!("1 hold remains on {target}: by {}", sanitize(&by)),
+                count => format!("{count} holds remain on {target}: by {}", sanitize(&by)),
             }
         })
         .collect()
@@ -478,6 +475,17 @@ pub(super) fn line_v2(record: &Record, screen: Screen) -> String {
 mod tests {
     use super::*;
 
+    use inka_core::record::v2::Frontend;
+
+    /// An unsigned hold's judge, made on the command line.
+    fn by(reviewer: &str) -> Judge {
+        Judge {
+            reviewer: reviewer.to_owned(),
+            display_name: None,
+            frontend: Frontend::ReviewArgs,
+        }
+    }
+
     /// The identifier whose digits are `start` followed by zeros.
     fn id(start: &str) -> RecordId {
         format!("sha256:{start:0<64}")
@@ -485,21 +493,21 @@ mod tests {
             .expect("an identifier")
     }
 
-    fn holds() -> Vec<Named<'static>> {
+    fn holds() -> Vec<Named> {
         vec![
             Named {
                 id: id("aaaaaaaa11"),
-                approver: "bob",
+                by: by("bob"),
                 target: "fiat:leaf".to_owned(),
             },
             Named {
                 id: id("aaaaaaaa22"),
-                approver: "carol",
+                by: by("carol"),
                 target: "objective:root".to_owned(),
             },
             Named {
                 id: id("bbbbbbbb"),
-                approver: "dave",
+                by: by("dave"),
                 target: "fiat:leaf".to_owned(),
             },
         ]
@@ -527,7 +535,8 @@ mod tests {
             message,
             format!(
                 "aaaaaaaa is the start of the identifier of 2 holds; name one by more digits: \
-                 {} (by bob on fiat:leaf), {} (by carol on objective:root)",
+                 {} (by ? bob on the command line on fiat:leaf), {} (by ? carol on the command \
+                 line on objective:root)",
                 id("aaaaaaaa11"),
                 id("aaaaaaaa22")
             )

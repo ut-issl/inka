@@ -774,7 +774,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             self.out,
             "  {} by {} on {}: {} ({})",
             sanitize(&hold.id),
-            sanitize(&hold.approver),
+            sanitize(&hold.by.to_string()),
             sanitize(&hold.target),
             sanitize(&hold.comment),
             sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
@@ -1680,7 +1680,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 self.out,
                 "  hold {} by {} on {}: {}",
                 sanitize(&hold.id),
-                sanitize(&hold.approver),
+                sanitize(&hold.by.to_string()),
                 sanitize(&hold.target),
                 sanitize(&hold.comment)
             )?;

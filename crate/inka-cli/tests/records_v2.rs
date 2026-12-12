@@ -255,7 +255,7 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
     assert_eq!(capital, small);
     assert!(!small.contains("Accepted by others"), "{small}");
     assert!(
-        small.contains("fiat:other  by alice@example.com"),
+        small.contains("fiat:other  by ? alice@example.com on the command line"),
         "{small}"
     );
     // A session of another name is offered the acceptance, as another's.
@@ -264,7 +264,10 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
         another.contains("Accepted by others (1)\n  fiat:leaf"),
         "{another}"
     );
-    assert!(another.contains("by alice@example.com"), "{another}");
+    assert!(
+        another.contains("by ? alice@example.com on the command line"),
+        "{another}"
+    );
 }
 
 #[test]
@@ -510,10 +513,10 @@ fn accepting_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_t
         .stdout(format!(
             "established 2/5\n\
              blame:\n  \
-             fiat:leaf: on hold by bob, placed on fiat:leaf: not given at all\n  \
-             fiat:twin: on hold by bob, placed on fiat:leaf: not given at all\n\
+             fiat:leaf: on hold by ? bob on the command line, placed on fiat:leaf: not given at all\n  \
+             fiat:twin: on hold by ? bob on the command line, placed on fiat:leaf: not given at all\n\
              holds:\n  \
-             {hold} by bob on fiat:leaf: not given at all (in force on leaf, twin)\n"
+             {hold} by ? bob on the command line on fiat:leaf: not given at all (in force on leaf, twin)\n"
         ));
 }
 
@@ -655,7 +658,7 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
         .assert()
         .failure()
         .stdout(predicate::str::contains(
-            "fiat:answer: on hold by bob, placed on fiat:answer: it answers nothing",
+            "fiat:answer: on hold by ? bob on the command line, placed on fiat:answer: it answers nothing",
         ));
 
     // Act: remove the held node, and take it out of the list that named it.
@@ -672,7 +675,7 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
         .failure()
         .stderr(predicate::str::contains(
             "`doubt` is on hold, and a resolved is not recorded on it until every hold on it \
-             is released: by bob on fiat:answer (it answers nothing)",
+             is released: by ? bob on the command line on fiat:answer (it answers nothing)",
         ));
     inka()
         .arg("eval")
@@ -681,10 +684,10 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
         .failure()
         .code(1)
         .stdout(predicate::str::contains(
-            "fiat:doubt: on hold by bob, placed on fiat:answer: it answers nothing",
+            "fiat:doubt: on hold by ? bob on the command line, placed on fiat:answer: it answers nothing",
         ))
         .stdout(predicate::str::contains(format!(
-            "{id} by bob on fiat:answer: it answers nothing (hold without a target, in force on doubt)"
+            "{id} by ? bob on the command line on fiat:answer: it answers nothing (hold without a target, in force on doubt)"
         )));
 
     // Act: a release, which `inka review` does not write yet, by hand.
@@ -746,7 +749,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
         .code(1)
         .stdout(predicate::str::starts_with("established 2/2\nholds:\n"))
         .stdout(predicate::str::contains(
-            "by bob on objective:root: too strong (hold without a target, in force on no node)",
+            "by ? bob on the command line on objective:root: too strong (hold without a target, in force on no node)",
         ))
         .stdout(predicate::str::contains(
             "holds that fail the overall result:\n",
@@ -777,7 +780,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
         .stdout(format!(
             "no target needs review, 1 hold fails the overall result\n\n\
              Holds that fail the overall result (1)\n  \
-             {id} by bob on objective:root: too strong (hold without a target, in force on no node)\n    \
+             {id} by ? bob on the command line on objective:root: too strong (hold without a target, in force on no node)\n    \
              no node is left for it to be in force on\n"
         ));
     // For a reviewer with targets left, the hold follows the sections.
@@ -795,7 +798,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     assert!(
         listed.ends_with(&format!(
             "\nHolds that fail the overall result (1)\n  \
-             {id} by bob on objective:root: too strong (hold without a target, in force on no node)\n    \
+             {id} by ? bob on the command line on objective:root: too strong (hold without a target, in force on no node)\n    \
              no node is left for it to be in force on\n"
         )),
         "{listed}"
@@ -823,10 +826,10 @@ fn eval_and_review_show_each_name_as_it_was_entered_and_count_the_two_as_one_app
         .assert()
         .failure()
         .stdout(predicate::str::contains(
-            "fiat:leaf: on hold by Bob@Example.com, placed on fiat:leaf: not given",
+            "fiat:leaf: on hold by ? Bob@Example.com on the command line, placed on fiat:leaf: not given",
         ))
         .stdout(predicate::str::contains(
-            "by Bob@Example.com on fiat:leaf: not given",
+            "by ? Bob@Example.com on the command line on fiat:leaf: not given",
         ));
 
     // The session of the other spelling of the approver has nothing left to
@@ -837,14 +840,20 @@ fn eval_and_review_show_each_name_as_it_was_entered_and_count_the_two_as_one_app
         .assert()
         .success()
         .stdout(predicate::str::contains("Accepted by others").not())
-        .stdout(predicate::str::contains("by Bob@Example.com"));
+        .stdout(predicate::str::contains(
+            "by ? Bob@Example.com on the command line",
+        ));
     review(dir.path(), "carol")
         .arg("--list")
         .assert()
         .success()
         .stdout(predicate::str::contains("Accepted by others"))
-        .stdout(predicate::str::contains("by alice@example.com"))
-        .stdout(predicate::str::contains("by Bob@Example.com"));
+        .stdout(predicate::str::contains(
+            "by ? alice@example.com on the command line",
+        ))
+        .stdout(predicate::str::contains(
+            "by ? Bob@Example.com on the command line",
+        ));
 }
 
 /// A project of format 2 whose argument is `argument`.
@@ -889,7 +898,7 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
         .failure()
         .code(1)
         .stdout(predicate::str::contains(
-            "by bob on fiat:held: not shown (hold without a target, in force on kept)",
+            "by ? bob on the command line on fiat:held: not shown (hold without a target, in force on kept)",
         ))
         .stdout(predicate::str::contains(
             "holds that fail the overall result:\n",
@@ -908,7 +917,7 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
             "1 hold fails the overall result\n",
         ))
         .stdout(predicate::str::contains(
-            "by bob on fiat:held: not shown (hold without a target, in force on kept)\n    \
+            "by ? bob on the command line on fiat:held: not shown (hold without a target, in force on kept)\n    \
              what listed its node is gone, and the climb from it is lost at first, second\n",
         ));
     let report: Value = serde_json::from_slice(
@@ -947,7 +956,7 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
         .failure()
         .code(1)
         .stdout(predicate::str::contains(
-            "by bob on fiat:held: not shown (hold without a target, in force on no node)",
+            "by ? bob on the command line on fiat:held: not shown (hold without a target, in force on no node)",
         ))
         .stdout(predicate::str::contains(
             "on fiat:held: what listed its node is gone, and the climb from it is lost at first, second\n",
@@ -1027,7 +1036,7 @@ fn review_lists_a_held_bind_without_its_evidence_as_on_hold_and_says_its_evidenc
         // The list says of a hold what ends it, for a reviewer it is
         // offered to as well.
         .stdout(predicate::str::contains(
-            "On hold (1)\n  bind:tested  by bob (until a release of the hold; neither an \
+            "On hold (1)\n  bind:tested  by ? bob on the command line (until a release of the hold; neither an \
              acceptance nor an edit ends it)\n",
         ));
 
@@ -1041,7 +1050,7 @@ fn review_lists_a_held_bind_without_its_evidence_as_on_hold_and_says_its_evidenc
         .assert()
         .success()
         .stdout(predicate::str::contains(format!(
-            "On hold (1)\n  bind:tested  by bob (until a release of the hold; neither an \
+            "On hold (1)\n  bind:tested  by ? bob on the command line (until a release of the hold; neither an \
              acceptance nor an edit ends it)\n               evidence not there: the project imports \
              no test evidence: nothing provides `{test}`\n"
         )))
@@ -1053,7 +1062,7 @@ fn review_lists_a_held_bind_without_its_evidence_as_on_hold_and_says_its_evidenc
         .assert()
         .failure()
         .stdout(predicate::str::contains(
-            "bind:tested: on hold by bob, placed on bind:tested: the test checks nothing",
+            "bind:tested: on hold by ? bob on the command line, placed on bind:tested: the test checks nothing",
         ));
 }
 

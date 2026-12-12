@@ -456,7 +456,7 @@ fn holds_blamed_on(evaluation: &inka_core::eval::Evaluation, id: &str) -> Vec<(S
         .flat_map(|blame| &blame.reasons)
         .filter_map(|reason| match reason {
             inka_core::eval::BlameReason::OnHold { by, target, .. } => {
-                Some((by.clone(), target.clone()))
+                Some((by.reviewer.clone(), target.clone()))
             }
             _ => None,
         })

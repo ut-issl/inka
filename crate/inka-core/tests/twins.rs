@@ -157,7 +157,10 @@ fn holds_on(storage: &InMemory, id: &str) -> Vec<(String, String)> {
                 .iter()
                 .map(|hold| {
                     (
-                        hold["approver"].as_str().expect("an approver").to_owned(),
+                        hold["by"]["reviewer"]
+                            .as_str()
+                            .expect("an approver")
+                            .to_owned(),
                         hold["comment"].as_str().expect("a comment").to_owned(),
                     )
                 })
