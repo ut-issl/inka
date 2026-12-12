@@ -20,8 +20,8 @@ It says "acceptance" where format 1 said "approval".
 - A project without a `format` key is of format 2, and `inka init` writes `format = 2`.
   The warning that format 2 is experimental is gone.
 - `format = 1` is an error, and the project does not load.
-  To move a project, write `supporters:` where the argument says `children:`, make the records again under `records/`
-  with `inka review`, and write `format = 2` in `inka.toml`.
+  To move a project, write `format = 2` in `inka.toml`, write `supporters:` where the argument says `children:`, and
+  then make the records again under `records/` with `inka review`.
   The records under `approvals/` are not read, and inka says nothing about the directory.
 - `children:` is a parse error: `` `children:` is no longer read: write `supporters:` ``.
   `inka fmt` cannot rewrite a file that does not parse, so the list has to be renamed by hand.

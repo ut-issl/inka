@@ -19,7 +19,7 @@ GitHub Release では改行がそのまま残るので，1 文ごとに改行し
 - `format` キーのないプロジェクトは形式 2 で，`inka init` は `format = 2` を書きます。
   形式 2 が実験的だという警告は出なくなりました。
 - `format = 1` はエラーで，プロジェクトは読み込まれません。
-  移行するには，論証の `children:` を `supporters:` に書き換え，`inka review` で `records/` の下にレコードを作り直し，`inka.toml` に `format = 2` を書きます。
+  移行するには，`inka.toml` に `format = 2` を書き，論証の `children:` を `supporters:` に書き換えてから，`inka review` で `records/` の下にレコードを作り直します。
   `approvals/` の下のレコードは読まれず，inka はこのディレクトリについて何も言いません。
 - `children:` は構文エラーです: `` `children:` is no longer read: write `supporters:` ``。
   `inka fmt` は構文解析できないファイルを書き換えられないので，リストの名前は手で直します。
