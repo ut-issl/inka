@@ -19,7 +19,13 @@ const NO_REPOSITORY: &str = "warning: the records were not checked against the h
                              project is not in a git repository\n";
 
 fn inka() -> Command {
-    Command::cargo_bin("inka").expect("the inka binary should build")
+    let mut command = Command::cargo_bin("inka").expect("the inka binary should build");
+    // No key of the person running the tests signs what they record.
+    command.env(
+        "INKA_CONFIG_DIR",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+    );
+    command
 }
 
 /// A copy of the fixture outside the repository.

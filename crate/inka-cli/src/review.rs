@@ -48,9 +48,10 @@ use std::path::{Path, PathBuf};
 
 use console::{Alignment, Style, measure_text_width, pad_str};
 use inka_core::argument::{Argument, load_argument_with};
+use inka_core::counting::Reviewing;
 use inka_core::eval::BlameReason;
 use inka_core::graph::Side;
-use inka_core::identity::Issuers;
+use inka_core::identity::{Device, Issuers};
 use inka_core::local::{ChildrenContent, LocalContent};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::Frontend;
@@ -82,12 +83,27 @@ pub use walk::{StartFailed, StartStep, Uncovered, register, uncovered, unregiste
 pub struct Request {
     /// Who is reviewing; records append to `records/<approver>.jsonl`.
     pub approver: String,
+    /// The key and the certificate on this device that every record is
+    /// signed with, whose reviewer is `approver`; `None` writes unsigned
+    /// records.
+    pub device: Option<Device>,
     /// The tags the list and the walk are narrowed by: only the nodes that
     /// carry every one of them, and the holds recorded on nodes that did.
     /// The counts are not narrowed.
     pub tags: Vec<String>,
     /// The selected form of the command.
     pub action: Action,
+}
+
+impl Request {
+    /// Who the session is: the certificate's reviewer when it signs, the
+    /// name it was given otherwise.
+    fn reviewing(&self) -> Reviewing<'_> {
+        match &self.device {
+            Some(device) => Reviewing::signed(device.signer()),
+            None => Reviewing::unsigned(&self.approver),
+        }
+    }
 }
 
 /// The three forms of the command.
@@ -277,6 +293,7 @@ pub fn run(
             Action::List | Action::Interactive { .. } => Frontend::Review,
         },
         issuers: Issuers::shipped(),
+        device: request.device.as_ref(),
     };
 
     if let Action::Single { decision } = &request.action {
@@ -298,11 +315,11 @@ pub fn run(
 
     // The page is this reviewer's: what only others accepted is theirs to
     // judge too.
-    let page = match core_review::page(
+    let page = match core_review::page_for(
         &argument,
         &records_dir,
         &storage,
-        Some(context.approver),
+        Some(context.reviewing()),
         context.issuers,
     ) {
         Ok(page) => page,
@@ -331,17 +348,17 @@ struct Reading {
 }
 
 impl Reading {
-    /// Reads the project at `project_dir` and the page of `approver`.
-    fn take(project_dir: &Path, approver: &str) -> Result<Self, String> {
+    /// Reads the project at `project_dir` and the page of `reviewer`.
+    fn take(project_dir: &Path, reviewer: Reviewing<'_>) -> Result<Self, String> {
         let storage = WorkingTree::new(project_dir);
         let argument = load_argument_with(project_dir, &storage)
             .map_err(|_| "the project no longer checks; run `inka check` to see why".to_owned())?;
         let store = records::store_dir(project_dir, argument.view.format);
-        let page = core_review::page(
+        let page = core_review::page_for(
             &argument,
             &store,
             &storage,
-            Some(approver),
+            Some(reviewer),
             Issuers::shipped(),
         )
         .map_err(|error| error.to_string())?;
@@ -374,6 +391,7 @@ impl Reading {
             phase: &self.argument.manifest.phases.current,
             frontend: Frontend::Review,
             issuers: Issuers::shipped(),
+            device: request.device.as_ref(),
         }
     }
 }
@@ -424,7 +442,7 @@ fn read_again(
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Option<Reading>> {
-    match Reading::take(project_dir, &request.approver) {
+    match Reading::take(project_dir, request.reviewing()) {
         Ok(reading) => Ok(Some(reading)),
         Err(message) => {
             fail(&message, err, color)?;
@@ -1402,6 +1420,7 @@ mod tests {
     fn run_interactive_as(approver: &str, dir: &Path, answers: &[u8]) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -1598,6 +1617,7 @@ mod tests {
             .repeat(2);
         let request = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Single {
                 decision: Decision::Accept {
@@ -1653,6 +1673,7 @@ mod tests {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -1691,6 +1712,7 @@ mod tests {
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
         };
         inka_core::recording::apply(
             &reviewer,
@@ -2045,6 +2067,7 @@ fiat leaf {
         let render = |color: bool| {
             let request = Request {
                 approver: "alice".to_owned(),
+                device: None,
                 tags: Vec::new(),
                 action: Action::Interactive { all: false },
             };
@@ -2258,6 +2281,7 @@ fiat leaf {
         let dir = scenario_project();
         let request = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -2452,6 +2476,7 @@ fiat leaf {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all },
         };
@@ -2471,6 +2496,148 @@ fiat leaf {
             String::from_utf8(out).expect("UTF-8"),
             String::from_utf8(err).expect("UTF-8"),
         )
+    }
+
+    /// carol's device, with a certificate of the test issuer valid at any
+    /// time.
+    fn carol_s_device() -> Device {
+        let key = inka_core::identity::test_issuer::device_key(8);
+        let certificate = inka_core::identity::test_issuer::Grant {
+            reviewer: "carol",
+            provider: inka_core::identity::Provider::GitHub,
+            account: "1003",
+            display_name: "Carol",
+            valid_after: 0,
+            valid_before: u64::MAX,
+        }
+        .issue(
+            key.public_key(),
+            &inka_core::identity::test_issuer::current(),
+        );
+        Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs")
+    }
+
+    /// What `inka review --list` prints for carol over `dir`, signing with
+    /// `device` when one is given.
+    fn listed_as(dir: &Path, device: Option<Device>) -> String {
+        let request = Request {
+            approver: "carol".to_owned(),
+            device,
+            tags: Vec::new(),
+            action: Action::List,
+        };
+        let mut input = Cursor::new(Vec::new());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: false,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        let (out, err) = (
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        out
+    }
+
+    /// An interactive session of carol over `dir` that signs with her
+    /// device and must end well; returns what it printed.
+    fn walked_signed(dir: &Path, answers: &str) -> String {
+        let request = Request {
+            approver: "carol".to_owned(),
+            device: Some(carol_s_device()),
+            tags: Vec::new(),
+            action: Action::Interactive { all: false },
+        };
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        let (out, err) = (
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert!(!err.contains("error"), "{out}{err}");
+        out
+    }
+
+    #[test]
+    fn a_signed_session_signs_what_it_registers_and_decides_and_reads_it_as_its_own() {
+        // Arrange: a defeater no record registers.
+        let dir = project_of_format_2(ARGUED);
+
+        // Act: carol's signed session registers the defeater, accepts the
+        // leaf, and leaves.
+        let transcript = walked_signed(dir.path(), "a\nq\n");
+
+        // Assert: both records are hers, signed, and verify.
+        assert!(
+            transcript.starts_with(
+                "registered fiat:doubt from source: recorded a hold on it in records/carol.jsonl\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf\n"),
+            "{transcript}"
+        );
+        let text = fs::read_to_string(dir.path().join("records/carol.jsonl"))
+            .expect("carol's records are written");
+        let labels: Vec<_> = text
+            .lines()
+            .map(|line| {
+                let record = inka_core::record::v2::Record::from_line(line)
+                    .expect("the line reads")
+                    .verified(Issuers::shipped())
+                    .expect("the line verifies");
+                let signer = record.signer().expect("the record is signed");
+                assert!(signer.same_reviewer(carol_s_device().signer()));
+                record.label()
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                inka_core::record::v2::Label::Hold,
+                inka_core::record::v2::Label::Accept
+            ]
+        );
+
+        // Act & Assert: the list of her signed session has the leaf no
+        // longer needing review; the list of an unsigned session under her
+        // name has it as accepted by others, since a signed record is not
+        // its own.
+        let list = listed_as(dir.path(), Some(carol_s_device()));
+        assert!(!list.contains("fiat:leaf"), "{list}");
+        assert!(!list.contains("Accepted by others"), "{list}");
+        let unsigned = listed_as(dir.path(), None);
+        assert!(unsigned.contains("Accepted by others (1)\n"), "{unsigned}");
+
+        // Act & Assert: a session started again reads the acceptance as hers,
+        // not as one of others, and writes nothing more.
+        let again = walked_signed(dir.path(), "q\n");
+        assert!(!again.contains("fiat:leaf"), "{again}");
+        assert!(!again.contains("accepted by others"), "{again}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("records/carol.jsonl"))
+                .expect("carol's records")
+                .lines()
+                .count(),
+            2
+        );
     }
 
     /// A session that must end well; returns what it printed.
@@ -2566,11 +2733,13 @@ fiat leaf {
         // register nothing.
         let list = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::List,
         };
         let single = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Single {
                 decision: Decision::Accept {
@@ -3676,6 +3845,7 @@ fiat leaf {
     ) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
             action,
         };
@@ -3914,6 +4084,7 @@ fiat leaf {
     ) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
             action: Action::Interactive { all: false },
         };
@@ -4193,7 +4364,8 @@ fiat leaf {
         );
 
         // Act: the local view of the root, as a review prints it.
-        let reading = Reading::take(dir.path(), "carol").expect("the project reads");
+        let reading =
+            Reading::take(dir.path(), Reviewing::unsigned("carol")).expect("the project reads");
         let (item, node) = reading.target("root").expect("the root takes a decision");
         let statuses = statuses_of(&reading.page.snapshot.nodes);
         let mut out = Vec::new();
@@ -5067,6 +5239,7 @@ fiat leaf {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             action: Action::Interactive { all },
             tags: Vec::new(),
         };
@@ -5564,6 +5737,7 @@ fiat leaf {
     fn run_single(approver: &str, dir: &Path, decision: Decision) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Single { decision },
         };
@@ -6021,6 +6195,7 @@ fiat leaf {
     fn review_list(dir: &Path) -> String {
         let request = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::List,
         };
@@ -6322,6 +6497,7 @@ fiat leaf {
         let hold = hold_on(dir.path(), "leaf");
         let request = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };

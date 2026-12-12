@@ -2,6 +2,7 @@
 
 mod check;
 mod cli;
+mod device;
 mod eval;
 mod export;
 mod fmt;
@@ -63,12 +64,9 @@ fn run(cli: Cli) -> io::Result<Outcome> {
                 host,
                 port,
                 assets,
-                reviewer: approver.map(|approver| serve::ReviewerOptions { approver }),
+                reviewer: None,
             };
-            // Unbuffered: the listening address and any warning must reach the
-            // operator before the server blocks.
-            let mut err = io::stderr().lock();
-            serve::run(&path, &options, &mut err, color)
+            run_serve(&path, options, approver.as_deref(), color)
         }
         Command::Eval {
             path,
@@ -103,8 +101,13 @@ fn run(cli: Cli) -> io::Result<Outcome> {
                 None if list => review::Action::List,
                 None => review::Action::Interactive { all },
             };
+            let identity = match review_identity(approver.as_deref())? {
+                Ok(identity) => identity,
+                Err(outcome) => return Ok(outcome),
+            };
             let request = review::Request {
-                approver,
+                approver: identity.approver,
+                device: identity.device,
                 tags,
                 action,
             };
@@ -137,6 +140,99 @@ fn run(cli: Cli) -> io::Result<Outcome> {
 }
 
 /// Runs `inka init`, listing the created paths on standard output.
+/// Runs `inka serve`, recording as the reviewer `--as` gives, `given`, or
+/// as the reviewer of a valid certificate on this device, signed; read-only
+/// without either.
+fn run_serve(
+    path: &std::path::Path,
+    mut options: serve::Options,
+    given: Option<&str>,
+    color: bool,
+) -> io::Result<Outcome> {
+    // Unbuffered: the listening address and any warning must reach the
+    // operator before the server blocks.
+    let mut err = io::stderr().lock();
+    // A server that listens beyond loopback records nothing, so without
+    // `--as` it is read-only whatever the device holds; with `--as` it is
+    // refused as it starts.
+    if given.is_none() && !options.host.is_loopback() {
+        // Said, so that one who expects the certificate to record knows
+        // why nothing does. Whether the certificate is valid is not asked.
+        if device::certificate_on_this_device() {
+            writeln!(
+                err,
+                "inka serve: read-only: a server that listens beyond this machine does not \
+                 record, even with the certificate on this device"
+            )?;
+        }
+    } else {
+        options.reviewer = match recording_identity(given, "the server is read-only", &mut err)? {
+            Ok(identity) => identity.map(|identity| serve::ReviewerOptions {
+                approver: identity.approver,
+                device: identity.device,
+            }),
+            Err(outcome) => return Ok(outcome),
+        };
+    }
+    serve::run(path, &options, &mut err, color)
+}
+
+/// Who a session given `given` with `--as` records as, by the certificate
+/// on this device: a warning for a certificate that cannot be used is
+/// written to `err`, saying `without_as` of what follows when there is no
+/// `--as`, and so is the error that ends the command when `--as`
+/// names another reviewer than the certificate, whose outcome is then the
+/// `Err`. `Ok(None)` when there is no reviewer.
+fn recording_identity(
+    given: Option<&str>,
+    without_as: &str,
+    err: &mut impl Write,
+) -> io::Result<Result<Option<device::Identity>, Outcome>> {
+    let mut warnings = Vec::new();
+    let identity = device::identity(given, device::on_this_device(), without_as, &mut warnings);
+    for warning in warnings {
+        writeln!(err, "{warning}")?;
+    }
+    match identity {
+        Ok(identity) => Ok(Ok(identity)),
+        Err(message) => {
+            writeln!(err, "error: {message}")?;
+            Ok(Err(Outcome::Failed))
+        }
+    }
+}
+
+/// Who `inka review` given `given` with `--as` records as; the outcome
+/// the command ends with when there is no one, or `--as` is refused.
+fn review_identity(given: Option<&str>) -> io::Result<Result<device::Identity, Outcome>> {
+    Ok(
+        match recording_identity(
+            given,
+            "records are written unsigned, under --as",
+            &mut io::stderr(),
+        )? {
+            Ok(Some(identity)) => Ok(identity),
+            Ok(None) => Err(missing_reviewer()),
+            Err(outcome) => Err(outcome),
+        },
+    )
+}
+
+/// Ends `inka review` with the usage error for a missing `--as`, as the
+/// parser gives it when the flag is required: a device without a valid
+/// certificate has no other reviewer to record as.
+fn missing_reviewer() -> Outcome {
+    use clap::CommandFactory;
+    // Parsing again with `--as` required exits with the parser's own
+    // message and status.
+    let _ = Cli::command()
+        .mut_subcommand("review", |review| {
+            review.mut_arg("approver", |approver| approver.required(true))
+        })
+        .get_matches();
+    Outcome::Failed
+}
+
 /// How `inka review` presents its standard output. The queue goes there, so
 /// that stream — not the one diagnostics go to — decides its colour and its
 /// width.

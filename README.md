@@ -91,9 +91,12 @@ release binary already carries it.
 ### 4. Review and explore in the browser
 
 `serve` hosts the Web UI and feeds it the argument. Started like this it is read-only: nothing it serves
-can change the argument, the records, or any other state. Every page load reads the project again, so an
-edit or a new record shows on reload without restarting the server; a project that fails `check`
-is shown as its findings until it is fixed.
+can change the argument, the records, or any other state. (On a device that holds a valid certificate from
+`inka auth`, it instead records as the certificate's reviewer, signed, and says so as it starts. Neither
+`inka auth` nor the issuer that gives the certificate exists yet (#437, #438), so until they do, every record
+is unsigned and a server started like this is read-only.) Every page load reads the project again, so an
+edit or a new record shows on reload without restarting the server; a project that fails `check` is shown as
+its findings until it is fixed.
 
 ```console
 inka serve tests/fixtures/aocs

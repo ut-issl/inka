@@ -129,6 +129,7 @@ fn apply_on(
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     review::apply(
         &reviewer,
