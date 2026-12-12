@@ -7,8 +7,8 @@
 //! first added its line.
 //!
 //! The commit is read through the storage interface
-//! ([`ReadText::added_lines`]); this module only matches the lines of the
-//! working tree with those of `HEAD`.
+//! ([`ReadText::added_lines`]); this module only matches the lines the
+//! records were read from with those of `HEAD`.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap};
@@ -18,7 +18,7 @@ use crate::identity::Issuers;
 use crate::record::Timestamp;
 use crate::record::v2::Record;
 use crate::records::{RECORDS_DIR, StoreError, load_placed_with};
-use crate::storage::{ReadText, Unread};
+use crate::storage::{AddedLine, ReadText, Unread};
 
 /// The commit that added the line of a record.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,9 +65,9 @@ pub struct SignedBy {
 ///
 /// # Errors
 ///
-/// Returns what loading the records returns ([`load_placed_with`]), and
-/// [`StoreError::Read`] when a file that holds such a record cannot be read
-/// again.
+/// Returns what loading the records returns ([`load_placed_with`]): a
+/// store that does not load is an error, whichever key signed the line that
+/// is wrong.
 pub fn signed_by(
     project_dir: &Path,
     reader: &dyn ReadText,
@@ -85,38 +85,38 @@ pub fn signed_by(
         })
         .collect();
 
+    // What HEAD holds of each file that holds such a record: each line with
+    // the commit that added it.
     let files: BTreeSet<&Path> = placed.iter().map(|placed| placed.path.as_path()).collect();
     let mut unread = None;
-    let mut commits: HashMap<&Path, Vec<Commit>> = HashMap::new();
+    let mut of_head: HashMap<&Path, Vec<AddedLine>> = HashMap::new();
     for file in files {
         let inside = file.strip_prefix(project_dir).unwrap_or(file);
-        let added = match reader.added_lines(project_dir, inside) {
-            Ok(added) => added,
+        match reader.added_lines(project_dir, inside) {
+            Ok(added) => {
+                of_head.insert(file, added);
+            }
             Err(reason) => {
                 unread = Some(reason);
                 break;
             }
-        };
-        let mut of_head: HashMap<&[u8], &str> = HashMap::new();
-        for added in &added {
-            of_head
-                .entry(without_carriage_return(&added.line))
-                .or_insert(&added.commit);
         }
-        let content = reader.read(file).map_err(|source| StoreError::Read {
-            path: file.to_owned(),
-            source,
-        })?;
-        let of_file = lines(&content)
-            .into_iter()
-            .map(|line| match of_head.get(without_carriage_return(line)) {
-                Some(commit) => Commit::Added((*commit).to_owned()),
-                None => Commit::NotCommitted,
-            })
-            .collect();
-        commits.insert(file, of_file);
     }
+    let by_line: HashMap<&Path, HashMap<&[u8], &str>> = of_head
+        .iter()
+        .map(|(file, added)| {
+            let mut by_line = HashMap::new();
+            for added in added {
+                by_line
+                    .entry(without_carriage_return(&added.line))
+                    .or_insert(added.commit.as_str());
+            }
+            (*file, by_line)
+        })
+        .collect();
 
+    // Each record is matched by the line it was read and verified from, and
+    // the file is not read again: what it holds by then may be another.
     let mut records: Vec<Signed> = placed
         .iter()
         .map(|placed| Signed {
@@ -126,11 +126,12 @@ pub fn signed_by(
             commit: if unread.is_some() {
                 Commit::Unknown
             } else {
-                commits
+                by_line
                     .get(placed.path.as_path())
-                    .and_then(|commits| commits.get(placed.line - 1))
-                    .cloned()
-                    .unwrap_or(Commit::NotCommitted)
+                    .and_then(|by_line| by_line.get(without_carriage_return(&placed.source)))
+                    .map_or(Commit::NotCommitted, |commit| {
+                        Commit::Added((*commit).to_owned())
+                    })
             },
         })
         .collect();
@@ -151,19 +152,6 @@ fn earlier(left: &Timestamp, right: &Timestamp) -> Ordering {
         )
     };
     parts(left).cmp(&parts(right))
-}
-
-/// The lines of a record file: a final line feed ends the last line and
-/// does not start an empty one.
-fn lines(content: &[u8]) -> Vec<&[u8]> {
-    if content.is_empty() {
-        return Vec::new();
-    }
-    content
-        .strip_suffix(b"\n")
-        .unwrap_or(content)
-        .split(|&byte| byte == b'\n')
-        .collect()
 }
 
 /// A line as it is compared: a carriage return at its end is the line
@@ -448,5 +436,86 @@ mod tests {
                 unread: None
             }
         );
+    }
+
+    /// A storage whose file at `changed` holds `then` once it has been read:
+    /// another writer, between two reads.
+    struct ChangesAfterRead<'a> {
+        storage: &'a InMemory,
+        changed: PathBuf,
+        then: Vec<u8>,
+        reads: std::sync::Mutex<usize>,
+    }
+
+    impl ReadText for ChangesAfterRead<'_> {
+        fn read(&self, path: &Path) -> std::io::Result<Vec<u8>> {
+            let read = self.storage.read(path);
+            if path == self.changed {
+                *self.reads.lock().expect("not poisoned") += 1;
+                self.storage.put(path, self.then.clone());
+            }
+            read
+        }
+
+        fn list(&self, dir: &Path) -> std::io::Result<Vec<crate::storage::Entry>> {
+            self.storage.list(dir)
+        }
+
+        fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
+            self.storage.added_lines(project, file)
+        }
+    }
+
+    #[test]
+    fn a_record_is_matched_by_the_line_it_was_read_from_and_the_file_is_read_once() {
+        // Arrange: HEAD has the line of the record. Once the file is read,
+        // another writer puts a line HEAD does not have in its place.
+        let record = signed(
+            "iwata",
+            "fiat:first",
+            Label::Accept,
+            "2026-12-07T08:30:00Z",
+            1,
+        );
+        let other = signed(
+            "iwata",
+            "fiat:other",
+            Label::Accept,
+            "2026-12-08T08:30:00Z",
+            1,
+        );
+        let storage = store(&[("iwata", &[&record])]);
+        storage.set_added_lines(Ok(BTreeMap::from([(
+            file("iwata"),
+            added(&[(&record, "1a2b3c4")]),
+        )])));
+        let changing = ChangesAfterRead {
+            storage: &storage,
+            changed: file("iwata"),
+            then: format!("{}\n", line_of(&other)).into_bytes(),
+            reads: std::sync::Mutex::new(0),
+        };
+
+        // Act
+        let listed = signed_by(
+            Path::new(PROJECT),
+            &changing,
+            &test_issuer::issuers(),
+            &key_of(&record),
+        )
+        .expect("the records load");
+
+        // Assert: the record read, with the commit of the line it was read
+        // from; the file was read once.
+        assert_eq!(
+            summary(&listed),
+            vec![(
+                "fiat:first".to_owned(),
+                "2026-12-07T08:30:00Z".to_owned(),
+                1,
+                Commit::Added("1a2b3c4".to_owned())
+            )]
+        );
+        assert_eq!(*changing.reads.lock().expect("not poisoned"), 1);
     }
 }
