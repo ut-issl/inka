@@ -2517,6 +2517,34 @@ fiat leaf {
         Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs")
     }
 
+    /// What `inka review --list` prints for carol over `dir`, signing with
+    /// `device` when one is given.
+    fn listed_as(dir: &Path, device: Option<Device>) -> String {
+        let request = Request {
+            approver: "carol".to_owned(),
+            device,
+            tags: Vec::new(),
+            action: Action::List,
+        };
+        let mut input = Cursor::new(Vec::new());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: false,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        let (out, err) = (
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        out
+    }
+
     /// An interactive session of carol over `dir` that signs with her
     /// device and must end well; returns what it printed.
     fn walked_signed(dir: &Path, answers: &str) -> String {
@@ -2587,6 +2615,16 @@ fiat leaf {
                 inka_core::record::v2::Label::Accept
             ]
         );
+
+        // Act & Assert: the list of her signed session has the leaf no
+        // longer needing review; the list of an unsigned session under her
+        // name has it as accepted by others, since a signed record is not
+        // its own.
+        let list = listed_as(dir.path(), Some(carol_s_device()));
+        assert!(!list.contains("fiat:leaf"), "{list}");
+        assert!(!list.contains("Accepted by others"), "{list}");
+        let unsigned = listed_as(dir.path(), None);
+        assert!(unsigned.contains("Accepted by others (1)\n"), "{unsigned}");
 
         // Act & Assert: a session started again reads the acceptance as hers,
         // not as one of others, and writes nothing more.
