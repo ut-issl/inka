@@ -602,10 +602,14 @@ the key on the device, sign records with that key.
   the environment variable `INKA_CONFIG_DIR` names.
 - Recording with a certificate. With a valid certificate on the device, the
   reviewer is the certificate's: `--as` may only repeat its name, and another
-  name is refused. A certificate that cannot be used — expired, not yet
-  valid, not verifying, not matching the key, or unreadable — is warned of
-  with the reason, and records are then written unsigned under `--as`, as on a
-  device with no certificate.
+  name is refused; `inka review` and `inka serve` started without `--as`
+  record as the certificate's reviewer, so a server started so is not
+  read-only. On Unix a key file that others than its owner can read or change
+  is not used, as ssh does not use one. A certificate that cannot be used —
+  expired, not yet valid, not verifying, not matching the key, a key others
+  can reach, or unreadable — is warned of with the reason, and records are
+  then written unsigned under `--as`, as on a device with no certificate;
+  without `--as`, `inka serve` is then read-only.
 - `inka auth` logs in to the provider — by a code shown in the terminal and
   entered on the provider's page, so that the binary carries no application
   secret — receives a certificate from the issuer, and stores it. From then on

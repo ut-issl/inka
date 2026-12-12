@@ -17,7 +17,9 @@
 //! offers no route that writes anything — neither to the argument, nor to
 //! the records, nor to any other state.
 //!
-//! Started with an approver (`--as`), it also records decisions: one route
+//! Started with an approver (`--as`), or on a loopback address on a device
+//! with a valid certificate, whose reviewer is then the approver, it also
+//! records decisions: one route
 //! through the core's [`wire::decide`], the code path `inka review` writes
 //! through. Two things can change through it and nothing else: records are
 //! appended, and, for Raise defeater, Answer defeater and Turn into defeater,
@@ -418,15 +420,22 @@ pub fn run(
             }
         }
         if let Some(recording) = &recording {
+            // Whether the records are signed is said, since a server
+            // started without `--as` records only because they are.
+            let signed = if recording.device.is_some() {
+                ", signed with the certificate on this device"
+            } else {
+                ""
+            };
             match &store {
                 Some((store, Some(file))) => writeln!(
                     err,
-                    "inka serve: recording decisions as `{}` in {store}/{file}.jsonl",
+                    "inka serve: recording decisions as `{}` in {store}/{file}.jsonl{signed}",
                     recording.approver
                 )?,
                 _ => writeln!(
                     err,
-                    "inka serve: recording decisions as `{}`",
+                    "inka serve: recording decisions as `{}`{signed}",
                     recording.approver
                 )?,
             }
