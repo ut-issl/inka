@@ -236,7 +236,7 @@ pub struct NodeData {
     #[cfg_attr(test, ts(as = "Option<String>"))]
     pub view_hash: Option<ViewHash>,
     /// The node's local view: its description and everything else an
-    /// approval of it binds to.
+    /// acceptance of it binds to.
     pub local: LocalContent,
     /// The side of the argument the node is on: `pro`, `con`, or `null` for
     /// a node no objective reaches.
@@ -266,7 +266,7 @@ pub struct NodeData {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub own: Option<OwnJudgement>,
-    /// The local view of the node as the page's reviewer last approved it,
+    /// The local view of the node as the page's reviewer last accepted it,
     /// when the node reads differently now and they have not judged it as
     /// it reads: what a review shows the difference from. Left out
     /// otherwise.
@@ -302,9 +302,9 @@ pub enum Situation {
     ConWithoutEvidence,
 }
 
-/// What differs between a local view a reviewer approved and the one the
+/// What differs between a local view a reviewer accepted and the one the
 /// node has now: every item the view hash covers, each `null` or empty when
-/// it did not change. The kind is not among them: an approval of a node of
+/// it did not change. The kind is not among them: an acceptance of a node of
 /// another kind is not one of this node.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -516,7 +516,7 @@ impl ReviewState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct QueueData {
-    /// The targets a session walks — not accepted, stale, approved only by
+    /// The targets a session walks — not accepted, stale, accepted only by
     /// others, and held ones the reviewer has yet to deal with — from the
     /// leaves up, as the interactive `inka review` visits them.
     pub walk: Vec<String>,
@@ -607,7 +607,7 @@ pub struct DecisionRequest {
     pub view_hash: Option<String>,
     /// The side `target` was shown on: `pro` or `con`. The decision is
     /// recorded only if the target is still on it: the view hash does not
-    /// cover the side, and the side decides whether an approval is an
+    /// cover the side, and the side decides whether an acceptance is an
     /// accept or a resolved. A decision on a node states it, and is refused
     /// without it. A decision about a hold never carries it.
     #[serde(default)]
@@ -892,13 +892,13 @@ fn acceptance(
     comment: Option<String>,
 ) -> Result<Operation, String> {
     match side {
-        Some(shown) if Label::approval_on(shown) != label => Err(format!(
+        Some(shown) if Label::acceptance_on(shown) != label => Err(format!(
             "`{target}` was shown on the {} side, which takes {}, not {}",
             shown.name(),
-            Label::approval_on(shown).name(),
+            Label::acceptance_on(shown).name(),
             label.name()
         )),
-        _ => Ok(Operation::Approve { target, comment }),
+        _ => Ok(Operation::Accept { target, comment }),
     }
 }
 
@@ -1006,11 +1006,11 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), Strin
 /// snapshot [`review::page`] generates, or the reasons there is none.
 ///
 /// `reviewer` is whose review queue the page carries: a reviewer is also
-/// offered the targets only others have approved. `None` reads the queue
+/// offered the targets only others have accepted. `None` reads the queue
 /// that is the same for everyone.
 ///
 /// Never fails: whatever keeps the argument from being presented — a source
-/// that does not check, an unreadable approvals store, a phase the manifest
+/// that does not check, an unreadable record store, a phase the manifest
 /// does not order — is the content of a [`Page::Rejected`].
 #[must_use]
 pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
@@ -1496,7 +1496,7 @@ mod tests {
     ) -> Result<(), DecideError> {
         let target = target.to_owned();
         let operation = match hold {
-            None => Operation::Approve {
+            None => Operation::Accept {
                 target,
                 comment: None,
             },
@@ -1557,7 +1557,7 @@ mod tests {
         dir
     }
 
-    fn approve(dir: &Path, targets: &[&str]) {
+    fn accept(dir: &Path, targets: &[&str]) {
         let argument = load_argument(dir).expect("the project loads");
         let records_dir = dir.join(crate::records::RECORDS_DIR);
         let reviewer = Reviewer {
@@ -1644,9 +1644,9 @@ mod tests {
 
     #[test]
     fn status_tells_blamed_from_unestablished_only_through_children() {
-        // Arrange: everything approved but `left`.
+        // Arrange: everything accepted but `left`.
         let dir = diamond();
-        approve(dir.path(), &["root", "right", "shared", "lonely"]);
+        accept(dir.path(), &["root", "right", "shared", "lonely"]);
 
         // Act
         let snapshot = snapshot_of(dir.path());
@@ -1744,10 +1744,10 @@ mod tests {
     }
 
     #[test]
-    fn an_approved_node_leaves_the_queue_and_keeps_its_hash() {
+    fn an_accepted_node_leaves_the_queue_and_keeps_its_hash() {
         // Arrange
         let dir = diamond();
-        approve(dir.path(), &["lonely"]);
+        accept(dir.path(), &["lonely"]);
 
         // Act
         let snapshot = snapshot_of(dir.path());
@@ -1760,10 +1760,10 @@ mod tests {
     }
 
     #[test]
-    fn a_node_others_approved_stays_in_the_queue_of_a_reviewer_who_has_not() {
-        // Arrange: iwata approved `lonely`.
+    fn a_node_others_accepted_stays_in_the_queue_of_a_reviewer_who_has_not() {
+        // Arrange: iwata accepted `lonely`.
         let dir = diamond();
-        approve(dir.path(), &["lonely"]);
+        accept(dir.path(), &["lonely"]);
         let snapshot_for = |reviewer: &str| match page(dir.path(), Some(reviewer)) {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("the fixture presents: {rejection:?}"),
@@ -1863,7 +1863,7 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_project_and_a_broken_approvals_store_are_rejected_unanchored() {
+    fn a_missing_project_and_a_broken_acceptances_store_are_rejected_unanchored() {
         // Arrange
         let empty = tempfile::tempdir().expect("a temporary directory");
         let broken = diamond();
@@ -1895,7 +1895,7 @@ mod tests {
     #[test]
     fn a_rejection_after_loading_keeps_the_warnings_the_load_raised() {
         // Arrange: a node no objective reaches, which only warns, and an
-        // approvals store that cannot be read, which stops the page.
+        // record store that cannot be read, which stops the page.
         let dir = diamond();
         let stray = dir.path().join("argument/c.inka");
         fs::write(&stray, block("fiat", "stray", &[])).expect("the stray node is written");
@@ -2051,10 +2051,10 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_of_earlier_content_reads_as_stale_and_stays_in_the_walk() {
-        // Arrange: approve the leaf, then reword it.
+    fn an_acceptance_of_earlier_content_reads_as_stale_and_stays_in_the_walk() {
+        // Arrange: accept the leaf, then reword it.
         let dir = diamond();
-        approve(dir.path(), &["lonely"]);
+        accept(dir.path(), &["lonely"]);
         let file = dir.path().join("argument/b.inka");
         let reworded = fs::read_to_string(&file)
             .expect("the file reads")
@@ -2224,7 +2224,7 @@ mod tests {
         // Arrange
         let dir = diamond();
         let shown = hash_on_screen(dir.path(), "lonely");
-        let approve = || DecisionData::Accept { comment: None };
+        let accept = || DecisionData::Accept { comment: None };
         let refusal = |request: DecisionRequest| match decide(dir.path(), "iwata", request, stamp())
         {
             DecisionResponse::Refused { message, .. } => message,
@@ -2233,10 +2233,10 @@ mod tests {
 
         // Act & Assert
         assert_eq!(
-            refusal(request("absent", &shown, approve())),
+            refusal(request("absent", &shown, accept())),
             "no block named `absent` in the argument"
         );
-        assert!(refusal(request("lonely", "sha256:nope", approve())).contains("not a view hash"));
+        assert!(refusal(request("lonely", "sha256:nope", accept())).contains("not a view hash"));
         assert!(
             refusal(request(
                 "lonely",

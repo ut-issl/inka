@@ -3,7 +3,7 @@
 //! The golden vectors freeze *one* answer per input; these state the rules the
 //! answers obey for every input. Two of them are the whole reason hashing is
 //! worth doing: whitespace an author cannot see must never invalidate an
-//! approval, and content an author can read must never fail to.
+//! acceptance, and content an author can read must never fail to.
 //!
 //! This file is the intended first `test:` bind target, so it is written to be
 //! read as a claim rather than as a test script.

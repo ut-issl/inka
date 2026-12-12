@@ -176,8 +176,8 @@ fn stored_view(storage: &InMemory, hash: ViewHash) -> Option<StoredView> {
         .map(|content| serde_json::from_slice(&content).expect("a stored view"))
 }
 
-fn approve(target: &str) -> Operation {
-    Operation::Approve {
+fn acceptance(target: &str) -> Operation {
+    Operation::Accept {
         target: target.to_owned(),
         comment: None,
     }
@@ -204,16 +204,16 @@ fn each_of_the_five_labels_is_recorded_through_the_function_that_applies_an_oper
             .view_hash()
     };
 
-    // An accept: an approval of a node of the pro side.
-    let accept = taken(&storage, "alice", approve("leaf"), 1).remove(0);
+    // An accept: an acceptance of a node of the pro side.
+    let accept = taken(&storage, "alice", acceptance("leaf"), 1).remove(0);
     assert_eq!(accept.label(), Label::Accept);
     assert_eq!(accept.side(), Side::Pro);
     assert_eq!(accept.target().to_string(), "fiat:leaf");
     assert_eq!(accept.view_hash(), hash_of("leaf"));
     assert_eq!(accept.re(), None);
 
-    // A resolved: an approval of a node of the con side.
-    let resolved = taken(&storage, "alice", approve("doubt"), 2).remove(0);
+    // A resolved: an acceptance of a node of the con side.
+    let resolved = taken(&storage, "alice", acceptance("doubt"), 2).remove(0);
     assert_eq!(resolved.label(), Label::Resolved);
     assert_eq!(resolved.side(), Side::Con);
     assert_eq!(resolved.view_hash(), hash_of("doubt"));
@@ -348,8 +348,8 @@ fn an_operation_the_rules_refuse_writes_nothing_and_returns_the_reason() {
     let storage = project(2, ARGUMENT);
     let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
 
-    // An approval of a node on hold.
-    let refusal = refused(&storage, "alice", approve("leaf"), 2);
+    // An acceptance of a node on hold.
+    let refusal = refused(&storage, "alice", acceptance("leaf"), 2);
     assert_eq!(
         refusal.to_string(),
         "`leaf` is on hold, and an accept is not recorded on it until every hold on it is \
@@ -411,8 +411,8 @@ fn an_operation_the_rules_refuse_writes_nothing_and_returns_the_reason() {
     // What is not a rule is not recorded either, and writes as little: a
     // node that is not there, and a view that is no longer the one shown.
     let before = every_content(&storage);
-    let error =
-        apply(&storage, "alice", None, approve("missing"), 7).expect_err("there is no such node");
+    let error = apply(&storage, "alice", None, acceptance("missing"), 7)
+        .expect_err("there is no such node");
     assert!(
         matches!(error, DecideError::UnknownTarget { .. }),
         "{error}"
@@ -424,7 +424,7 @@ fn an_operation_the_rules_refuse_writes_nothing_and_returns_the_reason() {
             view_hash: Some(placed.view_hash()),
             side: Some(Side::Pro),
         },
-        approve("answer"),
+        acceptance("answer"),
         8,
     )
     .expect_err("the hash is that of another node");
@@ -457,7 +457,7 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
         Path::new(PROJECT),
         &loaded,
         None,
-        approve("leaf"),
+        acceptance("leaf"),
         instant(1),
     )
     .expect_err("the store is not the one that was read");
@@ -535,11 +535,11 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
         storage = after;
         (response, reading_of(&storage))
     };
-    let approve = || DecisionData::Accept { comment: None };
+    let acceptance = || DecisionData::Accept { comment: None };
 
     // An accept on the pro side and a resolved on the con side; a hold.
     assert!(matches!(
-        step("alice", Some("leaf"), approve(), 1).0,
+        step("alice", Some("leaf"), acceptance(), 1).0,
         DecisionResponse::Recorded { .. }
     ));
     assert!(matches!(
@@ -636,7 +636,7 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
         }
     };
 
-    // A rule: an approval of a node on hold.
+    // A rule: an acceptance of a node on hold.
     let message = refused_with(Some("leaf"), DecisionData::Accept { comment: None });
     assert!(message.starts_with("`leaf` is on hold"), "{message}");
     // A decision on a node that names no node.
@@ -1068,7 +1068,7 @@ fn a_hold_whose_stored_view_cannot_be_used_is_kept_on_the_page_with_no_text() {
     // another view is in the store.
     let storage = project(2, ARGUMENT);
     let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
-    let other = taken(&storage, "alice", approve("answer"), 2).remove(0);
+    let other = taken(&storage, "alice", acceptance("answer"), 2).remove(0);
     let path = view_path(placed.view_hash());
     let stored = storage.get(&path).expect("the view of the hold is stored");
     let held = |sent: &serde_json::Value| node(sent, "leaf")["holds"][0].clone();
@@ -1392,7 +1392,7 @@ fn hash_of(storage: &InMemory, id: &str) -> ViewHash {
 }
 
 #[test]
-fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_was_shown() {
+fn an_acceptance_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_was_shown() {
     // Arrange: the leaf is shown on the pro side; then it is listed as a
     // defeater instead. Its own text is untouched, and so is its hash.
     let shown = project(2, AS_SUPPORTER);
@@ -1419,7 +1419,7 @@ fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_
             Path::new(PROJECT),
             &argument,
             expected,
-            approve("leaf"),
+            acceptance("leaf"),
             instant(1),
         )
     };
@@ -1551,7 +1551,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
         )
     };
     // The label is the one of the side stated: a resolved on the con side.
-    let approval = |side: &str| {
+    let acceptance = |side: &str| {
         let label = if side.contains("\"con\"") {
             "resolved"
         } else {
@@ -1565,7 +1565,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     // Act & Assert: the side shown is not the node's any more.
     let reading = reading_of(&storage);
     assert_eq!(
-        answer(&reading, &approval(r#","side":"pro""#)),
+        answer(&reading, &acceptance(r#","side":"pro""#)),
         DecisionResponse::Changed
     );
     assert_eq!(every_content(&reading), before);
@@ -1592,7 +1592,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     for side in ["", r#","side":null"#] {
         let reading = reading_of(&storage);
         assert_eq!(
-            answer(&reading, &approval(side)),
+            answer(&reading, &acceptance(side)),
             DecisionResponse::Refused {
                 comment_required: None,
                 message: "the side `leaf` was shown on is missing: in a project of format 2 a \
@@ -1621,7 +1621,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     }
     // With the side the target is on now, it is recorded.
     assert!(matches!(
-        answer(&reading_of(&storage), &approval(r#","side":"con""#)),
+        answer(&reading_of(&storage), &acceptance(r#","side":"con""#)),
         DecisionResponse::Recorded { .. }
     ));
 }
@@ -2131,10 +2131,10 @@ impl inka_core::storage::Storage for RewritesAfterReading<'_> {
 
 #[test]
 fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
-    // Arrange: alice's approval of the leaf has stored its view; bob is
+    // Arrange: alice's acceptance of the leaf has stored its view; bob is
     // to place a hold on the same view.
     let storage = project(2, ARGUMENT);
-    let (approved, storage) = send(
+    let (accepted, storage) = send(
         &storage,
         "alice",
         Some("leaf"),
@@ -2142,8 +2142,8 @@ fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
         1,
     );
     assert!(
-        matches!(approved, DecisionResponse::Recorded { .. }),
-        "{approved:?}"
+        matches!(accepted, DecisionResponse::Recorded { .. }),
+        "{accepted:?}"
     );
     let hash = hash_of(&storage, "leaf");
     let view = every_file(&storage)

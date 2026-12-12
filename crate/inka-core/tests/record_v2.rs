@@ -1,7 +1,7 @@
 //! The record v2, its store under `records/`, the local views stored beside
 //! the records, and the frozen v2 record vectors.
 //!
-//! `record.rs` does this for v1 and `approvals/`. The golden half replays
+//! The golden half replays
 //! `tests/golden/record/v2/`: each vector freezes one stored line, the
 //! canonical bytes it reduces to and its identifier, all three computed from
 //! the text of the specification by a program other than inka. The directory
@@ -1676,13 +1676,13 @@ fn project_of(format: u8, source: &str) -> tempfile::TempDir {
     dir
 }
 
-/// An approval of `target` asked for from the page of the project at `root`.
-fn approve_from_the_page(root: &Path, target: &str) -> inka_core::wire::DecisionResponse {
-    approve_from_the_page_as(root, "iwata", target)
+/// An acceptance of `target` asked for from the page of the project at `root`.
+fn accept_from_the_page(root: &Path, target: &str) -> inka_core::wire::DecisionResponse {
+    accept_from_the_page_as(root, "iwata", target)
 }
 
-/// As [`approve_from_the_page`], by `approver`.
-fn approve_from_the_page_as(
+/// As [`accept_from_the_page`], by `approver`.
+fn accept_from_the_page_as(
     root: &Path,
     approver: &str,
     target: &str,
@@ -1720,7 +1720,7 @@ fn a_node_with_a_tag_that_is_no_identifier_takes_a_record() {
     let dir = project_of(2, TAGGED);
 
     // Act
-    let response = approve_from_the_page(dir.path(), "leaf");
+    let response = accept_from_the_page(dir.path(), "leaf");
 
     // Assert: recorded with both tags, and read back from the store.
     assert!(matches!(response, DecisionResponse::Recorded { .. }));
@@ -1749,7 +1749,7 @@ fn a_decision_whose_view_cannot_be_stored_appends_no_record() {
     fs::write(&path, "{\n  \"kind\": \"fi").expect("the file writes");
 
     // Act
-    let response = approve_from_the_page(dir.path(), "leaf");
+    let response = accept_from_the_page(dir.path(), "leaf");
 
     // Assert: the failure names the file, and no record names the view.
     let DecisionResponse::Failed { message, .. } = response else {
@@ -1767,7 +1767,7 @@ fn a_decision_whose_view_cannot_be_stored_appends_no_record() {
 
     // Act: the same decision once the file is out of the way.
     fs::remove_file(&path).expect("the file is removed");
-    let response = approve_from_the_page(dir.path(), "leaf");
+    let response = accept_from_the_page(dir.path(), "leaf");
 
     // Assert
     assert!(matches!(response, DecisionResponse::Recorded { .. }));
@@ -1814,7 +1814,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
     use inka_core::argument::load_argument;
     use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse, ReviewState};
 
-    // Arrange: `leaf` approved and `other` declined under one spelling.
+    // Arrange: `leaf` accepted and `other` declined under one spelling.
     let dir = project_of(
         2,
         "objective root {\n    ```\n    the claim\n    ```\n    supporters: leaf, other\n}\n\n\
@@ -1822,7 +1822,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
          fiat other {\n    ```\n    also given\n    ```\n}\n",
     );
     assert!(matches!(
-        approve_from_the_page_as(dir.path(), "alice@example.com", "leaf"),
+        accept_from_the_page_as(dir.path(), "alice@example.com", "leaf"),
         DecisionResponse::Recorded { .. }
     ));
     let argument = load_argument(dir.path()).expect("the project loads");
@@ -1876,7 +1876,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
     );
     assert!(matches!(abstained, DecisionResponse::Recorded { .. }));
 
-    // Assert: the session of either spelling has approved `leaf` and has
+    // Assert: the session of either spelling has accepted `leaf` and has
     // dealt with the hold on `other`; it is told of the one and not asked
     // about the other.
     for reviewer in [
@@ -1915,7 +1915,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
 }
 
 #[test]
-fn an_approval_made_on_the_other_side_is_not_shown_as_the_judgement_on_the_node() {
+fn an_acceptance_made_on_the_other_side_is_not_shown_as_the_judgement_on_the_node() {
     use inka_core::record::v2::Label;
     use inka_core::wire::{self, DecisionResponse};
 
@@ -1925,7 +1925,7 @@ fn an_approval_made_on_the_other_side_is_not_shown_as_the_judgement_on_the_node(
                      fiat leaf {\n    ```\n    given\n    ```\n}\n";
     let dir = project_of(2, supporter);
     assert!(matches!(
-        approve_from_the_page_as(dir.path(), "alice", "leaf"),
+        accept_from_the_page_as(dir.path(), "alice", "leaf"),
         DecisionResponse::Recorded { .. }
     ));
     let own = |id: &str| {
@@ -1953,7 +1953,7 @@ fn an_approval_made_on_the_other_side_is_not_shown_as_the_judgement_on_the_node(
     )
     .expect("the argument writes");
 
-    // Assert: an accept is no approval on the con side, where counting
+    // Assert: an accept is no acceptance on the con side, where counting
     // does not count it. The page shows no judgement of hers on the node,
     // and asks her for one, as the queue does.
     let (label, review) = own("leaf");
@@ -2349,7 +2349,7 @@ fn project_in_memory() -> InMemory {
 
 /// Decides on `leaf` in the project of `storage` as `iwata`, after the
 /// project and its store were read through it and `meanwhile` ran.
-fn approve_leaf_after(
+fn accept_leaf_after(
     storage: &InMemory,
     meanwhile: impl FnOnce(),
 ) -> Result<Vec<inka_core::record::v2::Record>, inka_core::review::DecideError> {
@@ -2374,7 +2374,7 @@ fn approve_leaf_after(
         &argument.view,
         &argument.evidence,
         Expected::default(),
-        Operation::Approve {
+        Operation::Accept {
             target: "leaf".to_owned(),
             comment: None,
         },
@@ -2394,7 +2394,7 @@ fn a_decision_of_format_2_is_one_conditional_write_of_its_view_and_its_record() 
 
     // Nothing in between: the view and the record are both written.
     let storage = project_in_memory();
-    approve_leaf_after(&storage, || {}).expect("the decision is recorded");
+    accept_leaf_after(&storage, || {}).expect("the decision is recorded");
     assert_eq!(views(&storage), 1);
     let written = held(&storage, &store.join("iwata.jsonl")).expect("the record file");
     assert_eq!(written.lines().count(), 1);
@@ -2403,7 +2403,7 @@ fn a_decision_of_format_2_is_one_conditional_write_of_its_view_and_its_record() 
     // written, neither the record nor the view it would have named.
     let storage = project_in_memory();
     let theirs = line(&record(fields("tanaka")));
-    let error = approve_leaf_after(&storage, || {
+    let error = accept_leaf_after(&storage, || {
         storage.put(store.join("tanaka.jsonl"), theirs.clone());
     })
     .expect_err("the store is not the one the decision was made beside");
@@ -2417,7 +2417,7 @@ fn a_decision_of_format_2_is_one_conditional_write_of_its_view_and_its_record() 
 
     // The argument is edited after it was read: the same.
     let storage = project_in_memory();
-    let error = approve_leaf_after(&storage, || {
+    let error = accept_leaf_after(&storage, || {
         storage.put(
             "project/argument/a.inka",
             "objective root {\n    ```\n    another claim\n    ```\n    supporters: leaf\n}\n\n\

@@ -635,7 +635,7 @@ fn a_reference_to_nothing_takes_no_side_hint_away() {
 }
 
 #[test]
-fn code_lenses_follow_the_approval_state() {
+fn code_lenses_follow_the_acceptance_state() {
     // Arrange
     let (temp, a, b) = marked_project();
     let client = Client::start();
@@ -653,10 +653,10 @@ fn code_lenses_follow_the_approval_state() {
         "✗ no acceptance covers the current content"
     );
 
-    // Both nodes approved, both files read established.
-    approve_all(temp.path(), "alice");
-    let approved = request_lenses(&client, 3, &uri);
-    assert_eq!(lens_title(&approved[0]), "✓ established");
+    // Both nodes accepted, both files read established.
+    accept_all(temp.path(), "alice");
+    let accepted = request_lenses(&client, 3, &uri);
+    assert_eq!(lens_title(&accepted[0]), "✓ established");
     let leaf = request_lenses(&client, 4, &uri_of(&b));
     assert_eq!(lens_title(&leaf[0]), "✓ established");
 
@@ -676,8 +676,8 @@ fn argued(doubt: &str) -> String {
 
 #[test]
 fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defeaters() {
-    // Arrange: a project of format 2, every node approved the way the served
-    // page records an approval — through the core, so the record is whatever
+    // Arrange: a project of format 2, every node accepted the way the served
+    // page records an acceptance — through the core, so the record is whatever
     // this format's store takes and names the hash this format computes.
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
@@ -724,16 +724,16 @@ fn in_a_project_of_format_2_a_lens_follows_the_hash_that_covers_the_direct_defea
             .collect()
     };
 
-    // Act & Assert: the approvals name the hashes of this format, so every
+    // Act & Assert: the acceptances name the hashes of this format, so every
     // block reads established — in file order: root, leaf, doubt, answer.
     assert_eq!(titles(2), ["✓ established"; 4]);
 
     // Act: reword the direct defeater of `leaf`, in the open buffer.
     client.open(&uri, &argued("it was never shown to be given"));
 
-    // Assert: the defeater's own approval is of the earlier text, and so is
-    // the approval of the node that lists it, whose local view holds that
-    // text. The root lists `leaf`, whose text did not change: its approval
+    // Assert: the defeater's own acceptance is of the earlier text, and so is
+    // the acceptance of the node that lists it, whose local view holds that
+    // text. The root lists `leaf`, whose text did not change: its acceptance
     // stands, and it fails only through what it lists. The answer is as it
     // was.
     let stale = "✗ changed since accepted: alice accepted an earlier version";
@@ -781,7 +781,7 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
     use inka_core::records;
     use inka_core::wire::DecisionData;
 
-    // Arrange: a project of format 2 with every node approved.
+    // Arrange: a project of format 2 with every node accepted.
     let temp = tempfile::tempdir().expect("temp dir");
     std::fs::create_dir_all(temp.path().join("argument")).expect("argument dir");
     std::fs::write(
@@ -822,7 +822,7 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
     );
 
     // Assert: the lens of the root gives the hold as the reason, whatever
-    // approves the root, and no other lens moves.
+    // accepts the root, and no other lens moves.
     assert_eq!(
         titles(3),
         [
@@ -860,7 +860,7 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
     .expect("a valid release");
     records::append(&WorkingTree::new(temp.path()), &store, &release).expect("the release appends");
 
-    // Assert: the approvals of the root count again.
+    // Assert: the acceptances of the root count again.
     assert_eq!(titles(4), ["✓ established"; 4]);
 
     client.shutdown();
@@ -895,8 +895,8 @@ fn a_watched_change_nudges_a_refresh_capable_client() {
         "workspace": { "codeLens": { "refreshSupport": true } }
     }));
 
-    // Act: an approval record appears on disk.
-    approve_all(temp.path(), "alice");
+    // Act: an acceptance record appears on disk.
+    accept_all(temp.path(), "alice");
     client.notify::<DidChangeWatchedFiles>(serde_json::json!({
         "changes": [{ "uri": uri_of(&temp.path().join("records/alice.jsonl")), "type": 1 }]
     }));
@@ -981,9 +981,9 @@ fn lens_title(lens: &CodeLens) -> String {
     command.title.clone()
 }
 
-/// Approves every node as `approver`, with hashes computed the way eval
+/// Accepts every node as `approver`, with hashes computed the way eval
 /// computes them.
-fn approve_all(root: &Path, approver: &str) {
+fn accept_all(root: &Path, approver: &str) {
     let argument = inka_core::argument::load_argument(root).expect("the project loads");
     for node in &argument.view.nodes {
         let hash = LocalView::of_node(&argument.view, node, None)

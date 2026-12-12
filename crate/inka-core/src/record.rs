@@ -18,7 +18,7 @@ pub mod v2;
 ///
 /// The kind is written down rather than looked up so a record stays legible
 /// on its own: renaming or re-moding a block cannot silently re-aim an old
-/// approval, it just stops matching.
+/// acceptance, it just stops matching.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Target {
     kind: Mode,

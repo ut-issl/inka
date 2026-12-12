@@ -1,5 +1,5 @@
 //! Two texts compared line by line: what a review shows of a description or
-//! a comment that changed since the reviewer approved it.
+//! a comment that changed since the reviewer accepted it.
 //!
 //! The comparison is made here, once, and every front end shows what it
 //! gives: the terminal prints each line under `-`, `+` or neither, and the

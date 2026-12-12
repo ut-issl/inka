@@ -6,7 +6,7 @@ import type { QueueGroup } from "./QueueGroup";
  */
 export type QueueData = {
 /**
- * The targets a session walks — not accepted, stale, approved only by
+ * The targets a session walks — not accepted, stale, accepted only by
  * others, and held ones the reviewer has yet to deal with — from the
  * leaves up, as the interactive `inka review` visits them.
  */

@@ -171,8 +171,8 @@ fn rename_to_an_existing_id_is_refused_with_the_reason() {
 }
 
 #[test]
-fn rename_rewrites_sources_and_no_record_and_loses_no_approval() {
-    // Arrange: every node approved the way the served page records it.
+fn rename_rewrites_sources_and_no_record_and_loses_no_acceptance() {
+    // Arrange: every node accepted the way the served page records it.
     let (temp, a, b) = two_file_project();
     let argument = inka_core::argument::load_argument(temp.path()).expect("the project loads");
     for node in &argument.view.nodes {
@@ -244,7 +244,7 @@ fn rename_rewrites_sources_and_no_record_and_loses_no_approval() {
         std::fs::read(&records).expect("the records"),
         records_before
     );
-    // ...and the approval addressed to `leaf` counts for `sheet`: it is
+    // ...and the acceptance addressed to `leaf` counts for `sheet`: it is
     // matched by what it was made on.
     assert_eq!(established(), 2, "the rename invalidated nothing");
 }
@@ -374,7 +374,7 @@ fn decide(root: &Path, approver: &str, id: &str, decision: inka_core::wire::Deci
     );
 }
 
-fn approve(root: &Path, approver: &str, id: &str) {
+fn accept(root: &Path, approver: &str, id: &str) {
     let decision = inka_core::wire::DecisionData::Accept { comment: None };
     decide(root, approver, id, decision);
 }
@@ -496,16 +496,16 @@ fn rename_leaf(file: &Path, new: &str) {
 }
 
 #[test]
-fn after_a_rename_no_file_under_records_differs_and_the_approvals_still_count() {
-    // Arrange: every node approved, by two approvers, with the views stored.
+fn after_a_rename_no_file_under_records_differs_and_the_acceptances_still_count() {
+    // Arrange: every node accepted, by two approvers, with the views stored.
     let (temp, file) = chain_project();
     for approver in ["alice", "bob"] {
         for id in ["leaf", "mid", "root"] {
-            approve(temp.path(), approver, id);
+            accept(temp.path(), approver, id);
         }
     }
     assert_eq!(established_ids(temp.path()), ["leaf", "mid", "root"]);
-    // Any one approval establishes a node, so each approver is looked at
+    // Any one acceptance establishes a node, so each approver is looked at
     // alone: the records of either establish every node.
     for approver in ["alice", "bob"] {
         assert_eq!(
@@ -526,7 +526,7 @@ fn after_a_rename_no_file_under_records_differs_and_the_approvals_still_count() 
 
     // Assert: no file under `records/` is changed, added or removed...
     assert_eq!(records_tree(temp.path()), before);
-    // ...and the approvals addressed to `leaf` count for `sheet`, as those
+    // ...and the acceptances addressed to `leaf` count for `sheet`, as those
     // of the node that lists it count still.
     assert_eq!(established_ids(temp.path()), ["mid", "root", "sheet"]);
     // Those of each approver, not of one of the two: alone, the records of
@@ -542,10 +542,10 @@ fn after_a_rename_no_file_under_records_differs_and_the_approvals_still_count() 
 
 #[test]
 fn after_a_rename_that_leaves_the_text_alone_the_holds_still_block() {
-    // Arrange: every node approved, and a hold on `leaf`.
+    // Arrange: every node accepted, and a hold on `leaf`.
     let (temp, file) = chain_project();
     for id in ["leaf", "mid", "root"] {
-        approve(temp.path(), "alice", id);
+        accept(temp.path(), "alice", id);
     }
     assert_eq!(established_ids(temp.path()), ["leaf", "mid", "root"]);
     hold(temp.path(), "bob", "leaf");
@@ -577,10 +577,10 @@ fn after_a_rename_that_leaves_the_text_alone_the_holds_still_block() {
 
 #[test]
 fn a_hold_on_a_node_whose_text_and_id_both_changed_moves_to_its_nearest_recorded_ancestor() {
-    // Arrange: every node approved, and a hold on `leaf`.
+    // Arrange: every node accepted, and a hold on `leaf`.
     let (temp, file) = chain_project();
     for id in ["leaf", "mid", "root"] {
-        approve(temp.path(), "alice", id);
+        accept(temp.path(), "alice", id);
     }
     hold(temp.path(), "bob", "leaf");
     let held = evaluation(temp.path());

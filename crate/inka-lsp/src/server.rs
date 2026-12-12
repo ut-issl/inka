@@ -297,7 +297,7 @@ impl Server {
     /// Reanalyzes the affected projects, then nudges a capable client to
     /// re-pull what it renders. Lens and hint content can depend on *other*
     /// files than the one that changed — a child's contract and hash live at
-    /// its definition, and approval records live outside the argument — while
+    /// its definition, and acceptance records live outside the argument — while
     /// clients re-request pulled decorations only for the document that was
     /// edited.
     fn reanalyze(

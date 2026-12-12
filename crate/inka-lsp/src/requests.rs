@@ -354,7 +354,7 @@ fn rename_to(overlays: &Overlays, params: RenameParams) -> Result<Option<Workspa
     // A rename touches no record, and loses none. A record line is never
     // rewritten: the identifier of a v2 record is taken over its target
     // among the rest, so a rewritten line would be another record, and what
-    // refers to it would refer to nothing. And none needs to be: an approval
+    // refers to it would refer to nothing. And none needs to be: an acceptance
     // counts for the node whose kind and view hash it names, whatever the
     // node is called (see `inka_core::counting`).
 

@@ -1,7 +1,7 @@
 //! What a reviewer is shown of one node: the content of its local view, in
 //! the order it is presented.
 //!
-//! An approval binds to a node's local view — its own description, its
+//! An acceptance binds to a node's local view — its own description, its
 //! deadline annotations, the comments attached to it and to its list
 //! entries, and the descriptions of its direct supporters and, in a project
 //! of format 2, of its direct defeaters; nothing deeper.

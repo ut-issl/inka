@@ -490,7 +490,7 @@ fn routes(app: App, assets: Assets) -> Router {
 
 /// Reads the project and answers with its page. A recording server reads the
 /// review queue of its approver, who is also offered what only others have
-/// approved.
+/// accepted.
 ///
 /// The response is never cached: it is a reading of files that may have
 /// changed by the next request.
@@ -704,7 +704,7 @@ mod tests {
     use axum::http::{Method, Request};
     use tower::ServiceExt;
 
-    /// A project of one approved-by-nobody objective over one fiat.
+    /// A project of one accepted-by-nobody objective over one fiat.
     fn project() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(
@@ -832,7 +832,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_recorded_approval_shows_on_the_next_request() {
+    async fn a_recorded_acceptance_shows_on_the_next_request() {
         // Arrange
         let dir = project();
         let app = read_only(dir.path(), Assets::None);
@@ -944,7 +944,7 @@ mod tests {
             .to_owned()
     }
 
-    fn approval(target: &str, view_hash: &str) -> String {
+    fn acceptance(target: &str, view_hash: &str) -> String {
         format!(
             r#"{{"target":"{target}","view_hash":"{view_hash}","side":"pro","decision":{{"label":"accept","comment":null}}}}"#
         )
@@ -1001,7 +1001,7 @@ mod tests {
             Method::POST,
             DECISIONS_PATH,
             &OWN_PAGE,
-            Some(&approval("leaf", "sha256:00")),
+            Some(&acceptance("leaf", "sha256:00")),
         )
         .await;
 
@@ -1049,7 +1049,7 @@ mod tests {
             Method::POST,
             DECISIONS_PATH,
             &OWN_PAGE,
-            Some(&approval("leaf", &hash)),
+            Some(&acceptance("leaf", &hash)),
         )
         .await;
 
@@ -1490,7 +1490,7 @@ mod tests {
         let dir = project_of_format_2();
         // What came of a decision; the records it wrote are named beside it.
         let recorded = serde_json::json!("recorded");
-        let approve = |label: &str| serde_json::json!({"label": label, "comment": null});
+        let accept = |label: &str| serde_json::json!({"label": label, "comment": null});
 
         // Act & Assert: an accept on the pro side and a resolved on the con
         // side.
@@ -1500,7 +1500,7 @@ mod tests {
             ("doubt", "resolved"),
         ] {
             assert_eq!(
-                decide_as("iwata", dir.path(), Some(id), approve(label)).await["outcome"],
+                decide_as("iwata", dir.path(), Some(id), accept(label)).await["outcome"],
                 recorded,
                 "{id}"
             );
@@ -1557,7 +1557,7 @@ mod tests {
         // An accept of a node on hold is refused, with what is missing,
         // and writes nothing.
         let before = records_of(dir.path(), "abe");
-        let refused = decide_as("abe", dir.path(), Some("leaf"), approve("accept")).await;
+        let refused = decide_as("abe", dir.path(), Some("leaf"), accept("accept")).await;
         assert_eq!(refused["outcome"], "refused");
         assert!(
             refused["message"]
@@ -1598,8 +1598,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_page_offers_its_reviewer_what_only_others_have_approved() {
-        // Arrange: iwata approves the leaf.
+    async fn a_page_offers_its_reviewer_what_only_others_have_accepted() {
+        // Arrange: iwata accepts the leaf.
         let dir = project();
         let iwata = recording(dir.path());
         let hash = hash_of(iwata.clone(), "leaf").await;
@@ -1608,7 +1608,7 @@ mod tests {
             Method::POST,
             DECISIONS_PATH,
             &OWN_PAGE,
-            Some(&approval("leaf", &hash)),
+            Some(&acceptance("leaf", &hash)),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -1673,7 +1673,7 @@ mod tests {
             Method::POST,
             DECISIONS_PATH,
             &OWN_PAGE,
-            Some(&approval("root", &shown)),
+            Some(&acceptance("root", &shown)),
         )
         .await;
 
@@ -1758,7 +1758,7 @@ mod tests {
         let dir = project();
         let app = recording(dir.path());
         let hash = hash_of(app.clone(), "leaf").await;
-        let body = approval("leaf", &hash);
+        let body = acceptance("leaf", &hash);
         let attempts: [(&str, Vec<(&str, &str)>); 5] = [
             (
                 "no token",
@@ -1883,7 +1883,7 @@ mod tests {
             Method::POST,
             DECISIONS_PATH,
             &headers,
-            Some(&approval("leaf", "sha256:00")),
+            Some(&acceptance("leaf", "sha256:00")),
         )
         .await;
         response.status() != StatusCode::FORBIDDEN

@@ -2,7 +2,7 @@
 //! single-target form, argument-parsing guarantees, and the non-TTY refusal.
 //!
 //! The scenario tests drive a small three-node project in a temporary
-//! directory through the binary alone — approve everything, watch the queue
+//! directory through the binary alone — accept everything, watch the queue
 //! empty, edit a description, watch exactly the target and its direct parent
 //! come back — so the queue, the records and `inka eval` are exercised as one
 //! workflow, the way a reviewer uses them.
@@ -45,7 +45,7 @@ fn write_argument(dir: &Path, leaf_description: &str) {
 
 #[test]
 fn the_dogfood_queue_matches_its_snapshot() {
-    // Arrange & Act: the dogfood's one bind is approved and backed by
+    // Arrange & Act: the dogfood's one bind is accepted and backed by
     // delivered evidence, so it stays out; everything else is missing.
     let output = inka()
         .arg("review")
@@ -63,12 +63,12 @@ fn the_dogfood_queue_matches_its_snapshot() {
 }
 
 #[test]
-fn approving_every_target_empties_the_queue_and_eval_is_clean() {
+fn accepting_every_target_empties_the_queue_and_eval_is_clean() {
     // Arrange
     let dir = tempfile::tempdir().expect("a temp dir creates");
     scenario_project(dir.path());
 
-    // Act: approve all three targets through the non-interactive form.
+    // Act: accept all three targets through the non-interactive form.
     for id in ["root", "branch", "leaf"] {
         inka()
             .arg("review")
@@ -105,7 +105,7 @@ fn approving_every_target_empties_the_queue_and_eval_is_clean() {
 
 #[test]
 fn editing_a_description_returns_the_target_and_its_direct_parent_as_stale() {
-    // Arrange: a fully approved project, then the leaf's contract changes.
+    // Arrange: a fully accepted project, then the leaf's contract changes.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     scenario_project(dir.path());
     for id in ["root", "branch", "leaf"] {
@@ -143,11 +143,11 @@ fn editing_a_description_returns_the_target_and_its_direct_parent_as_stale() {
 }
 
 #[test]
-fn a_target_another_reviewer_approved_is_still_queued_for_the_next_one() {
-    // Arrange: alice approves everything, bob only the leaf.
+fn a_target_another_reviewer_accepted_is_still_queued_for_the_next_one() {
+    // Arrange: alice accepts everything, bob only the leaf.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     scenario_project(dir.path());
-    let approve = |approver: &str, id: &str| {
+    let accept = |approver: &str, id: &str| {
         inka()
             .arg("review")
             .arg("--path")
@@ -160,9 +160,9 @@ fn a_target_another_reviewer_approved_is_still_queued_for_the_next_one() {
             .success();
     };
     for id in ["root", "branch", "leaf"] {
-        approve("alice", id);
+        accept("alice", id);
     }
-    approve("bob", "leaf");
+    accept("bob", "leaf");
     let list = |approver: &str| {
         inka()
             .arg("review")
@@ -175,8 +175,8 @@ fn a_target_another_reviewer_approved_is_still_queued_for_the_next_one() {
             .success()
     };
 
-    // Act & Assert: bob is offered what only alice approved, leaves first,
-    // and not the leaf he approved himself; alice has nothing left.
+    // Act & Assert: bob is offered what only alice accepted, leaves first,
+    // and not the leaf he accepted himself; alice has nothing left.
     list("bob").stdout(
         "2 targets need review\n\n\
          Accepted by others (2)\n  \
@@ -185,15 +185,15 @@ fn a_target_another_reviewer_approved_is_still_queued_for_the_next_one() {
     );
     list("alice").stdout("nothing needs review\n");
 
-    // And once bob has approved them too, his queue is empty as well.
-    approve("bob", "branch");
-    approve("bob", "root");
+    // And once bob has accepted them too, his queue is empty as well.
+    accept("bob", "branch");
+    accept("bob", "root");
     list("bob").stdout("nothing needs review\n");
 }
 
 #[test]
-fn a_second_approval_appends_without_touching_the_first_record() {
-    // Arrange: one approval on the leaf…
+fn a_second_acceptance_appends_without_touching_the_first_record() {
+    // Arrange: one acceptance on the leaf…
     let dir = tempfile::tempdir().expect("a temp dir creates");
     scenario_project(dir.path());
     inka()
@@ -273,8 +273,8 @@ fn write_argument_with_deadline(dir: &Path, phase: &str) {
     fs::write(dir.join("argument/arg.inka"), text).expect("the argument writes");
 }
 
-/// Approves `root` as alice through the non-interactive form.
-fn approve_root(dir: &Path) -> assert_cmd::assert::Assert {
+/// Accepts `root` as alice through the non-interactive form.
+fn accept_root(dir: &Path) -> assert_cmd::assert::Assert {
     inka()
         .arg("review")
         .arg("--path")
@@ -295,7 +295,7 @@ fn a_single_decision_is_recorded_though_another_node_names_an_undeclared_phase()
     write_argument_with_deadline(dir.path(), "FM");
 
     // Act & Assert: a decision on one target does not wait on the others.
-    approve_root(dir.path())
+    accept_root(dir.path())
         .success()
         .stdout(predicate::str::contains(
             "recorded accept of objective:root",
@@ -313,7 +313,7 @@ fn a_single_decision_is_recorded_when_another_node_names_a_declared_phase() {
     write_argument_with_deadline(dir.path(), "M1");
 
     // Act & Assert
-    approve_root(dir.path())
+    accept_root(dir.path())
         .success()
         .stdout(predicate::str::contains(
             "recorded accept of objective:root",
@@ -333,7 +333,7 @@ fn a_single_decision_is_refused_while_the_store_does_not_read() {
         .expect("the malformed file writes");
 
     // Act & Assert: nothing is recorded beside it.
-    approve_root(dir.path())
+    accept_root(dir.path())
         .failure()
         .stderr(predicate::str::contains("bob.jsonl"));
     assert!(!dir.path().join("records/alice.jsonl").exists());
@@ -413,7 +413,7 @@ fn format_2_project(dir: &Path, leaf_is_doubted: bool) {
 
 #[test]
 fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no_other() {
-    // Arrange: approve everything, the defeater included: a counterclaim is
+    // Arrange: accept everything, the defeater included: a counterclaim is
     // a target like any other block.
     let dir = tempfile::tempdir().expect("a temp dir creates");
     format_2_project(dir.path(), false);
@@ -435,7 +435,7 @@ fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no
             .stdout(predicate::str::contains("in records/alice.jsonl"));
     }
     // The counterclaim lists nothing, so nothing can defeat it: it stops
-    // the root it hangs from, approved as it is.
+    // the root it hangs from, accepted as it is.
     inka()
         .arg("eval")
         .arg(dir.path())
@@ -451,7 +451,7 @@ fn in_a_project_of_format_2_a_new_defeater_returns_the_node_it_hangs_from_and_no
     format_2_project(dir.path(), true);
 
     // Assert: the leaf's local view gained a defeater, so the leaf is stale.
-    // The root, which lists the leaf, and the defeater keep their approvals.
+    // The root, which lists the leaf, and the defeater keep their acceptances.
     inka()
         .arg("review")
         .arg("--path")

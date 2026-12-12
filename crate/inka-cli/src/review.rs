@@ -15,7 +15,7 @@
 //!
 //! Every decision binds to the hash that was on screen and is recorded only
 //! if the project still reads as it did when that target was shown, so an
-//! edit made elsewhere while a session runs cannot be approved unseen. An
+//! edit made elsewhere while a session runs cannot be accepted unseen. An
 //! interactive session does not hold one reading of the project for its
 //! whole life: each decision is conditional on a reading taken for it. When
 //! the project has changed under a target that is on screen, nothing is
@@ -33,13 +33,13 @@
 //! record. Descriptions are wrapped to the terminal by `textwrap`, and the
 //! guides that hang the children under `children:` are drawn by `termtree`.
 //!
-//! A target is the local view its approval binds to, and one thing more: the
+//! A target is the local view its acceptance binds to, and one thing more: the
 //! frame of each direct child says where that child stands — its status, and
 //! when it is blamed, why. The queue offers a parent whatever state its
 //! children are in, and a child that is blocked never comes up in the walk at
 //! all; without this a reviewer could not tell why a parent turned up before
 //! the claims under it. The status is not part of the local view and no
-//! approval binds to it.
+//! acceptance binds to it.
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
@@ -218,7 +218,7 @@ impl Group {
         }
     }
 
-    /// The state as a target's header spells it: an approval of an earlier
+    /// The state as a target's header spells it: an acceptance of an earlier
     /// text is changed since accepted, as `web-ui.md` names it.
     const fn name(self) -> &'static str {
         match self {
@@ -294,7 +294,7 @@ pub fn run(
         return walk::run(project_dir, request, all, &mut session, out, err, color);
     }
 
-    // The page is this reviewer's: what only others approved is theirs to
+    // The page is this reviewer's: what only others accepted is theirs to
     // judge too.
     let page = match core_review::page(&argument, &records_dir, &storage, Some(context.approver)) {
         Ok(page) => page,
@@ -1255,7 +1255,7 @@ fn status_footer(node: &NodeData, width: usize) -> Vec<String> {
 /// who declined. A not accepted target has nothing to add.
 ///
 /// A hold says what ends it wherever it is shown, also where the target is
-/// offered for a decision: neither an approval nor an edit ends a hold, and
+/// offered for a decision: neither an acceptance nor an edit ends a hold, and
 /// a reviewer about to record one should know. A decline of format 1 says
 /// so only in the row of a target the walk will not prompt on, as before.
 fn state_detail(state: &QueueState) -> Option<String> {
@@ -1456,8 +1456,8 @@ mod tests {
     }
 
     #[test]
-    fn a_target_an_approval_has_already_settled_leaves_the_walk() {
-        // Arrange: `leaf` and `twin` say the same thing, so an approval of
+    fn a_target_an_acceptance_has_already_settled_leaves_the_walk() {
+        // Arrange: `leaf` and `twin` say the same thing, so an acceptance of
         // one counts for the other.
         let dir = project_of_format_2(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf, twin\n}\n\n\
@@ -1465,10 +1465,10 @@ mod tests {
              fiat twin {\n    ```\n    taken as given\n    ```\n}\n",
         );
 
-        // Act: approve whatever comes up.
+        // Act: accept whatever comes up.
         let (outcome, transcript) = run_interactive_as("alice", dir.path(), b"a\na\na\n");
 
-        // Assert: three targets to begin with. The approval of the leaf
+        // Assert: three targets to begin with. The acceptance of the leaf
         // settles the twin, which leaves the walk and is said to; the root
         // is the second of two, and nothing is refused.
         assert!(matches!(outcome, Outcome::Ok), "{transcript}");
@@ -1497,17 +1497,17 @@ mod tests {
     }
 
     #[test]
-    fn a_skipped_target_that_a_later_approval_settles_is_not_counted_as_remaining() {
+    fn a_skipped_target_that_a_later_acceptance_settles_is_not_counted_as_remaining() {
         // Arrange: `leaf` and `twin` say the same thing.
         let argument = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf, twin\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
              fiat twin {\n    ```\n    taken as given\n    ```\n}\n";
         let dir = project_of_format_2(argument);
 
-        // Act: skip the leaf, approve the twin and the root.
+        // Act: skip the leaf, accept the twin and the root.
         let (outcome, transcript) = run_interactive_as("alice", dir.path(), b"s\na\na\n");
 
-        // Assert: the approval of the twin settles the leaf, which was
+        // Assert: the acceptance of the twin settles the leaf, which was
         // shown and skipped: it is not walked again, nothing is said of it,
         // and nothing remains.
         assert!(matches!(outcome, Outcome::Ok), "{transcript}");
@@ -1524,7 +1524,7 @@ mod tests {
         );
 
         // A skipped target that nothing settles is still counted: here the
-        // root, skipped, with the leaf approved and the twin settled by it.
+        // root, skipped, with the leaf accepted and the twin settled by it.
         let other = project_of_format_2(argument);
         let (_, transcript) = run_interactive_as("alice", other.path(), b"a\ns\n");
         assert!(
@@ -1546,7 +1546,7 @@ mod tests {
 
     #[test]
     fn a_counterclaim_that_stands_says_why_where_the_node_it_hangs_from_is_shown() {
-        // Arrange: a counterclaim that lists nothing, approved with the
+        // Arrange: a counterclaim that lists nothing, accepted with the
         // rest. Nothing can defeat it, so it stands and stops the root.
         let dir = project_of_format_2(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
@@ -1688,7 +1688,7 @@ mod tests {
     }
 
     #[test]
-    fn approving_every_target_interactively_records_three_decisions() {
+    fn accepting_every_target_interactively_records_three_decisions() {
         // Arrange
         let dir = scenario_project();
 
@@ -2190,11 +2190,11 @@ fiat leaf {
     }
 
     #[test]
-    fn a_child_approved_in_the_session_reads_as_established_under_its_parent() {
+    fn a_child_accepted_in_the_session_reads_as_established_under_its_parent() {
         // Arrange
         let dir = scenario_project();
 
-        // Act: approve the leaf, then look at its parent.
+        // Act: accept the leaf, then look at its parent.
         let transcript = run_interactive(dir.path(), "a\ns\ns\n");
 
         // Assert: an established child gets its status and no foot.
@@ -2216,7 +2216,7 @@ fiat leaf {
         // Arrange
         let dir = scenario_project();
 
-        // Act: leave the leaf, approve the branch, then look at the root.
+        // Act: leave the leaf, accept the branch, then look at the root.
         let transcript = run_interactive(dir.path(), "s\na\ns\n");
 
         // Assert: the branch has no cause of its own, so it is not blamed;
@@ -2378,7 +2378,7 @@ fiat leaf {
         fs::set_permissions(&records, fs::Permissions::from_mode(0o555))
             .expect("the permissions set");
 
-        // Act: the reviewer approves, the store refuses.
+        // Act: the reviewer accepts, the store refuses.
         let (outcome, transcript) = run_interactive_bytes(dir.path(), b"a\nq\n");
 
         // Assert: the decision that was not kept must not exit zero.
@@ -3160,7 +3160,7 @@ fiat leaf {
     }
 
     #[test]
-    fn a_target_approved_in_an_earlier_version_is_shown_with_what_changed() {
+    fn a_target_accepted_in_an_earlier_version_is_shown_with_what_changed() {
         // Arrange: alice accepts the leaf; its description then changes.
         let dir = project_of_format_2(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
@@ -3179,7 +3179,7 @@ fiat leaf {
         let bob = walked("bob", dir.path(), "q\n");
 
         // Assert: line by line, under the local view, for her and not for
-        // one who approved nothing.
+        // one who accepted nothing.
         assert!(
             alice.contains("fiat:leaf ── pro ── changed since accepted ─"),
             "{alice}"
@@ -3242,7 +3242,7 @@ fiat leaf {
     }
 
     /// What a session of `approver` says has changed on the target `id`
-    /// since they approved it: the lines under the heading, without their
+    /// since they accepted it: the lines under the heading, without their
     /// indent.
     fn changed_on(approver: &str, dir: &Path, id: &str) -> Vec<String> {
         let (_, transcript, _) = session(approver, dir, false, &"s\n".repeat(12));
@@ -3259,7 +3259,7 @@ fiat leaf {
     }
 
     #[test]
-    fn what_changed_since_an_approval_is_shown_item_by_item() {
+    fn what_changed_since_an_acceptance_is_shown_item_by_item() {
         // Arrange: alice accepts every target; then each item the view hash
         // covers changes on one of them.
         let before = "// why the root is claimed\n\
@@ -3684,7 +3684,7 @@ fiat leaf {
             } else {
                 project_with(TAGGED)
             };
-            // `a` is an accept in one walk and an approval in the other.
+            // `a` is an accept in one walk and an acceptance in the other.
             let key = "a";
 
             // Act: only what carries both tags is walked, and judged.
@@ -3729,7 +3729,7 @@ fiat leaf {
                 project_with(TAGGED)
             };
 
-            // Act: the one target that carries the tag is approved.
+            // Act: the one target that carries the tag is accepted.
             let (outcome, transcript) = tagged("alice", dir.path(), &["mass"], "a\n");
 
             // Assert: the twin and the root are still to review, and are
@@ -4148,23 +4148,18 @@ fiat leaf {
              fiat open {\n    ```\n    too wide\n    ```\n    defeaters: reply\n}\n\n\
              fiat reply {\n    ```\n    as wide as the evidence\n    ```\n}\n",
         );
-        let approve = |target: &str| inka_core::recording::Operation::Approve {
+        let accept = |target: &str| inka_core::recording::Operation::Accept {
             target: target.to_owned(),
             comment: None,
         };
         record_from_elsewhere(
             dir.path(),
             "alice",
-            approve("answer"),
+            accept("answer"),
             "2026-11-02T00:00:00Z",
         );
-        record_from_elsewhere(
-            dir.path(),
-            "alice",
-            approve("doubt"),
-            "2026-11-02T00:00:01Z",
-        );
-        record_from_elsewhere(dir.path(), "alice", approve("open"), "2026-11-02T00:00:02Z");
+        record_from_elsewhere(dir.path(), "alice", accept("doubt"), "2026-11-02T00:00:01Z");
+        record_from_elsewhere(dir.path(), "alice", accept("open"), "2026-11-02T00:00:02Z");
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -6457,7 +6452,7 @@ fiat leaf {
         record_from_elsewhere(
             dir.path(),
             "alice",
-            inka_core::recording::Operation::Approve {
+            inka_core::recording::Operation::Accept {
                 target: "one".to_owned(),
                 comment: None,
             },

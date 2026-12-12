@@ -1,10 +1,10 @@
 //! Replays the frozen v2 hash vectors.
 //!
 //! The vectors under `tests/golden/hash/v2/` are what makes "frozen" mean
-//! something. Every approval anyone records names a hash; if the layout that
+//! something. Every acceptance anyone records names a hash; if the layout that
 //! produced it ever shifted — a reordered field, a dropped length prefix, a
 //! normalization step that composes one character differently — every one of
-//! those approvals would silently stop matching content nobody edited. So the
+//! those acceptances would silently stop matching content nobody edited. So the
 //! vectors are checked in, the directory is append-only like the rest of
 //! `tests/golden`, and a failure here is never fixed by updating a file:
 //! either the change that caused it is wrong, or the layout moves on as a
