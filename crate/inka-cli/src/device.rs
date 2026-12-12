@@ -258,6 +258,168 @@ mod tests {
         );
     }
 
+    /// A configuration directory with a device key of the test issuer and
+    /// its certificate for `iwata`, valid at any time, the key readable by
+    /// its owner only.
+    fn configured() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let key = inka_core::identity::test_issuer::device_key(6);
+        let certificate = inka_core::identity::test_issuer::Grant {
+            reviewer: "iwata",
+            provider: inka_core::identity::Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: 0,
+            valid_before: u64::MAX,
+        }
+        .issue(
+            key.public_key(),
+            &inka_core::identity::test_issuer::current(),
+        );
+        let key_file = dir.path().join(KEY_FILE);
+        std::fs::write(
+            &key_file,
+            key.to_openssh(ssh_key::LineEnding::LF)
+                .expect("the key writes")
+                .as_bytes(),
+        )
+        .expect("the key file writes");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&key_file, std::fs::Permissions::from_mode(0o600))
+                .expect("the permissions change");
+        }
+        std::fs::write(
+            dir.path().join(CERTIFICATE_FILE),
+            certificate.to_openssh().expect("the certificate writes"),
+        )
+        .expect("the certificate file writes");
+        dir
+    }
+
+    /// Why what is in `dir` cannot be used.
+    fn unusable(dir: &Path) -> String {
+        match find(dir, Issuers::shipped(), 1_000) {
+            Found::Unusable(reason) => reason,
+            other => panic!("expected a certificate that cannot be used, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_valid_key_and_certificate_are_found_and_no_certificate_is_nothing() {
+        let dir = configured();
+        assert!(matches!(
+            find(dir.path(), Issuers::shipped(), 1_000),
+            Found::Valid(_)
+        ));
+        let empty = tempfile::tempdir().expect("a temporary directory");
+        assert!(matches!(
+            find(empty.path(), Issuers::shipped(), 1_000),
+            Found::Nothing
+        ));
+    }
+
+    #[test]
+    fn a_certificate_or_a_key_that_does_not_read_or_is_not_there_cannot_be_used() {
+        // A certificate that is not one.
+        let dir = configured();
+        let certificate = dir.path().join(CERTIFICATE_FILE);
+        std::fs::write(&certificate, "ssh-ed25519-cert-v01@openssh.com AAAA\n")
+            .expect("the file writes");
+        assert!(
+            unusable(dir.path()).starts_with(&format!(
+                "{} is not an OpenSSH certificate: ",
+                certificate.display()
+            )),
+            "{}",
+            unusable(dir.path())
+        );
+
+        // A key that is not one.
+        let dir = configured();
+        let key = dir.path().join(KEY_FILE);
+        std::fs::write(&key, "not a key\n").expect("the file writes");
+        assert!(
+            unusable(dir.path()).starts_with(&format!(
+                "{} is not an OpenSSH private key: ",
+                key.display()
+            )),
+            "{}",
+            unusable(dir.path())
+        );
+
+        // No key beside the certificate.
+        let dir = configured();
+        let key = dir.path().join(KEY_FILE);
+        std::fs::remove_file(&key).expect("the key is removed");
+        assert!(
+            unusable(dir.path()).starts_with(&format!("{} cannot be read: ", key.display())),
+            "{}",
+            unusable(dir.path())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_key_others_can_read_or_change_cannot_be_used() {
+        use std::os::unix::fs::PermissionsExt;
+        for mode in [0o640, 0o604, 0o620, 0o602] {
+            let dir = configured();
+            let key = dir.path().join(KEY_FILE);
+            std::fs::set_permissions(&key, std::fs::Permissions::from_mode(mode))
+                .expect("the permissions change");
+            assert_eq!(
+                unusable(dir.path()),
+                format!(
+                    "{} can be read or changed by others than its owner; `chmod 600` it",
+                    key.display()
+                ),
+                "{mode:o}"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unusable_certificate_is_warned_of_and_as_records_unsigned() {
+        let mut warnings = Vec::new();
+        let given = identity(
+            Some("sato"),
+            Found::Unusable("why".to_owned()),
+            "the server is read-only",
+            &mut warnings,
+        )
+        .expect("no error")
+        .expect("a reviewer");
+        assert_eq!(given.approver, "sato");
+        assert!(given.device.is_none());
+        assert_eq!(
+            warnings,
+            [
+                "warning: the certificate on this device cannot sign: why; records are written \
+              unsigned, under --as; `inka auth` gets a new certificate"
+            ]
+        );
+
+        // Without --as, the caller says what follows.
+        let mut warnings = Vec::new();
+        let none = identity(
+            None,
+            Found::Unusable("why".to_owned()),
+            "the server is read-only",
+            &mut warnings,
+        )
+        .expect("no error");
+        assert!(none.is_none());
+        assert_eq!(
+            warnings,
+            [
+                "warning: the certificate on this device cannot sign: why; the server is \
+              read-only; `inka auth` gets a new certificate"
+            ]
+        );
+    }
+
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn on_linux_it_is_inka_under_the_xdg_configuration_directory() {
