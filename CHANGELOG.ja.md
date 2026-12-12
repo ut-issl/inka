@@ -5,6 +5,89 @@ inka のリリースノートです([English](CHANGELOG.md))。
 GitHub Release では改行がそのまま残るので，1 文ごとに改行してください。
 リリースの手順は [RELEASING.ja.md](RELEASING.ja.md) を参照してください。
 
+## v0.1.0
+
+形式 2 だけを読むようにしたリリースです。
+どのプロジェクトも形式 2 として読まれ，形式 1 と `children:` は読まれなくなりました。
+形式 1 のプロジェクトは，
+このバージョンで読む前に移行が必要です。手順は [形式 2 への移行](https://www.space.t.u-tokyo.ac.jp/inka/ja/migrating-to-format-2/) にあります。
+`inka.toml` で `inka-version` を指定したプロジェクトは，そのバージョンで引き続き使えます。
+このリリースでは，形式 2 のレビューをブラウザでもできるようにし，レコードを git の履歴と照合し，形式 1 で「承認」と呼んでいたものを「受け入れ」と呼ぶようにしました。
+
+### 互換性のない変更
+
+- `format` キーのないプロジェクトは形式 2 で，`inka init` は `format = 2` を書きます。
+  形式 2 が実験的だという警告は出なくなりました。
+- `format = 1` はエラーで，プロジェクトは読み込まれません。
+  移行するには，論証の `children:` を `supporters:` に書き換え，`inka review` で `records/` の下にレコードを作り直し，`inka.toml` に `format = 2` を書きます。
+  `approvals/` の下のレコードは読まれず，inka はこのディレクトリについて何も言いません。
+- `children:` は構文エラーです: `` `children:` is no longer read: write `supporters:` ``。
+  `inka fmt` は構文解析できないファイルを書き換えられないので，リストの名前は手で直します。
+- `inka review` から `--approve`，`--decline`，`--key-id` を，`inka serve` から `--key-id` を外しました。
+  accept は `--accept`，resolved は `--resolved`，hold は `--hold` で記録します。
+- inka が出力し，送る内容から「approval」という語をなくしました。accept と resolved は，どちらも受け入れ(acceptance)です。
+  - 出力では，`no acceptance covers the current content`，`changed since accepted: X accepted an earlier version`，
+    `acceptances no longer count: …` となり，待ち行列のグループは Not accepted，Changed since accepted，Accepted by others になりました。
+  - `inka eval --json` とページでは，blame の原因が `missing_acceptance` と `changed_since_accepted`(フィールド `by`)，
+    レビューの状態とグループが `not_accepted`，`changed_since_accepted`，`accepted_by_others`(フィールド `by`)，
+    ノードのフィールドが `accepted_before` と `changed_since_accepted` になりました。
+  - 判断の要求のラベルは形式 2 のもので，pro 側は `accept`，con 側は `resolved`，ほかに `hold` です。
+    示した側に合わないラベルは拒否され，何も書かれません。
+- ページと判断の応答は，形式 2 の形だけになりました。
+  形式 1 で省いていたフィールドは常に送ります。ページの `unregistered`，`uncovered`，`failing_holds`，`deadlines`，ノードの `side` と `holds`，
+  ローカルビューの `defeaters`，`recorded` の応答の `records` です。
+  declined の状態とグループはなくなりました。
+- ブロックされた対象は，ブロックの理由をすべて示します。レビューの状態は `reason` の代わりにリスト `reasons` を持ちます。
+- `inka export --json` は，リストを `supporters` と呼びます。
+- `inka-core` から形式 1 のコードを取り除きました。v1 のハッシュとレコード，`approvals` モジュール，`review::decide`，v1 のレコードの数え方です。
+  `eval::evaluate` と `review::derive_queue` は形式 2 の関数になり，`Reviewer::approvals_dir` は `Reviewer::records_dir` になりました。
+  `enum Format` には `V2` だけが残ります。
+
+### レコードと git の履歴
+
+- `inka eval` は，レコードを読む前に git の履歴と照合します。
+  HEAD の親コミットが `records/<reviewer>.jsonl` に持つ行はすべて HEAD にあり，HEAD が持つ行はすべて作業ツリーにあり，
+  `records/views/` の下の保存されたビューのバイトは変わっていない必要があります。
+  欠けた行はそれぞれエラーになり，コマンドは 1 で終わります。
+  履歴を読めないときは，理由を警告で示し，評価を続けます。
+  `inka eval --json` は `history_check`(`"made"` か `"not made"`)を返します。
+- `inka eval --since <commit>` は，`<commit>` より後から HEAD までのすべてのコミットを同じように照合します。CI ではプルリクエストのコミットに対してこれを実行します。
+  `--json` を付けると `history_range` も返します。
+  README に CI の手順を載せました。
+- `inka init` は，git がレコードの改行コードを変換しないようにする `.gitattributes` を書きます。
+  `inka fmt` はレコードの改行を LF にそろえ，`inka eval` は見つけた違いが改行コードだけのときにそう伝えます。
+- 言語サーバーでの名前の変更は，レコードを書き換えず，受け入れも hold も失いません。テストでこれを確かめるようにしました。
+
+### ブラウザでのレビュー
+
+- `inka serve` は，`inka review` と同じ順で対象をレビューし，状況ごとの言葉を使います。
+  全体の結果を不合格にしている hold が最初に来て，それぞれ Release hold，Reattach hold，Abstain を選べます。
+  accept と resolved は，対象に有効な hold をすべて扱い終えるまで待ち，hold が残っていないときだけ記録されます。
+- ブラウザは，受け入れたあとにノードで何が変わったかを行ごとに示し，release したあとに反論に何が残るかも示します。
+- 立場ごとに色を分け，反論への辺は破線で `defeater` のラベルを付け，立っている反論と resolved の反論には，それぞれ語と記号と網かけを付けました。
+- Raise defeater，Answer defeater，Turn into defeater をブラウザでも使えます。書き込みは `inka review` と同じです。
+  反論の本文は，ローカルビューでの表示どおりにプレビューされます。
+- 720 CSS ピクセルより狭い画面では，レビューは 1 列になり，待ち行列は引き出しになり，表示中の手順の操作は画面の下端に残ります。
+
+### hold と bind
+
+- 証拠がまだ取り込まれていない bind も，参照から作ったビューハッシュを持ち，レコードを受けます。
+  そうした反論を `fiat` で書く必要はなくなりました。
+  hold と abstain を受け，con 側では新しいラベル `dismiss` も受けます。`dismiss` にはコメントが必要で，有効な hold がない間は反論を退けます。
+  証拠が取り込まれると bind のハッシュは変わり，証拠の結果で立つか倒れるかが決まります。
+- テストの証拠をまったく取り込まないプロジェクトと，
+  証拠にテストが含まれないプロジェクトを区別して伝えます: `the project imports no test evidence: nothing provides <test-id>`。
+- hold は，それが有効なノードを並べているすべてのノードに及ぶようになりました。
+  あるノードが hold と同じ文面を持つようになったときや，文面の変わった hold つきのノードが別のノードの下に移されたときは，レビューのセッションか記録する `inka serve` が，新しい場所に及ぶ hold を書きます。
+  hold を置いたときの文面が保存されておらず，どのセッションでも及ばせられない場所は，`inka check` が報告します。
+
+### 修正
+
+- レビューの操作による書き込みは，その操作が自身のビューのために読んだすべてのファイルを条件にするようになりました。
+  操作がプロジェクトを確かめた後と前とで内容の違うファイルがあれば，書き込みは止まります。
+- Unix では，作業ツリーへの書き込みで置き換えたファイルのグループを保ちます。
+  グループを保てないときは，何も書きません。
+
 ## v0.0.10
 
 形式 2 を，オプトインとして，コマンドラインで使えるようにしたリリースです。
