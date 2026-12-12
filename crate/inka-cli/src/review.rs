@@ -2498,6 +2498,110 @@ fiat leaf {
         )
     }
 
+    /// carol's device, with a certificate of the test issuer valid at any
+    /// time.
+    fn carol_s_device() -> Device {
+        let key = inka_core::identity::test_issuer::device_key(8);
+        let certificate = inka_core::identity::test_issuer::Grant {
+            reviewer: "carol",
+            provider: inka_core::identity::Provider::GitHub,
+            account: "1003",
+            display_name: "Carol",
+            valid_after: 0,
+            valid_before: u64::MAX,
+        }
+        .issue(
+            key.public_key(),
+            &inka_core::identity::test_issuer::current(),
+        );
+        Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs")
+    }
+
+    /// An interactive session of carol over `dir` that signs with her
+    /// device and must end well; returns what it printed.
+    fn walked_signed(dir: &Path, answers: &str) -> String {
+        let request = Request {
+            approver: "carol".to_owned(),
+            device: Some(carol_s_device()),
+            tags: Vec::new(),
+            action: Action::Interactive { all: false },
+        };
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        let (out, err) = (
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert!(!err.contains("error"), "{out}{err}");
+        out
+    }
+
+    #[test]
+    fn a_signed_session_signs_what_it_registers_and_decides_and_reads_it_as_its_own() {
+        // Arrange: a defeater no record registers.
+        let dir = project_of_format_2(ARGUED);
+
+        // Act: carol's signed session registers the defeater, accepts the
+        // leaf, and leaves.
+        let transcript = walked_signed(dir.path(), "a\nq\n");
+
+        // Assert: both records are hers, signed, and verify.
+        assert!(
+            transcript.starts_with(
+                "registered fiat:doubt from source: recorded a hold on it in records/carol.jsonl\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf\n"),
+            "{transcript}"
+        );
+        let text = fs::read_to_string(dir.path().join("records/carol.jsonl"))
+            .expect("carol's records are written");
+        let labels: Vec<_> = text
+            .lines()
+            .map(|line| {
+                let record = inka_core::record::v2::Record::from_line(line)
+                    .expect("the line reads")
+                    .verified(Issuers::shipped())
+                    .expect("the line verifies");
+                let signer = record.signer().expect("the record is signed");
+                assert!(signer.same_reviewer(carol_s_device().signer()));
+                record.label()
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                inka_core::record::v2::Label::Hold,
+                inka_core::record::v2::Label::Accept
+            ]
+        );
+
+        // Act & Assert: a session started again reads the acceptance as hers,
+        // not as one of others, and writes nothing more.
+        let again = walked_signed(dir.path(), "q\n");
+        assert!(!again.contains("fiat:leaf"), "{again}");
+        assert!(!again.contains("accepted by others"), "{again}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("records/carol.jsonl"))
+                .expect("carol's records")
+                .lines()
+                .count(),
+            2
+        );
+    }
+
     /// A session that must end well; returns what it printed.
     fn walked(approver: &str, dir: &Path, answers: &str) -> String {
         let (outcome, transcript, err) = session(approver, dir, false, answers);
