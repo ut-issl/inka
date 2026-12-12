@@ -1913,3 +1913,45 @@ fn a_signed_session_reads_its_own_signed_abstain_on_a_hold_as_dealt_with() {
         })
     );
 }
+
+#[test]
+fn a_signed_session_reads_what_it_accepted_before_an_edit_as_its_own_history() {
+    // Arrange: iwata's signed session accepts `answer`, whose text is then
+    // edited.
+    let mut project = Project::new(&argument());
+    let device = iwata_s_device();
+    project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            acceptance("answer", None),
+            at("2026-12-07T08:30:00Z"),
+        )
+        .expect("the acceptance records");
+    let mut edited = argument();
+    edited[4] = fiat("answer", "the claim is weaker than the evidence");
+    project.write(&edited);
+
+    // Act
+    let signed = as_seen_by(&project, Reviewing::signed(device.signer()), "answer");
+    let unsigned = as_seen_by(&project, Reviewing::unsigned("iwata"), "answer");
+
+    // Assert: the signed session is shown the text it accepted and the
+    // edit since; an unsigned session under the same name sees neither, as
+    // the signed history is not its own.
+    assert_eq!(
+        signed
+            .accepted_before
+            .as_ref()
+            .map(|view| view.description.as_str()),
+        Some("the claim is as strong as the evidence")
+    );
+    let change = signed
+        .changed_since_accepted
+        .as_ref()
+        .expect("the edit is shown");
+    assert!(change.description.is_some(), "{change:?}");
+    assert_eq!(signed.own, None);
+    assert_eq!(unsigned.accepted_before, None);
+    assert_eq!(unsigned.changed_since_accepted, None);
+}
