@@ -26,7 +26,8 @@ inka makes the argument, its approvals, its objections, and their invalidation
 2. **Approvals bind to the local view.** The local view of a node is its own
    rendered description + deadline annotations + the comments attached to it
    and to its entries + the descriptions of its direct supporters and of its
-   direct defeaters — nothing deeper. Every record stores a hash of that view,
+   direct defeaters — nothing deeper; in format 3 also its tags. Every record
+   stores a hash of that view,
    and an approval counts for a node when its kind and hash equal the node's.
    Consequences: editing a description invalidates exactly the node's own
    approvals and those of the nodes that list it, nothing else; adding a

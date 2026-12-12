@@ -909,7 +909,9 @@ record can be written.
     that is gone, or has another name, has none of its lines.
   - Stored views. A file under `records/views/` that the earlier of the two
     holds must be there with the same bytes. One that is removed or changed
-    stops the evaluation as a missing line does.
+    stops the evaluation as a missing line does. In format 3 the same holds
+    for the stored versions of the policy under `records/policies/`, since
+    the roles of a record are read from them.
   - What is reported. Everything that is missing, in the order of the files
     and of the lines: the path, the number of the line in the file of the
     commit that has it, and that commit — HEAD for what is missing from the

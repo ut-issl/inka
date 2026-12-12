@@ -15,8 +15,9 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
    phases and rules: selectors (mode × id/namespace/`#tag`), predicates (`any`,
    `role`, `including`, `owner`, `holder`, `forbidden`) joined by `and` and
    `or`, and filters (`fresh`, `signed`, `frontend`). The policy is accepted in
-   parts; `policy_hash` in a record names the version it was made under, and
-   the roles of its reviewer are read from it; a selector naming a tag no node
+   parts; `policy_hash` in a record on a node names the version it was made
+   under, and in a record on a part the version it replaces (none for a first
+   version or a restart), and the roles of its reviewer are read from it; a selector naming a tag no node
    carries warns (the tag-typo detector). Replaces the built-in `any(1)`, in
    format 3 ([Policy language](policy-language.md)).
 2. **Approval-session upgrades.** Diff against the local view the approver last
@@ -38,7 +39,8 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
    canonical record bytes; `eval --verify`; lightweight anchoring (record
    count + hash chain) to make deletion tamper-evident; phase transitions as
    events to accept (in format 3, an accepted edit of `current` in the
-   policy, with an `eval-clean` predicate).
+   policy; an `eval-clean` predicate that requires a clean evaluation first
+   is planned, and its meaning is open).
 6. **Evidence-provider extensions.** Function-granularity test evidence
    (source-side adapter collection; reviewable source with CRLF-only normalization);
    execution-closure hashing recorded per evidence item, surfacing

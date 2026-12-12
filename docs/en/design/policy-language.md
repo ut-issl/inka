@@ -188,6 +188,9 @@ reviewer.
   a power lead, not for three.
 - In a `release` rule, `owner(node)` looks at the nodes the hold is in force on, and is satisfied by a role in
   charge of a tag of any one of them.
+- There is no predicate on the evaluation yet. One that lets a rule on `current` require a clean evaluation before
+  the phase advances (`eval-clean`) is planned, and what "clean" means is open (`open-questions.md`); until then,
+  advancing the phase needs only the acceptances that the rules on `current` ask for.
 
 ## Filters
 
@@ -332,6 +335,9 @@ before the version becomes formal.
   and record; `role(r, n)` when the role has `n` members; `forbidden` never. The rules that apply to one target
   are asked together, and for monotone requirements the conjunction can be met exactly when each can. One
   evaluation per part is enough, and no search over sets of reviewers is needed.
+- The filters of a rule count too: a rule whose filters admit no record cannot be met, whatever its requirement.
+  Filters are joined, so two `frontend(...)` filters with no front end in common admit none; `fresh`, `fresh(p)`
+  and `signed` always admit some record, since a reviewer can still sign and record in the current phase.
 - A part of the policy whose `accept policy` rules cannot be met is an error: once such a version were formal, no
   later version could be. Every formal version having passed, there is always, by the text, a next version that
   could become formal.
