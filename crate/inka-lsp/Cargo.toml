@@ -26,6 +26,9 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [dev-dependencies]
+# The server the tests run trusts the test issuer keys too; one built without
+# the tests does not. See `inka_core::identity::test_issuer`.
+inka-core = { workspace = true, features = ["test-issuer"] }
 tempfile = { workspace = true }
 
 [lints]
