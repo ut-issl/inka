@@ -46,7 +46,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::argument::Argument;
-use crate::counting;
+use crate::counting::{self, Reviewing};
 use crate::eval::{
     EvalError, Evaluation, PhaseOrder, Standing, evaluate, expired_deadline, rule_of,
 };
@@ -227,6 +227,28 @@ pub fn derive_queue(
     evidence: &EvidenceSet,
     reviewer: Option<&str>,
 ) -> Result<ReviewQueue, EvalError> {
+    derive_queue_for(
+        view,
+        phases,
+        records,
+        evidence,
+        reviewer.map(Reviewing::unsigned),
+    )
+}
+
+/// [`derive_queue`] for a session told apart as [`Reviewing`] says: one that
+/// signs what it records owns its signed records.
+///
+/// # Errors
+///
+/// As [`derive_queue`].
+pub fn derive_queue_for(
+    view: &ArgumentView,
+    phases: &PhasesSection,
+    records: &Records,
+    evidence: &EvidenceSet,
+    reviewer: Option<Reviewing<'_>>,
+) -> Result<ReviewQueue, EvalError> {
     let order = PhaseOrder::new(phases)?;
     let rule = rule_of(view, &order, records, evidence)?;
     derive_queue_by(view, evidence, reviewer, &rule, &order)
@@ -268,7 +290,7 @@ fn blocked_reasons(
 fn derive_queue_by(
     view: &ArgumentView,
     evidence: &EvidenceSet,
-    reviewer: Option<&str>,
+    reviewer: Option<Reviewing<'_>>,
     rule: &crate::counting::Counting<'_>,
     order: &PhaseOrder,
 ) -> Result<ReviewQueue, EvalError> {
@@ -312,15 +334,13 @@ fn derive_queue_by(
         match rule.standing(node, current_hash)? {
             Standing::Satisfied {
                 approvers,
-                sessions,
+                acceptors,
             } => {
                 // Whether one of the acceptances is the reviewer's own
                 // is asked of the identity of the session; the names
                 // of all who accepted are for showing.
                 if let Some(reviewer) = reviewer
-                    && sessions
-                        .iter()
-                        .all(|approver| !crate::record::v2::same_name(approver, reviewer))
+                    && !acceptors.iter().any(|acceptor| acceptor.is(reviewer))
                 {
                     queue.push_item(
                         node,
@@ -580,6 +600,28 @@ pub fn page(
     reviewer: Option<&str>,
     issuers: &Issuers,
 ) -> Result<PageData, PageError> {
+    page_for(
+        argument,
+        records_dir,
+        reader,
+        reviewer.map(Reviewing::unsigned),
+        issuers,
+    )
+}
+
+/// [`page`] for a session told apart as [`Reviewing`] says: one that signs
+/// what it records sees its own signed judgements as its own.
+///
+/// # Errors
+///
+/// As [`page`].
+pub fn page_for(
+    argument: &Argument,
+    records_dir: &Path,
+    reader: &dyn ReadText,
+    reviewer: Option<Reviewing<'_>>,
+    issuers: &Issuers,
+) -> Result<PageData, PageError> {
     let Argument {
         manifest,
         evidence,
@@ -588,7 +630,7 @@ pub fn page(
     } = argument;
     let records = records::load_with(records_dir, view.format, reader, issuers)?;
     let evaluation = evaluate(view, &manifest.phases, &records, evidence)?;
-    let queue = derive_queue(view, &manifest.phases, &records, evidence, reviewer)?;
+    let queue = derive_queue_for(view, &manifest.phases, &records, evidence, reviewer)?;
     let recorded = reviewed(
         argument,
         &records,
@@ -756,7 +798,7 @@ fn reviewed(
     evaluation: &Evaluation,
     records_dir: &Path,
     reader: &dyn ReadText,
-    reviewer: Option<&str>,
+    reviewer: Option<Reviewing<'_>>,
 ) -> Reviewed {
     let Records::V2(records) = records;
     let stored = |hash: ViewHash| {
@@ -884,6 +926,19 @@ pub struct Reviewer<'a, S = WorkingTree> {
     /// verifies under `issuers`, so `approver` must be the certificate's
     /// reviewer and the instant of the decision within its validity.
     pub device: Option<&'a Device>,
+}
+
+impl<'a, S> Reviewer<'a, S> {
+    /// Who the reviewer is as a session: one that signs with its device
+    /// owns the signed records of the certificate's reviewer, and one that
+    /// does not the unsigned records under its name.
+    #[must_use]
+    pub fn reviewing(&self) -> Reviewing<'a> {
+        match self.device {
+            Some(device) => Reviewing::signed(device.signer()),
+            None => Reviewing::unsigned(self.approver),
+        }
+    }
 }
 
 impl<S> Clone for Reviewer<'_, S> {

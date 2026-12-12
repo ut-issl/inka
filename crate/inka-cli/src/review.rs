@@ -48,6 +48,7 @@ use std::path::{Path, PathBuf};
 
 use console::{Alignment, Style, measure_text_width, pad_str};
 use inka_core::argument::{Argument, load_argument_with};
+use inka_core::counting::Reviewing;
 use inka_core::eval::BlameReason;
 use inka_core::graph::Side;
 use inka_core::identity::{Device, Issuers};
@@ -92,6 +93,17 @@ pub struct Request {
     pub tags: Vec<String>,
     /// The selected form of the command.
     pub action: Action,
+}
+
+impl Request {
+    /// Who the session is: the certificate's reviewer when it signs, the
+    /// name it was given otherwise.
+    fn reviewing(&self) -> Reviewing<'_> {
+        match &self.device {
+            Some(device) => Reviewing::signed(device.signer()),
+            None => Reviewing::unsigned(&self.approver),
+        }
+    }
 }
 
 /// The three forms of the command.
@@ -303,11 +315,11 @@ pub fn run(
 
     // The page is this reviewer's: what only others accepted is theirs to
     // judge too.
-    let page = match core_review::page(
+    let page = match core_review::page_for(
         &argument,
         &records_dir,
         &storage,
-        Some(context.approver),
+        Some(context.reviewing()),
         context.issuers,
     ) {
         Ok(page) => page,
@@ -336,17 +348,17 @@ struct Reading {
 }
 
 impl Reading {
-    /// Reads the project at `project_dir` and the page of `approver`.
-    fn take(project_dir: &Path, approver: &str) -> Result<Self, String> {
+    /// Reads the project at `project_dir` and the page of `reviewer`.
+    fn take(project_dir: &Path, reviewer: Reviewing<'_>) -> Result<Self, String> {
         let storage = WorkingTree::new(project_dir);
         let argument = load_argument_with(project_dir, &storage)
             .map_err(|_| "the project no longer checks; run `inka check` to see why".to_owned())?;
         let store = records::store_dir(project_dir, argument.view.format);
-        let page = core_review::page(
+        let page = core_review::page_for(
             &argument,
             &store,
             &storage,
-            Some(approver),
+            Some(reviewer),
             Issuers::shipped(),
         )
         .map_err(|error| error.to_string())?;
@@ -430,7 +442,7 @@ fn read_again(
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Option<Reading>> {
-    match Reading::take(project_dir, &request.approver) {
+    match Reading::take(project_dir, request.reviewing()) {
         Ok(reading) => Ok(Some(reading)),
         Err(message) => {
             fail(&message, err, color)?;
@@ -4210,7 +4222,8 @@ fiat leaf {
         );
 
         // Act: the local view of the root, as a review prints it.
-        let reading = Reading::take(dir.path(), "carol").expect("the project reads");
+        let reading =
+            Reading::take(dir.path(), Reviewing::unsigned("carol")).expect("the project reads");
         let (item, node) = reading.target("root").expect("the root takes a decision");
         let statuses = statuses_of(&reading.page.snapshot.nodes);
         let mut out = Vec::new();
