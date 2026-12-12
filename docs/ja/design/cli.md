@@ -104,8 +104,8 @@
 
 - 端末の鍵とその証明書(`spec.md` の「本人確認」)は、inka の設定ディレクトリにある 2 つのファイルである。
   `device_ed25519` はパスフレーズのない OpenSSH の秘密鍵、`device_ed25519-cert.pub` はその OpenSSH の
-  証明書である。ディレクトリは、Linux では `~/.config/inka/`(`$XDG_CONFIG_HOME` があれば
-  `$XDG_CONFIG_HOME/inka/`)、macOS では `~/Library/Application Support/inka/`、Windows では
+  証明書である。ディレクトリは、Linux では `~/.config/inka/`(`XDG_CONFIG_HOME` が絶対パスなら
+  `$XDG_CONFIG_HOME/inka/` で、相対パスは無視する)、macOS では `~/Library/Application Support/inka/`、Windows では
   `%APPDATA%\inka\` で、環境変数 `INKA_CONFIG_DIR` で別のディレクトリを指定できる。ファイルを置くのは
   `inka auth` で、`inka review` と `inka serve` は読むだけである。
 - 証明書が有効なのは、隣にある鍵を証明し、inka が同梱する発行者の鍵で検証でき、証明書の形
