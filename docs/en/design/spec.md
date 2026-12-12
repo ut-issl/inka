@@ -476,7 +476,10 @@ the items it refers to added.
 - Tag canonical form: the tag names without `#`, sorted bytewise, as a list.
 - References. A `{@id}` in a description, or in the body of an item, expands
   to the display name of the item before normalization, as `{$var}` does, so
-  the hash never sees a reference.
+  the hash never sees a reference. References are found in the text as
+  written, and expanded in the same single pass as values: a `{@id}` inside
+  the value of a `{$var}` is literal text, and so is a `{$var}` or a `{@id}`
+  inside a display name.
 - Items. The items of a node are written as a table and the references as
   positions in it, so that which item stands at which place is part of the
   hash — two items with the same display name cannot be swapped unseen — and
@@ -484,7 +487,7 @@ the items it refers to added.
   number of paths through them.
   - The table holds each item the node reaches once: those its own
     description refers to and, transitively, those the bodies of these items
-    refer to. They are numbered in the order a walk first meets them: the
+    refer to. They are numbered from 0, in the order a walk first meets them: the
     references of the description in order, each followed, depth first, by
     the references of the item's body, an item already met being passed over.
   - Each entry of the table has six fields: the kind (`term`, `figure` or
