@@ -23,7 +23,7 @@ use std::path::Path;
 
 use std::collections::HashSet;
 
-use inka_core::eval::{Blame, Evaluation, HoldStanding, NodeStatus, evaluate_records};
+use inka_core::eval::{Blame, Evaluation, HoldStanding, NodeStatus, evaluate};
 use inka_core::hash::StoredView;
 use inka_core::history;
 use inka_core::records;
@@ -80,7 +80,7 @@ pub fn run(
         Ok(records) => records,
         Err(error) => return fail(&error.to_string(), err, color),
     };
-    let evaluation = match evaluate_records(&view, &manifest.phases, &records, &evidence) {
+    let evaluation = match evaluate(&view, &manifest.phases, &records, &evidence) {
         Ok(evaluation) => evaluation,
         Err(error) => return fail(&error.to_string(), err, color),
     };

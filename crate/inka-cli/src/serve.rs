@@ -1199,7 +1199,7 @@ mod tests {
         inka_core::review::apply(
             &inka_core::review::Reviewer {
                 storage: &storage,
-                approvals_dir: &store,
+                records_dir: &store,
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
@@ -1283,7 +1283,7 @@ mod tests {
         let written = inka_core::review::apply(
             &inka_core::review::Reviewer {
                 storage: &storage,
-                approvals_dir: &store,
+                records_dir: &store,
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
@@ -1349,7 +1349,7 @@ mod tests {
         let store = inka_core::records::store_dir(dir.path(), argument.view.format);
         let reviewer = inka_core::review::Reviewer {
             storage: &storage,
-            approvals_dir: &store,
+            records_dir: &store,
             approver: "bob",
             phase: &argument.manifest.phases.current,
             frontend: inka_core::record::v2::Frontend::ReviewArgs,

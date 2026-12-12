@@ -87,7 +87,7 @@ fn apply(
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,

@@ -78,7 +78,7 @@ fn apply(
     review::check_store(&store, argument.view.format, storage).expect("the store reads");
     let reviewer = Reviewer {
         storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
@@ -443,7 +443,7 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
     review::check_store(&store, loaded.view.format, &storage).expect("the store reads");
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver: "alice",
         phase: "M1",
         frontend: Frontend::ReviewArgs,
@@ -1406,7 +1406,7 @@ fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_
         let store = records::store_dir(Path::new(PROJECT), argument.view.format);
         let reviewer = Reviewer {
             storage,
-            approvals_dir: &store,
+            records_dir: &store,
             approver: "alice",
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Serve,

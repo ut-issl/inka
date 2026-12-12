@@ -5,9 +5,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use inka_core::argument::load_argument;
-use inka_core::eval::evaluate_records;
+use inka_core::eval::evaluate;
 use inka_core::records;
-use inka_core::review::{QueueState, derive_queue_records};
+use inka_core::review::{QueueState, derive_queue};
 use inka_core::wire::{Page, ReviewGroup, Snapshot, Status, page};
 
 mod common;
@@ -76,7 +76,7 @@ fn statuses_agree_with_eval() {
         let format = argument.view.format;
         let records =
             records::load(&records::store_dir(&dir, format), format).expect("the records load");
-        let evaluation = evaluate_records(
+        let evaluation = evaluate(
             &argument.view,
             &argument.manifest.phases,
             &records,
@@ -129,7 +129,7 @@ fn the_queue_agrees_with_review() {
         let format = argument.view.format;
         let records =
             records::load(&records::store_dir(&dir, format), format).expect("the records load");
-        let queue = derive_queue_records(
+        let queue = derive_queue(
             &argument.view,
             &argument.manifest.phases,
             &records,

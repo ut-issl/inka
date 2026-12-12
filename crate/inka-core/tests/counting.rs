@@ -11,12 +11,12 @@ use std::path::PathBuf;
 
 use inka_core::argument::{Argument, load_argument};
 use inka_core::counting::{Current, Placement, climbed, place, same_approver};
-use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate_records};
+use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
 use inka_core::record::v2::{Frontend, Label, Record, RecordFields, Signature};
 use inka_core::recording::{self, Expected, Operation};
 use inka_core::records::{self, RECORDS_DIR, Records};
 use inka_core::review::{
-    BlockedItem, BlockedReason, QueueState, ReviewQueue, Reviewer, derive_queue_records,
+    BlockedItem, BlockedReason, QueueState, ReviewQueue, Reviewer, derive_queue,
 };
 
 /// One block in source form.
@@ -114,7 +114,7 @@ impl Project {
         let storage = inka_core::storage::WorkingTree::new(self.dir.path());
         let reviewer = Reviewer {
             storage: &storage,
-            approvals_dir: &store,
+            records_dir: &store,
             approver,
             phase: "M1",
             frontend: Frontend::Review,
@@ -198,7 +198,7 @@ impl Project {
     fn queue(&self, reviewer: Option<&str>) -> ReviewQueue {
         let argument = self.argument();
         let records = records::load(&self.store(), argument.view.format).expect("the store loads");
-        derive_queue_records(
+        derive_queue(
             &argument.view,
             &argument.manifest.phases,
             &records,
@@ -272,7 +272,7 @@ impl Project {
         let argument = self.argument();
         let records = records::load(&self.store(), argument.view.format).expect("the store loads");
         assert!(matches!(records, Records::V2(_)));
-        evaluate_records(
+        evaluate(
             &argument.view,
             &argument.manifest.phases,
             &records,
@@ -2216,7 +2216,7 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
     let record_as = |approver: &str, operation: Operation, second: u32| {
         let reviewer = Reviewer {
             storage: &storage,
-            approvals_dir: &store,
+            records_dir: &store,
             approver,
             phase: "M1",
             frontend: Frontend::Serve,

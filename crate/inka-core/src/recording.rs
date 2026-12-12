@@ -313,7 +313,7 @@ pub(crate) fn raise<S: Storage>(
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
     let view = &argument.view;
-    let store = reviewer.approvals_dir;
+    let store = reviewer.records_dir;
     // As in `apply`: the store is read into the state, which is then held.
     records::load_dir_to_record_with(store, reviewer.storage)?;
     let storage = &Pinned::new(reviewer.storage);
@@ -1426,7 +1426,7 @@ pub fn apply<S: Storage>(
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
     let expected = expected.into();
-    let store = reviewer.approvals_dir;
+    let store = reviewer.records_dir;
     // The write of this operation is conditional on what this operation
     // read, and on nothing another operation has read or written since. A
     // storage keeps one state for everything that goes through it, and

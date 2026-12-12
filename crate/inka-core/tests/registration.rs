@@ -65,7 +65,7 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &reading,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,

@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use inka_core::argument::{Argument, load_argument_with};
-use inka_core::eval::{Evaluation, evaluate_records};
+use inka_core::eval::{Evaluation, evaluate};
 use inka_core::hash::LocalView;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
@@ -118,7 +118,7 @@ fn apply_on(
     review::check_store(&store, argument.view.format, storage).expect("the store reads");
     let reviewer = Reviewer {
         storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
@@ -554,7 +554,7 @@ fn evaluation(storage: &InMemory) -> Evaluation {
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let records =
         records::load_with(&store, argument.view.format, &reading).expect("the store reads");
-    evaluate_records(
+    evaluate(
         &argument.view,
         &argument.manifest.phases,
         &records,

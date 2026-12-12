@@ -92,7 +92,7 @@ pub(super) fn run(
     session: &mut Session<'_>,
 ) -> Result<Vec<String>, String> {
     let format = argument.view.format;
-    core_review::check_store(context.approvals_dir, format, context.storage)
+    core_review::check_store(context.records_dir, format, context.storage)
         .map_err(|error| error.to_string())?;
     let operation = operation_of(context, argument, decision)?;
     // Where a hold about to be released is in force, read before it ends.
@@ -113,7 +113,7 @@ pub(super) fn run(
         records::store_name(format),
         // The file the record is in, which may spell the approver's name in
         // another case than it was given in.
-        records::file_stem(context.approvals_dir, format, context.approver)
+        records::file_stem(context.records_dir, format, context.approver)
     );
     let mut lines: Vec<String> = match &written {
         Records::V2(records) => records
@@ -247,7 +247,7 @@ fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<Rec
             sanitize(named)
         ));
     }
-    let recorded = records::load_with(context.approvals_dir, format, context.storage)
+    let recorded = records::load_with(context.records_dir, format, context.storage)
         .map_err(|error| error.to_string())?;
     let Records::V2(recorded) = recorded;
     let holds: Vec<Named> = recorded
@@ -306,7 +306,7 @@ fn in_force_on(context: &Reviewer<'_>, argument: &Argument, id: RecordId) -> Vec
     let id = id.to_string();
     core_review::page(
         argument,
-        context.approvals_dir,
+        context.records_dir,
         context.storage,
         Some(context.approver),
     )

@@ -352,7 +352,7 @@ pub fn register(
         .map_err(|error| before(error.to_string()))?;
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
         frontend,

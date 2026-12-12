@@ -2364,7 +2364,7 @@ fn approve_leaf_after(
     review::check_store(&store, argument.view.format, storage).expect("the store reads");
     let reviewer = Reviewer {
         storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver: "iwata",
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,

@@ -1109,7 +1109,7 @@ fn apply_through<S: inka_core::storage::Storage>(
     let store = inka_core::records::store_dir(project, argument.view.format);
     let reviewer = Reviewer {
         storage: through,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
         phase: "M1",
         frontend: Frontend::Serve,
@@ -1654,7 +1654,7 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
     let storage = inka_core::storage::WorkingTree::new(project.dir.path());
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &records_dir,
+        records_dir: &records_dir,
         approver: "alice",
         phase: "M1",
         frontend: Frontend::ReviewArgs,
