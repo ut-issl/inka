@@ -476,10 +476,12 @@ value `review`.
   ```
 
 - The view is the one in the file the hold names by its view hash, `records/views/<hash>.json`, and not the
-  text the node has now. Its description is in a frame, under the comment on the block; then `until:` and
-  `promote:`, the entries of `supporters:` and `defeaters:`, each in a frame of its own under its comment, and
-  the interface hash of a bind or the reference of evidence that is not imported. When the file is not there,
-  that is said, and the hold can be signed all the same:
+  text the node has now. Its description is in a frame; then `until:` and `promote:`, the entries of
+  `supporters:` and `defeaters:`, each in a frame of its own, and the interface hash of a bind or the reference
+  of evidence that is not imported. Every comment the view holds is shown above what it is on, as in the
+  walk: the comment on the block, on each property — `until:`, `promote:`, `supporters:`, `defeaters:`,
+  `test:`, `veriq:` — and on each entry. The view hash covers each of them, so each is part of what is signed.
+  When the file is not there, that is said, and the hold can be signed all the same:
   `the local view it was placed on is not stored: records/views/<hash>.json is not there`.
 - It takes `si[g]n`, `[s]kip` or `[q]uit`. `s` is skip wherever it is offered, so signing takes `g`.
 - Sign appends one hold, signed under the certificate's reviewer, with the same `target`, `view_hash`, `side`,

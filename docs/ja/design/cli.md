@@ -477,10 +477,12 @@
   ```
 
 - 示すビューは、hold がビューハッシュで指すファイル `records/views/<hash>.json` のものであり、ノードの現在の
-  文章ではない。説明を枠に入れ、その上にブロックへのコメントを示す。続けて `until:` と `promote:`、
-  `supporters:` と `defeaters:` の各項目(それぞれのコメントの下に、項目ごとの枠に入れて)、bind の
-  インターフェースハッシュか、取り込まれていない証拠の参照を示す。ファイルがなければそのことを示し、その場合も
-  署名できる:
+  文章ではない。説明を枠に入れ、続けて `until:` と `promote:`、`supporters:` と `defeaters:` の各項目
+  (項目ごとの枠に入れて)、bind のインターフェースハッシュか、取り込まれていない証拠の参照を示す。ビューが
+  持つコメントは、対話的なレビューと同じく、すべてその対象の上に示す。ブロックへのコメント、各プロパティ
+  (`until:`、`promote:`、`supporters:`、`defeaters:`、`test:`、`veriq:`)へのコメント、各項目へのコメントである。
+  ビューハッシュはそのどれも含むので、どれも署名する内容の一部である。ファイルがなければそのことを示し、
+  その場合も署名できる:
   `the local view it was placed on is not stored: records/views/<hash>.json is not there`。
 - 選べるのは `si[g]n`、`[s]kip`、`[q]uit` である。`s` はどこでも skip なので、署名には `g` を使う。
 - Sign は、署名のない hold と `target`・`view_hash`・`side`・`comment`・`ancestors`・`tags` が同じで、

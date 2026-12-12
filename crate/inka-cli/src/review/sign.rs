@@ -21,10 +21,13 @@ use inka_core::records::{self, Records};
 use inka_core::review::{self as core_review, DecideError, Operation, Reviewer};
 use inka_core::sign_again;
 use inka_core::storage::WorkingTree;
+use inka_core::view::Property;
 
 use super::single::line_v2;
 use super::walk::{Offer, QUIT, SKIP, choose, offer};
-use super::{Frame, Request, Screen, Session, fail, frame, has_changed, sanitize, wrap};
+use super::{
+    Frame, Request, Screen, Session, comment_lines, fail, frame, has_changed, sanitize, wrap,
+};
 use crate::check::Outcome;
 
 /// Signs the hold on screen again.
@@ -337,14 +340,15 @@ fn write_stored_view(
     )?;
     // Four columns of indent, then the frame's own four.
     let width = screen.width.saturating_sub(4 + 4);
-    let comment = |anchor: &str| {
-        view.comments
-            .get(anchor)
-            .map(|text| format!("// {}", sanitize(text)))
+    // Every comment the view holds is shown above what it is on: the view
+    // hash covers each of them, so each is part of what is signed.
+    let comment = |anchor: &str, indent: &str, out: &mut dyn Write| -> io::Result<()> {
+        for line in comment_lines(view.comments.get(anchor).map(String::as_str), screen) {
+            writeln!(out, "{indent}{line}")?;
+        }
+        Ok(())
     };
-    if let Some(line) = comment("block") {
-        writeln!(out, "    {}", screen.dim().apply_to(line))?;
-    }
+    comment("block", "    ", out)?;
     for line in frame(
         &wrap(&view.description, width),
         None,
@@ -354,30 +358,30 @@ fn write_stored_view(
     ) {
         writeln!(out, "    {line}")?;
     }
+    comment(Property::Until.name(), "    ", out)?;
     if let Some(deadline) = &view.deadline {
         writeln!(out, "    until: {}", sanitize(&deadline.until))?;
-        if let Some(promote) = deadline.promote {
-            writeln!(out, "    promote: {}", promote.name())?;
-        }
     }
-    for (name, entries) in [
-        ("supporters", &view.supporters),
-        ("defeaters", &view.defeaters),
+    comment(Property::Promote.name(), "    ", out)?;
+    if let Some(promote) = view.deadline.as_ref().and_then(|deadline| deadline.promote) {
+        writeln!(out, "    promote: {}", promote.name())?;
+    }
+    for (property, entries) in [
+        (Property::Supporters, &view.supporters),
+        (Property::Defeaters, &view.defeaters),
     ] {
+        comment(property.name(), "    ", out)?;
         if entries.is_empty() {
             continue;
         }
-        if let Some(line) = comment(name) {
-            writeln!(out, "    {}", screen.dim().apply_to(line))?;
-        }
-        writeln!(out, "    {}", screen.key().apply_to(format!("{name}:")))?;
+        writeln!(
+            out,
+            "    {}",
+            screen.key().apply_to(format!("{}:", property.name()))
+        )?;
         for entry in entries {
-            if let Some(text) = &entry.comment {
-                writeln!(
-                    out,
-                    "      {}",
-                    screen.dim().apply_to(format!("// {}", sanitize(text)))
-                )?;
+            for line in comment_lines(entry.comment.as_deref(), screen) {
+                writeln!(out, "      {line}")?;
             }
             for line in frame(
                 &wrap(&entry.description, width.saturating_sub(2)),
@@ -390,6 +394,10 @@ fn write_stored_view(
             }
         }
     }
+    // The comment on `test:` or `veriq:`, whichever the bind has, above
+    // what its hash is made with.
+    comment(Property::Test.name(), "    ", out)?;
+    comment(Property::Veriq.name(), "    ", out)?;
     if let Some(interface) = &view.interface_hash {
         writeln!(out, "    interface hash: {}", sanitize(interface))?;
     }
@@ -431,6 +439,11 @@ mod tests {
          fiat answer {\n  ```\n  it is not\n  ```\n}\n";
 
     fn project() -> tempfile::TempDir {
+        project_of(ARGUMENT)
+    }
+
+    /// A project whose argument is `argument`.
+    fn project_of(argument: &str) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temp dir creates");
         fs::write(
             dir.path().join("inka.toml"),
@@ -439,7 +452,7 @@ mod tests {
         )
         .expect("the manifest writes");
         fs::create_dir(dir.path().join("argument")).expect("the directory creates");
-        fs::write(dir.path().join("argument/arg.inka"), ARGUMENT).expect("the argument writes");
+        fs::write(dir.path().join("argument/arg.inka"), argument).expect("the argument writes");
         dir
     }
 
@@ -801,6 +814,75 @@ mod tests {
                 "  the local view it was placed on is not stored: records/views/{hex}.json is \
                  not there\n"
             )),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn every_comment_the_stored_view_holds_is_shown_above_what_it_is_on() {
+        // Arrange: a comment on `until:` and `promote:` of a fiat, on
+        // `test:` of a bind and on `veriq:` of another, each held.
+        let dir = project_of(
+            "\
+objective root {
+  ```
+  the root claim
+  ```
+  supporters: leaf, tested, solved
+}
+
+fiat leaf {
+  ```
+  taken as given
+  ```
+  // revisit at CDR
+  //
+  // once the model lands
+  until: M0
+  promote: bind // once the rig exists
+}
+
+bind tested {
+  ```
+  it holds in the cold
+  ```
+  // the cold case
+  test: \"cold::holds\"
+}
+
+bind solved {
+  ```
+  it is solved
+  ```
+  // the shipped check
+  veriq: \"aocs.check\"
+}
+",
+        );
+        for target in ["leaf", "tested", "solved"] {
+            hold(dir.path(), "sato", target, "not yet");
+        }
+
+        // Act
+        let (outcome, out, err) = sign_holds(dir.path(), iwata(), "s\ns\ns\n");
+
+        // Assert: each comment is above its field.
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert!(
+            out.contains(
+                "    ╰────────────────╯\n    // revisit at CDR\n    //\n    // once the model \
+                 lands\n    until: M0\n    // once the rig exists\n    promote: bind\n"
+            ),
+            "{out}"
+        );
+        assert!(
+            out.contains("    // the cold case\n    evidence, not imported: test cold::holds\n"),
+            "{out}"
+        );
+        assert!(
+            out.contains(
+                "    // the shipped check\n    evidence, not imported: veriq aocs.check\n"
+            ),
             "{out}"
         );
     }
