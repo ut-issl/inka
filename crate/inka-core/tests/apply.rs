@@ -89,6 +89,7 @@ fn apply(
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     review::apply(
         &reviewer,
@@ -461,6 +462,7 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
         phase: "M1",
         frontend: Frontend::ReviewArgs,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
 
     // Act: another writer adds a file to the store, and then the operation
@@ -530,6 +532,7 @@ fn send(
         },
         instant(second),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
     (response, reading)
 }
@@ -710,6 +713,7 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
         },
         instant(7),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
     assert_eq!(response, DecisionResponse::Changed);
     assert_eq!(every_content(&reading), before);
@@ -1020,6 +1024,7 @@ fn a_request_about_a_hold_that_names_a_node_or_a_hash_is_refused_before_anything
             },
             instant(2),
             inka_core::identity::Issuers::shipped(),
+            None,
         )
     };
     let stray = |field: &str| DecisionResponse::Refused {
@@ -1444,6 +1449,7 @@ fn an_acceptance_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_tha
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Serve,
             issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
         };
         review::apply(
             &reviewer,
@@ -1552,6 +1558,7 @@ fn a_request_that_states_a_side_and_no_view_hash_is_refused_and_writes_nothing()
         serde_json::from_str(request).expect("a request"),
         instant(1),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: the side would be found right, and the text was not
@@ -1581,6 +1588,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
             serde_json::from_str(request).expect("a request"),
             instant(1),
             inka_core::identity::Issuers::shipped(),
+            None,
         )
     };
     // The label is the one of the side stated: a resolved on the con side.
@@ -1673,6 +1681,7 @@ fn a_label_that_does_not_name_the_side_shown_is_refused_and_writes_nothing() {
             serde_json::from_str(request).expect("a request"),
             instant(1),
             inka_core::identity::Issuers::shipped(),
+            None,
         )
     };
 
@@ -1917,6 +1926,7 @@ fn a_defeater_is_not_written_on_a_block_the_page_showed_as_it_no_longer_reads() 
         },
         instant(1),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert
@@ -1995,6 +2005,7 @@ fn a_defeater_whose_write_failed_part_way_is_answered_with_what_it_left_and_what
         request,
         instant(1),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: the note `inka review` prints, from the same words.
@@ -2109,6 +2120,7 @@ fn a_defeater_whose_values_read_otherwise_while_it_is_written_is_not_written() {
         },
         instant(1),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: nothing is written, so no hold names the view of a text the
@@ -2208,6 +2220,7 @@ fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
         },
         instant(2),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: no record names a view whose file no longer holds it.

@@ -70,6 +70,7 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     let timestamp: Timestamp = format!("2026-12-08T10:00:{second:02}Z")
         .parse()

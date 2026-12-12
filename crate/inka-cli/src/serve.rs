@@ -57,6 +57,7 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use inka_core::identity::Device;
 use inka_core::project::version_mismatch;
 use inka_core::storage::DiskText;
 use inka_core::wire::{
@@ -202,6 +203,7 @@ fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) ->
     match crate::review::register(
         project_dir,
         &reviewer.approver,
+        reviewer.device.as_ref(),
         inka_core::record::v2::Frontend::Serve,
         &crate::review::now(),
     ) {
@@ -235,17 +237,23 @@ fn started_in_part(failed: &crate::review::StartFailed) -> Vec<String> {
         .collect()
 }
 
-/// The identity `--as` gives a recording server.
+/// The identity a recording server records under: the reviewer `--as`
+/// gives, or the certificate on the device, which also signs.
 #[derive(Debug, Clone)]
 pub struct ReviewerOptions {
     /// Who is reviewing; records append to `records/<approver>.jsonl`.
     pub approver: String,
+    /// The key and the certificate every record is signed with, whose
+    /// reviewer is `approver`; `None` writes unsigned records.
+    pub device: Option<Device>,
 }
 
 /// What a recording server holds for the length of its run.
 #[derive(Debug)]
 struct Recording {
     approver: String,
+    /// What every record is signed with, if anything.
+    device: Option<Device>,
     /// Proof a request comes from a page served for this run.
     token: String,
     /// The names this server answers to, as a `Host` header spells them.
@@ -265,6 +273,7 @@ impl Recording {
         });
         Ok(Self {
             approver: reviewer.approver.clone(),
+            device: reviewer.device.clone(),
             token,
             hosts: loopback_hosts(bound),
         })
@@ -535,6 +544,7 @@ async fn decide(State(app): State<App>, Json(request): Json<DecisionRequest>) ->
             request,
             now(),
             inka_core::identity::Issuers::shipped(),
+            recording.device.as_ref(),
         )
     })
     .await;
@@ -863,6 +873,7 @@ mod tests {
             },
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
             inka_core::identity::Issuers::shipped(),
+            None,
         );
         assert!(
             matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
@@ -926,11 +937,17 @@ mod tests {
     /// A server recording as `approver` over `project_dir`, answering to
     /// [`HOST`].
     fn recording_as(approver: &str, project_dir: &Path) -> Router {
+        recording_signed(approver, None, project_dir)
+    }
+
+    /// As [`recording_as`], signing every record with `device`.
+    fn recording_signed(approver: &str, device: Option<Device>, project_dir: &Path) -> Router {
         router(
             App {
                 project_dir: project_dir.to_path_buf(),
                 recording: Some(Arc::new(Recording {
                     approver: approver.to_owned(),
+                    device,
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(local(8080)),
                 })),
@@ -1091,6 +1108,52 @@ mod tests {
         let page: serde_json::Value =
             serde_json::from_str(&body_of(page).await).expect("the page is JSON");
         assert_eq!(page["established"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_decision_on_a_server_with_a_device_is_signed_by_it() {
+        // Arrange: iwata's device, with a certificate valid at any time.
+        let key = inka_core::identity::test_issuer::device_key(4);
+        let certificate = inka_core::identity::test_issuer::Grant {
+            reviewer: "iwata",
+            provider: inka_core::identity::Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: 0,
+            valid_before: u64::MAX,
+        }
+        .issue(
+            key.public_key(),
+            &inka_core::identity::test_issuer::current(),
+        );
+        let device = Device::new(key, certificate, inka_core::identity::Issuers::shipped(), 0)
+            .expect("the device signs");
+        let dir = project();
+        let app = recording_signed("iwata", Some(device), dir.path());
+        let hash = hash_of(app.clone(), "leaf").await;
+
+        // Act
+        let response = send(
+            app,
+            Method::POST,
+            DECISIONS_PATH,
+            &OWN_PAGE,
+            Some(&acceptance("leaf", &hash)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        let written = records(dir.path());
+        assert_eq!(written.len(), 1);
+        let record = inka_core::record::v2::Record::from_line(&written[0].to_string())
+            .expect("the line reads")
+            .verified(inka_core::identity::Issuers::shipped())
+            .expect("the line verifies");
+        assert_eq!(
+            record.signer().map(inka_core::identity::Signer::reviewer),
+            Some("iwata")
+        );
     }
 
     /// A project of format 2: a root with a supporter and a counterclaim
@@ -1345,6 +1408,7 @@ mod tests {
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
                 issuers: inka_core::identity::Issuers::shipped(),
+                device: None,
             },
             dir.path(),
             &argument,
@@ -1383,6 +1447,7 @@ mod tests {
                 dir.path(),
                 Some(&ReviewerOptions {
                     approver: "iwata".to_owned(),
+                    device: None,
                 }),
             ),
             [format!(
@@ -1430,6 +1495,7 @@ mod tests {
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
                 issuers: inka_core::identity::Issuers::shipped(),
+                device: None,
             },
             dir.path(),
             &argument,
@@ -1497,6 +1563,7 @@ mod tests {
             phase: &argument.manifest.phases.current,
             frontend: inka_core::record::v2::Frontend::ReviewArgs,
             issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
         };
         inka_core::review::apply(
             &reviewer,
@@ -1543,6 +1610,7 @@ mod tests {
             dir.path(),
             Some(&ReviewerOptions {
                 approver: "iwata".to_owned(),
+                device: None,
             }),
         );
 
@@ -1605,6 +1673,7 @@ mod tests {
         // Act: a server that records starts.
         let reviewer = ReviewerOptions {
             approver: "iwata".to_owned(),
+            device: None,
         };
         let said = defeaters_at_start(dir.path(), Some(&reviewer));
 
@@ -2013,6 +2082,7 @@ mod tests {
                 project_dir: project_dir.to_path_buf(),
                 recording: Some(Arc::new(Recording {
                     approver: "iwata".to_owned(),
+                    device: None,
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(bound),
                 })),
@@ -2073,6 +2143,7 @@ mod tests {
     fn each_run_records_under_a_token_of_its_own() {
         let reviewer = ReviewerOptions {
             approver: "iwata".to_owned(),
+            device: None,
         };
 
         let first = Recording::new(&reviewer, local(8080)).expect("a session starts");

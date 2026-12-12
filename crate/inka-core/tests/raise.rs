@@ -111,6 +111,7 @@ fn raise(
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     let written = review::apply(
         &reviewer,
@@ -138,6 +139,7 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     let written = review::apply(
         &reviewer,
@@ -512,6 +514,7 @@ fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hol
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     storage.put(source(), format!("// edited meanwhile\n{ARGUMENT}"));
     let before = everything(&storage);
@@ -552,6 +555,7 @@ fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_noth
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     let before = everything(&storage);
 
@@ -589,6 +593,7 @@ fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on()
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     let before = everything(&storage);
     // What was shown is the hash and the side together.

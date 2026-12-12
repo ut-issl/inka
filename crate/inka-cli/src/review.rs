@@ -50,7 +50,7 @@ use console::{Alignment, Style, measure_text_width, pad_str};
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::eval::BlameReason;
 use inka_core::graph::Side;
-use inka_core::identity::Issuers;
+use inka_core::identity::{Device, Issuers};
 use inka_core::local::{ChildrenContent, LocalContent};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::Frontend;
@@ -82,6 +82,10 @@ pub use walk::{StartFailed, StartStep, Uncovered, register, uncovered, unregiste
 pub struct Request {
     /// Who is reviewing; records append to `records/<approver>.jsonl`.
     pub approver: String,
+    /// The key and the certificate on this device that every record is
+    /// signed with, whose reviewer is `approver`; `None` writes unsigned
+    /// records.
+    pub device: Option<Device>,
     /// The tags the list and the walk are narrowed by: only the nodes that
     /// carry every one of them, and the holds recorded on nodes that did.
     /// The counts are not narrowed.
@@ -277,6 +281,7 @@ pub fn run(
             Action::List | Action::Interactive { .. } => Frontend::Review,
         },
         issuers: Issuers::shipped(),
+        device: request.device.as_ref(),
     };
 
     if let Action::Single { decision } = &request.action {
@@ -374,6 +379,7 @@ impl Reading {
             phase: &self.argument.manifest.phases.current,
             frontend: Frontend::Review,
             issuers: Issuers::shipped(),
+            device: request.device.as_ref(),
         }
     }
 }
@@ -1402,6 +1408,7 @@ mod tests {
     fn run_interactive_as(approver: &str, dir: &Path, answers: &[u8]) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -1598,6 +1605,7 @@ mod tests {
             .repeat(2);
         let request = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Single {
                 decision: Decision::Accept {
@@ -1653,6 +1661,7 @@ mod tests {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -1691,6 +1700,7 @@ mod tests {
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
         };
         inka_core::recording::apply(
             &reviewer,
@@ -2045,6 +2055,7 @@ fiat leaf {
         let render = |color: bool| {
             let request = Request {
                 approver: "alice".to_owned(),
+                device: None,
                 tags: Vec::new(),
                 action: Action::Interactive { all: false },
             };
@@ -2258,6 +2269,7 @@ fiat leaf {
         let dir = scenario_project();
         let request = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -2452,6 +2464,7 @@ fiat leaf {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all },
         };
@@ -2566,11 +2579,13 @@ fiat leaf {
         // register nothing.
         let list = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::List,
         };
         let single = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Single {
                 decision: Decision::Accept {
@@ -3676,6 +3691,7 @@ fiat leaf {
     ) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
             action,
         };
@@ -3914,6 +3930,7 @@ fiat leaf {
     ) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
             action: Action::Interactive { all: false },
         };
@@ -5067,6 +5084,7 @@ fiat leaf {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             action: Action::Interactive { all },
             tags: Vec::new(),
         };
@@ -5564,6 +5582,7 @@ fiat leaf {
     fn run_single(approver: &str, dir: &Path, decision: Decision) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Single { decision },
         };
@@ -6021,6 +6040,7 @@ fiat leaf {
     fn review_list(dir: &Path) -> String {
         let request = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::List,
         };
@@ -6322,6 +6342,7 @@ fiat leaf {
         let hold = hold_on(dir.path(), "leaf");
         let request = Request {
             approver: "alice".to_owned(),
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };

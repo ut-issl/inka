@@ -102,9 +102,28 @@
 
 ### 署名
 
-- コマンドラインで作ったレコードには署名がなく、`--as` で指定した名前で書く。端末にある証明書での署名
-  (`spec.md` の「本人確認」)はまだ実装していない。実装したあとは、有効な証明書を持つ端末は署名し、
-  `--as` は、証明書を持たない端末が記録するときの名前になる。
+- 端末の鍵とその証明書(`spec.md` の「本人確認」)は、inka の設定ディレクトリにある 2 つのファイルである。
+  `device_ed25519` はパスフレーズのない OpenSSH の秘密鍵、`device_ed25519-cert.pub` はその OpenSSH の
+  証明書である。ディレクトリは、Linux では `~/.config/inka/`(`$XDG_CONFIG_HOME` があれば
+  `$XDG_CONFIG_HOME/inka/`)、macOS では `~/Library/Application Support/inka/`、Windows では
+  `%APPDATA%\inka\` で、環境変数 `INKA_CONFIG_DIR` で別のディレクトリを指定できる。ファイルを置くのは
+  `inka auth` で、`inka review` と `inka serve` は読むだけである。
+- 証明書が有効なのは、隣にある鍵を証明し、inka が同梱する発行者の鍵で検証でき、証明書の形
+  (`spec.md` の「本人確認」)を満たし、端末の時計の時刻で有効期間内にあるときである。有効な証明書が
+  あるとき、`inka review` と `inka serve --as` が書くレコードはすべて、証明書のレビューする人として署名
+  される。判断、hold、release、セッションが登録や被覆のために置く hold も含む。
+  - `--as` がなければ、`inka review` は証明書のレビューする人として記録する。
+  - `--as` に証明書の名前を指定したとき(大文字小文字は問わない)は、証明書の綴りで記録する。
+  - `--as` に別の名前を指定したときは、何も読む前に拒否し、何も書かない:
+    `` error: the certificate on this device is for `iwata`; `--as sato` cannot record under another name ``。
+- 使えない証明書(期限切れ、まだ有効でない、発行者の鍵で検証できない、別の鍵の証明書、鍵にパスフレーズが
+  ある、ファイルが読めない)は、理由とともに警告し、レコードは `--as` の名前で署名なしで書く:
+  `` warning: the certificate on this device cannot sign: the certificate expired at 2026-12-08T00:00:00Z;
+  records are written unsigned, under --as; `inka auth` gets a new certificate ``。このとき `--as` がなければ
+  レビューする人がいないので、`--as` がないときの使い方のエラーで止まり、終了コードは 2 である。
+- 端末に証明書がなければ、レコードは `--as` の名前で署名なしで書き、そのことは何も言わない。
+- セッションは、レコードごとに時刻を時計から取る。時刻が証明書の有効期間の終わりを過ぎたレコード
+  (証明書より長く続いたセッション)は拒否して書かず、理由と、`inka auth` で新しい証明書を得られることを示す。
 
 ## 対話的なレビュー
 

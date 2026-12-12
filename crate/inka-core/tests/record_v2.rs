@@ -1772,6 +1772,7 @@ fn a_decision_from_the_served_page_is_a_v2_record_that_names_that_front_end() {
         },
         "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: under `records/`, with its view stored, and counted on the
@@ -1849,6 +1850,7 @@ fn accept_from_the_page_as(
         },
         "2026-12-07T08:30:00Z".parse().expect("a valid timestamp"),
         inka_core::identity::Issuers::shipped(),
+        None,
     )
 }
 
@@ -1995,6 +1997,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
         },
         "2026-12-07T08:31:00Z".parse().expect("a valid timestamp"),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
     assert!(matches!(declined, DecisionResponse::Recorded { .. }));
     let review_of = |reviewer: &str, id: &str| review_on(dir.path(), reviewer, id);
@@ -2027,6 +2030,7 @@ fn a_session_under_another_spelling_of_the_name_is_shown_its_own_judgements_as_i
         },
         "2026-12-07T08:32:00Z".parse().expect("a valid timestamp"),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
     assert!(matches!(abstained, DecisionResponse::Recorded { .. }));
 
@@ -2540,6 +2544,7 @@ fn accept_leaf_after(
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     meanwhile();
     inka_core::recording::apply(

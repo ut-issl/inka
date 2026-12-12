@@ -6,6 +6,8 @@
 use std::fs;
 
 use inka_core::graph::Side;
+use inka_core::identity::test_issuer::{self, Grant};
+use inka_core::identity::{Device, Issuers, Provider, SignatureError};
 use inka_core::record::v2::{Frontend, Label, Record};
 use inka_core::recording::{self, Expected, HoldInForce, Operation, Refusal};
 use inka_core::records::VIEWS_DIR;
@@ -1118,6 +1120,7 @@ fn apply_through<S: inka_core::storage::Storage>(
         phase: "M1",
         frontend: Frontend::Serve,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     inka_core::recording::apply(
         &reviewer,
@@ -1667,6 +1670,7 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
         phase: "M1",
         frontend: Frontend::ReviewArgs,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     let from_review = recording::apply(
         &reviewer,
@@ -1692,6 +1696,7 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
         },
         "2026-12-08T00:00:00Z".parse().expect("a valid timestamp"),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: the same rule refuses both, in the same words, and neither
@@ -1708,4 +1713,110 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
         }
     );
     assert_eq!(store(&project), before);
+}
+
+// --- Signed with the key on the device ---------------------------------------
+
+/// The device of `iwata`, whose certificate from the current test issuer is
+/// valid on 2026-12-07, the day [`Project`] records on.
+fn iwata_s_device() -> Device {
+    let key = test_issuer::device_key(3);
+    let certificate = Grant {
+        reviewer: "iwata",
+        provider: Provider::GitHub,
+        account: "1001",
+        display_name: "Iwata Satoru",
+        // 2026-12-07T00:00:00Z up to 2026-12-08T00:00:00Z.
+        valid_after: 1_796_601_600,
+        valid_before: 1_796_688_000,
+    }
+    .issue(key.public_key(), &test_issuer::current());
+    Device::new(key, certificate, Issuers::shipped(), 1_796_601_600).expect("the device signs")
+}
+
+#[test]
+fn every_record_a_reviewer_with_a_device_writes_is_signed_by_it_and_verifies() {
+    // Arrange
+    let mut project = Project::new(&argument());
+    let device = iwata_s_device();
+
+    // Act: a hold and an acceptance.
+    let holds = project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            hold("leaf", Some("why so")),
+            at("2026-12-07T08:30:00Z"),
+        )
+        .expect("the holds record");
+    let accept = project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            acceptance("answer", None),
+            at("2026-12-07T08:31:00Z"),
+        )
+        .expect("the acceptance records");
+
+    // Assert: each is signed as written, and verifies as read back.
+    for record in holds.iter().chain(&accept) {
+        let signer = record.signer().expect("the record is signed");
+        assert!(signer.same_reviewer(device.signer()));
+    }
+    let read = project.records();
+    assert_eq!(read.len(), holds.len() + accept.len());
+    assert!(read.iter().all(|record| {
+        record
+            .signer()
+            .is_some_and(|signer| signer.same_reviewer(device.signer()))
+    }));
+}
+
+#[test]
+fn a_device_signs_only_under_its_reviewer_and_within_its_validity() {
+    let mut project = Project::new(&argument());
+    let device = iwata_s_device();
+
+    // Another name than the certificate's.
+    let error = project
+        .apply_signed(
+            "sato",
+            Some(&device),
+            acceptance("leaf", None),
+            at("2026-12-07T08:30:00Z"),
+        )
+        .expect_err("another reviewer is refused");
+    assert!(
+        matches!(
+            error,
+            DecideError::Signature(SignatureError::AnotherReviewer { .. })
+        ),
+        "{error}"
+    );
+
+    // An instant after the certificate expired: a session that outlived
+    // it.
+    let error = project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            acceptance("leaf", None),
+            at("2026-12-08T00:00:00Z"),
+        )
+        .expect_err("an expired certificate is refused");
+    assert!(
+        matches!(
+            error,
+            DecideError::Signature(SignatureError::OutsideValidity { .. })
+        ),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("`inka auth` gets a new certificate")
+    );
+
+    // Nothing was written.
+    assert_eq!(project.records().len(), 0);
 }

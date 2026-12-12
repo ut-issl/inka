@@ -130,6 +130,7 @@ fn accept_leaf_after<S: Storage>(
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
 
     meanwhile(&argument);
@@ -819,6 +820,7 @@ fn a_decision_from_a_page_is_recorded_through_the_storage_it_is_given() {
         request,
         now(),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert
@@ -851,6 +853,7 @@ fn a_decision_from_a_page_answers_changed_when_the_project_is_edited_after_its_h
         request,
         now(),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: the page is told to read the project again.
@@ -882,6 +885,7 @@ fn a_decision_from_a_page_answers_changed_when_another_approver_s_file_gains_a_l
         request,
         now(),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: the page is told to read the project again.
@@ -905,6 +909,7 @@ fn a_decision_from_a_page_is_refused_while_another_approver_s_file_does_not_read
         request,
         now(),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert
@@ -965,6 +970,7 @@ fn a_decision_from_a_page_answers_failed_when_the_storage_stays_locked() {
         request,
         now(),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: nothing on the page is out of date, so it is not `changed`.
@@ -1053,6 +1059,7 @@ fn a_decision_from_a_page_answers_changed_when_a_record_is_written_through_its_o
         request,
         now(),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: the record the check did not see stops the decision.
@@ -1082,6 +1089,7 @@ fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded(
         request,
         now(),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
     let second = wire::decide_with(
         &storage,
@@ -1090,6 +1098,7 @@ fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded(
         again,
         now(),
         inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert

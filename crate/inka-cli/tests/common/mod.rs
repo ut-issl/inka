@@ -68,3 +68,48 @@ pub fn with_forward_slashes(output: &str) -> String {
 pub fn with_native_separators(expected: &str) -> String {
     expected.replace('/', std::path::MAIN_SEPARATOR_STR)
 }
+
+/// A configuration directory holding a device key and its certificate for
+/// `reviewer` from the current test issuer, valid from `valid_after` up to
+/// `valid_before` (Unix seconds), as `inka auth` leaves them: the
+/// certificate with a comment, on a line of its own.
+#[allow(dead_code)]
+pub fn device(reviewer: &str, valid_after: u64, valid_before: u64) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a temp dir creates");
+    let key = inka_core::identity::test_issuer::device_key(5);
+    let mut certificate = inka_core::identity::test_issuer::Grant {
+        reviewer,
+        provider: inka_core::identity::Provider::GitHub,
+        account: "1001",
+        display_name: reviewer,
+        valid_after,
+        valid_before,
+    }
+    .issue(
+        key.public_key(),
+        &inka_core::identity::test_issuer::current(),
+    );
+    certificate.set_comment(format!("{reviewer}@laptop").as_str());
+    std::fs::write(
+        dir.path().join("device_ed25519"),
+        key.to_openssh(ssh_key::LineEnding::LF)
+            .expect("the key writes")
+            .as_bytes(),
+    )
+    .expect("the key file writes");
+    std::fs::write(
+        dir.path().join("device_ed25519-cert.pub"),
+        format!(
+            "{}\n",
+            certificate.to_openssh().expect("the certificate writes")
+        ),
+    )
+    .expect("the certificate file writes");
+    dir
+}
+
+/// A device of `reviewer` whose certificate is valid at any time.
+#[allow(dead_code)]
+pub fn valid_device(reviewer: &str) -> tempfile::TempDir {
+    device(reviewer, 0, u64::MAX)
+}

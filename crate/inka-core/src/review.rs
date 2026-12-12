@@ -53,7 +53,7 @@ use crate::eval::{
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash};
-use crate::identity::Issuers;
+use crate::identity::{Device, Issuers, SignError, SignatureError};
 use crate::manifest::{Format, PhasesSection};
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Timestamp};
@@ -879,6 +879,11 @@ pub struct Reviewer<'a, S = WorkingTree> {
     pub frontend: Frontend,
     /// The issuer keys the signed records of the store are verified under.
     pub issuers: &'a Issuers,
+    /// The key and the certificate every record written is signed with, or
+    /// `None` to write them unsigned. A signed record is written only if it
+    /// verifies under `issuers`, so `approver` must be the certificate's
+    /// reviewer and the instant of the decision within its validity.
+    pub device: Option<&'a Device>,
 }
 
 impl<S> Clone for Reviewer<'_, S> {
@@ -939,6 +944,16 @@ pub enum DecideError {
     NoSide { id: String },
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The record could not be signed with the key on the device.
+    #[error("the record cannot be signed: {0}")]
+    Sign(#[from] SignError),
+    /// The record signed with the key on the device does not verify: the
+    /// certificate expired since the session started, say.
+    #[error(
+        "the record signed with the certificate on this device does not verify: {0}; \
+         `inka auth` gets a new certificate"
+    )]
+    Signature(#[from] SignatureError),
 }
 
 /// The words of a reason a target is blocked for, as every front end says

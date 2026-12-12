@@ -27,7 +27,7 @@ use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
 use crate::hash::{StoredEntry, StoredView, ViewHash};
-use crate::identity::Issuers;
+use crate::identity::{Device, Issuers};
 use crate::lines::LineDifference;
 use crate::local::LocalContent;
 use crate::record::Timestamp;
@@ -769,7 +769,9 @@ pub enum DecisionResponse {
 /// to the request is ut-issl/inka#446.
 ///
 /// `approver` and `timestamp` are the caller's: a request cannot name them.
-/// The signed records of the store are verified under `issuers`.
+/// The signed records of the store are verified under `issuers`. The record
+/// is signed with `device` when one is given, whose reviewer is then
+/// `approver`, and is unsigned otherwise.
 #[must_use]
 pub fn decide(
     project_dir: &Path,
@@ -777,9 +779,18 @@ pub fn decide(
     request: DecisionRequest,
     timestamp: Timestamp,
     issuers: &Issuers,
+    device: Option<&Device>,
 ) -> DecisionResponse {
     let storage = WorkingTree::new(project_dir);
-    decide_with(&storage, project_dir, approver, request, timestamp, issuers)
+    decide_with(
+        &storage,
+        project_dir,
+        approver,
+        request,
+        timestamp,
+        issuers,
+        device,
+    )
 }
 
 /// [`decide`] on a project kept in `storage` instead of the working tree.
@@ -804,6 +815,7 @@ pub fn decide_with<S: Storage>(
     request: DecisionRequest,
     timestamp: Timestamp,
     issuers: &Issuers,
+    device: Option<&Device>,
 ) -> DecisionResponse {
     let refused = |message: String| DecisionResponse::Refused {
         message,
@@ -845,6 +857,7 @@ pub fn decide_with<S: Storage>(
         // The one front end that records through this function.
         frontend: Frontend::Serve,
         issuers,
+        device,
     };
     match review::apply(
         &reviewer,
@@ -1574,6 +1587,7 @@ mod tests {
             phase: "M1",
             frontend: crate::record::v2::Frontend::Serve,
             issuers: crate::identity::Issuers::shipped(),
+            device: None,
         };
         for target in targets {
             record(
@@ -1687,6 +1701,7 @@ mod tests {
                 phase: "M1",
                 frontend: crate::record::v2::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
+                device: None,
             },
             &argument.view,
             &argument.evidence,
@@ -1817,6 +1832,7 @@ mod tests {
                 phase: "M1",
                 frontend: crate::record::v2::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
+                device: None,
             },
             &argument.view,
             &argument.evidence,
@@ -2201,6 +2217,7 @@ mod tests {
             request("lonely", &shown, DecisionData::Accept { comment: None }),
             stamp(),
             crate::identity::Issuers::shipped(),
+            None,
         );
 
         // Assert: the answer names the one record written.
@@ -2240,6 +2257,7 @@ mod tests {
             request("lonely", &shown, DecisionData::Accept { comment: None }),
             stamp(),
             crate::identity::Issuers::shipped(),
+            None,
         );
 
         // Assert
@@ -2259,6 +2277,7 @@ mod tests {
             request,
             stamp(),
             crate::identity::Issuers::shipped(),
+            None,
         ) {
             DecisionResponse::Refused { message, .. } => message,
             other => panic!("expected a refusal, got {other:?}"),

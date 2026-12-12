@@ -120,6 +120,7 @@ impl Project {
             phase: "M1",
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
         };
         recording::apply(
             &reviewer,
@@ -2294,6 +2295,7 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
             phase: "M1",
             frontend: Frontend::Serve,
             issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
         };
         recording::apply(
             &reviewer,

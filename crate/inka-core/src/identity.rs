@@ -296,32 +296,9 @@ pub fn verify(record: &Record, issuers: &Issuers) -> Result<Option<Signer>, Sign
     if !certificate.comment().is_empty() {
         return Err(SignatureError::CertificateComment);
     }
-    if certificate.algorithm() != Algorithm::Ed25519 {
-        return Err(SignatureError::NotEd25519(
-            certificate.algorithm().as_str().to_owned(),
-        ));
-    }
-    if certificate.cert_type() != CertType::User {
-        return Err(SignatureError::NotUserCertificate);
-    }
-    if let Some(option) = certificate.critical_options().keys().next() {
-        return Err(SignatureError::UnknownCriticalOption(option.clone()));
-    }
-
-    // The issuer first: what a certificate says counts for nothing unless an
-    // issuer said it. `validate_at` also holds the instant it is given
-    // against the validity, which `valid after` itself always passes when
-    // the validity is not empty; the record's own timestamp is checked
-    // next, on its own, so each failure says which it is.
+    issued(&certificate, issuers)?;
     let valid_after = certificate.valid_after();
     let valid_before = certificate.valid_before();
-    if valid_after < valid_before
-        && certificate
-            .validate_at(valid_after, &issuers.fingerprints())
-            .is_err()
-    {
-        return Err(SignatureError::UntrustedCertificate);
-    }
     // A record's timestamp need not be one jiff reads: it may have more
     // digits of a second than jiff keeps, or lie past jiff's last instant.
     // Such a record is unsigned or refused here, never placed in a validity.
@@ -367,6 +344,37 @@ pub fn verify(record: &Record, issuers: &Issuers) -> Result<Option<Signer>, Sign
         .verify(NAMESPACE, &record.canonical_bytes(), &sig)
         .map_err(|_| SignatureError::Mismatch)?;
     Ok(Some(signer))
+}
+
+/// Holds `certificate` to the form of a certificate inka signs under — a
+/// user certificate of an ed25519 key with no critical option — and to an
+/// issuer of `issuers`.
+fn issued(certificate: &Certificate, issuers: &Issuers) -> Result<(), SignatureError> {
+    if certificate.algorithm() != Algorithm::Ed25519 {
+        return Err(SignatureError::NotEd25519(
+            certificate.algorithm().as_str().to_owned(),
+        ));
+    }
+    if certificate.cert_type() != CertType::User {
+        return Err(SignatureError::NotUserCertificate);
+    }
+    if let Some(option) = certificate.critical_options().keys().next() {
+        return Err(SignatureError::UnknownCriticalOption(option.clone()));
+    }
+    // The issuer first: what a certificate says counts for nothing unless an
+    // issuer said it. `validate_at` also holds the instant it is given
+    // against the validity, which `valid after` itself always passes when
+    // the validity is not empty; the instant a certificate is used at is
+    // checked apart, so each failure says which it is.
+    let valid_after = certificate.valid_after();
+    if valid_after < certificate.valid_before()
+        && certificate
+            .validate_at(valid_after, &issuers.fingerprints())
+            .is_err()
+    {
+        return Err(SignatureError::UntrustedCertificate);
+    }
+    Ok(())
 }
 
 /// Who the certificate says signed a record under the name `approver`.
@@ -492,6 +500,113 @@ pub fn sign(
         }),
         ..fields
     })?)
+}
+
+/// The key on a device and its certificate, found fit to sign records at an
+/// instant: what `inka review` and `inka serve` sign with.
+///
+/// The certificate's principal is the reviewer every record it signs is
+/// written under.
+#[derive(Clone)]
+pub struct Device {
+    key: PrivateKey,
+    certificate: Certificate,
+    signer: Signer,
+}
+
+/// Why the key and the certificate on a device do not sign records.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum DeviceError {
+    #[error("the key is protected by a passphrase, which inka does not ask for")]
+    Encrypted,
+    #[error("the key is not an ed25519 key")]
+    NotEd25519,
+    #[error("the certificate is for another key than the one on this device")]
+    AnotherKey,
+    #[error("the certificate expired at {0}")]
+    Expired(String),
+    #[error("the certificate is not valid until {0}")]
+    NotYetValid(String),
+    #[error(transparent)]
+    Certificate(SignatureError),
+}
+
+impl Device {
+    /// The device that signs with `key` under `certificate`, when the
+    /// certificate certifies `key`, verifies under `issuers`, is valid at
+    /// `now` (Unix seconds) and has the form a record's certificate has.
+    ///
+    /// `now` is the caller's: what writes a record reads the clock, and
+    /// what verifies one never does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`DeviceError`] found: about the key, then about
+    /// the certificate's issuer and form, then about its validity.
+    pub fn new(
+        key: PrivateKey,
+        certificate: Certificate,
+        issuers: &Issuers,
+        now: u64,
+    ) -> Result<Self, DeviceError> {
+        if key.is_encrypted() {
+            return Err(DeviceError::Encrypted);
+        }
+        if key.algorithm() != Algorithm::Ed25519 {
+            return Err(DeviceError::NotEd25519);
+        }
+        if certificate.public_key() != key.public_key().key_data() {
+            return Err(DeviceError::AnotherKey);
+        }
+        issued(&certificate, issuers).map_err(DeviceError::Certificate)?;
+        let reviewer = match certificate.valid_principals() {
+            [reviewer] => reviewer.clone(),
+            principals => {
+                return Err(DeviceError::Certificate(SignatureError::Principals(
+                    principals.len(),
+                )));
+            }
+        };
+        let signer = signer(&certificate, &reviewer).map_err(DeviceError::Certificate)?;
+        if now < certificate.valid_after() {
+            return Err(DeviceError::NotYetValid(unix_time(
+                certificate.valid_after(),
+            )));
+        }
+        if now >= certificate.valid_before() {
+            return Err(DeviceError::Expired(unix_time(certificate.valid_before())));
+        }
+        Ok(Self {
+            key,
+            certificate,
+            signer,
+        })
+    }
+
+    /// Who the certificate says signs: its principal is the reviewer.
+    #[must_use]
+    pub fn signer(&self) -> &Signer {
+        &self.signer
+    }
+
+    /// Signs the record `fields` describe, as [`sign`] does.
+    ///
+    /// # Errors
+    ///
+    /// As [`sign`].
+    pub fn sign(&self, fields: RecordFields) -> Result<Record, SignError> {
+        sign(fields, &self.key, &self.certificate)
+    }
+}
+
+/// The private key is left out.
+impl fmt::Debug for Device {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Device")
+            .field("key", &self.key.fingerprint(HashAlg::Sha256))
+            .field("signer", &self.signer)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Issuer keys and certificates for tests, which no released inka trusts.
@@ -632,8 +747,8 @@ mod tests {
 
     use super::test_issuer::{self, Grant, device_key};
     use super::{
-        DISPLAY_NAME_EXTENSION, Issuers, NAMESPACE, Provider, SHIPPED, SignError, SignatureError,
-        sign, verify,
+        DISPLAY_NAME_EXTENSION, Device, DeviceError, Issuers, NAMESPACE, Provider, SHIPPED,
+        SignError, SignatureError, sign, verify,
     };
     use crate::graph::Side;
     use crate::record::Target;
@@ -1250,5 +1365,108 @@ mod tests {
             reviewer: "yamada",
             ..grant()
         })));
+    }
+    /// An ed25519 key protected by the passphrase `test passphrase`, as
+    /// `ssh-keygen -N` writes one: inka cannot decrypt it.
+    const ENCRYPTED_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABAWn+DdJ9
+duL6QXbciW/O/sAAAAGAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAIIXdN7ucv0T3F2T3
+6h2kg1xq4mIBLT+ZhE3nwDadfmrbAAAAkAitxNGVUkV78DyVWhEyDQSxN0u3oBojqr6CUB
+IrKaDYnGSesE5RmWI1xTTaqM3j341sbXPzPcBm8yjvm943SIWsa3ZrLMPh4Uu/BQNAAbAl
+jr68SJkW0Pza69Y6p3s7g7+Ti4D5Y3UOriwlwRGg1V6hmSjTd5DWltbfP9bI9hvq2GHAf0
+prfe5UX62t15usWg==
+-----END OPENSSH PRIVATE KEY-----
+";
+
+    /// The device of [`key`] under `certificate`, at [`AT`].
+    fn device_under(certificate: Certificate) -> Result<Device, DeviceError> {
+        Device::new(key(), certificate, &test_issuer::issuers(), AT)
+    }
+
+    #[test]
+    fn a_device_with_a_valid_certificate_signs_as_its_reviewer_what_then_verifies() {
+        // Arrange
+        let certificate = grant().issue(key().public_key(), &test_issuer::current());
+
+        // Act
+        let device = device_under(certificate).expect("the device signs");
+        let record = device.sign(fields()).expect("the record signs");
+
+        // Assert
+        assert_eq!(device.signer().reviewer(), "iwata");
+        assert_eq!(device.signer().account(), "1001");
+        let signer = verify(&record, &test_issuer::issuers())
+            .expect("the record verifies")
+            .expect("the record is signed");
+        assert!(signer.same_reviewer(device.signer()));
+        // The private key is not printed.
+        assert!(!format!("{device:?}").contains("PRIVATE"));
+    }
+
+    #[test]
+    fn a_certificate_valid_from_valid_after_up_to_valid_before_signs_only_then() {
+        let certificate = || grant().issue(key().public_key(), &test_issuer::current());
+        let at = |now: u64| Device::new(key(), certificate(), &test_issuer::issuers(), now);
+        assert!(at(AT - 86_400).is_ok());
+        assert!(at(AT + 86_399).is_ok());
+        assert_eq!(
+            at(AT - 86_401).map(|_| ()),
+            Err(DeviceError::NotYetValid("2026-12-06T08:30:00Z".to_owned()))
+        );
+        assert_eq!(
+            at(AT + 86_400).map(|_| ()),
+            Err(DeviceError::Expired("2026-12-08T08:30:00Z".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_certificate_that_does_not_fit_the_key_or_does_not_verify_does_not_sign() {
+        // Another key's certificate.
+        let another = grant().issue(device_key(2).public_key(), &test_issuer::current());
+        assert_eq!(
+            device_under(another).map(|_| ()),
+            Err(DeviceError::AnotherKey)
+        );
+        // An issuer inka does not trust.
+        let untrusted = grant().issue(key().public_key(), &device_key(9));
+        assert_eq!(
+            device_under(untrusted).map(|_| ()),
+            Err(DeviceError::Certificate(
+                SignatureError::UntrustedCertificate
+            ))
+        );
+        // Two reviewers.
+        let mut two = grant().builder(key().public_key());
+        two.valid_principal("yamada").expect("a principal");
+        let two = two.sign(&test_issuer::current()).expect("signs");
+        assert_eq!(
+            device_under(two).map(|_| ()),
+            Err(DeviceError::Certificate(SignatureError::Principals(2)))
+        );
+        // A key id that is not an account.
+        let mut builder = bare_builder();
+        builder
+            .cert_type(CertType::User)
+            .and_then(|builder| builder.key_id("iwata"))
+            .and_then(|builder| builder.valid_principal("iwata"))
+            .and_then(|builder| builder.extension(DISPLAY_NAME_EXTENSION, "Iwata"))
+            .expect("the fields");
+        let certificate = builder.sign(&test_issuer::current()).expect("signs");
+        assert_eq!(
+            device_under(certificate).map(|_| ()),
+            Err(DeviceError::Certificate(SignatureError::InvalidKeyId(
+                "iwata".to_owned()
+            )))
+        );
+    }
+
+    #[test]
+    fn a_key_with_a_passphrase_does_not_sign() {
+        let key = PrivateKey::from_openssh(ENCRYPTED_KEY).expect("an encrypted key reads");
+        let certificate = grant().issue(key.public_key(), &test_issuer::current());
+        assert_eq!(
+            Device::new(key, certificate, &test_issuer::issuers(), AT).map(|_| ()),
+            Err(DeviceError::Encrypted)
+        );
     }
 }
