@@ -1,10 +1,10 @@
 // Branch 1: iterative development works (concept §3, §11).
-// "Every edit demands re-approval from exactly those whose interface changed —
+// "Every edit demands acceptance anew from exactly those whose interface changed —
 //  no more, no less."
 
 structure edit_cost_proportional {
     ```
-    For any text edit, the set of approvals that must be renewed coincides exactly with the range whose interface (local view) the edit changed
+    For any text edit, the set of acceptances that must be renewed coincides exactly with the range whose interface (local view) the edit changed
     ```
     supporters:
         invalidation_exact,
@@ -13,21 +13,28 @@ structure edit_cost_proportional {
 
 structure invalidation_exact {
     ```
-    Editing a description invalidates only the node's own approvals and the structure approvals of all its direct parents
+    Editing a description invalidates only the node's own acceptances and the acceptances of every node that lists it
     ```
     supporters:
         local_view_binding,
+        hold_survives_edits,
         local_view_hash_sound,
         hash_vectors_replay
 }
 
 fiat local_view_binding {
     ```
-    Every approval record is bound solely to a hash computed from the target's local view (its own description and those of its direct children) and does not depend on anything at grandchild depth or below
+    Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper
     ```
-    // bind to the scenario test: approve, edit a grandchild, stays fresh
+    // bind to the scenario test: accept, edit a supporter of a supporter, stays fresh
     until: M3
     promote: bind
+}
+
+fiat hold_survives_edits {
+    ```
+    A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection
+    ```
 }
 
 fiat local_view_hash_sound {
@@ -51,7 +58,7 @@ bind hash_vectors_replay {
 
 structure surface_edits_free {
     ```
-    Renaming IDs and reordering child references never invalidate any approval
+    Renaming IDs and reordering list entries never invalidate any acceptance
     ```
     supporters:
         local_view_hash_sound,
@@ -60,6 +67,6 @@ structure surface_edits_free {
 
 fiat id_not_in_contract {
     ```
-    IDs and tags are not part of the contract: what an approver judged is the content, not its name
+    IDs and tags are not part of the contract: what a reviewer judged is the content, not its name
     ```
 }

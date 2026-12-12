@@ -1,5 +1,4 @@
-//! Core library for inka: structured argumentation with accountable approvals.
-pub mod approvals;
+//! Core library for inka: structured argumentation with accountable acceptances.
 pub mod argument;
 pub mod ast;
 mod attach;
@@ -12,7 +11,9 @@ pub mod format;
 pub mod graph;
 pub mod hash;
 pub mod history;
+pub mod identity;
 pub mod interpolate;
+pub mod judge;
 pub mod lexer;
 pub mod lines;
 pub mod local;
@@ -25,6 +26,8 @@ pub mod recording;
 pub mod records;
 pub mod review;
 pub mod shell;
+pub mod sign_again;
+pub mod signed;
 pub mod source;
 pub mod storage;
 pub mod values;

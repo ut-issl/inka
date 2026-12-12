@@ -36,7 +36,7 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 
 - **bind description vs. statement duplication.** The description (human-side
   contract) tends to restate what the evidence claims. By design both are
-  presented at approval; recorded as a writing-experience observation to watch.
+  presented at review; recorded as a writing-experience observation to watch.
 - **veriq contract-hash scope.** How much of a Python function's context enters
   its contract hash. Settled by the veriq integration.
 - **Environment-node granularity.** External libraries are currently imagined
@@ -63,8 +63,8 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   reserved extension point, adopted if certification demands it.
 - **The form of a certificate.** An OpenSSH certificate is the leading
   option. Also undecided: the spelling of the four `frontend` values, where the
-  issuer's public log lives and how it is read, and the names of the commands
-  that sign a hold again and that check records before a shared branch.
+  issuer's public log lives and how it is read, and the name of the command
+  that checks records before a shared branch.
 - **Login with Google.** Login with GitHub was tried from a terminal and from
   a phone's browser. Login with Google has been tried from neither, and the
   issuer itself — issuing, the log, stopping a key — has not been built.
@@ -83,6 +83,6 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   which repository and branch to open is undecided.
 - **LLM-lint override UX.** A human override with a logged reason exists as a
   concept; its concrete interface is undecided.
-- **Large assumption sets at approval time.** How to present a large aggregated
-  assumption set in the approval UI (grouping, diff-only views) — build the
+- **Large assumption sets at review time.** How to present a large aggregated
+  assumption set in the review UI (grouping, diff-only views) — build the
   naive version first and decide from use.

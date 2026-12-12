@@ -15,7 +15,7 @@
 //!
 //! Every decision binds to the hash that was on screen and is recorded only
 //! if the project still reads as it did when that target was shown, so an
-//! edit made elsewhere while a session runs cannot be approved unseen. An
+//! edit made elsewhere while a session runs cannot be accepted unseen. An
 //! interactive session does not hold one reading of the project for its
 //! whole life: each decision is conditional on a reading taken for it. When
 //! the project has changed under a target that is on screen, nothing is
@@ -24,7 +24,7 @@
 //! that failed — does not stop the next.
 //!
 //! Standard output is styled through the `console` crate. A hue means one of
-//! three things: the review state (unapproved, stale, approved by others,
+//! three things: the review state (not accepted, stale, accepted by others,
 //! declined, blocked), the
 //! status `inka eval` gives a child (established, blamed, not established)
 //! or, in blue, a block id. The state is always spelled out too, so the
@@ -33,29 +33,31 @@
 //! record. Descriptions are wrapped to the terminal by `textwrap`, and the
 //! guides that hang the children under `children:` are drawn by `termtree`.
 //!
-//! A target is the local view its approval binds to, and one thing more: the
+//! A target is the local view its acceptance binds to, and one thing more: the
 //! frame of each direct child says where that child stands — its status, and
 //! when it is blamed, why. The queue offers a parent whatever state its
 //! children are in, and a child that is blocked never comes up in the walk at
 //! all; without this a reviewer could not tell why a parent turned up before
 //! the claims under it. The status is not part of the local view and no
-//! approval binds to it.
+//! acceptance binds to it.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use console::{Alignment, Style, measure_text_width, pad_str};
-use inka_core::approvals::StoreError;
 use inka_core::argument::{Argument, load_argument_with};
+use inka_core::counting::Reviewing;
 use inka_core::eval::BlameReason;
 use inka_core::graph::Side;
+use inka_core::identity::{Device, Issuers};
+use inka_core::judge::{self, Judge};
 use inka_core::local::{ChildrenContent, LocalContent};
-use inka_core::manifest::Format;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::Frontend;
-use inka_core::recording::Refusal;
+use inka_core::records::StoreError;
+
 use inka_core::records;
 use inka_core::review::{
     self as core_review, BlockedReason, DecideError, PageData, QueueItem, QueueState, ReviewQueue,
@@ -71,19 +73,22 @@ use crate::check::Outcome;
 use crate::load::load_project_view_with;
 use crate::render::render;
 
+mod sign;
 mod single;
 mod walk;
 
 pub use single::Decision;
-pub use walk::{register, unregistered};
+pub use walk::{StartFailed, StartStep, Uncovered, register, uncovered, unregistered};
 
 /// What one `inka review` invocation was asked to do.
 #[derive(Debug)]
 pub struct Request {
-    /// Who is reviewing; records append to `approvals/<approver>.jsonl`.
+    /// Who is reviewing; records append to `records/<approver>.jsonl`.
     pub approver: String,
-    /// The key id records name; the approver name when not given.
-    pub key_id: Option<String>,
+    /// The key and the certificate on this device that every record is
+    /// signed with, whose reviewer is `approver`; `None` writes unsigned
+    /// records.
+    pub device: Option<Device>,
     /// The tags the list and the walk are narrowed by: only the nodes that
     /// carry every one of them, and the holds recorded on nodes that did.
     /// The counts are not narrowed.
@@ -92,7 +97,18 @@ pub struct Request {
     pub action: Action,
 }
 
-/// The three forms of the command.
+impl Request {
+    /// Who the session is: the certificate's reviewer when it signs, the
+    /// name it was given otherwise.
+    fn reviewing(&self) -> Reviewing<'_> {
+        match &self.device {
+            Some(device) => Reviewing::signed(device.signer()),
+            None => Reviewing::unsigned(&self.approver),
+        }
+    }
+}
+
+/// The forms of the command.
 #[derive(Debug)]
 pub enum Action {
     /// Show the queue and exit.
@@ -105,9 +121,12 @@ pub enum Action {
     /// Walk the queue one target at a time.
     Interactive {
         /// Walk every target, those the reviewer has judged among them:
-        /// `--all`, which only a project of format 2 takes.
+        /// `--all`.
         all: bool,
     },
+    /// Offer each unsigned hold to be signed again, one at a time:
+    /// `--sign-holds`.
+    SignHolds,
 }
 
 /// The command's connection to the terminal, injected so tests can drive the
@@ -165,10 +184,10 @@ impl Screen {
     /// The hue of a review state.
     fn group(self, group: Group) -> Style {
         self.styled(match group {
-            Group::Unapproved => Style::new().yellow(),
-            Group::Stale => Style::new().magenta(),
-            Group::ApprovedByOthers => Style::new().green(),
-            Group::Declined | Group::OnHold => Style::new().red(),
+            Group::NotAccepted => Style::new().yellow(),
+            Group::ChangedSinceAccepted => Style::new().magenta(),
+            Group::AcceptedByOthers => Style::new().green(),
+            Group::OnHold => Style::new().red(),
             Group::Blocked => Style::new().dim(),
         })
     }
@@ -191,13 +210,6 @@ impl Screen {
         })
     }
 
-    fn label(self, label: ReviewLabel) -> Style {
-        self.styled(match label {
-            ReviewLabel::Approve => Style::new().green(),
-            ReviewLabel::Decline => Style::new().red(),
-        })
-    }
-
     /// A target as `mode:id`, the mode receding behind the id.
     fn target(self, mode: Mode, id: &str) -> String {
         format!(
@@ -211,10 +223,9 @@ impl Screen {
 /// The review states the output groups and colours by.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
-    Unapproved,
-    Stale,
-    ApprovedByOthers,
-    Declined,
+    NotAccepted,
+    ChangedSinceAccepted,
+    AcceptedByOthers,
     OnHold,
     Blocked,
 }
@@ -222,41 +233,31 @@ enum Group {
 impl Group {
     const fn of(state: &QueueState) -> Self {
         match state {
-            QueueState::Missing => Group::Unapproved,
-            QueueState::Stale { .. } => Group::Stale,
-            QueueState::ApprovedByOthers { .. } => Group::ApprovedByOthers,
-            QueueState::Declined { .. } => Group::Declined,
+            QueueState::NotAccepted => Group::NotAccepted,
+            QueueState::ChangedSinceAccepted { .. } => Group::ChangedSinceAccepted,
+            QueueState::AcceptedByOthers { .. } => Group::AcceptedByOthers,
             QueueState::OnHold { .. } => Group::OnHold,
         }
     }
 
-    /// The state as a target's header spells it, in a project of `format`:
-    /// an approval of an earlier text is stale in format 1, and changed
-    /// since accepted in format 2, as `web-ui.md` names it.
-    const fn name(self, format: Format) -> &'static str {
+    /// The state as a target's header spells it: an acceptance of an earlier
+    /// text is changed since accepted, as `web-ui.md` names it.
+    const fn name(self) -> &'static str {
         match self {
-            Group::Unapproved => "unapproved",
-            Group::Stale => match format {
-                Format::V1 => "stale",
-                Format::V2 => "changed since accepted",
-            },
-            Group::ApprovedByOthers => "approved by others",
-            Group::Declined => "declined",
+            Group::NotAccepted => "not accepted",
+            Group::ChangedSinceAccepted => "changed since accepted",
+            Group::AcceptedByOthers => "accepted by others",
             Group::OnHold => "on hold",
             Group::Blocked => "blocked",
         }
     }
 
-    /// The state as a section heading spells it, in a project of `format`.
-    const fn heading(self, format: Format) -> &'static str {
+    /// The state as a section heading spells it.
+    const fn heading(self) -> &'static str {
         match self {
-            Group::Unapproved => "Unapproved",
-            Group::Stale => match format {
-                Format::V1 => "Stale",
-                Format::V2 => "Changed since accepted",
-            },
-            Group::ApprovedByOthers => "Approved by others",
-            Group::Declined => "Declined",
+            Group::NotAccepted => "Not accepted",
+            Group::ChangedSinceAccepted => "Changed since accepted",
+            Group::AcceptedByOthers => "Accepted by others",
             Group::OnHold => "On hold",
             Group::Blocked => "Blocked",
         }
@@ -284,20 +285,20 @@ pub fn run(
     let Some(argument) = load_project_view_with(project_dir, &storage, err, color)? else {
         return Ok(Outcome::Failed);
     };
-    // The store of the project's format: `approvals/` or `records/`.
     let format = argument.view.format;
-    let approvals_dir = records::store_dir(project_dir, format);
+    let records_dir = records::store_dir(project_dir, format);
     let context = Reviewer {
         storage: &storage,
-        approvals_dir: &approvals_dir,
+        records_dir: &records_dir,
         approver: &request.approver,
-        key_id: request.key_id.as_deref(),
         phase: &argument.manifest.phases.current,
         // A decision given on the command line is one no page was shown for.
         frontend: match request.action {
             Action::Single { .. } => Frontend::ReviewArgs,
-            Action::List | Action::Interactive { .. } => Frontend::Review,
+            Action::List | Action::Interactive { .. } | Action::SignHolds => Frontend::Review,
         },
+        issuers: Issuers::shipped(),
+        device: request.device.as_ref(),
     };
 
     if let Action::Single { decision } = &request.action {
@@ -312,40 +313,30 @@ pub fn run(
         };
     }
 
-    // The walk of a project of format 2 is its own: the words, the order
-    // of one target and what a session writes when it starts differ.
     if let Action::Interactive { all } = request.action {
-        if format == Format::V2 {
-            drop(storage);
-            return walk::run(project_dir, request, all, &mut session, out, err, color);
-        }
-        if all {
-            return fail(
-                "`--all` is a flag of format 2; this project is of format 1",
-                err,
-                color,
-            );
-        }
+        drop(storage);
+        return walk::run(project_dir, request, all, &mut session, out, err, color);
     }
 
-    // The page is this reviewer's: what only others approved is theirs to
+    if let Action::SignHolds = request.action {
+        drop(storage);
+        return sign::run(project_dir, request, &mut session, out, err, color);
+    }
+
+    // The page is this reviewer's: what only others accepted is theirs to
     // judge too.
-    let page = match core_review::page(&argument, &approvals_dir, &storage, Some(context.approver))
-    {
+    let page = match core_review::page_for(
+        &argument,
+        &records_dir,
+        &storage,
+        Some(context.reviewing()),
+        context.issuers,
+    ) {
         Ok(page) => page,
         Err(error) => return fail(&error.to_string(), err, color),
     };
-    if matches!(request.action, Action::List) {
-        write_queue(&page, &request.tags, screen, out)?;
-        return Ok(Outcome::Ok);
-    }
-    let first = Reading {
-        storage,
-        store: approvals_dir,
-        argument,
-        page,
-    };
-    interactive(project_dir, request, first, &mut session, out, err, color)
+    write_queue(&page, &request.tags, screen, out)?;
+    Ok(Outcome::Ok)
 }
 
 /// One reading of the project: the argument, and the reviewer's page of it,
@@ -360,21 +351,27 @@ pub fn run(
 /// it is told that the project has changed.
 struct Reading {
     storage: WorkingTree,
-    /// The record directory of the project, by its format.
+    /// The record directory of the project.
     store: PathBuf,
     argument: Argument,
     page: PageData,
 }
 
 impl Reading {
-    /// Reads the project at `project_dir` and the page of `approver`.
-    fn take(project_dir: &Path, approver: &str) -> Result<Self, String> {
+    /// Reads the project at `project_dir` and the page of `reviewer`.
+    fn take(project_dir: &Path, reviewer: Reviewing<'_>) -> Result<Self, String> {
         let storage = WorkingTree::new(project_dir);
         let argument = load_argument_with(project_dir, &storage)
             .map_err(|_| "the project no longer checks; run `inka check` to see why".to_owned())?;
         let store = records::store_dir(project_dir, argument.view.format);
-        let page = core_review::page(&argument, &store, &storage, Some(approver))
-            .map_err(|error| error.to_string())?;
+        let page = core_review::page_for(
+            &argument,
+            &store,
+            &storage,
+            Some(reviewer),
+            Issuers::shipped(),
+        )
+        .map_err(|error| error.to_string())?;
         Ok(Self {
             storage,
             store,
@@ -395,29 +392,16 @@ impl Reading {
         Some((item, self.argument.view.node(id)?))
     }
 
-    /// Records the answer of the reviewer of `request` on `item`, a target
-    /// of this reading, through this reading.
-    fn record(
-        &self,
-        request: &Request,
-        item: &QueueItem,
-        label: ReviewLabel,
-        comment: Option<String>,
-        session: &mut Session<'_>,
-    ) -> Result<(), DecideError> {
-        let context = self.reviewer(request);
-        write_record(&context, &self.argument, item, label, comment, session)
-    }
-
     /// The reviewer of `request`, recording through this reading.
     fn reviewer<'a>(&'a self, request: &'a Request) -> Reviewer<'a> {
         Reviewer {
             storage: &self.storage,
-            approvals_dir: &self.store,
+            records_dir: &self.store,
             approver: &request.approver,
-            key_id: request.key_id.as_deref(),
             phase: &self.argument.manifest.phases.current,
             frontend: Frontend::Review,
+            issuers: Issuers::shipped(),
+            device: request.device.as_ref(),
         }
     }
 }
@@ -441,178 +425,6 @@ fn statuses_of(nodes: &[NodeData]) -> Statuses<'_> {
     nodes.iter().map(|node| (node.id.as_str(), node)).collect()
 }
 
-/// Walks the actionable queue one target at a time, reading `a`/`d`/`s`/`q`.
-///
-/// The walk starts as the queue of `first`, the reading the session was
-/// loaded with. Each target is shown from, and its decision is conditional
-/// on, a reading of the project taken for it: the one in hand, which is
-/// replaced after every write the session attempts. The statuses shown on a
-/// target's children are therefore the current ones, and a target that a
-/// decision settled — another node with the same local view, in a project
-/// of format 2 — leaves the walk instead of being asked about again.
-///
-/// A decision that finds the project changed — by an edit, or by a record
-/// someone else wrote while the target was on screen — is not recorded.
-/// The project is read again and the target shown as it reads now, to be
-/// decided again; that is no failure. The same holds for a decision a rule
-/// refuses on a record the reviewer was not shown: a hold placed while the
-/// target was on screen refuses the approval, and when the target reads
-/// differently in the new reading, that is what is said and the target is
-/// shown again. A rule that refuses a decision on the project as it was
-/// shown is a failure.
-///
-/// On a target the rules take no approval of, none is offered (see
-/// [`QueueState::offers_approval`]). Where they take a record only with a
-/// reason — a further record of the reviewer on the same target — the reason
-/// is asked for and the same decision is tried again.
-fn interactive(
-    project_dir: &Path,
-    request: &Request,
-    first: Reading,
-    session: &mut Session<'_>,
-    out: &mut impl Write,
-    err: &mut impl Write,
-    color: bool,
-) -> io::Result<Outcome> {
-    if !session.input_is_tty {
-        return fail(
-            "standard input is not a terminal; use --list to see the queue, or \
-             `<id> --approve` / `<id> --decline --comment \"...\"` to record one decision",
-            err,
-            color,
-        );
-    }
-
-    let screen = session.screen;
-    // The targets still to walk, and those of the walk that still take a
-    // decision, shown or not: a target that was skipped is one of them
-    // until something settles it.
-    let mut remaining: VecDeque<(Mode, String)> =
-        open_walk(&first.page, &request.tags, screen, out)?.into();
-    if remaining.is_empty() {
-        return Ok(Outcome::Ok);
-    }
-    let mut open: HashSet<String> = remaining.iter().map(|(_, id)| id.clone()).collect();
-
-    let mut shown = 0usize;
-    let mut recorded = 0usize;
-    let mut failed = 0usize;
-    let mut reading = first;
-    'walk: while let Some((mode, id)) = remaining.pop_front() {
-        shown += 1;
-        // A decision to try again as it was given, with the reason it lacked.
-        let mut again_with: Option<(ReviewLabel, Option<String>)> = None;
-        // One target, until its decision is recorded, given up or fails.
-        loop {
-            let view = &reading.argument.view;
-            let Some((item, node)) = reading.target(&id) else {
-                writeln!(out, "{}", settled_line(mode, &id, screen))?;
-                open.remove(&id);
-                break;
-            };
-            // Under a filter, a target is one that carries every tag as the
-            // project reads now.
-            if !crate::eval::carries(&node.tags, &request.tags) {
-                writeln!(out, "{}", untagged_line(mode, &id, &request.tags, screen))?;
-                open.remove(&id);
-                break;
-            }
-            let (label, comment) = if let Some(decision) = again_with.take() {
-                decision
-            } else {
-                let statuses = statuses_of(&reading.page.snapshot.nodes);
-                let total = shown + remaining.len();
-                write_target(node, item, shown, total, view, &statuses, screen, out)?;
-                // What the rules refuse on this target is not offered on it.
-                match ask(session, item.state.offers_approval(), out)? {
-                    Asked::Decision(label, comment) => (label, comment),
-                    Asked::Skip => break,
-                    Asked::Quit => break 'walk,
-                }
-            };
-            // What was on screen, to hold the next reading against.
-            let shown = item.clone();
-            let outcome = reading.record(request, item, label, comment.clone(), session);
-            let came = match &outcome {
-                Ok(()) => {
-                    let word = label_word(view, &node.id, label);
-                    let line = recorded_line(label, word, node.mode, &node.id, screen);
-                    writeln!(out, "{line}")?;
-                    recorded += 1;
-                    Came::Recorded
-                }
-                // A further record of this reviewer on the target must say
-                // why. That is not a failure, and nothing was written: the
-                // reason is asked for here, and the same decision is tried
-                // again with it, on the same reading.
-                Err(DecideError::Refused(refusal @ Refusal::CommentRequiredAgain { .. }))
-                    if comment.is_none() =>
-                {
-                    let Some(reason) = ask_reason(refusal, session, out)? else {
-                        break;
-                    };
-                    again_with = Some((label, Some(reason)));
-                    continue;
-                }
-                Err(error) if has_changed(error) => Came::Changed(error.to_string()),
-                // A rule refused it. Whether that is a failure is known once
-                // the project is read again: the rule may have read a record
-                // that landed after the target was shown.
-                Err(DecideError::Refused(refusal)) => Came::Refused(refusal.to_string()),
-                Err(error) => Came::Failed(error.to_string()),
-            };
-            // A write was attempted: whatever came of it, the next decision
-            // is made on a reading of its own, and the walk is brought up to
-            // it.
-            let Some(next) = read_again(project_dir, request, err, color)? else {
-                if let Came::Refused(said) | Came::Failed(said) = &came {
-                    fail(said, err, color)?;
-                }
-                failed += 1;
-                break 'walk;
-            };
-            reading = next;
-            settle(&mut remaining, &mut open, &reading.page.queue, screen, out)?;
-            let reads_as_shown = reading.target(&id).map(|(item, _)| item) == Some(&shown);
-            let target = screen.target(shown.mode, &shown.id);
-            match conclude(came, reads_as_shown, &target, out, err, color)? {
-                Concluded::Done => break,
-                // The target on screen is still to decide, whatever the new
-                // reading says of the others.
-                Concluded::ShownAgain => {}
-                Concluded::Failed => {
-                    failed += 1;
-                    break;
-                }
-            }
-        }
-    }
-    // What remains is counted in the reading the session ends on, over
-    // the whole argument: a filter narrows the walk, not this figure.
-    let left = remaining_line(&reading.page, &request.tags);
-    writeln!(out, "decisions recorded: {recorded}; {left}")?;
-    Ok(if failed == 0 {
-        Outcome::Ok
-    } else {
-        Outcome::Failed
-    })
-}
-
-/// Says that a record was refused for want of a reason, and asks for the
-/// reason: `None`, said too, when none is given.
-fn ask_reason(
-    refusal: &Refusal,
-    session: &mut Session<'_>,
-    out: &mut impl Write,
-) -> io::Result<Option<String>> {
-    writeln!(out, "{}", sanitize(&refusal.to_string()))?;
-    let reason = prompt_comment(session, "a further record must say why", out)?;
-    if reason.is_none() {
-        writeln!(out, "no comment given; skipped")?;
-    }
-    Ok(reason)
-}
-
 /// What is said of a target that no longer takes a decision.
 fn settled_line(mode: Mode, id: &str, screen: Screen) -> String {
     format!("{} needs no decision any more", screen.target(mode, id))
@@ -632,194 +444,6 @@ fn untagged_line(mode: Mode, id: &str, tags: &[String], screen: Screen) -> Strin
     )
 }
 
-/// Brings the targets still to walk up to `queue`, the queue as the project
-/// reads after a write of the session: a target that no longer takes a
-/// decision leaves the walk, and is said to. A decision can settle more
-/// than its own target: in a project of format 2 an approval counts for
-/// every node with the same kind and local view.
-///
-/// `open` is every target of the walk that still took a decision, the ones
-/// already shown among them: those `queue` no longer offers leave it too,
-/// without a word — a target that was shown and skipped is not walked again,
-/// and is not counted as remaining once something else has settled it.
-fn settle(
-    remaining: &mut VecDeque<(Mode, String)>,
-    open: &mut HashSet<String>,
-    queue: &ReviewQueue,
-    screen: Screen,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    // By id, once: the walk is then gone through in its own order.
-    let actionable: HashSet<&str> = queue
-        .items
-        .iter()
-        .filter(|item| item.state.takes_decision())
-        .map(|item| item.id.as_str())
-        .collect();
-    open.retain(|id| actionable.contains(id.as_str()));
-    let mut kept = VecDeque::with_capacity(remaining.len());
-    for (mode, id) in remaining.drain(..) {
-        if actionable.contains(id.as_str()) {
-            kept.push_back((mode, id));
-        } else {
-            writeln!(out, "{}", settled_line(mode, &id, screen))?;
-        }
-    }
-    *remaining = kept;
-    Ok(())
-}
-
-/// Opens an interactive session: says what the walk will not ask about —
-/// the holds in `failing`, which fail the overall result with no target to
-/// show them on, first — and returns the targets it will, in the order of
-/// `queue`. When there are none it says so, and the session has nothing
-/// more to do.
-fn open_walk(
-    page: &PageData,
-    tags: &[String],
-    screen: Screen,
-    out: &mut impl Write,
-) -> io::Result<Vec<(Mode, String)>> {
-    // Under a filter, only the targets that carry every tag; what remains
-    // to review is not narrowed, and that is said first.
-    let queue = &narrowed(&page.queue, &page.snapshot.nodes, tags);
-    if !tags.is_empty() {
-        let said = crate::eval::filter_line(
-            tags,
-            &listed(page, queue, (0, 0)),
-            "what remains to review is",
-        );
-        writeln!(out, "{said}")?;
-    }
-    // What no target shows comes first: a hold that fails the overall
-    // result is said before anything is asked.
-    let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
-    if !failing.is_empty() {
-        write_failing_holds(failing, screen, out)?;
-        writeln!(out)?;
-    }
-    write_sections(
-        queue,
-        &[Group::Declined, Group::OnHold, Group::Blocked],
-        true,
-        Format::V1,
-        screen,
-        out,
-    )?;
-    let walk: Vec<(Mode, String)> = queue
-        .items
-        .iter()
-        .filter(|item| item.state.takes_decision())
-        .map(|item| (item.mode, item.id.clone()))
-        .collect();
-    if walk.is_empty() {
-        if failing.is_empty() {
-            if tags.is_empty() {
-                writeln!(out, "nothing needs a decision")?;
-            } else {
-                writeln!(out, "nothing that is listed needs a decision")?;
-            }
-        } else {
-            writeln!(
-                out,
-                "no target needs a decision; the argument does not pass while the holds above stand"
-            )?;
-        }
-    }
-    Ok(walk)
-}
-
-/// What came of trying to record one decision.
-enum Came {
-    Recorded,
-    /// Not recorded: the project is no longer what was read for it.
-    Changed(String),
-    /// Not recorded: a rule refuses it, in these words.
-    Refused(String),
-    /// Not recorded, for any other reason.
-    Failed(String),
-}
-
-/// What is to be done about a target after an attempt to record on it.
-enum Concluded {
-    /// Recorded: the walk goes on.
-    Done,
-    /// Not recorded, and no failure: the target is shown again.
-    ShownAgain,
-    /// Not recorded, and that is a failure of the session: the walk goes on.
-    Failed,
-}
-
-/// Says what came of an attempt to record on `target`, now that the project
-/// has been read again, and what follows. `reads_as_shown` is whether the
-/// target reads in the new reading as it did when it was shown.
-fn conclude(
-    came: Came,
-    reads_as_shown: bool,
-    target: &str,
-    out: &mut impl Write,
-    err: &mut impl Write,
-    color: bool,
-) -> io::Result<Concluded> {
-    match came {
-        Came::Recorded => Ok(Concluded::Done),
-        // Not a failure: nothing was recorded on what is no longer there,
-        // and the target is shown again as it is.
-        Came::Changed(said) => {
-            let said = sanitize(&said);
-            writeln!(out, "{said}; showing {target} again as it reads now")?;
-            Ok(Concluded::ShownAgain)
-        }
-        // Nor is this: the rule spoke of a project the reviewer was not
-        // shown. What it said is passed on, and the target is shown as it
-        // reads now — without what the rule refuses.
-        Came::Refused(said) if !reads_as_shown => {
-            let said = sanitize(&said);
-            writeln!(
-                out,
-                "{said}; the project has changed since {target} was shown: showing it again as \
-                 it reads now"
-            )?;
-            Ok(Concluded::ShownAgain)
-        }
-        Came::Refused(said) | Came::Failed(said) => {
-            // Surface the failure next to the prompt it answers, not after
-            // the whole session, and fail the command: a decision the
-            // reviewer took but the store did not keep must not exit zero.
-            fail(&said, err, color)?;
-            err.flush()?;
-            Ok(Concluded::Failed)
-        }
-    }
-}
-
-/// What the reviewer answered on one target.
-enum Asked {
-    /// A decision to record: an approval, or a decline with its comment.
-    Decision(ReviewLabel, Option<String>),
-    Skip,
-    Quit,
-}
-
-/// Prompts for a decision on the target on screen, and for the comment a
-/// decline must carry. A decline with no comment given is a skip. With
-/// `approval` false an approval is not among the answers.
-fn ask(session: &mut Session<'_>, approval: bool, out: &mut impl Write) -> io::Result<Asked> {
-    Ok(match prompt_decision(session, approval, out)? {
-        Answer::Approve => Asked::Decision(ReviewLabel::Approve, None),
-        Answer::Decline => {
-            if let Some(comment) = prompt_comment(session, "a decline must say why", out)? {
-                Asked::Decision(ReviewLabel::Decline, Some(comment))
-            } else {
-                writeln!(out, "no comment given; skipped")?;
-                Asked::Skip
-            }
-        }
-        Answer::Skip => Asked::Skip,
-        Answer::Quit => Asked::Quit,
-    })
-}
-
 /// A new reading of the project for the session, or `None`, with the reason
 /// said, when the project can no longer be read as one to review.
 fn read_again(
@@ -828,7 +452,7 @@ fn read_again(
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Option<Reading>> {
-    match Reading::take(project_dir, &request.approver) {
+    match Reading::take(project_dir, request.reviewing()) {
         Ok(reading) => Ok(Some(reading)),
         Err(message) => {
             fail(&message, err, color)?;
@@ -836,55 +460,6 @@ fn read_again(
             Ok(None)
         }
     }
-}
-
-/// The two record labels, spelled for construction and confirmation lines.
-#[derive(Clone, Copy)]
-enum ReviewLabel {
-    Approve,
-    Decline,
-}
-
-impl ReviewLabel {
-    const fn name(self) -> &'static str {
-        match self {
-            ReviewLabel::Approve => "approve",
-            ReviewLabel::Decline => "decline",
-        }
-    }
-}
-
-/// The word for the record an answer on the node named `id` is written as,
-/// which follows the format of the project: see
-/// [`written_label`](core_review::written_label).
-fn label_word(view: &ArgumentView, id: &str, label: ReviewLabel) -> &'static str {
-    let decision = match label {
-        ReviewLabel::Approve => core_review::Decision::Approve { comment: None },
-        ReviewLabel::Decline => core_review::Decision::Decline {
-            comment: String::new(),
-        },
-    };
-    view.node(id).map_or(label.name(), |node| {
-        core_review::written_label(view, node, &decision)
-    })
-}
-
-/// The confirmation of one recorded decision, the decision in its colour,
-/// under the `word` the record carries.
-fn recorded_line(label: ReviewLabel, word: &str, mode: Mode, id: &str, screen: Screen) -> String {
-    format!(
-        "{} of {}",
-        screen.label(label).apply_to(format!("recorded {word}")),
-        screen.target(mode, id)
-    )
-}
-
-/// One interactive answer.
-enum Answer {
-    Approve,
-    Decline,
-    Skip,
-    Quit,
 }
 
 /// Reads one input line, tolerating invalid UTF-8: a stray byte becomes the
@@ -896,45 +471,6 @@ fn read_answer(session: &mut Session<'_>) -> io::Result<Option<String>> {
         return Ok(None);
     }
     Ok(Some(String::from_utf8_lossy(&bytes).trim().to_owned()))
-}
-
-/// Prompts until one of the answers on offer is read; end of input quits.
-/// With `approval` they are `a`/`d`/`s`/`q`. Without it — on a target the
-/// rules take no approval of — `a` is neither shown nor taken.
-fn prompt_decision(
-    session: &mut Session<'_>,
-    approval: bool,
-    out: &mut impl Write,
-) -> io::Result<Answer> {
-    loop {
-        let screen = session.screen;
-        let approve = screen.label(ReviewLabel::Approve).bold();
-        let decline = screen.label(ReviewLabel::Decline).bold();
-        let key = screen.bold();
-        if approval {
-            write!(out, "[{}]pprove  ", approve.apply_to('a'))?;
-        }
-        write!(
-            out,
-            "[{}]ecline  [{}]kip  [{}]uit > ",
-            decline.apply_to('d'),
-            key.apply_to('s'),
-            key.apply_to('q')
-        )?;
-        out.flush()?;
-        let Some(line) = read_answer(session)? else {
-            writeln!(out)?;
-            return Ok(Answer::Quit);
-        };
-        match line.as_str() {
-            "a" if approval => return Ok(Answer::Approve),
-            "d" => return Ok(Answer::Decline),
-            "s" => return Ok(Answer::Skip),
-            "q" => return Ok(Answer::Quit),
-            _ if approval => writeln!(out, "please answer a, d, s or q")?,
-            _ => writeln!(out, "please answer d, s or q")?,
-        }
-    }
 }
 
 /// Prompts for a comment that is required, saying `why` when it is left
@@ -958,42 +494,13 @@ fn prompt_comment(
     }
 }
 
-/// Records the reviewer's answer on one queued target, at the hash the
-/// queue showed it with; the only write path the interactive loop has.
-fn write_record(
-    context: &Reviewer<'_>,
-    argument: &Argument,
-    item: &QueueItem,
-    label: ReviewLabel,
-    comment: Option<String>,
-    session: &mut Session<'_>,
-) -> Result<(), DecideError> {
-    let decision = match label {
-        ReviewLabel::Approve => core_review::Decision::Approve { comment },
-        ReviewLabel::Decline => core_review::Decision::Decline {
-            comment: comment.expect("a decline carries a comment"),
-        },
-    };
-    let timestamp = (session.now)();
-    core_review::decide(
-        context,
-        &argument.view,
-        &argument.evidence,
-        &item.id,
-        Some(item.current_hash),
-        decision,
-        timestamp,
-    )
-    .map(|_| ())
-}
-
 /// The `--list` rendering: a summary line, then one section per state.
 ///
 /// The state comes first: a reader of the list wants to know what is
-/// unapproved, what went stale and what is vetoed. The queue's leaves-first
+/// not accepted, what went stale and what is vetoed. The queue's leaves-first
 /// order therefore holds within each section, not across them — a stale leaf
-/// is listed under `Stale` even when its unapproved parent is listed above it
-/// under `Unapproved`. The interactive walk, which does not group, follows the
+/// is listed under `Stale` even when its not accepted parent is listed above it
+/// under `Not accepted`. The interactive walk, which does not group, follows the
 /// queue's order throughout.
 ///
 /// `failing` is the holds that fail the overall result with no target to
@@ -1001,23 +508,13 @@ fn write_record(
 /// there is one the list does not say that nothing needs review: no target
 /// does, and the argument does not pass.
 ///
-/// In a project of format 2 every hold in force is listed: under `Holds in
+/// Every hold in force is listed: under `Holds in
 /// force`, each with where it is in force, and those that fail the overall
 /// result in a section of their own.
 ///
 /// `tags` narrow what is listed below the summary, which they do not
 /// narrow: the nodes that carry every tag, and the holds recorded on nodes
 /// that carried them. The list says so while they are given.
-/// The format of the project `page` was read from: only a page of format 2
-/// gives its nodes a side.
-fn format_of(page: &PageData) -> Format {
-    if page.snapshot.nodes.iter().any(|node| node.side.is_some()) {
-        Format::V2
-    } else {
-        Format::V1
-    }
-}
-
 fn write_queue(
     page: &PageData,
     tags: &[String],
@@ -1025,7 +522,7 @@ fn write_queue(
     out: &mut impl Write,
 ) -> io::Result<()> {
     let queue = &page.queue;
-    let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+    let failing = &page.snapshot.failing_holds;
     let mut summary = match (queue.items.len(), failing.is_empty()) {
         (0, true) => "nothing needs review".to_owned(),
         (0, false) => "no target needs review".to_owned(),
@@ -1069,15 +566,13 @@ fn write_queue(
         write_sections(
             queue,
             &[
-                Group::Unapproved,
-                Group::Stale,
-                Group::ApprovedByOthers,
-                Group::Declined,
+                Group::NotAccepted,
+                Group::ChangedSinceAccepted,
+                Group::AcceptedByOthers,
                 Group::OnHold,
                 Group::Blocked,
             ],
             false,
-            format_of(page),
             screen,
             out,
         )?;
@@ -1095,7 +590,7 @@ fn write_queue(
                 out,
                 "  {} by {} on {}: {} ({})",
                 sanitize(&hold.id),
-                sanitize(&hold.approver),
+                sanitize(&hold.by.to_string()),
                 sanitize(&hold.target),
                 sanitize(&hold.comment),
                 sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
@@ -1121,7 +616,7 @@ struct InForce<'p> {
 fn holds_in_force<'p>(nodes: &'p [NodeData], failing: &[FailingHold]) -> Vec<InForce<'p>> {
     let mut found: Vec<InForce<'_>> = Vec::new();
     for node in nodes {
-        for hold in node.holds.iter().flatten() {
+        for hold in &node.holds {
             if failing.iter().any(|failing| failing.id == hold.id) {
                 continue;
             }
@@ -1139,7 +634,7 @@ fn holds_in_force<'p>(nodes: &'p [NodeData], failing: &[FailingHold]) -> Vec<InF
 
 /// How many holds are in force, or fail the overall result, in `page`.
 fn every_hold(page: &PageData) -> usize {
-    let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+    let failing = &page.snapshot.failing_holds;
     holds_in_force(&page.snapshot.nodes, failing).len() + failing.len()
 }
 
@@ -1208,7 +703,7 @@ fn write_failing_holds(
     writeln!(
         out,
         "{}",
-        screen.group(Group::Declined).bold().apply_to(heading)
+        screen.group(Group::OnHold).bold().apply_to(heading)
     )?;
     for hold in failing {
         write_failing_hold(hold, screen, out)?;
@@ -1229,7 +724,7 @@ fn write_failing_hold(hold: &FailingHold, screen: Screen, out: &mut impl Write) 
             out,
             "  {} by {} on {}: {} ({place})",
             sanitize(&hold.id),
-            sanitize(&hold.approver),
+            sanitize(&hold.by.to_string()),
             sanitize(&hold.target),
             sanitize(&hold.comment),
         )?;
@@ -1269,7 +764,6 @@ fn write_sections(
     queue: &ReviewQueue,
     groups: &[Group],
     prelude: bool,
-    format: Format,
     screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -1290,7 +784,7 @@ fn write_sections(
         if index > 0 {
             writeln!(out)?;
         }
-        let heading = format!("{} ({})", group.heading(format), rows.len());
+        let heading = format!("{} ({})", group.heading(), rows.len());
         writeln!(out, "{}", screen.group(*group).bold().apply_to(heading))?;
         for row in rows {
             match &row.detail {
@@ -1342,12 +836,7 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
         // The prelude lists what the walk will not prompt on.
         .filter(|item| !(prelude && item.state.takes_decision()))
         .map(|item| {
-            let detail = state_detail(&item.state).map(|detail| match &item.state {
-                QueueState::Declined { .. } if prelude => {
-                    format!("{detail} ({DECLINE_ENDS})")
-                }
-                _ => detail,
-            });
+            let detail = state_detail(&item.state);
             // A bind whose evidence is not there says so, and why, on a line
             // of its own.
             let evidence = item
@@ -1366,46 +855,6 @@ fn section_rows(queue: &ReviewQueue, group: Group, prelude: bool, screen: Screen
             }
         })
         .collect()
-}
-
-/// One queued target, rendered as the local view the decision would judge:
-/// the expanded description, the evidence reference, where the local view
-/// includes them the direct children's descriptions, and the deadline, each
-/// with the comment attached to it written above it as `//` lines, the way
-/// the formatter places comments in a source file. Nothing deeper is shown —
-/// the local view is all an approval binds to. The one addition is each
-/// child's status from `statuses`, which no approval binds to.
-///
-/// A ruled header as wide as the terminal opens the target, so one target
-/// does not run into the next; a blank line closes it, ahead of the prompt.
-#[allow(clippy::too_many_arguments)]
-fn write_target(
-    node: &ViewNode,
-    item: &QueueItem,
-    position: usize,
-    total: usize,
-    view: &ArgumentView,
-    statuses: &Statuses<'_>,
-    screen: Screen,
-    out: &mut impl Write,
-) -> io::Result<()> {
-    let group = Group::of(&item.state);
-    let heading = Heading {
-        side: None,
-        state: group.name(Format::V1),
-        group,
-        detail: state_detail(&item.state),
-        without_evidence: None,
-    };
-    write_shown(
-        node,
-        &heading,
-        (position, total),
-        view,
-        statuses,
-        screen,
-        out,
-    )
 }
 
 /// What the header of a target says beside its place and its name.
@@ -1489,14 +938,13 @@ fn write_shown(
             out,
         )?;
     }
-    // The lists under the names the project's format gives them: the
-    // supporters are `children:` in a project of format 1.
+    // The lists under the names the DSL gives them.
     if let Some(children) = &content.children {
-        let name = Property::Children.name_in(view.format);
+        let name = Property::Supporters.name();
         write_list(name, children, statuses, screen, out)?;
     }
     if let Some(defeaters) = &content.defeaters {
-        let name = Property::Defeaters.name_in(view.format);
+        let name = Property::Defeaters.name();
         write_list(name, defeaters, statuses, screen, out)?;
     }
     if let Some(deadline) = &content.deadline {
@@ -1802,9 +1250,6 @@ fn status_detail(node: &NodeData) -> Vec<String> {
         reasons
             .iter()
             .map(|reason| match reason {
-                BlameReason::Declined { by, .. } if node.mode == Mode::Structure => {
-                    format!("declined by {by}")
-                }
                 BlameReason::OnHold { by, .. } if node.mode == Mode::Structure => {
                     format!("on hold by {by}")
                 }
@@ -1849,44 +1294,39 @@ fn status_footer(node: &NodeData, width: usize) -> Vec<String> {
         .collect()
 }
 
-/// What a state says beyond its name: who approved an earlier version, or
-/// who declined. An unapproved target has nothing to add.
+/// What a state says beyond its name: who accepted an earlier version, or
+/// who declined. A not accepted target has nothing to add.
 ///
 /// A hold says what ends it wherever it is shown, also where the target is
-/// offered for a decision: neither an approval nor an edit ends a hold, and
+/// offered for a decision: neither an acceptance nor an edit ends a hold, and
 /// a reviewer about to record one should know. A decline of format 1 says
 /// so only in the row of a target the walk will not prompt on, as before.
 fn state_detail(state: &QueueState) -> Option<String> {
     match state {
-        QueueState::Missing => None,
-        QueueState::Stale { approvers } => Some(format!(
-            "{} approved an earlier version",
-            sanitize(&approvers.join(", "))
+        QueueState::NotAccepted => None,
+        QueueState::ChangedSinceAccepted { by: approvers } => Some(format!(
+            "{} accepted an earlier version",
+            sanitize(&judge::list(approvers))
         )),
-        QueueState::ApprovedByOthers { approvers } => {
-            Some(format!("by {}", sanitize(&approvers.join(", "))))
+        QueueState::AcceptedByOthers { by: approvers } => {
+            Some(format!("by {}", sanitize(&judge::list(approvers))))
         }
         QueueState::OnHold { by, .. } => {
-            Some(format!("by {} ({HOLD_ENDS})", sanitize(&by.join(", "))))
+            Some(format!("by {} ({HOLD_ENDS})", sanitize(&judge::list(by))))
         }
-        QueueState::Declined { by, .. } => Some(format!("by {}", sanitize(&by.join(", ")))),
     }
 }
 
-/// What ends a decline of format 1, as the row of a target the walk will not
-/// prompt on says it.
-const DECLINE_ENDS: &str = "edit or retract to resolve";
-
 /// What ends a hold, as a target on hold says it.
 // Nothing writes a release yet, so no command is named.
-const HOLD_ENDS: &str = "until a release of the hold; neither an approval nor an edit ends it";
+const HOLD_ENDS: &str = "until a release of the hold; neither an acceptance nor an edit ends it";
 
 /// The hold on a blocked target, when one is in force on it.
-fn held_line(held_by: &[String]) -> Option<String> {
+fn held_line(held_by: &[Judge]) -> Option<String> {
     (!held_by.is_empty()).then(|| {
         format!(
             "on hold by {} until a release of the hold",
-            sanitize(&held_by.join(", "))
+            sanitize(&judge::list(held_by))
         )
     })
 }
@@ -1906,7 +1346,7 @@ fn blocked_line(reason: &BlockedReason) -> String {
         }
         BlockedReason::UntilExpired { until } => {
             format!(
-                "approvals no longer count: the current phase is past until:{}",
+                "acceptances no longer count: the current phase is past until:{}",
                 sanitize(until)
             )
         }
@@ -1943,6 +1383,8 @@ pub fn now() -> Timestamp {
 mod tests {
     use super::*;
 
+    use std::collections::VecDeque;
+
     use std::collections::BTreeMap;
     use std::fs;
     use std::io::Cursor;
@@ -1959,8 +1401,8 @@ mod tests {
     /// Writes the three-node scenario project and returns its directory.
     fn scenario_project() -> tempfile::TempDir {
         project_with(
-            "objective root {\n  ```\n  the root claim\n  ```\n  children: branch\n}\n\n\
-             structure branch {\n  ```\n  the branch claim\n  ```\n  children: leaf\n}\n\n\
+            "objective root {\n  ```\n  the root claim\n  ```\n  supporters: branch\n}\n\n\
+             structure branch {\n  ```\n  the branch claim\n  ```\n  supporters: leaf\n}\n\n\
              fiat leaf {\n  ```\n  taken as given\n  ```\n}\n",
         )
     }
@@ -1988,7 +1430,7 @@ mod tests {
     fn run_interactive_as(approver: &str, dir: &Path, answers: &[u8]) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -2025,7 +1467,7 @@ mod tests {
     }
 
     fn record_lines(dir: &Path) -> Vec<String> {
-        fs::read_to_string(dir.join("approvals/alice.jsonl"))
+        fs::read_to_string(dir.join("records/alice.jsonl"))
             .map(|text| text.lines().map(str::to_owned).collect())
             .unwrap_or_default()
     }
@@ -2058,8 +1500,8 @@ mod tests {
     }
 
     #[test]
-    fn a_target_an_approval_has_already_settled_leaves_the_walk() {
-        // Arrange: `leaf` and `twin` say the same thing, so an approval of
+    fn a_target_an_acceptance_has_already_settled_leaves_the_walk() {
+        // Arrange: `leaf` and `twin` say the same thing, so an acceptance of
         // one counts for the other.
         let dir = project_of_format_2(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf, twin\n}\n\n\
@@ -2067,10 +1509,10 @@ mod tests {
              fiat twin {\n    ```\n    taken as given\n    ```\n}\n",
         );
 
-        // Act: approve whatever comes up.
+        // Act: accept whatever comes up.
         let (outcome, transcript) = run_interactive_as("alice", dir.path(), b"a\na\na\n");
 
-        // Assert: three targets to begin with. The approval of the leaf
+        // Assert: three targets to begin with. The acceptance of the leaf
         // settles the twin, which leaves the walk and is said to; the root
         // is the second of two, and nothing is refused.
         assert!(matches!(outcome, Outcome::Ok), "{transcript}");
@@ -2099,17 +1541,17 @@ mod tests {
     }
 
     #[test]
-    fn a_skipped_target_that_a_later_approval_settles_is_not_counted_as_remaining() {
+    fn a_skipped_target_that_a_later_acceptance_settles_is_not_counted_as_remaining() {
         // Arrange: `leaf` and `twin` say the same thing.
         let argument = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf, twin\n}\n\n\
              fiat leaf {\n    ```\n    taken as given\n    ```\n}\n\n\
              fiat twin {\n    ```\n    taken as given\n    ```\n}\n";
         let dir = project_of_format_2(argument);
 
-        // Act: skip the leaf, approve the twin and the root.
+        // Act: skip the leaf, accept the twin and the root.
         let (outcome, transcript) = run_interactive_as("alice", dir.path(), b"s\na\na\n");
 
-        // Assert: the approval of the twin settles the leaf, which was
+        // Assert: the acceptance of the twin settles the leaf, which was
         // shown and skipped: it is not walked again, nothing is said of it,
         // and nothing remains.
         assert!(matches!(outcome, Outcome::Ok), "{transcript}");
@@ -2126,7 +1568,7 @@ mod tests {
         );
 
         // A skipped target that nothing settles is still counted: here the
-        // root, skipped, with the leaf approved and the twin settled by it.
+        // root, skipped, with the leaf accepted and the twin settled by it.
         let other = project_of_format_2(argument);
         let (_, transcript) = run_interactive_as("alice", other.path(), b"a\ns\n");
         assert!(
@@ -2148,7 +1590,7 @@ mod tests {
 
     #[test]
     fn a_counterclaim_that_stands_says_why_where_the_node_it_hangs_from_is_shown() {
-        // Arrange: a counterclaim that lists nothing, approved with the
+        // Arrange: a counterclaim that lists nothing, accepted with the
         // rest. Nothing can defeat it, so it stands and stops the root.
         let dir = project_of_format_2(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n\
@@ -2174,54 +1616,21 @@ mod tests {
     }
 
     #[test]
-    fn a_target_another_reviewer_declined_is_walked_until_this_one_has_judged_it() {
-        // Arrange: alice vetoes the leaf.
-        let dir = scenario_project();
-        run_interactive(dir.path(), "d\nnot so\nq\n");
-
-        // Act: bob walks the queue and approves the first target; alice and
-        // bob each look again.
-        let (_, bob) = run_interactive_as("bob", dir.path(), b"a\nq\n");
-        let (_, alice) = run_interactive_as("alice", dir.path(), b"q\n");
-        let (_, bob_again) = run_interactive_as("bob", dir.path(), b"q\n");
-
-        // Assert: bob is prompted on the declined leaf, not merely told of
-        // it, and his approval is recorded.
-        assert!(!bob.contains("Declined (1)"), "{bob}");
-        assert!(bob.contains("[1/3] fiat:leaf ── declined"), "{bob}");
-        assert!(bob.contains("   by alice\n"), "{bob}");
-        assert!(bob.contains("recorded approve of fiat:leaf"), "{bob}");
-        // Whoever has judged it is told of the veto and prompted on the rest.
-        for transcript in [&alice, &bob_again] {
-            assert!(
-                transcript.starts_with(
-                    "Declined (1)\n  fiat:leaf  by alice (edit or retract to resolve)\n"
-                ),
-                "{transcript}"
-            );
-            assert!(
-                transcript.contains("[1/2] structure:branch"),
-                "{transcript}"
-            );
-        }
-    }
-
-    #[test]
     fn a_single_decision_is_not_recorded_when_another_approver_s_file_gains_a_line_meanwhile() {
         // Arrange: bob has a record; a second line lands in his file after
         // the single form has read the store, before it records.
         let dir = scenario_project();
         run_interactive_as("bob", dir.path(), b"a\nq\n");
-        let theirs = dir.path().join("approvals").join("bob.jsonl");
+        let theirs = dir.path().join("records").join("bob.jsonl");
         let doubled = fs::read_to_string(&theirs)
             .expect("bob's file reads")
             .repeat(2);
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
+            device: None,
             tags: Vec::new(),
             action: Action::Single {
-                decision: Decision::Approve {
+                decision: Decision::Accept {
                     target: "leaf".to_owned(),
                     comment: None,
                 },
@@ -2257,7 +1666,7 @@ mod tests {
         );
         assert_eq!(out, b"");
         assert_eq!(record_lines(dir.path()), [] as [String; 0]);
-        let own = dir.path().join("approvals").join("alice.jsonl");
+        let own = dir.path().join("records").join("alice.jsonl");
         assert!(!own.exists(), "no record file is created");
     }
 
@@ -2274,7 +1683,7 @@ mod tests {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -2295,61 +1704,6 @@ mod tests {
         )
     }
 
-    fn instant() -> Timestamp {
-        "2026-11-01T00:00:00Z"
-            .parse()
-            .expect("the fixed instant parses")
-    }
-
-    #[test]
-    fn a_project_edited_under_a_target_stops_that_decision_and_no_later_one() {
-        // Arrange: the argument is edited after the session read it, at the
-        // moment the first decision is about to be recorded.
-        let dir = scenario_project();
-        let file = dir.path().join("argument").join("arg.inka");
-        let edited = fs::read_to_string(&file).expect("the argument reads") + "\n";
-        let mut asked = 0;
-        let mut now = || -> Timestamp {
-            asked += 1;
-            if asked == 1 {
-                fs::write(&file, &edited).expect("the argument is edited");
-            }
-            instant()
-        };
-
-        // Act: approve whatever is shown.
-        let (outcome, transcript, err) =
-            run_session("alice", dir.path(), b"a\na\na\na\n", &mut now);
-
-        // Assert: the first decision is not recorded — the project is not
-        // the one it was taken on — and that is said once. The project is
-        // read again, the same target is shown as it reads now, and it and
-        // the two after it are recorded. Nothing failed.
-        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
-        assert_eq!(err, "");
-        let said = format!(
-            "{} changed after it was read; nothing was recorded; showing fiat:leaf again as it \
-             reads now\n",
-            file.display()
-        );
-        assert_eq!(transcript.matches(&said).count(), 1, "{transcript}");
-        assert_eq!(
-            transcript.matches("[1/3] fiat:leaf").count(),
-            2,
-            "{transcript}"
-        );
-        assert_eq!(
-            transcript.matches("recorded approve of").count(),
-            3,
-            "{transcript}"
-        );
-        assert!(
-            transcript.ends_with("decisions recorded: 3; targets remaining: 0\n"),
-            "{transcript}"
-        );
-        assert_eq!(record_lines(dir.path()).len(), 3);
-    }
-
     /// Records `operation` as `approver` the way another interactive
     /// session would: on a reading of the project of its own, at `instant`.
     fn record_from_elsewhere(
@@ -2363,11 +1717,12 @@ mod tests {
         let store = records::store_dir(dir, argument.view.format);
         let reviewer = Reviewer {
             storage: &storage,
-            approvals_dir: &store,
+            records_dir: &store,
             approver,
-            key_id: None,
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,
+            issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
         };
         inka_core::recording::apply(
             &reviewer,
@@ -2381,7 +1736,7 @@ mod tests {
     }
 
     #[test]
-    fn approving_every_target_interactively_records_three_decisions() {
+    fn accepting_every_target_interactively_records_three_decisions() {
         // Arrange
         let dir = scenario_project();
 
@@ -2393,26 +1748,9 @@ mod tests {
         assert!(transcript.contains("[2/3] structure:branch"));
         assert!(transcript.contains("[3/3] objective:root"));
         assert!(transcript.contains("the branch claim"));
-        assert!(transcript.contains("children:"));
+        assert!(transcript.contains("supporters:"));
         assert!(transcript.contains("decisions recorded: 3; targets remaining: 0"));
         assert_eq!(record_lines(dir.path()).len(), 3);
-    }
-
-    #[test]
-    fn a_decline_demands_a_comment_until_one_is_given() {
-        // Arrange & Act: decline the first target, first with a blank comment.
-        let dir = scenario_project();
-        let transcript = run_interactive(dir.path(), "d\n\nthe leaf claim is wrong\nq\n");
-
-        // Assert: the blank was refused, the decline recorded, and quit left
-        // the remaining targets untouched.
-        assert!(transcript.contains("a decline must say why"));
-        assert!(transcript.contains("recorded decline of fiat:leaf"));
-        assert!(transcript.contains("decisions recorded: 1; targets remaining: 2"));
-        let lines = record_lines(dir.path());
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].contains("\"label\":\"decline\""));
-        assert!(lines[0].contains("the leaf claim is wrong"));
     }
 
     #[test]
@@ -2426,7 +1764,7 @@ objective root {
   ```
   the root claim
   ```
-  children: branch
+  supporters: branch
 }
 
 // shared with the thermal argument
@@ -2435,7 +1773,7 @@ structure branch {
   the branch claim
   ```
   // one entry per hazard
-  children:
+  supporters:
     // the only hazard so far
     leaf
   // revisit at CDR
@@ -2466,13 +1804,13 @@ fiat leaf {
   ║ the branch claim ║
   ╚══════════════════╝
   // one entry per hazard
-  children:
+  supporters:
   └─ // the only hazard so far
-     ╭─ leaf ── blamed ───────────────────────╮
-     │ checked in CI                          │
-     ├────────────────────────────────────────┤
-     │ no approval covers the current content │
-     ╰────────────────────────────────────────╯
+     ╭─ leaf ── blamed ─────────────────────────╮
+     │ checked in CI                            │
+     ├──────────────────────────────────────────┤
+     │ no acceptance covers the current content │
+     ╰──────────────────────────────────────────╯
   // revisit at CDR
   //
   // once the model lands
@@ -2515,14 +1853,14 @@ fiat leaf {
             id: node.id.clone(),
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
-            state: QueueState::Missing,
+            state: QueueState::NotAccepted,
             without_evidence: None,
         };
         let view = ArgumentView {
             nodes: vec![node.clone()],
             edges: Vec::new(),
             roots: Vec::new(),
-            format: inka_core::manifest::Format::V1,
+            format: inka_core::manifest::Format::V2,
         };
         let mut out = Vec::new();
 
@@ -2541,9 +1879,8 @@ fiat leaf {
         );
     }
 
-    /// A structure with one supporter and one commented defeater, as a view
-    /// of a project of `format`.
-    fn view_with_a_defeater(format: inka_core::manifest::Format) -> ArgumentView {
+    /// A structure with one supporter and one commented defeater.
+    fn view_with_a_defeater() -> ArgumentView {
         let node = |id: &str, mode: Mode, description: &str| ViewNode {
             id: id.to_owned(),
             mode,
@@ -2573,8 +1910,40 @@ fiat leaf {
             ],
             edges: Vec::new(),
             roots: Vec::new(),
-            format,
+            format: inka_core::manifest::Format::V2,
         }
+    }
+
+    /// Writes `node`, the target at `position` of `total`, with the header
+    /// its queue state gives it.
+    #[allow(clippy::too_many_arguments)]
+    fn write_target(
+        node: &ViewNode,
+        item: &QueueItem,
+        position: usize,
+        total: usize,
+        view: &ArgumentView,
+        statuses: &Statuses<'_>,
+        screen: Screen,
+        out: &mut impl Write,
+    ) -> io::Result<()> {
+        let group = Group::of(&item.state);
+        let heading = Heading {
+            side: node.side,
+            state: group.name(),
+            group,
+            detail: state_detail(&item.state),
+            without_evidence: None,
+        };
+        write_shown(
+            node,
+            &heading,
+            (position, total),
+            view,
+            statuses,
+            screen,
+            out,
+        )
     }
 
     fn written(view: &ArgumentView) -> String {
@@ -2583,7 +1952,7 @@ fiat leaf {
             id: node.id.clone(),
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
-            state: QueueState::Missing,
+            state: QueueState::NotAccepted,
             without_evidence: None,
         };
         let mut out = Vec::new();
@@ -2593,9 +1962,9 @@ fiat leaf {
     }
 
     #[test]
-    fn a_target_shows_its_defeaters_after_its_supporters_under_the_names_of_format_2() {
+    fn a_target_shows_its_defeaters_after_its_supporters() {
         // Arrange & Act
-        let text = written(&view_with_a_defeater(inka_core::manifest::Format::V2));
+        let text = written(&view_with_a_defeater());
 
         // Assert: the supporters, then the comment on the property, the
         // property, and the entry under its own comment with its text.
@@ -2612,18 +1981,8 @@ fiat leaf {
     }
 
     #[test]
-    fn the_supporters_are_still_called_children_in_a_project_of_format_1() {
-        // Arrange & Act: the same content; only the format differs.
-        let text = written(&view_with_a_defeater(inka_core::manifest::Format::V1));
-
-        // Assert
-        assert!(text.contains("  children:\n"), "{text}");
-        assert!(!text.contains("supporters:"), "{text}");
-    }
-
-    #[test]
     fn a_target_header_names_the_state_and_fills_the_terminal_width() {
-        // Arrange: approve everything, then edit the leaf so it is stale.
+        // Arrange: accept everything, then edit the leaf.
         let dir = scenario_project();
         run_interactive(dir.path(), "a\na\na\n");
         let argument = dir.path().join("argument/arg.inka");
@@ -2634,8 +1993,9 @@ fiat leaf {
         // Act
         let transcript = run_interactive(dir.path(), "s\ns\n");
 
-        // Assert: every header is exactly as wide as the screen, and a stale
-        // target says who approved the earlier version under it.
+        // Assert: every header is exactly as wide as the screen, and a target
+        // changed since it was accepted says who accepted the earlier version
+        // under it.
         let headers: Vec<&str> = transcript
             .lines()
             .filter(|line| line.starts_with("── ["))
@@ -2646,10 +2006,9 @@ fiat leaf {
         }
         assert!(
             transcript.contains(
-                "── [1/2] fiat:leaf ── stale ────────────────────────────────\n   \
-                 alice approved an earlier version\n\n  \
-                 ╔═══════════════╗\n  ║ taken, edited ║\n  ╚═══════════════╝\n\n\
-                 [a]pprove  [d]ecline  [s]kip  [q]uit > "
+                "── [1/2] fiat:leaf ── pro ── changed since accepted ────────\n   \
+                 ? alice in inka review accepted an earlier version\n\n  \
+                 ╔═══════════════╗\n  ║ taken, edited ║\n  ╚═══════════════╝\n"
             ),
             "{transcript}"
         );
@@ -2675,14 +2034,14 @@ fiat leaf {
             id: node.id.clone(),
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
-            state: QueueState::Missing,
+            state: QueueState::NotAccepted,
             without_evidence: None,
         };
         let view = ArgumentView {
             nodes: vec![node.clone()],
             edges: Vec::new(),
             roots: Vec::new(),
-            format: inka_core::manifest::Format::V1,
+            format: inka_core::manifest::Format::V2,
         };
         let narrow = Screen {
             color: false,
@@ -2706,20 +2065,19 @@ fiat leaf {
 
         // Assert
         assert!(
-            text.starts_with("\n── [1/1] fiat:leaf ── unapproved \n"),
+            text.starts_with("\n── [1/1] fiat:leaf ── not accepted \n"),
             "{text:?}"
         );
     }
 
     #[test]
     fn colour_marks_the_state_and_leaves_the_text_unchanged() {
-        // Arrange: a declined leaf, so the prelude and a target both render.
+        // Arrange
         let dir = scenario_project();
-        run_interactive(dir.path(), "d\nnot so\nq\n");
         let render = |color: bool| {
             let request = Request {
                 approver: "alice".to_owned(),
-                key_id: None,
+                device: None,
                 tags: Vec::new(),
                 action: Action::Interactive { all: false },
             };
@@ -2748,30 +2106,24 @@ fiat leaf {
             String::from_utf8(out).expect("the transcript is UTF-8")
         };
 
-        // Act: the same session twice, on a throwaway copy of the records.
-        let records = dir.path().join("approvals/alice.jsonl");
-        let before = fs::read_to_string(&records).expect("the records read");
+        // Act: the same session twice, the records of the first removed.
         let coloured = render(true);
-        fs::write(&records, before).expect("the records restore");
+        fs::remove_dir_all(dir.path().join("records")).expect("the records remove");
         let plain = render(false);
 
-        // Assert: red for the decline, yellow for the unapproved target,
-        // green for the approval, cyan for a property key — and nothing but
-        // styling differs from the plain rendering.
+        // Assert: yellow for the not accepted target, green for the accept,
+        // cyan for a property key — and nothing but styling differs from the
+        // plain rendering.
         assert!(
-            coloured.contains("\u{1b}[31m\u{1b}[1mDeclined (1)\u{1b}[0m"),
+            coloured.contains("\u{1b}[33mnot accepted\u{1b}[0m"),
             "{coloured:?}"
         );
         assert!(
-            coloured.contains("\u{1b}[33munapproved\u{1b}[0m"),
+            coloured.contains("\u{1b}[32mrecorded accept\u{1b}[0m"),
             "{coloured:?}"
         );
         assert!(
-            coloured.contains("\u{1b}[32mrecorded approve\u{1b}[0m"),
-            "{coloured:?}"
-        );
-        assert!(
-            coloured.contains("\u{1b}[36mchildren:\u{1b}[0m"),
+            coloured.contains("\u{1b}[36msupporters:\u{1b}[0m"),
             "{coloured:?}"
         );
         assert!(
@@ -2784,10 +2136,6 @@ fiat leaf {
         );
         assert!(!plain.contains('\u{1b}'), "{plain:?}");
         assert_eq!(console::strip_ansi_codes(&coloured), plain);
-        assert!(
-            plain.starts_with("Declined (1)\n  fiat:leaf  by alice (edit or retract to resolve)\n"),
-            "{plain}"
-        );
     }
 
     #[test]
@@ -2796,7 +2144,7 @@ fiat leaf {
         // them Japanese, which has no spaces to break at.
         let dir = project_with(
             "objective root {\n  ```\n  the root claim is long enough that it cannot fit on \
-             one line of a sixty column terminal\n  ```\n  children: first, second\n}\n\n\
+             one line of a sixty column terminal\n  ```\n  supporters: first, second\n}\n\n\
              fiat first {\n  ```\n  the first child also says rather more than a single \
              line of the terminal can hold\n  ```\n}\n\n\
              fiat second {\n  ```\n  評価はコミット済みの入力だけから再現でき、\
@@ -2815,18 +2163,18 @@ fiat leaf {
   ║ the root claim is long enough that it cannot fit on ║
   ║ one line of a sixty column terminal                 ║
   ╚═════════════════════════════════════════════════════╝
-  children:
+  supporters:
   ├─ ╭─ first ── blamed ───────────────────────────────────╮
   │  │ the first child also says rather more than a single │
   │  │ line of the terminal can hold                       │
   │  ├─────────────────────────────────────────────────────┤
-  │  │ no approval covers the current content              │
+  │  │ no acceptance covers the current content            │
   │  ╰─────────────────────────────────────────────────────╯
   └─ ╭─ second ── blamed ─────────────────────────────────╮
      │ 評価はコミット済みの入力だけから再現でき、途中で環 │
      │ 境の状態を一切読まないことを前提とする。           │
      ├────────────────────────────────────────────────────┤
-     │ no approval covers the current content             │
+     │ no acceptance covers the current content           │
      ╰────────────────────────────────────────────────────╯
 "
             ),
@@ -2844,15 +2192,16 @@ fiat leaf {
         // three of them blocked and so never offered as targets themselves.
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/unestablished");
 
-        // Act: skip all five targets; nothing is written to the fixture.
-        let transcript = run_interactive(&dir, "s\ns\ns\ns\ns\n");
+        // Act: skip every target and the hold; nothing is written to the
+        // fixture.
+        let transcript = run_interactive(&dir, "s\ns\ns\ns\ns\ns\ns\ns\ns\n");
 
         // Assert: the status follows the id in the top edge and the reasons
         // stand under a rule, in the words of `inka eval`.
         let root = transcript
             .split("objective:root")
             .nth(1)
-            .expect("the root is the last target");
+            .unwrap_or_else(|| panic!("the root is the last target:\n{transcript}"));
         assert!(
             root.contains(
                 "\
@@ -2872,7 +2221,7 @@ fiat leaf {
   ├─ ╭─ partial ── blamed ──────────────────────────────╮
   │  │ every platform is exercised                      │
   │  ├──────────────────────────────────────────────────┤
-  │  │ - no approval covers the current content         │
+  │  │ - no acceptance covers the current content       │
   │  │ - required executions were skipped, cancelled or │
   │  │   missing: macos, windows                        │
   │  ╰──────────────────────────────────────────────────╯
@@ -2881,7 +2230,7 @@ fiat leaf {
             "{transcript}"
         );
         assert!(
-            root.contains("declined by sato: the margin calculation omits"),
+            root.contains("on hold by ? sato on the command line, placed"),
             "{transcript}"
         );
         for line in root.lines().filter(|line| line.starts_with("  ")) {
@@ -2890,48 +2239,18 @@ fiat leaf {
     }
 
     #[test]
-    fn a_declined_structure_says_who_declined_it_and_not_why() {
+    fn a_child_accepted_in_the_session_reads_as_established_under_its_parent() {
         // Arrange
         let dir = scenario_project();
 
-        // Act: leave the leaf, decline the branch, then look at the root.
-        let transcript = run_interactive(dir.path(), "s\nd\nthe leaf does not carry it\ns\n");
-
-        // Assert: the comment is about what lies below the branch, which the
-        // root's local view does not show, so the root does not quote it.
-        let root = transcript
-            .split("objective:root")
-            .nth(1)
-            .expect("the root is the last target");
-        assert!(
-            root.contains(
-                "\
-  children:
-  └─ ╭─ branch ── blamed ─╮
-     │ the branch claim   │
-     ├────────────────────┤
-     │ declined by alice  │
-     ╰────────────────────╯
-"
-            ),
-            "{transcript}"
-        );
-        assert!(!root.contains("the leaf does not carry it"), "{transcript}");
-    }
-
-    #[test]
-    fn a_child_approved_in_the_session_reads_as_established_under_its_parent() {
-        // Arrange
-        let dir = scenario_project();
-
-        // Act: approve the leaf, then look at its parent.
+        // Act: accept the leaf, then look at its parent.
         let transcript = run_interactive(dir.path(), "a\ns\ns\n");
 
         // Assert: an established child gets its status and no foot.
         assert!(
             transcript.contains(
                 "\
-  children:
+  supporters:
   └─ ╭─ leaf ── established ─╮
      │ taken as given        │
      ╰───────────────────────╯
@@ -2946,7 +2265,7 @@ fiat leaf {
         // Arrange
         let dir = scenario_project();
 
-        // Act: leave the leaf, approve the branch, then look at the root.
+        // Act: leave the leaf, accept the branch, then look at the root.
         let transcript = run_interactive(dir.path(), "s\na\ns\n");
 
         // Assert: the branch has no cause of its own, so it is not blamed;
@@ -2954,7 +2273,7 @@ fiat leaf {
         assert!(
             transcript.contains(
                 "\
-  children:
+  supporters:
   └─ ╭─ branch ── not established ─╮
      │ the branch claim            │
      ├─────────────────────────────┤
@@ -2972,7 +2291,7 @@ fiat leaf {
         let dir = scenario_project();
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -3021,7 +2340,7 @@ fiat leaf {
         // Arrange: an escape sequence and a right-to-left override in a
         // comment, a line of nothing but control characters, and a tab.
         let dir = project_with(
-            "objective root {\n  ```\n  the root claim\n  ```\n  children: leaf\n}\n\n\
+            "objective root {\n  ```\n  the root claim\n  ```\n  supporters: leaf\n}\n\n\
              fiat leaf {\n  ```\n  taken\tas given\n  ```\n  \
              // red \u{1b}[31malert\u{202E} reversed\n  // \u{1b}\u{7}\n  until: M0\n}\n",
         );
@@ -3062,6 +2381,43 @@ fiat leaf {
         );
     }
 
+    /// The list says who made each judgement, and where, in the words the
+    /// Web UI is tested on for the same judges (`web/fixtures/wording.json`).
+    #[test]
+    fn the_list_words_who_and_where_as_the_web_ui_does() {
+        // Arrange
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/fixtures/wording.json");
+        let wording: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).expect("the fixture reads"))
+                .expect("the fixture is JSON");
+        let by: Vec<Judge> = wording["judges"]
+            .as_array()
+            .expect("judges")
+            .iter()
+            .map(|case| serde_json::from_value(case["judge"].clone()).expect("a judge"))
+            .collect();
+        let review = &wording["review"];
+
+        // Act & Assert
+        assert_eq!(
+            state_detail(&QueueState::ChangedSinceAccepted { by: by.clone() }).as_deref(),
+            review["changed_since_accepted"].as_str()
+        );
+        assert_eq!(
+            state_detail(&QueueState::AcceptedByOthers { by: by.clone() }).as_deref(),
+            review["accepted_by_others"].as_str()
+        );
+        assert_eq!(
+            state_detail(&QueueState::OnHold {
+                by: by.clone(),
+                undecided: true
+            })
+            .as_deref(),
+            review["on_hold"].as_str()
+        );
+        assert_eq!(held_line(&by).as_deref(), review["held_by"].as_str());
+    }
+
     #[test]
     fn sanitize_drops_controls_and_bidi_controls_but_keeps_tabs_and_joiners() {
         assert_eq!(sanitize("a\u{1b}b\tc"), "ab\tc");
@@ -3080,7 +2436,7 @@ fiat leaf {
         let transcript = run_interactive(dir.path(), "x\ns\nq\n");
 
         // Assert
-        assert!(transcript.contains("please answer a, d, s or q"));
+        assert!(transcript.contains("please answer a, h, b, d, s or q"));
         assert!(transcript.contains("decisions recorded: 0; targets remaining: 3"));
         assert_eq!(record_lines(dir.path()).len(), 0);
     }
@@ -3093,7 +2449,7 @@ fiat leaf {
 
         // Assert: the session survives the byte and records nothing.
         assert!(matches!(outcome, Outcome::Ok));
-        assert!(transcript.contains("please answer a, d, s or q"));
+        assert!(transcript.contains("please answer a, h, b, d, s or q"));
         assert_eq!(record_lines(dir.path()).len(), 0);
     }
 
@@ -3102,18 +2458,18 @@ fiat leaf {
     fn a_store_failure_fails_the_command_instead_of_exiting_zero() {
         use std::os::unix::fs::PermissionsExt;
 
-        // Arrange: an approvals directory nothing can write into.
+        // Arrange: an records directory nothing can write into.
         let dir = scenario_project();
-        let approvals = dir.path().join("approvals");
-        fs::create_dir(&approvals).expect("the approvals directory creates");
-        fs::set_permissions(&approvals, fs::Permissions::from_mode(0o555))
+        let records = dir.path().join("records");
+        fs::create_dir(&records).expect("the records directory creates");
+        fs::set_permissions(&records, fs::Permissions::from_mode(0o555))
             .expect("the permissions set");
 
-        // Act: the reviewer approves, the store refuses.
+        // Act: the reviewer accepts, the store refuses.
         let (outcome, transcript) = run_interactive_bytes(dir.path(), b"a\nq\n");
 
         // Assert: the decision that was not kept must not exit zero.
-        fs::set_permissions(&approvals, fs::Permissions::from_mode(0o755))
+        fs::set_permissions(&records, fs::Permissions::from_mode(0o755))
             .expect("the permissions restore");
         assert!(
             matches!(outcome, Outcome::Failed),
@@ -3167,7 +2523,7 @@ fiat leaf {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all },
         };
@@ -3189,11 +2545,153 @@ fiat leaf {
         )
     }
 
+    /// carol's device, with a certificate of the test issuer valid at any
+    /// time.
+    fn carol_s_device() -> Device {
+        let key = inka_core::identity::test_issuer::device_key(8);
+        let certificate = inka_core::identity::test_issuer::Grant {
+            reviewer: "carol",
+            provider: inka_core::identity::Provider::GitHub,
+            account: "1003",
+            display_name: "Carol",
+            valid_after: 0,
+            valid_before: u64::MAX,
+        }
+        .issue(
+            key.public_key(),
+            &inka_core::identity::test_issuer::current(),
+        );
+        Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs")
+    }
+
+    /// What `inka review --list` prints for carol over `dir`, signing with
+    /// `device` when one is given.
+    fn listed_as(dir: &Path, device: Option<Device>) -> String {
+        let request = Request {
+            approver: "carol".to_owned(),
+            device,
+            tags: Vec::new(),
+            action: Action::List,
+        };
+        let mut input = Cursor::new(Vec::new());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: false,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        let (out, err) = (
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        out
+    }
+
+    /// An interactive session of carol over `dir` that signs with her
+    /// device and must end well; returns what it printed.
+    fn walked_signed(dir: &Path, answers: &str) -> String {
+        let request = Request {
+            approver: "carol".to_owned(),
+            device: Some(carol_s_device()),
+            tags: Vec::new(),
+            action: Action::Interactive { all: false },
+        };
+        let mut input = Cursor::new(answers.as_bytes().to_owned());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        let (out, err) = (
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{out}{err}");
+        assert!(!err.contains("error"), "{out}{err}");
+        out
+    }
+
+    #[test]
+    fn a_signed_session_signs_what_it_registers_and_decides_and_reads_it_as_its_own() {
+        // Arrange: a defeater no record registers.
+        let dir = project_of_format_2(ARGUED);
+
+        // Act: carol's signed session registers the defeater, accepts the
+        // leaf, and leaves.
+        let transcript = walked_signed(dir.path(), "a\nq\n");
+
+        // Assert: both records are hers, signed, and verify.
+        assert!(
+            transcript.starts_with(
+                "registered fiat:doubt from source: recorded a hold on it in records/carol.jsonl\n"
+            ),
+            "{transcript}"
+        );
+        assert!(
+            transcript.contains("recorded accept of fiat:leaf\n"),
+            "{transcript}"
+        );
+        let text = fs::read_to_string(dir.path().join("records/carol.jsonl"))
+            .expect("carol's records are written");
+        let labels: Vec<_> = text
+            .lines()
+            .map(|line| {
+                let record = inka_core::record::v2::Record::from_line(line)
+                    .expect("the line reads")
+                    .verified(Issuers::shipped())
+                    .expect("the line verifies");
+                let signer = record.signer().expect("the record is signed");
+                assert!(signer.same_reviewer(carol_s_device().signer()));
+                record.label()
+            })
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                inka_core::record::v2::Label::Hold,
+                inka_core::record::v2::Label::Accept
+            ]
+        );
+
+        // Act & Assert: the list of her signed session has the leaf no
+        // longer needing review; the list of an unsigned session under her
+        // name has it as accepted by others, since a signed record is not
+        // its own.
+        let list = listed_as(dir.path(), Some(carol_s_device()));
+        assert!(!list.contains("fiat:leaf"), "{list}");
+        assert!(!list.contains("Accepted by others"), "{list}");
+        let unsigned = listed_as(dir.path(), None);
+        assert!(unsigned.contains("Accepted by others (1)\n"), "{unsigned}");
+
+        // Act & Assert: a session started again reads the acceptance as hers,
+        // not as one of others, and writes nothing more.
+        let again = walked_signed(dir.path(), "q\n");
+        assert!(!again.contains("fiat:leaf"), "{again}");
+        assert!(!again.contains("accepted by others"), "{again}");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("records/carol.jsonl"))
+                .expect("carol's records")
+                .lines()
+                .count(),
+            2
+        );
+    }
+
     /// A session that must end well; returns what it printed.
     fn walked(approver: &str, dir: &Path, answers: &str) -> String {
         let (outcome, transcript, err) = session(approver, dir, false, answers);
         assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
-        // Only the warning that the format is experimental is reported.
+        // Nothing that is an error is reported.
         assert!(!err.contains("error"), "{transcript}{err}");
         transcript
     }
@@ -3208,14 +2706,15 @@ fiat leaf {
 
     /// The identifier of the first hold the page gives on the node `id`.
     fn hold_on(dir: &Path, id: &str) -> String {
-        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {
+        let inka_core::wire::Page::Argument(page) =
+            inka_core::wire::page(dir, None, inka_core::identity::Issuers::shipped())
+        else {
             panic!("the project presents");
         };
         page.nodes
             .iter()
             .find(|node| node.id == id)
-            .and_then(|node| node.holds.as_ref())
-            .and_then(|holds| holds.first())
+            .and_then(|node| node.holds.first())
             .unwrap_or_else(|| panic!("a hold is in force on `{id}`"))
             .id
             .clone()
@@ -3281,13 +2780,13 @@ fiat leaf {
         // register nothing.
         let list = Request {
             approver: "alice".to_owned(),
-            key_id: None,
+            device: None,
             tags: Vec::new(),
             action: Action::List,
         };
         let single = Request {
             approver: "alice".to_owned(),
-            key_id: None,
+            device: None,
             tags: Vec::new(),
             action: Action::Single {
                 decision: Decision::Accept {
@@ -3413,14 +2912,14 @@ fiat leaf {
         let order = [
             "── [1/2] fiat:leaf ── pro ── on hold ─",
             LEAF_PROMPT,
-            &format!("  hold {hold} by bob on fiat:leaf: not given at all\n"),
+            &format!("  hold {hold} by ? bob in inka review on fiat:leaf: not given at all\n"),
             "    the text it was placed on:\n",
             "│ taken as given │",
             HOLD_PROMPT,
             "comment (required) > ",
             &format!("recorded release of {hold} (on fiat:leaf)\n"),
             "recorded accept of fiat:leaf\n",
-            "── [2/2] objective:root ── pro ── unapproved ─",
+            "── [2/2] objective:root ── pro ── not accepted ─",
         ];
         let mut rest = transcript.as_str();
         for step in order {
@@ -3517,7 +3016,7 @@ fiat leaf {
             .find("recorded hold of fiat:leaf\n")
             .expect("the hold");
         let shown = alice
-            .find(&format!("  hold {hold} by bob"))
+            .find(&format!("  hold {hold} by ? bob in inka review"))
             .expect("bob's hold");
         assert!(recorded < shown, "{alice}");
         assert_eq!(alice.matches("\n  hold sha256:").count(), 1, "{alice}");
@@ -3548,7 +3047,7 @@ fiat leaf {
         // Act & Assert: the leaf is listed for her, and not walked.
         let again = walked("alice", dir.path(), "q\n");
         assert!(
-            again.contains("On hold (1)\n  fiat:leaf  by bob"),
+            again.contains("On hold (1)\n  fiat:leaf  by ? bob in inka review"),
             "{again}"
         );
         assert!(!again.contains("fiat:leaf ── pro"), "{again}");
@@ -3610,7 +3109,9 @@ fiat leaf {
         let (before, after) = alice.split_once(prompt).expect("the hold is asked about");
         assert!(before.contains("── Hold without a target ─"), "{alice}");
         assert!(
-            before.contains(&format!("{hold} by bob on fiat:leaf: not given at all")),
+            before.contains(&format!(
+                "{hold} by ? bob in inka review on fiat:leaf: not given at all"
+            )),
             "{alice}"
         );
         assert!(before.contains("│ taken as given │"), "{alice}");
@@ -3620,7 +3121,7 @@ fiat leaf {
             "{alice}"
         );
         assert!(
-            after.contains("── [1/3] fiat:kept ── pro ── unapproved ─"),
+            after.contains("── [1/3] fiat:kept ── pro ── not accepted ─"),
             "{alice}"
         );
         // She is not asked about it again; it stays listed.
@@ -3821,7 +3322,7 @@ fiat leaf {
 
         // The word carries it; the colour only repeats it.
         assert!(
-            plain.contains("fiat:leaf ── pro ── unapproved ─"),
+            plain.contains("fiat:leaf ── pro ── not accepted ─"),
             "{plain}"
         );
         assert!(plain.contains("fiat:doubt ── con ── on hold ─"), "{plain}");
@@ -3892,19 +3393,10 @@ fiat leaf {
         let written = records_of(dir.path(), "alice");
         assert_eq!(written[1]["label"], "accept");
         assert_eq!(written[1]["comment"], "I have read it now");
-
-        // A project of format 1 does not take the flag.
-        let old = scenario_project();
-        let (outcome, _, err) = session("alice", old.path(), true, "");
-        assert!(matches!(outcome, Outcome::Failed));
-        assert!(
-            err.contains("`--all` is a flag of format 2; this project is of format 1"),
-            "{err}"
-        );
     }
 
     #[test]
-    fn a_target_approved_in_an_earlier_version_is_shown_with_what_changed() {
+    fn a_target_accepted_in_an_earlier_version_is_shown_with_what_changed() {
         // Arrange: alice accepts the leaf; its description then changes.
         let dir = project_of_format_2(
             "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
@@ -3923,7 +3415,7 @@ fiat leaf {
         let bob = walked("bob", dir.path(), "q\n");
 
         // Assert: line by line, under the local view, for her and not for
-        // one who approved nothing.
+        // one who accepted nothing.
         assert!(
             alice.contains("fiat:leaf ── pro ── changed since accepted ─"),
             "{alice}"
@@ -3934,12 +3426,12 @@ fiat leaf {
         assert!(!list.contains("Stale"), "{list}");
         assert!(
             alice.contains(
-                "  changed since you approved it:\n  description:\n    first line\n  - second \
+                "  changed since you accepted it:\n  description:\n    first line\n  - second \
                  line\n  + another second line\n    third line\n  + a fourth\n\n"
             ),
             "{alice}"
         );
-        assert!(!bob.contains("changed since you approved it"), "{bob}");
+        assert!(!bob.contains("changed since you accepted it"), "{bob}");
     }
 
     #[test]
@@ -3986,7 +3478,7 @@ fiat leaf {
     }
 
     /// What a session of `approver` says has changed on the target `id`
-    /// since they approved it: the lines under the heading, without their
+    /// since they accepted it: the lines under the heading, without their
     /// indent.
     fn changed_on(approver: &str, dir: &Path, id: &str) -> Vec<String> {
         let (_, transcript, _) = session(approver, dir, false, &"s\n".repeat(12));
@@ -3994,7 +3486,7 @@ fiat leaf {
             .split_once(&format!(":{id} ── "))
             .unwrap_or_else(|| panic!("`{id}` is walked in:\n{transcript}"));
         let (_, from) = from
-            .split_once("  changed since you approved it:\n")
+            .split_once("  changed since you accepted it:\n")
             .unwrap_or_else(|| panic!("`{id}` is shown with what changed in:\n{transcript}"));
         from.lines()
             .take_while(|line| !line.is_empty())
@@ -4003,7 +3495,7 @@ fiat leaf {
     }
 
     #[test]
-    fn what_changed_since_an_approval_is_shown_item_by_item() {
+    fn what_changed_since_an_acceptance_is_shown_item_by_item() {
         // Arrange: alice accepts every target; then each item the view hash
         // covers changes on one of them.
         let before = "// why the root is claimed\n\
@@ -4128,7 +3620,9 @@ fiat leaf {
 
     /// The hash the page gives the local view of the node `id`.
     fn hash_on_page(dir: &Path, id: &str) -> String {
-        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {
+        let inka_core::wire::Page::Argument(page) =
+            inka_core::wire::page(dir, None, inka_core::identity::Issuers::shipped())
+        else {
             panic!("the project presents");
         };
         page.nodes
@@ -4309,7 +3803,9 @@ fiat leaf {
         assert!(checked(dir.path()).0);
         assert!(formatted(dir.path()));
         // The leaf is stopped by the defeater, and no longer by the hold.
-        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir.path(), None) else {
+        let inka_core::wire::Page::Argument(page) =
+            inka_core::wire::page(dir.path(), None, inka_core::identity::Issuers::shipped())
+        else {
             panic!("the project presents");
         };
         let leaf = page
@@ -4320,8 +3816,7 @@ fiat leaf {
         let holders: Vec<&str> = leaf
             .holds
             .iter()
-            .flatten()
-            .map(|hold| hold.approver.as_str())
+            .map(|hold| hold.by.reviewer.as_str())
             .collect();
         assert_eq!(holders, ["alice"]);
         // No accept was recorded on the view she was first shown: the leaf
@@ -4399,7 +3894,7 @@ fiat leaf {
     ) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
+            device: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
             action,
         };
@@ -4428,9 +3923,9 @@ fiat leaf {
             let dir = if format == 2 {
                 project_of_format_2(TAGGED)
             } else {
-                project_with(&TAGGED.replace("supporters:", "children:"))
+                project_with(TAGGED)
             };
-            // `a` is an accept in one walk and an approval in the other.
+            // `a` is an accept in one walk and an acceptance in the other.
             let key = "a";
 
             // Act: only what carries both tags is walked, and judged.
@@ -4443,29 +3938,20 @@ fiat leaf {
 
             // Assert: the walk says what it is narrowed to, and that what
             // remains to review is not narrowed.
-            assert!(matches!(outcome, Outcome::Ok), "{format}: {transcript}");
+            assert!(matches!(outcome, Outcome::Ok), "{transcript}");
             assert!(
                 transcript.starts_with(
                     "showing only what carries #given #mass: 1 of 3 targets and 0 of 0 holds \
                      are listed; what remains to review is of the whole argument\n"
                 ),
-                "{format}: {transcript}"
+                "{transcript}"
             );
-            assert!(
-                transcript.contains("[1/1] fiat:leaf"),
-                "{format}: {transcript}"
-            );
-            assert!(
-                !transcript.contains("fiat:twin ──"),
-                "{format}: {transcript}"
-            );
-            assert!(
-                !transcript.contains("objective:root ──"),
-                "{format}: {transcript}"
-            );
+            assert!(transcript.contains("[1/1] fiat:leaf"), "{transcript}");
+            assert!(!transcript.contains("fiat:twin ──"), "{transcript}");
+            assert!(!transcript.contains("objective:root ──"), "{transcript}");
             assert!(
                 transcript.contains("decisions recorded: 1;"),
-                "{format}: {transcript}"
+                "{transcript}"
             );
 
             // Without the tags, the two others are still to review.
@@ -4481,20 +3967,20 @@ fiat leaf {
             let dir = if format == 2 {
                 project_of_format_2(TAGGED)
             } else {
-                project_with(&TAGGED.replace("supporters:", "children:"))
+                project_with(TAGGED)
             };
 
-            // Act: the one target that carries the tag is approved.
+            // Act: the one target that carries the tag is accepted.
             let (outcome, transcript) = tagged("alice", dir.path(), &["mass"], "a\n");
 
             // Assert: the twin and the root are still to review, and are
             // counted; none of what remains carries the tag.
-            assert!(matches!(outcome, Outcome::Ok), "{format}: {transcript}");
+            assert!(matches!(outcome, Outcome::Ok), "{transcript}");
             assert!(
                 transcript.ends_with(
                     "decisions recorded: 1; targets remaining: 2 (0 of them with #mass)\n"
                 ),
-                "{format}: {transcript}"
+                "{transcript}"
             );
 
             // A target that carries the tag and was skipped is counted in
@@ -4568,7 +4054,7 @@ fiat leaf {
         );
         assert!(
             transcript.contains(&format!(
-                "  {hold} by bob on fiat:leaf: not given (in force on leaf)\n    the text it was \
+                "  {hold} by ? bob in inka review on fiat:leaf: not given (in force on leaf)\n    the text it was \
                  placed on:\n"
             )),
             "{transcript}"
@@ -4630,7 +4116,7 @@ fiat leaf {
         // Narrowed to `given`, which the hold was recorded under, it is.
         let (_, given) = tagged("alice", dir.path(), &["given"], "a\ns\nq\n");
         assert!(
-            given.contains(" by bob on fiat:leaf: not given\n"),
+            given.contains(" by ? bob in inka review on fiat:leaf: not given\n"),
             "{given}"
         );
         assert!(given.contains("re[l]ease hold"), "{given}");
@@ -4647,7 +4133,7 @@ fiat leaf {
     ) -> (Outcome, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
+            device: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
             action: Action::Interactive { all: false },
         };
@@ -4765,59 +4251,43 @@ fiat leaf {
     }
 
     #[test]
-    fn a_target_that_loses_the_tag_during_the_session_is_left_out_in_either_format() {
+    fn a_target_that_loses_the_tag_during_the_session_is_left_out() {
+        // Arrange: the leaf and the twin both carry `mass`. While alice
+        // judges the leaf, the tag is taken off the twin.
         let both = TAGGED.replace("fiat twin #given {", "fiat twin #mass #given {");
-        for format in [1, 2] {
-            // Arrange: the leaf and the twin both carry `mass`. While alice
-            // judges the leaf, the tag is taken off the twin.
-            let argued = if format == 2 {
-                both.clone()
-            } else {
-                both.replace("supporters:", "children:")
-            };
-            let dir = if format == 2 {
-                project_of_format_2(&argued)
-            } else {
-                project_with(&argued)
-            };
-            // A session of format 2 reads the clock once when it starts.
-            let first_record = if format == 2 { 2 } else { 1 };
-            let mut asked = 0;
-            let mut now = || -> Timestamp {
-                asked += 1;
-                if asked == first_record {
-                    fs::write(
-                        dir.path().join("argument/arg.inka"),
-                        argued.replace("fiat twin #mass #given {", "fiat twin #given {"),
-                    )
-                    .expect("the argument writes");
-                }
-                tick()
-            };
+        let dir = project_of_format_2(&both);
+        // The session reads the clock once when it starts.
+        let mut asked = 0;
+        let mut now = || -> Timestamp {
+            asked += 1;
+            if asked == 2 {
+                fs::write(
+                    dir.path().join("argument/arg.inka"),
+                    both.replace("fiat twin #mass #given {", "fiat twin #given {"),
+                )
+                .expect("the argument writes");
+            }
+            tick()
+        };
 
-            // Act: approve the leaf, and again as it is shown again.
-            let (outcome, transcript) =
-                tagged_at("alice", dir.path(), &["mass"], "a\na\nq\n", &mut now);
+        // Act: accept the leaf, and again as it is shown again.
+        let (outcome, transcript) =
+            tagged_at("alice", dir.path(), &["mass"], "a\na\nq\n", &mut now);
 
-            // Assert: the twin, which carried the tag when the walk was
-            // built, is not shown for a judgement, and that is said. What
-            // remains is counted over the whole argument all the same.
-            assert!(matches!(outcome, Outcome::Ok), "{format}: {transcript}");
-            assert!(
-                transcript.contains("fiat:twin no longer carries #mass: left out of this walk\n"),
-                "{format}: {transcript}"
-            );
-            assert!(
-                !transcript.contains("] fiat:twin ──"),
-                "{format}: {transcript}"
-            );
-            assert!(
-                transcript.ends_with(
-                    "decisions recorded: 1; targets remaining: 2 (0 of them with #mass)\n"
-                ),
-                "{format}: {transcript}"
-            );
-        }
+        // Assert: the twin, which carried the tag when the walk was
+        // built, is not shown for a judgement, and that is said. What
+        // remains is counted over the whole argument all the same.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}");
+        assert!(
+            transcript.contains("fiat:twin no longer carries #mass: left out of this walk\n"),
+            "{transcript}"
+        );
+        assert!(!transcript.contains("] fiat:twin ──"), "{transcript}");
+        assert!(
+            transcript
+                .ends_with("decisions recorded: 1; targets remaining: 2 (0 of them with #mass)\n"),
+            "{transcript}"
+        );
     }
 
     #[test]
@@ -4920,23 +4390,18 @@ fiat leaf {
              fiat open {\n    ```\n    too wide\n    ```\n    defeaters: reply\n}\n\n\
              fiat reply {\n    ```\n    as wide as the evidence\n    ```\n}\n",
         );
-        let approve = |target: &str| inka_core::recording::Operation::Approve {
+        let accept = |target: &str| inka_core::recording::Operation::Accept {
             target: target.to_owned(),
             comment: None,
         };
         record_from_elsewhere(
             dir.path(),
             "alice",
-            approve("answer"),
+            accept("answer"),
             "2026-11-02T00:00:00Z",
         );
-        record_from_elsewhere(
-            dir.path(),
-            "alice",
-            approve("doubt"),
-            "2026-11-02T00:00:01Z",
-        );
-        record_from_elsewhere(dir.path(), "alice", approve("open"), "2026-11-02T00:00:02Z");
+        record_from_elsewhere(dir.path(), "alice", accept("doubt"), "2026-11-02T00:00:01Z");
+        record_from_elsewhere(dir.path(), "alice", accept("open"), "2026-11-02T00:00:02Z");
         record_from_elsewhere(
             dir.path(),
             "bob",
@@ -4948,7 +4413,8 @@ fiat leaf {
         );
 
         // Act: the local view of the root, as a review prints it.
-        let reading = Reading::take(dir.path(), "carol").expect("the project reads");
+        let reading =
+            Reading::take(dir.path(), Reviewing::unsigned("carol")).expect("the project reads");
         let (item, node) = reading.target("root").expect("the root takes a decision");
         let statuses = statuses_of(&reading.page.snapshot.nodes);
         let mut out = Vec::new();
@@ -4983,7 +4449,10 @@ fiat leaf {
         // A structure on hold says who holds it and not why: the comment
         // argues about what the structure lists, which is not shown here.
         assert!(shown.contains("╭─ part ── blamed ─"), "{shown}");
-        assert!(shown.contains("│ on hold by bob"), "{shown}");
+        assert!(
+            shown.contains("│ on hold by ? bob in inka review"),
+            "{shown}"
+        );
         assert!(!shown.contains("the split is wrong"), "{shown}");
         assert!(!shown.contains("placed on structure:part"), "{shown}");
     }
@@ -5009,11 +4478,6 @@ fiat leaf {
         assert!(!passes, "{said}");
         assert!(said.contains("records"), "{said}");
         assert!(said.contains("alice.jsonl"), "{said}");
-
-        // A project of format 1 has no defeaters, and nothing to say here.
-        let old = scenario_project();
-        assert!(checked(old.path()).0);
-        assert_eq!(unregistered(old.path()), Ok(Vec::new()));
     }
 
     #[test]
@@ -5070,42 +4534,6 @@ fiat leaf {
     }
 
     #[test]
-    fn a_project_that_becomes_one_of_format_1_under_a_session_ends_the_session() {
-        // Arrange: while the leaf is on screen, the manifest stops naming
-        // format 2. The argument is a valid one of format 1 too.
-        let dir = project_of_format_2(CLAIM);
-        let manifest = dir.path().join("inka.toml");
-        let mut asked = 0;
-        let mut now = || -> Timestamp {
-            asked += 1;
-            if asked == 2 {
-                let text = fs::read_to_string(&manifest).expect("the manifest reads");
-                fs::write(&manifest, text.replace("\nformat = 2", ""))
-                    .expect("the manifest writes");
-            }
-            tick()
-        };
-
-        // Act: she accepts the leaf, and would go on.
-        let (outcome, transcript, err) = run_session("alice", dir.path(), b"a\na\na\n", &mut now);
-
-        // Assert: nothing is recorded on a project the walk is not of, and
-        // the session ends with what happened, without a panic.
-        assert!(matches!(outcome, Outcome::Failed), "{transcript}{err}");
-        assert!(
-            err.contains("the project is no longer of format 2: the session ends here"),
-            "{err}"
-        );
-        assert!(!dir.path().join("records").join("alice.jsonl").exists());
-        assert!(!dir.path().join("approvals").exists());
-        assert_eq!(
-            transcript.matches("fiat:leaf ── pro").count(),
-            1,
-            "{transcript}"
-        );
-    }
-
-    #[test]
     fn a_target_that_changed_sides_while_it_was_on_screen_is_shown_again() {
         // Arrange: while alice has the leaf on screen as a supporter, the
         // root lists it as a defeater instead. Its own text is untouched.
@@ -5139,7 +4567,7 @@ fiat leaf {
             "{transcript}"
         );
         assert!(
-            transcript.contains("fiat:leaf ── pro ── unapproved"),
+            transcript.contains("fiat:leaf ── pro ── not accepted"),
             "{transcript}"
         );
         assert!(transcript.contains("fiat:leaf ── con ── "), "{transcript}");
@@ -5435,7 +4863,9 @@ fiat leaf {
     /// The approvers of the holds the page gives on the node `id`, with the
     /// comment of each.
     fn holders_of(dir: &Path, id: &str) -> Vec<(String, String)> {
-        let inka_core::wire::Page::Argument(page) = inka_core::wire::page(dir, None) else {
+        let inka_core::wire::Page::Argument(page) =
+            inka_core::wire::page(dir, None, inka_core::identity::Issuers::shipped())
+        else {
             panic!("the project presents");
         };
         page.nodes
@@ -5444,8 +4874,7 @@ fiat leaf {
             .unwrap_or_else(|| panic!("`{id}` is on the page"))
             .holds
             .iter()
-            .flatten()
-            .map(|hold| (hold.approver.clone(), hold.comment.clone()))
+            .map(|hold| (hold.by.reviewer.clone(), hold.comment.clone()))
             .collect()
     }
 
@@ -5609,7 +5038,7 @@ fiat leaf {
 
     #[test]
     fn a_write_that_was_not_all_put_back_tells_the_reviewer_only_what_is_known() {
-        use inka_core::approvals::StoreError;
+        use inka_core::records::StoreError;
 
         let raise = |from_hold: Option<&str>| core_review::Raise {
             on: "leaf".to_owned(),
@@ -5727,7 +5156,7 @@ fiat leaf {
 
     #[test]
     fn a_record_file_left_behind_makes_the_note_say_that_the_records_may_be_there() {
-        use inka_core::approvals::StoreError;
+        use inka_core::records::StoreError;
 
         let hold = format!("sha256:{}", "a".repeat(64));
         let raise = |from_hold: bool| core_review::Raise {
@@ -5799,7 +5228,7 @@ fiat leaf {
 
     #[test]
     fn the_commands_of_the_note_name_the_project_and_never_release_first() {
-        use inka_core::approvals::StoreError;
+        use inka_core::records::StoreError;
 
         let hold = format!("sha256:{}", "a".repeat(64));
         let raise = core_review::Raise {
@@ -5862,7 +5291,7 @@ fiat leaf {
     ) -> (Outcome, String, String) {
         let request = Request {
             approver: approver.to_owned(),
-            key_id: None,
+            device: None,
             action: Action::Interactive { all },
             tags: Vec::new(),
         };
@@ -6019,7 +5448,7 @@ fiat leaf {
             .split_once("showing it again as it reads now\n")
             .unwrap_or_else(|| panic!("the leaf is shown again in:\n{transcript}"));
         assert!(
-            before.contains("[1/2] fiat:leaf ── pro ── unapproved"),
+            before.contains("[1/2] fiat:leaf ── pro ── not accepted"),
             "{transcript}"
         );
         assert!(
@@ -6027,7 +5456,7 @@ fiat leaf {
             "{transcript}"
         );
         assert!(
-            after.contains(" by bob on fiat:leaf: not given\n"),
+            after.contains(" by ? bob in inka review on fiat:leaf: not given\n"),
             "{transcript}"
         );
         assert!(!transcript.contains("recorded accept"), "{transcript}");
@@ -6170,7 +5599,7 @@ fiat leaf {
         assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
         assert!(
             transcript.contains(
-                "no accept recorded: fiat:leaf takes no decision now: approvals no longer \
+                "no accept recorded: fiat:leaf takes no decision now: acceptances no longer \
                  count: the current phase is past until:M0\n"
             ),
             "{transcript}"
@@ -6238,7 +5667,7 @@ fiat leaf {
         assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
         assert!(
             transcript.contains(&format!(
-                "no accept recorded: bind:tested takes no decision now:\n  approvals no longer \
+                "no accept recorded: bind:tested takes no decision now:\n  acceptances no longer \
                  count: the current phase is past until:M0\n  the project imports no test \
                  evidence: nothing provides `{test}`\n"
             )),
@@ -6266,7 +5695,7 @@ fiat leaf {
         // the hold is recorded.
         assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
         assert!(
-            transcript.contains("bind:shown ── pro ── unapproved ── evidence not there"),
+            transcript.contains("bind:shown ── pro ── not accepted ── evidence not there"),
             "{transcript}"
         );
         assert!(
@@ -6337,6 +5766,332 @@ fiat leaf {
             ["hold", "dismiss"],
             "{transcript}"
         );
+    }
+
+    /// The root rests on `left` and `right`; `left` on `leaf`, `right` on
+    /// `other` and, when `twin`, on a fiat of the same text as `leaf`.
+    fn halves(twin: bool) -> String {
+        let right = if twin { "other, twin" } else { "other" };
+        let mut text = format!(
+            "objective root {{\n    ```\n    the claim\n    ```\n    supporters: left, right\n}}\n\n\
+             structure left {{\n    ```\n    the left half\n    ```\n    supporters: leaf\n}}\n\n\
+             structure right {{\n    ```\n    the right half\n    ```\n    supporters: {right}\n}}\n\n\
+             fiat leaf {{\n    ```\n    taken as given\n    ```\n}}\n\n\
+             fiat other {{\n    ```\n    something else\n    ```\n}}\n"
+        );
+        if twin {
+            text.push_str("\nfiat twin {\n    ```\n    taken as given\n    ```\n}\n");
+        }
+        text
+    }
+
+    /// Runs one decision given on the command line, as `approver`.
+    fn run_single(approver: &str, dir: &Path, decision: Decision) -> (Outcome, String, String) {
+        let request = Request {
+            approver: approver.to_owned(),
+            device: None,
+            tags: Vec::new(),
+            action: Action::Single { decision },
+        };
+        let mut input = Cursor::new(Vec::new());
+        let mut now = tick;
+        let session = Session {
+            input: &mut input,
+            input_is_tty: true,
+            now: &mut now,
+            screen: PLAIN,
+        };
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let outcome = run(dir, &request, session, &mut out, &mut err, false)
+            .expect("writing to vecs succeeds");
+        (
+            outcome,
+            String::from_utf8(out).expect("UTF-8"),
+            String::from_utf8(err).expect("UTF-8"),
+        )
+    }
+
+    /// The identifier of each record of `approver` in `dir`.
+    fn ids_of(dir: &Path, approver: &str) -> Vec<String> {
+        fs::read_to_string(dir.join(format!("records/{approver}.jsonl")))
+            .unwrap_or_default()
+            .lines()
+            .map(|line| {
+                inka_core::record::v2::Record::from_line(line)
+                    .expect("a record")
+                    .id()
+                    .to_string()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_twin_a_hold_does_not_reach_is_told_by_check_covered_by_a_session_and_outlives_the_release()
+    {
+        // Arrange: bob's hold on the leaf, then a twin of the leaf written
+        // under `right`.
+        let dir = project_of_format_2(&halves(false));
+        let (outcome, said, err) = run_single(
+            "bob",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+        );
+        assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
+        let hold = ids_of(dir.path(), "bob").remove(0);
+        fs::write(dir.path().join("argument/arg.inka"), halves(true)).expect("writes");
+
+        // Act & Assert: `inka check` tells of the place, and fails.
+        let (passes, said) = checked(dir.path());
+        assert!(!passes, "{said}");
+        assert!(
+            said.contains(&format!(
+                "hold {hold} does not cover `fiat:twin` under `structure:right`: no hold names it \
+                 there; start `inka review` to cover it"
+            )),
+            "{said}"
+        );
+
+        // Act: a session of carol's starts, and is left at once.
+        let (outcome, transcript, err) = run_session("carol", dir.path(), b"q\n", &mut tick);
+
+        // Assert: it covered the place with a hold of carol's, said so, and
+        // the project checks.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.starts_with(&format!(
+                "covered fiat:twin under structure:right for hold {hold}: recorded a hold on it in \
+                 records/carol.jsonl\n"
+            )),
+            "{transcript}"
+        );
+        let cover = ids_of(dir.path(), "carol").remove(0);
+        assert_eq!(
+            records_of(dir.path(), "carol")[0]["comment"],
+            format!("covers {hold} on structure:right")
+        );
+        let (passes, said) = checked(dir.path());
+        assert!(passes, "{said}");
+
+        // Act: bob releases his hold.
+        let (outcome, said, err) = run_single(
+            "bob",
+            dir.path(),
+            Decision::Release {
+                hold: hold.clone(),
+                comment: Some("it is given now".to_owned()),
+            },
+        );
+
+        // Assert: carol's hold remains, and the review says so.
+        assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
+        assert!(
+            said.contains(&format!(
+                "hold {cover} by ? carol in inka review remains on fiat:twin: it was placed to cover the released \
+                 hold on structure:right, and is released on its own\n"
+            )),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_covering_hold_that_stands_on_no_node_is_still_said_to_remain_after_the_release() {
+        // Arrange: bob's hold on the leaf, a twin under `right`, and carol's
+        // session covering it.
+        let dir = project_of_format_2(&halves(false));
+        run_single(
+            "bob",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+        );
+        let hold = ids_of(dir.path(), "bob").remove(0);
+        fs::write(dir.path().join("argument/arg.inka"), halves(true)).expect("writes");
+        run_session("carol", dir.path(), b"q\n", &mut tick);
+        let cover = ids_of(dir.path(), "carol").remove(0);
+
+        // The argument is rewritten: the root is renamed, and neither node
+        // of the text is left, nor any node that listed one. Carol's hold
+        // stands on no node: it fails the overall result.
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            "objective top {\n    ```\n    the claim\n    ```\n    supporters: other\n}\n\n\
+             fiat other {\n    ```\n    something else\n    ```\n}\n",
+        )
+        .expect("writes");
+
+        // Act: bob releases his hold.
+        let (outcome, said, err) = run_single(
+            "bob",
+            dir.path(),
+            Decision::Release {
+                hold: hold.clone(),
+                comment: Some("it is given now".to_owned()),
+            },
+        );
+
+        // Assert: carol's hold is said to remain, once.
+        assert!(matches!(outcome, Outcome::Ok), "{said}{err}");
+        let line = format!(
+            "hold {cover} by ? carol in inka review remains on fiat:twin: it was placed to cover the released hold \
+             on structure:right, and is released on its own\n"
+        );
+        assert_eq!(said.matches(&line).count(), 1, "{said}");
+    }
+
+    #[test]
+    fn the_registrations_written_at_the_start_are_said_when_the_covering_then_fails() {
+        // Arrange: the registration writes and says one line; the covering
+        // fails.
+        let mut steps = Vec::new();
+
+        // Act
+        let failed = walk::started(|operation| {
+            steps.push(format!("{operation:?}"));
+            match operation {
+                inka_core::review::Operation::Register => {
+                    Ok(vec!["registered fiat:doubt from source".to_owned()])
+                }
+                _ => Err("the store changed".to_owned()),
+            }
+        })
+        .expect_err("the covering fails");
+
+        // Assert: both steps were taken, in order, and what the first wrote
+        // is kept, with the step that failed and why.
+        assert_eq!(steps, ["Register", "Cover"]);
+        assert_eq!(failed.done, ["registered fiat:doubt from source"]);
+        assert_eq!(failed.step, walk::StartStep::Covering);
+        assert_eq!(
+            failed.to_string(),
+            "the places a hold does not reach are not covered: the store changed"
+        );
+
+        // A registration that fails takes no further step and says nothing
+        // more than before.
+        let mut covered = false;
+        let failed = walk::started(|operation| {
+            if matches!(operation, inka_core::review::Operation::Register) {
+                return Err("the project does not check".to_owned());
+            }
+            covered = true;
+            Ok(Vec::new())
+        })
+        .expect_err("the registration fails");
+        assert!(!covered);
+        assert_eq!(failed.done, [] as [String; 0]);
+        assert_eq!(failed.to_string(), "the project does not check");
+    }
+
+    #[test]
+    fn a_held_node_edited_and_moved_is_told_by_check_and_covered_by_a_session() {
+        // Arrange: bob's hold on the leaf; then the leaf is edited and moved
+        // from `left` to `right`.
+        let dir = project_of_format_2(&halves(false));
+        run_single(
+            "bob",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+        );
+        let hold = ids_of(dir.path(), "bob").remove(0);
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            halves(false)
+                .replace("taken as given", "taken as given, edited")
+                .replace("supporters: leaf", "supporters: other")
+                .replace(
+                    "supporters: other\n}\n\nfiat leaf",
+                    "supporters: other, leaf\n}\n\nfiat leaf",
+                ),
+        )
+        .expect("writes");
+
+        // Act & Assert: `inka check` tells of the place, in the words of a
+        // twin's, and fails.
+        let (passes, said) = checked(dir.path());
+        assert!(!passes, "{said}");
+        assert!(
+            said.contains(&format!(
+                "hold {hold} does not cover `fiat:leaf` under `structure:right`: no hold names it \
+                 there; start `inka review` to cover it"
+            )),
+            "{said}"
+        );
+
+        // Act: a session of carol's starts, and is left at once.
+        let (outcome, transcript, err) = run_session("carol", dir.path(), b"q\n", &mut tick);
+
+        // Assert: it covered the place, said so, and the project checks.
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(
+            transcript.starts_with(&format!(
+                "covered fiat:leaf under structure:right for hold {hold}: recorded a hold on it in \
+                 records/carol.jsonl\n"
+            )),
+            "{transcript}"
+        );
+        let (passes, said) = checked(dir.path());
+        assert!(passes, "{said}");
+    }
+
+    #[test]
+    fn a_place_whose_held_text_is_not_stored_is_told_by_check_with_what_a_person_can_do() {
+        // Arrange: bob's hold on the leaf; the leaf edited and moved under
+        // `right`; and the stored view of the text bob held taken away.
+        let dir = project_of_format_2(&halves(false));
+        run_single(
+            "bob",
+            dir.path(),
+            Decision::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+        );
+        let hold = ids_of(dir.path(), "bob").remove(0);
+        let hash = records_of(dir.path(), "bob")[0]["view_hash"]
+            .as_str()
+            .expect("a hash")
+            .to_owned();
+        let hex = hash.rsplit(':').next().expect("a digest");
+        fs::remove_file(dir.path().join(format!("records/views/{hex}.json"))).expect("removes");
+        fs::write(
+            dir.path().join("argument/arg.inka"),
+            halves(false)
+                .replace("taken as given", "taken as given, edited")
+                .replace("supporters: leaf", "supporters: other")
+                .replace(
+                    "supporters: other\n}\n\nfiat leaf",
+                    "supporters: other, leaf\n}\n\nfiat leaf",
+                ),
+        )
+        .expect("writes");
+
+        // Act & Assert: `inka check` fails, and says what a person can do,
+        // not that a session covers it.
+        let (passes, said) = checked(dir.path());
+        assert!(!passes, "{said}");
+        assert!(
+            said.contains(&format!(
+                "hold {hold} does not cover `fiat:leaf` under `structure:right`: no hold names it \
+                 there, and the text it was placed on is not stored; restore that stored view, or \
+                 release the hold"
+            )),
+            "{said}"
+        );
+        assert!(!said.contains("to cover it"), "{said}");
+
+        // And a session writes nothing for it.
+        let (outcome, transcript, err) = run_session("carol", dir.path(), b"q\n", &mut tick);
+        assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
+        assert!(!transcript.contains("covered fiat:leaf"), "{transcript}");
+        assert!(records_of(dir.path(), "carol").is_empty(), "{transcript}");
     }
 
     #[test]
@@ -6492,7 +6247,7 @@ fiat leaf {
     fn review_list(dir: &Path) -> String {
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
+            device: None,
             tags: Vec::new(),
             action: Action::List,
         };
@@ -6550,7 +6305,7 @@ fiat leaf {
         assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
         assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
         assert!(
-            transcript.contains(" by carol on fiat:leaf: not shown either\n"),
+            transcript.contains(" by ? carol in inka review on fiat:leaf: not shown either\n"),
             "{transcript}"
         );
         assert_eq!(transcript.matches(HOLD_PROMPT).count(), 3, "{transcript}");
@@ -6794,7 +6549,7 @@ fiat leaf {
         let hold = hold_on(dir.path(), "leaf");
         let request = Request {
             approver: "alice".to_owned(),
-            key_id: None,
+            device: None,
             tags: Vec::new(),
             action: Action::Interactive { all: false },
         };
@@ -6897,7 +6652,7 @@ fiat leaf {
         );
         assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
         assert!(
-            transcript.contains(" by carol on fiat:leaf: not given, says carol\n"),
+            transcript.contains(" by ? carol in inka review on fiat:leaf: not given, says carol\n"),
             "{transcript}"
         );
         assert!(
@@ -6949,7 +6704,7 @@ fiat leaf {
         record_from_elsewhere(
             dir.path(),
             "alice",
-            inka_core::recording::Operation::Approve {
+            inka_core::recording::Operation::Accept {
                 target: "one".to_owned(),
                 comment: None,
             },

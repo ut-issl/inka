@@ -11,7 +11,7 @@
 //! - While a hold that has not been released is in force on a node, an
 //!   accept or a resolved on it is not recorded. A hold and an abstain can
 //!   always be recorded.
-//! - An approval is an accept on a node of the pro side and a resolved on
+//! - An acceptance is an accept on a node of the pro side and a resolved on
 //!   one of the con side; the label is not the reviewer's to choose.
 //! - A release ends the hold it names, and nothing else ends one. With no
 //!   policy, anyone may release. An abstain may name a hold instead of
@@ -34,25 +34,25 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::argument::Argument;
-use crate::counting::{Current, place, same_approver};
+use crate::counting::{Current, held_nodes, place, same_approver};
 use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::ViewHash;
-use crate::manifest::Format;
+use crate::judge::Judge;
 use crate::record::v2::{Label, Record, RecordFields, RecordId};
 use crate::record::{Target, Timestamp};
 use crate::records;
-use crate::review::{DecideError, Reviewer, ancestors, current_local};
+use crate::review::{DecideError, Reviewer, ancestors_of, current_local};
 use crate::storage::{Pinned, Storage};
-use crate::view::{ArgumentView, ViewNode};
+use crate::view::{ArgumentView, Mode, ViewNode};
 
 /// One thing a reviewer does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Operation {
     /// Agrees to the local view of the node named `target`: an accept on the
     /// pro side, a resolved on the con side.
-    Approve {
+    Accept {
         target: String,
         comment: Option<String>,
     },
@@ -100,6 +100,14 @@ pub enum Operation {
     /// together or not at all, and nothing is written when every defeater
     /// is registered.
     Register,
+    /// Places a hold on every node whose text an unreleased hold has, and
+    /// that is listed by a node no unreleased hold of that text names
+    /// ([`uncovered`]): what a review session does when it starts, after
+    /// [`Operation::Register`]. Each hold is addressed to its node and
+    /// records its ancestry, and its comment says which hold it covers and
+    /// where ([`covers`]). All of them are written together or not at all,
+    /// and nothing is written when every place is covered.
+    Cover,
     /// Writes a defeater into the source of the argument, with the
     /// reviewer's hold on it and, for one written from a hold, the release
     /// of that hold: Raise defeater, Answer defeater and Turn into
@@ -116,6 +124,15 @@ pub enum Operation {
     /// the source without its hold, and a hold it was written from
     /// unreleased ([`crate::records::record_beside`]).
     Raise(Raise),
+    /// Takes over the unsigned hold `hold` as a signed one: appends a hold
+    /// signed with the reviewer's device that says what `hold` says — the
+    /// same `target`, `view_hash`, `side`, `comment`, `ancestors` and
+    /// `tags` — and leaves `hold` as it is. Only a hold
+    /// [`crate::sign_again::offered`] to the reviewer is signed again: an
+    /// unsigned one that no effective release refers to, and that they have
+    /// not signed again already. It writes no local view: the hold it
+    /// signs again names one already, or names one that is not stored.
+    SignAgain { hold: RecordId },
 }
 
 /// The comment of the hold a reviewer receives on a defeater they write
@@ -306,14 +323,11 @@ pub(crate) fn raise<S: Storage>(
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
     let view = &argument.view;
-    if view.format != Format::V2 {
-        return Err(Refusal::Format1.into());
-    }
-    let store = reviewer.approvals_dir;
+    let store = reviewer.records_dir;
     // As in `apply`: the store is read into the state, which is then held.
-    records::load_dir_to_record_with(store, reviewer.storage)?;
+    records::load_dir_to_record_with(store, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
-    let existing = records::load_dir_to_record_with(store, storage)?;
+    let existing = records::load_dir_to_record_with(store, storage, reviewer.issuers)?;
 
     if let Some(from) = raise.from_hold {
         in_force_on_the_node(&existing, argument, from, &raise.on)?;
@@ -440,11 +454,8 @@ pub const REGISTERED_FROM_SOURCE: &str = "registered from source";
 /// be removed from its own parent without a trace.
 ///
 /// A node no objective reaches is on neither side, takes no record, and is
-/// not asked for one. A bind whose evidence is not imported has no view
-/// hash, and no hold can be of it by its text or be written on it: it is
-/// left out here, as a guard, and is not thereby taken to be registered.
-/// `inka check` fails on such a bind before it comes to this
-/// ([`crate::graph::check`]), so a project that checks has none.
+/// not asked for one. A bind whose evidence is not imported is hashed with
+/// its reference, and is registered as any other defeater is.
 #[must_use]
 pub fn unregistered(
     view: &ArgumentView,
@@ -471,16 +482,14 @@ pub fn unregistered(
             let of_it: Vec<&&Record> = holds
                 .iter()
                 .filter(|hold| {
-                    hold.target().id() == node.id
+                    held_nodes(hold).contains(node.id.as_str())
                         || (hold.target().kind() == node.mode && hold.view_hash() == hash)
                 })
                 .collect();
             let names = |lister: &str| {
-                of_it.iter().any(|hold| {
-                    hold.ancestors()
-                        .iter()
-                        .any(|[from, to]| from == lister && to == hold.target().id())
-                })
+                of_it
+                    .iter()
+                    .any(|hold| names_lister(hold, lister, &node.id))
             };
             view.edges
                 .iter()
@@ -491,21 +500,204 @@ pub fn unregistered(
         .collect()
 }
 
+/// A node whose text an unreleased hold has, listed by nodes that no
+/// unreleased hold of that text names: if the node were taken away, the
+/// hold would not land on them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Uncovered {
+    /// The earliest unreleased hold of the text, in record order: the one
+    /// the hold that mends the gap says it covers.
+    pub hold: RecordId,
+    /// The node, of the kind and view hash of the hold.
+    pub kind: Mode,
+    pub node: String,
+    /// The nodes that list it and that no unreleased hold of its text
+    /// names, as `<kind>:<id>`, in the order of the view's edges.
+    pub listers: Vec<String>,
+    /// The kind and view hash of the holds whose place it is, when they are
+    /// not the node's own: holds that stand on the node by its id, its text
+    /// having changed since. `None` for holds of the node's own text.
+    pub held_text: Option<(Mode, ViewHash)>,
+}
+
+/// The places an unreleased hold stands by its text and does not reach, in
+/// the order of the view.
+///
+/// A hold is in force on every node of its kind and view hash, and reaches
+/// what lists a node that is taken away only through the ancestry a record
+/// of it holds ([`place`]). When a hold is placed, a record is written for
+/// each place its text stands then. A node that comes to share the text
+/// later — a twin written under another node, or the same node listed
+/// somewhere new — and a hold recorded before that rule, are left with a
+/// lister no record names: the node could be removed, and nothing would
+/// land there.
+///
+/// A place is a node of a side and a node that lists it. It is covered when
+/// an unreleased hold of the node's kind and view hash records the edge
+/// from that lister to the node the hold is addressed to, as a registration
+/// is ([`unregistered`]): a rename that leaves the text alone keeps it. A
+/// released hold covers nothing: it lands nowhere. A node no objective
+/// reaches takes no record, and is left out.
+///
+/// A place is asked about only for a text one of whose unreleased holds
+/// does not fail the overall result. A hold that does — its node is gone,
+/// or a lister it recorded is gone with nothing recorded above it — is
+/// released, reattached or abstained on before anything else in a review;
+/// a further hold beside it would only stand in the way of that.
+#[must_use]
+pub fn uncovered(
+    view: &ArgumentView,
+    evidence: &EvidenceSet,
+    records: &[Record],
+) -> Vec<Uncovered> {
+    let released: HashSet<RecordId> = records
+        .iter()
+        .filter(|record| record.label() == Label::Release)
+        .filter_map(Record::re)
+        .collect();
+    let unreleased: Vec<&Record> = records
+        .iter()
+        .filter(|record| record.label() == Label::Hold && !released.contains(&record.id()))
+        .collect();
+    let Ok(current) = Current::of(view, evidence) else {
+        return Vec::new();
+    };
+    let mut found = Vec::new();
+    for node in view.nodes.iter().filter(|node| node.side.is_some()) {
+        let Ok(local) = current_local(view, node, evidence) else {
+            continue;
+        };
+        let hash = local.view_hash();
+        // The holds of the node's own text: a twin, or the node listed
+        // somewhere new. A place is asked about unless every one of them
+        // fails the overall result.
+        let of_text: Vec<&Record> = unreleased
+            .iter()
+            .copied()
+            .filter(|hold| hold.target().kind() == node.mode && hold.view_hash() == hash)
+            .collect();
+        let standing: Vec<&Record> = of_text
+            .iter()
+            .copied()
+            .filter(|hold| !place(hold, &current).fails())
+            .collect();
+        if !standing.is_empty() {
+            found.extend(place_of(view, node, &of_text, of_text[0], None));
+        }
+        // The holds that stand on the node by its id, its text having
+        // changed since, one text at a time in record order: only a hold of
+        // that text and for the node names a place of it. Each hold is
+        // judged on its own: one that fails the overall result is not asked
+        // about.
+        let by_id: Vec<&Record> = unreleased
+            .iter()
+            .copied()
+            .filter(|hold| {
+                !(hold.target().kind() == node.mode && hold.view_hash() == hash)
+                    && held_nodes(hold).contains(node.id.as_str())
+            })
+            .collect();
+        let mut texts: Vec<(Mode, ViewHash)> = Vec::new();
+        for hold in &by_id {
+            let text = (hold.target().kind(), hold.view_hash());
+            if !texts.contains(&text) {
+                texts.push(text);
+            }
+        }
+        for text in texts {
+            let of_it: Vec<&Record> = by_id
+                .iter()
+                .copied()
+                .filter(|hold| (hold.target().kind(), hold.view_hash()) == text)
+                .collect();
+            let Some(first) = of_it
+                .iter()
+                .copied()
+                .find(|hold| !place(hold, &current).fails())
+            else {
+                continue;
+            };
+            found.extend(place_of(view, node, &of_it, first, Some(text)));
+        }
+    }
+    found
+}
+
+/// The listers of `node` that none of `holds` names, as an [`Uncovered`]
+/// naming `first`; `None` when every lister is named.
+fn place_of(
+    view: &ArgumentView,
+    node: &ViewNode,
+    holds: &[&Record],
+    first: &Record,
+    held_text: Option<(Mode, ViewHash)>,
+) -> Option<Uncovered> {
+    let mut listers: Vec<String> = Vec::new();
+    for edge in view.edges.iter().filter(|edge| edge.child == node.id) {
+        let Some(lister) = view.node(&edge.parent) else {
+            continue;
+        };
+        let target = format!("{}:{}", lister.mode.name(), lister.id);
+        let named = holds
+            .iter()
+            .any(|hold| names_lister(hold, &lister.id, &node.id));
+        if !named && !listers.contains(&target) {
+            listers.push(target);
+        }
+    }
+    (!listers.is_empty()).then(|| Uncovered {
+        hold: first.id(),
+        kind: node.mode,
+        node: node.id.clone(),
+        listers,
+        held_text,
+    })
+}
+
+/// Whether `hold` names the place of `node`, a node of its text, under
+/// `lister`: it records the edge from `lister` to a node it is for
+/// ([`held_nodes`]), the first step of its recorded ancestry from that node,
+/// or the edge from `lister` to `node` where `node` lists a node it is for.
+///
+/// A climb takes the first when the node is gone. The second is one step
+/// further up, which a hold covering a nested twin records — a twin listed
+/// by a node of its own text — and which a climb from the twin takes when
+/// `node` is gone: the twin's lister is `node`, and above it `lister`. With
+/// another node between them that stays, the climb ends at that node, so
+/// an edge further up names nothing.
+fn names_lister(hold: &Record, lister: &str, node: &str) -> bool {
+    let starts = held_nodes(hold);
+    let edges = hold.ancestors();
+    let lists_a_start = || {
+        edges
+            .iter()
+            .any(|[from, to]| from == node && starts.contains(to.as_str()))
+    };
+    edges.iter().any(|[from, to]| {
+        from == lister && (starts.contains(to.as_str()) || (to == node && lists_a_start()))
+    })
+}
+
+/// The comment of the hold a session places to cover `gap`: which hold it
+/// covers, and on which nodes.
+#[must_use]
+pub fn covers(gap: &Uncovered) -> String {
+    format!("covers {} on {}", gap.hold, gap.listers.join(", "))
+}
+
 /// What was on screen when an operation on a node was chosen: the
 /// operation is recorded only while the node is still that.
 ///
 /// The view hash says which text was judged. It does not cover the side of
 /// the node, which follows from where the node is listed, and the side
-/// decides what an approval is — an accept or a resolved. A node that has
+/// decides what an acceptance is — an accept or a resolved. A node that has
 /// changed sides with its text untouched is therefore not the node that was
 /// judged either, and is held against the side that was shown as well.
 ///
 /// An operation given whole on the command line was chosen on nothing that
-/// was shown, and names neither. What was shown is the two together: in a
-/// project of format 2 a hash without the side it was shown on is refused,
-/// and so is a side without the hash, since half of what was judged would
-/// go unchecked. A project of format 1 has no sides: there the hash stands
-/// alone, and a side is refused.
+/// was shown, and names neither. What was shown is the two together: a hash
+/// without the side it was shown on is refused, and so is a side without the
+/// hash, since half of what was judged would go unchecked.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Expected {
     /// The hash of the local view that was shown.
@@ -523,12 +715,12 @@ impl From<Option<ViewHash>> for Expected {
     }
 }
 
-/// A hold in force on a node an approval was asked for, as a refusal names
+/// A hold in force on a node an acceptance was asked for, as a refusal names
 /// it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HoldInForce {
-    /// Who placed it.
-    pub approver: String,
+    /// Who placed it, and where.
+    pub by: Judge,
     /// Why.
     pub comment: String,
     /// Where it was placed, `<kind>:<id>`.
@@ -597,8 +789,6 @@ pub enum Refusal {
         .label.name()
     )]
     AlreadyRecorded { id: RecordId, label: Label },
-    #[error("a project of format 1 records an approval or a decline, and nothing else")]
-    Format1,
     /// A node was shown, by its hash, and the side it was shown on is not
     /// stated: in a project of format 2 what was shown is both.
     #[error(
@@ -614,9 +804,6 @@ pub enum Refusal {
          a node states the view hash with the side that was shown"
     )]
     HashMissing { id: String },
-    /// A side was stated in a project of format 1, which has none.
-    #[error("a project of format 1 has no sides: `side` does not belong in a decision on it")]
-    SideInFormat1,
     /// An accept or a resolved on a bind whose evidence is not imported:
     /// what it would agree to is not there yet.
     #[error("`{id}` takes no {} now: {}", .label.name(), crate::review::blocked_words(.reason))]
@@ -632,6 +819,16 @@ pub enum Refusal {
          evidence is not imported, and `{id}` {why}"
     )]
     NotDismissable { id: String, why: &'static str },
+    /// A hold was to be signed again by a reviewer who has no device to
+    /// sign with.
+    #[error("the hold {id} is signed again with a valid certificate, and none signs here")]
+    SignAgainUnsigned { id: RecordId },
+    /// A hold was to be signed again that is not offered to be.
+    #[error("the hold {id} is not signed again: {}", .why.words())]
+    NotSignedAgain {
+        id: RecordId,
+        why: crate::sign_again::NotOffered,
+    },
 }
 
 fn article(label: Label) -> String {
@@ -641,7 +838,7 @@ fn article(label: Label) -> String {
 fn list(holds: &[HoldInForce]) -> String {
     holds
         .iter()
-        .map(|hold| format!("by {} on {} ({})", hold.approver, hold.target, hold.comment))
+        .map(|hold| format!("by {} on {} ({})", hold.by, hold.target, hold.comment))
         .collect::<Vec<_>>()
         .join("; ")
 }
@@ -714,8 +911,8 @@ impl<S> State<'_, S> {
     /// either stays. A twin no objective reaches is on no side and takes
     /// no record.
     ///
-    /// Twins that appear after the hold was placed are not covered: no
-    /// record is written for them later.
+    /// Twins that appear after the hold was placed are covered when a
+    /// session starts ([`Operation::Cover`]).
     fn for_each_place(
         &self,
         hold: Record,
@@ -734,11 +931,9 @@ impl<S> State<'_, S> {
                 continue;
             }
             let named = |lister: &str| {
-                holds.iter().any(|hold| {
-                    hold.ancestors()
-                        .iter()
-                        .any(|[from, to]| from == lister && to == hold.target().id())
-                })
+                holds
+                    .iter()
+                    .any(|hold| names_lister(hold, lister, &node.id))
             };
             let elsewhere = self
                 .view
@@ -790,7 +985,7 @@ impl<S> State<'_, S> {
     /// first. Appending it would succeed and mean nothing, so it is refused,
     /// whatever its label.
     fn candidate(&self, said: Said) -> Result<Record, DecideError> {
-        let record = Record::new(RecordFields {
+        let fields = RecordFields {
             target: said.target,
             view_hash: said.view_hash,
             side: said.side,
@@ -805,10 +1000,16 @@ impl<S> State<'_, S> {
             until: None,
             policy_hash: None,
             frontend: self.reviewer.frontend,
-            // Signing is not done yet: every record written is unsigned,
-            // whatever key id the reviewer names.
             signature: None,
-        })?;
+        };
+        // Every record a reviewer writes is built here, so every one is
+        // signed when the reviewer has a device to sign with; and checked
+        // as it will be read, so a record that would not load is never
+        // written.
+        let record = match self.reviewer.device {
+            None => Record::new(fields)?,
+            Some(device) => device.sign(fields)?.verified(self.reviewer.issuers)?,
+        };
         let id = record.id();
         if self.existing.iter().any(|earlier| earlier.id() == id) {
             return Err(Refusal::AlreadyRecorded {
@@ -928,6 +1129,101 @@ impl<S> State<'_, S> {
         }
     }
 
+    /// The hold a session places on each node that an unreleased hold
+    /// stands on by its text and does not reach, with the local view it is
+    /// placed on. Its ancestry is the node's own, so it names every lister.
+    #[allow(clippy::type_complexity)]
+    fn coverings(
+        &self,
+        stored: &dyn Fn(ViewHash) -> Option<crate::hash::StoredView>,
+    ) -> Result<(Vec<(ViewHash, crate::hash::StoredView)>, Vec<Record>), DecideError> {
+        let mut views = Vec::new();
+        let mut written: Vec<Record> = Vec::new();
+        for gap in uncovered(self.view, self.evidence, &self.existing) {
+            if let Some(text) = gap.held_text {
+                // A hold that stands on the node by its id: the hold that
+                // covers it carries the text of the holds it covers, whose
+                // stored view is beside their records. Without that view
+                // nothing is written, and the place stays to be told of.
+                let Some(view) = stored(text.1) else {
+                    continue;
+                };
+                let record = self.by_id(&gap, text)?;
+                if !views.iter().any(|(hash, _)| *hash == text.1) {
+                    views.push((text.1, view));
+                }
+                written.push(record);
+                continue;
+            }
+            // The hold records the ancestry of every node of its text, not
+            // only the twin's: it is for each of them, and reaches each of
+            // their listers, so that a release of the hold it covers leaves
+            // no place for it to cover in turn.
+            let hash = self
+                .view
+                .node(&gap.node)
+                .and_then(|node| current_local(self.view, node, self.evidence).ok())
+                .map(|local| local.view_hash());
+            let of_text: Vec<&str> = self
+                .view
+                .nodes
+                .iter()
+                .filter(|node| node.mode == gap.kind && node.id != gap.node)
+                .filter(|node| {
+                    current_local(self.view, node, self.evidence)
+                        .is_ok_and(|local| Some(local.view_hash()) == hash)
+                })
+                .map(|node| node.id.as_str())
+                .collect();
+            let (record, stored) = self.judgement_reaching(
+                &gap.node,
+                Some(Label::Hold),
+                Some(covers(&gap)),
+                Expected::default(),
+                &of_text,
+            )?;
+            if !views.iter().any(|(hash, _)| *hash == record.view_hash()) {
+                views.push((record.view_hash(), stored));
+            }
+            written.push(record);
+        }
+        Ok((views, written))
+    }
+
+    /// The hold that covers `gap`, a place of holds that stand on its node
+    /// by its id, of `text`: addressed to the node, with that text, and
+    /// with the ancestry of the node and of every node of that text, so
+    /// that it is for each of them and reaches every lister at once.
+    fn by_id(&self, gap: &Uncovered, text: (Mode, ViewHash)) -> Result<Record, DecideError> {
+        let node = self.node(&gap.node)?;
+        let side = node.side.ok_or_else(|| DecideError::NoSide {
+            id: node.id.clone(),
+        })?;
+        let of_text: Vec<&str> = self
+            .view
+            .nodes
+            .iter()
+            .filter(|other| other.mode == text.0 && other.id != node.id)
+            .filter(|other| {
+                current_local(self.view, other, self.evidence)
+                    .is_ok_and(|local| local.view_hash() == text.1)
+            })
+            .map(|other| other.id.as_str())
+            .collect();
+        let record = self.candidate(Said {
+            target: Target::new(text.0, &node.id)?,
+            view_hash: text.1,
+            side,
+            label: Label::Hold,
+            comment: Some(covers(gap)),
+            re: None,
+            ancestors: ancestors_of(self.view, &[&[node.id.as_str()], &of_text[..]].concat()),
+            tags: node.tags.clone(),
+        })?;
+        self.says_why(&record)?;
+        Ok(record)
+    }
+
     /// The hold a session places on each defeater that is not registered,
     /// with the local view it is placed on.
     #[allow(clippy::type_complexity)]
@@ -964,7 +1260,7 @@ impl<S> State<'_, S> {
         side: Side,
         label: Label,
     ) -> Result<(), Refusal> {
-        let without = crate::review::without_evidence(self.view, node, self.evidence);
+        let without = crate::review::without_evidence(node, self.evidence);
         match (label, without) {
             (Label::Accept | Label::Resolved, Some(reason)) => Err(Refusal::WithoutEvidence {
                 id: node.id.clone(),
@@ -992,13 +1288,27 @@ impl<S> State<'_, S> {
 
     /// A judgement of `label` on the node named `target`, with the local
     /// view it is made on: the record, the view's hash, and the view to
-    /// store. `label` of `None` is an approval, whose label is the side's.
+    /// store. `label` of `None` is an acceptance, whose label is the side's.
     fn judgement(
         &self,
         target: &str,
         label: Option<Label>,
         comment: Option<String>,
         expected: Expected,
+    ) -> Result<(Record, crate::hash::StoredView), DecideError> {
+        self.judgement_reaching(target, label, comment, expected, &[])
+    }
+
+    /// [`State::judgement`], whose record also records the ancestry of each
+    /// node of `also`: a hold that is for those nodes as well
+    /// ([`held_nodes`]).
+    fn judgement_reaching(
+        &self,
+        target: &str,
+        label: Option<Label>,
+        comment: Option<String>,
+        expected: Expected,
+        also: &[&str],
     ) -> Result<(Record, crate::hash::StoredView), DecideError> {
         let node = self.node(target)?;
         // What was shown is the hash and the side, both or neither. A side
@@ -1012,7 +1322,7 @@ impl<S> State<'_, S> {
         }
         // Checked where the hash is, and answered the same way: the node on
         // the other side is not the one that was shown, and the label an
-        // approval would take there is not the one that was chosen.
+        // acceptance would take there is not the one that was chosen.
         if let Some(shown) = expected.side
             && node.side != Some(shown)
         {
@@ -1044,7 +1354,7 @@ impl<S> State<'_, S> {
                 current: view_hash,
             });
         }
-        let label = label.unwrap_or_else(|| Label::approval_on(side));
+        let label = label.unwrap_or_else(|| Label::acceptance_on(side));
         if matches!(label, Label::Hold | Label::Dismiss) && comment.is_none() {
             return Err(Refusal::CommentRequired { label }.into());
         }
@@ -1058,7 +1368,7 @@ impl<S> State<'_, S> {
             label,
             comment,
             re: None,
-            ancestors: ancestors(self.view, &node.id),
+            ancestors: ancestors_of(self.view, &[&[node.id.as_str()], also].concat()),
             tags: node.tags.clone(),
         })?;
         if matches!(label, Label::Accept | Label::Resolved) {
@@ -1066,7 +1376,7 @@ impl<S> State<'_, S> {
                 .unreleased()
                 .filter(|hold| place(hold, &self.current).in_force_on.contains(&node.id))
                 .map(|hold| HoldInForce {
-                    approver: hold.approver().to_owned(),
+                    by: Judge::of(hold),
                     comment: hold.comment().unwrap_or_default().to_owned(),
                     target: hold.target().to_string(),
                 })
@@ -1082,6 +1392,35 @@ impl<S> State<'_, S> {
         }
         self.says_why(&record)?;
         Ok((record, local.stored()))
+    }
+
+    /// The hold `id` names, signed again by the reviewer: a hold that says
+    /// what it says, signed with the reviewer's device. Refused when the
+    /// reviewer has no device, and when the hold is not offered to them
+    /// ([`crate::sign_again::not_offered`]).
+    fn signed_again(&self, id: RecordId) -> Result<Record, DecideError> {
+        let device = self
+            .reviewer
+            .device
+            .ok_or(Refusal::SignAgainUnsigned { id })?;
+        let hold = self
+            .existing
+            .iter()
+            .find(|record| record.label() == Label::Hold && record.id() == id)
+            .ok_or(Refusal::NoSuchHold { id })?;
+        if let Some(why) = crate::sign_again::not_offered(&self.existing, hold, device.signer()) {
+            return Err(Refusal::NotSignedAgain { id, why }.into());
+        }
+        self.record(Said {
+            target: hold.target().clone(),
+            view_hash: hold.view_hash(),
+            side: hold.side(),
+            label: Label::Hold,
+            comment: hold.comment().map(str::to_owned),
+            re: None,
+            ancestors: hold.ancestors().to_vec(),
+            tags: hold.tags().to_vec(),
+        })
     }
 
     /// A record about `hold`, of `label`: it carries the target, the view
@@ -1142,27 +1481,24 @@ pub fn apply<S: Storage>(
     timestamp: Timestamp,
 ) -> Result<Vec<Record>, DecideError> {
     let expected = expected.into();
-    if view.format != Format::V2 {
-        return Err(Refusal::Format1.into());
-    }
-    let store = reviewer.approvals_dir;
+    let store = reviewer.records_dir;
     // The write of this operation is conditional on what this operation
     // read, and on nothing another operation has read or written since. A
     // storage keeps one state for everything that goes through it, and
     // takes in what any operation writes through it: asked for its state at
     // the time of the write, it would answer with a state that includes a
-    // hold placed after the rules were applied, and the approval the hold
+    // hold placed after the rules were applied, and the acceptance the hold
     // forbids would be recorded. So the store is read into the state, the
     // state is held as it then is, and the rules read the store through
     // that: whatever is written from here on, through this storage or any
     // other, is not in the state the write is conditional on, and stops it.
-    records::load_dir_to_record_with(store, reviewer.storage)?;
+    records::load_dir_to_record_with(store, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
     let state = State {
         reviewer,
         view,
         evidence,
-        existing: records::load_dir_to_record_with(store, storage)?,
+        existing: records::load_dir_to_record_with(store, storage, reviewer.issuers)?,
         current: Current::of(view, evidence).map_err(|error| match error {
             EvalError::LocalView(error) => DecideError::LocalView(error),
             other => unreachable!("reading the argument for holds only hashes it: {other}"),
@@ -1172,7 +1508,7 @@ pub fn apply<S: Storage>(
 
     // Everything is decided before anything is written.
     let (views, written): (Vec<_>, Vec<Record>) = match operation {
-        Operation::Approve { target, comment } => {
+        Operation::Accept { target, comment } => {
             let (record, stored) = state.judgement(&target, None, comment, expected)?;
             (vec![(record.view_hash(), stored)], vec![record])
         }
@@ -1212,8 +1548,20 @@ pub fn apply<S: Storage>(
             state.reattachment(hold, to, comment, expected)?
         }
         Operation::Raise(_) => return Err(DecideError::Raise(RaiseError::NeedsProject)),
+        Operation::SignAgain { hold } => (Vec::new(), vec![state.signed_again(hold)?]),
         Operation::Register => {
             let (views, written) = state.registrations()?;
+            if written.is_empty() {
+                return Ok(written);
+            }
+            (views, written)
+        }
+        Operation::Cover => {
+            let (views, written) = state.coverings(&|hash| {
+                records::load_view_with(store, hash, reviewer.storage)
+                    .ok()
+                    .flatten()
+            })?;
             if written.is_empty() {
                 return Ok(written);
             }

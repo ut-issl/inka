@@ -14,7 +14,13 @@ use serde_json::Value;
 
 /// A fresh `inka` command bound to the crate's built binary.
 fn inka() -> Command {
-    Command::cargo_bin("inka").expect("the inka binary should build")
+    let mut command = Command::cargo_bin("inka").expect("the inka binary should build");
+    // No key of the person running the tests signs what they record.
+    command.env(
+        "INKA_CONFIG_DIR",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+    );
+    command
 }
 
 const ROOT: &str = "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n    defeaters: doubt\n}\n\n";
@@ -485,7 +491,7 @@ fn releasing_a_hold_on_a_node_of_the_con_side_that_stands_says_what_holds_remain
         .success()
         .stdout(format!(
             "recorded release of {first} (on fiat:doubt) in records/erin.jsonl\n\
-             2 holds remain on fiat:doubt: by carol, dave\n"
+             2 holds remain on fiat:doubt: by ? carol on the command line, ? dave on the command line\n"
         ));
     review(path, "erin")
         .args(["--release", &second, "--comment", "it is argued"])
@@ -493,7 +499,7 @@ fn releasing_a_hold_on_a_node_of_the_con_side_that_stands_says_what_holds_remain
         .success()
         .stdout(format!(
             "recorded release of {second} (on fiat:doubt) in records/erin.jsonl\n\
-             1 hold remains on fiat:doubt: by dave\n"
+             1 hold remains on fiat:doubt: by ? dave on the command line\n"
         ));
     // With none left, it can be removed.
     review(path, "erin")
@@ -514,68 +520,6 @@ fn releasing_a_hold_on_a_node_of_the_con_side_that_stands_says_what_holds_remain
         .stdout(format!(
             "recorded release of {on_leaf} (on fiat:leaf) in records/erin.jsonl\n"
         ));
-}
-
-#[test]
-fn a_flag_of_the_other_format_is_refused_in_one_sentence_and_writes_nothing() {
-    // Arrange
-    let second = project();
-    let first = project_of(
-        1,
-        "objective root {\n    ```\n    the root claim\n    ```\n    children: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-    );
-    let id = format!("sha256:{}", "0".repeat(64));
-
-    // Act & Assert: the flags of format 1 in a project of format 2.
-    for args in [
-        vec!["leaf", "--approve"],
-        vec!["leaf", "--decline", "--comment", "why"],
-    ] {
-        refused(
-            second.path(),
-            "alice",
-            &args,
-            &format!(
-                "`{}` is a flag of format 1; this project is of format 2\n",
-                args[1]
-            ),
-        );
-    }
-    assert!(!second.path().join("records").exists());
-    assert!(!second.path().join("approvals").exists());
-
-    // The flags of format 2 in a project of format 1.
-    for (flag, args) in [
-        ("--accept", vec!["leaf", "--accept"]),
-        ("--resolved", vec!["leaf", "--resolved"]),
-        ("--hold", vec!["leaf", "--hold", "--comment", "why"]),
-        ("--abstain", vec!["leaf", "--abstain"]),
-        ("--abstain", vec!["--abstain", "--on", &id]),
-        ("--release", vec!["--release", &id, "--comment", "why"]),
-        ("--reattach", vec!["--reattach", &id, "--to", "leaf"]),
-    ] {
-        refused(
-            first.path(),
-            "alice",
-            &args,
-            &format!("`{flag}` is a flag of format 2; this project is of format 1\n"),
-        );
-    }
-    assert!(!first.path().join("records").exists());
-    assert!(!first.path().join("approvals").exists());
-
-    // A project of format 1 records with its own flags as it always has.
-    review(first.path(), "alice")
-        .args(["leaf", "--approve"])
-        .assert()
-        .success()
-        .stdout("recorded approve of fiat:leaf in approvals/alice.jsonl\n");
-    review(first.path(), "bob")
-        .args(["leaf", "--decline", "--comment", "not given"])
-        .assert()
-        .success()
-        .stdout("recorded decline of fiat:leaf in approvals/bob.jsonl\n");
 }
 
 #[test]

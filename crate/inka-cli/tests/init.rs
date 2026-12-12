@@ -47,6 +47,12 @@ fn init_creates_a_project_that_checks_and_is_formatted() {
     // A whole line, so a commented-out key would not pass for the key.
     let key = format!("inka-version = \"{}\"", env!("CARGO_PKG_VERSION"));
     assert!(manifest.lines().any(|line| line.trim() == key));
+    // The project names its format, a whole line too: a manifest without the
+    // key is of format 2 today, so only the line shows that init wrote it.
+    assert!(
+        manifest.lines().any(|line| line.trim() == "format = 2"),
+        "{manifest}"
+    );
     inka()
         .arg("check")
         .arg(&project)

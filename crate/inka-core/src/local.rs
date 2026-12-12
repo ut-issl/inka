@@ -1,7 +1,7 @@
 //! What a reviewer is shown of one node: the content of its local view, in
 //! the order it is presented.
 //!
-//! An approval binds to a node's local view — its own description, its
+//! An acceptance binds to a node's local view — its own description, its
 //! deadline annotations, the comments attached to it and to its list
 //! entries, and the descriptions of its direct supporters and, in a project
 //! of format 2, of its direct defeaters; nothing deeper.
@@ -34,12 +34,8 @@ pub struct LocalContent {
     pub evidence: Option<EvidenceContent>,
     /// Present when the node has children.
     pub children: Option<ChildrenContent>,
-    /// Present when the node lists defeaters, which only a project of
-    /// format 2 has: the `defeaters:` property, in the form of `children`.
-    /// Left out of the JSON when absent, so the page of a project of format 1
-    /// is spelled as it was before the field existed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
+    /// Present when the node lists defeaters: the `defeaters:` property, in
+    /// the form of `children`.
     pub defeaters: Option<ChildrenContent>,
     pub deadline: Option<DeadlineContent>,
 }
@@ -122,7 +118,7 @@ impl LocalContent {
             content
         });
         let children = (!node.children.is_empty()).then(|| ChildrenContent {
-            comment: on(Property::Children),
+            comment: on(Property::Supporters),
             entries: node
                 .children
                 .iter()
@@ -207,7 +203,7 @@ mod tests {
             nodes,
             edges,
             roots: Vec::new(),
-            format: crate::manifest::Format::V1,
+            format: crate::manifest::Format::V2,
         }
     }
 
@@ -217,7 +213,7 @@ mod tests {
         let mut parent = node("parent", Mode::Structure, &["zeta", "alpha"]);
         parent.comments = NodeComments {
             block: Some("on the block".to_owned()),
-            properties: BTreeMap::from([(Property::Children, "on the list".to_owned())]),
+            properties: BTreeMap::from([(Property::Supporters, "on the list".to_owned())]),
             children: BTreeMap::from([("alpha".to_owned(), "on the entry".to_owned())]),
         };
         let view = view(vec![
@@ -388,7 +384,7 @@ mod tests {
     }
 
     #[test]
-    fn a_node_without_defeaters_serializes_without_the_field() {
+    fn a_node_without_defeaters_serializes_the_field_as_null() {
         // Arrange
         let view = view(vec![node("leaf", Mode::Fiat, &[])]);
 
@@ -396,9 +392,17 @@ mod tests {
         let content = LocalContent::of(&view, &view.nodes[0]);
         let json = serde_json::to_value(&content).expect("serializes");
 
-        // Assert: the page of a project of format 1 does not change shape.
+        // Assert: the key is there, and `null`, as for `children`.
         assert_eq!(content.defeaters, None);
-        assert!(json.get("defeaters").is_none(), "{json}");
-        assert!(json.get("children").is_some(), "{json}");
+        assert_eq!(
+            json.get("defeaters"),
+            Some(&serde_json::Value::Null),
+            "{json}"
+        );
+        assert_eq!(
+            json.get("children"),
+            Some(&serde_json::Value::Null),
+            "{json}"
+        );
     }
 }

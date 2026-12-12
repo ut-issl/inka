@@ -50,7 +50,7 @@ structure hostile_markdown {
 // <body onload="window.__inka_ran = 'leaf comment'">
 fiat hostile_leaf {
     ```
-    A leaf to decline. <img src=x onerror="window.__inka_ran = 'leaf img'">
+    A leaf to hold. <img src=x onerror="window.__inka_ran = 'leaf img'">
     ```
 }
 

@@ -1,0 +1,9 @@
+{
+  "kind": "fiat",
+  "description": "the link budget keeps 3 dB of margin",
+  "deadline": null,
+  "comments": {},
+  "supporters": [],
+  "defeaters": [],
+  "interface_hash": null
+}

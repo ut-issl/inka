@@ -84,14 +84,8 @@ pub fn hints(project: &Project, file: FileId, start: usize, end: usize) -> Vec<I
 /// reference to nothing takes no hint away, and a duplicated id takes it
 /// from every definition of the id and from every block below one of them.
 ///
-/// Only a project whose format has `defeaters:` is hinted: without the
-/// list every block an objective reaches is on the pro side.
-///
 /// [`UsableGraph::side`]: inka_core::graph::UsableGraph::side
 fn sides(project: &Project, file: FileId, start: usize, end: usize) -> Vec<InlayHint> {
-    if !project.format().has_defeaters() {
-        return Vec::new();
-    }
     let Some(source) = project.source_map.file(file) else {
         return Vec::new();
     };

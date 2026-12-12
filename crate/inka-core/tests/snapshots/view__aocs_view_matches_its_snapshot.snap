@@ -513,5 +513,5 @@ ArgumentView {
     roots: [
         "aocs_ok",
     ],
-    format: V1,
+    format: V2,
 }

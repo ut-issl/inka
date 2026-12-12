@@ -19,7 +19,7 @@ function page(): Snapshot {
   ])
   built.nodes.find((candidate) => candidate.id === 'sensor')!.status = { state: 'established' }
   built.nodes.find((candidate) => candidate.id === 'sensor')!.review = null
-  built.queue = { walk: ['budget', 'root'], groups: [{ state: 'unapproved', targets: ['budget', 'root'] }] }
+  built.queue = { walk: ['budget', 'root'], groups: [{ state: 'not_accepted', targets: ['budget', 'root'] }] }
   return built
 }
 
@@ -53,7 +53,7 @@ describe('Sidebar', () => {
     const entry = within(screen.getByRole('navigation', { name: 'All nodes' })).getByRole('link', { name: /sensor/ })
     expect(entry).toHaveTextContent('fiat:sensor')
     expect(entry).toHaveTextContent('pointing')
-    expect(entry).toHaveTextContent('established')
+    expect(entry).toHaveTextContent('Established')
   })
 
   test('opens a node on the surface the sidebar is on', () => {

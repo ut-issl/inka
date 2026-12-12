@@ -1,0 +1,35 @@
+{
+  "judges": [
+    {
+      "judge": { "reviewer": "iwata", "display_name": "Iwata Taro", "frontend": "serve" },
+      "text": "✓ Iwata Taro <iwata> in inka serve"
+    },
+    {
+      "judge": { "reviewer": "iwata2", "display_name": "Iwata Taro", "frontend": "review" },
+      "text": "✓ Iwata Taro <iwata2> in inka review"
+    },
+    {
+      "judge": { "reviewer": "sato", "display_name": null, "frontend": "review-args" },
+      "text": "? sato on the command line"
+    },
+    {
+      "judge": { "reviewer": "abe", "display_name": null, "frontend": "browser" },
+      "text": "? abe in the browser"
+    }
+  ],
+  "list": "✓ Iwata Taro <iwata> in inka serve, ✓ Iwata Taro <iwata2> in inka review, ? sato on the command line, ? abe in the browser",
+  "blame": {
+    "changed_since_accepted": "changed since accepted: ✓ Iwata Taro <iwata> in inka serve, ✓ Iwata Taro <iwata2> in inka review, ? sato on the command line, ? abe in the browser accepted an earlier version",
+    "on_hold": "on hold by ? sato on the command line, placed on fiat:leaf: not given"
+  },
+  "review": {
+    "changed_since_accepted": "✓ Iwata Taro <iwata> in inka serve, ✓ Iwata Taro <iwata2> in inka review, ? sato on the command line, ? abe in the browser accepted an earlier version",
+    "accepted_by_others": "by ✓ Iwata Taro <iwata> in inka serve, ✓ Iwata Taro <iwata2> in inka review, ? sato on the command line, ? abe in the browser",
+    "on_hold": "by ✓ Iwata Taro <iwata> in inka serve, ✓ Iwata Taro <iwata2> in inka review, ? sato on the command line, ? abe in the browser (until a release of the hold; neither an acceptance nor an edit ends it)",
+    "held_by": "on hold by ✓ Iwata Taro <iwata> in inka serve, ✓ Iwata Taro <iwata2> in inka review, ? sato on the command line, ? abe in the browser until a release of the hold"
+  },
+  "recording_as": {
+    "signed": "✓ Iwata Taro <iwata>",
+    "unsigned": "? sato"
+  }
+}

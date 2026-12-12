@@ -23,10 +23,9 @@ use std::path::Path;
 
 use std::collections::HashSet;
 
-use inka_core::eval::{Blame, Evaluation, HoldStanding, NodeStatus, evaluate_records};
+use inka_core::eval::{Blame, Evaluation, HoldStanding, NodeStatus, evaluate};
 use inka_core::hash::StoredView;
 use inka_core::history;
-use inka_core::manifest::Format;
 use inka_core::records;
 use inka_core::shell;
 use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
@@ -69,29 +68,23 @@ pub fn run(
     let format = view.format;
     // Before the records are read: a line that was rewritten is reported as
     // the line the history has, not as whatever is wrong with the new one.
-    let range = match over_the_range(project_dir, format, since, err, color)? {
+    let range = match over_the_range(project_dir, since, err, color)? {
         Ok(range) => range,
         Err(outcome) => return Ok(outcome),
     };
-    let history = match against_the_history(project_dir, format, err, color)? {
+    let history = match against_the_history(project_dir, err, color)? {
         Ok(history) => history,
         Err(outcome) => return Ok(outcome),
     };
-    let records = match records::load(&records::store_dir(project_dir, format), format) {
+    let records = match records::load(
+        &records::store_dir(project_dir, format),
+        format,
+        inka_core::identity::Issuers::shipped(),
+    ) {
         Ok(records) => records,
         Err(error) => return fail(&error.to_string(), err, color),
     };
-    let warnings: Vec<Warning> = records::leftover_approvals(project_dir, format)
-        .into_iter()
-        .collect();
-    if !warnings.is_empty() {
-        let diagnostics = Diagnostics {
-            errors: Vec::new(),
-            warnings,
-        };
-        render(&SourceMap::new(), &diagnostics, err, color)?;
-    }
-    let evaluation = match evaluate_records(&view, &manifest.phases, &records, &evidence) {
+    let evaluation = match evaluate(&view, &manifest.phases, &records, &evidence) {
         Ok(evaluation) => evaluation,
         Err(error) => return fail(&error.to_string(), err, color),
     };
@@ -137,12 +130,10 @@ struct HistoryRange {
 /// parents (`inka_core::history::check_since`), when `since` is given.
 ///
 /// Everything a commit of the range removed is an error on `err`, and so is
-/// a range that cannot be read or a project of format 1, whose records are
-/// not checked: the evaluation stops, and the outcome to return is the
+/// a range that cannot be read: the evaluation stops, and the outcome to return is the
 /// `Err`.
 fn over_the_range(
     project_dir: &Path,
-    format: Format,
     since: Option<&str>,
     err: &mut impl Write,
     color: bool,
@@ -150,25 +141,17 @@ fn over_the_range(
     let Some(since) = since else {
         return Ok(Ok(None));
     };
-    let errors = if format == Format::V1 {
-        vec![
-            "a project of format 1 has no records to check against the history: `--since` is for \
-             a project of format 2"
-                .to_owned(),
-        ]
-    } else {
-        match history::check_since(project_dir, &DiskText, since) {
-            Ok(checked) if checked.removed.is_empty() => {
-                return Ok(Ok(Some(HistoryRange {
-                    since: checked.since,
-                    head: checked.head,
-                })));
-            }
-            Ok(checked) => checked.removed.iter().map(ToString::to_string).collect(),
-            Err(reason) => vec![format!(
-                "the records cannot be checked since `{since}`: {reason}"
-            )],
+    let errors: Vec<String> = match history::check_since(project_dir, &DiskText, since) {
+        Ok(checked) if checked.removed.is_empty() => {
+            return Ok(Ok(Some(HistoryRange {
+                since: checked.since,
+                head: checked.head,
+            })));
         }
+        Ok(checked) => checked.removed.iter().map(ToString::to_string).collect(),
+        Err(reason) => vec![format!(
+            "the records cannot be checked since `{since}`: {reason}"
+        )],
     };
     let diagnostics = Diagnostics {
         errors: errors.into_iter().map(Error::unanchored).collect(),
@@ -178,8 +161,8 @@ fn over_the_range(
     Ok(Err(Outcome::Failed))
 }
 
-/// Whether the records of a project of format 2 were checked against the
-/// history, as `--json` says it.
+/// Whether the records were checked against the history, as `--json` says
+/// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 enum HistoryCheck {
     /// What the parent commits of `HEAD` hold is in `HEAD`, and what `HEAD`
@@ -244,22 +227,17 @@ help: some of these files have CRLF line endings in the working tree where HEAD 
   Put back what is missing or changed first. Do not stage or commit a record until `inka eval` reports line endings alone.
 ";
 
-/// Checks the records of a project of format 2 against the history
-/// (`inka_core::history`). A project of format 1 is not checked, and nothing
-/// is said of it.
+/// Checks the records of the project against the history
+/// (`inka_core::history`).
 ///
 /// Everything a commit holds that is missing after it is an error on `err`,
 /// and the evaluation stops: the outcome to return is the `Err`. A history
 /// that cannot be read is one warning, and the evaluation goes on.
 fn against_the_history(
     project_dir: &Path,
-    format: Format,
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Result<Option<HistoryCheck>, Outcome>> {
-    if format == Format::V1 {
-        return Ok(Ok(None));
-    }
     let mut diagnostics = Diagnostics {
         errors: Vec::new(),
         warnings: Vec::new(),
@@ -301,7 +279,7 @@ fn against_the_history(
 }
 
 /// Reports one unanchored error through the shared rendering path.
-fn fail(message: &str, err: &mut impl Write, color: bool) -> io::Result<Outcome> {
+pub(crate) fn fail(message: &str, err: &mut impl Write, color: bool) -> io::Result<Outcome> {
     let diagnostics = Diagnostics {
         errors: vec![Error::unanchored(message.to_owned())],
         warnings: Vec::new(),
@@ -450,7 +428,7 @@ fn write_holds(holds: &[ShownHold<'_>], out: &mut impl Write) -> io::Result<()> 
             out,
             "  {} by {} on {}: {} ({})",
             hold.id,
-            hold.approver,
+            hold.by,
             hold.target,
             hold.comment,
             place_of_a_hold(shown.without_target, &hold.in_force_on)
@@ -509,8 +487,7 @@ struct JsonReport<'e> {
     /// The counts of the whole argument, whatever is listed below.
     established: usize,
     total: usize,
-    /// Whether the records were checked against the history. Left out for a
-    /// project of format 1, whose records are not.
+    /// Whether the records were checked against the history.
     #[serde(skip_serializing_if = "Option::is_none")]
     history_check: Option<HistoryCheck>,
     /// The range `--since` had checked before that. Left out without it.
@@ -522,8 +499,7 @@ struct JsonReport<'e> {
     filter: Option<JsonFilter<'e>>,
     nodes: &'e [&'e NodeStatus],
     blame: &'e [&'e Blame],
-    /// One entry for each hold in force. Left out when there is none, as
-    /// for every project of format 1.
+    /// One entry for each hold in force. Left out when there is none.
     #[serde(skip_serializing_if = "<[ShownHold<'_>]>::is_empty")]
     holds: &'e [ShownHold<'e>],
 }
@@ -598,7 +574,7 @@ mod tests {
             blame: vec![Blame {
                 node: "root".to_owned(),
                 mode: Mode::Objective,
-                reasons: vec![BlameReason::MissingApproval],
+                reasons: vec![BlameReason::MissingAcceptance],
             }],
             holds: Vec::new(),
         }
@@ -617,7 +593,7 @@ mod tests {
         let text = String::from_utf8(out).expect("the report is UTF-8");
         assert_eq!(
             text,
-            "established 1/2\nblame:\n  objective:root: no approval covers the current content\n"
+            "established 1/2\nblame:\n  objective:root: no acceptance covers the current content\n"
         );
     }
 
@@ -711,6 +687,9 @@ mod tests {
         assert_eq!(json["nodes"][1]["id"], "root");
         assert_eq!(json["nodes"][1]["established"], false);
         assert_eq!(json["blame"][0]["node"], "root");
-        assert_eq!(json["blame"][0]["reasons"][0]["cause"], "missing_approval");
+        assert_eq!(
+            json["blame"][0]["reasons"][0]["cause"],
+            "missing_acceptance"
+        );
     }
 }

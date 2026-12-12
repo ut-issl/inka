@@ -24,7 +24,6 @@ import { hungAsDefeaters } from '../graph/visibility'
 import { nodePath, type Surface } from '../paths'
 import { neutralize } from '../text/neutralize'
 import { NodeReference } from './NodeReference'
-import { isFormat2, isFormat2Page } from '../model/format2'
 import { StatusBadge } from './StatusBadge'
 
 interface Props {
@@ -97,7 +96,6 @@ function Results({ wanted, snapshot, nodes, surface, currentId }: Props & { want
 /** The queue as `inka review --list` prints it: one section per state. */
 function Queue({ snapshot, nodes, surface, currentId }: Props) {
   const groups = snapshot.queue.groups
-  const format2 = isFormat2Page(snapshot)
   const defeaters = hungAsDefeaters(nodes)
   const total = groups
     .filter((group) => group.state !== 'blocked')
@@ -110,7 +108,7 @@ function Queue({ snapshot, nodes, surface, currentId }: Props) {
       {groups.map((group) => (
         <section key={group.state} className="queue__group">
           <h3 className={`queue__heading queue__heading--${group.state}`}>
-            {groupHeading(group.state, format2)} ({group.targets.length})
+            {groupHeading(group.state)} ({group.targets.length})
           </h3>
           <ul className="queue__targets">
             {group.targets.map((id) => {
@@ -180,7 +178,7 @@ function NodeList({ label, heading, ids, nodes, surface, currentId }: ListProps)
                   <span className="nodes__namespace">{neutralize(node.namespace)}</span>
                   {defeaters.has(id) ? <span className="nodes__role">defeater</span> : null}
                 </span>
-                <StatusBadge status={node.status} format2={isFormat2(node)} />
+                <StatusBadge status={node.status} />
               </NodeReference>
             </li>
           )

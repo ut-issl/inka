@@ -147,16 +147,12 @@ pub fn load_project(project_dir: &Path) -> LoadOutcome {
 /// through, so the write is conditional on these reads — see [`ReadText`].
 #[must_use]
 pub fn load_project_with(project_dir: &Path, reader: &dyn ReadText) -> LoadOutcome {
-    let result = load(project_dir, reader);
-    // The only load-stage warning: a project that asks for a format still
-    // being built is told so wherever it is loaded.
-    let warnings = match &result {
-        Ok(project) if project.format().is_experimental() => {
-            vec![experimental_format_warning(project.format())]
-        }
-        _ => Vec::new(),
-    };
-    LoadOutcome { warnings, result }
+    // No load-stage warning is made at present: the field is where one that
+    // is about the project as a whole would go.
+    LoadOutcome {
+        warnings: Vec::new(),
+        result: load(project_dir, reader),
+    }
 }
 
 /// Why a text written for a block cannot be shown as the block would read.
@@ -210,14 +206,6 @@ pub fn render_text(
     }
 }
 
-fn experimental_format_warning(format: Format) -> Warning {
-    Warning::unanchored(format!(
-        "project format {} is experimental: what inka does under it changes between \
-         releases until the format is complete",
-        format.number()
-    ))
-}
-
 /// Reads and validates `inka.toml`, and refuses a project that names another
 /// version of inka. Every entry point that computes from a project starts
 /// here, so none of them reads a values or argument file for a project this
@@ -269,9 +257,6 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
     for path in argument_files(&project_dir.join("argument"), reader)? {
         let text = read_file(&path, reader)?;
         let parsed = lex_and_parse(&mut source_map, path, text);
-        if !manifest.project.format.has_defeaters() {
-            errors.extend(parsed.blocks.iter().filter_map(defeaters_out_of_format));
-        }
         blocks.extend(parsed.blocks);
         errors.extend(parsed.errors);
         source_warnings.extend(parsed.warnings);
@@ -295,21 +280,6 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
         evidence,
         source_warnings,
     })
-}
-
-/// The error for a block that carries `defeaters:` in a project whose format
-/// has none.
-///
-/// The parser reads the property whatever the format, so that a file is
-/// formatted the same way everywhere; whether a project may use it is decided
-/// here, where the format is known.
-fn defeaters_out_of_format(block: &Block) -> Option<Error> {
-    let defeaters = block.common().defeaters.as_ref()?;
-    Some(Error::new(
-        defeaters.keyword,
-        "`defeaters:` belongs to project format 2, and this project is of format 1 \
-         (`[project] format` in `inka.toml`)",
-    ))
 }
 
 /// The canonical layout of every argument file of a project.

@@ -28,7 +28,7 @@ compiler, test runner or network.
 
 The JSON records only the tests the source repository provides and their
 execution results. Whether they correspond to an inka proposition is judged by
-review of the bind node (human approval).
+review of the bind node (a human's acceptance).
 
 ## Evidence JSON for binds
 
@@ -53,8 +53,8 @@ repository root. For each test-id it records:
   At least one entry is required, and duplicate case IDs are an input error.
 
 The file-level **provenance** object records descriptive metadata such as the
-tested source revision or the capsula run ID. It is not part of the approval
-contract, and inka ignores unknown keys.
+tested source revision or the capsula run ID. It is not part of the contract a
+reviewer accepts, and inka ignores unknown keys.
 
 ```json
 {
@@ -74,7 +74,7 @@ contract, and inka ignores unknown keys.
 ```
 
 The contract body is included in reviewable form, not only as a digest. Inka
-presents it to the approval interface. The evidence JSON carries no declared
+presents it at review. The evidence JSON carries no declared
 digest: inka computes the interface hash at load time, and verifying content
 in transit is capsula's responsibility.
 
@@ -82,7 +82,7 @@ The required execution set is declared by the evidence JSON itself. It must not
 be inferred from successful results alone, shrunk by an aborted run, or
 assembled from successes across different runs.
 
-## Content hashing and reapproval
+## Content hashing and accepting again
 
 The interface hash covers the test-id, the contract body and the required
 case-ID set. Body normalization replaces CRLF with LF only; comments,
@@ -99,17 +99,19 @@ interface_hash = SHA-256(preimage)
 Required case IDs are sorted bytewise: reordering `executions` is not an
 edit. Outcomes do not enter the hash.
 
-The bind view hash keeps its frozen v1 layout: the proposition description and
-annotations, the raw interface digest, and the currently empty assumption list.
-Run IDs, outcomes and environment metadata do not enter the approval contract.
+The bind view hash has the v2 layout of the [specification](spec.md): the
+proposition description, annotations and comments, the raw interface digest,
+the currently empty assumption list, and the defeater entries. Run IDs,
+outcomes and environment metadata do not enter the contract a reviewer accepts.
 
 Changing the contract body, the test-id or the required execution set requires
-fresh approval: silently dropping a failing case from the required set cannot
-keep looking like a pass under the existing approval. A new result for the
-same interface can be evaluated with the existing approval.
-Stale approvals and execution failures are reported as independent causes: do
-not call a stale approval an execution failure, or request reapproval just
-because a test with the same contract body started failing.
+a fresh acceptance: silently dropping a failing case from the required set
+cannot keep looking like a pass under the existing acceptance. A new result for
+the same interface can be evaluated with the existing acceptance.
+A contract changed since accepted and an execution failure are reported as
+independent causes: do not call a changed contract an execution failure, or ask
+for a new acceptance just because a test with the same contract body started
+failing.
 
 Provenance is descriptive metadata in this unsigned protocol. Recomputing a
 digest detects inconsistent content; it does not authenticate who ran the test
@@ -118,9 +120,9 @@ authentication mechanism.
 
 ## Bind evaluation
 
-Assuming the node is not expired and has no live decline, a bind is established
-when both a valid approval and passing evidence exist. Existing approval
-quorum, veto and expiry rules continue to apply.
+Assuming the node is not expired and no hold is in force on it, a pro-side bind
+is established when both an acceptance that counts and passing evidence exist.
+The rules of the specification for policy, holds and expiry apply unchanged.
 
 | Observed state | Meaning for the bind |
 | --- | --- |
@@ -140,17 +142,17 @@ place the reason is given uses these words — `inka eval`, the blocked reason a
 review, the refusal of a record — and the data for a program, `inka eval --json` and the page, carries the cause. A
 configured evidence file that is missing or does not parse is neither: it stops every command with its own error.
 
-| Imported evidence and approvals | Evaluation |
+| Imported evidence and acceptances | Evaluation |
 | --- | --- |
-| Contract body A, matching approval, all required executions pass | Established |
-| Matching approval, a required execution fails | Unestablished; evidence failure |
-| Passing evidence, no approval | Unestablished; missing approval |
-| Body B imported; only A was approved | Unestablished; stale approval |
-| Same body A, new passing execution | Approval stays valid; established |
-| Same body A, new failing execution | Approval stays valid; unestablished |
+| Contract body A, matching acceptance, all required executions pass | Established |
+| Matching acceptance, a required execution fails | Unestablished; evidence failure |
+| Passing evidence, no acceptance | Unestablished; missing acceptance |
+| Body B imported; only A was accepted | Unestablished; changed since accepted |
+| Same body A, new passing execution | Acceptance stays valid; established |
+| Same body A, new failing execution | Acceptance stays valid; unestablished |
 | Source repository edited; imported body is still A | Same result as before the edit |
-| Same body under a different test-id | Unestablished until the changed interface is approved |
-| Same body, changed required execution set | Unestablished until the changed interface is approved |
+| Same body under a different test-id | Unestablished until the changed interface is accepted |
+| Same body, changed required execution set | Unestablished until the changed interface is accepted |
 
 ## Delivery through capsula
 

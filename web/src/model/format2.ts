@@ -1,14 +1,11 @@
 /**
- * The words of a review of format 2, as `inka review` words them.
+ * The words of a review, as `inka review` words them.
  *
  * What a node takes as a judgement, whether a hold is in force on it and
  * every other thing that carries meaning arrive from the server; this only
  * names them. The names of the operations and of the states are those of
  * `web-ui.md` (Words, Node status), so that a reviewer who knows the terminal
  * recognises them here.
- *
- * A project of format 1 has none of this: its page carries no side, and its
- * screens keep the words they always had.
  */
 
 import type { BlameReason } from '../generated/BlameReason'
@@ -16,18 +13,8 @@ import type { FailingHold } from '../generated/FailingHold'
 import type { HoldData } from '../generated/HoldData'
 import type { NodeData } from '../generated/NodeData'
 import type { Situation } from '../generated/Situation'
-import type { Snapshot } from '../generated/Snapshot'
 import type { Status } from '../generated/Status'
-
-/** Whether `node` is of a project of format 2: only such a page gives a node its side. */
-export function isFormat2(node: NodeData): boolean {
-  return node.side !== undefined
-}
-
-/** Whether the page is of a project of format 2. */
-export function isFormat2Page(snapshot: Snapshot): boolean {
-  return snapshot.nodes.some(isFormat2)
-}
+import { judge, judges } from './wording'
 
 /** A judgement a node takes, by what it is recorded as. */
 export type Judgement = 'accept' | 'resolved' | 'hold' | 'not_resolved' | 'abstain' | 'dismiss'
@@ -73,14 +60,14 @@ export function needsReason(judgement: Judgement): boolean {
  */
 export const EVIDENCE_NOT_THERE = 'Evidence not there'
 
-/** Whether a judgement is an approval, which waits for every hold on the node to be released. */
-export function isApproval(judgement: Judgement): boolean {
+/** Whether a judgement is an acceptance, which waits for every hold on the node to be released. */
+export function isAcceptance(judgement: Judgement): boolean {
   return judgement === 'accept' || judgement === 'resolved'
 }
 
 /**
  * The status of a node by the names of `web-ui.md`, every one that applies:
- * a node on hold, one whose approvals are of an earlier text, and one that
+ * a node on hold, one whose acceptances are of an earlier text, and one that
  * fails through any other cause of its own, in that order. A defeater that
  * stands is named so first, then the causes of its own it stands for.
  */
@@ -103,8 +90,8 @@ export function statusName(status: Status): string {
 function causeNames(reasons: readonly BlameReason[], others: boolean): string[] {
   const names: string[] = []
   if (reasons.some((reason) => reason.cause === 'on_hold')) names.push('On hold')
-  if (reasons.some((reason) => reason.cause === 'stale_approval')) names.push('Changed since accepted')
-  if (others && reasons.some((reason) => reason.cause !== 'on_hold' && reason.cause !== 'stale_approval')) {
+  if (reasons.some((reason) => reason.cause === 'changed_since_accepted')) names.push('Changed since accepted')
+  if (others && reasons.some((reason) => reason.cause !== 'on_hold' && reason.cause !== 'changed_since_accepted')) {
     names.push('Not established')
   }
   return names
@@ -125,15 +112,9 @@ export function failingHoldName(hold: FailingHold): string {
 
 /** Who placed a hold, on what, and why. */
 export function holdLine(hold: HoldData | FailingHold): string {
-  return `by ${hold.approver} on ${hold.target}: ${hold.comment}`
+  return `by ${judge(hold.by)} on ${hold.target}: ${hold.comment}`
 }
 
-/** Who holds what is left on a node, each once, in the order the holds were recorded. */
-function holders(holds: readonly HoldData[]): string {
-  const by: string[] = []
-  for (const hold of holds) if (!by.includes(hold.approver)) by.push(hold.approver)
-  return by.join(', ')
-}
 
 /**
  * What a release of a hold on a defeater that stands leaves on it, as
@@ -143,31 +124,44 @@ function holders(holds: readonly HoldData[]): string {
  */
 export function remainingHolds(node: NodeData): string | null {
   if (node.status.state !== 'defeater_standing') return null
-  const holds = node.holds ?? []
+  const holds = node.holds
   const target = targetOf(node)
   switch (holds.length) {
     case 0:
       return `no hold remains on ${target}: it can be removed`
     case 1:
-      return `1 hold remains on ${target}: by ${holders(holds)}`
+      return `1 hold remains on ${target}: by ${judges(node.holders)}`
     default:
-      return `${holds.length} holds remain on ${target}: by ${holders(holds)}`
+      return `${holds.length} holds remain on ${target}: by ${judges(node.holders)}`
   }
 }
 
 /**
- * The same, said before the release of `hold`: what it would leave.
+ * The same, said before the release of `hold`: what it would leave, without
+ * the holds `releasedHere` names, which the page in hand may still list.
+ *
+ * Whose they are is the core's to say (`remaining_holders`), which tells
+ * people apart as records are; the page does not group them itself. While
+ * the page in hand still lists a hold released here, what the core said
+ * counts that hold too, and only how many remain is said until the page is
+ * read again.
  */
-export function remainingAfter(node: NodeData, hold: HoldData): string | null {
+export function remainingAfter(
+  node: NodeData,
+  hold: HoldData,
+  releasedHere: ReadonlySet<string> = new Set(),
+): string | null {
   if (node.status.state !== 'defeater_standing') return null
-  const others = (node.holds ?? []).filter((other) => other.id !== hold.id)
+  const others = node.holds.filter((other) => other.id !== hold.id)
+  const left = others.filter((other) => !releasedHere.has(other.id))
   const target = targetOf(node)
-  switch (others.length) {
+  const whose = left.length === others.length ? `: by ${judges(hold.remaining_holders)}` : ''
+  switch (left.length) {
     case 0:
       return `released, no hold would remain on ${target}: it could be removed`
     case 1:
-      return `released, 1 hold would remain on ${target}: by ${holders(others)}`
+      return `released, 1 hold would remain on ${target}${whose}`
     default:
-      return `released, ${others.length} holds would remain on ${target}: by ${holders(others)}`
+      return `released, ${left.length} holds would remain on ${target}${whose}`
   }
 }

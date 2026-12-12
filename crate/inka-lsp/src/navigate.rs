@@ -94,7 +94,7 @@ pub fn references(project: &Project, name: &str) -> Vec<Span> {
         .collect()
 }
 
-/// The DSL keyword of a block's mode, as written in source and in approval
+/// The DSL keyword of a block's mode, as written in source and in acceptance
 /// record targets.
 pub fn mode_keyword(block: &Block<RenderedDescription>) -> &'static str {
     match block {
@@ -194,7 +194,7 @@ pub fn validate_rename(project: &Project, old: &str, new: &str) -> Result<(), St
         }
         1 => {}
         // With two definitions the references are ambiguous, so any edit
-        // would move approvals and references between two different nodes.
+        // would move acceptances and references between two different nodes.
         _ => {
             return Err(format!(
                 "`{old}` is defined more than once; fix the duplicate (`inka check`) before renaming"

@@ -7,7 +7,7 @@
 //! position becomes impossible rather than merely unlikely.
 //!
 //! The view is a projection, not a second model. It carries no judgement, no
-//! approval or evaluation state, and no command-specific ordering: those
+//! acceptance or evaluation state, and no command-specific ordering: those
 //! belong to the passes and formatters on either side of it.
 //!
 //! Ordering is fixed here so no consumer has to re-derive it. Nodes follow the
@@ -21,13 +21,13 @@
 //! [`RenderedDescription`] blocks, so no `{$var}` can reach a consumer. They
 //! also arrive in the canonical form [`normalize::description`] defines, once,
 //! rather than each formatter dedenting for itself — and that is the same form
-//! hashing reads, so what a reviewer sees is what their approval is bound to.
+//! hashing reads, so what a reviewer sees is what their acceptance is bound to.
 //! Comments travel the same way: every comment attached to a block, a
 //! property, or a list entry is on the node, as the text hashing reads.
 //!
-//! The view also says which [`Format`] its project is of. That is what
-//! decides which layout a view hash of one of its nodes is computed under, so
-//! a pass that is handed a view cannot hash it under the other one.
+//! The view also says which [`Format`] its project is of, so that a pass
+//! handed a view knows the layout of its hashes and records without reading
+//! the manifest. Format 2 is the one there is.
 
 use std::collections::BTreeMap;
 
@@ -106,22 +106,17 @@ pub struct Evidence {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(deny_unknown_fields)]
 pub struct Deadline {
-    /// Phase after which approvals for this node no longer count.
+    /// Phase after which acceptances for this node no longer count.
     pub until: String,
     /// Mode the node announces it will be promoted to.
     pub promote: Option<Mode>,
 }
 
 /// A block property a comment can be attached to.
-///
-/// `Children` is the `supporters:` property, under the name it had when the
-/// hash v1 was frozen: [`Property::name`] is what that hash reads, so the
-/// spelling stays whichever keyword the source uses. A project of format 2
-/// reads [`Property::name_in`], which calls it `supporters`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Property {
-    Children,
+    Supporters,
     Defeaters,
     Test,
     Veriq,
@@ -132,7 +127,7 @@ pub enum Property {
 impl Property {
     /// Every property, in the order the type declares them.
     pub const ALL: [Property; 6] = [
-        Property::Children,
+        Property::Supporters,
         Property::Defeaters,
         Property::Test,
         Property::Veriq,
@@ -140,28 +135,17 @@ impl Property {
         Property::Promote,
     ];
 
-    /// The property's name in a project of format 1, which is the anchor
-    /// name the hash v1 reads: the DSL's spelling, but for `supporters:`,
-    /// which is `children` here.
+    /// The property's name as the DSL spells it, without its colon, which is
+    /// also the anchor name the hash reads.
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
-            Property::Children => "children",
+            Property::Supporters => "supporters",
             Property::Defeaters => "defeaters",
             Property::Test => "test",
             Property::Veriq => "veriq",
             Property::Until => "until",
             Property::Promote => "promote",
-        }
-    }
-
-    /// The property's name in a project of `format`: under format 2 the name
-    /// the DSL spells, which is also the anchor name the hash v2 reads.
-    #[must_use]
-    pub const fn name_in(self, format: Format) -> &'static str {
-        match (format, self) {
-            (Format::V2, Property::Children) => "supporters",
-            _ => self.name(),
         }
     }
 }
@@ -257,7 +241,8 @@ impl ArgumentView {
         Self::build_in(project.format(), graph, &project.source_map)
     }
 
-    /// Projects a built graph as the argument of a project of format 1.
+    /// Projects a built graph, as the argument of a project of the default
+    /// format.
     ///
     /// `source_map` resolves each block's file, which is where a node's
     /// namespace comes from until namespace resolution lands. A caller that
@@ -265,7 +250,7 @@ impl ArgumentView {
     /// its format.
     #[must_use]
     pub fn build(graph: &Graph<'_>, source_map: &SourceMap) -> Self {
-        Self::build_in(Format::V1, graph, source_map)
+        Self::build_in(Format::default(), graph, source_map)
     }
 
     fn build_in(format: Format, graph: &Graph<'_>, source_map: &SourceMap) -> Self {
@@ -352,12 +337,12 @@ fn comments_of(block: &Block<RenderedDescription>) -> NodeComments {
     }
     match block {
         Block::Objective(objective) => {
-            put(Property::Children, objective.supporters_comment.as_ref());
+            put(Property::Supporters, objective.supporters_comment.as_ref());
             let promote = objective.deadline.as_ref().and_then(|d| d.promote.as_ref());
             put(Property::Promote, promote.and_then(|p| p.comment.as_ref()));
         }
         Block::Structure(structure) => {
-            put(Property::Children, structure.supporters_comment.as_ref());
+            put(Property::Supporters, structure.supporters_comment.as_ref());
         }
         Block::Bind(bind) => {
             let property = match bind.source.value {
@@ -518,13 +503,13 @@ objective z_root #top #reviewed {
   ```
   the root claim
   ```
-  children: b_branch, a_leaf
+  supporters: b_branch, a_leaf
 }
 structure b_branch {
   ```
   a branch
   ```
-  children: a_leaf
+  supporters: a_leaf
 }
 fiat a_leaf {
   ```
@@ -621,7 +606,7 @@ objective root {
   ```
   detumbling completes within {$limit}
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -648,7 +633,7 @@ objective root {
   ```
   the claim
   ```
-  children: verified, asserted
+  supporters: verified, asserted
 }
 bind verified {
   ```
@@ -686,7 +671,7 @@ objective root {
   ```
   the claim
   ```
-  children: tested
+  supporters: tested
 }
 bind tested {
   ```
@@ -732,7 +717,7 @@ objective root {
   ```
   the root claim
   ```
-  children:
+  supporters:
     // why a
     a,
     b
@@ -789,7 +774,7 @@ objective root {
   ```
   until: M3
   promote: structure
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -817,13 +802,13 @@ objective root {
   ```
   the root claim
   ```
-  children: sub
+  supporters: sub
 }
 objective sub {
   ```
   a claim inside the argument
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -849,7 +834,7 @@ objective root {
   - the sun angle within 30 deg
     - measured from the array normal
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```

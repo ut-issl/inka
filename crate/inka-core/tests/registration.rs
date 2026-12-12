@@ -65,11 +65,12 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &reading,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     let timestamp: Timestamp = format!("2026-12-08T10:00:{second:02}Z")
         .parse()
@@ -88,7 +89,6 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
     }
     match written {
         Records::V2(records) => records,
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     }
 }
 
@@ -96,8 +96,12 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
 fn unregistered(storage: &InMemory) -> Vec<String> {
     let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let Ok(Records::V2(recorded)) = records::load_with(&store, argument.view.format, storage)
-    else {
+    let Ok(Records::V2(recorded)) = records::load_with(
+        &store,
+        argument.view.format,
+        storage,
+        inka_core::identity::Issuers::shipped(),
+    ) else {
         panic!("the records read");
     };
     review::unregistered(&argument.view, &argument.evidence, &recorded)
@@ -158,7 +162,14 @@ fn rewrite(storage: &InMemory, source: &str) {
 fn holds_on(storage: &InMemory, id: &str) -> Vec<String> {
     let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let page = review::page(&argument, &store, storage, None).expect("the page reads");
+    let page = review::page(
+        &argument,
+        &store,
+        storage,
+        None,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the page reads");
     page.snapshot
         .nodes
         .iter()
@@ -166,7 +177,6 @@ fn holds_on(storage: &InMemory, id: &str) -> Vec<String> {
         .unwrap_or_else(|| panic!("`{id}` is on the page"))
         .holds
         .iter()
-        .flatten()
         .map(|hold| hold.id.clone())
         .collect()
 }

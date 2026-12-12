@@ -2,7 +2,7 @@
 
 structure truth_validity_separated {
     ```
-    Whether a mechanically verifiable fact holds is removed from human approval; humans judge only validity — whether the verification is appropriate evidence for the proposition
+    Whether a mechanically verifiable fact holds is removed from human judgement; humans judge only validity — whether the verification is appropriate evidence for the proposition
     ```
     supporters:
         verification_truth_by_machine,
@@ -12,7 +12,7 @@ structure truth_validity_separated {
 
 fiat verification_truth_by_machine {
     ```
-    Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human approval
+    Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human acceptance
     ```
     until: M8
     promote: bind
@@ -20,13 +20,13 @@ fiat verification_truth_by_machine {
 
 fiat bind_validity_by_human {
     ```
-    The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as a bind approval
+    The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as the acceptance of a bind
     ```
 }
 
 fiat assumptions_surfaced {
     ```
-    Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the boundary bind approver as the total assumption set
+    Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the reviewer of the boundary bind as the total assumption set
     ```
     until: M8
     promote: bind

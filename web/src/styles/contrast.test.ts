@@ -42,13 +42,13 @@ describe('the backgrounds of format 2', () => {
   const inks = [
     ['ink', token(':root', '--ink')],
     ['id', token(':root', '--id')],
-    ['stale', token(':root', '--state-stale')],
-    ['declined', token(':root', '--state-declined')],
+    ['changed_since_accepted', token(':root', '--state-changed')],
+    ['held', token(':root', '--state-held')],
     ['pro ink', token(':root', '--pro-ink')],
     ['con ink', token(':root', '--con-ink')],
     ['muted', token(tinted, '--muted')],
     ['blocked', token(tinted, '--state-blocked')],
-    ['unapproved', token(tinted, '--state-unapproved')],
+    ['not_accepted', token(tinted, '--state-not-accepted')],
     ['established', token(tinted, '--state-established')],
   ]
 

@@ -1,6 +1,6 @@
 ---
 source: crate/inka-cli/tests/check.rs
-expression: stderr
+expression: "common::with_forward_slashes(&stderr)"
 ---
 Error: `shared` is reachable on both sides: on the pro side as a supporter of the pro-side `root`, and on the con side as a defeater of the pro-side `a`
     ╭─[ ./argument/main.inka:17:11 ]
@@ -9,4 +9,3 @@ Error: `shared` is reachable on both sides: on the pro side as a supporter of th
     │           ───┬──  
     │              ╰──── `shared` is reachable on both sides: on the pro side as a supporter of the pro-side `root`, and on the con side as a defeater of the pro-side `a`
 ────╯
-warning: project format 2 is experimental: what inka does under it changes between releases until the format is complete

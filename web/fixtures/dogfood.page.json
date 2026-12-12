@@ -1,7 +1,7 @@
 {
   "kind": "argument",
   "established": 1,
-  "total": 30,
+  "total": 31,
   "nodes": [
     {
       "id": "approvals_meaningful",
@@ -25,19 +25,19 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:2fe9053c4dbd03bb778b0d4998e0007090bad06c2a53771e20a9ba9086b4e86c",
+      "view_hash": "sha256:bc79c287a8e64e5a69955f278e07c0ee68ed17d08f82ce5867ee42dfe9d1ca77",
       "local": {
         "id": "approvals_meaningful",
         "mode": "structure",
         "comment": null,
-        "description": "A recorded approve expresses a judgement the approver took on based solely on the local view, and does not degenerate into formal ritual",
+        "description": "A recorded accept expresses a judgement the reviewer took on based solely on the local view, and does not degenerate into formal ritual",
         "evidence": null,
         "children": {
           "comment": null,
@@ -50,27 +50,32 @@
             {
               "id": "labels_cover_reality",
               "comment": null,
-              "description": "The three labels approve / decline / cannot-take-responsibility express, without excess or gaps, the judgement states an approver can take:\n\n- **approve**: take it on (optionally reserved with an approver-side `until:<phase>`)\n- **decline**: refuse; a veto, with a reason comment required\n- **cannot-take-responsibility**: cannot take this on personally; a delegate may be named"
+              "description": "The record labels express, without excess or gaps, what a reviewer can record on a local view:\n\n- **accept**: on a pro-side node, agree that the claim follows from its supporters taken together (optionally reserved with a reviewer-side `until:<phase>`)\n- **resolved**: on a con-side node, agree that every ground listed is one the counterclaim cannot do without and every answer listed, once established, answers it\n- **hold**: refuse that agreement, on either side, with a reason comment required; it stays in force until a release names it\n- **abstain**: state no judgement\n- **dismiss**: on a con-side bind whose evidence is not imported, set the counterclaim aside because its evidence cannot be gathered, with a reason\n- **release**: end the hold it names, with a reason; it states no judgement"
             },
             {
               "id": "policy_is_reviewable",
               "comment": null,
-              "description": "Which targets need how many approvals from whom is defined by policy text in the repository, and changes to approval criteria go through PR review"
+              "description": "Which targets need how many acceptances from whom is defined by policy text in the repository, and changes to the acceptance criteria go through PR review"
             },
             {
               "id": "queue_minimizes_friction",
               "comment": null,
-              "description": "An approver is presented with only the unapproved or stale local views the policy demands of them, together with a diff against the local view they last approved"
+              "description": "A reviewer is presented with only the not-accepted or changed-since-accepted local views the policy demands of them, together with a diff against the local view they last accepted"
             },
             {
               "id": "browser_review_sound",
               "comment": null,
-              "description": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the approver the server was started as"
+              "description": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the reviewer the server was started as"
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "approver_unforgeable",
@@ -88,21 +93,22 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:56ec2091db56ccbcb952c0433f4ea37868ab9732da99f60ca0cd529e2893b462",
+      "view_hash": "sha256:b35bf0bb942ec171bf5d22d72dfdc73b36a318c2f119225894f6bf9d55d8040b",
       "local": {
         "id": "approver_unforgeable",
         "mode": "fiat",
-        "comment": "approver_unforgeable is the value-interpolation example; sig_scheme is defined\nin values.toml. Contracts are hashed after interpolation, so changing the value\nprecisely invalidates this approval and the parent's structure approval.",
-        "description": "Forging an approval record's approver is detected by verifying the record's signature (SSH signature (sshsig / ed25519))",
+        "comment": "approver_unforgeable is the value-interpolation example; sig_scheme is defined\nin values.toml. Contracts are hashed after interpolation, so changing the value\nprecisely invalidates the acceptances of this node and of the structure that lists it.",
+        "description": "Forging the reviewer of a record is detected by verifying the record's signature (SSH signature (sshsig / ed25519))",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M7",
           "until_comment": null,
@@ -111,7 +117,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "approvers_follow_norm",
@@ -129,23 +139,28 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:1f254739d9b08181005aa1bd17f13845fecb93333705ee5e3b500c6d874593a4",
+      "view_hash": "sha256:db5ce776c59598365fb72786d29b625b024649d4c2445e42e6a2286171f2c687",
       "local": {
         "id": "approvers_follow_norm",
         "mode": "fiat",
         "comment": null,
-        "description": "Approvers follow the norm: when a judgement required reading the subtree, either decline, or demand a revision that promotes what was learned into the children's contracts",
+        "description": "Reviewers follow the norm: when a judgement required reading the subtree, either hold, or demand a revision that promotes what was learned into the supporters' contracts",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "assumptions_surfaced",
@@ -163,21 +178,22 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:5170f1ded81bc8a9ba0a89cf6f500903c7761a2cf4ed4930c1f799641d35ed61",
+      "view_hash": "sha256:ace27135878ee7cd9b54763184432b30751caa325dc0f0e4eef8ee5bcc92ad2b",
       "local": {
         "id": "assumptions_surfaced",
         "mode": "fiat",
         "comment": null,
-        "description": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the boundary bind approver as the total assumption set",
+        "description": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the reviewer of the boundary bind as the total assumption set",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M8",
           "until_comment": null,
@@ -186,7 +202,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "bind_validity_by_human",
@@ -204,23 +224,28 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:838b0efea6345809e47e07c05ab0a1cb4e288e2a46d6492c6345a267fed26d44",
+      "view_hash": "sha256:55ab506395eb8d909563b31b15dd136b50d2674166a3ff8d83971d2cc6b0b1ac",
       "local": {
         "id": "bind_validity_by_human",
         "mode": "fiat",
         "comment": null,
-        "description": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as a bind approval",
+        "description": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as the acceptance of a bind",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "browser_review_sound",
@@ -243,19 +268,19 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:9c52964e32e8fa1cbd46c8a63f7e596af295dae8f41f5b7b092adc5d6dae1a1e",
+      "view_hash": "sha256:d2dcaed6c5d00c182c4cf024f473a1bfa9368d8e801f01bc2b2c2278c4c4e021",
       "local": {
         "id": "browser_review_sound",
         "mode": "structure",
         "comment": "Reviewing in the browser (docs/en/design/web-ui.md): `inka serve --as` records\nthe same record `inka review` writes. The four leaves are the conditions the\ndesign puts on that; each is covered by tests today and is to be bound to them.",
-        "description": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the approver the server was started as",
+        "description": "A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the reviewer the server was started as",
         "evidence": null,
         "children": {
           "comment": null,
@@ -273,7 +298,7 @@
             {
               "id": "web_identity_is_servers",
               "comment": null,
-              "description": "The approver and the key id of a decision made in the browser are fixed when the server starts; no request can choose or change them"
+              "description": "The reviewer of a decision made in the browser is fixed when the server starts; no request can choose or change it"
             },
             {
               "id": "web_only_own_pages_record",
@@ -282,8 +307,13 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "description_is_contract",
@@ -304,14 +334,14 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:905f2cdeb4db98a9b24ff70d35f1563b50a7a89de52251ec043b2ec1ad18994c",
+      "view_hash": "sha256:e6cd9b671153e941da9a042d256a66d744fe9abc7264b854ca31c4bfe62d59c8",
       "local": {
         "id": "description_is_contract",
         "mode": "structure",
@@ -324,17 +354,22 @@
             {
               "id": "lint_flags_leaky_contracts",
               "comment": null,
-              "description": "The LLM lint returns decline when the parent claim does not follow from the children's contracts, or when wording presupposes knowledge outside the local view"
+              "description": "The LLM lint flags a node when its claim does not follow from its supporters' contracts, or when wording presupposes knowledge outside the local view"
             },
             {
               "id": "approvers_follow_norm",
               "comment": null,
-              "description": "Approvers follow the norm: when a judgement required reading the subtree, either decline, or demand a revision that promotes what was learned into the children's contracts"
+              "description": "Reviewers follow the norm: when a judgement required reading the subtree, either hold, or demand a revision that promotes what was learned into the supporters' contracts"
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "edit_cost_proportional",
@@ -349,25 +384,25 @@
         "invalidation_exact",
         "surface_edits_free"
       ],
-      "below": 6,
-      "blamed_below": 5,
+      "below": 7,
+      "blamed_below": 6,
       "status": {
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:a20b00e1c928aa5ea79500aa1d8b1b3f31c6d161f3e7c6be506c885806a623cf",
+      "view_hash": "sha256:dc01f6ed70c362aa618ecfe057c44f871b7a47b1c7038508209fdbee69ebb0af",
       "local": {
         "id": "edit_cost_proportional",
         "mode": "structure",
         "comment": null,
-        "description": "For any text edit, the set of approvals that must be renewed coincides exactly with the range whose interface (local view) the edit changed",
+        "description": "For any text edit, the set of acceptances that must be renewed coincides exactly with the range whose interface (local view) the edit changed",
         "evidence": null,
         "children": {
           "comment": null,
@@ -375,17 +410,22 @@
             {
               "id": "invalidation_exact",
               "comment": null,
-              "description": "Editing a description invalidates only the node's own approvals and the structure approvals of all its direct parents"
+              "description": "Editing a description invalidates only the node's own acceptances and the acceptances of every node that lists it"
             },
             {
               "id": "surface_edits_free",
               "comment": null,
-              "description": "Renaming IDs and reordering child references never invalidate any approval"
+              "description": "Renaming IDs and reordering list entries never invalidate any acceptance"
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "eval_reproducible",
@@ -403,14 +443,14 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:d8546ffaf877b35d0e244566c0a8671192e8e501f408e6731b64dc1525b1ca49",
+      "view_hash": "sha256:3ce150c257326674e427ad1e776390907873433534d54c51ff425f613b04e46b",
       "local": {
         "id": "eval_reproducible",
         "mode": "fiat",
@@ -418,6 +458,7 @@
         "description": "eval's input is repository content only; the result for a given commit is identical regardless of execution environment or time",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M3",
           "until_comment": null,
@@ -426,7 +467,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "git_hosting_intact",
@@ -444,14 +489,14 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:2747e094a5e8bc65118e76b794b0a12e4aa03c06ca544174fca4e752bd9ddb4f",
+      "view_hash": "sha256:302d69dcfe333f47d75964ecacb6a98a80eb832598e8e3aa9867d59acc2627b1",
       "local": {
         "id": "git_hosting_intact",
         "mode": "fiat",
@@ -459,8 +504,13 @@
         "description": "The repository hosting infrastructure (git history and the CI execution environment) is not controlled by an attacker",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "hash_vectors_replay",
@@ -478,7 +528,7 @@
         "state": "established"
       },
       "review": null,
-      "view_hash": "sha256:d7033341d4c30becbd56b11abf6a396e38f382d596f7e4f6151f9e3cd2a57637",
+      "view_hash": "sha256:600fd4f9a86d398c5baf0ec32df572ee80bd35f21490fb08bea2eebe40b434c4",
       "local": {
         "id": "hash_vectors_replay",
         "mode": "bind",
@@ -490,8 +540,52 @@
           "comment": null
         },
         "children": null,
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
+    },
+    {
+      "id": "hold_survives_edits",
+      "mode": "fiat",
+      "namespace": "editing",
+      "tags": [],
+      "root": false,
+      "parents": [
+        "invalidation_exact"
+      ],
+      "children": [],
+      "below": 0,
+      "blamed_below": 0,
+      "status": {
+        "state": "blamed",
+        "reasons": [
+          {
+            "cause": "missing_acceptance"
+          }
+        ]
+      },
+      "review": {
+        "state": "not_accepted"
+      },
+      "view_hash": "sha256:4a9b577b3e147674e9d1b3744f018c596eb433c607ddab8d9f00af25a5418982",
+      "local": {
+        "id": "hold_survives_edits",
+        "mode": "fiat",
+        "comment": null,
+        "description": "A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection",
+        "evidence": null,
+        "children": null,
+        "defeaters": null,
+        "deadline": null
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "id_not_in_contract",
@@ -509,23 +603,28 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:970bce45ef7433a6cc4833d0addddc5589d478cd639335052967732262fda483",
+      "view_hash": "sha256:ec3a23497c74ddf352f7336ab2310724c9c2dffeb9b2511a6f8687cb551122c0",
       "local": {
         "id": "id_not_in_contract",
         "mode": "fiat",
         "comment": null,
-        "description": "IDs and tags are not part of the contract: what an approver judged is the content, not its name",
+        "description": "IDs and tags are not part of the contract: what a reviewer judged is the content, not its name",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "inka_ok",
@@ -540,25 +639,25 @@
         "records_auditable",
         "truth_validity_separated"
       ],
-      "below": 29,
-      "blamed_below": 28,
+      "below": 30,
+      "blamed_below": 29,
       "status": {
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:a86803beb7fc52f01322a0ed24527ff62100b7d03d761422a5899945369f49b1",
+      "view_hash": "sha256:47095a54b940568f766347115366ee685996f3359f8eb193d1cc7768fe4f3a8f",
       "local": {
         "id": "inka_ok",
         "mode": "objective",
         "comment": null,
-        "description": "A team adopting inka can maintain meaningful approvals and auditable records over a frequently edited argument, at a cost proportional to the size of each edit",
+        "description": "A team adopting inka can maintain meaningful acceptances and auditable records over a frequently edited argument, at a cost proportional to the size of each edit",
         "evidence": null,
         "children": {
           "comment": null,
@@ -566,27 +665,32 @@
             {
               "id": "edit_cost_proportional",
               "comment": null,
-              "description": "For any text edit, the set of approvals that must be renewed coincides exactly with the range whose interface (local view) the edit changed"
+              "description": "For any text edit, the set of acceptances that must be renewed coincides exactly with the range whose interface (local view) the edit changed"
             },
             {
               "id": "approvals_meaningful",
               "comment": null,
-              "description": "A recorded approve expresses a judgement the approver took on based solely on the local view, and does not degenerate into formal ritual"
+              "description": "A recorded accept expresses a judgement the reviewer took on based solely on the local view, and does not degenerate into formal ritual"
             },
             {
               "id": "records_auditable",
               "comment": null,
-              "description": "A third party can mechanically verify, for the approval state at any commit, who approved what, and under which policy and phase"
+              "description": "A third party can mechanically verify, for the records at any commit, who recorded which judgement on what, and under which policy and phase"
             },
             {
               "id": "truth_validity_separated",
               "comment": null,
-              "description": "Whether a mechanically verifiable fact holds is removed from human approval; humans judge only validity — whether the verification is appropriate evidence for the proposition"
+              "description": "Whether a mechanically verifiable fact holds is removed from human judgement; humans judge only validity — whether the verification is appropriate evidence for the proposition"
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "invalidation_exact",
@@ -599,28 +703,29 @@
       ],
       "children": [
         "local_view_binding",
+        "hold_survives_edits",
         "local_view_hash_sound",
         "hash_vectors_replay"
       ],
-      "below": 3,
-      "blamed_below": 2,
+      "below": 4,
+      "blamed_below": 3,
       "status": {
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:72997ae6a82e8aaeff4b07a0ded027a2ce20e066ea23f0a5b28f59b6b005a143",
+      "view_hash": "sha256:9b67d66e3f181ccdc953c4af211febe914164da636d288f1cedec6ea9a240b52",
       "local": {
         "id": "invalidation_exact",
         "mode": "structure",
         "comment": null,
-        "description": "Editing a description invalidates only the node's own approvals and the structure approvals of all its direct parents",
+        "description": "Editing a description invalidates only the node's own acceptances and the acceptances of every node that lists it",
         "evidence": null,
         "children": {
           "comment": null,
@@ -628,7 +733,12 @@
             {
               "id": "local_view_binding",
               "comment": null,
-              "description": "Every approval record is bound solely to a hash computed from the target's local view (its own description and those of its direct children) and does not depend on anything at grandchild depth or below"
+              "description": "Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper"
+            },
+            {
+              "id": "hold_survives_edits",
+              "comment": null,
+              "description": "A hold stays in force across every change to its node's text until a release names it: an edit asks for acceptances anew and never ends an objection"
             },
             {
               "id": "local_view_hash_sound",
@@ -642,8 +752,13 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "labels_cover_reality",
@@ -661,23 +776,28 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:52fb791766eebfbdfe4ba77122c149a2ffb1f2c6942d0797cb01e17bc3234144",
+      "view_hash": "sha256:30f93dd875fedaf5848291ebbe25392fb2655b111b477dfeb7b4db4431ed6237",
       "local": {
         "id": "labels_cover_reality",
         "mode": "fiat",
         "comment": "labels_cover_reality is the markdown-description example.\nFence content is hashed near-verbatim: newlines are part of the contract.",
-        "description": "The three labels approve / decline / cannot-take-responsibility express, without excess or gaps, the judgement states an approver can take:\n\n- **approve**: take it on (optionally reserved with an approver-side `until:<phase>`)\n- **decline**: refuse; a veto, with a reason comment required\n- **cannot-take-responsibility**: cannot take this on personally; a delegate may be named",
+        "description": "The record labels express, without excess or gaps, what a reviewer can record on a local view:\n\n- **accept**: on a pro-side node, agree that the claim follows from its supporters taken together (optionally reserved with a reviewer-side `until:<phase>`)\n- **resolved**: on a con-side node, agree that every ground listed is one the counterclaim cannot do without and every answer listed, once established, answers it\n- **hold**: refuse that agreement, on either side, with a reason comment required; it stays in force until a release names it\n- **abstain**: state no judgement\n- **dismiss**: on a con-side bind whose evidence is not imported, set the counterclaim aside because its evidence cannot be gathered, with a reason\n- **release**: end the hold it names, with a reason; it states no judgement",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "lint_flags_leaky_contracts",
@@ -695,21 +815,22 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:1361903042ce411ff28ccf5a159d5a779225eb2b8207783428a95580fb4cef1c",
+      "view_hash": "sha256:15304c92a900c45afc3294d31a61bc847c3afcdca7bf1dac95056f53302213ee",
       "local": {
         "id": "lint_flags_leaky_contracts",
         "mode": "fiat",
         "comment": null,
-        "description": "The LLM lint returns decline when the parent claim does not follow from the children's contracts, or when wording presupposes knowledge outside the local view",
+        "description": "The LLM lint flags a node when its claim does not follow from its supporters' contracts, or when wording presupposes knowledge outside the local view",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M9",
           "until_comment": null,
@@ -718,7 +839,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "local_view_binding",
@@ -736,30 +861,35 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:5d64a47e9f5b48f6e643c5c7c93643a4696a5348bfbf6a5617d94a59802dd3f4",
+      "view_hash": "sha256:8df0d24128ba720a22a3bc3b3e1f5eca2f8154d2e1f5b89d2604932753753fad",
       "local": {
         "id": "local_view_binding",
         "mode": "fiat",
         "comment": null,
-        "description": "Every approval record is bound solely to a hash computed from the target's local view (its own description and those of its direct children) and does not depend on anything at grandchild depth or below",
+        "description": "Every acceptance is bound solely to a hash computed from the target's local view (its own description and those of the nodes it lists directly) and does not depend on anything deeper",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M3",
-          "until_comment": "bind to the scenario test: approve, edit a grandchild, stays fresh",
+          "until_comment": "bind to the scenario test: accept, edit a supporter of a supporter, stays fresh",
           "promote": {
             "mode": "bind",
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "local_view_hash_sound",
@@ -779,14 +909,14 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:555ddf29645786a10dcfec23009ad14dfc1db0ec233dcbda588dadc1f9924d0c",
+      "view_hash": "sha256:d8dfca6f9d5f563b66163691e47276270cf34acdabe60161ed85d64a22370782",
       "local": {
         "id": "local_view_hash_sound",
         "mode": "fiat",
@@ -794,6 +924,7 @@
         "description": "The local-view hash corresponds one-to-one with contract content: normalization-equivalent local views yield the same hash, and local views that differ as contracts yield different hashes",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M2",
           "until_comment": "bind to the hash v1 golden vectors and proptests (first CI bind target)",
@@ -802,7 +933,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "log_tamper_evident",
@@ -820,21 +955,22 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:92e8c985904afccd35e6824178ef93a5166b5a7c730481bf508699d713bcc0f4",
+      "view_hash": "sha256:dafdd49efd9ec31efc77bc09c538f2663ce1278acad53f74bc10bb2ae866525c",
       "local": {
         "id": "log_tamper_evident",
         "mode": "fiat",
         "comment": null,
-        "description": "Deleting or rewriting approval records (including suppressing a decline) is detected by reconciliation against the anchoring",
+        "description": "Deleting or rewriting records (including suppressing a hold) is detected by reconciliation against the anchoring",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M7",
           "until_comment": null,
@@ -843,7 +979,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "policy_is_reviewable",
@@ -861,21 +1001,22 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:2a8c099ab4e2349921a96c569b5193628ed1a4ac73527b2d901720e748fab939",
+      "view_hash": "sha256:5b0881777d97861d0728582163ecb041b8ee25c0ae6dd8a0d3180951d61d8fb8",
       "local": {
         "id": "policy_is_reviewable",
         "mode": "fiat",
         "comment": "Bind to policy parser + eval tests.",
-        "description": "Which targets need how many approvals from whom is defined by policy text in the repository, and changes to approval criteria go through PR review",
+        "description": "Which targets need how many acceptances from whom is defined by policy text in the repository, and changes to the acceptance criteria go through PR review",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M3",
           "until_comment": null,
@@ -884,7 +1025,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "queue_minimizes_friction",
@@ -902,21 +1047,22 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:1d66d44baccdbf91fbc976dccc59396a373b1b7b32e2991b4213433c8559ea96",
+      "view_hash": "sha256:8b25a093c007bcfe4db30f6b311f520e8b317212678423b844ed14cd3acc28f5",
       "local": {
         "id": "queue_minimizes_friction",
         "mode": "fiat",
-        "comment": "Bind once the approve session lands.",
-        "description": "An approver is presented with only the unapproved or stale local views the policy demands of them, together with a diff against the local view they last approved",
+        "comment": "Bind once the review session lands.",
+        "description": "A reviewer is presented with only the not-accepted or changed-since-accepted local views the policy demands of them, together with a diff against the local view they last accepted",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M4",
           "until_comment": null,
@@ -925,7 +1071,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "records_auditable",
@@ -949,19 +1099,19 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:cdd27d08eca26a3589ec7ed3c427a8a086f52adbc96d21608f42db2f1a4b4e1d",
+      "view_hash": "sha256:d8e254ccce08ef2a32485ce12a3db634c15e19f3c0dbd74c7de19d1a3fba2e8b",
       "local": {
         "id": "records_auditable",
         "mode": "structure",
         "comment": null,
-        "description": "A third party can mechanically verify, for the approval state at any commit, who approved what, and under which policy and phase",
+        "description": "A third party can mechanically verify, for the records at any commit, who recorded which judgement on what, and under which policy and phase",
         "evidence": null,
         "children": {
           "comment": null,
@@ -969,17 +1119,17 @@
             {
               "id": "target_unswappable",
               "comment": null,
-              "description": "Swapping an approval record's target (pretending an approval covers different content) is detected by checking the view_hash"
+              "description": "Swapping a record's target (pretending an acceptance covers different content) is detected by checking the view_hash"
             },
             {
               "id": "approver_unforgeable",
               "comment": null,
-              "description": "Forging an approval record's approver is detected by verifying the record's signature (SSH signature (sshsig / ed25519))"
+              "description": "Forging the reviewer of a record is detected by verifying the record's signature (SSH signature (sshsig / ed25519))"
             },
             {
               "id": "log_tamper_evident",
               "comment": null,
-              "description": "Deleting or rewriting approval records (including suppressing a decline) is detected by reconciliation against the anchoring"
+              "description": "Deleting or rewriting records (including suppressing a hold) is detected by reconciliation against the anchoring"
             },
             {
               "id": "eval_reproducible",
@@ -993,8 +1143,13 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "surface_edits_free",
@@ -1015,19 +1170,19 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:7c34b12f3a7160ddeaac151c8865be30c645b22108451e0530f072accf0bdd51",
+      "view_hash": "sha256:854957c1bdd081ec9ebac18a2680df196961b79dbdd964412eb2977f411dda3d",
       "local": {
         "id": "surface_edits_free",
         "mode": "structure",
         "comment": null,
-        "description": "Renaming IDs and reordering child references never invalidate any approval",
+        "description": "Renaming IDs and reordering list entries never invalidate any acceptance",
         "evidence": null,
         "children": {
           "comment": null,
@@ -1040,12 +1195,17 @@
             {
               "id": "id_not_in_contract",
               "comment": null,
-              "description": "IDs and tags are not part of the contract: what an approver judged is the content, not its name"
+              "description": "IDs and tags are not part of the contract: what a reviewer judged is the content, not its name"
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "target_unswappable",
@@ -1065,19 +1225,19 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:4fa01b5439fa04c2c7cb1ae3fad8a5e4d06050db6094a0e02450de746ab9003e",
+      "view_hash": "sha256:c998b416e0904d800faff3b8fe6e3625b2880ebd3f069e5db2d60f30d9228e29",
       "local": {
         "id": "target_unswappable",
         "mode": "structure",
         "comment": null,
-        "description": "Swapping an approval record's target (pretending an approval covers different content) is detected by checking the view_hash",
+        "description": "Swapping a record's target (pretending an acceptance covers different content) is detected by checking the view_hash",
         "evidence": null,
         "children": {
           "comment": null,
@@ -1089,8 +1249,13 @@
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "truth_validity_separated",
@@ -1112,19 +1277,19 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:04397e31b9aa29bdfc58cf06314494849c1cafe0c5fdd5467f68d2845ca3472b",
+      "view_hash": "sha256:b3cb4d9e46bcb787c6d81ce61ae92e55395e7997c215b93c22d20962bc1a732d",
       "local": {
         "id": "truth_validity_separated",
         "mode": "structure",
         "comment": null,
-        "description": "Whether a mechanically verifiable fact holds is removed from human approval; humans judge only validity — whether the verification is appropriate evidence for the proposition",
+        "description": "Whether a mechanically verifiable fact holds is removed from human judgement; humans judge only validity — whether the verification is appropriate evidence for the proposition",
         "evidence": null,
         "children": {
           "comment": null,
@@ -1132,22 +1297,27 @@
             {
               "id": "verification_truth_by_machine",
               "comment": null,
-              "description": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human approval"
+              "description": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human acceptance"
             },
             {
               "id": "bind_validity_by_human",
               "comment": null,
-              "description": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as a bind approval"
+              "description": "The correspondence between a proposition and its verification (validity) is judged by a human within the local view, as the acceptance of a bind"
             },
             {
               "id": "assumptions_surfaced",
               "comment": null,
-              "description": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the boundary bind approver as the total assumption set"
+              "description": "Every assumption a verification result relies on is aggregated mechanically through the interfaces and presented to the reviewer of the boundary bind as the total assumption set"
             }
           ]
         },
+        "defeaters": null,
         "deadline": null
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "verification_truth_by_machine",
@@ -1165,21 +1335,22 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:1ed8ab610ed46c817691ef962b91b6709d094f5ce36b4023a25f56a9ddea0e29",
+      "view_hash": "sha256:c3a1a0f515b3fc5d9057d8c7cc051ed5340e9bb83b8b31880aedf98f8b0b83eb",
       "local": {
         "id": "verification_truth_by_machine",
         "mode": "fiat",
         "comment": null,
-        "description": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human approval",
+        "description": "Verification outcomes are decided mechanically by veriq and CI; eval only reconciles the results and demands no human acceptance",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M8",
           "until_comment": null,
@@ -1188,7 +1359,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "web_binds_hash_on_screen",
@@ -1206,14 +1381,14 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:c4274b746dd568357c552b23a917c9ad04df89cc85f80af6cf8ea857abf41498",
+      "view_hash": "sha256:53e741230a771643b6754f7870160fbebfd90396b9e2dbc2482f88b608b82f44",
       "local": {
         "id": "web_binds_hash_on_screen",
         "mode": "fiat",
@@ -1221,6 +1396,7 @@
         "description": "A decision made in the browser names the view hash that was displayed, and is recorded only if that is still the target's current hash",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M4",
           "until_comment": null,
@@ -1229,7 +1405,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "web_identity_is_servers",
@@ -1247,21 +1427,22 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:347c383562ec10fbaee8798c9ab8bc05c0365662fab93858fa7aac97ed7957ae",
+      "view_hash": "sha256:d067114457a8a4851048e5361a764b640d9c3d354cafcee78ecb61fb83b6ca2b",
       "local": {
         "id": "web_identity_is_servers",
         "mode": "fiat",
         "comment": null,
-        "description": "The approver and the key id of a decision made in the browser are fixed when the server starts; no request can choose or change them",
+        "description": "The reviewer of a decision made in the browser is fixed when the server starts; no request can choose or change it",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M4",
           "until_comment": null,
@@ -1270,7 +1451,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "web_only_own_pages_record",
@@ -1288,14 +1473,14 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:8409d9a9afc04ee4c305096c179b4613da7f03f48e2adf866039c017c7764f1a",
+      "view_hash": "sha256:a3cf4610643008a00ae3e3b44e0d5e222f935e3dc655ae614a52619dd8700810",
       "local": {
         "id": "web_only_own_pages_record",
         "mode": "fiat",
@@ -1303,6 +1488,7 @@
         "description": "A server that records decisions listens on a loopback address only and accepts a decision only from a page it served for that run",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M4",
           "until_comment": null,
@@ -1311,7 +1497,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     },
     {
       "id": "web_shows_whole_local_view",
@@ -1329,14 +1519,14 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
-      "view_hash": "sha256:846262640bf82627b46073140e5b4e8ced868bf0e2120a712545ccbf7261f940",
+      "view_hash": "sha256:16c722ebe07fd7bd6b5e075dcbfda151c2650584dbaedb1146cef8983e5ef4a7",
       "local": {
         "id": "web_shows_whole_local_view",
         "mode": "fiat",
@@ -1344,6 +1534,7 @@
         "description": "The Web UI offers a decision only under a target's whole local view, shown without any interaction and with nothing deeper; only the exact spacing of a description is read in its source",
         "evidence": null,
         "children": null,
+        "defeaters": null,
         "deadline": {
           "until": "M4",
           "until_comment": null,
@@ -1352,7 +1543,11 @@
             "comment": null
           }
         }
-      }
+      },
+      "side": "pro",
+      "situation": "pro",
+      "holds": [],
+      "holders": []
     }
   ],
   "roots": [
@@ -1368,6 +1563,7 @@
     "edit_cost_proportional",
     "invalidation_exact",
     "hash_vectors_replay",
+    "hold_survives_edits",
     "labels_cover_reality",
     "lint_flags_leaky_contracts",
     "local_view_binding",
@@ -1394,6 +1590,7 @@
   "queue": {
     "walk": [
       "local_view_binding",
+      "hold_survives_edits",
       "local_view_hash_sound",
       "invalidation_exact",
       "id_not_in_contract",
@@ -1425,9 +1622,10 @@
     ],
     "groups": [
       {
-        "state": "unapproved",
+        "state": "not_accepted",
         "targets": [
           "local_view_binding",
+          "hold_survives_edits",
           "local_view_hash_sound",
           "invalidation_exact",
           "id_not_in_contract",
@@ -1460,5 +1658,25 @@
       }
     ]
   },
-  "warnings": []
+  "unregistered": [],
+  "uncovered": [],
+  "failing_holds": [],
+  "warnings": [],
+  "deadlines": {
+    "offered": [
+      "M0",
+      "M1",
+      "M2",
+      "M3",
+      "M4",
+      "M5",
+      "M6",
+      "M7",
+      "M8",
+      "M9",
+      "M10"
+    ],
+    "passed": [],
+    "unnamable": []
+  }
 }

@@ -841,13 +841,13 @@ objective root {
   ```
   the root claim
   ```
-  children: left, right
+  supporters: left, right
 }
 structure left {
   ```
   left branch
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat right {
   ```
@@ -870,7 +870,7 @@ objective z_root {
   ```
   root
   ```
-  children: b, a
+  supporters: b, a
 }
 fiat b {
   ```
@@ -939,7 +939,7 @@ objective root {
   ```
   root
   ```
-  children: ghost
+  supporters: ghost
 }
 ",
         );
@@ -958,7 +958,7 @@ objective root {
   ```
   root
   ```
-  children: a, ghost
+  supporters: a, ghost
 }
 fiat a {
   ```
@@ -996,13 +996,13 @@ objective root {
   ```
   root
   ```
-  children: a
+  supporters: a
 }
 structure a {
   ```
   cycle
   ```
-  children: a, missing
+  supporters: a, missing
 }
 ",
         );
@@ -1036,7 +1036,7 @@ objective root {
   ```
   root
   ```
-  children: a, a
+  supporters: a, a
 }
 fiat a {
   ```
@@ -1085,25 +1085,25 @@ objective root {
   ```
   root
   ```
-  children: a
+  supporters: a
 }
 structure a {
   ```
   a
   ```
-  children: b
+  supporters: b
 }
 structure b {
   ```
   b
   ```
-  children: c
+  supporters: c
 }
 structure c {
   ```
   c
   ```
-  children: a
+  supporters: a
 }
 ",
         );
@@ -1135,13 +1135,13 @@ objective root {
   ```
   root
   ```
-  children: a
+  supporters: a
 }
 structure a {
   ```
   a
   ```
-  children: a
+  supporters: a
 }
 ",
         );
@@ -1201,13 +1201,13 @@ objective one {
   ```
   one
   ```
-  children: shared
+  supporters: shared
 }
 objective two {
   ```
   two
   ```
-  children: shared
+  supporters: shared
 }
 fiat shared {
   ```
@@ -1231,7 +1231,7 @@ objective root {
   ```
   root
   ```
-  children: a
+  supporters: a
 }
 fiat a {
   ```
@@ -1270,13 +1270,13 @@ objective one {
   ```
   one
   ```
-  children: a
+  supporters: a
 }
 objective two {
   ```
   two
   ```
-  children: b
+  supporters: b
 }
 fiat a {
   ```
@@ -1347,19 +1347,19 @@ objective root {
   ```
   root
   ```
-  children: a, b
+  supporters: a, b
 }
 structure a {
   ```
   a
   ```
-  children: shared
+  supporters: shared
 }
 structure b {
   ```
   b
   ```
-  children: shared
+  supporters: shared
 }
 fiat shared {
   ```

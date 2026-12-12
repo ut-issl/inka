@@ -16,33 +16,38 @@
 - 拒否した判断は何も書かず、標準エラーに `error:` と理由を出力し、終了コード 1 で終了する。引数だけで
   意味が決まらないもの(判断のフラグがないノード、同時に 2 つの判断など)は使い方の誤りであり、
   プロジェクトを読む前に終了コード 2 で終了する。
+- レコードの判断を示すところでは(`inka eval`、`inka review --list`、対話モードのどこでも)、判断した人と、
+  判断を作成したフロントエンドを、すべてのフロントエンドに共通の言葉で示す(`spec.md` の「本人確認」)。
+  署名のあるレコードは `✓ <表示名> <<レビューする人>>`、署名のないレコードは `? <レビューする人>` と書き、
+  そのあとに `in the browser`、`in inka serve`、`in inka review`、`on the command line` のどれかを続ける。
+  たとえば `on hold by ✓ Iwata Taro <iwata> in inka serve, placed on fiat:leaf: …` や
+  `fiat:leaf  ? sato on the command line accepted an earlier version` である。複数の人はカンマで区切り、
+  同じ人でもレコードを作成したフロントエンドごとに 1 回ずつ示す。並びはレビューする人の名前の順で、
+  署名のあるものを署名のないものより先にする。同じ名前で同じフロントエンドのレコードでも、署名のあるものと
+  ないものは 2 件として示す。署名のないレコードの名前は本人確認されていないからである。表示名が同じ 2 人は、
+  併記したレビューする人の名前で区別できる。
+  `inka eval --json` では、それぞれをオブジェクトで表す。`reviewer` はレコードの `approver`、`display_name` は
+  検証した証明書の表示名(署名のないレコードでは `null`)、`frontend` はレコードと同じ綴りである。
 
 ## コマンドラインで 1 つの判断を記録する
 
-`inka review --as <approver>` に判断のフラグを付けると、その判断を 1 つ記録して終了する。このときページは
+`inka review --as <reviewer>` に判断のフラグを付けると、その判断を 1 つ記録して終了する。このときページは
 表示しない。レコードはそのことを示す。`frontend` は `review-args` であり、これは、人がページを見ずに
 レコードを作れる唯一のフロントエンドの値である(`spec.md` の「本人確認」)。
 
-### フラグはプロジェクトの形式で決まる
+### フラグ
 
-| 形式 | 判断 | 引数 |
-| --- | --- | --- |
-| 1 | Approve | `<node> --approve [--comment <text>]` |
-| 1 | Decline | `<node> --decline --comment <text>` |
-| 2 | Accept | `<node> --accept [--comment <text>]` |
-| 2 | Mark resolved | `<node> --resolved [--comment <text>]` |
-| 2 | Place hold | `<node> --hold --comment <text>` |
-| 2 | ノードへの Abstain | `<node> --abstain [--comment <text>]` |
-| 2 | hold への Abstain | `--abstain --on <hold> [--comment <text>]` |
-| 2 | Dismiss | `<node> --dismiss --comment <text>` |
-| 2 | Release hold | `--release <hold> --comment <text>` |
-| 2 | Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
+| 判断 | 引数 |
+| --- | --- |
+| Accept | `<node> --accept [--comment <text>]` |
+| Mark resolved | `<node> --resolved [--comment <text>]` |
+| Place hold | `<node> --hold --comment <text>` |
+| ノードへの Abstain | `<node> --abstain [--comment <text>]` |
+| hold への Abstain | `--abstain --on <hold> [--comment <text>]` |
+| Dismiss | `<node> --dismiss --comment <text>` |
+| Release hold | `--release <hold> --comment <text>` |
+| Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
 
-- 形式 1 のプロジェクトは、これまでどおり `--approve` と `--decline` を受け取る。形式 2 のプロジェクトは、
-  それ以外のフラグだけを受け取る。
-- もう一方の形式のフラグは、どのフラグにも共通の 1 文で拒否し、何も書かない。
-  `` `--approve` is a flag of format 1; this project is of format 2 `` である。フラグをもう一方の形式の
-  フラグに読み替えることはしない。
 - `--hold` は hold を置くことだけを意味する。すでにある hold は、それに対して行う操作のフラグで指定する。
   `--release <hold>`、`--abstain --on <hold>`、`--reattach <hold>` である。hold についての判断は、ノードを
   指定しない。
@@ -56,7 +61,7 @@
   フラグを示す。
 - 証拠がない bind(取り込んだテストの証拠のどれもそのテストを持たない、または veriq の証拠がまだ評価されて
   いない bind)は、`--hold` と `--abstain` を受け取り、反対の立場では `--dismiss` も受け取る(`spec.md` の
-  「立場」)。その bind の立場に合う承認のフラグ(賛成の立場では `--accept`、反対の立場では `--resolved`)は、
+  「立場」)。その bind の立場に合う受け入れのフラグ(賛成の立場では `--accept`、反対の立場では `--resolved`)は、
   証拠がない理由を示して拒否する。`` `shown` takes no accept now: no imported test evidence provides
   `t::shown` `` である。もう一方のフラグは、ほかのノードと同じく、まず立場について拒否する。ほかのノードへの
   `--dismiss` は、dismiss が何のためのものかと、そのノードがそうした bind でない理由を示して拒否する。
@@ -65,7 +70,7 @@
   ある。
 - 規則が求めるコメントは、引数の解析ではなく規則が求める。`--comment` のない `--hold`、`--release`、
   `--dismiss` は、
-  ほかの拒否と同じく、規則の文で拒否し、終了コード 1 で終了する。承認者がすでに判断した対象への
+  ほかの拒否と同じく、規則の文で拒否し、終了コード 1 で終了する。レビューする人がすでに判断した対象への
   さらなるレコードも同じである。判断は変更でき、その理由は残る。
 
 ### hold の指定
@@ -82,17 +87,21 @@
 
 - 書いたレコード 1 つにつき 1 行を標準出力に出力する。
   `recorded <label> of <kind>:<id> in <store>/<file>.jsonl` である。ファイルはレコードが入ったファイルで
-  あり、承認者名の大文字と小文字が、指定したものと違うことがある(`spec.md` の「レコード」)。
+  あり、レビューする人の名前の大文字と小文字が、指定したものと違うことがある(`spec.md` の「レコード」)。
 - hold についてのレコードは、その hold と、括弧の中にその hold が置かれた対象を示す。
   `recorded release of <hold> (on <kind>:<id>) in <store>/<file>.jsonl` である。hold への abstain も、
   `abstain` で同じ形になる。
 - 付け直しは、同時に書く 2 つのレコードについて 2 行を出力する。付け直し先の新しい hold、次に古い hold の
   release である。
 - 反対の立場にあってまだ退けられていないノードに適用されていた hold を解除したあとは、もう 1 行で、
-  そのノードに残っている hold の数と、誰のものかを示す。`2 holds remain on fiat:doubt: by bob, carol` で
-  ある。1 つも残っていなければ、そのことと、ノードを消せることを示す。
+  そのノードに残っている hold の数と、誰のものかを示す。
+  `2 holds remain on fiat:doubt: by ? bob on the command line, ? carol in inka review` である。1 つも残っていなければ、そのことと、ノードを消せることを示す。
   `no hold remains on fiat:doubt: it can be removed` である。そのようなノードを、宛先を失った hold を
   残さずに論証から消せるのは、そのノードの hold がすべて解除されてからである。
+- セッションが覆った hold(`spec.md` の「記録」)を解除したあとは、それを覆っている hold ごとにもう 1 行で、
+  その hold が残ることを示す。独立した hold だからである。
+  `hold sha256:… by ? carol in inka review remains on fiat:twin: it was placed to cover the released hold on
+  structure:right, and is released on its own` である。
 
 ### hold の付け直し
 
@@ -105,20 +114,50 @@
 
 ### 署名
 
-- コマンドラインで作ったレコードには署名がなく、`--as` で指定した名前で書く。端末にある証明書での署名
-  (`spec.md` の「本人確認」)はまだ実装していない。実装したあとは、有効な証明書を持つ端末は署名し、
-  `--as` は、証明書を持たない端末が記録するときの名前になる。
+- 端末の鍵とその証明書(`spec.md` の「本人確認」)は、inka の設定ディレクトリにある 2 つのファイルである。
+  `device_ed25519` はパスフレーズのない OpenSSH の秘密鍵、`device_ed25519-cert.pub` はその OpenSSH の
+  証明書である。ディレクトリは、Linux では `~/.config/inka/`(`XDG_CONFIG_HOME` が絶対パスなら
+  `$XDG_CONFIG_HOME/inka/` で、相対パスは無視する)、macOS では `~/Library/Application Support/inka/`、Windows では
+  `%APPDATA%\inka\` で、環境変数 `INKA_CONFIG_DIR` で別のディレクトリを指定できる。ファイルを置くのは
+  `inka auth` で、`inka review` と `inka serve` は読むだけである。
+- 証明書が有効なのは、隣にある鍵を証明し、inka が同梱する発行者の鍵で検証でき、証明書の形
+  (`spec.md` の「本人確認」)を満たし、端末の時計の時刻で有効期間内にあるときである。Unix では、ssh が
+  秘密鍵に求めるのと同じく、鍵のファイルを所有者だけが読み書きできることも要る。有効な証明書があるとき、
+  `inka review` と記録する `inka serve` が書くレコードはすべて、証明書のレビューする人として署名される。
+  判断、hold、release、セッションが登録や被覆のために置く hold も含む。
+  - `--as` がなければ、`inka review` は証明書のレビューする人として記録する。
+  - `--as` がなければ、ループバックアドレスの `inka serve` も証明書のレビューする人として記録し、起動時に
+    そう示す: ``inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the
+    certificate on this device``。記録するサーバーはループバックアドレスでだけ待ち受けるので、それ以外の
+    アドレスでは read-only のままである。端末に証明書のファイルがあれば(有効かどうかは問わない)、そのことを
+    示す: `inka serve: read-only: a server that listens beyond this machine does not record, even with the
+    certificate on this device`。
+  - `--as` に証明書の名前を指定したとき(大文字小文字は問わない)は、証明書の綴りで記録する。
+  - `--as` に別の名前を指定したときは、何も読む前に拒否し、何も書かない:
+    `` error: the certificate on this device is for `iwata`; `--as sato` cannot record under another name ``。
+- 使えない証明書(期限切れ、まだ有効でない、発行者の鍵で検証できない、別の鍵の証明書、鍵にパスフレーズが
+  ある、鍵を所有者以外が読み書きできる、ファイルが読めない)は、理由とともに警告し、レコードは `--as` の
+  名前で署名なしで書く:
+  `` warning: the certificate on this device cannot sign: the certificate expired at 2026-12-08T00:00:00Z;
+  records are written unsigned, under --as; `inka auth` gets a new certificate ``。所有者以外が触れられる
+  鍵は、すべきことと一緒に示す: `` …: ~/.config/inka/device_ed25519 can be read or changed by others than
+  its owner; `chmod 600` it; … ``。このとき `--as` がなければレビューする人がいない。`inka review` は
+  `--as` がないときの使い方のエラーで止まり、終了コードは 2 である。`inka serve` は read-only になり、警告は
+  署名なしのレコードの代わりにそのことを示す: `the server is read-only`。
+- 端末に証明書がなければ、レコードは `--as` の名前で署名なしで書き、そのことは何も言わない。`--as` の
+  ない `inka serve` は read-only である。
+- セッションは、レコードごとに時刻を時計から取る。時刻が証明書の有効期間の終わりを過ぎたレコード
+  (証明書より長く続いたセッション)は拒否して書かず、理由と、`inka auth` で新しい証明書を得られることを示す。
 
 ## 対話的なレビュー
 
-判断のフラグを付けない `inka review --as <approver>` は、ターミナルでレビューを順に進める。形式 1 の
-プロジェクトでは、これまでと同じ `[a]pprove  [d]ecline  [s]kip  [q]uit` である。以下は形式 2 のプロジェクトの
-場合である。ここで作ったレコードの `frontend` は `review` になる。
+判断のフラグを付けない `inka review --as <reviewer>` は、ターミナルでレビューを順に進める。ここで作った
+レコードの `frontend` は `review` になる。
 
 ### セッションの開始時
 
 - セッションは、何かを表示する前に、ソースにあって登録されていない defeater(`spec.md` の「立場」)の
-  それぞれに hold を書く。承認者はセッションの承認者、コメントは `registered from source` である。
+  それぞれに hold を書く。名前はセッションのレビューする人、コメントは `registered from source` である。
   1 つにつき 1 行を出力する。
   `registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl` である。すべてを 1 回の
   書き込みで書くか、どれも書かない。もう一度セッションを始めても、何も書き足さない。
@@ -135,9 +174,28 @@
   次のセッションは 2 つめの hold を書かず、その defeater の行も出力しない。別のノードの下に足した
   場合は、hold を書く。
 - 登録するのはセッションだけである。`inka review --list` と、コマンドラインで指定した判断は、この hold を
-  書かない。`--as` を付けて起動した `inka serve` はセッションであり、起動時に、アドレスを確保してから
+  書かない。記録する `inka serve`(`--as` を付けて起動したもの、または有効な証明書のある端末で `--as` なしで
+  起動したもの。「署名」を参照)はセッションであり、起動時に、アドレスを確保してから
   登録する。待ち受けられなかったサーバーは何も登録しない。read-only で起動した `inka serve` は何も書かず、
   登録されていない defeater を警告する。
+- セッションは、登録のあとで、hold が文面によって(あるいは編集のあとに id によって)適用されていながら
+  届いていない場所を覆う(`spec.md` の
+  「記録」)。そのノードに、セッションのレビューする人の hold を、コメント `covers <hold> on <lister>` を付けて書き、
+  それぞれについて 1 行を出力する。
+  `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`
+  である。すべてを一緒に書くか、何も書かないかのどちらかである。もう一度始めたセッションは何も書かない。
+  記録する `inka serve` は、登録と同じく覆う。read-only で起動したときは何も書かず、場所ごとに
+  警告する。`` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
+  writes nothing: start `inka review`, or `inka serve` with --as, to cover it `` である。
+- `inka check` は、そのような場所ごとにエラーにし、それを示す。
+  `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
+  `inka review` to cover it `` である。
+- id によってノードに適用されている hold の場所で、その文面が保存されていないものは、どのセッションも
+  覆えない(`spec.md` の「記録」)。`inka check` は、代わりに人ができることを示す。
+  `` hold sha256:… does not cover `fiat:leaf` under `structure:right`: no hold names it there, and the text it
+  was placed on is not stored; restore that stored view, or release the hold `` である。read-only の
+  サーバーも同じ言葉で警告する。先頭に `warning:` を付け、ノードと並べているノードをバッククォートで
+  囲まず、セッションが覆うとは言わない。
 - `inka check` は、登録されていない defeater をエラーにし、その名前を示す。
   `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it `` である。
   レコードが読めないときは、どの defeater が登録されているかがわからない。その場合、check は、ストアの
@@ -182,11 +240,11 @@
    もう一度尋ねる。それまでの判断が何であっても、判断していなくても同じである。そのとき選んだ判断を、
    そのとき出力したビューに記録する。ノードに残っている hold は、そのあとに続く。
 
-- 見出しは、何番目か、対象、立場、状態を示す。`── [1/3] fiat:leaf ── pro ── unapproved ──` である。
+- 見出しは、何番目か、対象、立場、状態を示す。`── [1/3] fiat:leaf ── pro ── not accepted ──` である。
   立場は言葉で示し、色はそれを繰り返すだけである。状態はキューの状態で、`web-ui.md` の名前で示す。
-  unapproved、changed since accepted、approved by others、on hold である。`inka review --list` の節の
-  見出しも同じ名前を使う。フォーマット 1 のプロジェクトでは、以前の文面への承認を引き続き stale と呼ぶ。
-- 形式 2 の bind は、証拠がないことだけでは blocked にならない。ほかの点で判断できる bind(立場があり、
+  not accepted、changed since accepted、accepted by others、on hold である。`inka review --list` の節の
+  見出しも同じ名前を使う。
+- bind は、証拠がないことだけでは blocked にならない。ほかの点で判断できる bind(立場があり、
   `until:` を過ぎていない bind)は、ほかと同じ対象であり、見出しは状態のあとにそのことを示す。
   `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` である。見出しの下の 1 行が、
   blocked の理由と同じ言葉で、その理由を示す。`` no imported test evidence provides `t::contrary` `` である。
@@ -196,31 +254,26 @@
   テストを含まない証拠を取り込んでいるときは `` no imported test evidence provides `t::shown` ``、
   `[evidence]` 節がファイルを指定していないときは
   `` the project imports no test evidence: nothing provides `t::shown` `` である(`test-evidence.md`)。
-  そのような bind が blocked になる形式 1 のプロジェクトでは、その承認を、することを示して拒否する。
-  `` bind `shown` has no imported evidence for `t::shown`: the project imports no test evidence; configure it
-  under `[evidence]` first `` である。証拠を取り込んでいるときは `; deliver the evidence first` と示す。
 - blocked の対象は、`inka review --list` と walk の冒頭の一覧に、blocked になっている理由をすべて、最初の
   理由の下に 1 行に 1 つずつ、どちらの立場でもないことを先に、そのあとを `inka eval` と同じ順(過ぎた期限、証拠)で示し、
-  最後の理由のあとに hold を記録した人を示す。形式 2 の veriq の証拠による bind も、ほかと同じく、期限を
+  最後の理由のあとに hold を記録した人を示す。veriq の証拠による bind も、ほかと同じく、期限を
   証拠より先に示す。その bind はレコードを受け取るので、それを取り上げるのは期限だからである。
   期限を過ぎると、その bind への dismiss は数えられなくなる。`inka eval` も、この 2 つを同じ順で示す。
-  形式 1 のプロジェクトでは、veriq の証拠による bind は、証拠の理由だけで blocked になり、`inka eval` はその期限を
-  示さない。
   `--all` の walk には冒頭の一覧がなく、blocked の対象は walk しないので、そこには理由を示さない。理由は
   `inka review --list` が示す。手順 5 で blocked と分かった対象は、どちらの場合も、理由とともに、いまは
   判断できないと示す。
 - 判断での `[s]kip` は、いまは判断しないことを意味する。ノードの hold は、その場合も 1 つずつ表示し、
   それぞれも skip できる。`[q]uit` は、それを表示しているどのプロンプトでもセッションを終える。
 - 手順 5 は、hold を処理したあとのプロジェクトでの対象について行う。そのときまでに対象が論証から
-  なくなっているか、ブロックされている(`until:` を過ぎた)ときは、承認を記録せず、そのことを示す。
+  なくなっているか、ブロックされている(`until:` を過ぎた)ときは、受け入れを記録せず、そのことを示す。
   `no accept recorded: fiat:leaf is no longer in the argument` のようになる。これは失敗ではない。
   その対象の hold について記録した内容は残る。
 - 手順 2 で自分が置いたばかりの hold は、すでにあった hold ではないので、手順 3 では表示しない。自分が
   abstain した hold も、解除されるまでは、ノードのテキストが変わったあとでも表示しない。
-- レビューする人が以前の版を承認していた対象は、変わったところとともに表示する。局所ビューの下に、
+- レビューする人が以前の版を受け入れていた対象は、変わったところとともに表示する。局所ビューの下に、
   ビューハッシュが含むすべてについて、項目ごとに示す。変わった項目にはそれぞれの見出しを付け、変わって
   いない項目は出力しない。
-  - `description:` — 承認した description と現在の description を行ごとに並べる。なくなった行には `-`、
+  - `description:` — 受け入れた description と現在の description を行ごとに並べる。なくなった行には `-`、
     新しい行には `+` を付け、残った行にはどちらも付けない。違いのある行が多すぎて比べられない
     ときは比べず、そのことと、それぞれの行数を 1 行で示す。
   - `until:` と `promote:` — 以前の値と現在の値を示す。指定がなければ `none` である。
@@ -235,11 +288,9 @@
     コメントを編集した項目は、なくなった項目 1 つと新しい項目 1 つになる。
   - `interface hash:` — bind について、以前のハッシュと現在のハッシュを示す。
 - 判断は、画面に表示されていた局所ビューに、表示されていた立場のままであるときにだけ記録する。
-  ビューハッシュは立場を含まず、承認が accept になるか resolved になるかは立場で決まるからである。
+  ビューハッシュは立場を含まず、受け入れが accept になるか resolved になるかは立場で決まるからである。
   そのあとでプロジェクトが変わっていれば(編集、またはほかの人が書いたレコード)、何も記録せず、
   そのことを示し、対象を現在の内容でもう一度表示する。これは失敗ではない。
-- セッションは形式 2 のプロジェクトのものである。どの読み取りでも、プロジェクトがほかの形式になって
-  いれば、セッションはそこでエラーとして終わり、それ以上は何も記録しない。
 
 ### 言葉とキー
 
@@ -259,6 +310,7 @@
 | Answer defeater | `answer [d]efeater` | `d` |
 | Turn into defeater | `[t]urn into defeater` | `t` |
 | Dismiss | `d[i]smiss` | `i` |
+| hold を署名し直す | `si[g]n` | `g` |
 | (次へ進む) | `[s]kip` | `s` |
 | (セッションを終える) | `[q]uit` | `q` |
 
@@ -272,6 +324,7 @@
 | 反対の立場で、証拠がない bind | `place [h]old`、`a[b]stain`、`d[i]smiss`、`answer [d]efeater` |
 | ノードに適用されている hold | `re[l]ease hold`、`a[b]stain`、`[t]urn into defeater` |
 | レビューする人が現在の内容をすでに判断した対象 | `[c]hange decision` と、`raise [d]efeater` か `answer [d]efeater` |
+| `--sign-holds` で示す署名のない hold | `si[g]n  [s]kip  [q]uit` |
 
 証拠がない bind では、その立場の、証拠がない bind の行が、その立場のほかのノードの行の代わりになる。
 立場によらない行は、ほかのノードと同じく当てはまる。レビューする人が現在の内容をすでに判断した bind
@@ -372,16 +425,79 @@
 
 ### `--all` ですべての対象を辿る
 
-- `--all` がなければ、辿るのは、レビューする人の判断をまだ受け付ける対象である。未承認、承認後に変更あり、ほかの人が
-  承認したもの、そして hold があって、その hold をレビューする人が解除も abstain もしていないものである。
+- `--all` がなければ、辿るのは、レビューする人の判断をまだ受け付ける対象である。未受け入れ、受け入れ後に変更あり、ほかの
+  人が受け入れたもの、そして hold があって、その hold をレビューする人が解除も abstain もしていないものである。
 - `inka review --all` は、レコードを書けるすべてのノードを、レビューの順に辿る。レビューする人がすでに
   判断したものも含む。blocked の対象(期限を過ぎた対象、またはどちらの立場でもない対象)は含まない。
   セッションの途中で blocked になった対象も、判断を尋ねない。レビューする人のキューにない対象は、そのノードのステータスの下に表示する。
-  このフラグを受け取るのは形式 2 のプロジェクトだけである。
 - `--all` で辿っているあいだに書いた defeater は、辿りはじめたときにはなかった対象である。次に、
   そのあとに続くはずだった対象より先に辿る。対話的なレビューは、過ぎた期限を選ばせないので、最初から
   blocked になる defeater を書かない。コアは、過ぎた期限を指定されれば受け付ける(プロジェクトの
   フェーズではあるため)。その defeater は blocked になり、対象にはならない。
+
+## hold を署名し直す
+
+`inka review --sign-holds` は、署名のない hold を 1 つずつ示し、端末の証明書を持つ人が、署名のある hold として
+引き受けられるようにする(`spec.md` の「本人確認」の「署名し直し」)。書くレコードの `frontend` の値は
+`review` である。
+
+- 署名には端末の証明書(「署名」)だけを使う。有効な証明書がなければ、プロジェクトを読む前にエラーにし、
+  何も書かない:
+  `` error: --sign-holds signs with the certificate on this device, and there is none; nothing is written;
+  `inka auth` gets a certificate ``。使えない証明書は、`there is none` の代わりに理由とともに示す。たとえば
+  `and it cannot sign: the certificate expired at 2026-12-08T00:00:00Z` である。`--as` はほかと同じく証明書の
+  名前を繰り返すことしかできず、別の名前は「署名」のエラーで拒否する。
+- 受け付けるのは `--as` と `--path` だけで、`inka review` のほかのフラグは受け付けない。`--list`、`--all`、
+  `--tag`、判断のフラグを一緒に指定すると、使い方のエラーになる。
+- 対話的なレビューと同じく、端末からしか尋ねない。パイプからの入力は拒否し、何も書かない。開始時の登録も
+  被覆もしない。書くのは、選ばれた hold だけである。
+- 示すのは、有効な release が 1 つも参照していない、署名のない hold である。ポリシーがなければ、release は
+  署名があるときに有効である。署名のない release は、署名のないレコードを数える場合でも、ここでは hold を
+  解除したものとして扱わない。署名した人がすでに署名し直した hold、つまり同じレビューする人(レビューする人の
+  名前、プロバイダー、アカウントが同じ)の、下の 6 つのフィールドが同じ署名のある hold があるものは、その人には
+  もう示さない。ほかのレビューする人には示す。accept、resolved、dismiss、release、abstain は決して示さない。
+  hold を示す順は、レコードの保存先の順である。ファイルごとに、各ファイルの行の順に示す。
+- 最初の hold の前に一度だけ、署名すると、その hold を署名した人自身の判断として引き受けることになると示す:
+  `Signing a hold takes it on as your own judgement, as ✓ Iwata Taro <iwata>: the name an unsigned hold was
+  recorded under cannot be verified.`
+- hold は 1 つずつ、示す hold のうち何番目かを書いた罫線の下に示す。続けて、識別子と置かれた対象、記録された
+  名前(どのフロントエンドとも同じ言葉)、コメント、置かれたときの保存された局所ビューを示す:
+
+  ```text
+  ── [1/2] Unsigned hold ──────────────────────────────────────
+    sha256:8375… on fiat:leaf
+    recorded by ? sato on the command line
+    comment: not given yet
+    the local view it was placed on, as records/views/4205….json holds it:
+      ╭────────────────╮
+      │ taken as given │
+      ╰────────────────╯
+
+  si[g]n  [s]kip  [q]uit >
+  ```
+
+- 示すビューは、hold がビューハッシュで指すファイル `records/views/<hash>.json` のものであり、ノードの現在の
+  文章ではない。説明を枠に入れ、続けて `until:` と `promote:`、`supporters:` と `defeaters:` の各項目
+  (項目ごとの枠に入れて)、bind のインターフェースハッシュか、取り込まれていない証拠の参照を示す。ビューが
+  持つコメントは、対話的なレビューと同じく、すべてその対象の上に示す。ブロックへのコメント、各プロパティ
+  (`until:`、`promote:`、`supporters:`、`defeaters:`、`test:`、`veriq:`)へのコメント、各項目へのコメントである。
+  ビューハッシュはそのどれも含むので、どれも署名する内容の一部である。ファイルがなければそのことを示し、
+  その場合も署名できる:
+  `the local view it was placed on is not stored: records/views/<hash>.json is not there`。
+- 選べるのは `si[g]n`、`[s]kip`、`[q]uit` である。`s` はどこでも skip なので、署名には `g` を使う。
+- Sign は、署名のない hold と `target`・`view_hash`・`side`・`comment`・`ancestors`・`tags` が同じで、
+  証明書のレビューする人として署名した hold を 1 つ、ほかの判断と同じ条件付きの書き込みで追記し、
+  `recorded hold of fiat:leaf in records/iwata.jsonl` と示す。もとからある行は、署名のない hold も含めて
+  すべてそのままで、保存された局所ビューは書かない。署名のない hold も適用されたままであり、別に解除する。
+- skip した hold は、そのセッションではもう示さない。次のセッションではまた示す。Quit はセッションを終える。
+- hold を示したあとでレコードが変わっていれば(たとえば、その hold の署名のある release が書かれた場合)、
+  何も書かず、そのことを示し、現在のレコードで示すものを示し直す。これは失敗ではない。それ以外の拒否は
+  エラーで、セッションは次の hold に進む。
+- 示す hold がなくなると、署名した数と、まだ示される署名のない hold(skip したもの)の数を示して終える:
+  `holds signed: 1; no unsigned hold is left to sign`、または
+  `holds signed: 0; 2 unsigned holds are left to sign`。Quit でも同じ行で終える。最初から示すものがなければ
+  `no unsigned hold to sign` と示す。選んだ hold が記録されなかったとき以外は、0 で終了する。もう一度
+  始めたセッションは、署名し直した hold を示さない。
 
 ## 適用されている hold
 
@@ -410,7 +526,7 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | `id` | hold のレコードの識別子。`sha256:` と 16 進 64 桁で、release はこれで hold を指定する |
 | `target` | 記録したときに置かれた対象。`<kind>:<id>` |
 | `view_hash` | 置かれた局所ビューのハッシュ |
-| `approver` | 誰が置いたか |
+| `by` | 置いた人と、置いたフロントエンド。`reviewer`、`display_name`、`frontend`(「基盤」を参照) |
 | `comment` | 理由。レビューする人から、論証を書く人への指示である |
 | `tags` | hold を記録したときにノードが持っていたタグ |
 | `in_force_on` | いま適用されているノードの id。論証の順に並ぶ。1 つもなければ空である |
@@ -421,10 +537,9 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 
 ## レコードと履歴の照合
 
-`inka eval` は、フォーマット 2 のプロジェクトのレコードを、読む前に git の履歴と照合する。HEAD の各親
-コミットが `records/` の下に持っているものは HEAD に、HEAD が持っているものは作業ツリーに、残って
-いなければならない(`spec.md` の「評価の意味論」)。この検査をするコマンドはほかにない。フォーマット 1 の
-プロジェクトは検査せず、以下のものは何も出力しない。
+`inka eval` は、プロジェクトのレコードを、読む前に git の履歴と照合する。HEAD の各親コミットが
+`records/` の下に持っているものは HEAD に、HEAD が持っているものは作業ツリーに、残っていなければ
+ならない(`spec.md` の「評価の意味論」)。この検査をするコマンドはほかにない。
 
 - 欠けているものは、それぞれ `error:` の 1 行として標準エラーに出力する。順序はファイルの順、行の順である。
   標準出力には何も出力せず、コマンドは 1 で終了する。
@@ -492,7 +607,7 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   - ``warning: the records were not checked against the history: `git` cannot be run``。`git` がパスに
     ないときである
 - `inka eval --json` は、どちらだったかを `total` のあとの `history_check` に出力する。値は `"made"` か
-  `"not made"` である。フォーマット 1 のプロジェクトでは、このキーを出力しない。
+  `"not made"` である。
 
 ### `--since` でコミットの範囲を検査する
 
@@ -530,11 +645,56 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 - `--since` は `--json` とも `--tag` とも併用できる。このとき `inka eval --json` は、`history_check` の
   あとに `history_range` を出力する。範囲の起点のコミットと終点のコミットの短い id である。
   `{"since": "1a2b3c4", "head": "9f8e7d6"}`。`--since` がなければ、このキーを出力しない。
-- フォーマット 1 のプロジェクトでは、このフラグを拒否する。``error: a project of format 1 has no records
-  to check against the history: `--since` is for a project of format 2`` である。
 - 範囲の検査が比べるのは、いまあるコミットである。rebase や force push で書き換えられたブランチには、
   それまであったコミットがもうないので、それらが持っていたものは何とも比べない。これはホスティング
   サービスのブランチ保護に任せる。
+
+## 鍵で署名されたレコード
+
+鍵を停止しても、その鍵が署名したレコードは無効にならない。それらを一覧し、人が決める(`spec.md` の
+「本人確認」)。`inka eval --signed-by <fingerprint>` は、評価の代わりにそれらを一覧し、0 で終了する。
+
+```text
+3 records signed by SHA256:nThbg6…
+  2026-12-07T08:30:00Z  accept  fiat:drag_model_valid  1a2b3c4        records/iwata.jsonl:4
+  2026-12-08T10:02:11Z  hold    bind:margin_ok         5d6e7f8        records/iwata.jsonl:7
+  2026-12-12T09:15:40Z  accept  fiat:attitude_rule     not committed  records/iwata.jsonl:9
+```
+
+- `<fingerprint>` は鍵の SHA-256 の指紋である。レコードの `key_id` が持ち、`ssh-keygen -l` が出力する
+  形で、`SHA256:` と base64 の 43 文字である。それ以外は使い方の誤りである。
+- `key_id` がその指紋であるレコードをすべて一覧し、それ以外は一覧しない。レコードは `inka eval` と同じ
+  ように読んで検証し、読めないストアはエラーで、1 で終了する。見出しでレコードの数を示す。1 件のときは
+  `1 record signed by …` である。何も署名していない鍵では見出しだけになり、
+  `0 records signed by SHA256:…` である。
+- レコード 1 件につき 1 行で、タイムスタンプの順に並べ、列を揃える。列は、タイムスタンプ、ラベル、
+  対象、その行を最初に追加したコミット、プロジェクトのディレクトリからのファイルと行である。
+- コミットは、その行を追加したコミットの短い id である。HEAD のファイルについて `git blame` が示す
+  ものである。HEAD にない行は `not committed` で、作業ツリーにだけある。
+- プロジェクトは評価のときと同じように読み込み、読み込めないプロジェクトも同じように報告する。評価は
+  せず、レコードと履歴の照合もしない。
+- 履歴を読めないときは、コミットをすべて `unknown` とし、その理由を `warning:` の 1 行として標準エラーに
+  出力する。レコードと履歴の照合と同じ書き方である。
+  - `warning: the commits that added the records were not read from the history: the project is not in a git
+    repository`
+  - `warning: the commits that added the records were not read from the history: an earlier commit of the
+    history cannot be read`。浅い clone がこれにあたる。そこでは端のコミットが、持っている行をすべて
+    追加したように見える
+  - ``warning: the commits that added the records were not read from the history: `git` cannot be run``
+- `--json` は、同じレコードを同じ順に JSON の配列で出力する。1 件につき 1 つのオブジェクトである。
+
+  | キー | 値 |
+  | --- | --- |
+  | `timestamp` | レコードのタイムスタンプ。保存されている形のまま |
+  | `label` | レコードのラベル |
+  | `target` | レコードが判断する対象。`<kind>:<id>` |
+  | `commit` | その行を追加したコミットの短い id。コミットされていないときと分からないときは `null` |
+  | `commit_status` | `"committed"`、`"not committed"`、または履歴を読めないときの `"unknown"` |
+  | `file` | プロジェクトのディレクトリからのレコードのファイル |
+  | `line` | ファイルでのレコードの行。1 から数える |
+
+- `--signed-by` は `--json` と併用できる。`--since` や `--tag` との併用は使い方の誤りである。評価をしない
+  ので、その前に検査する範囲がなく、レコードはノードが何を持っているかに関わらず一覧するからである。
 
 ## タグで絞り込む
 

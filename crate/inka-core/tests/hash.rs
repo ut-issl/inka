@@ -1,9 +1,9 @@
 //! What an edit does to a view hash, end to end from source text.
 //!
 //! The unit tests in `hash.rs` fix the layout; these fix the promise the
-//! layout exists for. An approval survives exactly the edits that leave the
+//! layout exists for. An acceptance survives exactly the edits that leave the
 //! contract alone — renaming, retagging, editing comments, reordering — and
-//! nothing else, so the cost of re-approval stays proportional to what
+//! nothing else, so the cost of re-acceptance stays proportional to what
 //! actually changed.
 
 use std::collections::HashMap;
@@ -83,13 +83,13 @@ objective root #safety {
   ```
   the satellite survives its first orbit
   ```
-  children: branch, leaf
+  supporters: branch, leaf
 }
 structure branch {
   ```
   power holds through eclipse
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -109,13 +109,13 @@ objective survival #mission #reviewed {
   ```
   the satellite survives its first orbit
   ```
-  children: power, battery
+  supporters: power, battery
 }
 structure power {
   ```
   power holds through eclipse
   ```
-  children: battery
+  supporters: battery
 }
 fiat battery {
   ```
@@ -140,8 +140,8 @@ fn a_comment_changes_only_the_hash_of_the_node_it_is_attached_to() {
         "// Shared with the thermal argument.\nstructure branch {",
     );
     let on_entry = ARGUMENT.replace(
-        "children: branch, leaf",
-        "children: branch, leaf // Listed directly as well.",
+        "supporters: branch, leaf",
+        "supporters: branch, leaf // Listed directly as well.",
     );
     let base = view_of(ARGUMENT, &[]);
 
@@ -168,7 +168,7 @@ fn a_comment_changes_only_the_hash_of_the_node_it_is_attached_to() {
 #[test]
 fn reordering_a_children_list_leaves_every_hash_alone() {
     // Arrange
-    let reordered = ARGUMENT.replace("children: branch, leaf", "children: leaf, branch");
+    let reordered = ARGUMENT.replace("supporters: branch, leaf", "supporters: leaf, branch");
 
     // Act & Assert
     assert_eq!(
@@ -201,13 +201,13 @@ objective root {
   ```
   the satellite survives its first orbit
   ```
-  children: branch
+  supporters: branch
 }
 structure branch {
   ```
   power holds through eclipse
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -238,7 +238,7 @@ objective root {
   ```
   detumbling completes within {$limit}
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -264,7 +264,7 @@ objective root {
   ```
   the claim
   ```
-  children: checked
+  supporters: checked
 }
 bind checked {
   ```
@@ -278,7 +278,7 @@ bind checked {
         "veriq: \"aocs.verify_detumble\"",
     );
 
-    // Act & Assert: where the evidence lives is not what was approved — the
+    // Act & Assert: where the evidence lives is not what was accepted — the
     // interface hash is what binds a bind to its evidence.
     assert_eq!(
         hash_of(&view_of(source, &[]), "checked"),
@@ -294,7 +294,7 @@ objective root {
   ```
   the claim
   ```
-  children: leaf
+  supporters: leaf
 }
 fiat leaf {
   ```
@@ -306,7 +306,7 @@ fiat leaf {
 ";
     let later = source.replace("until: M3", "until: M7");
 
-    // Act & Assert: an `until:` is a jointly-approved decline placed toward
+    // Act & Assert: an `until:` is a jointly-accepted decline placed toward
     // the future, so moving it is an edit to the contract.
     assert_ne!(
         hash_of(&view_of(source, &[]), "leaf"),

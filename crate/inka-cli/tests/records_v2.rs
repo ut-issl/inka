@@ -10,12 +10,24 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
+use inka_core::identity::Provider;
+use inka_core::identity::test_issuer::{self, Grant};
+use inka_core::record::v2::{Record, RecordFields};
 use predicates::prelude::*;
 use serde_json::Value;
 
+mod common;
+use common::{device, owner_only, valid_device};
+
 /// A fresh `inka` command bound to the crate's built binary.
 fn inka() -> Command {
-    Command::cargo_bin("inka").expect("the inka binary should build")
+    let mut command = Command::cargo_bin("inka").expect("the inka binary should build");
+    // No key of the person running the tests signs what they record.
+    command.env(
+        "INKA_CONFIG_DIR",
+        concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+    );
+    command
 }
 
 /// A project of format 2: `root` rests on `leaf` and `twin`, which say the
@@ -52,9 +64,9 @@ fn review(dir: &Path, approver: &str) -> Command {
     command
 }
 
-/// Records the approval a node of the side of `id` takes: a resolved on
+/// Records the acceptance a node of the side of `id` takes: a resolved on
 /// `doubt`, the node of the con side in these projects, an accept elsewhere.
-fn approve(dir: &Path, approver: &str, id: &str) -> assert_cmd::assert::Assert {
+fn accept(dir: &Path, approver: &str, id: &str) -> assert_cmd::assert::Assert {
     let flag = if id == "doubt" {
         "--resolved"
     } else {
@@ -86,15 +98,15 @@ fn views(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
-fn an_approval_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() {
+fn an_acceptance_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() {
     // Arrange
     let dir = project();
 
     // Act: one node of the pro side, one of the con side.
-    approve(dir.path(), "alice", "leaf")
+    accept(dir.path(), "alice", "leaf")
         .success()
         .stdout("recorded accept of fiat:leaf in records/alice.jsonl\n");
-    approve(dir.path(), "alice", "doubt")
+    accept(dir.path(), "alice", "doubt")
         .success()
         .stdout("recorded resolved of fiat:doubt in records/alice.jsonl\n");
 
@@ -125,13 +137,13 @@ fn an_approval_is_written_to_records_as_an_accept_or_a_resolved_by_the_side() {
 }
 
 #[test]
-fn an_email_address_given_with_as_is_an_approver_under_format_2_only() {
+fn an_email_address_given_with_as_is_an_approver() {
     // Arrange
     let dir = project();
     let email = "shun.iwata+inka@example.com";
 
     // Act: the name names the file, as it is written.
-    approve(dir.path(), email, "leaf").success().stdout(format!(
+    accept(dir.path(), email, "leaf").success().stdout(format!(
         "recorded accept of fiat:leaf in records/{email}.jsonl\n"
     ));
 
@@ -145,36 +157,17 @@ fn an_email_address_given_with_as_is_an_approver_under_format_2_only() {
         .failure()
         .stdout(predicate::str::contains("fiat:leaf").not());
     // A name a file cannot carry is refused, with the reason.
-    approve(dir.path(), "../alice", "leaf")
+    accept(dir.path(), "../alice", "leaf")
         .failure()
         .stderr(predicate::str::contains(
-            "approver `../alice` cannot name a record file: it contains `/`",
+            "reviewer `../alice` cannot name a record file: it contains `/`",
         ));
-
-    // A project of format 1 keeps the rule it had: no `@` in a name.
-    let manifest = dir.path().join("inka.toml");
-    let text = fs::read_to_string(&manifest).expect("reads");
-    fs::write(&manifest, text.replace("format = 2\n", "")).expect("writes");
-    fs::write(
-        dir.path().join("argument/arg.inka"),
-        "objective root {\n    ```\n    the root claim\n    ```\n    supporters: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-    )
-    .expect("writes");
-    review(dir.path(), email)
-        .args(["leaf", "--approve"])
-        .assert()
-        .failure()
-        .stderr(predicate::str::contains(
-            "must be non-empty and usable as a file name",
-        ));
-    assert!(!dir.path().join("approvals").exists());
 }
 
 #[test]
 fn a_name_entered_in_another_case_is_the_same_approver_with_one_file_and_both_spellings() {
     // Arrange: an argument of three nodes that say three things, and an
-    // approval under one spelling of an address.
+    // acceptance under one spelling of an address.
     let dir = project();
     fs::write(
         dir.path().join("argument/arg.inka"),
@@ -183,12 +176,12 @@ fn a_name_entered_in_another_case_is_the_same_approver_with_one_file_and_both_sp
          fiat other {\n    ```\n    taken as given too\n    ```\n}\n",
     )
     .expect("the argument writes");
-    approve(dir.path(), "alice@example.com", "leaf")
+    accept(dir.path(), "alice@example.com", "leaf")
         .success()
         .stdout("recorded accept of fiat:leaf in records/alice@example.com.jsonl\n");
 
     // Act: another under a second spelling.
-    approve(dir.path(), "Alice@Example.com", "other")
+    accept(dir.path(), "Alice@Example.com", "other")
         .success()
         // Said to be where it is: in the file the approver already has.
         .stdout("recorded accept of fiat:other in records/alice@example.com.jsonl\n");
@@ -229,7 +222,7 @@ fn a_name_entered_in_another_case_is_the_same_approver_with_one_file_and_both_sp
 
 #[test]
 fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
-    // Arrange: `leaf` approved and `other` declined under one spelling.
+    // Arrange: `leaf` accepted and `other` declined under one spelling.
     let dir = project();
     fs::write(
         dir.path().join("argument/arg.inka"),
@@ -238,7 +231,7 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
          fiat other {\n    ```\n    taken as given too\n    ```\n}\n",
     )
     .expect("the argument writes");
-    approve(dir.path(), "alice@example.com", "leaf").success();
+    accept(dir.path(), "alice@example.com", "leaf").success();
     review(dir.path(), "alice@example.com")
         .args(["other", "--hold", "--comment", "not given"])
         .assert()
@@ -256,22 +249,25 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
     let small = list("alice@example.com");
     let capital = list("Alice@Example.com");
 
-    // Assert: the same, to the byte. The approval is the session's own and
+    // Assert: the same, to the byte. The acceptance is the session's own and
     // is not offered back to it as another's; the name on the record is
     // shown as it was entered.
     assert_eq!(capital, small);
-    assert!(!small.contains("Approved by others"), "{small}");
+    assert!(!small.contains("Accepted by others"), "{small}");
     assert!(
-        small.contains("fiat:other  by alice@example.com"),
+        small.contains("fiat:other  by ? alice@example.com on the command line"),
         "{small}"
     );
-    // A session of another name is offered the approval, as another's.
+    // A session of another name is offered the acceptance, as another's.
     let another = list("alice@example.org");
     assert!(
-        another.contains("Approved by others (1)\n  fiat:leaf"),
+        another.contains("Accepted by others (1)\n  fiat:leaf"),
         "{another}"
     );
-    assert!(another.contains("by alice@example.com"), "{another}");
+    assert!(
+        another.contains("by ? alice@example.com on the command line"),
+        "{another}"
+    );
 }
 
 #[test]
@@ -326,7 +322,7 @@ fn records_are_read_whatever_is_wrong_with_the_stored_views_and_not_written() {
     // Arrange: sound records, written with their views; then the views
     // are taken away.
     let dir = project();
-    approve(dir.path(), "alice", "leaf").success();
+    accept(dir.path(), "alice", "leaf").success();
     let views_dir = dir.path().join("records/views");
     fs::remove_dir_all(&views_dir).expect("the views are removed");
     let read = |arguments: &[&str]| {
@@ -415,16 +411,16 @@ fn writing_a_record_stores_its_local_view_and_two_records_of_one_view_share_the_
     let dir = project();
 
     // Act: `leaf` and `twin` have the same local view; two approvers judge.
-    approve(dir.path(), "alice", "leaf").success();
+    accept(dir.path(), "alice", "leaf").success();
     // A second record of alice on the same kind and hash must say why.
-    approve(dir.path(), "alice", "twin")
+    accept(dir.path(), "alice", "twin")
         .failure()
         .stderr(predicate::str::contains("a comment is required"));
     review(dir.path(), "alice")
         .args(["twin", "--accept", "--comment", "the same text as leaf"])
         .assert()
         .success();
-    approve(dir.path(), "bob", "leaf").success();
+    accept(dir.path(), "bob", "leaf").success();
 
     // Assert: three records, one stored view, named after the hash they
     // share.
@@ -445,7 +441,7 @@ fn writing_a_record_stores_its_local_view_and_two_records_of_one_view_share_the_
     assert_eq!(view["description"], "taken as given");
 
     // A view of another kind, with its lists: the objective's.
-    approve(dir.path(), "alice", "root").success();
+    accept(dir.path(), "alice", "root").success();
     assert_eq!(views(dir.path()).len(), 2);
     let root_hash = lines(dir.path(), "alice")[2]["view_hash"]
         .as_str()
@@ -478,14 +474,14 @@ fn writing_a_record_stores_its_local_view_and_two_records_of_one_view_share_the_
 }
 
 #[test]
-fn approving_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_text() {
+fn accepting_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_text() {
     // Arrange
     let dir = project();
     for id in ["root", "leaf", "doubt", "answer"] {
-        approve(dir.path(), "alice", id).success();
+        accept(dir.path(), "alice", id).success();
     }
 
-    // Act & Assert: every record counts as an approval of its node.
+    // Act & Assert: every record counts as an acceptance of its node.
     review(dir.path(), "alice")
         .arg("--list")
         .assert()
@@ -517,20 +513,20 @@ fn approving_everything_is_read_back_and_a_hold_stops_every_node_with_the_held_t
         .stdout(format!(
             "established 2/5\n\
              blame:\n  \
-             fiat:leaf: on hold by bob, placed on fiat:leaf: not given at all\n  \
-             fiat:twin: on hold by bob, placed on fiat:leaf: not given at all\n\
+             fiat:leaf: on hold by ? bob on the command line, placed on fiat:leaf: not given at all\n  \
+             fiat:twin: on hold by ? bob on the command line, placed on fiat:leaf: not given at all\n\
              holds:\n  \
-             {hold} by bob on fiat:leaf: not given at all (in force on leaf, twin)\n"
+             {hold} by ? bob on the command line on fiat:leaf: not given at all (in force on leaf, twin)\n"
         ));
 }
 
 #[test]
 fn check_reports_an_edited_stored_view_naming_the_file_and_eval_does_not_read_it() {
-    // Arrange: a recorded approval, then one word of the stored text edited
+    // Arrange: a recorded acceptance, then one word of the stored text edited
     // and a file that is not a view put beside it.
     let dir = project();
     for id in ["root", "leaf", "doubt", "answer"] {
-        approve(dir.path(), "alice", id).success();
+        accept(dir.path(), "alice", id).success();
     }
     let stored = views(dir.path());
     let edited = stored
@@ -570,8 +566,9 @@ fn check_reports_an_edited_stored_view_naming_the_file_and_eval_does_not_read_it
 }
 
 #[test]
-fn a_project_with_an_approvals_directory_is_told_the_new_name_and_its_v1_records_do_not_count() {
-    // Arrange: the records a project of format 1 would have kept.
+fn a_directory_of_format_1_records_is_not_read_and_not_mentioned() {
+    // Arrange: the records a project of format 1 would have kept, which
+    // inka does not look at.
     let dir = project();
     fs::create_dir(dir.path().join("approvals")).expect("the directory creates");
     fs::write(
@@ -580,12 +577,12 @@ fn a_project_with_an_approvals_directory_is_told_the_new_name_and_its_v1_records
     )
     .expect("the record writes");
 
-    // Act & Assert
-    let told = || {
-        predicate::str::contains("`approvals/` is not read in a project of format 2")
-            .and(predicate::str::contains("`records/`"))
-    };
-    inka().arg("check").arg(dir.path()).assert().stderr(told());
+    // Act & Assert: nothing is said of it, and nothing in it counts.
+    inka()
+        .arg("check")
+        .arg(dir.path())
+        .assert()
+        .stderr(predicate::str::contains("approvals").not());
     inka()
         .arg("eval")
         .arg(dir.path())
@@ -593,7 +590,7 @@ fn a_project_with_an_approvals_directory_is_told_the_new_name_and_its_v1_records
         .failure()
         .code(1)
         .stdout(predicate::str::starts_with("established 0/5"))
-        .stderr(told());
+        .stderr(predicate::str::contains("approvals").not());
 }
 
 #[test]
@@ -622,7 +619,7 @@ fn a_v1_record_under_records_is_rejected_naming_the_version() {
         .code(1)
         .stdout("")
         .stderr(rejected());
-    approve(dir.path(), "bob", "leaf")
+    accept(dir.path(), "bob", "leaf")
         .failure()
         .stderr(rejected());
     assert!(!dir.path().join("records/bob.jsonl").exists());
@@ -630,10 +627,10 @@ fn a_v1_record_under_records_is_rejected_naming_the_version() {
 
 #[test]
 fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
-    // Arrange: everything approved, and `answer` held.
+    // Arrange: everything accepted, and `answer` held.
     let dir = project();
     for id in ["root", "leaf", "doubt", "answer"] {
-        approve(dir.path(), "alice", id).success();
+        accept(dir.path(), "alice", id).success();
     }
     review(dir.path(), "bob")
         .args(["answer", "--hold", "--comment", "it answers nothing"])
@@ -661,7 +658,7 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
         .assert()
         .failure()
         .stdout(predicate::str::contains(
-            "fiat:answer: on hold by bob, placed on fiat:answer: it answers nothing",
+            "fiat:answer: on hold by ? bob on the command line, placed on fiat:answer: it answers nothing",
         ));
 
     // Act: remove the held node, and take it out of the list that named it.
@@ -672,13 +669,13 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
     assert!(!removed.contains("answer"));
     fs::write(&path, removed).expect("writes");
 
-    // Assert: the node that listed it carries the hold, and an approval of
+    // Assert: the node that listed it carries the hold, and an acceptance of
     // it as it reads now is refused, naming the hold and who placed it.
-    approve(dir.path(), "alice", "doubt")
+    accept(dir.path(), "alice", "doubt")
         .failure()
         .stderr(predicate::str::contains(
             "`doubt` is on hold, and a resolved is not recorded on it until every hold on it \
-             is released: by bob on fiat:answer (it answers nothing)",
+             is released: by ? bob on the command line on fiat:answer (it answers nothing)",
         ));
     inka()
         .arg("eval")
@@ -687,10 +684,10 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
         .failure()
         .code(1)
         .stdout(predicate::str::contains(
-            "fiat:doubt: on hold by bob, placed on fiat:answer: it answers nothing",
+            "fiat:doubt: on hold by ? bob on the command line, placed on fiat:answer: it answers nothing",
         ))
         .stdout(predicate::str::contains(format!(
-            "{id} by bob on fiat:answer: it answers nothing (hold without a target, in force on doubt)"
+            "{id} by ? bob on the command line on fiat:answer: it answers nothing (hold without a target, in force on doubt)"
         )));
 
     // Act: a release, which `inka review` does not write yet, by hand.
@@ -706,10 +703,10 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
     )
     .expect("writes");
 
-    // Assert: nothing is on hold any more, and the approval is taken. The
+    // Assert: nothing is on hold any more, and the acceptance is taken. The
     // counterclaim now lists nothing, so it stands whatever is recorded on
     // it, and stops the root: removing an answer does not remove the doubt.
-    approve(dir.path(), "alice", "doubt").success();
+    accept(dir.path(), "alice", "doubt").success();
     inka()
         .arg("eval")
         .arg(dir.path())
@@ -727,7 +724,7 @@ fn a_hold_outlives_an_edit_and_a_removal_and_ends_with_a_release() {
 #[test]
 fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     // Arrange: the root held, then replaced by another root under another
-    // name and with another text, which is approved.
+    // name and with another text, which is accepted.
     let dir = project();
     review(dir.path(), "bob")
         .args(["root", "--hold", "--comment", "too strong"])
@@ -739,8 +736,8 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
          fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
     )
     .expect("writes");
-    approve(dir.path(), "alice", "other").success();
-    approve(dir.path(), "alice", "leaf").success();
+    accept(dir.path(), "alice", "other").success();
+    accept(dir.path(), "alice", "leaf").success();
 
     // Act & Assert: every node is judged and established, the hold is named
     // with why it fails, and the run fails. The JSON report carries it too.
@@ -752,7 +749,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
         .code(1)
         .stdout(predicate::str::starts_with("established 2/2\nholds:\n"))
         .stdout(predicate::str::contains(
-            "by bob on objective:root: too strong (hold without a target, in force on no node)",
+            "by ? bob on the command line on objective:root: too strong (hold without a target, in force on no node)",
         ))
         .stdout(predicate::str::contains(
             "holds that fail the overall result:\n",
@@ -772,7 +769,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     assert_eq!(report["holds"][0]["fails"], true);
     assert_eq!(report["holds"][0]["in_force_on"], serde_json::json!([]));
 
-    // The review says so too. Alice has approved every node, so no target
+    // The review says so too. Alice has accepted every node, so no target
     // is hers to judge; the list does not say that nothing needs review,
     // and names the hold with its identifier and why it fails.
     let id = report["holds"][0]["id"].as_str().expect("an identifier");
@@ -783,7 +780,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
         .stdout(format!(
             "no target needs review, 1 hold fails the overall result\n\n\
              Holds that fail the overall result (1)\n  \
-             {id} by bob on objective:root: too strong (hold without a target, in force on no node)\n    \
+             {id} by ? bob on the command line on objective:root: too strong (hold without a target, in force on no node)\n    \
              no node is left for it to be in force on\n"
         ));
     // For a reviewer with targets left, the hold follows the sections.
@@ -794,14 +791,14 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     let listed = String::from_utf8(listed.stdout).expect("the list is text");
     assert!(
         listed.starts_with(
-            "2 targets need review, 1 hold fails the overall result\n\nApproved by others (2)\n"
+            "2 targets need review, 1 hold fails the overall result\n\nAccepted by others (2)\n"
         ),
         "{listed}"
     );
     assert!(
         listed.ends_with(&format!(
             "\nHolds that fail the overall result (1)\n  \
-             {id} by bob on objective:root: too strong (hold without a target, in force on no node)\n    \
+             {id} by ? bob on the command line on objective:root: too strong (hold without a target, in force on no node)\n    \
              no node is left for it to be in force on\n"
         )),
         "{listed}"
@@ -810,11 +807,11 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
 
 #[test]
 fn eval_and_review_show_each_name_as_it_was_entered_and_count_the_two_as_one_approver() {
-    // Arrange: everything approved under one spelling of an address, and
+    // Arrange: everything accepted under one spelling of an address, and
     // `leaf` held under one spelling of another.
     let dir = project();
     for id in ["leaf", "answer", "doubt", "root"] {
-        approve(dir.path(), "alice@example.com", id).success();
+        accept(dir.path(), "alice@example.com", id).success();
     }
     review(dir.path(), "Bob@Example.com")
         .args(["leaf", "--hold", "--comment", "not given"])
@@ -829,28 +826,34 @@ fn eval_and_review_show_each_name_as_it_was_entered_and_count_the_two_as_one_app
         .assert()
         .failure()
         .stdout(predicate::str::contains(
-            "fiat:leaf: on hold by Bob@Example.com, placed on fiat:leaf: not given",
+            "fiat:leaf: on hold by ? Bob@Example.com on the command line, placed on fiat:leaf: not given",
         ))
         .stdout(predicate::str::contains(
-            "by Bob@Example.com on fiat:leaf: not given",
+            "by ? Bob@Example.com on the command line on fiat:leaf: not given",
         ));
 
     // The session of the other spelling of the approver has nothing left to
-    // approve; one of another name is shown the approvals under the name
+    // accept; one of another name is shown the acceptances under the name
     // they were entered with.
     review(dir.path(), "Alice@Example.com")
         .arg("--list")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Approved by others").not())
-        .stdout(predicate::str::contains("by Bob@Example.com"));
+        .stdout(predicate::str::contains("Accepted by others").not())
+        .stdout(predicate::str::contains(
+            "by ? Bob@Example.com on the command line",
+        ));
     review(dir.path(), "carol")
         .arg("--list")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Approved by others"))
-        .stdout(predicate::str::contains("by alice@example.com"))
-        .stdout(predicate::str::contains("by Bob@Example.com"));
+        .stdout(predicate::str::contains("Accepted by others"))
+        .stdout(predicate::str::contains(
+            "by ? alice@example.com on the command line",
+        ))
+        .stdout(predicate::str::contains(
+            "by ? Bob@Example.com on the command line",
+        ));
 }
 
 /// A project of format 2 whose argument is `argument`.
@@ -895,7 +898,7 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
         .failure()
         .code(1)
         .stdout(predicate::str::contains(
-            "by bob on fiat:held: not shown (hold without a target, in force on kept)",
+            "by ? bob on the command line on fiat:held: not shown (hold without a target, in force on kept)",
         ))
         .stdout(predicate::str::contains(
             "holds that fail the overall result:\n",
@@ -914,7 +917,7 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
             "1 hold fails the overall result\n",
         ))
         .stdout(predicate::str::contains(
-            "by bob on fiat:held: not shown (hold without a target, in force on kept)\n    \
+            "by ? bob on the command line on fiat:held: not shown (hold without a target, in force on kept)\n    \
              what listed its node is gone, and the climb from it is lost at first, second\n",
         ));
     let report: Value = serde_json::from_slice(
@@ -953,7 +956,7 @@ fn eval_says_where_the_climb_of_a_hold_ran_out_also_when_the_hold_is_in_force() 
         .failure()
         .code(1)
         .stdout(predicate::str::contains(
-            "by bob on fiat:held: not shown (hold without a target, in force on no node)",
+            "by ? bob on the command line on fiat:held: not shown (hold without a target, in force on no node)",
         ))
         .stdout(predicate::str::contains(
             "on fiat:held: what listed its node is gone, and the climb from it is lost at first, second\n",
@@ -983,7 +986,7 @@ fn review_lists_a_bind_past_its_until_without_evidence_with_both_reasons_one_to_
         .assert()
         .success()
         .stdout(predicate::str::contains(format!(
-            "Blocked (1)\n  bind:tested  approvals no longer count: the current phase is past \
+            "Blocked (1)\n  bind:tested  acceptances no longer count: the current phase is past \
              until:M0\n               the project imports no test evidence: nothing provides \
              `{test}`\n"
         )));
@@ -993,7 +996,7 @@ fn review_lists_a_bind_past_its_until_without_evidence_with_both_reasons_one_to_
         .assert()
         .failure()
         .stdout(predicate::str::contains(
-            "approvals no longer count: the current phase is past until:M0",
+            "acceptances no longer count: the current phase is past until:M0",
         ))
         .stdout(predicate::str::contains(format!(
             "the project imports no test evidence: nothing provides `{test}`"
@@ -1033,8 +1036,8 @@ fn review_lists_a_held_bind_without_its_evidence_as_on_hold_and_says_its_evidenc
         // The list says of a hold what ends it, for a reviewer it is
         // offered to as well.
         .stdout(predicate::str::contains(
-            "On hold (1)\n  bind:tested  by bob (until a release of the hold; neither an \
-             approval nor an edit ends it)\n",
+            "On hold (1)\n  bind:tested  by ? bob on the command line (until a release of the hold; neither an \
+             acceptance nor an edit ends it)\n",
         ));
 
     // Act: the evidence is taken away, and with it the bind's hash.
@@ -1047,8 +1050,8 @@ fn review_lists_a_held_bind_without_its_evidence_as_on_hold_and_says_its_evidenc
         .assert()
         .success()
         .stdout(predicate::str::contains(format!(
-            "On hold (1)\n  bind:tested  by bob (until a release of the hold; neither an \
-             approval nor an edit ends it)\n               evidence not there: the project imports \
+            "On hold (1)\n  bind:tested  by ? bob on the command line (until a release of the hold; neither an \
+             acceptance nor an edit ends it)\n               evidence not there: the project imports \
              no test evidence: nothing provides `{test}`\n"
         )))
         .stdout(predicate::str::contains("Blocked").not())
@@ -1059,7 +1062,7 @@ fn review_lists_a_held_bind_without_its_evidence_as_on_hold_and_says_its_evidenc
         .assert()
         .failure()
         .stdout(predicate::str::contains(
-            "bind:tested: on hold by bob, placed on bind:tested: the test checks nothing",
+            "bind:tested: on hold by ? bob on the command line, placed on bind:tested: the test checks nothing",
         ));
 }
 
@@ -1076,7 +1079,7 @@ fn a_node_no_objective_reaches_takes_no_record() {
     .expect("writes");
 
     // Act & Assert
-    approve(dir.path(), "alice", "orphan")
+    accept(dir.path(), "alice", "orphan")
         .failure()
         .stderr(predicate::str::contains("`orphan` is on neither side"));
     assert!(!dir.path().join("records").exists());
@@ -1088,5 +1091,395 @@ fn a_node_no_objective_reaches_takes_no_record() {
         .stdout(predicate::str::contains("blocked"))
         .stdout(predicate::str::contains(
             "no objective reaches it, so it is on neither side and takes no record",
+        ));
+}
+
+/// The fields of `record`, to build another from.
+fn fields_of(record: &Record) -> RecordFields {
+    RecordFields {
+        target: record.target().clone(),
+        view_hash: record.view_hash(),
+        side: record.side(),
+        label: record.label(),
+        comment: record.comment().map(str::to_owned),
+        re: record.re(),
+        ancestors: record.ancestors().to_vec(),
+        tags: record.tags().to_vec(),
+        approver: record.approver().to_owned(),
+        timestamp: record.timestamp().clone(),
+        phase: record.phase().to_owned(),
+        until: record.until().map(str::to_owned),
+        policy_hash: record.policy_hash().map(str::to_owned),
+        frontend: record.frontend(),
+        signature: None,
+    }
+}
+
+/// The acceptance of `leaf` by `carol`, signed under a certificate of the
+/// test issuer, which the binary of these tests trusts. Made from an
+/// acceptance `inka review` wrote, whose file is then removed.
+fn signed_accept(dir: &Path) -> Record {
+    accept(dir, "zed", "leaf").success();
+    let written = Record::from_line(&lines(dir, "zed")[0].to_string()).expect("the accept reads");
+    fs::remove_file(dir.join("records/zed.jsonl")).expect("the file is removed");
+    test_issuer::signed(
+        RecordFields {
+            approver: "carol".to_owned(),
+            ..fields_of(&written)
+        },
+        "1001",
+        1,
+    )
+}
+
+/// Writes `record` as the one line of its approver's file.
+fn write_alone(dir: &Path, record: &Record) {
+    fs::write(
+        dir.join(format!("records/{}.jsonl", record.approver())),
+        format!("{}\n", serde_json::to_string(record).expect("JSON")),
+    )
+    .expect("the record writes");
+}
+
+#[test]
+fn a_signed_record_is_verified_on_load_and_counts() {
+    // Arrange
+    let dir = project();
+    write_alone(dir.path(), &signed_accept(dir.path()));
+
+    // Act & Assert: it is read, and counts as the acceptance of `leaf` and
+    // of `twin`, which has the same text.
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stdout(predicate::str::starts_with("established 2/5\n"));
+}
+
+#[test]
+fn a_signed_record_whose_signature_does_not_verify_is_rejected_with_the_file_and_the_line() {
+    // Arrange: the signed accept with a comment added after it was signed.
+    let dir = project();
+    let record = signed_accept(dir.path());
+    let changed = Record::new(RecordFields {
+        comment: Some("added afterwards".to_owned()),
+        signature: record.signature().cloned(),
+        ..fields_of(&record)
+    })
+    .expect("a valid record");
+    write_alone(dir.path(), &changed);
+
+    // Act & Assert: loud, as a malformed line is; nothing is evaluated and
+    // nothing more is recorded into a store that does not read.
+    let rejected = || {
+        predicate::str::contains(
+            "carol.jsonl:1: the signature of the record does not verify: the signature does not \
+             match the record",
+        )
+    };
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .code(1)
+        .stdout("")
+        .stderr(rejected());
+    accept(dir.path(), "bob", "leaf")
+        .failure()
+        .stderr(rejected());
+    assert!(!dir.path().join("records/bob.jsonl").exists());
+}
+
+// --- Signed with the key on the device ---------------------------------------
+
+/// `inka review` on `dir` with the configuration directory `config`, and
+/// `--as` only when `given` names someone.
+fn review_on(dir: &Path, config: &Path, given: Option<&str>) -> Command {
+    let mut command = inka();
+    command
+        .env("INKA_CONFIG_DIR", config)
+        .arg("review")
+        .arg("--path")
+        .arg(dir);
+    if let Some(given) = given {
+        command.arg("--as").arg(given);
+    }
+    command
+}
+
+/// The records of `approver`'s file, read and verified as `inka eval` reads
+/// them.
+fn read_back(dir: &Path, approver: &str) -> Vec<Record> {
+    lines(dir, approver)
+        .iter()
+        .map(|line| {
+            Record::from_line(&line.to_string())
+                .expect("the line reads")
+                .verified(&test_issuer::issuers())
+                .expect("the line verifies")
+        })
+        .collect()
+}
+
+#[test]
+fn a_device_with_a_valid_certificate_signs_as_its_reviewer_without_as() {
+    // Arrange
+    let dir = project();
+    let config = valid_device("iwata");
+
+    // Act
+    review_on(dir.path(), config.path(), None)
+        .arg("leaf")
+        .arg("--accept")
+        .assert()
+        .success()
+        .stderr("");
+
+    // Assert: the record is iwata's, carries the certificate without its
+    // comment, and verifies offline; `inka eval` reads it and counts it.
+    let read = read_back(dir.path(), "iwata");
+    assert_eq!(read.len(), 1);
+    let signer = read[0].signer().expect("the record is signed");
+    assert_eq!(signer.reviewer(), "iwata");
+    assert_eq!(signer.account(), "1001");
+    let cert = &read[0].signature().expect("a signature").cert;
+    assert!(!cert.contains("laptop"), "{cert}");
+    inka()
+        .arg("eval")
+        .arg(dir.path())
+        .assert()
+        .code(1)
+        .stdout(predicate::str::starts_with("established 2/5\n"));
+}
+
+#[test]
+fn as_may_repeat_the_name_of_the_certificate_and_names_no_one_else() {
+    let dir = project();
+    let config = valid_device("iwata");
+
+    // The certificate's name, in any case, signs as the certificate has it.
+    review_on(dir.path(), config.path(), Some("Iwata"))
+        .arg("leaf")
+        .arg("--accept")
+        .assert()
+        .success()
+        .stderr("");
+    let read = read_back(dir.path(), "iwata");
+    assert_eq!(read[0].approver(), "iwata");
+    assert!(read[0].signer().is_some());
+
+    // Another name writes nothing.
+    review_on(dir.path(), config.path(), Some("sato"))
+        .arg("twin")
+        .arg("--accept")
+        .assert()
+        .failure()
+        .code(1)
+        .stdout("")
+        .stderr(
+            "error: the certificate on this device is for `iwata`; `--as sato` cannot record \
+             under another name\n",
+        );
+    assert!(!dir.path().join("records/sato.jsonl").exists());
+    assert_eq!(lines(dir.path(), "iwata").len(), 1);
+}
+
+#[test]
+fn with_no_certificate_as_writes_an_unsigned_record_and_says_nothing() {
+    let dir = project();
+    let config = tempfile::tempdir().expect("a temp dir creates");
+
+    review_on(dir.path(), config.path(), Some("sato"))
+        .arg("leaf")
+        .arg("--accept")
+        .assert()
+        .success()
+        .stderr("");
+
+    let read = read_back(dir.path(), "sato");
+    assert_eq!(read[0].approver(), "sato");
+    assert!(read[0].signature().is_none());
+}
+
+/// Configuration directories each holding a certificate that cannot be
+/// used, with the start of why: kept alive with the reason.
+fn unusable_devices() -> (Vec<tempfile::TempDir>, Vec<(PathBuf, String)>) {
+    // An expired certificate, one not valid yet, one of an issuer inka does
+    // not trust, a key with a passphrase, a certificate for a name no record
+    // can carry, a certificate and a key that do not read, and a key that is
+    // not there beside its certificate.
+    let expired = device("iwata", 0, 1);
+    let early = device("iwata", u64::MAX - 1, u64::MAX);
+    let untrusted = valid_device("iwata");
+    let key = test_issuer::device_key(5);
+    let foreign = Grant {
+        reviewer: "iwata",
+        provider: Provider::GitHub,
+        account: "1001",
+        display_name: "iwata",
+        valid_after: 0,
+        valid_before: u64::MAX,
+    }
+    .issue(key.public_key(), &test_issuer::device_key(9));
+    fs::write(
+        untrusted.path().join("device_ed25519-cert.pub"),
+        foreign.to_openssh().expect("the certificate writes"),
+    )
+    .expect("the certificate file writes");
+    let encrypted = valid_device("iwata");
+    fs::write(
+        encrypted.path().join("device_ed25519"),
+        test_issuer::encrypted_device_key(5, "test passphrase")
+            .to_openssh(ssh_key::LineEnding::LF)
+            .expect("the key writes")
+            .as_bytes(),
+    )
+    .expect("the key file writes");
+    owner_only(&encrypted.path().join("device_ed25519"));
+    let misnamed = valid_device("bad/name");
+    let garbled_certificate = valid_device("iwata");
+    let certificate = garbled_certificate.path().join("device_ed25519-cert.pub");
+    fs::write(
+        &certificate,
+        "ssh-ed25519-cert-v01@openssh.com not-base64\n",
+    )
+    .expect("the certificate file writes");
+    let garbled_key = valid_device("iwata");
+    let key_file = garbled_key.path().join("device_ed25519");
+    fs::write(&key_file, "not a key\n").expect("the key file writes");
+    owner_only(&key_file);
+    let keyless = valid_device("iwata");
+    let missing_key = keyless.path().join("device_ed25519");
+    fs::remove_file(&missing_key).expect("the key file is removed");
+    let cases = vec![
+        (
+            expired.path().to_path_buf(),
+            "the certificate expired at 1970-01-01T00:00:01Z".to_owned(),
+        ),
+        (
+            early.path().to_path_buf(),
+            "the certificate is not valid until".to_owned(),
+        ),
+        (
+            untrusted.path().to_path_buf(),
+            "the certificate does not verify under any of the issuer keys inka trusts".to_owned(),
+        ),
+        (
+            encrypted.path().to_path_buf(),
+            "the key is protected by a passphrase, which inka does not ask for".to_owned(),
+        ),
+        (
+            misnamed.path().to_path_buf(),
+            "the certificate's reviewer `bad/name` is not a reviewer name".to_owned(),
+        ),
+        (
+            garbled_certificate.path().to_path_buf(),
+            format!("{} is not an OpenSSH certificate", certificate.display()),
+        ),
+        (
+            garbled_key.path().to_path_buf(),
+            format!("{} is not an OpenSSH private key", key_file.display()),
+        ),
+        (
+            keyless.path().to_path_buf(),
+            format!("{} cannot be read", missing_key.display()),
+        ),
+    ];
+    let dirs = vec![
+        expired,
+        early,
+        untrusted,
+        encrypted,
+        misnamed,
+        garbled_certificate,
+        garbled_key,
+        keyless,
+    ];
+    (dirs, cases)
+}
+
+#[test]
+fn a_certificate_that_cannot_be_used_is_warned_of_and_as_writes_unsigned() {
+    let (_dirs, cases) = unusable_devices();
+
+    for (config, why) in cases {
+        let config = config.as_path();
+        let dir = project();
+
+        // Act & Assert: unsigned, under --as, with a warning that says why
+        // and what gets a new certificate.
+        review_on(dir.path(), config, Some("sato"))
+            .arg("leaf")
+            .arg("--accept")
+            .assert()
+            .success()
+            .stderr(predicate::str::starts_with(format!(
+                "warning: the certificate on this device cannot sign: {why}"
+            )))
+            .stderr(predicate::str::ends_with(
+                "; records are written unsigned, under --as; `inka auth` gets a new \
+                 certificate\n",
+            ));
+        let read = read_back(dir.path(), "sato");
+        assert!(read[0].signature().is_none(), "{why}");
+
+        // Without --as there is no reviewer: the usage error, after the
+        // warning.
+        review_on(dir.path(), config, None)
+            .arg("twin")
+            .arg("--accept")
+            .assert()
+            .failure()
+            .code(2)
+            .stderr(predicate::str::contains(why.clone()))
+            .stderr(predicate::str::contains(
+                "the following required arguments were not provided",
+            ))
+            .stderr(predicate::str::contains("--as <REVIEWER>"));
+        assert_eq!(lines(dir.path(), "sato").len(), 1);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_key_others_can_read_is_not_used_and_as_writes_unsigned() {
+    use std::os::unix::fs::PermissionsExt;
+
+    // Arrange: a valid certificate, but a key the group can read.
+    let dir = project();
+    let config = valid_device("iwata");
+    let key = config.path().join("device_ed25519");
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o640)).expect("the permissions change");
+
+    // Act & Assert
+    review_on(dir.path(), config.path(), Some("sato"))
+        .arg("leaf")
+        .arg("--accept")
+        .assert()
+        .success()
+        .stderr(format!(
+            "warning: the certificate on this device cannot sign: {} can be read or changed by \
+             others than its owner; `chmod 600` it; records are written unsigned, under --as; \
+             `inka auth` gets a new certificate\n",
+            key.display()
+        ));
+    assert!(read_back(dir.path(), "sato")[0].signature().is_none());
+}
+
+#[test]
+fn without_as_and_without_a_certificate_the_reviewer_is_missing() {
+    let dir = project();
+    let config = tempfile::tempdir().expect("a temp dir creates");
+    review_on(dir.path(), config.path(), None)
+        .arg("--list")
+        .assert()
+        .failure()
+        .code(2)
+        .stdout("")
+        .stderr(predicate::str::starts_with(
+            "error: the following required arguments were not provided:\n  --as <REVIEWER>\n",
         ));
 }

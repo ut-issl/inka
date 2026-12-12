@@ -95,7 +95,7 @@ mod tests {
         );
         reader.put(
             dir.join("argument/a.inka"),
-            "objective only_in_memory {\n    ```\n    held in memory\n    ```\n    children:\n        leaf\n}\n\nfiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+            "objective only_in_memory {\n    ```\n    held in memory\n    ```\n    supporters:\n        leaf\n}\n\nfiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
         );
         let mut err = Vec::new();
 

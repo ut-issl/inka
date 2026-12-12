@@ -6,18 +6,18 @@
  * session's: the targets that can take a decision, in queue order. Both arrive
  * from the server; nothing here decides what is queued or in what order.
  *
- * The order is a recommendation, not a gate: any target can be opened
- * directly. Declined and blocked targets are listed with what resolves them.
+ * The walk starts with the holds that fail the overall result and that the
+ * reviewer has not abstained on, each on a screen of its own, every time the
+ * page is read; then come the targets of the queue, one local view at a
+ * time, each taken in the five steps of {@link Steps}. Any target can be
+ * opened directly; one the reviewer has judged offers Change decision.
  *
- * A hold that fails the overall result with no target to show it on — it is
- * in force on no node, or a path of its climb was lost — is said above the
- * target, as text: nothing here releases a hold or places it elsewhere.
- *
- * On a server that records, a target that can take a decision gets the
- * controls to take it, under its local view and nowhere else.
+ * Above whatever is shown: that the server records nothing, when it was
+ * started without `--as`; the defeaters no hold registers yet; and the holds
+ * that fail the overall result, each linked to its screen.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router'
 
 import { LocalView } from '../components/LocalView'
@@ -25,18 +25,24 @@ import { NodeReference } from '../components/NodeReference'
 import { Sidebar } from '../components/Sidebar'
 import { DECISIONS_URL } from '../config'
 import type { DecisionData } from '../generated/DecisionData'
+import type { FailingHold } from '../generated/FailingHold'
 import type { NodeData } from '../generated/NodeData'
 import type { ReviewerSession } from '../generated/ReviewerSession'
+import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
+import type { UncoveredPlace } from '../generated/UncoveredPlace'
+import { failingHoldName, holdLine, remainingHolds, targetOf } from '../model/format2'
+import { useDrawer } from '../hooks/useDrawer'
+import { useNarrow } from '../hooks/useNarrow'
 import { forgetDraft } from '../model/remembered'
-import { recordDecision } from '../model/session'
-import type { FailingHold } from '../generated/FailingHold'
-import { isFormat2Page } from '../model/format2'
-import { failingHold, offersApproval, takesDecision, whyAHoldFails } from '../model/wording'
-import { graphPath, reviewPath } from '../paths'
+import { recordAboutHold, recordDecision } from '../model/session'
+import { whyAHoldFails } from '../model/wording'
+import { graphPath, holdPath, reviewPath } from '../paths'
 import { neutralize } from '../text/neutralize'
-import { DecisionBar } from './DecisionBar'
-import { Review2 } from './Review2'
+import { Difference } from './Difference'
+import { FailingHoldScreen } from './FailingHoldScreen'
+import { HoldCard } from './HoldText'
+import { Steps } from './Steps'
 
 interface Props {
   readonly snapshot: Snapshot
@@ -44,170 +50,301 @@ interface Props {
   /** Who the server records as; `null` on a read-only server. */
   readonly reviewer?: ReviewerSession | null
   /** Asks the server for the page again, after something was decided. */
-  readonly onReload?: () => void
-  /** How many readings of a page of format 2 have failed, which step 5 waits on. */
+  readonly onReload?: (() => void) | undefined
+  /** How many readings of the page have failed, which step 5 waits on. */
   readonly failedReads?: number
-  /** Whether the server has said who it records as; until then the walk of format 2 waits to open. */
+  /**
+   * Whether the server has said who it records as. Until it has, the walk
+   * does not open: the holds that fail the overall result come first only
+   * for a reviewer, and who that is is not known yet.
+   */
   readonly sessionKnown?: boolean
 }
 
-/** What the last decision came to, when it is worth saying. */
 interface Outcome {
   readonly kind: 'recorded' | 'problem'
   readonly message: string
-}
-
-export function ReviewSurface(props: Props) {
-  const params = useParams()
-  // A project of format 2 is reviewed in its own order and words; the page
-  // of a project of format 1 stays as it was.
-  if (isFormat2Page(props.snapshot)) {
-    return (
-      <Review2
-        snapshot={props.snapshot}
-        nodes={props.nodes}
-        reviewer={props.reviewer ?? null}
-        onReload={props.onReload}
-        failedReads={props.failedReads ?? 0}
-        sessionKnown={props.sessionKnown ?? true}
-        requestedId={params.id}
-        requestedHold={params.hold}
-      />
-    )
-  }
-  return <ReviewSurface1 {...props} />
-}
-
-function ReviewSurface1({ snapshot, nodes, reviewer = null, onReload }: Props) {
-  const params = useParams()
-  const navigate = useNavigate()
-  const walk = snapshot.queue.walk
-  const failing = snapshot.failing_holds ?? []
-  const currentId = params.id ?? walk[0]
-  const current = currentId === undefined ? undefined : nodes.get(currentId)
-  const [outcome, setOutcome] = useState<Outcome | null>(null)
   /**
-   * The decisions this page has had recorded, and the page they were taken
-   * on. Until the server's next answer replaces that page, their targets are
-   * still on screen as if undecided; they take no second decision meanwhile.
+   * A further line about what came of it: how many holds a release left, or
+   * what a write that failed part-way left behind and what to do, as the core
+   * words it.
    */
-  const [recorded, setRecorded] = useState<{ on: Snapshot; keys: ReadonlySet<string> } | null>(null)
+  readonly note?: string | undefined
+}
 
-  // What was said about one target is not said about the next.
-  const shownId = current?.id
-  /** The target on screen now, for a decision that completes later to compare with. */
-  const shownRef = useRef(shownId)
+export function ReviewSurface({
+  snapshot,
+  nodes,
+  reviewer = null,
+  onReload,
+  failedReads = 0,
+  sessionKnown = true,
+}: Props) {
+  const navigate = useNavigate()
+  // The target asked for, by id, or the hold that fails the overall result
+  // asked for, by its identifier.
+  const { id: requestedId, hold: requestedHold } = useParams()
+  const walk = snapshot.queue.walk
+  const failing = snapshot.failing_holds
+  // Every page read puts the holds that fail the overall result first.
+  const toAsk = reviewer === null ? [] : failing.filter((hold) => !hold.abstained)
+  const [outcome, setOutcome] = useState<Outcome | null>(null)
+  const say = useCallback(
+    (kind: Outcome['kind'], message: string, note?: string) => setOutcome({ kind, message, note }),
+    [],
+  )
+  const reload = useCallback(() => onReload?.(), [onReload])
+
+  const showingHold = requestedHold !== undefined
+  const hold = showingHold ? failing.find((candidate) => candidate.id === requestedHold) : undefined
+  const currentId = showingHold ? undefined : (requestedId ?? (toAsk.length > 0 ? undefined : walk[0]))
+  const current = currentId === undefined ? undefined : nodes.get(currentId)
+
+  // The walk opens on the first hold to ask about, or else on the first
+  // target, at its own address: a target has one, and its steps are taken
+  // on it, whatever a page read meanwhile puts first.
+  const first = toAsk[0]
+  const firstTarget = walk[0]
   useEffect(() => {
-    shownRef.current = shownId
-    setOutcome((last) => (last?.kind === 'problem' ? null : last))
-  }, [shownId])
+    if (showingHold || requestedId !== undefined || !sessionKnown) return
+    if (first !== undefined) void navigate(holdPath(first.id), { replace: true })
+    else if (firstTarget !== undefined) void navigate(reviewPath(firstTarget), { replace: true })
+  }, [showingHold, requestedId, sessionKnown, first, firstTarget, navigate])
 
-  const hash = current?.view_hash ?? null
-  const key = current === undefined || hash === null ? null : `${current.id}@${hash}`
-  const alreadyRecorded = recorded !== null && recorded.on === snapshot && key !== null && recorded.keys.has(key)
-  const decidable =
-    reviewer !== null &&
-    current !== undefined &&
-    hash !== null &&
-    takesDecision(current.review) &&
-    !alreadyRecorded
+  // A judgement left waiting on a target that is left is dropped, and said.
+  const waitingRef = useRef<{ key: string; target: string; judgement: string } | null>(null)
+  const [left, setLeft] = useState<string | null>(null)
+  const shownKey = showingHold ? `hold:${requestedHold}` : `node:${currentId ?? ''}`
+  useEffect(() => {
+    const waited = waitingRef.current
+    if (waited !== null && waited.key !== shownKey) {
+      setLeft(
+        `The ${waited.judgement} of ${waited.target} was not recorded: the target was left before every hold on it was dealt with.`,
+      )
+      waitingRef.current = null
+    } else setLeft(null)
+  }, [shownKey])
+  // Told by the steps of the target `id`; the steps of another target never
+  // clear what this one left waiting.
+  const waiting = useCallback((id: string, target: string, judgement: string | null) => {
+    const key = `node:${id}`
+    if (judgement !== null) waitingRef.current = { key, target, judgement }
+    else if (waitingRef.current?.key === key) waitingRef.current = null
+  }, [])
 
-  const decide = async (decision: DecisionData) => {
-    if (!reviewer || !current || hash === null || key === null) return
-    const target = `${current.mode}:${current.id}`
-    const response = await recordDecision(DECISIONS_URL, reviewer, current.id, hash, decision, current.side ?? null)
-    // The reviewer may have opened another target while the server answered.
-    const stillShown = shownRef.current === current.id
-    switch (response.outcome) {
-      case 'recorded': {
-        // The draft of a comment on this content has become a record.
-        forgetDraft(snapshot.project, current.id, hash)
-        setRecorded((last) => ({
-          on: snapshot,
-          keys: new Set([...(last?.on === snapshot ? last.keys : []), key]),
-        }))
-        setOutcome({ kind: 'recorded', message: `Recorded ${decision.label} of ${target}.` })
-        onReload?.()
-        // The target leaves the walk; move on to the one that followed it —
-        // unless the reviewer has already gone somewhere of their own choosing.
-        if (stillShown) {
-          const index = walk.indexOf(current.id)
-          const next = walk[index + 1] ?? walk.find((id) => id !== current.id)
-          void navigate(next === undefined ? '/review' : reviewPath(next))
-        }
-        return
-      }
-      case 'changed':
-        setOutcome({
-          kind: 'problem',
-          message: stillShown
-            ? `The project has changed since ${target} was shown, so nothing was recorded. What it says now is on screen.`
-            : `The project has changed since ${target} was shown, so nothing was recorded.`,
-        })
-        onReload?.()
-        return
-      case 'refused':
-      case 'failed':
-        setOutcome({ kind: 'problem', message: `Nothing was recorded for ${target}: ${response.message}` })
-    }
+  const record = async (on: { id: string; hash: string; side: Side } | null, decision: DecisionData) => {
+    if (!reviewer) return { outcome: 'refused' as const, message: 'this server records nothing' }
+    if (on === null) return recordAboutHold(DECISIONS_URL, reviewer, decision)
+    const response = await recordDecision(DECISIONS_URL, reviewer, on.id, on.hash, decision, on.side)
+    // The draft of a comment on this content has become a record.
+    if (response.outcome === 'recorded') forgetDraft(snapshot.project, on.id, on.hash)
+    return response
   }
 
-  // A new target is read from its top: the pane does not keep the place the
-  // previous one was scrolled to.
+  /** The walk as it was when the target was shown: the next one is found in it. */
+  const walkAtShow = useRef(walk)
+  // Only a new target takes the walk afresh.
+  const walkNow = useRef(walk)
+  walkNow.current = walk
+  useEffect(() => {
+    walkAtShow.current = walkNow.current
+  }, [shownKey])
+  const nextTarget = useCallback(() => {
+    const before = walkAtShow.current
+    const index = currentId === undefined ? -1 : before.indexOf(currentId)
+    const following = before.slice(index + 1).find((id) => id !== currentId)
+    void navigate(following === undefined ? '/review' : reviewPath(following))
+  }, [currentId, navigate])
+  // The holds are gone through in their order, each once on a walk: the one
+  // after the hold shown, and after the last of them, the first target. One
+  // skipped stays listed above.
+  const nextAfterHold = useCallback(() => {
+    const index = toAsk.findIndex((candidate) => candidate.id === requestedHold)
+    const following = toAsk[index + 1]
+    void navigate(following ? holdPath(following.id) : walk[0] ? reviewPath(walk[0]) : '/review')
+  }, [toAsk, requestedHold, walk, navigate])
+
+  // After a release, the page read after it says how many holds remain on
+  // the defeater it was on, as `inka review` says it; kept when the walk moves on.
+  const releasedOn = useRef<{ id: string; before: Snapshot } | null>(null)
+  const released = useCallback((id: string) => {
+    releasedOn.current = { id, before: snapshotNow.current }
+  }, [])
+  const snapshotNow = useRef(snapshot)
+  snapshotNow.current = snapshot
+  useEffect(() => {
+    const on = releasedOn.current
+    if (on === null || on.before === snapshot) return
+    releasedOn.current = null
+    const node = nodes.get(on.id)
+    const remaining = node ? remainingHolds(node) : null
+    if (remaining !== null) setOutcome((last) => (last ? { ...last, note: remaining } : last))
+  }, [snapshot, nodes])
+
+  // A new target is read from its top.
   const main = useRef<HTMLElement>(null)
-  const shownTarget = current?.id
   useEffect(() => {
     if (main.current) main.current.scrollTop = 0
-  }, [shownTarget])
+  }, [shownKey])
+
+  // On a narrow screen a hold being taken has the screen: the local view is
+  // folded away while it is on screen, and can be opened again.
+  const narrow = useNarrow()
+  const [holdOnScreen, setHoldOnScreen] = useState(false)
+  useEffect(() => setHoldOnScreen(false), [shownKey])
+  const folded = narrow && holdOnScreen
+  // Opened, it stays open while the holds of the same target are taken.
+  const [unfolded, setUnfolded] = useState(false)
+  useEffect(() => setUnfolded(false), [shownKey])
+
+  // On a narrow screen the sidebar is a drawer over the local view, there
+  // only while it is open. Choosing something in it, or Esc, closes it.
+  const drawer = useDrawer(shownKey)
+  const drawerId = useId()
 
   return (
-    <div className="review">
-      <Sidebar snapshot={snapshot} nodes={nodes} surface="review" currentId={current?.id} />
+    <div className={`review${drawer.open ? ' is-drawer-open' : ''}`}>
+      <div id={drawerId} className="review__drawer" onClick={drawer.onChoose}>
+        <button ref={drawer.closer} type="button" className="button review__drawer-close" onClick={drawer.close}>
+          Close
+        </button>
+        <Sidebar snapshot={snapshot} nodes={nodes} surface="review" currentId={current?.id} />
+      </div>
       <section ref={main} className="review__main" aria-label="Review target">
+        <button
+          ref={drawer.opener}
+          type="button"
+          className="button review__drawer-open"
+          aria-expanded={drawer.open}
+          aria-controls={drawerId}
+          onClick={drawer.show}
+        >
+          Queue and nodes
+        </button>
+        {/* Said once the server has said it records as nobody, not while it has yet to answer. */}
+        {reviewer === null && sessionKnown ? (
+          <p className="notice">This server was started without --as: it records nothing, and offers no operation.</p>
+        ) : null}
+        <Unregistered ids={snapshot.unregistered} />
+        <Uncovered places={snapshot.uncovered} />
         <FailingHolds holds={failing} />
-        {outcome ? (
-          <p className={`outcome outcome--${outcome.kind}`} role={outcome.kind === 'problem' ? 'alert' : 'status'}>
-            {neutralize(outcome.message)}
+        {left ? (
+          <p className="outcome outcome--problem" role="alert">
+            {neutralize(left)}
           </p>
         ) : null}
-        {current ? (
-          <>
-            <Progress walk={walk} currentId={current.id} />
-            <LocalView
-              node={current}
+        {outcome ? (
+          <div className={`outcome outcome--${outcome.kind}`} role={outcome.kind === 'problem' ? 'alert' : 'status'}>
+            <p className="outcome__message">{neutralize(outcome.message)}</p>
+            {outcome.note ? <p className="outcome__note">{neutralize(outcome.note)}</p> : null}
+          </div>
+        ) : null}
+        {showingHold ? (
+          hold ? (
+            <FailingHoldScreen
+              key={hold.id}
+              hold={hold}
               nodes={nodes}
-              reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={reviewPath(id)} />}
-              actions={
-                <Link className="button" to={graphPath(current.id)}>
-                  Show in graph
-                </Link>
-              }
+              reviewer={reviewer}
+              record={record}
+              reload={reload}
+              say={say}
+              next={nextAfterHold}
             />
-            {decidable ? (
-              <DecisionBar
-                key={`${current.id}@${hash}`}
-                reviewer={reviewer}
-                approval={offersApproval(current.review)}
-                onDecide={decide}
-                project={snapshot.project}
-                target={current.id}
-                hash={hash}
+          ) : (
+            <p className="notice">That hold no longer fails the overall result.</p>
+          )
+        ) : current ? (
+          <>
+            <Progress walk={walk} currentId={current.id} moveOn={reviewer === null || !current.situation} />
+            <Folded
+              when={folded}
+              open={unfolded}
+              onOpen={setUnfolded}
+              target={`${current.mode}:${current.id}`}
+            >
+              <LocalView
+                node={current}
+                nodes={nodes}
+                reference={(id) => <NodeReference node={nodes.get(id)} id={id} to={reviewPath(id)} />}
+                actions={
+                  <Link className="button" to={graphPath(current.id)}>
+                    Show in graph
+                  </Link>
+                }
               />
-            ) : null}
+              {current.changed_since_accepted ? <Difference changed={current.changed_since_accepted} /> : null}
+            </Folded>
+            {reviewer === null || !current.situation ? <HoldsInForce node={current} /> : null}
           </>
-        ) : (
-          <Empty requested={params.id} queued={walk.length} failing={failing.length} />
-        )}
+        ) : currentId !== undefined ? (
+          <p className="notice" role="alert">
+            The argument has no block named <code>{neutralize(currentId)}</code>.
+          </p>
+        ) : null}
+        {/* Kept while the target is shown, also once it is gone or blocked: a judgement waiting on it is then said not to be recorded. */}
+        {reviewer !== null && currentId !== undefined && !showingHold ? (
+          <Steps
+            key={currentId}
+            snapshot={snapshot}
+            node={current}
+            id={currentId}
+            reviewer={reviewer}
+            record={record}
+            reload={reload}
+            say={say}
+            next={nextTarget}
+            waiting={waiting}
+            released={released}
+            failedReads={failedReads}
+            holding={setHoldOnScreen}
+          />
+        ) : null}
+        {showingHold || currentId !== undefined ? null : toAsk.length === 0 ? (
+          <p className="notice">
+            {failing.length === 0
+              ? 'Nothing needs a decision.'
+              : 'No target needs a decision; the argument does not pass while the holds above stand.'}
+          </p>
+        ) : null}
       </section>
     </div>
   )
 }
 
+/**
+ * The local view, or, while a hold has a narrow screen, the local view folded
+ * away under a line that opens it.
+ */
+function Folded({
+  when,
+  open,
+  onOpen,
+  target,
+  children,
+}: {
+  when: boolean
+  /** Whether the reader has opened it, which the surface keeps for the target. */
+  open: boolean
+  onOpen: (open: boolean) => void
+  target: string
+  children: ReactNode
+}) {
+  if (!when) return <>{children}</>
+  return (
+    <details className="local__folded" open={open} onToggle={(event) => onOpen(event.currentTarget.open)}>
+      <summary>{neutralize(`The local view of ${target}, folded while a hold is taken: open it to read it`)}</summary>
+      {children}
+    </details>
+  )
+}
+
 /** Where the target sits in the walk, what remains, and the way on. */
-function Progress({ walk, currentId }: { walk: readonly string[]; currentId: string }) {
+function Progress({ walk, currentId, moveOn }: { walk: readonly string[]; currentId: string; moveOn: boolean }) {
   const index = walk.indexOf(currentId)
   const previous = index > 0 ? walk[index - 1] : undefined
-  const next = index >= 0 ? walk[index + 1] : walk[0]
+  // Where the steps are taken, Skip target moves on; elsewhere a link does.
+  const next = moveOn ? (index >= 0 ? walk[index + 1] : walk[0]) : undefined
   return (
     <div className="progress">
       <p className="progress__position" aria-live="polite">
@@ -223,7 +360,7 @@ function Progress({ walk, currentId }: { walk: readonly string[]; currentId: str
         ) : null}
         {next !== undefined ? (
           <Link className="button" to={reviewPath(next)}>
-            {index >= 0 ? 'Skip' : 'Start the walk'}
+            {index >= 0 ? 'Next' : 'Start the walk'}
           </Link>
         ) : null}
       </div>
@@ -231,55 +368,92 @@ function Progress({ walk, currentId }: { walk: readonly string[]; currentId: str
   )
 }
 
+/** The holds in force on a node that takes no step here: shown whole, with nothing to choose. */
+function HoldsInForce({ node }: { node: NodeData }) {
+  const holds = node.holds
+  if (holds.length === 0) return null
+  return (
+    <section className="holds" aria-label="Holds in force">
+      <h3 className="holds__heading">
+        {holds.length === 1 ? '1 hold in force' : `${holds.length} holds in force`} on {neutralize(targetOf(node))}
+      </h3>
+      {holds.map((hold) => (
+        <HoldCard key={hold.id} hold={hold} />
+      ))}
+    </section>
+  )
+}
+
+/** The defeaters no hold registers yet, which a review session registers when it starts. */
+function Unregistered({ ids }: { ids: readonly string[] }) {
+  if (ids.length === 0) return null
+  return (
+    <p className="notice" role="note">
+      {ids.length === 1 ? 'A defeater is' : `${ids.length} defeaters are`} not registered: {neutralize(ids.join(', '))}.
+      No hold names {ids.length === 1 ? 'it' : 'them'} yet; `inka review`, or `inka serve` with --as, registers{' '}
+      {ids.length === 1 ? 'it' : 'them'} when it starts.
+    </p>
+  )
+}
+
 /**
- * The holds that fail the overall result, each as one line of text and the
- * reason under it. What a record says is shown as the text it is.
+ * The places a hold stands on by its text and does not reach: a node that
+ * came to share its text later, under a node no record of the hold names
+ * (`spec.md`, Recording). A session covers them when it starts.
  */
+function Uncovered({ places }: { places: readonly UncoveredPlace[] }) {
+  if (places.length === 0) return null
+  const reach = places.length === 1 ? 'A hold does not reach a place' : `Holds do not reach ${places.length} places`
+  const coverable = places.filter((place) => place.text_not_stored !== true).length
+  const notStored = places.length - coverable
+  return (
+    <div className="notice" role="note" aria-label="Places a hold does not reach">
+      <p>
+        {coverable > 0
+          ? `${reach} its text stands; \`inka review\`, or \`inka serve\` with --as, covers ${
+              coverable === 1 ? 'it' : 'them'
+            } with a hold of its own when it starts.`
+          : `${reach} its text stands.`}
+        {notStored > 0
+          ? ' No session can cover a place marked “text not stored”: the text its hold was placed on is not in the ' +
+            'store. Restore that stored view, or release the hold.'
+          : null}
+      </p>
+      <ul>
+        {places.map((place, index) => (
+          <li key={`${index} ${place.hold} ${place.node}`}>
+            {neutralize(
+              `hold ${place.hold} does not cover ${place.node} under ${place.listers.join(', ')}${
+                place.text_not_stored === true ? ' (text not stored)' : ''
+              }`,
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** The holds that fail the overall result, each linked to its own screen. */
 function FailingHolds({ holds }: { holds: readonly FailingHold[] }) {
   if (holds.length === 0) return null
   return (
     <section className="notice" role="alert" aria-label="Holds that fail the overall result">
       <p>
-        {holds.length === 1
-          ? '1 hold fails the overall result'
-          : `${holds.length} holds fail the overall result`}
+        {holds.length === 1 ? '1 hold fails the overall result' : `${holds.length} holds fail the overall result`};
+        the argument does not pass while {holds.length === 1 ? 'it stands' : 'they stand'}.
       </p>
       <ul>
         {holds.map((hold) => (
           <li key={hold.id}>
-            <span>{neutralize(failingHold(hold))}</span>
+            <Link to={holdPath(hold.id)}>{failingHoldName(hold)}</Link>{' '}
+            <span>{neutralize(`${hold.id} ${holdLine(hold)}`)}</span>
             <br />
             <span>{neutralize(whyAHoldFails(hold))}</span>
+            {hold.abstained ? <span> (you abstained on it)</span> : null}
           </li>
         ))}
       </ul>
     </section>
-  )
-}
-
-function Empty({
-  requested,
-  queued,
-  failing,
-}: {
-  requested: string | undefined
-  queued: number
-  failing: number
-}) {
-  if (requested !== undefined) {
-    return (
-      <p className="notice" role="alert">
-        The argument has no block named <code>{neutralize(requested)}</code>.
-      </p>
-    )
-  }
-  if (queued !== 0) return <p className="notice" />
-  // Not "nothing": the argument does not pass while a hold fails it.
-  return (
-    <p className="notice">
-      {failing === 0
-        ? 'Nothing needs a decision.'
-        : 'No target needs a decision; the argument does not pass while the holds above stand.'}
-    </p>
   )
 }

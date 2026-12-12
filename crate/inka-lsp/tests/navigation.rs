@@ -10,14 +10,7 @@ use lsp_types::{
     TextEdit, Uri, WorkspaceEdit,
 };
 
-use inka_core::approvals::{self, APPROVALS_DIR};
-use inka_core::eval::evaluate;
-use inka_core::graph::Graph;
 use inka_core::hash::LocalView;
-use inka_core::project::load_project;
-use inka_core::record::{Record, RecordFields, Target};
-use inka_core::storage::WorkingTree;
-use inka_core::view::ArgumentView;
 
 mod common;
 use common::{Client, MANIFEST, path_of, uri_of};
@@ -178,72 +171,9 @@ fn rename_to_an_existing_id_is_refused_with_the_reason() {
 }
 
 #[test]
-fn rename_rewrites_sources_and_approvals_and_invalidates_nothing() {
-    // Arrange: an argument fully approved by two approvers — the established
-    // count is the thing the rename must not move.
+fn rename_rewrites_sources_and_no_record_and_loses_no_acceptance() {
+    // Arrange: every node accepted the way the served page records it.
     let (temp, a, b) = two_file_project();
-    approve_all(temp.path(), "alice");
-    approve_all(temp.path(), "bob");
-    assert_eq!(established(temp.path()), 2, "both nodes start established");
-    let client = Client::start();
-
-    // Act: rename `leaf` to `sheet` from a *reference* site.
-    client.request::<Rename>(
-        2,
-        serde_json::json!({
-            "textDocument": { "uri": uri_of(&a) },
-            "position": { "line": 4, "character": 15 },
-            "newName": "sheet",
-        }),
-    );
-    let edit: WorkspaceEdit =
-        serde_json::from_value(result_of(&client, 2)).expect("a workspace edit comes back");
-    client.shutdown();
-    apply(&edit);
-
-    // Assert: the definition, the reference, and both approvers' records all
-    // moved to the new name...
-    assert!(
-        std::fs::read_to_string(&b)
-            .expect("b.inka")
-            .starts_with("fiat sheet {")
-    );
-    assert!(
-        std::fs::read_to_string(&a)
-            .expect("a.inka")
-            .contains("supporters: sheet")
-    );
-    for approver in ["alice", "bob"] {
-        let records =
-            std::fs::read_to_string(temp.path().join(format!("approvals/{approver}.jsonl")))
-                .expect("approvals");
-        assert!(records.contains("\"target\":\"fiat:sheet\""), "{records}");
-        assert!(!records.contains("leaf"), "{records}");
-    }
-
-    // ...and nothing needed re-approval: ids are filing, not contract.
-    assert_eq!(
-        established(temp.path()),
-        2,
-        "the rename invalidated nothing"
-    );
-}
-
-#[test]
-fn in_a_project_of_format_2_rename_rewrites_sources_and_no_record_and_loses_no_approval() {
-    // Arrange: v1 records left under `approvals/` from before the project
-    // moved to format 2, which name `leaf` and are read by nothing...
-    let (temp, a, b) = two_file_project();
-    approve_all(temp.path(), "carol");
-    let leftover = temp.path().join("approvals/carol.jsonl");
-    let leftover_before = std::fs::read(&leftover).expect("the leftover records");
-    assert!(String::from_utf8_lossy(&leftover_before).contains("\"target\":\"fiat:leaf\""));
-    std::fs::write(
-        temp.path().join("inka.toml"),
-        MANIFEST.replace("name = \"t\"", "name = \"t\"\nformat = 2"),
-    )
-    .expect("manifest");
-    // ...and every node approved the way the served page records it.
     let argument = inka_core::argument::load_argument(temp.path()).expect("the project loads");
     for node in &argument.view.nodes {
         let hash = LocalView::of_node(&argument.view, node, None)
@@ -252,14 +182,15 @@ fn in_a_project_of_format_2_rename_rewrites_sources_and_no_record_and_loses_no_a
         let response = inka_core::wire::decide(
             temp.path(),
             "alice",
-            None,
             inka_core::wire::DecisionRequest {
                 target: Some(node.id.clone()),
                 view_hash: Some(hash.to_string()),
                 side: node.side,
-                decision: inka_core::wire::DecisionData::Approve { comment: None },
+                decision: inka_core::wire::DecisionData::Accept { comment: None },
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+            inka_core::identity::Issuers::shipped(),
+            None,
         );
         assert!(
             matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
@@ -268,7 +199,8 @@ fn in_a_project_of_format_2_rename_rewrites_sources_and_no_record_and_loses_no_a
         );
     }
     let established = || {
-        let inka_core::wire::Page::Argument(snapshot) = inka_core::wire::page(temp.path(), None)
+        let inka_core::wire::Page::Argument(snapshot) =
+            inka_core::wire::page(temp.path(), None, inka_core::identity::Issuers::shipped())
         else {
             panic!("the project presents");
         };
@@ -310,16 +242,12 @@ fn in_a_project_of_format_2_rename_rewrites_sources_and_no_record_and_loses_no_a
             .expect("a.inka")
             .contains("supporters: sheet")
     );
-    // ...not a byte of a record changed, of this format or of the other...
+    // ...not a byte of a record changed...
     assert_eq!(
         std::fs::read(&records).expect("the records"),
         records_before
     );
-    assert_eq!(
-        std::fs::read(&leftover).expect("the leftover records"),
-        leftover_before
-    );
-    // ...and the approval addressed to `leaf` counts for `sheet`: it is
+    // ...and the acceptance addressed to `leaf` counts for `sheet`: it is
     // matched by what it was made on.
     assert_eq!(established(), 2, "the rename invalidated nothing");
 }
@@ -362,43 +290,6 @@ fn a_duplicated_id_refuses_rename_and_lists_every_definition() {
     );
 
     client.shutdown();
-}
-
-/// Approves every node as `approver`, with hashes computed the way eval
-/// computes them.
-fn approve_all(root: &Path, approver: &str) {
-    let project = load_project(root).result.expect("project loads");
-    let graph = Graph::build(&project.blocks).expect("graph builds");
-    let view = ArgumentView::build(&graph, &project.source_map);
-    for node in &view.nodes {
-        let hash = LocalView::of_node(&view, node, None)
-            .expect("nodes here carry no evidence")
-            .view_hash();
-        let fields = RecordFields {
-            target: Target::new(node.mode, &node.id).expect("valid target"),
-            view_hash: hash,
-            approver: approver.to_owned(),
-            key_id: approver.to_owned(),
-            timestamp: "2026-11-02T00:00:00Z".parse().expect("valid timestamp"),
-            phase: "P0".to_owned(),
-            until: None,
-            policy_hash: None,
-        };
-        let record = Record::approve(fields, None).expect("valid record");
-        approvals::append(&WorkingTree::new(root), &root.join(APPROVALS_DIR), &record)
-            .expect("record appends");
-    }
-}
-
-/// The established count of the project on disk, straight through core eval.
-fn established(root: &Path) -> usize {
-    let project = load_project(root).result.expect("project loads");
-    let graph = Graph::build(&project.blocks).expect("graph builds");
-    let view = ArgumentView::build(&graph, &project.source_map);
-    let records = approvals::load_dir(&root.join(APPROVALS_DIR)).expect("records load");
-    evaluate(&view, &project.manifest.phases, &records, &project.evidence)
-        .expect("eval runs")
-        .established_count()
 }
 
 /// Applies a workspace edit to the files on disk, the way an editor would.
@@ -472,7 +363,6 @@ fn decide(root: &Path, approver: &str, id: &str, decision: inka_core::wire::Deci
     let response = inka_core::wire::decide(
         root,
         approver,
-        None,
         inka_core::wire::DecisionRequest {
             target: Some(id.to_owned()),
             view_hash: Some(hash.to_string()),
@@ -480,6 +370,8 @@ fn decide(root: &Path, approver: &str, id: &str, decision: inka_core::wire::Deci
             decision,
         },
         "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
+        inka_core::identity::Issuers::shipped(),
+        None,
     );
     assert!(
         matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
@@ -487,13 +379,13 @@ fn decide(root: &Path, approver: &str, id: &str, decision: inka_core::wire::Deci
     );
 }
 
-fn approve(root: &Path, approver: &str, id: &str) {
-    let decision = inka_core::wire::DecisionData::Approve { comment: None };
+fn accept(root: &Path, approver: &str, id: &str) {
+    let decision = inka_core::wire::DecisionData::Accept { comment: None };
     decide(root, approver, id, decision);
 }
 
 fn hold(root: &Path, approver: &str, id: &str) {
-    let decision = inka_core::wire::DecisionData::Decline {
+    let decision = inka_core::wire::DecisionData::Hold {
         comment: "not as it stands".to_owned(),
     };
     decide(root, approver, id, decision);
@@ -510,8 +402,12 @@ fn evaluation(root: &Path) -> inka_core::eval::Evaluation {
 fn evaluation_of(root: &Path, approver: Option<&str>) -> inka_core::eval::Evaluation {
     let argument = inka_core::argument::load_argument(root).expect("the project loads");
     let format = argument.view.format;
-    let records = inka_core::records::load(&inka_core::records::store_dir(root, format), format)
-        .expect("the records load");
+    let records = inka_core::records::load(
+        &inka_core::records::store_dir(root, format),
+        format,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the records load");
     let records = match (records, approver) {
         (inka_core::records::Records::V2(records), Some(approver)) => {
             let own: Vec<_> = records
@@ -523,7 +419,7 @@ fn evaluation_of(root: &Path, approver: Option<&str>) -> inka_core::eval::Evalua
         }
         (records, _) => records,
     };
-    inka_core::eval::evaluate_records(
+    inka_core::eval::evaluate(
         &argument.view,
         &argument.manifest.phases,
         &records,
@@ -560,7 +456,7 @@ fn holds_blamed_on(evaluation: &inka_core::eval::Evaluation, id: &str) -> Vec<(S
         .flat_map(|blame| &blame.reasons)
         .filter_map(|reason| match reason {
             inka_core::eval::BlameReason::OnHold { by, target, .. } => {
-                Some((by.clone(), target.clone()))
+                Some((by.reviewer.clone(), target.clone()))
             }
             _ => None,
         })
@@ -609,16 +505,16 @@ fn rename_leaf(file: &Path, new: &str) {
 }
 
 #[test]
-fn after_a_rename_no_file_under_records_differs_and_the_approvals_still_count() {
-    // Arrange: every node approved, by two approvers, with the views stored.
+fn after_a_rename_no_file_under_records_differs_and_the_acceptances_still_count() {
+    // Arrange: every node accepted, by two approvers, with the views stored.
     let (temp, file) = chain_project();
     for approver in ["alice", "bob"] {
         for id in ["leaf", "mid", "root"] {
-            approve(temp.path(), approver, id);
+            accept(temp.path(), approver, id);
         }
     }
     assert_eq!(established_ids(temp.path()), ["leaf", "mid", "root"]);
-    // Any one approval establishes a node, so each approver is looked at
+    // Any one acceptance establishes a node, so each approver is looked at
     // alone: the records of either establish every node.
     for approver in ["alice", "bob"] {
         assert_eq!(
@@ -639,7 +535,7 @@ fn after_a_rename_no_file_under_records_differs_and_the_approvals_still_count() 
 
     // Assert: no file under `records/` is changed, added or removed...
     assert_eq!(records_tree(temp.path()), before);
-    // ...and the approvals addressed to `leaf` count for `sheet`, as those
+    // ...and the acceptances addressed to `leaf` count for `sheet`, as those
     // of the node that lists it count still.
     assert_eq!(established_ids(temp.path()), ["mid", "root", "sheet"]);
     // Those of each approver, not of one of the two: alone, the records of
@@ -655,10 +551,10 @@ fn after_a_rename_no_file_under_records_differs_and_the_approvals_still_count() 
 
 #[test]
 fn after_a_rename_that_leaves_the_text_alone_the_holds_still_block() {
-    // Arrange: every node approved, and a hold on `leaf`.
+    // Arrange: every node accepted, and a hold on `leaf`.
     let (temp, file) = chain_project();
     for id in ["leaf", "mid", "root"] {
-        approve(temp.path(), "alice", id);
+        accept(temp.path(), "alice", id);
     }
     assert_eq!(established_ids(temp.path()), ["leaf", "mid", "root"]);
     hold(temp.path(), "bob", "leaf");
@@ -690,10 +586,10 @@ fn after_a_rename_that_leaves_the_text_alone_the_holds_still_block() {
 
 #[test]
 fn a_hold_on_a_node_whose_text_and_id_both_changed_moves_to_its_nearest_recorded_ancestor() {
-    // Arrange: every node approved, and a hold on `leaf`.
+    // Arrange: every node accepted, and a hold on `leaf`.
     let (temp, file) = chain_project();
     for id in ["leaf", "mid", "root"] {
-        approve(temp.path(), "alice", id);
+        accept(temp.path(), "alice", id);
     }
     hold(temp.path(), "bob", "leaf");
     let held = evaluation(temp.path());

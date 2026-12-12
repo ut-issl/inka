@@ -3,8 +3,10 @@
 inka's own design claims written in the inka DSL (ut-issl/inka#6).
 This is the canonical example project and the primary fixture for the PoC
 ([docs/en/design/poc-plan.md](../../docs/en/design/poc-plan.md)): the goal loop —
-write → check → approve → eval → edit → stale → re-approve — runs against this
-project.
+write → check → review → eval → edit → changed since accepted → accept again —
+runs against this project. The loop of holds and defeaters — a hold, its
+release, a defeater and its answer — runs in
+[`tests/fixtures/review-loop`](../review-loop/README.md).
 
 Japanese version: [README_ja.md](README_ja.md)
 
@@ -17,7 +19,7 @@ Japanese version: [README_ja.md](README_ja.md)
 | `argument/` | The argument itself; every `*.inka` under it is read by convention |
 | `argument/objective.inka` | Root: decomposition into four branches |
 | `argument/editing.inka` | Branch 1: edit cost is proportional to interface change (§3, §11) |
-| `argument/approval.inka` | Branch 2: approvals do not degenerate into ritual (§4, §5, §7), in the browser too |
+| `argument/approval.inka` | Branch 2: acceptances do not degenerate into ritual (§4, §5, §7), in the browser too |
 | `argument/audit.inka` | Branch 3: records are auditable (§9); includes a `{$sig_scheme}` interpolation example |
 | `argument/truth-validity.inka` | Branch 4: truth/validity separation (§6) |
 | `argument/assumptions.inka` | Environment assumptions (plain fiat propositions) |
@@ -59,6 +61,6 @@ cp "$(capsula run-dir <RUN_NAME>)/post-0-capture-file/evidence.json" \
     tests/fixtures/dogfood/evidence/test-evidence.json
 ```
 
-Editing the referenced test changes its contract body, so the approval in
-`approvals/shimomura.jsonl` goes stale and `bind:hash_vectors_replay`
-needs fresh approval against the regenerated evidence.
+Editing the referenced test changes its contract body, so the acceptance in
+`records/shimomura.jsonl` no longer covers it, and `bind:hash_vectors_replay`
+needs a fresh acceptance against the regenerated evidence.
