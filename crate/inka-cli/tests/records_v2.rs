@@ -148,7 +148,7 @@ fn an_email_address_given_with_as_is_an_approver() {
     approve(dir.path(), "../alice", "leaf")
         .failure()
         .stderr(predicate::str::contains(
-            "approver `../alice` cannot name a record file: it contains `/`",
+            "reviewer `../alice` cannot name a record file: it contains `/`",
         ));
 }
 
@@ -241,7 +241,7 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
     // is not offered back to it as another's; the name on the record is
     // shown as it was entered.
     assert_eq!(capital, small);
-    assert!(!small.contains("Approved by others"), "{small}");
+    assert!(!small.contains("Accepted by others"), "{small}");
     assert!(
         small.contains("fiat:other  by alice@example.com"),
         "{small}"
@@ -249,7 +249,7 @@ fn the_list_of_a_session_does_not_change_with_the_case_its_name_is_given_in() {
     // A session of another name is offered the approval, as another's.
     let another = list("alice@example.org");
     assert!(
-        another.contains("Approved by others (1)\n  fiat:leaf"),
+        another.contains("Accepted by others (1)\n  fiat:leaf"),
         "{another}"
     );
     assert!(another.contains("by alice@example.com"), "{another}");
@@ -776,7 +776,7 @@ fn a_hold_in_force_on_no_node_fails_the_run_that_establishes_every_node() {
     let listed = String::from_utf8(listed.stdout).expect("the list is text");
     assert!(
         listed.starts_with(
-            "2 targets need review, 1 hold fails the overall result\n\nApproved by others (2)\n"
+            "2 targets need review, 1 hold fails the overall result\n\nAccepted by others (2)\n"
         ),
         "{listed}"
     );
@@ -824,13 +824,13 @@ fn eval_and_review_show_each_name_as_it_was_entered_and_count_the_two_as_one_app
         .arg("--list")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Approved by others").not())
+        .stdout(predicate::str::contains("Accepted by others").not())
         .stdout(predicate::str::contains("by Bob@Example.com"));
     review(dir.path(), "carol")
         .arg("--list")
         .assert()
         .success()
-        .stdout(predicate::str::contains("Approved by others"))
+        .stdout(predicate::str::contains("Accepted by others"))
         .stdout(predicate::str::contains("by alice@example.com"))
         .stdout(predicate::str::contains("by Bob@Example.com"));
 }
@@ -965,7 +965,7 @@ fn review_lists_a_bind_past_its_until_without_evidence_with_both_reasons_one_to_
         .assert()
         .success()
         .stdout(predicate::str::contains(format!(
-            "Blocked (1)\n  bind:tested  approvals no longer count: the current phase is past \
+            "Blocked (1)\n  bind:tested  acceptances no longer count: the current phase is past \
              until:M0\n               the project imports no test evidence: nothing provides \
              `{test}`\n"
         )));
@@ -975,7 +975,7 @@ fn review_lists_a_bind_past_its_until_without_evidence_with_both_reasons_one_to_
         .assert()
         .failure()
         .stdout(predicate::str::contains(
-            "approvals no longer count: the current phase is past until:M0",
+            "acceptances no longer count: the current phase is past until:M0",
         ))
         .stdout(predicate::str::contains(format!(
             "the project imports no test evidence: nothing provides `{test}`"
@@ -1016,7 +1016,7 @@ fn review_lists_a_held_bind_without_its_evidence_as_on_hold_and_says_its_evidenc
         // offered to as well.
         .stdout(predicate::str::contains(
             "On hold (1)\n  bind:tested  by bob (until a release of the hold; neither an \
-             approval nor an edit ends it)\n",
+             acceptance nor an edit ends it)\n",
         ));
 
     // Act: the evidence is taken away, and with it the bind's hash.
@@ -1030,7 +1030,7 @@ fn review_lists_a_held_bind_without_its_evidence_as_on_hold_and_says_its_evidenc
         .success()
         .stdout(predicate::str::contains(format!(
             "On hold (1)\n  bind:tested  by bob (until a release of the hold; neither an \
-             approval nor an edit ends it)\n               evidence not there: the project imports \
+             acceptance nor an edit ends it)\n               evidence not there: the project imports \
              no test evidence: nothing provides `{test}`\n"
         )))
         .stdout(predicate::str::contains("Blocked").not())

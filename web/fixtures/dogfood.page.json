@@ -25,12 +25,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:d42473e806d94ce3a43c3f337c5dc7c4d326f6f304824378812cfec36dcfe02e",
       "local": {
@@ -92,12 +92,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:917722316c92e5023e4fa864b32786454267c5fb4ea3446e559c95f3a3395bd6",
       "local": {
@@ -137,12 +137,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:4f30eefbb1c37ea6f05d0d1b2d218a528386afdbe377b28bcef9d43372a2f31f",
       "local": {
@@ -175,12 +175,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:5cc7e6ea63ca2ac2e493580ffa54a605d2d5fc0545eb7bcccea4ccd5d86ad613",
       "local": {
@@ -220,12 +220,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:6b5aef071383aa4ced1ade31e85b2d54bcbcef5c98961e1940ca771b6b853e22",
       "local": {
@@ -263,12 +263,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:4e0ccc246a8c601b0c8a53b3e3fd44518c7a7e41c983bdc89e1cb50b154adf74",
       "local": {
@@ -328,12 +328,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:44f6c229f46164d85238c67461542d0edb2849d9733c90a474100570d08edfe8",
       "local": {
@@ -383,12 +383,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:a5cf794c0affe60aa351d515f7d26592f55579f0b4cd79deff51b785eba91662",
       "local": {
@@ -435,12 +435,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:3ce150c257326674e427ad1e776390907873433534d54c51ff425f613b04e46b",
       "local": {
@@ -480,12 +480,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:302d69dcfe333f47d75964ecacb6a98a80eb832598e8e3aa9867d59acc2627b1",
       "local": {
@@ -553,12 +553,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:18ec2726a85a237c453823a1890297c6507a6d3c7a6124dca434fd6dce150169",
       "local": {
@@ -594,12 +594,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:ae48d8b362ebbc3d5fd83a75b8fd95f3a3e0b90809c611c4f5fb1eb650ead190",
       "local": {
@@ -660,12 +660,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:0269a9e955b68b7030f677cf71825b5cd2b3c78b1833097be48bda8e0127ee38",
       "local": {
@@ -717,12 +717,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:03130f871e537241e8ee36097d0bf681f0d16ea611332d515729933c2dc0e489",
       "local": {
@@ -755,12 +755,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:700d19e0e46c3400ca2182e309bdcf5a159d41f5dc2e6e0fc41d26743023c72d",
       "local": {
@@ -800,12 +800,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:c8b288c4f78b2e11435144cff6bff2d20f44d660625ea87eaf947b52e239f2e6",
       "local": {
@@ -847,12 +847,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:d8dfca6f9d5f563b66163691e47276270cf34acdabe60161ed85d64a22370782",
       "local": {
@@ -892,12 +892,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:527b3d7fba3329f220481649be0eb81a769a5658420ac9753206dedf4813f17c",
       "local": {
@@ -937,12 +937,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:4068c84f942dc2e3edadabed7337ea4014100fa0e09b2080b2d3cbf4f4a87058",
       "local": {
@@ -982,12 +982,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:b70e8966793ea3964a06f319899c531f4039e3ca42f7dae15c847891b1fea91d",
       "local": {
@@ -1033,12 +1033,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:6bc183515c289cc3a7581ec1b0d0216b9b2e3e13473604f6acdd84667337bbb6",
       "local": {
@@ -1103,12 +1103,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:95e5ffc2038353ca44eda3cc8c41c866ebb26bc1f22cfce00bde4304760c63b4",
       "local": {
@@ -1157,12 +1157,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:c119c99e08d97f6f09ad54c618d9c59f24fdef69394afbb8ccf12a0a4b85e009",
       "local": {
@@ -1208,12 +1208,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:2f545cec7a017bcdf448a9a64a9b7e5cd993eb6f83f8e2a7d6effc0c632566ae",
       "local": {
@@ -1265,12 +1265,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:eb2aaaa130f9e64de5efae77a8f2b6c9ff9a598549bfd8b2598e6e341e9c494b",
       "local": {
@@ -1310,12 +1310,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:53e741230a771643b6754f7870160fbebfd90396b9e2dbc2482f88b608b82f44",
       "local": {
@@ -1355,12 +1355,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:a1a691b284f3d224d5dad50d1e7f8c4ac00fedd8211723360a7615d50fa226e3",
       "local": {
@@ -1400,12 +1400,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:a3cf4610643008a00ae3e3b44e0d5e222f935e3dc655ae614a52619dd8700810",
       "local": {
@@ -1445,12 +1445,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:16c722ebe07fd7bd6b5e075dcbfda151c2650584dbaedb1146cef8983e5ef4a7",
       "local": {
@@ -1545,7 +1545,7 @@
     ],
     "groups": [
       {
-        "state": "unapproved",
+        "state": "not_accepted",
         "targets": [
           "local_view_binding",
           "local_view_hash_sound",

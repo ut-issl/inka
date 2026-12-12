@@ -19,7 +19,7 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 
 ## One decision on the command line
 
-`inka review --as <approver>` with the flag of a decision records that one decision and exits. No page is
+`inka review --as <reviewer>` with the flag of a decision records that one decision and exits. No page is
 shown for it, and the record says so: its `frontend` is `review-args`, the value of the one front end in
 which a record can be made without a person looking at a page (`spec.md`, Identity).
 
@@ -48,7 +48,7 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   flag a node of that side takes.
 - A bind whose evidence is not there — no imported test evidence provides its test, or its veriq evidence is
   not evaluated — takes `--hold` and `--abstain`, and, on the con side, `--dismiss` (`spec.md`, Sides).
-  The flag of an approval that fits its side — `--accept` on the pro side, `--resolved` on the con side — is
+  The flag of an acceptance that fits its side — `--accept` on the pro side, `--resolved` on the con side — is
   refused with why its evidence is not there:
   `` `shown` takes no accept now: no imported test evidence provides `t::shown` ``. The other is refused for
   the side first, as on any node. `--dismiss` on any other
@@ -57,7 +57,7 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   imported, and `shown` is on the pro side `` — or `is no bind`, or `has its evidence`.
 - A comment the rules require is asked for by the rules, not by the parser: `--hold`, `--release` or
   `--dismiss` without `--comment` is refused with the rule's sentence and exits with 1, like every other
-  refusal. So is any further record on a target the approver has already judged: a decision can be changed,
+  refusal. So is any further record on a target the reviewer has already judged: a decision can be changed,
   and the reason is kept.
 
 ### Naming a hold
@@ -75,7 +75,7 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 - One line for each record written, on standard output:
   `recorded <label> of <kind>:<id> in <store>/<file>.jsonl`. The file is the one the record is in, which may
-  spell the approver's name in another case than it was given in (`spec.md`, Records).
+  spell the reviewer's name in another case than it was given in (`spec.md`, Records).
 - A record about a hold names the hold, and in brackets what the hold was placed on:
   `recorded release of <hold> (on <kind>:<id>) in <store>/<file>.jsonl`. An abstain on a hold reads the same
   way, with `abstain`.
@@ -108,13 +108,13 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 ## The interactive walk
 
-`inka review --as <approver>` with no flag of a decision walks the review on a terminal. A record made in it
+`inka review --as <reviewer>` with no flag of a decision walks the review on a terminal. A record made in it
 has the `frontend` value `review`.
 
 ### When a session starts
 
 - A session writes, before anything is shown, a hold on every defeater of the source that is not registered
-  (`spec.md`, Sides), under the approver of the session, with the comment `registered from source`, and prints
+  (`spec.md`, Sides), under the reviewer of the session, with the comment `registered from source`, and prints
   a line for each: `registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl`. All of
   them are written together or not at all. A session started again writes nothing more.
 - Each defeater that is not registered gets a hold of its own, also when two of them have the same kind and
@@ -131,7 +131,7 @@ has the `frontend` value `review`.
   server that cannot listen registers nothing. Started read-only it writes nothing and warns of the
   defeaters that are not registered.
 - After the registrations, a session covers each place a hold stands on, by its text or by its id after an
-  edit, and does not reach (`spec.md`, Recording): a hold on the node, under the approver of the session, with the comment
+  edit, and does not reach (`spec.md`, Recording): a hold on the node, under the reviewer of the session, with the comment
   `covers <hold> on <lister>`, and a line for each:
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`.
   All of them are written together or not at all, and a session started again writes nothing more.
@@ -191,8 +191,8 @@ has the `frontend` value `review`.
    view printed then. The holds that are left on the node follow.
 
 - The header names the place in the walk, the target, its side and its state:
-  `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it. The states are
-  those of the queue, by the names of `web-ui.md`: unapproved, changed since accepted, approved by others, on
+  `── [1/3] fiat:leaf ── pro ── not accepted ──`. The side is a word; colour only repeats it. The states are
+  those of the queue, by the names of `web-ui.md`: not accepted, changed since accepted, accepted by others, on
   hold. `inka review --list` heads its sections with the same names.
 - Evidence that is not there does not block a bind by itself. A bind that is otherwise
   reviewable — on a side, its `until:` not passed — is a target like any other, and its header says so after
@@ -215,16 +215,16 @@ has the `frontend` value `review`.
 - `[s]kip` at the judgement gives none now; the holds on the node are still gone through, each of which can be
   skipped too. `[q]uit` ends the session at any prompt that offers it.
 - Step 5 is for the target as the project reads after the holds: one that is gone from the argument by then,
-  or blocked — its `until:` has passed — gets no approval, which is said, as in
+  or blocked — its `until:` has passed — gets no acceptance, which is said, as in
   `no accept recorded: fiat:leaf is no longer in the argument`, and is not a failure. What was recorded for
   its holds stays.
 - The hold a reviewer has just placed in step 2 is not one that was already there, and is not shown to them
   in step 3. A hold they have abstained on is not shown either, also after the text of its node has changed,
   until it is released.
-- A target the reviewer approved in an earlier version is shown with what changed, under the local view,
+- A target the reviewer accepted in an earlier version is shown with what changed, under the local view,
   item by item over everything the view hash covers. Each item that changed has its own label, and one that
   did not is left out:
-  - `description:` — the description they approved and the one it has now, line by line: a line that is
+  - `description:` — the description they accepted and the one it has now, line by line: a line that is
     gone under `-`, a new one under `+`, one that stayed under neither. Two texts that differ over too many
     lines to compare are not compared: one line says so, with the number of lines of each.
   - `until:` and `promote:` — what was there and what is there now, `none` for an annotation that is not
@@ -239,7 +239,7 @@ has the `frontend` value `review`.
     edited is one entry gone and one new.
   - `interface hash:` — for a bind, the hash that was there and the one that is there now.
 - A decision is recorded only on the local view that was on screen, and on the side the target was shown on:
-  the view hash does not cover the side, and the side decides whether an approval is an accept or a resolved.
+  the view hash does not cover the side, and the side decides whether an acceptance is an accept or a resolved.
   When the project has changed since — by an edit, or by a record someone else wrote — nothing is recorded,
   that is said, and the target is shown again as it reads now. That is not a failure.
 
@@ -373,8 +373,9 @@ Change decision offers the words of the bind's row.
 
 ### Every target, with `--all`
 
-- Without `--all` the walk is the targets that still take a decision of the reviewer: unapproved, changed
-  since accepted, approved by others, and those on hold with a hold the reviewer has neither released nor abstained on.
+- Without `--all` the walk is the targets that still take a decision of the reviewer: not accepted,
+  changed since accepted, accepted by others, and those on hold with a hold the reviewer has neither released
+  nor abstained on.
 - `inka review --all` walks every node a record can be made on, in the order of the review, those the reviewer
   has judged among them. A blocked target — one whose deadline has passed, or that is on neither side — is
   not among them, and one that becomes blocked during the session is not offered. A target that is not
@@ -411,7 +412,7 @@ names them all.
 | `id` | The identifier of the hold record, `sha256:` and 64 hex digits, which a release names it by |
 | `target` | What it was placed on when it was recorded, `<kind>:<id>` |
 | `view_hash` | The hash of the local view it was placed on |
-| `approver` | Who placed it |
+| `approver` | The reviewer who placed it |
 | `comment` | Why: the reviewer's instruction to the author of the argument |
 | `tags` | The tags the node carried when the hold was recorded |
 | `in_force_on` | The ids of the nodes it is in force on now, in the order of the argument; empty when there is none |

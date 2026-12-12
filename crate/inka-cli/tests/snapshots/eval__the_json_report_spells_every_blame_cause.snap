@@ -59,7 +59,7 @@ expression: stdout
       "mode": "structure",
       "reasons": [
         {
-          "cause": "missing_approval"
+          "cause": "missing_acceptance"
         }
       ]
     },
@@ -78,7 +78,7 @@ expression: stdout
       "mode": "bind",
       "reasons": [
         {
-          "cause": "missing_approval"
+          "cause": "missing_acceptance"
         },
         {
           "cause": "evidence_failed",
@@ -105,8 +105,8 @@ expression: stdout
       "mode": "fiat",
       "reasons": [
         {
-          "cause": "stale_approval",
-          "approvers": [
+          "cause": "changed_since_accepted",
+          "by": [
             "iwata"
           ]
         }
@@ -126,7 +126,7 @@ expression: stdout
       "mode": "bind",
       "reasons": [
         {
-          "cause": "missing_approval"
+          "cause": "missing_acceptance"
         },
         {
           "cause": "evidence_incomplete",
@@ -142,7 +142,7 @@ expression: stdout
       "mode": "objective",
       "reasons": [
         {
-          "cause": "missing_approval"
+          "cause": "missing_acceptance"
         }
       ]
     },

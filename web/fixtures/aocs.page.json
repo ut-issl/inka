@@ -25,7 +25,7 @@
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:d355bfcc8214350e7ec5f5f838814cc4966b0cf06d7c6d690f29def37dd8e634",
       "local": {
@@ -68,12 +68,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:5e34d74eac137363db1b123b41c55b8bc763363aa9107b91a25b48a44f134c36",
       "local": {
@@ -135,7 +135,7 @@
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:7601497cd67d25cb2fac778c38af60e07ad969fdc1df6b7b001696d448daf60b",
       "local": {
@@ -180,7 +180,7 @@
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:6e399341a4c43e81e001a06f6be47afe4bc50ea19e81b3b6bc9454ca05837086",
       "local": {
@@ -225,7 +225,7 @@
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:17b0b836b435cfc42fd3858642c3a8adbb64e5b0bc329782eacd31144d377d9f",
       "local": {
@@ -271,12 +271,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:d806e7528e6181be50f515ff33ea3010c9bab9ade1200dabd3d5f675a350c9fd",
       "local": {
@@ -329,12 +329,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:3f9d418cb255c3bc7e56bf7a72c00e28719e99f10c8a0690d2c00af16e9f7cd8",
       "local": {
@@ -367,12 +367,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:27a7617a97bcd61d72c4db6ccef2532e9a6117e0878f08988ebb88942e3f5874",
       "local": {
@@ -412,12 +412,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:ff59976dedc525b2a7efc97f76c325d0f2f99ace9c04a2e2c57b5526ddcfd7f5",
       "local": {
@@ -461,12 +461,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:a68829c64cffa97906c444c0656e922a719d7385e68df1076c23354a60224e5b",
       "local": {
@@ -518,12 +518,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:c292a5ac5ef9da6590f3aee1ae20c14849af16f023e1af95ad93197b5e641c41",
       "local": {
@@ -571,12 +571,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:ac5469475f917f2550d9da2a2a9cf26e22cd8c60bbae200e96f812cc68b63ea0",
       "local": {
@@ -638,12 +638,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:1f93c1e16c074ff3a5f5211e2be8e42ab56df410a52431d8cb8aa1be493f7a16",
       "local": {
@@ -682,12 +682,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:26d4483daa7a17d2c6252fd277f00111b9bdc9c5f83cd6475bd12ca9944d210c",
       "local": {
@@ -739,12 +739,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:55882e844da04186476d9e02ed92e9c9059576c9a147125b78fc65a70f658b3e",
       "local": {
@@ -782,7 +782,7 @@
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:9ddc97d433ae73e641edfdc29feab9a3567582760ab1c82e7d36fa2055e38446",
       "local": {
@@ -822,12 +822,12 @@
         "state": "blamed",
         "reasons": [
           {
-            "cause": "missing_approval"
+            "cause": "missing_acceptance"
           }
         ]
       },
       "review": {
-        "state": "unapproved"
+        "state": "not_accepted"
       },
       "view_hash": "sha256:1a095ece0b4ed262cf362ebf7a787da7a2bc9c5c390d87c4b792cb44321ddee8",
       "local": {
@@ -897,7 +897,7 @@
     ],
     "groups": [
       {
-        "state": "unapproved",
+        "state": "not_accepted",
         "targets": [
           "attitude_knowledge_ok",
           "control_law_ok",

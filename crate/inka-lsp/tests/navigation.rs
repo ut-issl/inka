@@ -186,7 +186,7 @@ fn rename_rewrites_sources_and_no_record_and_loses_no_approval() {
                 target: Some(node.id.clone()),
                 view_hash: Some(hash.to_string()),
                 side: node.side,
-                decision: inka_core::wire::DecisionData::Approve { comment: None },
+                decision: inka_core::wire::DecisionData::Accept { comment: None },
             },
             "2026-11-04T00:00:00Z".parse().expect("valid timestamp"),
         );
@@ -375,12 +375,12 @@ fn decide(root: &Path, approver: &str, id: &str, decision: inka_core::wire::Deci
 }
 
 fn approve(root: &Path, approver: &str, id: &str) {
-    let decision = inka_core::wire::DecisionData::Approve { comment: None };
+    let decision = inka_core::wire::DecisionData::Accept { comment: None };
     decide(root, approver, id, decision);
 }
 
 fn hold(root: &Path, approver: &str, id: &str) {
-    let decision = inka_core::wire::DecisionData::Decline {
+    let decision = inka_core::wire::DecisionData::Hold {
         comment: "not as it stands".to_owned(),
     };
     decide(root, approver, id, decision);

@@ -24,7 +24,7 @@ expression: stdout
       "mode": "objective",
       "reasons": [
         {
-          "cause": "missing_approval"
+          "cause": "missing_acceptance"
         }
       ]
     },

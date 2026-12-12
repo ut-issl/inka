@@ -784,7 +784,7 @@ fn request(storage: &InMemory) -> DecisionRequest {
         target: Some("leaf".to_owned()),
         view_hash: Some(leaf_hash(&argument).to_string()),
         side: Some(Side::Pro),
-        decision: DecisionData::Approve { comment: None },
+        decision: DecisionData::Accept { comment: None },
     }
 }
 
@@ -1005,7 +1005,7 @@ fn decisions_from_a_page_one_after_another_through_one_storage_are_all_recorded(
     let request = request(&in_memory_project());
 
     let again = DecisionRequest {
-        decision: DecisionData::Approve {
+        decision: DecisionData::Accept {
             comment: Some("still given".to_owned()),
         },
         ..request.clone()

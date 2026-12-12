@@ -679,8 +679,8 @@ fn an_accept_or_a_resolved_written_by_hand_on_a_bind_without_its_evidence_counts
         "defeater_standing"
     );
     assert_ne!(node(&sent, "root")["status"]["state"], "established");
-    assert_eq!(node(&sent, "shown")["review"]["state"], "unapproved");
-    assert_eq!(node(&sent, "contrary")["review"]["state"], "unapproved");
+    assert_eq!(node(&sent, "shown")["review"]["state"], "not_accepted");
+    assert_eq!(node(&sent, "contrary")["review"]["state"], "not_accepted");
 }
 
 #[test]
@@ -778,7 +778,7 @@ fn a_dismissal_of_a_veriq_bind_no_longer_counts_past_its_deadline() {
     assert_eq!(
         reasons_of(&evaluation(&storage), "calc"),
         [
-            "approvals no longer count: the current phase is past until:M1",
+            "acceptances no longer count: the current phase is past until:M1",
             "veriq evidence is not evaluated yet",
         ]
     );

@@ -31,7 +31,7 @@ describe('recordDecision', () => {
     vi.stubGlobal('fetch', fetcher)
 
     const outcome = await recordDecision('./api/decisions', reviewer, 'leaf', 'sha256:ab', {
-      label: 'decline',
+      label: 'hold',
       comment: 'not yet',
     })
 
@@ -43,7 +43,7 @@ describe('recordDecision', () => {
     expect(JSON.parse(init.body as string)).toEqual({
       target: 'leaf',
       view_hash: 'sha256:ab',
-      decision: { label: 'decline', comment: 'not yet' },
+      decision: { label: 'hold', comment: 'not yet' },
     })
   })
 
@@ -51,7 +51,7 @@ describe('recordDecision', () => {
     const fetcher = vi.fn().mockResolvedValue(Response.json({ outcome: 'recorded' }))
     vi.stubGlobal('fetch', fetcher)
 
-    await recordDecision('./api/decisions', reviewer, 'leaf', 'sha256:ab', { label: 'approve', comment: null })
+    await recordDecision('./api/decisions', reviewer, 'leaf', 'sha256:ab', { label: 'accept', comment: null })
 
     const body = (fetcher.mock.calls[0] as [string, RequestInit])[1].body as string
     expect(body).not.toContain('iwata')
@@ -61,12 +61,12 @@ describe('recordDecision', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ outcome: 'changed' }, { status: 409 })))
 
     await expect(
-      recordDecision('./api/decisions', reviewer, 'leaf', 'sha256:ab', { label: 'approve', comment: null }),
+      recordDecision('./api/decisions', reviewer, 'leaf', 'sha256:ab', { label: 'accept', comment: null }),
     ).resolves.toEqual({ outcome: 'changed' })
   })
 
   test('reports a request that was turned away or never arrived as a failure with the reason', async () => {
-    const decision = { label: 'approve', comment: null } as const
+    const decision = { label: 'accept', comment: null } as const
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('not from this server', { status: 403 })))
     await expect(recordDecision('./api/decisions', reviewer, 'leaf', 'sha256:ab', decision)).resolves.toEqual({
       outcome: 'failed',
@@ -86,7 +86,7 @@ describe('recordDecision', () => {
       calls.push(String(init.body))
       return new Response(JSON.stringify({ outcome: 'recorded' }))
     })
-    const decision = { label: 'approve', comment: null } as const
+    const decision = { label: 'accept', comment: null } as const
 
     await recordDecision('./api/decisions', reviewer, 'leaf', 'sha256:ab', decision, 'con')
     await recordDecision('./api/decisions', reviewer, 'leaf', 'sha256:ab', decision)

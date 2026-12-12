@@ -204,7 +204,7 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   again under `records/` with `inka review`, which reads the manifest and so
   comes last. Any other value is an error.
 - The argument is read by convention: every `*.inka` under `argument/`.
-- Records live under `records/`: one `<name>.jsonl` per approver, and the
+- Records live under `records/`: one `<name>.jsonl` per reviewer, and the
   stored local views in `views/` (see [Records](#records-v2)). The repository
   holds no table of keys: whose key a record was signed with is carried by the
   record itself (see [Identity](#identity)).
@@ -385,7 +385,7 @@ Limits:
   `dismiss`, on a con-side bind whose evidence is not imported, sets the
   counterclaim aside because its evidence cannot be gathered, and says why. A
   sixth, `release`, states no judgement: it ends the hold it refers to. An
-  *approval* is an accept or a resolved; a dismiss counts as a resolved does
+  *acceptance* is an accept or a resolved; a dismiss counts as a resolved does
   (see [Evaluation semantics](#evaluation-semantics)).
 - Fields: `v` (=2), `target` (`"<kind>:<id>"`, kind ∈ objective | structure |
   bind | fiat; where the record was addressed when it was written),
@@ -402,7 +402,7 @@ Limits:
   the target carried then), `approver`, `timestamp` (RFC3339 UTC; eval reads
   it only to compare it with the validity of the record's certificate, never
   with a clock), `phase` (current phase at the time of the
-  record), `until` (approver-side reservation), `policy_hash`, `frontend`
+  record), `until` (reviewer-side reservation), `policy_hash`, `frontend`
   (the front end the record was made in; see [Identity](#identity)), `key_id` (the
   fingerprint of the signing key), `sig` and `cert` (the certificate of the
   signing key). `key_id`, `sig` and `cert` are `null` on an unsigned record. A
@@ -421,7 +421,7 @@ Limits:
 - Signature: `sig` is an SSH signature (sshsig, ed25519) over the canonical
   bytes, by the key that `cert` certifies. How it is verified, and what an
   unsigned record is worth, is in [Identity](#identity).
-- jsonl, append-only, one file per approver (`records/<name>.jsonl`);
+- jsonl, append-only, one file per reviewer (`records/<name>.jsonl`);
   a malformed line fails loudly with file and line; unknown fields are
   rejected. v1 records are not read: there is no compatibility with them.
 - A line, once written, is never changed or removed. Renaming a block changes
@@ -443,31 +443,31 @@ Limits:
 What may be recorded is decided in one place, for the command line and the Web
 UI alike.
 
-- A signed record is written under the approver name of the certificate on
+- A signed record is written under the reviewer name of the certificate on
   the device. With no valid certificate, `inka review` and `inka serve` write
   an unsigned record under the name given with `--as` (see
   [Identity](#identity)).
 - A comment is required on a hold, on a release, on a dismiss, and on any
-  record whose target already has a record from the same approver. A first accept and a
+  record whose target already has a record from the same reviewer. A first accept and a
   first abstain need none.
-- Two records are from the *same approver* in one of two ways. Two signed
-  records are, when the approver name, the provider and the account number in
+- Two records are from the *same reviewer* in one of two ways. Two signed
+  records are, when the reviewer name, the provider and the account number in
   their certificates are all equal. Two unsigned records are, when their
-  approver names are equal. A signed record and an unsigned one never are,
+  reviewer names are equal. A signed record and an unsigned one never are,
   whatever the names. A login name that was freed and taken by another person
-  is therefore another approver, and so is a name that is merely given: neither
+  is therefore another reviewer, and so is a name that is merely given: neither
   can replace a judgement of the account that held the name. A person who
-  changes their login name becomes a new approver as well; what they recorded
+  changes their login name becomes a new reviewer as well; what they recorded
   before stands, and can no longer be replaced. Wherever these rules speak of
-  an approver — the last judgement, the comment required on a second record,
-  `holder`, the count of approvals — this is what is compared. One record file
-  can hold the records of more than one approver.
-- Two records have the *same target* when they are from the same approver and
+  an reviewer — the last judgement, the comment required on a second record,
+  `holder`, the count of acceptances — this is what is compared. One record file
+  can hold the records of more than one reviewer.
+- Two records have the *same target* when they are from the same reviewer and
   their kind and view hash are equal. A judgement on the same node after its
   text has changed is not on the same target.
 - A *judgement on a node* is an accept, a resolved, a hold, a dismiss, or an
   abstain without `re`. A release and an abstain with `re` are about a hold, not about
-  the node: they neither replace the approver's judgement on the node nor count
+  the node: they neither replace the reviewer's judgement on the node nor count
   as one.
 - While a node has a hold in force, an accept or a resolved on it is not
   recorded. A hold and an abstain can always be recorded.
@@ -477,16 +477,16 @@ UI alike.
   anyone, with a reason; like a hold, it is recorded whatever holds are in
   force, and it counts only once none is (see
   [Evaluation semantics](#evaluation-semantics)).
-- An abstain replaces the approver's earlier accept, resolved or dismiss on
+- An abstain replaces the reviewer's earlier accept, resolved or dismiss on
   the same target. An abstain with `re` says "I do not judge whether this hold should be
   released": the hold stays in force, and the review does not ask the same
-  approver about that hold again until it is released, even when the text of
+  reviewer about that hold again until it is released, even when the text of
   its node changes.
 - A hold is recorded for each place its text stands. When, at the moment a
   hold is placed on a node, other nodes of the same kind and view hash are
   listed by other nodes, a hold record is written for each of them in the same
   write: addressed to that node, with that node's own `ancestors`, and with
-  the same approver, comment and timestamp. A hold reaches what listed a
+  the same reviewer, comment and timestamp. A hold reaches what listed a
   removed node only through the ancestry it recorded (see
   [Evaluation semantics](#evaluation-semantics)), so a single record would let
   such a twin be taken from its own parent with nothing landing there. Each
@@ -506,7 +506,7 @@ UI alike.
   the twin passes through. A released hold covers nothing, since it lands
   nowhere. For each node with a
   place that is not covered, the session writes a hold addressed to that
-  node, under the approver of the session, with the comment
+  node, under the reviewer of the session, with the comment
   `covers <hold> on <kind>:<id>`. Its `ancestors` are the edges above every
   node of its kind and view hash, not that node's alone: the hold is *for*
   each of those nodes (see [Evaluation semantics](#evaluation-semantics)),
@@ -529,7 +529,7 @@ UI alike.
   from that node reaches the lister, and the hold is in force there as soon
   as the lister lists no node the hold stands on. A hold of another text,
   such as the node's text now, covers nothing for it.
-  The hold that covers it is the session approver's, addressed to the node
+  The hold that covers it is the session reviewer's, addressed to the node
   with the text of the holds it covers — their stored local view — and the
   ancestry of the node and of every node of that text. Its comment names the
   earliest of those holds, as above. When the stored view of that text is
@@ -539,18 +539,18 @@ UI alike.
   hold is judged on its own: one that fails the overall result is not asked
   about.
 - A hold ends only by a release that refers to it. An accept, a resolved, an
-  abstain or a new hold does not end a hold, even from the approver who placed
+  abstain or a new hold does not end a hold, even from the reviewer who placed
   it. Who may release is decided by policy; with no policy, anyone may. A
-  policy rule for a release uses the predicates of approval rules and `holder`,
-  the approver who placed the hold.
+  policy rule for a release uses the predicates of acceptance rules and `holder`,
+  the reviewer who placed the hold.
 - A hold that fails the overall result — it is in force on no node, or one of
   its branches was lost (see [Evaluation semantics](#evaluation-semantics)) —
   can be released, reattached, or abstained on; the review offers the three
   before anything else. *Reattaching* places a new hold on a chosen node, quoting the comment
-  and the approver of the old hold, and releases the old hold with a comment
+  and the reviewer of the old hold, and releases the old hold with a comment
   naming the new one. It is a hold plus a release, not a record of its own
   kind. The chosen node must be on the side of the old hold. The new hold
-  belongs to the approver who reattached it, and because reattaching includes
+  belongs to the reviewer who reattached it, and because reattaching includes
   a release, only someone who may release the old hold can do it. Which node
   is chosen is the reattacher's call; the tool does not judge the choice.
 - No operation makes a judgement not to have happened. A correction is a
@@ -561,7 +561,7 @@ UI alike.
   through the review receives the reviewer's hold with the comment
   `raised in review`. A review session, in every front end, writes when it
   starts a hold on every defeater in the source that is not registered (see
-  [Sides](#sides)), under the approver of the session, with the comment
+  [Sides](#sides)), under the reviewer of the session, with the comment
   `registered from source`. On a branch whose author never started a review —
   an LLM, say — the defeaters are registered under whoever reviews first.
 - A node can be judged from its own local view while its supporters and
@@ -574,11 +574,11 @@ was verified, and that can be checked from the record alone, offline. The steps
 are the same for everyone: log in to the provider, receive a certificate for
 the key on the device, sign records with that key.
 
-- Approver names. The approver of a signed record is the login name for a
+- Reviewer names. The reviewer of a signed record is the login name for a
   person logged in with GitHub and the email address for one logged in with
   Google. A GitHub login cannot contain `@`, so the two never collide. One
-  person recording under two accounts is two approvers.
-- inka does not decide who may be an approver. Anyone who logs in can record,
+  person recording under two accounts is two reviewers.
+- inka does not decide who may be an reviewer. Anyone who logs in can record,
   wherever the repository lives; whether a record gets into the repository is
   decided by the permissions of the place that hosts it.
 - The device key. When a device has no signing key, inka makes one there; an
@@ -587,19 +587,19 @@ the key on the device, sign records with that key.
 - `inka auth` logs in to the provider — by a code shown in the terminal and
   entered on the provider's page, so that the binary carries no application
   secret — receives a certificate from the issuer, and stores it. From then on
-  `inka review` and `inka serve` write signed records as that approver.
+  `inka review` and `inka serve` write signed records as that reviewer.
 - The certificate. The issuer gives one to a device's public key only when it
   has confirmed with the provider that the user logged in. It holds the public
   key, a value that identifies the issuer's key, the provider, the account's
   unchanging number (a name can be changed, and a freed name taken by someone
-  else), the approver name, a display name, and a period of validity, 30 days
-  by default. A certificate whose approver name differs from the record's
+  else), the reviewer name, a display name, and a period of validity, 30 days
+  by default. A certificate whose reviewer name differs from the record's
   `approver` is not accepted. While the login lasts, inka renews the
   certificate before it expires without asking the user, and while a valid
   certificate is on the device, signing needs no network.
 - The display name is a label: the profile name of the account by default, or
   one the user chooses, remembered on the device and not by the issuer. People
-  are shown by display name with the approver name beside it. It identifies no
+  are shown by display name with the reviewer name beside it. It identifies no
   one and plays no part in whether a record counts.
 - Verification. A signature is verified when all three hold: it verifies under
   the key in `cert`; `cert` verifies under an issuer key; and the record's
@@ -614,7 +614,7 @@ the key on the device, sign records with that key.
 - Records that do not count. A policy can say that unsigned records do not
   count, and it can limit the front ends whose records count. A record such a
   policy leaves out counts for nothing, whatever its label: not as an
-  approval, not as a hold, not as a release, and not as the registration of a
+  acceptance, not as a hold, not as a release, and not as the registration of a
   defeater. A hold is no exception, since otherwise anyone could stop a
   project that requires signatures by giving a name. Records left out are
   listed by eval and by the review, each with the reason; none is dropped
@@ -629,10 +629,10 @@ the key on the device, sign records with that key.
   recorded under, its comment, and the local
   view it was placed on. For each hold chosen it appends a signed hold with
   the same `target`, `view_hash`, `side`, `comment`, `ancestors` and `tags`,
-  under the approver of the certificate; the original line is left as it is.
+  under the reviewer of the certificate; the original line is left as it is.
   The signer takes the hold on as their own judgement, because the name on an
-  unsigned record cannot be verified. Approvals, releases and abstains are not
-  signed again: an approval is given afresh on the local view.
+  unsigned record cannot be verified. Acceptances, releases and abstains are
+  not signed again: an acceptance is given afresh on the local view.
 - The front end of a record. A record names the front end it was made in (see
   [Front ends](#front-ends)), in its `frontend` field. There are four values:
   the Web UI opened directly in a browser, the Web UI served by `inka serve`,
@@ -728,22 +728,22 @@ record can be written.
 - Only records that count are evaluated: a record the policy leaves out for
   being unsigned or for its front end (see [Identity](#identity)) is listed and
   otherwise ignored, whatever its label.
-- An approval counts for a node iff: its kind and view_hash equal the node's
+- An acceptance counts for a node iff: its kind and view_hash equal the node's
   (the id in the record is not compared, so a rename loses nothing and two
-  nodes with the same local view share their approvals); its label fits the
+  nodes with the same local view share their acceptances); its label fits the
   node's side (`accept` on the pro side, `resolved` or `dismiss` on the con
   side); it
-  is its approver's last judgement on that target (see
+  is its reviewer's last judgement on that target (see
   [Recording](#recording): a release or an abstain on a hold written later does
   not displace it); and the node's `until:` has not expired (compared via the
   declared phase order). **Expiry is hard**:
-  once the current phase is past `until:`, no approval of that node counts —
-  including approvals granted after the deadline. An `until:` is a
-  jointly-approved hold placed toward the future; lifting it requires editing
-  the annotation, which changes the contract and demands fresh approval.
-  An approval of a bind is of its interface as well: while the bind's evidence
+  once the current phase is past `until:`, no acceptance of that node counts —
+  including acceptances granted after the deadline. An `until:` is a
+  jointly-accepted hold placed toward the future; lifting it requires editing
+  the annotation, which changes the contract and demands a fresh acceptance.
+  An acceptance of a bind is of its interface as well: while the bind's evidence
   is not imported its view hash is that of its reference, which no accept or
-  resolved is recorded on, so none counts for it; an approval counts again
+  resolved is recorded on, so none counts for it; an acceptance counts again
   when evidence of the same interface is imported.
 - A `dismiss` counts as a `resolved` does: it defeats the con-side bind it is
   on while no hold is in force on the bind, the registration hold included.
@@ -796,7 +796,7 @@ record can be written.
 
   good state = the judgement on the node itself ∧ the condition on what it lists
 
-  - The judgement on the node itself: a satisfied approval of its local view
+  - The judgement on the node itself: a satisfied acceptance of its local view
     (`accept` on the pro side, `resolved` on the con side) and no hold
     in force on the node.
   - The condition on what it lists, supporters and defeaters alike: a
@@ -813,12 +813,12 @@ record can be written.
   A claim stands only when all that supports it stands and nothing against it
   does; a counterclaim falls as soon as one ground it rests on falls or one
   answer to it stands. What follows from the rule, without further rules:
-  - A fiat that lists nothing is established by its approval alone: an and
+  - A fiat that lists nothing is established by its acceptance alone: an and
     over nothing holds. Each root's wording is agreed inside inka like any
     other contract.
   - A defeater that lists nothing cannot be defeated, whatever is recorded on
     it: an or over nothing fails. So a defeater stops the node it hangs from
-    from the moment it is written, with or without an approval of its own,
+    from the moment it is written, with or without an acceptance of its own,
     until something is hung from it and that something is in a good state.
     A bind is the one exception to "lists nothing": its evidence is a ground
     it rests on, so a con-side bind whose evidence fails is defeated by a
@@ -836,7 +836,7 @@ record can be written.
     is, in an or position it is not when another listed node is in a good
     state. A hold that stops nothing above it is still in force on its node,
     still listed, and still needs a release to end.
-  - A node past its `until:` has no approval that counts, so it is not in a
+  - A node past its `until:` has no acceptance that counts, so it is not in a
     good state: an expired defeater can no longer be defeated and goes on
     blocking.
 - A defeater removed from the source, taken out of a `defeaters:` list, or
@@ -854,15 +854,15 @@ record can be written.
   Unlisting a held node can therefore stop a node that was not stopped while
   it listed it — a held answer beside an established one, say. That errs on
   the safe side, and the release that clears it says why the node was dropped.
-- Adding a defeater to a node expires that node's own approvals and no other
+- Adding a defeater to a node expires that node's own acceptances and no other
   record; every hold stays in force.
-- An argument with unapproved nodes, holds in force and undefeated defeaters
+- An argument with nodes not accepted, holds in force and undefeated defeaters
   still evaluates. blame lists only nodes whose failure cause is their own
-  (missing / stale / on hold / defeater standing / expired / evidence
-  mismatch), not nodes failing solely through the nodes they list. A hold
-  whose addressed node is gone is listed with the node it is now in force on.
-  One that fails the overall result is listed on its own until it is released
-  or reattached, also after a reviewer has abstained on it.
+  (no acceptance / changed since accepted / on hold / defeater standing /
+  expired / evidence mismatch), not nodes failing solely through the nodes
+  they list. A hold whose addressed node is gone is listed with the node it is
+  now in force on. One that fails the overall result is listed on its own until
+  it is released or reattached, also after a reviewer has abstained on it.
 - What eval reads: the working tree and the git history reachable from HEAD,
   and nothing else — no clock, no network. Signatures are verified with the
   issuer keys that ship with inka. A commit's ancestors are part of
@@ -882,7 +882,7 @@ record can be written.
     holds. The index is not looked at. What no commit holds is not checked: a
     line that is in no commit, a file git does not track.
   - Lines. The lines of a record file of the earlier of the two,
-    `records/<approver>.jsonl`, must all be in the file of the later, in the
+    `records/<reviewer>.jsonl`, must all be in the file of the later, in the
     same order. Lines added between them are allowed — two branches that
     appended to one file merge that way — so they need not be the beginning
     of the file. A line is compared as bytes, without the line feed that ends

@@ -33,12 +33,12 @@ describe('the words of a review', () => {
   test('a status names every state that applies, in the order of web-ui.md', () => {
     const onHold = { cause: 'on_hold', by: 'b', comment: 'c', target: 'fiat:x' } as const
     expect(
-      statusName({ state: 'blamed', reasons: [{ cause: 'missing_approval' }, onHold] }),
+      statusName({ state: 'blamed', reasons: [{ cause: 'missing_acceptance' }, onHold] }),
     ).toBe('On hold · Not established')
     expect(
       statusName({
         state: 'blamed',
-        reasons: [{ cause: 'missing_approval' }, { cause: 'stale_approval', approvers: ['a'] }, onHold],
+        reasons: [{ cause: 'missing_acceptance' }, { cause: 'changed_since_accepted', by: ['a'] }, onHold],
       }),
     ).toBe('On hold · Changed since accepted · Not established')
     expect(statusName({ state: 'defeater_standing', reasons: [onHold] })).toBe('Defeater standing · On hold')
@@ -49,24 +49,24 @@ describe('the words of a review', () => {
     expect(statusName({ state: 'unestablished' })).toBe('Not established')
     expect(statusName({ state: 'defeater_resolved' })).toBe('Defeater resolved')
     expect(statusName({ state: 'defeater_standing', reasons: [] })).toBe('Defeater standing')
-    expect(statusName({ state: 'blamed', reasons: [{ cause: 'missing_approval' }] })).toBe('Not established')
-    expect(statusName({ state: 'blamed', reasons: [{ cause: 'stale_approval', approvers: ['a'] }] })).toBe(
+    expect(statusName({ state: 'blamed', reasons: [{ cause: 'missing_acceptance' }] })).toBe('Not established')
+    expect(statusName({ state: 'blamed', reasons: [{ cause: 'changed_since_accepted', by: ['a'] }] })).toBe(
       'Changed since accepted',
     )
     expect(
       statusName({
         state: 'blamed',
         reasons: [
-          { cause: 'stale_approval', approvers: ['a'] },
+          { cause: 'changed_since_accepted', by: ['a'] },
           { cause: 'on_hold', by: 'b', comment: 'c', target: 'fiat:x' },
         ],
       }),
     ).toBe('On hold · Changed since accepted')
   })
 
-  test('an approval of an earlier text is Changed since accepted', () => {
-    expect(groupHeading('stale')).toBe('Changed since accepted')
-    expect(reviewLabel({ state: 'stale', approvers: [] })).toBe('changed since accepted')
+  test('an acceptance of an earlier text is Changed since accepted', () => {
+    expect(groupHeading('changed_since_accepted')).toBe('Changed since accepted')
+    expect(reviewLabel({ state: 'changed_since_accepted', by: [] })).toBe('changed since accepted')
   })
 
   test('says what a release leaves on a defeater that stands, before and after it', () => {

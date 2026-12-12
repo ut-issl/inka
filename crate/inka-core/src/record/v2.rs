@@ -753,7 +753,7 @@ pub enum RecordError {
     MissingComment { label: Label },
     #[error("{field} must not be blank")]
     Blank { field: &'static str },
-    #[error("approver `{name}` cannot name a record file: {reason}")]
+    #[error("reviewer `{name}` cannot name a record file: {reason}")]
     InvalidApprover {
         name: String,
         reason: ApproverNameError,

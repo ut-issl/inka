@@ -24,7 +24,7 @@
 //! that failed — does not stop the next.
 //!
 //! Standard output is styled through the `console` crate. A hue means one of
-//! three things: the review state (unapproved, stale, approved by others,
+//! three things: the review state (not accepted, stale, accepted by others,
 //! declined, blocked), the
 //! status `inka eval` gives a child (established, blamed, not established)
 //! or, in blue, a block id. The state is always spelled out too, so the
@@ -162,9 +162,9 @@ impl Screen {
     /// The hue of a review state.
     fn group(self, group: Group) -> Style {
         self.styled(match group {
-            Group::Unapproved => Style::new().yellow(),
-            Group::Stale => Style::new().magenta(),
-            Group::ApprovedByOthers => Style::new().green(),
+            Group::NotAccepted => Style::new().yellow(),
+            Group::ChangedSinceAccepted => Style::new().magenta(),
+            Group::AcceptedByOthers => Style::new().green(),
             Group::OnHold => Style::new().red(),
             Group::Blocked => Style::new().dim(),
         })
@@ -201,9 +201,9 @@ impl Screen {
 /// The review states the output groups and colours by.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Group {
-    Unapproved,
-    Stale,
-    ApprovedByOthers,
+    NotAccepted,
+    ChangedSinceAccepted,
+    AcceptedByOthers,
     OnHold,
     Blocked,
 }
@@ -211,9 +211,9 @@ enum Group {
 impl Group {
     const fn of(state: &QueueState) -> Self {
         match state {
-            QueueState::Missing => Group::Unapproved,
-            QueueState::Stale { .. } => Group::Stale,
-            QueueState::ApprovedByOthers { .. } => Group::ApprovedByOthers,
+            QueueState::NotAccepted => Group::NotAccepted,
+            QueueState::ChangedSinceAccepted { .. } => Group::ChangedSinceAccepted,
+            QueueState::AcceptedByOthers { .. } => Group::AcceptedByOthers,
             QueueState::OnHold { .. } => Group::OnHold,
         }
     }
@@ -222,9 +222,9 @@ impl Group {
     /// text is changed since accepted, as `web-ui.md` names it.
     const fn name(self) -> &'static str {
         match self {
-            Group::Unapproved => "unapproved",
-            Group::Stale => "changed since accepted",
-            Group::ApprovedByOthers => "approved by others",
+            Group::NotAccepted => "not accepted",
+            Group::ChangedSinceAccepted => "changed since accepted",
+            Group::AcceptedByOthers => "accepted by others",
             Group::OnHold => "on hold",
             Group::Blocked => "blocked",
         }
@@ -233,9 +233,9 @@ impl Group {
     /// The state as a section heading spells it.
     const fn heading(self) -> &'static str {
         match self {
-            Group::Unapproved => "Unapproved",
-            Group::Stale => "Changed since accepted",
-            Group::ApprovedByOthers => "Approved by others",
+            Group::NotAccepted => "Not accepted",
+            Group::ChangedSinceAccepted => "Changed since accepted",
+            Group::AcceptedByOthers => "Accepted by others",
             Group::OnHold => "On hold",
             Group::Blocked => "Blocked",
         }
@@ -454,10 +454,10 @@ fn prompt_comment(
 /// The `--list` rendering: a summary line, then one section per state.
 ///
 /// The state comes first: a reader of the list wants to know what is
-/// unapproved, what went stale and what is vetoed. The queue's leaves-first
+/// not accepted, what went stale and what is vetoed. The queue's leaves-first
 /// order therefore holds within each section, not across them — a stale leaf
-/// is listed under `Stale` even when its unapproved parent is listed above it
-/// under `Unapproved`. The interactive walk, which does not group, follows the
+/// is listed under `Stale` even when its not accepted parent is listed above it
+/// under `Not accepted`. The interactive walk, which does not group, follows the
 /// queue's order throughout.
 ///
 /// `failing` is the holds that fail the overall result with no target to
@@ -523,9 +523,9 @@ fn write_queue(
         write_sections(
             queue,
             &[
-                Group::Unapproved,
-                Group::Stale,
-                Group::ApprovedByOthers,
+                Group::NotAccepted,
+                Group::ChangedSinceAccepted,
+                Group::AcceptedByOthers,
                 Group::OnHold,
                 Group::Blocked,
             ],
@@ -1251,8 +1251,8 @@ fn status_footer(node: &NodeData, width: usize) -> Vec<String> {
         .collect()
 }
 
-/// What a state says beyond its name: who approved an earlier version, or
-/// who declined. An unapproved target has nothing to add.
+/// What a state says beyond its name: who accepted an earlier version, or
+/// who declined. A not accepted target has nothing to add.
 ///
 /// A hold says what ends it wherever it is shown, also where the target is
 /// offered for a decision: neither an approval nor an edit ends a hold, and
@@ -1260,12 +1260,12 @@ fn status_footer(node: &NodeData, width: usize) -> Vec<String> {
 /// so only in the row of a target the walk will not prompt on, as before.
 fn state_detail(state: &QueueState) -> Option<String> {
     match state {
-        QueueState::Missing => None,
-        QueueState::Stale { approvers } => Some(format!(
-            "{} approved an earlier version",
+        QueueState::NotAccepted => None,
+        QueueState::ChangedSinceAccepted { by: approvers } => Some(format!(
+            "{} accepted an earlier version",
             sanitize(&approvers.join(", "))
         )),
-        QueueState::ApprovedByOthers { approvers } => {
+        QueueState::AcceptedByOthers { by: approvers } => {
             Some(format!("by {}", sanitize(&approvers.join(", "))))
         }
         QueueState::OnHold { by, .. } => {
@@ -1276,7 +1276,7 @@ fn state_detail(state: &QueueState) -> Option<String> {
 
 /// What ends a hold, as a target on hold says it.
 // Nothing writes a release yet, so no command is named.
-const HOLD_ENDS: &str = "until a release of the hold; neither an approval nor an edit ends it";
+const HOLD_ENDS: &str = "until a release of the hold; neither an acceptance nor an edit ends it";
 
 /// The hold on a blocked target, when one is in force on it.
 fn held_line(held_by: &[String]) -> Option<String> {
@@ -1303,7 +1303,7 @@ fn blocked_line(reason: &BlockedReason) -> String {
         }
         BlockedReason::UntilExpired { until } => {
             format!(
-                "approvals no longer count: the current phase is past until:{}",
+                "acceptances no longer count: the current phase is past until:{}",
                 sanitize(until)
             )
         }
@@ -1758,11 +1758,11 @@ fiat leaf {
   // one entry per hazard
   supporters:
   └─ // the only hazard so far
-     ╭─ leaf ── blamed ───────────────────────╮
-     │ checked in CI                          │
-     ├────────────────────────────────────────┤
-     │ no approval covers the current content │
-     ╰────────────────────────────────────────╯
+     ╭─ leaf ── blamed ─────────────────────────╮
+     │ checked in CI                            │
+     ├──────────────────────────────────────────┤
+     │ no acceptance covers the current content │
+     ╰──────────────────────────────────────────╯
   // revisit at CDR
   //
   // once the model lands
@@ -1805,7 +1805,7 @@ fiat leaf {
             id: node.id.clone(),
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
-            state: QueueState::Missing,
+            state: QueueState::NotAccepted,
             without_evidence: None,
         };
         let view = ArgumentView {
@@ -1904,7 +1904,7 @@ fiat leaf {
             id: node.id.clone(),
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
-            state: QueueState::Missing,
+            state: QueueState::NotAccepted,
             without_evidence: None,
         };
         let mut out = Vec::new();
@@ -1959,7 +1959,7 @@ fiat leaf {
         assert!(
             transcript.contains(
                 "── [1/2] fiat:leaf ── pro ── changed since accepted ────────\n   \
-                 alice approved an earlier version\n\n  \
+                 alice accepted an earlier version\n\n  \
                  ╔═══════════════╗\n  ║ taken, edited ║\n  ╚═══════════════╝\n"
             ),
             "{transcript}"
@@ -1986,7 +1986,7 @@ fiat leaf {
             id: node.id.clone(),
             mode: node.mode,
             current_hash: LocalView::fiat("unused", None).view_hash(),
-            state: QueueState::Missing,
+            state: QueueState::NotAccepted,
             without_evidence: None,
         };
         let view = ArgumentView {
@@ -2017,7 +2017,7 @@ fiat leaf {
 
         // Assert
         assert!(
-            text.starts_with("\n── [1/1] fiat:leaf ── unapproved \n"),
+            text.starts_with("\n── [1/1] fiat:leaf ── not accepted \n"),
             "{text:?}"
         );
     }
@@ -2062,11 +2062,11 @@ fiat leaf {
         fs::remove_dir_all(dir.path().join("records")).expect("the records remove");
         let plain = render(false);
 
-        // Assert: yellow for the unapproved target, green for the accept,
+        // Assert: yellow for the not accepted target, green for the accept,
         // cyan for a property key — and nothing but styling differs from the
         // plain rendering.
         assert!(
-            coloured.contains("\u{1b}[33munapproved\u{1b}[0m"),
+            coloured.contains("\u{1b}[33mnot accepted\u{1b}[0m"),
             "{coloured:?}"
         );
         assert!(
@@ -2119,13 +2119,13 @@ fiat leaf {
   │  │ the first child also says rather more than a single │
   │  │ line of the terminal can hold                       │
   │  ├─────────────────────────────────────────────────────┤
-  │  │ no approval covers the current content              │
+  │  │ no acceptance covers the current content            │
   │  ╰─────────────────────────────────────────────────────╯
   └─ ╭─ second ── blamed ─────────────────────────────────╮
      │ 評価はコミット済みの入力だけから再現でき、途中で環 │
      │ 境の状態を一切読まないことを前提とする。           │
      ├────────────────────────────────────────────────────┤
-     │ no approval covers the current content             │
+     │ no acceptance covers the current content           │
      ╰────────────────────────────────────────────────────╯
 "
             ),
@@ -2172,7 +2172,7 @@ fiat leaf {
   ├─ ╭─ partial ── blamed ──────────────────────────────╮
   │  │ every platform is exercised                      │
   │  ├──────────────────────────────────────────────────┤
-  │  │ - no approval covers the current content         │
+  │  │ - no acceptance covers the current content       │
   │  │ - required executions were skipped, cancelled or │
   │  │   missing: macos, windows                        │
   │  ╰──────────────────────────────────────────────────╯
@@ -2685,7 +2685,7 @@ fiat leaf {
             "comment (required) > ",
             &format!("recorded release of {hold} (on fiat:leaf)\n"),
             "recorded accept of fiat:leaf\n",
-            "── [2/2] objective:root ── pro ── unapproved ─",
+            "── [2/2] objective:root ── pro ── not accepted ─",
         ];
         let mut rest = transcript.as_str();
         for step in order {
@@ -2885,7 +2885,7 @@ fiat leaf {
             "{alice}"
         );
         assert!(
-            after.contains("── [1/3] fiat:kept ── pro ── unapproved ─"),
+            after.contains("── [1/3] fiat:kept ── pro ── not accepted ─"),
             "{alice}"
         );
         // She is not asked about it again; it stays listed.
@@ -3086,7 +3086,7 @@ fiat leaf {
 
         // The word carries it; the colour only repeats it.
         assert!(
-            plain.contains("fiat:leaf ── pro ── unapproved ─"),
+            plain.contains("fiat:leaf ── pro ── not accepted ─"),
             "{plain}"
         );
         assert!(plain.contains("fiat:doubt ── con ── on hold ─"), "{plain}");
@@ -3190,12 +3190,12 @@ fiat leaf {
         assert!(!list.contains("Stale"), "{list}");
         assert!(
             alice.contains(
-                "  changed since you approved it:\n  description:\n    first line\n  - second \
+                "  changed since you accepted it:\n  description:\n    first line\n  - second \
                  line\n  + another second line\n    third line\n  + a fourth\n\n"
             ),
             "{alice}"
         );
-        assert!(!bob.contains("changed since you approved it"), "{bob}");
+        assert!(!bob.contains("changed since you accepted it"), "{bob}");
     }
 
     #[test]
@@ -3250,7 +3250,7 @@ fiat leaf {
             .split_once(&format!(":{id} ── "))
             .unwrap_or_else(|| panic!("`{id}` is walked in:\n{transcript}"));
         let (_, from) = from
-            .split_once("  changed since you approved it:\n")
+            .split_once("  changed since you accepted it:\n")
             .unwrap_or_else(|| panic!("`{id}` is shown with what changed in:\n{transcript}"));
         from.lines()
             .take_while(|line| !line.is_empty())
@@ -4326,7 +4326,7 @@ fiat leaf {
             "{transcript}"
         );
         assert!(
-            transcript.contains("fiat:leaf ── pro ── unapproved"),
+            transcript.contains("fiat:leaf ── pro ── not accepted"),
             "{transcript}"
         );
         assert!(transcript.contains("fiat:leaf ── con ── "), "{transcript}");
@@ -5204,7 +5204,7 @@ fiat leaf {
             .split_once("showing it again as it reads now\n")
             .unwrap_or_else(|| panic!("the leaf is shown again in:\n{transcript}"));
         assert!(
-            before.contains("[1/2] fiat:leaf ── pro ── unapproved"),
+            before.contains("[1/2] fiat:leaf ── pro ── not accepted"),
             "{transcript}"
         );
         assert!(
@@ -5355,7 +5355,7 @@ fiat leaf {
         assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
         assert!(
             transcript.contains(
-                "no accept recorded: fiat:leaf takes no decision now: approvals no longer \
+                "no accept recorded: fiat:leaf takes no decision now: acceptances no longer \
                  count: the current phase is past until:M0\n"
             ),
             "{transcript}"
@@ -5423,7 +5423,7 @@ fiat leaf {
         assert_eq!(labels_of(dir.path(), "alice"), ["release"], "{transcript}");
         assert!(
             transcript.contains(&format!(
-                "no accept recorded: bind:tested takes no decision now:\n  approvals no longer \
+                "no accept recorded: bind:tested takes no decision now:\n  acceptances no longer \
                  count: the current phase is past until:M0\n  the project imports no test \
                  evidence: nothing provides `{test}`\n"
             )),
@@ -5451,7 +5451,7 @@ fiat leaf {
         // the hold is recorded.
         assert!(matches!(outcome, Outcome::Ok), "{transcript}{err}");
         assert!(
-            transcript.contains("bind:shown ── pro ── unapproved ── evidence not there"),
+            transcript.contains("bind:shown ── pro ── not accepted ── evidence not there"),
             "{transcript}"
         );
         assert!(

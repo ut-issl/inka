@@ -157,10 +157,12 @@ fn the_queue_agrees_with_review() {
         assert_eq!(snapshot.queue.walk, of(QueueState::takes_decision));
         for group in &snapshot.queue.groups {
             let expected: Vec<&str> = match group.state {
-                ReviewGroup::Unapproved => of(|state| matches!(state, QueueState::Missing)),
-                ReviewGroup::Stale => of(|state| matches!(state, QueueState::Stale { .. })),
-                ReviewGroup::ApprovedByOthers => {
-                    of(|state| matches!(state, QueueState::ApprovedByOthers { .. }))
+                ReviewGroup::NotAccepted => of(|state| matches!(state, QueueState::NotAccepted)),
+                ReviewGroup::ChangedSinceAccepted => {
+                    of(|state| matches!(state, QueueState::ChangedSinceAccepted { .. }))
+                }
+                ReviewGroup::AcceptedByOthers => {
+                    of(|state| matches!(state, QueueState::AcceptedByOthers { .. }))
                 }
                 ReviewGroup::OnHold => of(|state| matches!(state, QueueState::OnHold { .. })),
                 ReviewGroup::Blocked => queue.blocked.iter().map(|item| item.id.as_str()).collect(),

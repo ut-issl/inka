@@ -27,7 +27,7 @@ import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Side } from '../generated/Side'
 import type { Snapshot } from '../generated/Snapshot'
 import {
-  isApproval,
+  isAcceptance,
   JUDGEMENTS,
   judgementName,
   needsReason,
@@ -72,7 +72,7 @@ export interface StepsProps {
   readonly failedReads?: number
 }
 
-/** An approval that waits for the holds on the node, with the view it was given on. */
+/** An acceptance that waits for the holds on the node, with the view it was given on. */
 interface Pending {
   readonly judgement: Judgement
   readonly comment: string | null
@@ -160,7 +160,7 @@ export function Steps({
     waiting(id, named, pending ? judgementName(pending.judgement).toLowerCase() : null)
   }, [id, named, pending, waiting])
 
-  const failing = new Set((snapshot.failing_holds ?? []).map((hold) => hold.id))
+  const failing = new Set(snapshot.failing_holds.map((hold) => hold.id))
   const toGoThrough = (node?.holds ?? []).filter(
     (hold) =>
       !hold.abstained &&
@@ -235,7 +235,7 @@ export function Steps({
   const judge = async (judgement: Judgement, comment: string | null) => {
     if (!node || node.view_hash === null || !node.side) return
     const on = { id: node.id, hash: node.view_hash, side: node.side }
-    if (isApproval(judgement)) {
+    if (isAcceptance(judgement)) {
       setPending({ judgement, comment, hash: on.hash, side: on.side })
       toHolds()
       return
@@ -245,10 +245,10 @@ export function Steps({
         ? { label: 'abstain', comment, hold: null }
         : judgement === 'dismiss'
           ? { label: 'dismiss', comment: comment ?? '' }
-          : { label: 'decline', comment: comment ?? '' }
+          : { label: 'hold', comment: comment ?? '' }
     const response = await send(on, decision, judgementName(judgement))
     if (response.outcome === 'recorded') {
-      const written = response.records ?? []
+      const written = response.records
       setPlaced((last) => new Set([...last, ...written]))
     }
     if (answered(response, `${judgementName(judgement).toLowerCase()} of ${targetOf(node)}`)) toHolds()
@@ -325,10 +325,10 @@ export function Steps({
     }
     if (awaiting === snapshot) return
     setAwaiting(null)
-    void approve()
+    void acceptNow()
   })
 
-  const approve = async () => {
+  const acceptNow = async () => {
     if (!pending) return
     const name = pending.judgement === 'accept' ? 'accept' : 'resolved'
     const target = named
@@ -339,11 +339,11 @@ export function Steps({
     }
     if (!node) return notRecorded(`${target} is no longer in the argument`)
     if (!node.situation) return notRecorded(`${target} takes no decision now`)
-    const left = node.holds?.length ?? 0
+    const left = node.holds.length
     if (left > 0) return notRecorded(`${left === 1 ? '1 hold remains' : `${left} holds remain`} on ${target}`)
     const response = await send(
       { id: node.id, hash: pending.hash, side: pending.side },
-      { label: 'approve', comment: pending.comment },
+      { label: pending.judgement === 'resolved' ? 'resolved' : 'accept', comment: pending.comment },
       judgementName(pending.judgement),
     )
     // Recorded, the walk moves on. Otherwise what was said stays on screen,
@@ -375,7 +375,7 @@ export function Steps({
           on={named}
           {...(from && !notText ? { initial: from.comment } : {})}
           {...(notText ? { note: notText } : {})}
-          deadlines={snapshot.deadlines ?? { offered: [], passed: [], unnamable: [] }}
+          deadlines={snapshot.deadlines}
           onWrite={(written) => raise(written, from)}
           onCancel={() => setWriting(null)}
           resolve={(text) => previewText(PREVIEW_URL, reviewer, text)}
@@ -427,7 +427,7 @@ export function Steps({
 
   if (step === 'holds' && hold && node) {
     // What the release would leave, without the holds released on this visit.
-    const after = remainingAfter({ ...node, holds: (node.holds ?? []).filter((other) => !releasedHere.has(other.id)) }, hold)
+    const after = remainingAfter({ ...node, holds: node.holds.filter((other) => !releasedHere.has(other.id)) }, hold)
     return (
       <section className="steps" aria-label="A hold in force on the node">
         <h3 ref={heading} tabIndex={-1} className="steps__heading">
@@ -500,7 +500,7 @@ function Judging({
   const [changing, setChanging] = useState(false)
   // A defeater is raised on the pro side and answers on the con side.
   const writes = [{ name: node.side === 'pro' ? 'Raise defeater' : 'Answer defeater', act: onWrite }]
-  const holds = node.holds ?? []
+  const holds = node.holds
   return (
     <section className="steps" aria-label="Judgement">
       <h3 ref={heading} tabIndex={-1} className="steps__heading">

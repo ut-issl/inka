@@ -234,7 +234,7 @@ fn passing_evidence_without_approval_blames_the_missing_approval_only() {
     let evaluation = run(&[], &evidence);
 
     assert!(!bind_established(&evaluation));
-    assert_eq!(bind_reasons(&evaluation), [BlameReason::MissingApproval]);
+    assert_eq!(bind_reasons(&evaluation), [BlameReason::MissingAcceptance]);
 }
 
 #[test]
@@ -249,8 +249,8 @@ fn an_approval_of_the_old_body_is_stale_even_when_the_new_run_passes() {
     assert!(!bind_established(&evaluation));
     assert_eq!(
         bind_reasons(&evaluation),
-        [BlameReason::StaleApproval {
-            approvers: vec!["iwata".to_owned()]
+        [BlameReason::ChangedSinceAccepted {
+            by: vec!["iwata".to_owned()]
         }],
         "a stale approval must not read as a test failure"
     );
@@ -275,8 +275,8 @@ fn changing_the_required_case_set_stales_the_approval() {
     assert!(!bind_established(&evaluation));
     assert_eq!(
         bind_reasons(&evaluation),
-        [BlameReason::StaleApproval {
-            approvers: vec!["iwata".to_owned()]
+        [BlameReason::ChangedSinceAccepted {
+            by: vec!["iwata".to_owned()]
         }]
     );
 }
@@ -418,8 +418,8 @@ fn the_same_body_under_a_different_test_id_stales_the_approval() {
     assert!(!bind_established(&evaluation));
     assert_eq!(
         bind_reasons(&evaluation),
-        [BlameReason::StaleApproval {
-            approvers: vec!["iwata".to_owned()]
+        [BlameReason::ChangedSinceAccepted {
+            by: vec!["iwata".to_owned()]
         }]
     );
 }

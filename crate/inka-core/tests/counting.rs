@@ -421,7 +421,7 @@ fn an_abstain_written_after_an_accept_on_the_same_target_leaves_the_accept_uncou
         .iter()
         .find(|blame| blame.node == "leaf")
         .expect("leaf is blamed");
-    assert_eq!(leaf.reasons, [BlameReason::MissingApproval]);
+    assert_eq!(leaf.reasons, [BlameReason::MissingAcceptance]);
 }
 
 #[test]
@@ -489,7 +489,10 @@ fn an_accept_does_not_count_on_the_con_side_nor_a_resolved_on_the_pro_side() {
     assert_eq!(established(&evaluation), ["leaf"]);
     assert_eq!(
         reasons(&evaluation, "doubt"),
-        [BlameReason::MissingApproval, BlameReason::DefeaterStanding]
+        [
+            BlameReason::MissingAcceptance,
+            BlameReason::DefeaterStanding
+        ]
     );
 
     // Act: bob approves the con-side one, which is a resolved.
@@ -504,7 +507,10 @@ fn an_accept_does_not_count_on_the_con_side_nor_a_resolved_on_the_pro_side() {
         reasons(&evaluation, "doubt"),
         [BlameReason::DefeaterStanding]
     );
-    assert_eq!(reasons(&evaluation, "leaf"), [BlameReason::MissingApproval]);
+    assert_eq!(
+        reasons(&evaluation, "leaf"),
+        [BlameReason::MissingAcceptance]
+    );
 
     // Each by its own approver, both count.
     project.approve("alice", "leaf");
@@ -529,7 +535,10 @@ fn one_approver_has_one_judgement_on_a_kind_and_hash_whichever_side_it_was_given
     // Assert: the resolved is her last judgement on that target, and the
     // accept before it no longer counts.
     let evaluation = project.evaluate();
-    assert_eq!(reasons(&evaluation, "leaf"), [BlameReason::MissingApproval]);
+    assert_eq!(
+        reasons(&evaluation, "leaf"),
+        [BlameReason::MissingAcceptance]
+    );
     assert_eq!(
         reasons(&evaluation, "doubt"),
         [BlameReason::DefeaterStanding]
@@ -631,8 +640,8 @@ fn an_approval_of_an_earlier_text_is_stale_under_the_name_it_was_addressed_to() 
         .expect("leaf is blamed");
     assert_eq!(
         leaf.reasons,
-        [BlameReason::StaleApproval {
-            approvers: vec!["alice".to_owned()]
+        [BlameReason::ChangedSinceAccepted {
+            by: vec!["alice".to_owned()]
         }]
     );
 }
@@ -1606,7 +1615,7 @@ fn a_hold_on_a_bind_stays_in_force_and_is_shown_when_the_bind_loses_its_hash() {
     let mut free = Project::new(&bound(&test));
     free.approve("alice", "root");
     let (state, without) = in_queue(&free);
-    assert_eq!(state, QueueState::Missing);
+    assert_eq!(state, QueueState::NotAccepted);
     assert!(without.is_some());
 }
 
@@ -1864,18 +1873,18 @@ fn a_signed_approval_under_the_reviewers_name_is_not_shown_as_the_sessions_own()
         let edited = on_the_page(&project, "alice", "leaf");
         assert_eq!(edited.own, None, "signed: {signed}");
         assert_eq!(
-            edited.approved_before.is_some(),
+            edited.accepted_before.is_some(),
             !signed,
             "signed: {signed}"
         );
         assert_eq!(
-            edited.changed_since_approved.is_some(),
+            edited.changed_since_accepted.is_some(),
             !signed,
             "signed: {signed}"
         );
         // The description is compared line by line by the core, as every
         // front end shows it.
-        if let Some(changed) = &edited.changed_since_approved {
+        if let Some(changed) = &edited.changed_since_accepted {
             use inka_core::lines::{Line, LineChange, LineDifference};
             let line = |change, text: &str| Line {
                 change,
@@ -1915,8 +1924,8 @@ fn a_signed_approval_under_the_reviewers_name_does_not_take_the_node_off_their_q
     // the session's: `leaf` is on its queue as approved by another.
     assert_eq!(
         queued(&project, "alice", "leaf"),
-        Some(QueueState::ApprovedByOthers {
-            approvers: vec!["alice".to_owned()]
+        Some(QueueState::AcceptedByOthers {
+            by: vec!["alice".to_owned()]
         })
     );
 
@@ -1927,20 +1936,20 @@ fn a_signed_approval_under_the_reviewers_name_does_not_take_the_node_off_their_q
     ]);
     assert_eq!(
         queued(&project, "alice", "sheet"),
-        Some(QueueState::ApprovedByOthers {
-            approvers: vec!["alice".to_owned()]
+        Some(QueueState::AcceptedByOthers {
+            by: vec!["alice".to_owned()]
         })
     );
 
     // Act & Assert: an approval the session records itself takes it off.
     project.approve("alice", "sheet");
     assert_eq!(queued(&project, "alice", "sheet"), None);
-    // For a reviewer of another name it was approved by others either way,
+    // For a reviewer of another name it was accepted by others either way,
     // and a queue read for no one lists nothing that is satisfied.
     assert_eq!(
         queued(&project, "carol", "sheet"),
-        Some(QueueState::ApprovedByOthers {
-            approvers: vec!["alice".to_owned()]
+        Some(QueueState::AcceptedByOthers {
+            by: vec!["alice".to_owned()]
         })
     );
     assert!(
@@ -2099,8 +2108,8 @@ fn a_session_under_one_spelling_sees_the_judgement_under_the_other_as_its_own() 
     // A name that differs by more than case is another approver's session.
     assert_eq!(
         queued(&project, "alice@example.org", "leaf"),
-        Some(QueueState::ApprovedByOthers {
-            approvers: vec![SMALL.to_owned()]
+        Some(QueueState::AcceptedByOthers {
+            by: vec![SMALL.to_owned()]
         })
     );
     assert!(matches!(
@@ -2165,15 +2174,15 @@ fn a_name_is_shown_as_it_was_entered_on_the_record_that_is_shown() {
     // An approval is listed under the name on the record that counts.
     assert_eq!(
         queued(&project, "carol", "root"),
-        Some(QueueState::ApprovedByOthers {
-            approvers: vec![CAPITAL.to_owned()]
+        Some(QueueState::AcceptedByOthers {
+            by: vec![CAPITAL.to_owned()]
         })
     );
     project.decide(SMALL, "root", Some("looked again"), None);
     assert_eq!(
         queued(&project, "carol", "root"),
-        Some(QueueState::ApprovedByOthers {
-            approvers: vec![SMALL.to_owned()]
+        Some(QueueState::AcceptedByOthers {
+            by: vec![SMALL.to_owned()]
         })
     );
     // Nothing was folded in the store.
@@ -2270,8 +2279,8 @@ fn the_page_of_a_project_of_format_2_counts_the_records_its_reader_holds() {
     );
     assert_eq!(
         state_of("root"),
-        Some(QueueState::ApprovedByOthers {
-            approvers: vec!["alice".to_owned()]
+        Some(QueueState::AcceptedByOthers {
+            by: vec!["alice".to_owned()]
         })
     );
     // And the working tree knows nothing of it.

@@ -272,12 +272,12 @@ pub struct NodeData {
     /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
-    pub approved_before: Option<StoredView>,
-    /// What differs between `approved_before` and the local view the node
-    /// has now, item by item. Left out when `approved_before` is.
+    pub accepted_before: Option<StoredView>,
+    /// What differs between `accepted_before` and the local view the node
+    /// has now, item by item. Left out when `accepted_before` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
-    pub changed_since_approved: Option<ViewDifference>,
+    pub changed_since_accepted: Option<ViewDifference>,
 }
 
 /// What a node takes as a judgement: the situation the words of a review
@@ -463,14 +463,15 @@ pub enum Status {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ReviewState {
     /// No record targets the node.
-    Unapproved,
-    /// Approvals exist, but only for earlier content.
-    Stale { approvers: Vec<String> },
-    /// Approvals cover the current content, but none is the reviewer's own.
-    /// Only a page read for a reviewer carries it.
-    ApprovedByOthers { approvers: Vec<String> },
+    NotAccepted,
+    /// Acceptances exist, but only for earlier content: `by` accepted an
+    /// earlier version.
+    ChangedSinceAccepted { by: Vec<String> },
+    /// Acceptances cover the current content, by `by`, but none is the
+    /// reviewer's own. Only a page read for a reviewer carries it.
+    AcceptedByOthers { by: Vec<String> },
     /// A hold is in force on the node. A release ends it;
-    /// neither an approval nor an edit does, and no approval is offered
+    /// neither an acceptance nor an edit does, and no acceptance is offered
     /// while it is in force. `undecided` says whether the page's reviewer
     /// has yet to deal with a hold on the node; otherwise the state is
     /// shown for information.
@@ -490,9 +491,9 @@ pub enum ReviewState {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewGroup {
-    Unapproved,
-    Stale,
-    ApprovedByOthers,
+    NotAccepted,
+    ChangedSinceAccepted,
+    AcceptedByOthers,
     OnHold,
     Blocked,
 }
@@ -502,9 +503,9 @@ impl ReviewState {
     #[must_use]
     pub const fn group(&self) -> ReviewGroup {
         match self {
-            ReviewState::Unapproved => ReviewGroup::Unapproved,
-            ReviewState::Stale { .. } => ReviewGroup::Stale,
-            ReviewState::ApprovedByOthers { .. } => ReviewGroup::ApprovedByOthers,
+            ReviewState::NotAccepted => ReviewGroup::NotAccepted,
+            ReviewState::ChangedSinceAccepted { .. } => ReviewGroup::ChangedSinceAccepted,
+            ReviewState::AcceptedByOthers { .. } => ReviewGroup::AcceptedByOthers,
             ReviewState::OnHold { .. } => ReviewGroup::OnHold,
             ReviewState::Blocked { .. } => ReviewGroup::Blocked,
         }
@@ -515,8 +516,8 @@ impl ReviewState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct QueueData {
-    /// The targets a session walks — unapproved, stale, approved only by
-    /// others, and declined ones the reviewer has yet to judge — from the
+    /// The targets a session walks — not accepted, stale, approved only by
+    /// others, and held ones the reviewer has yet to deal with — from the
     /// leaves up, as the interactive `inka review` visits them.
     pub walk: Vec<String>,
     /// What `inka review --list` prints: one section per state that has
@@ -620,14 +621,14 @@ pub struct DecisionRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "label", rename_all = "snake_case")]
 pub enum DecisionData {
-    /// An approval, with an optional note. In a project of format 2 it is
-    /// recorded as an accept on a node of the pro side and as a resolved on
-    /// one of the con side: the label is not the reviewer's to choose.
-    Approve { comment: Option<String> },
-    /// A veto; it must say why. In a project of format 2 it is a hold.
-    Decline { comment: String },
+    /// An accept, with an optional note: on a node of the pro side.
+    Accept { comment: Option<String> },
+    /// A resolved, with an optional note: on a node of the con side.
+    Resolved { comment: Option<String> },
+    /// A hold placed on the node; it must say why.
+    Hold { comment: String },
     /// No judgement: on the target, or, with `hold`, on whether the hold
-    /// with that record identifier should be released. Format 2 only.
+    /// with that record identifier should be released.
     Abstain {
         comment: Option<String>,
         #[serde(default)]
@@ -729,7 +730,7 @@ pub enum DecisionResponse {
     /// should show the project as it is now.
     Changed,
     /// The decision cannot be recorded as asked — an unknown target, a target
-    /// with no hash to name, a decline without a reason. Nothing was written.
+    /// with no hash to name, a hold without a reason. Nothing was written.
     Refused {
         message: String,
         /// `true` when the decision was refused only for want of a reason:
@@ -881,6 +882,26 @@ pub fn decide_with<S: Storage>(
     }
 }
 
+/// The acceptance `label` asks for on `target`: an accept is for the pro
+/// side and a resolved for the con side, so a label that does not name the
+/// side the node was shown on is refused before anything is read.
+fn acceptance(
+    target: String,
+    side: Option<Side>,
+    label: Label,
+    comment: Option<String>,
+) -> Result<Operation, String> {
+    match side {
+        Some(shown) if Label::approval_on(shown) != label => Err(format!(
+            "`{target}` was shown on the {} side, which takes {}, not {}",
+            shown.name(),
+            Label::approval_on(shown).name(),
+            label.name()
+        )),
+        _ => Ok(Operation::Approve { target, comment }),
+    }
+}
+
 /// The operation a request asks for, and the hash its write is to be
 /// conditional on, or what is wrong with the request.
 fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), String> {
@@ -942,8 +963,9 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), Strin
         .parse::<ViewHash>()
         .map_err(|_| format!("`{view_hash}` is not a view hash"))?;
     let operation = match decision {
-        DecisionData::Approve { comment } => Operation::Approve { target, comment },
-        DecisionData::Decline { comment } => Operation::Hold {
+        DecisionData::Accept { comment } => acceptance(target, side, Label::Accept, comment)?,
+        DecisionData::Resolved { comment } => acceptance(target, side, Label::Resolved, comment)?,
+        DecisionData::Hold { comment } => Operation::Hold {
             target,
             comment: Some(comment),
         },
@@ -1098,8 +1120,8 @@ pub(crate) fn snapshot(
                 holds: holds_on(&node.id, view_hash, evaluation, reviewed),
                 view_hash,
                 own: reviewed.own.get(&node.id).cloned(),
-                approved_before: reviewed.approved_before.get(&node.id).cloned(),
-                changed_since_approved: reviewed.differences.get(&node.id).cloned(),
+                accepted_before: reviewed.accepted_before.get(&node.id).cloned(),
+                changed_since_accepted: reviewed.differences.get(&node.id).cloned(),
             }
         })
         .collect();
@@ -1257,12 +1279,14 @@ fn holds_on(
 fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
     let items = queue.items.iter().map(|item| {
         let state = match &item.state {
-            QueueState::Missing => ReviewState::Unapproved,
-            QueueState::Stale { approvers } => ReviewState::Stale {
-                approvers: approvers.clone(),
-            },
-            QueueState::ApprovedByOthers { approvers } => ReviewState::ApprovedByOthers {
-                approvers: approvers.clone(),
+            QueueState::NotAccepted => ReviewState::NotAccepted,
+            QueueState::ChangedSinceAccepted { by: approvers } => {
+                ReviewState::ChangedSinceAccepted {
+                    by: approvers.clone(),
+                }
+            }
+            QueueState::AcceptedByOthers { by: approvers } => ReviewState::AcceptedByOthers {
+                by: approvers.clone(),
             },
             QueueState::OnHold { by, undecided } => ReviewState::OnHold {
                 by: by.clone(),
@@ -1291,9 +1315,11 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
             .filter(|item| {
                 group
                     == match item.state {
-                        QueueState::Missing => ReviewGroup::Unapproved,
-                        QueueState::Stale { .. } => ReviewGroup::Stale,
-                        QueueState::ApprovedByOthers { .. } => ReviewGroup::ApprovedByOthers,
+                        QueueState::NotAccepted => ReviewGroup::NotAccepted,
+                        QueueState::ChangedSinceAccepted { .. } => {
+                            ReviewGroup::ChangedSinceAccepted
+                        }
+                        QueueState::AcceptedByOthers { .. } => ReviewGroup::AcceptedByOthers,
                         QueueState::OnHold { .. } => ReviewGroup::OnHold,
                     }
             })
@@ -1301,11 +1327,14 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
             .collect()
     };
     let groups = [
-        (ReviewGroup::Unapproved, of(ReviewGroup::Unapproved)),
-        (ReviewGroup::Stale, of(ReviewGroup::Stale)),
+        (ReviewGroup::NotAccepted, of(ReviewGroup::NotAccepted)),
         (
-            ReviewGroup::ApprovedByOthers,
-            of(ReviewGroup::ApprovedByOthers),
+            ReviewGroup::ChangedSinceAccepted,
+            of(ReviewGroup::ChangedSinceAccepted),
+        ),
+        (
+            ReviewGroup::AcceptedByOthers,
+            of(ReviewGroup::AcceptedByOthers),
         ),
         (ReviewGroup::OnHold, of(ReviewGroup::OnHold)),
         (
@@ -1628,7 +1657,7 @@ mod tests {
         assert_eq!(
             node(&snapshot, "left").status,
             Status::Blamed {
-                reasons: vec![BlameReason::MissingApproval],
+                reasons: vec![BlameReason::MissingAcceptance],
             }
         );
         assert_eq!(node(&snapshot, "root").status, Status::Unestablished);
@@ -1638,7 +1667,7 @@ mod tests {
 
     #[test]
     fn the_queue_groups_by_state_and_walks_what_can_take_a_decision() {
-        // Arrange: `shared` is declined, the leaves-first rest is unapproved.
+        // Arrange: `shared` is held, the leaves-first rest is not accepted.
         let dir = diamond();
         let argument = load_argument(dir.path()).expect("the project loads");
         let records_dir = dir.path().join(crate::records::RECORDS_DIR);
@@ -1656,7 +1685,7 @@ mod tests {
             Some("not yet"),
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
         )
-        .expect("the decline records");
+        .expect("the hold records");
 
         // Act
         let snapshot = snapshot_of(dir.path());
@@ -1667,7 +1696,7 @@ mod tests {
             snapshot.queue.groups,
             [
                 QueueGroup {
-                    state: ReviewGroup::Unapproved,
+                    state: ReviewGroup::NotAccepted,
                     targets: vec![
                         "left".to_owned(),
                         "lonely".to_owned(),
@@ -1690,7 +1719,7 @@ mod tests {
         );
         assert_eq!(
             node(&snapshot, "left").review,
-            Some(ReviewState::Unapproved)
+            Some(ReviewState::NotAccepted)
         );
     }
 
@@ -1747,13 +1776,13 @@ mod tests {
         // Assert: sato can still take a decision on it; iwata is done with it.
         assert_eq!(
             node(&sato, "lonely").review,
-            Some(ReviewState::ApprovedByOthers {
-                approvers: vec!["iwata".to_owned()],
+            Some(ReviewState::AcceptedByOthers {
+                by: vec!["iwata".to_owned()],
             })
         );
         assert!(sato.queue.walk.contains(&"lonely".to_owned()));
         assert!(sato.queue.groups.contains(&QueueGroup {
-            state: ReviewGroup::ApprovedByOthers,
+            state: ReviewGroup::AcceptedByOthers,
             targets: vec!["lonely".to_owned()],
         }));
         assert_eq!(node(&sato, "lonely").status, Status::Established);
@@ -1763,7 +1792,7 @@ mod tests {
 
     #[test]
     fn a_node_others_hold_is_walked_by_a_reviewer_who_has_not_judged_it() {
-        // Arrange: iwata declines `lonely`.
+        // Arrange: iwata holds `lonely`.
         let dir = diamond();
         let argument = load_argument(dir.path()).expect("the project loads");
         let records_dir = dir.path().join(crate::records::RECORDS_DIR);
@@ -1781,7 +1810,7 @@ mod tests {
             Some("not yet"),
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
         )
-        .expect("the decline records");
+        .expect("the hold records");
         let snapshot_for = |reviewer: Option<&str>| match page(dir.path(), reviewer) {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("the fixture presents: {rejection:?}"),
@@ -2039,21 +2068,21 @@ mod tests {
         let lonely = node(&snapshot, "lonely");
         assert_eq!(
             lonely.review,
-            Some(ReviewState::Stale {
-                approvers: vec!["iwata".to_owned()],
+            Some(ReviewState::ChangedSinceAccepted {
+                by: vec!["iwata".to_owned()],
             })
         );
         assert_eq!(
             lonely.status,
             Status::Blamed {
-                reasons: vec![BlameReason::StaleApproval {
-                    approvers: vec!["iwata".to_owned()],
+                reasons: vec![BlameReason::ChangedSinceAccepted {
+                    by: vec!["iwata".to_owned()],
                 }],
             }
         );
         assert!(snapshot.queue.walk.contains(&"lonely".to_owned()));
         assert!(snapshot.queue.groups.contains(&QueueGroup {
-            state: ReviewGroup::Stale,
+            state: ReviewGroup::ChangedSinceAccepted,
             targets: vec!["lonely".to_owned()],
         }));
     }
@@ -2146,7 +2175,7 @@ mod tests {
         let response = decide(
             dir.path(),
             "iwata",
-            request("lonely", &shown, DecisionData::Approve { comment: None }),
+            request("lonely", &shown, DecisionData::Accept { comment: None }),
             stamp(),
         );
 
@@ -2181,7 +2210,7 @@ mod tests {
         let response = decide(
             dir.path(),
             "iwata",
-            request("lonely", &shown, DecisionData::Approve { comment: None }),
+            request("lonely", &shown, DecisionData::Accept { comment: None }),
             stamp(),
         );
 
@@ -2195,7 +2224,7 @@ mod tests {
         // Arrange
         let dir = diamond();
         let shown = hash_on_screen(dir.path(), "lonely");
-        let approve = || DecisionData::Approve { comment: None };
+        let approve = || DecisionData::Accept { comment: None };
         let refusal = |request: DecisionRequest| match decide(dir.path(), "iwata", request, stamp())
         {
             DecisionResponse::Refused { message, .. } => message,
@@ -2212,7 +2241,7 @@ mod tests {
             refusal(request(
                 "lonely",
                 &shown,
-                DecisionData::Decline {
+                DecisionData::Hold {
                     comment: "  ".to_owned()
                 }
             ))
@@ -2224,7 +2253,7 @@ mod tests {
     #[test]
     fn a_request_is_read_from_the_json_a_page_sends() {
         // Arrange
-        let json = r#"{"target":"leaf","view_hash":"sha256:00","side":"pro","decision":{"label":"decline","comment":"not yet"}}"#;
+        let json = r#"{"target":"leaf","view_hash":"sha256:00","side":"pro","decision":{"label":"hold","comment":"not yet"}}"#;
 
         // Act
         let parsed: DecisionRequest = serde_json::from_str(json).expect("the request parses");
@@ -2235,7 +2264,7 @@ mod tests {
             request(
                 "leaf",
                 "sha256:00",
-                DecisionData::Decline {
+                DecisionData::Hold {
                     comment: "not yet".to_owned()
                 }
             )

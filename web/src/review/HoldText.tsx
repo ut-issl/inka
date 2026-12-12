@@ -2,7 +2,7 @@
  * A hold as a review shows it: who placed it, on what, why, and the local
  * view as it was when it was placed.
  *
- * A hold is not contract content: no approval binds to it. It is drawn apart
+ * A hold is not contract content: no acceptance binds to it. It is drawn apart
  * from the local view, and what a record says is shown as the text it is —
  * the description of the stored view as a description is, through the one
  * renderer that turns text from the argument into markup.

@@ -386,7 +386,7 @@ fn a_defeater_with_a_deadline_that_has_passed_is_written_and_is_blocked_at_once(
 
     // Assert: M1 is a phase of the project, so the defeater is written
     // with it, and its hold recorded. It is past its deadline from the
-    // start: no approval of it counts, and the review lists it as blocked.
+    // start: no acceptance of it counts, and the review lists it as blocked.
     assert_eq!(written.len(), 1);
     assert_eq!(written[0].label(), Label::Hold);
     assert!(text(&storage).contains("    until: M1\n"));

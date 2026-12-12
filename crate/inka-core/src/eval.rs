@@ -171,9 +171,10 @@ pub(crate) fn expired_deadline(
 #[serde(tag = "cause", rename_all = "snake_case")]
 pub enum BlameReason {
     /// No record targets the node's current content or any earlier version.
-    MissingApproval,
-    /// Approvals exist, but only for earlier content.
-    StaleApproval { approvers: Vec<String> },
+    MissingAcceptance,
+    /// Acceptances exist, but only for earlier content: `by` accepted an
+    /// earlier version.
+    ChangedSinceAccepted { by: Vec<String> },
     /// A hold that has not been released is in force on the node. `target`
     /// is where the hold was addressed, `<kind>:<id>`, which is another node
     /// when the hold reached this one through what it was placed on.
@@ -205,10 +206,12 @@ pub enum BlameReason {
 impl fmt::Display for BlameReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BlameReason::MissingApproval => f.write_str("no approval covers the current content"),
-            BlameReason::StaleApproval { approvers } => write!(
+            BlameReason::MissingAcceptance => {
+                f.write_str("no acceptance covers the current content")
+            }
+            BlameReason::ChangedSinceAccepted { by: approvers } => write!(
                 f,
-                "approvals are stale: {} approved an earlier version",
+                "changed since accepted: {} accepted an earlier version",
                 approvers.join(", ")
             ),
             BlameReason::OnHold {
@@ -218,7 +221,7 @@ impl fmt::Display for BlameReason {
             } => write!(f, "on hold by {by}, placed on {target}: {comment}"),
             BlameReason::UntilExpired { until } => write!(
                 f,
-                "approvals no longer count: the current phase is past until:{until}"
+                "acceptances no longer count: the current phase is past until:{until}"
             ),
             BlameReason::DefeaterStanding => f.write_str(
                 "the counterclaim stands: it lists nothing that could defeat it, so it stops the \
@@ -773,8 +776,11 @@ fn approval_verdict(standing: Standing) -> (bool, Vec<BlameReason>) {
         Standing::Satisfied { .. } => (true, Vec::new()),
         Standing::Stopped { reasons, .. } => (false, reasons),
         Standing::Expired { until } => (false, vec![BlameReason::UntilExpired { until }]),
-        Standing::Stale { approvers } => (false, vec![BlameReason::StaleApproval { approvers }]),
-        Standing::Missing => (false, vec![BlameReason::MissingApproval]),
+        Standing::Stale { approvers } => (
+            false,
+            vec![BlameReason::ChangedSinceAccepted { by: approvers }],
+        ),
+        Standing::Missing => (false, vec![BlameReason::MissingAcceptance]),
     }
 }
 
@@ -963,7 +969,10 @@ mod tests {
         // is blamed — and its reason is its own.
         assert_eq!(established_ids(&evaluation), Vec::<&str>::new());
         assert_eq!(blamed_ids(&evaluation), ["leaf"]);
-        assert_eq!(evaluation.blame[0].reasons, [BlameReason::MissingApproval]);
+        assert_eq!(
+            evaluation.blame[0].reasons,
+            [BlameReason::MissingAcceptance]
+        );
     }
 
     #[test]
@@ -987,8 +996,8 @@ mod tests {
         // is not blamed — the most important sanity check of local hashing.
         assert_eq!(blamed_ids(&evaluation), ["branch", "leaf"]);
         assert!(evaluation.blame.iter().all(|blame| blame.reasons
-            == [BlameReason::StaleApproval {
-                approvers: vec!["iwata".to_owned()],
+            == [BlameReason::ChangedSinceAccepted {
+                by: vec!["iwata".to_owned()],
             }]));
         assert_eq!(established_ids(&evaluation), Vec::<&str>::new());
     }
@@ -1092,7 +1101,10 @@ mod tests {
 
         // Assert: the root's wording is agreed like any other contract.
         assert_eq!(blamed_ids(&evaluation), ["root"]);
-        assert_eq!(evaluation.blame[0].reasons, [BlameReason::MissingApproval]);
+        assert_eq!(
+            evaluation.blame[0].reasons,
+            [BlameReason::MissingAcceptance]
+        );
         assert_eq!(established_ids(&evaluation), ["branch", "leaf"]);
     }
 
@@ -1119,7 +1131,10 @@ mod tests {
         // Assert: a kind mismatch is a different target entirely, so the node
         // reads as missing, not stale.
         assert_eq!(blamed_ids(&evaluation), ["branch"]);
-        assert_eq!(evaluation.blame[0].reasons, [BlameReason::MissingApproval]);
+        assert_eq!(
+            evaluation.blame[0].reasons,
+            [BlameReason::MissingAcceptance]
+        );
     }
 
     #[test]

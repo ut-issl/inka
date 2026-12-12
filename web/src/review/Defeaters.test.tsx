@@ -34,7 +34,7 @@ function page(hash: string, holds: HoldData[] = []): Snapshot {
   leaf.view_hash = hash
   leaf.holds = holds
   built.deadlines = { offered: ['M1', 'M2'], passed: ['M0'], unnamable: ['phase two'] }
-  built.queue = { walk: ['leaf', 'doubt', 'root'], groups: [{ state: 'unapproved', targets: ['leaf', 'doubt', 'root'] }] }
+  built.queue = { walk: ['leaf', 'doubt', 'root'], groups: [{ state: 'not_accepted', targets: ['leaf', 'doubt', 'root'] }] }
   return built
 }
 
@@ -156,7 +156,7 @@ describe('a defeater written from the review', () => {
           from_hold: null,
         },
       },
-      { target: 'leaf', view_hash: AFTER, side: 'pro', decision: { label: 'approve', comment: null } },
+      { target: 'leaf', view_hash: AFTER, side: 'pro', decision: { label: 'accept', comment: null } },
     ])
   })
 
@@ -191,7 +191,7 @@ describe('a defeater written from the review', () => {
           from_hold: 'sha256:aa',
         },
       },
-      { target: 'leaf', view_hash: AFTER, side: 'pro', decision: { label: 'approve', comment: null } },
+      { target: 'leaf', view_hash: AFTER, side: 'pro', decision: { label: 'accept', comment: null } },
     ])
   })
 

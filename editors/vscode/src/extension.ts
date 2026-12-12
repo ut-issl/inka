@@ -1,6 +1,6 @@
 // The client half is deliberately thin: launch the server, hand it every
 // inka document, and forward watched-file events for the non-inka inputs a
-// project reads (manifest, values, evidence, approvals) so diagnostics
+// project reads (manifest, values, evidence, records) so diagnostics
 // follow disk changes too.
 //
 // The server is found in this order: the `inka.serverPath` setting when it

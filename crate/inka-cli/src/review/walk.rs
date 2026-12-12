@@ -1790,7 +1790,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 side: node.side,
                 state: status_name(&data.status),
                 group: match data.status {
-                    Status::Established | Status::DefeaterResolved => Group::ApprovedByOthers,
+                    Status::Established | Status::DefeaterResolved => Group::AcceptedByOthers,
                     _ => Group::OnHold,
                 },
                 detail: None,
@@ -1810,7 +1810,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 own.label.name()
             )?;
         }
-        if let Some(changed) = &data.changed_since_approved {
+        if let Some(changed) = &data.changed_since_accepted {
             for line in difference(changed) {
                 writeln!(self.out, "  {}", sanitize(&line))?;
             }
@@ -1988,7 +1988,7 @@ fn with_comment(mut operation: Operation, reason: String) -> Operation {
 /// there now, and the entries of each list that are gone and that are new.
 /// An item that did not change is left out.
 fn difference(changed: &ViewDifference) -> Vec<String> {
-    let mut lines = vec!["changed since you approved it:".to_owned()];
+    let mut lines = vec!["changed since you accepted it:".to_owned()];
     if let Some(description) = &changed.description {
         lines.push("description:".to_owned());
         lines.extend(printed(&description.lines));

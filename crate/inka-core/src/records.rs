@@ -952,7 +952,7 @@ pub enum StoreError {
     )]
     MismatchedView { path: PathBuf, message: String },
     #[error(
-        "{}:{line}: record names approver `{found}` but the file belongs to `{expected}`",
+        "{}:{line}: record names reviewer `{found}` but the file belongs to `{expected}`",
         path.display()
     )]
     ApproverMismatch {

@@ -74,7 +74,7 @@ describe('App', () => {
     window.location.hash = ''
     const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
     for (const each of built.nodes) each.side = 'pro'
-    built.queue = { walk: ['b', 'a'], groups: [{ state: 'unapproved', targets: ['b', 'a'] }] }
+    built.queue = { walk: ['b', 'a'], groups: [{ state: 'not_accepted', targets: ['b', 'a'] }] }
     built.failing_holds = [
       {
         id: 'sha256:ff',

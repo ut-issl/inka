@@ -98,9 +98,9 @@ own?: OwnJudgement,
  * it reads: what a review shows the difference from. Left out
  * otherwise.
  */
-approved_before?: StoredView,
+accepted_before?: StoredView,
 /**
- * What differs between `approved_before` and the local view the node
- * has now, item by item. Left out when `approved_before` is.
+ * What differs between `accepted_before` and the local view the node
+ * has now, item by item. Left out when `accepted_before` is.
  */
-changed_since_approved?: ViewDifference, };
+changed_since_accepted?: ViewDifference, };

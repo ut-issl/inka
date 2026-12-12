@@ -35,7 +35,7 @@ function format2(): Snapshot {
   doubt.side = 'con'
   doubt.situation = 'con_without_shape'
   doubt.status = { state: 'defeater_standing', reasons: [] }
-  page.queue = { walk: ['leaf', 'doubt', 'root'], groups: [{ state: 'unapproved', targets: ['leaf', 'doubt', 'root'] }] }
+  page.queue = { walk: ['leaf', 'doubt', 'root'], groups: [{ state: 'not_accepted', targets: ['leaf', 'doubt', 'root'] }] }
   return page
 }
 
@@ -271,7 +271,7 @@ describe('the review of a project of format 2', () => {
     expect(sentAll(fetcher)).toEqual([
       { target: null, view_hash: null, decision: { label: 'release', hold: 'sha256:aa', comment: 'it is given' } },
       { target: null, view_hash: null, decision: { label: 'release', hold: 'sha256:bb', comment: 'it is not' } },
-      { target: 'leaf', view_hash: HASH, side: 'pro', decision: { label: 'approve', comment: null } },
+      { target: 'leaf', view_hash: HASH, side: 'pro', decision: { label: 'accept', comment: null } },
     ])
     // And the walk moves on, with nothing said of a judgement left behind.
     await waitFor(() => expect(where()).toBe('/review/doubt'))
@@ -313,8 +313,8 @@ describe('the review of a project of format 2', () => {
     await screen.findByText('Recorded accept of fiat:leaf.')
     expect(sentAll(fetcher).map((body) => (body as { decision: unknown }).decision)).toEqual([
       { label: 'release', hold: 'sha256:aa', comment: 'it is given' },
-      { label: 'approve', comment: null },
-      { label: 'approve', comment: 'checked with sato' },
+      { label: 'accept', comment: null },
+      { label: 'accept', comment: 'checked with sato' },
     ])
   })
 
@@ -429,7 +429,7 @@ describe('the review of a project of format 2', () => {
 
     await screen.findByText('Recorded place hold of fiat:leaf.')
     expect(sentAll(fetcher)).toEqual([
-      { target: 'leaf', view_hash: HASH, side: 'pro', decision: { label: 'decline', comment: 'not shown' } },
+      { target: 'leaf', view_hash: HASH, side: 'pro', decision: { label: 'hold', comment: 'not shown' } },
     ])
     expect(screen.queryByRole('region', { name: 'A hold in force on the node' })).not.toBeInTheDocument()
     await waitFor(() => expect(where()).toBe('/review/doubt'))
@@ -653,7 +653,7 @@ describe('the review of a project of format 2', () => {
     const first = format2()
     find(first, 'leaf').holds = [hold('sha256:aa', 'sato', 'not given')]
     const afterRelease = format2()
-    afterRelease.queue = { walk: ['doubt', 'root'], groups: [{ state: 'unapproved', targets: ['doubt', 'root'] }] }
+    afterRelease.queue = { walk: ['doubt', 'root'], groups: [{ state: 'not_accepted', targets: ['doubt', 'root'] }] }
     renderAt('/review', [first, afterRelease, structuredClone(afterRelease)])
     await waitFor(() => expect(where()).toBe('/review/leaf'))
 
@@ -668,7 +668,7 @@ describe('the review of a project of format 2', () => {
       target: 'leaf',
       view_hash: HASH,
       side: 'pro',
-      decision: { label: 'approve', comment: null },
+      decision: { label: 'accept', comment: null },
     })
   })
 
@@ -997,7 +997,7 @@ describe('the review of a project of format 2', () => {
     expect(open).toHaveAttribute('aria-expanded', 'false')
 
     await user.click(open)
-    expect(surface).toHaveClass('review--format-2', 'is-drawer-open')
+    expect(surface).toHaveClass('review', 'is-drawer-open')
     expect(open).toHaveAttribute('aria-expanded', 'true')
     await user.keyboard('{Escape}')
     expect(surface).not.toHaveClass('is-drawer-open')
@@ -1250,9 +1250,9 @@ describe('the review of a project of format 2', () => {
     expect(note.textContent).toContain(payload.split('\n')[0])
   })
 
-  test('shows what changed since the reviewer approved, line by line, below the local view', () => {
+  test('shows what changed since the reviewer accepted, line by line, below the local view', () => {
     const page = format2()
-    find(page, 'leaf').changed_since_approved = {
+    find(page, 'leaf').changed_since_accepted = {
       description: {
         before: 'one\ntwo',
         now: 'one\n2',
@@ -1273,7 +1273,7 @@ describe('the review of a project of format 2', () => {
     }
     renderAt('/review/leaf', page)
 
-    const changed = screen.getByRole('region', { name: 'Changed since you approved it' })
+    const changed = screen.getByRole('region', { name: 'Changed since you accepted it' })
     expect(changed).toHaveTextContent('- two')
     expect(changed).toHaveTextContent('until: was none, is now M1')
     expect(changed).toHaveTextContent('too long to compare line by line: 3 lines before, 4 now')
@@ -1295,7 +1295,7 @@ describe('the review of a project of format 2', () => {
       }),
     ]
     leaf.without_evidence = { cause: 'no_evidence_configured', target: payload }
-    leaf.changed_since_approved = {
+    leaf.changed_since_accepted = {
       description: { before: payload, now: payload, lines: { kind: 'lines', lines: [{ change: 'added', text: payload }] } },
       deadline: null,
       comments: [],

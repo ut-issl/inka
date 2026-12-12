@@ -70,11 +70,11 @@ describe('Markdown', () => {
   test('shows the title of a link and of an image as visible text', () => {
     const { container } = render(
       <Markdown
-        text={'[report](https://example.com/report "draft, not approved") ![plot](https://example.com/p.png "run 3")'}
+        text={'[report](https://example.com/report "draft, not accepted") ![plot](https://example.com/p.png "run 3")'}
       />,
     )
 
-    expect(screen.getByText('“draft, not approved”')).toBeInTheDocument()
+    expect(screen.getByText('“draft, not accepted”')).toBeInTheDocument()
     expect(screen.getByText('“run 3”')).toBeInTheDocument()
     expect(container.querySelector('[title]')).toBeNull()
   })
