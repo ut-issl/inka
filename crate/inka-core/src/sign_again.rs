@@ -239,10 +239,44 @@ mod tests {
             },
             "1001",
         );
-        for signed in [&other_comment, &other_tags, &other_ancestors] {
-            assert!(!signs_again(signed, &hold, &iwata()));
+        let other_target = signed(
+            RecordFields {
+                target: Target::new(Mode::Fiat, "other").expect("a target"),
+                ..fields("iwata", Label::Hold, Some("why"), 5)
+            },
+            "1001",
+        );
+        let other_view_hash = signed(
+            RecordFields {
+                view_hash: format!("sha256:{}", "8".repeat(64))
+                    .parse::<ViewHash>()
+                    .expect("a hash"),
+                ..fields("iwata", Label::Hold, Some("why"), 6)
+            },
+            "1001",
+        );
+        let other_side = signed(
+            RecordFields {
+                side: Side::Con,
+                ..fields("iwata", Label::Hold, Some("why"), 7)
+            },
+            "1001",
+        );
+        let others = [
+            other_comment,
+            other_tags,
+            other_ancestors,
+            other_target,
+            other_view_hash,
+            other_side,
+        ];
+        for (index, other) in others.iter().enumerate() {
+            assert!(!signs_again(other, &hold, &iwata()), "case {index}");
+            // Each on its own leaves the hold offered.
+            let records = vec![hold.clone(), other.clone()];
+            assert_eq!(offered(&records, &iwata()), vec![&hold], "case {index}");
         }
-        let records = vec![hold.clone(), other_comment, other_tags, other_ancestors];
+        let records: Vec<Record> = std::iter::once(hold.clone()).chain(others).collect();
         assert_eq!(offered(&records, &iwata()), vec![&hold]);
     }
 
