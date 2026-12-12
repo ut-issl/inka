@@ -342,6 +342,9 @@ test('the expanded nodes, the pan and zoom, and the search are as they were left
   await page.mouse.down()
   await page.mouse.move(empty!.x - 120, empty!.y - 60, { steps: 8 })
   await page.mouse.up()
+  // And zoom: the zoom is remembered as well as the pan.
+  await page.locator('.react-flow__controls-zoomout').click()
+  await page.waitForTimeout(400)
   const transform = () => page.locator('.react-flow__viewport').evaluate((element) => getComputedStyle(element).transform)
   const left = await transform()
   await page.getByRole('searchbox').fill('wheel')

@@ -336,7 +336,7 @@ describe('the review of a project of format 2', () => {
 
   test('keeps the comment of a judgement as a draft for the content on screen, until it is recorded', async () => {
     const user = userEvent.setup()
-    const fetcher = answer()
+    const fetcher = answer({ outcome: 'recorded', records: ['sha256:hold'] })
     const page = format2()
     page.project = 'p'
     renderAt('/review/leaf', page)

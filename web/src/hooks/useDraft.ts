@@ -8,7 +8,7 @@ import { rememberDraft, rememberedDraft } from '../model/remembered'
  * again under the same content, and never under another.
  */
 export function useDraft(project: string | undefined, target: string, hash: string) {
-  const key = `${target}\n${hash}`
+  const key = `${project ?? ''}\n${target}\n${hash}`
   const [draft, setDraft] = useState(() => ({ key, comment: rememberedDraft(project, target, hash) }))
   // Another target or another content reads its own draft.
   const current = draft.key === key ? draft : { key, comment: rememberedDraft(project, target, hash) }

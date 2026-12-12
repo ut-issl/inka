@@ -101,10 +101,15 @@ interface Draft {
   readonly comment: string
 }
 
+/** A dictionary with no prototype, so that any target id, `__proto__` included, is a key of its own. */
+function dictionary(): Record<string, Draft> {
+  return Object.create(null) as Record<string, Draft>
+}
+
 function drafts(project: string | undefined): Record<string, Draft> {
   const value = load(project, DRAFTS)
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
-  const out: Record<string, Draft> = {}
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return dictionary()
+  const out = dictionary()
   for (const [target, draft] of Object.entries(value as Record<string, unknown>)) {
     if (typeof draft !== 'object' || draft === null) continue
     const { hash, comment } = draft as Record<string, unknown>

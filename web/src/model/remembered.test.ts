@@ -85,6 +85,13 @@ describe('draft comments', () => {
     expect(rememberedDraft('p', 'b', HASH)).toBe('not yet')
   })
 
+  test('may be kept for any target id, `__proto__` included', () => {
+    rememberDraft('p', '__proto__', HASH, 'an odd id')
+
+    expect(rememberedDraft('p', '__proto__', HASH)).toBe('an odd id')
+    expect(rememberedDraft('p', 'toString', HASH)).toBe('')
+  })
+
   test('are pruned when their hash is no longer the current hash of their target', () => {
     const page = nodes('a', 'b')
     page.get('a')!.view_hash = HASH

@@ -75,9 +75,11 @@ export function GraphSurface({ snapshot, nodes }: Props) {
   // The widths are kept per arrangement: with and without a local view open.
   const panelIds = selected ? ['sidebar', 'graph', 'local'] : ['sidebar', 'graph']
   // They are the project's, as everything else the graph remembers is.
+  // A page that names no project remembers nothing, the widths included.
   const { defaultLayout, onLayoutChanged } = useDefaultLayout({
-    id: project === undefined ? 'inka-graph' : `inka-graph:${project}`,
+    id: `inka-graph:${project ?? ''}`,
     panelIds,
+    ...(project === undefined ? { storage: FORGETFUL } : {}),
   })
   // Counts the times the panes were resized, so the canvas frames its view again.
   const [resized, setResized] = useState(0)
@@ -249,6 +251,9 @@ export function GraphSurface({ snapshot, nodes }: Props) {
     </Group>
   )
 }
+
+/** Storage that keeps nothing: the pane widths of a page that names no project. */
+const FORGETFUL = { getItem: () => null, setItem: () => {} }
 
 /** What a Tab can land on. */
 const FOCUSABLE = 'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'

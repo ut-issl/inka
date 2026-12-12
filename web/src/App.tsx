@@ -62,7 +62,8 @@ export function App() {
             back.
           </p>
         )}
-        <Routes>
+        {/* Another project at the same address starts from its own remembered state. */}
+        <Routes key={state.snapshot.project ?? ''}>
           {['/review/hold/:hold', '/review/:id?'].map((path) => (
             <Route
               key={path}
