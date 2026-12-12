@@ -404,8 +404,9 @@ Limits:
   with a clock), `phase` (current phase at the time of the
   record), `until` (reviewer-side reservation), `policy_hash`, `frontend`
   (the front end the record was made in; see [Identity](#identity)), `key_id` (the
-  fingerprint of the signing key), `sig` and `cert` (the certificate of the
-  signing key). `key_id`, `sig` and `cert` are `null` on an unsigned record. A
+  fingerprint of the signing key), `sig` (the signature) and `cert` (the
+  certificate of the signing key). `key_id`, `sig` and `cert` are `null` on an
+  unsigned record. A
   release and an abstain with `re` carry the `target`, `view_hash` and `side`
   of the hold they refer to.
 - Canonical bytes: sorted-key compact JSON of the record minus `sig` and
@@ -418,8 +419,19 @@ Limits:
   names the identifier ends that one hold.
   `frontend` and `approver` are among the signed bytes, so neither can be
   rewritten on a signed record.
-- Signature: `sig` is an SSH signature (sshsig, ed25519) over the canonical
-  bytes, by the key that `cert` certifies. How it is verified, and what an
+- Signature: `sig` is an SSH signature (sshsig) over the canonical bytes, by
+  the ed25519 key that `cert` certifies, under the namespace
+  `record@inka-project.org`, so that a signature the same key made for another
+  purpose (a git commit, say) is not the signature of a record. Each of the
+  three fields is one line:
+  - `sig` is the binary sshsig blob in base64, without line breaks: what
+    `ssh-keygen -Y sign` writes between its armour lines, joined;
+  - `cert` is the certificate as an OpenSSH public-key line without a comment
+    (`ssh-ed25519-cert-v01@openssh.com AAAA…`);
+  - `key_id` is the SHA-256 fingerprint of the certified key as OpenSSH
+    writes it (`SHA256:…`).
+
+  What the certificate holds, how a signature is verified, and what an
   unsigned record is worth, is in [Identity](#identity).
 - jsonl, append-only, one file per reviewer (`records/<name>.jsonl`);
   a malformed line fails loudly with file and line; unknown fields are
@@ -597,16 +609,29 @@ the key on the device, sign records with that key.
   `approver` is not accepted. While the login lasts, inka renews the
   certificate before it expires without asking the user, and while a valid
   certificate is on the device, signing needs no network.
+- The form of a certificate. It is an OpenSSH user certificate of an ed25519
+  key. Its principals are the reviewer name alone. Its key id is
+  `<provider>:<account number>`: the provider is `github` or `google`, and the
+  number is in decimal digits, as in `github:12345`. The extension
+  `display-name@inka-project.org` holds the display name. Its own `valid
+  after` and `valid before` are its validity, and its signature key is the
+  issuer's key. It has no critical option: one that inka does not know, and it
+  knows none, is refused.
 - The display name is a label: the profile name of the account by default, or
   one the user chooses, remembered on the device and not by the issuer. People
   are shown by display name with the reviewer name beside it. It identifies no
   one and plays no part in whether a record counts.
-- Verification. A signature is verified when all three hold: it verifies under
-  the key in `cert`; `cert` verifies under an issuer key; and the record's
-  `timestamp` lies within the certificate's validity. inka ships the issuer's
-  public keys, past ones included, and eval uses only those and the records in
-  the repository. A record whose signature does not verify fails loudly, like
-  a malformed line. Nothing asks the provider, so a record outlives the
+- Verification. A signature is verified when all of these hold: `sig` verifies
+  over the record's canonical bytes, under the namespace of a record, with the
+  key in `cert`; `key_id` is the fingerprint of that key; `cert` has the form
+  above and verifies under an issuer key; its principal is the record's
+  `approver`; and the record's `timestamp` lies within the certificate's
+  validity, from `valid after` up to, but not including, `valid before`. inka
+  ships the issuer's public keys, past ones included, and eval uses only those
+  and the records in the repository: it reads no clock, and makes no request.
+  A record whose signature does not verify fails loudly, like a malformed line,
+  with the file, the line and the reason. Nothing asks the provider, so a
+  record outlives the
   account: a deleted or renamed account leaves its records verifiable, and a
   name taken over later is told apart by the account number.
 - Unsigned records. They are shown as not verified wherever a judgement is

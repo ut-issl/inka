@@ -27,6 +27,7 @@ use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
 use crate::hash::{StoredEntry, StoredView, ViewHash};
+use crate::identity::Issuers;
 use crate::lines::LineDifference;
 use crate::local::LocalContent;
 use crate::record::Timestamp;
@@ -768,15 +769,17 @@ pub enum DecisionResponse {
 /// to the request is ut-issl/inka#446.
 ///
 /// `approver` and `timestamp` are the caller's: a request cannot name them.
+/// The signed records of the store are verified under `issuers`.
 #[must_use]
 pub fn decide(
     project_dir: &Path,
     approver: &str,
     request: DecisionRequest,
     timestamp: Timestamp,
+    issuers: &Issuers,
 ) -> DecisionResponse {
     let storage = WorkingTree::new(project_dir);
-    decide_with(&storage, project_dir, approver, request, timestamp)
+    decide_with(&storage, project_dir, approver, request, timestamp, issuers)
 }
 
 /// [`decide`] on a project kept in `storage` instead of the working tree.
@@ -800,6 +803,7 @@ pub fn decide_with<S: Storage>(
     approver: &str,
     request: DecisionRequest,
     timestamp: Timestamp,
+    issuers: &Issuers,
 ) -> DecisionResponse {
     let refused = |message: String| DecisionResponse::Refused {
         message,
@@ -825,7 +829,7 @@ pub fn decide_with<S: Storage>(
     let records_dir = records::store_dir(project_dir, argument.view.format);
     // Read for the state: a decision is conditional on the records it was
     // made beside, whoever wrote them.
-    if let Err(error) = review::check_store(&records_dir, argument.view.format, storage) {
+    if let Err(error) = review::check_store(&records_dir, argument.view.format, storage, issuers) {
         return refused(error.to_string());
     }
     // The write is conditional on the state as these reads left it. A
@@ -840,6 +844,7 @@ pub fn decide_with<S: Storage>(
         phase: &argument.manifest.phases.current,
         // The one front end that records through this function.
         frontend: Frontend::Serve,
+        issuers,
     };
     match review::apply(
         &reviewer,
@@ -1009,11 +1014,13 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), Strin
 /// offered the targets only others have accepted. `None` reads the queue
 /// that is the same for everyone.
 ///
+/// Signed records are verified under `issuers`.
+///
 /// Never fails: whatever keeps the argument from being presented — a source
 /// that does not check, an unreadable record store, a phase the manifest
 /// does not order — is the content of a [`Page::Rejected`].
 #[must_use]
-pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
+pub fn page(project_dir: &Path, reviewer: Option<&str>, issuers: &Issuers) -> Page {
     let argument = match load_argument(project_dir) {
         Ok(argument) => argument,
         Err(Rejected {
@@ -1027,7 +1034,7 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
         }
     };
     let store = records::store_dir(project_dir, argument.view.format);
-    match review::page(&argument, &store, &DiskText, reviewer) {
+    match review::page(&argument, &store, &DiskText, reviewer, issuers) {
         Ok(page) => Page::Argument(page.snapshot),
         Err(error) => rejected(&argument, &error.to_string()),
     }
@@ -1566,6 +1573,7 @@ mod tests {
             approver: "iwata",
             phase: "M1",
             frontend: crate::record::v2::Frontend::Serve,
+            issuers: crate::identity::Issuers::shipped(),
         };
         for target in targets {
             record(
@@ -1581,7 +1589,7 @@ mod tests {
     }
 
     fn snapshot_of(dir: &Path) -> Snapshot {
-        match page(dir, None) {
+        match page(dir, None, crate::identity::Issuers::shipped()) {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("the project should present: {rejection:?}"),
         }
@@ -1678,6 +1686,7 @@ mod tests {
                 approver: "iwata",
                 phase: "M1",
                 frontend: crate::record::v2::Frontend::Serve,
+                issuers: crate::identity::Issuers::shipped(),
             },
             &argument.view,
             &argument.evidence,
@@ -1764,7 +1773,11 @@ mod tests {
         // Arrange: iwata accepted `lonely`.
         let dir = diamond();
         accept(dir.path(), &["lonely"]);
-        let snapshot_for = |reviewer: &str| match page(dir.path(), Some(reviewer)) {
+        let snapshot_for = |reviewer: &str| match page(
+            dir.path(),
+            Some(reviewer),
+            crate::identity::Issuers::shipped(),
+        ) {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("the fixture presents: {rejection:?}"),
         };
@@ -1803,6 +1816,7 @@ mod tests {
                 approver: "iwata",
                 phase: "M1",
                 frontend: crate::record::v2::Frontend::Serve,
+                issuers: crate::identity::Issuers::shipped(),
             },
             &argument.view,
             &argument.evidence,
@@ -1811,7 +1825,11 @@ mod tests {
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
         )
         .expect("the hold records");
-        let snapshot_for = |reviewer: Option<&str>| match page(dir.path(), reviewer) {
+        let snapshot_for = |reviewer: Option<&str>| match page(
+            dir.path(),
+            reviewer,
+            crate::identity::Issuers::shipped(),
+        ) {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("the fixture presents: {rejection:?}"),
         };
@@ -1846,7 +1864,7 @@ mod tests {
             .expect("the file is written");
 
         // Act
-        let page = page(dir.path(), None);
+        let page = page(dir.path(), None, crate::identity::Issuers::shipped());
 
         // Assert
         let Page::Rejected(rejection) = page else {
@@ -1880,7 +1898,7 @@ mod tests {
 
         for dir in [empty.path(), broken.path()] {
             // Act
-            let page = page(dir, None);
+            let page = page(dir, None, crate::identity::Issuers::shipped());
 
             // Assert
             let Page::Rejected(rejection) = page else {
@@ -1909,7 +1927,7 @@ mod tests {
         .expect("the record file is written");
 
         // Act
-        let page = page(dir.path(), None);
+        let page = page(dir.path(), None, crate::identity::Issuers::shipped());
 
         // Assert: the anchored warning first, then the unanchored error.
         let Page::Rejected(rejection) = page else {
@@ -2134,7 +2152,12 @@ mod tests {
         let empty = tempfile::tempdir().expect("a temporary directory");
 
         // Act
-        let json = serde_json::to_value(page(empty.path(), None)).expect("a page serializes");
+        let json = serde_json::to_value(page(
+            empty.path(),
+            None,
+            crate::identity::Issuers::shipped(),
+        ))
+        .expect("a page serializes");
 
         // Assert
         assert_eq!(json["kind"], "rejected");
@@ -2177,6 +2200,7 @@ mod tests {
             "iwata",
             request("lonely", &shown, DecisionData::Accept { comment: None }),
             stamp(),
+            crate::identity::Issuers::shipped(),
         );
 
         // Assert: the answer names the one record written.
@@ -2187,8 +2211,11 @@ mod tests {
             Some(1),
             "{answer}"
         );
-        let records = crate::records::load_dir(&dir.path().join(crate::records::RECORDS_DIR))
-            .expect("the store reads");
+        let records = crate::records::load_dir(
+            &dir.path().join(crate::records::RECORDS_DIR),
+            crate::identity::Issuers::shipped(),
+        )
+        .expect("the store reads");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].approver(), "iwata");
         assert_eq!(records[0].label(), crate::record::v2::Label::Accept);
@@ -2212,6 +2239,7 @@ mod tests {
             "iwata",
             request("lonely", &shown, DecisionData::Accept { comment: None }),
             stamp(),
+            crate::identity::Issuers::shipped(),
         );
 
         // Assert
@@ -2225,8 +2253,13 @@ mod tests {
         let dir = diamond();
         let shown = hash_on_screen(dir.path(), "lonely");
         let accept = || DecisionData::Accept { comment: None };
-        let refusal = |request: DecisionRequest| match decide(dir.path(), "iwata", request, stamp())
-        {
+        let refusal = |request: DecisionRequest| match decide(
+            dir.path(),
+            "iwata",
+            request,
+            stamp(),
+            crate::identity::Issuers::shipped(),
+        ) {
             DecisionResponse::Refused { message, .. } => message,
             other => panic!("expected a refusal, got {other:?}"),
         };

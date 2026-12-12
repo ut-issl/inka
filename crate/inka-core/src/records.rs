@@ -13,7 +13,10 @@
 //! Loading is loud on purpose: a line that is not a well-formed v2 record
 //! fails with the file and the line, never a skip, since a silently dropped
 //! record would change what the argument appears to have agreed without
-//! anyone noticing. A v1 line is such a line, refused by its version. Two
+//! anyone noticing. A v1 line is such a line, refused by its version, and so
+//! is a signed record whose signature does not verify under the issuer keys
+//! the caller trusts ([`Issuers`]): every signed record loaded is verified,
+//! and carries who signed it ([`v2::Record::signer`]). Two
 //! lines with the same identifier are one record, and are read as one. The
 //! one quiet case is a missing `records/` directory, which is how a project
 //! that has recorded nothing yet looks.
@@ -29,6 +32,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use crate::hash::{StoredView, ViewHash};
+use crate::identity::{Issuers, SignatureError};
 use crate::manifest::Format;
 use crate::record::v2::{self, RecordId};
 use crate::source::{Diagnostics, Error};
@@ -64,17 +68,19 @@ pub enum Records {
 }
 
 /// Loads the records in `store`, the record directory of a project of
-/// `format`, from the working tree.
+/// `format`, from the working tree, verifying signed records under
+/// `issuers`.
 ///
 /// # Errors
 ///
 /// As [`load_with`].
-pub fn load(store: &Path, format: Format) -> Result<Records, StoreError> {
-    load_with(store, format, &DiskText)
+pub fn load(store: &Path, format: Format, issuers: &Issuers) -> Result<Records, StoreError> {
+    load_with(store, format, &DiskText, issuers)
 }
 
 /// Loads the records in `store`, the record directory of a project of
-/// `format`, read through `reader`.
+/// `format`, read through `reader`, verifying signed records under
+/// `issuers`.
 ///
 /// # Errors
 ///
@@ -84,9 +90,10 @@ pub fn load_with(
     store: &Path,
     format: Format,
     reader: &dyn ReadText,
+    issuers: &Issuers,
 ) -> Result<Records, StoreError> {
     Ok(match format {
-        Format::V2 => Records::V2(load_dir_with(store, reader)?),
+        Format::V2 => Records::V2(load_dir_with(store, reader, issuers)?),
     })
 }
 
@@ -102,9 +109,10 @@ pub fn load_to_record_with(
     store: &Path,
     format: Format,
     reader: &dyn ReadText,
+    issuers: &Issuers,
 ) -> Result<Records, StoreError> {
     Ok(match format {
-        Format::V2 => Records::V2(load_dir_to_record_with(store, reader)?),
+        Format::V2 => Records::V2(load_dir_to_record_with(store, reader, issuers)?),
     })
 }
 
@@ -451,10 +459,12 @@ fn file_owner(
 /// Returns [`StoreError::Read`] when the directory or a file in it cannot be
 /// read, [`StoreError::MalformedLine`] when a line is not a well-formed v2
 /// record — a blank line, an unknown or missing field, a v1 record, a release
-/// without `re` — and [`StoreError::ApproverMismatch`] when a record names an
-/// approver other than the one whose file it sits in.
-pub fn load_dir(records_dir: &Path) -> Result<Vec<v2::Record>, StoreError> {
-    load_dir_with(records_dir, &DiskText)
+/// without `re` — [`StoreError::ApproverMismatch`] when a record names an
+/// approver other than the one whose file it sits in, and
+/// [`StoreError::Unverified`] when a signed record does not verify under
+/// `issuers`.
+pub fn load_dir(records_dir: &Path, issuers: &Issuers) -> Result<Vec<v2::Record>, StoreError> {
+    load_dir_with(records_dir, &DiskText, issuers)
 }
 
 /// As [`load_dir`], read through `reader`.
@@ -471,11 +481,12 @@ pub fn load_dir(records_dir: &Path) -> Result<Vec<v2::Record>, StoreError> {
 pub fn load_dir_with(
     records_dir: &Path,
     reader: &dyn ReadText,
+    issuers: &Issuers,
 ) -> Result<Vec<v2::Record>, StoreError> {
     let mut seen: HashSet<RecordId> = HashSet::new();
     let mut records = Vec::new();
     for file in files_with_extension(records_dir, "jsonl", reader)? {
-        for record in load_file(&file, reader)? {
+        for record in load_file(&file, reader, issuers)? {
             if seen.insert(record.id()) {
                 records.push(record);
             }
@@ -497,8 +508,9 @@ pub fn load_dir_with(
 pub fn load_dir_to_record_with(
     records_dir: &Path,
     reader: &dyn ReadText,
+    issuers: &Issuers,
 ) -> Result<Vec<v2::Record>, StoreError> {
-    let records = load_dir_with(records_dir, reader)?;
+    let records = load_dir_with(records_dir, reader, issuers)?;
     // Not read: only what is there, and that it may not be.
     let views = records_dir.join(VIEWS_DIR);
     match reader.list(&views) {
@@ -515,8 +527,12 @@ pub fn load_dir_to_record_with(
 }
 
 /// Loads every line of one approver's file, in stored order, duplicates
-/// included.
-fn load_file(path: &Path, reader: &dyn ReadText) -> Result<Vec<v2::Record>, StoreError> {
+/// included, each signed one verified under `issuers`.
+fn load_file(
+    path: &Path,
+    reader: &dyn ReadText,
+    issuers: &Issuers,
+) -> Result<Vec<v2::Record>, StoreError> {
     let content = reader.read(path).map_err(|source| StoreError::Read {
         path: path.to_owned(),
         source,
@@ -559,7 +575,13 @@ fn load_file(path: &Path, reader: &dyn ReadText) -> Result<Vec<v2::Record>, Stor
                     expected: owner.clone(),
                 });
             }
-            Ok(record)
+            record
+                .verified(issuers)
+                .map_err(|reason| StoreError::Unverified {
+                    path: path.to_owned(),
+                    line: line_number,
+                    reason,
+                })
         })
         .collect()
 }
@@ -932,6 +954,14 @@ pub enum StoreError {
         path: PathBuf,
         line: usize,
         message: String,
+    },
+    /// A signed record whose signature does not verify under the issuer
+    /// keys trusted: as loud as a malformed line.
+    #[error("{}:{line}: the signature of the record does not verify: {reason}", path.display())]
+    Unverified {
+        path: PathBuf,
+        line: usize,
+        reason: SignatureError,
     },
     #[error("{}: not a stored local view: {message}", path.display())]
     MalformedView { path: PathBuf, message: String },

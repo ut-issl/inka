@@ -500,7 +500,11 @@ async fn page(State(app): State<App>) -> Response {
             .recording
             .as_deref()
             .map(|recording| &*recording.approver);
-        wire::page(&app.project_dir, reviewer)
+        wire::page(
+            &app.project_dir,
+            reviewer,
+            inka_core::identity::Issuers::shipped(),
+        )
     };
     match tokio::task::spawn_blocking(read).await {
         Ok(page) => page_response(&page),
@@ -525,7 +529,13 @@ async fn decide(State(app): State<App>, Json(request): Json<DecisionRequest>) ->
         return StatusCode::NOT_FOUND.into_response();
     };
     let outcome = tokio::task::spawn_blocking(move || {
-        wire::decide(&app.project_dir, &recording.approver, request, now())
+        wire::decide(
+            &app.project_dir,
+            &recording.approver,
+            request,
+            now(),
+            inka_core::identity::Issuers::shipped(),
+        )
     })
     .await;
     let Ok(response) = outcome else {
@@ -852,6 +862,7 @@ mod tests {
                 decision: inka_core::wire::DecisionData::Accept { comment: None },
             },
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
+            inka_core::identity::Issuers::shipped(),
         );
         assert!(
             matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
@@ -1200,6 +1211,7 @@ mod tests {
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
+                issuers: inka_core::identity::Issuers::shipped(),
             },
             dir.path(),
             &argument,
@@ -1284,6 +1296,7 @@ mod tests {
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
+                issuers: inka_core::identity::Issuers::shipped(),
             },
             dir.path(),
             &argument,
@@ -1350,6 +1363,7 @@ mod tests {
             approver: "bob",
             phase: &argument.manifest.phases.current,
             frontend: inka_core::record::v2::Frontend::ReviewArgs,
+            issuers: inka_core::identity::Issuers::shipped(),
         };
         inka_core::review::apply(
             &reviewer,
