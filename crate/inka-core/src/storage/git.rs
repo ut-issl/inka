@@ -196,6 +196,10 @@ pub(super) fn added_lines(project: &Path, file: &Path) -> Result<Vec<AddedLine>,
         // pass over.
         OsStr::new("--ignore-revs-file"),
         OsStr::new(""),
+        // The lines as they are stored, and not as a driver the
+        // configuration names would show them: it is those that are
+        // compared, and nothing is run but git.
+        OsStr::new("--no-textconv"),
         OsStr::new(&head),
         OsStr::new("--"),
         // From the project directory, where git runs: the path of `blame`

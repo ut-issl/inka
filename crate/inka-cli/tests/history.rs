@@ -2420,3 +2420,36 @@ fn signed_by_in_a_shallow_clone_says_unknown_unless_the_commits_are_there() {
         full.stdout
     );
 }
+
+#[test]
+fn signed_by_names_the_commits_whatever_textconv_driver_the_repository_configures() {
+    // Arrange: a driver that shows every record file in capitals, which
+    // `git blame` would compare in place of the lines themselves.
+    let (sandbox, added, later) = signed_records();
+    let without = sandbox.signed_by(&sandbox.project(), 1, &[]);
+    fs::write(
+        sandbox.repo().join(".gitattributes"),
+        "*.jsonl diff=upper\n",
+    )
+    .expect("the attributes write");
+    sandbox.git(
+        &sandbox.repo(),
+        &["config", "diff.upper.textconv", "tr a-z A-Z"],
+    );
+
+    // Act
+    let listed = sandbox.signed_by(&sandbox.project(), 1, &[]);
+
+    // Assert: the commits are named as without the driver.
+    assert_eq!(listed, without);
+    assert!(
+        listed.stdout.contains(&format!("  {added}  ")),
+        "{}",
+        listed.stdout
+    );
+    assert!(
+        listed.stdout.contains(&format!("  {later}  ")),
+        "{}",
+        listed.stdout
+    );
+}
