@@ -1,0 +1,33 @@
+# The Cloudflare Worker of the inka issuer (docs/en/design/issuer.md). Who
+# may change this file, and the Worker it deploys, is written there.
+name = "inka-issuer"
+main = "worker/build/index.js"
+compatibility_date = "2026-12-01"
+
+# Served at its own domain only: no *.workers.dev address and no preview
+# addresses, so there is one URL to trust.
+routes = [{ pattern = "issuer.inka-project.org", custom_domain = true }]
+workers_dev = false
+preview_urls = false
+
+# No logs: Workers Logs and Logpush would keep each request's URL and
+# headers, and the issuer keeps nothing of a request.
+logpush = false
+
+[build]
+command = "cargo install --quiet --locked worker-build@0.9.0 && worker-build --release worker"
+
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "inka-issuer"
+# PLACEHOLDER: replace with the id `wrangler d1 create inka-issuer` prints
+# (docs/en/design/issuer.md, "Setting up"). Nothing deploys until it is set.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+# Secrets, set by .github/workflows/issuer-keys.yaml and never written here:
+# - ISSUER_KEY: the ed25519 private key certificates are signed with.
+# - ACCOUNT_HMAC_KEY: the key account numbers are transformed with.

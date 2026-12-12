@@ -80,6 +80,10 @@ GitHub organization から独立させています。Trusted Publisher はリポ
 6. **Open VSX。** [open-vsx.org](https://open-vsx.org) に GitHub でサインインし，namespace `inka-project` を作って
    [publisher agreement](https://github.com/EclipseFdn/open-vsx.org/wiki/Namespace-Access) に従って所有権を申請し，
    アクセストークンを作って `open-vsx` environment の secret `OVSX_PAT` に保存します。
+7. **発行者。** inka をリリースできる人は，デバイスの鍵を証明する発行者 (issuer) も運用します。その初回の準備
+   (Cloudflare アカウントと D1 データベース，API トークン，`issuer` environment，発行者の鍵，デバイスフローを有効にした
+   GitHub の OAuth App) は [発行者の設計](docs/ja/design/issuer.md#準備) にあります。リリースで発行者はデプロイされません。
+   リリースが `crate/inka-core/issuer-keys` に新しい発行者の鍵を含むときは，リリースノートにそう書きます。
 
 ## リリースの手順
 

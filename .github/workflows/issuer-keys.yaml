@@ -1,0 +1,110 @@
+# Make the issuer's secrets and put them into its Worker. See
+# docs/en/design/issuer.md, "The keys".
+#
+# Run it with workflow_dispatch from the Actions tab, on main. It runs in the
+# environment `issuer`, which requires a maintainer's approval and holds the
+# Cloudflare API token. Each secret is made on the runner, in memory, and
+# piped to `wrangler secret put`: it is never written to a file or to the
+# log. Only the public key of the issuer key is printed, to the job summary,
+# to be added to crate/inka-core/issuer-keys by a pull request.
+#
+# * `secret: issuer-key` makes a new issuer key, the ed25519 key certificates
+#   are signed with (ISSUER_KEY). The Worker signs with it at once.
+# * `secret: account-hmac-key` makes a new key the account numbers are
+#   transformed with (ACCOUNT_HMAC_KEY). Do this once: a new one no longer
+#   finds the accounts of the keys already certified.
+# * `secret: both` makes both, for the first setup.
+
+name: Issuer keys
+
+on:
+  workflow_dispatch:
+    inputs:
+      secret:
+        description: The secret to make and put into the issuer Worker
+        required: true
+        default: issuer-key
+        type: choice
+        options:
+          - issuer-key
+          - account-hmac-key
+          - both
+
+permissions: {}
+
+concurrency:
+  group: issuer-keys
+  cancel-in-progress: false
+
+jobs:
+
+  put:
+    name: Make and put the issuer's secrets
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: issuer
+      url: https://issuer.inka-project.org/issuer-key
+
+    env:
+      # The Worker's name in issuer/wrangler.toml.
+      WORKER: inka-issuer
+      WRANGLER: wrangler@4.173.1
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: "false"
+
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Make the issuer key and put it into the Worker
+        if: ${{ inputs.secret == 'issuer-key' || inputs.secret == 'both' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          # The private key lives in this shell variable only: PKCS #8 PEM on
+          # openssl's standard output, which the Worker reads.
+          key="$(openssl genpkey -algorithm ed25519)"
+          printf '%s\n' "${key}" | npx --yes "${WRANGLER}" secret put ISSUER_KEY --name "${WORKER}"
+          # The OpenSSH public key: the string "ssh-ed25519" and the 32 bytes
+          # of the key, each after its length, in base64.
+          blob="$( {
+            printf '\000\000\000\013ssh-ed25519\000\000\000\040'
+            printf '%s\n' "${key}" | openssl pkey -pubout -outform DER | tail -c 32
+          } | base64 -w0)"
+          unset key
+          line="ssh-ed25519 ${blob}"
+          {
+            echo "## The new issuer key"
+            echo
+            echo "The Worker signs with this key now. Add the line to"
+            echo "\`crate/inka-core/issuer-keys\` by a pull request, below the keys"
+            echo "already there, and release inka, so that inka trusts it:"
+            echo
+            echo '```text'
+            echo "${line}"
+            echo '```'
+            echo
+            echo "Its fingerprint:"
+            echo
+            echo '```text'
+            printf '%s\n' "${line}" | ssh-keygen -lf -
+            echo '```'
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Make the account key and put it into the Worker
+        if: ${{ inputs.secret == 'account-hmac-key' || inputs.secret == 'both' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          openssl rand -base64 32 | npx --yes "${WRANGLER}" secret put ACCOUNT_HMAC_KEY --name "${WORKER}"
+          {
+            echo "## The account key"
+            echo
+            echo "A new ACCOUNT_HMAC_KEY is in the Worker. It is not shown anywhere."
+          } >> "${GITHUB_STEP_SUMMARY}"

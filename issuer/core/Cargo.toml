@@ -1,0 +1,27 @@
+[package]
+name = "inka-issuer"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The logic of the inka issuer, apart from Cloudflare"
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+hmac.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+ssh-key.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# What verifies the certificates the issuer issues: a test holds that it
+# accepts them.
+inka-core = { path = "../../crate/inka-core" }
+# The tables and the SQL of D1, run on SQLite.
+rusqlite = { version = "0.44", features = ["bundled"] }
+
+[lints]
+workspace = true
