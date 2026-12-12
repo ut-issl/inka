@@ -23,25 +23,20 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-// The tests read the store directly, through `super::*`.
-#[cfg(test)]
-use crate::approvals;
-#[cfg(test)]
-use crate::approvals::APPROVALS_DIR;
-use crate::approvals::StoreError;
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
+use crate::counting::Reviewing;
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
 use crate::hash::{StoredEntry, StoredView, ViewHash};
+use crate::identity::{Device, Issuers};
+use crate::judge::Judge;
 use crate::lines::LineDifference;
 use crate::local::LocalContent;
-use crate::manifest::Format;
 use crate::record::Timestamp;
 use crate::record::v2::{Frontend, Label, RecordId};
 use crate::recording::Refusal;
 use crate::records;
-#[cfg(test)]
-use crate::review::Decision;
+use crate::records::StoreError;
 use crate::review::{
     self, BlockedReason, DecideError, Expected, Operation, QueueState, ReviewQueue, Reviewed,
     Reviewer, current_hash,
@@ -88,28 +83,23 @@ pub struct Snapshot {
     pub queue: QueueData,
     /// The defeaters of the source that are not registered: no hold names
     /// them (`spec.md`, Sides). A review session registers them when it
-    /// starts; until then `inka check` fails on them. `None`, and left out of
-    /// the JSON, when there is none, as for every project of format 1.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub unregistered: Option<Vec<String>>,
+    /// starts; until then `inka check` fails on them.
+    pub unregistered: Vec<String>,
+    /// The places a hold stands on by its text and does not reach: a node
+    /// that came to share its text after it was placed, under a node no
+    /// record of it names (`spec.md`, Recording). A review session covers
+    /// them when it starts; until then `inka check` fails on them.
+    pub uncovered: Vec<UncoveredPlace>,
     /// The holds that fail the overall result though no node is theirs to
     /// fail: each is in force on no node, or a path of its climb was lost.
     /// `inka eval` fails for them, and no target in the queue shows them, so
-    /// a review is told of them here. `None`, and left out of the JSON, when
-    /// there is none, as for every project of format 1, whose page is
-    /// spelled as it was before the field existed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub failing_holds: Option<Vec<FailingHold>>,
+    /// a review is told of them here.
+    pub failing_holds: Vec<FailingHold>,
     /// Suspicions raised while loading; the argument stands despite them.
     pub warnings: Vec<Finding>,
     /// The phases the `until:` of a defeater written from a review may
-    /// name, and those it may not. Only a project of format 2 has them: the
-    /// key is left out of the JSON for a project of format 1.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub deadlines: Option<Deadlines>,
+    /// name, and those it may not.
+    pub deadlines: Deadlines,
 }
 
 /// The phases a new defeater's `until:` may name, as `inka review` offers
@@ -148,14 +138,35 @@ impl Deadlines {
     }
 }
 
+/// A node a hold stands on by its text and does not reach, as the page
+/// names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct UncoveredPlace {
+    /// The hold a session's hold will say it covers: the earliest
+    /// unreleased hold of the text.
+    pub hold: String,
+    /// The node, `<kind>:<id>`.
+    pub node: String,
+    /// The nodes that list it and that no unreleased hold of its text
+    /// names, each `<kind>:<id>`.
+    pub listers: Vec<String>,
+    /// No session can cover it: the holds stand on the node by its id, and
+    /// the stored view of the text they hold is not in the store. Left out
+    /// of the JSON when a session can.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[cfg_attr(test, ts(as = "Option<bool>", optional))]
+    pub text_not_stored: bool,
+}
+
 /// A hold that has not been released and fails the overall result.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct FailingHold {
     /// The identifier of the hold record, which a release names it by.
     pub id: String,
-    /// Who placed it, as the name was entered on the hold.
-    pub approver: String,
+    /// Who placed it, and where.
+    pub by: Judge,
     /// What it was placed on when it was recorded, `<kind>:<id>`.
     pub target: String,
     /// Why it was placed.
@@ -228,24 +239,19 @@ pub struct NodeData {
     #[cfg_attr(test, ts(as = "Option<String>"))]
     pub view_hash: Option<ViewHash>,
     /// The node's local view: its description and everything else an
-    /// approval of it binds to.
+    /// acceptance of it binds to.
     pub local: LocalContent,
     /// The side of the argument the node is on: `pro`, `con`, or `null` for
-    /// a node no objective reaches. Only a project of format 2 has sides:
-    /// the key is left out of the JSON for a project of format 1, whose page
-    /// is spelled as it was before the field existed.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub side: Option<Option<Side>>,
+    /// a node no objective reaches.
+    pub side: Option<Side>,
     /// Which judgements the node takes, as its side and what it lists
     /// decide: present exactly when a record can be made on the node as the
-    /// argument stands, in a project of format 2. Left out of the JSON for a
-    /// node that takes no record — blocked, or on neither side — and for
-    /// every node of a project of format 1.
+    /// argument stands. Left out of the JSON for a node that takes no record
+    /// — blocked, or on neither side.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub situation: Option<Situation>,
-    /// Why the evidence of a bind of a project of format 2 is not there:
+    /// Why the evidence of a bind is not there:
     /// its evidence is not imported, or is on veriq, which is not evaluated
     /// yet. Such a bind is hashed with its reference, takes a hold, an
     /// abstain and, on the con side, a dismissal, and no accept or
@@ -255,29 +261,31 @@ pub struct NodeData {
     pub without_evidence: Option<BlockedReason>,
     /// The holds in force on the node, in the order they were recorded:
     /// those placed on it, and those that came to it from a node that is
-    /// gone. Left out of the JSON for a project of format 1, which has no
-    /// holds.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(test, ts(optional))]
-    pub holds: Option<Vec<HoldData>>,
+    /// gone.
+    pub holds: Vec<HoldData>,
+    /// Who holds the node, as judges are listed
+    /// ([`crate::judge::judges_of`]): one entry for each approver and front
+    /// end of `holds`, told apart as records are, never by display name.
+    /// Empty when no hold is in force on it.
+    pub holders: Vec<Judge>,
     /// The judgement the page's reviewer has recorded on the node as it
-    /// reads now. Left out when they have recorded none, on a page read for
-    /// no reviewer, and for a project of format 1.
+    /// reads now. Left out when they have recorded none, and on a page read
+    /// for no reviewer.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub own: Option<OwnJudgement>,
-    /// The local view of the node as the page's reviewer last approved it,
+    /// The local view of the node as the page's reviewer last accepted it,
     /// when the node reads differently now and they have not judged it as
     /// it reads: what a review shows the difference from. Left out
     /// otherwise.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
-    pub approved_before: Option<StoredView>,
-    /// What differs between `approved_before` and the local view the node
-    /// has now, item by item. Left out when `approved_before` is.
+    pub accepted_before: Option<StoredView>,
+    /// What differs between `accepted_before` and the local view the node
+    /// has now, item by item. Left out when `accepted_before` is.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
-    pub changed_since_approved: Option<ViewDifference>,
+    pub changed_since_accepted: Option<ViewDifference>,
 }
 
 /// What a node takes as a judgement: the situation the words of a review
@@ -302,9 +310,9 @@ pub enum Situation {
     ConWithoutEvidence,
 }
 
-/// What differs between a local view a reviewer approved and the one the
+/// What differs between a local view a reviewer accepted and the one the
 /// node has now: every item the view hash covers, each `null` or empty when
-/// it did not change. The kind is not among them: an approval of a node of
+/// it did not change. The kind is not among them: an acceptance of a node of
 /// another kind is not one of this node.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
@@ -402,8 +410,8 @@ pub struct ListedNow {
 pub struct HoldData {
     /// The identifier of the hold record, which a release names it by.
     pub id: String,
-    /// Who placed it, as the name was entered on the hold.
-    pub approver: String,
+    /// Who placed it, and where.
+    pub by: Judge,
     /// Why it was placed.
     pub comment: String,
     /// What it was placed on when it was recorded, `<kind>:<id>`: another
@@ -426,6 +434,10 @@ pub struct HoldData {
     /// Whether it was placed on the local view the node has now: its text
     /// is then the node's own, and need not be read twice.
     pub same_as_now: bool,
+    /// Who would still hold the node it is listed under were it released,
+    /// as judges are listed ([`crate::judge::judges_of`]): what a release of
+    /// it is said to leave. Empty when no other hold is in force there.
+    pub remaining_holders: Vec<Judge>,
     /// Why its comment cannot be the text of a defeater written from it
     /// (Turn into defeater), which then starts empty. Left out when it can.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -463,45 +475,27 @@ pub enum Status {
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum ReviewState {
     /// No record targets the node.
-    Unapproved,
-    /// Approvals exist, but only for earlier content.
-    Stale { approvers: Vec<String> },
-    /// Approvals cover the current content, but none is the reviewer's own.
-    /// Only a page read for a reviewer carries it.
-    ApprovedByOthers { approvers: Vec<String> },
-    /// A decline vetoes the current content: format 1 only. `ended_by` says
-    /// what ends it. `undecided` says whether the page's reviewer has yet
-    /// to judge that content and may still do so; otherwise the state is
-    /// shown for information.
-    Declined {
-        by: Vec<String>,
-        ended_by: EndedBy,
-        undecided: bool,
-    },
-    /// A hold is in force on the node: format 2 only. A release ends it;
-    /// neither an approval nor an edit does, and no approval is offered
+    NotAccepted,
+    /// Acceptances exist, but only for earlier content: `by` accepted an
+    /// earlier version.
+    ChangedSinceAccepted { by: Vec<Judge> },
+    /// Acceptances cover the current content, by `by`, but none is the
+    /// reviewer's own. Only a page read for a reviewer carries it.
+    AcceptedByOthers { by: Vec<Judge> },
+    /// A hold is in force on the node. A release ends it;
+    /// neither an acceptance nor an edit does, and no acceptance is offered
     /// while it is in force. `undecided` says whether the page's reviewer
     /// has yet to deal with a hold on the node; otherwise the state is
     /// shown for information.
-    OnHold { by: Vec<String>, undecided: bool },
+    OnHold { by: Vec<Judge>, undecided: bool },
     /// No decision can be recorded until something else changes, for every
     /// reason in `reasons`, in the order of the queue (see
     /// [`crate::review::BlockedItem::reasons`]). `held_by` names who holds
     /// the node all the same, and is empty when no one does.
     Blocked {
         reasons: Vec<BlockedReason>,
-        held_by: Vec<String>,
+        held_by: Vec<Judge>,
     },
-}
-
-/// What ends a decline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[cfg_attr(test, derive(ts_rs::TS))]
-#[serde(rename_all = "snake_case")]
-pub enum EndedBy {
-    /// A decline is on the content it was made on: an edit of the target
-    /// leaves it behind, and so does retracting it.
-    EditOrRetraction,
 }
 
 /// The states the queue is grouped by, in the order it lists them.
@@ -509,10 +503,9 @@ pub enum EndedBy {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewGroup {
-    Unapproved,
-    Stale,
-    ApprovedByOthers,
-    Declined,
+    NotAccepted,
+    ChangedSinceAccepted,
+    AcceptedByOthers,
     OnHold,
     Blocked,
 }
@@ -522,10 +515,9 @@ impl ReviewState {
     #[must_use]
     pub const fn group(&self) -> ReviewGroup {
         match self {
-            ReviewState::Unapproved => ReviewGroup::Unapproved,
-            ReviewState::Stale { .. } => ReviewGroup::Stale,
-            ReviewState::ApprovedByOthers { .. } => ReviewGroup::ApprovedByOthers,
-            ReviewState::Declined { .. } => ReviewGroup::Declined,
+            ReviewState::NotAccepted => ReviewGroup::NotAccepted,
+            ReviewState::ChangedSinceAccepted { .. } => ReviewGroup::ChangedSinceAccepted,
+            ReviewState::AcceptedByOthers { .. } => ReviewGroup::AcceptedByOthers,
             ReviewState::OnHold { .. } => ReviewGroup::OnHold,
             ReviewState::Blocked { .. } => ReviewGroup::Blocked,
         }
@@ -536,8 +528,8 @@ impl ReviewState {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct QueueData {
-    /// The targets a session walks — unapproved, stale, approved only by
-    /// others, and declined ones the reviewer has yet to judge — from the
+    /// The targets a session walks — not accepted, stale, accepted only by
+    /// others, and held ones the reviewer has yet to deal with — from the
     /// leaves up, as the interactive `inka review` visits them.
     pub walk: Vec<String>,
     /// What `inka review --list` prints: one section per state that has
@@ -607,7 +599,10 @@ pub struct Session {
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct ReviewerSession {
     pub approver: String,
-    pub key_id: String,
+    /// The display name of the certificate the server signs with; `null`
+    /// when it records unsigned. The page shows the reviewer as every front
+    /// end shows a person ([`crate::judge::person`]).
+    pub display_name: Option<String>,
     /// Proof that a request comes from a page this server served for this
     /// run; sent back with every decision.
     pub token: String,
@@ -626,13 +621,11 @@ pub struct DecisionRequest {
     /// decision is recorded only if this is still the target's current
     /// hash. `null` exactly when `target` is.
     pub view_hash: Option<String>,
-    /// The side `target` was shown on, in a project of format 2: `pro` or
-    /// `con`. The decision is recorded only if the target is still on it:
-    /// the view hash does not cover the side, and the side decides whether
-    /// an approval is an accept or a resolved. A decision on a node of a
-    /// project of format 2 states it, and is refused without it. A project
-    /// of format 1 has no sides: there it is left out, and is refused when
-    /// it is given. A decision about a hold never carries it.
+    /// The side `target` was shown on: `pro` or `con`. The decision is
+    /// recorded only if the target is still on it: the view hash does not
+    /// cover the side, and the side decides whether an acceptance is an
+    /// accept or a resolved. A decision on a node states it, and is refused
+    /// without it. A decision about a hold never carries it.
     #[serde(default)]
     #[cfg_attr(test, ts(optional))]
     pub side: Option<Side>,
@@ -644,14 +637,14 @@ pub struct DecisionRequest {
 #[cfg_attr(test, derive(ts_rs::TS))]
 #[serde(tag = "label", rename_all = "snake_case")]
 pub enum DecisionData {
-    /// An approval, with an optional note. In a project of format 2 it is
-    /// recorded as an accept on a node of the pro side and as a resolved on
-    /// one of the con side: the label is not the reviewer's to choose.
-    Approve { comment: Option<String> },
-    /// A veto; it must say why. In a project of format 2 it is a hold.
-    Decline { comment: String },
+    /// An accept, with an optional note: on a node of the pro side.
+    Accept { comment: Option<String> },
+    /// A resolved, with an optional note: on a node of the con side.
+    Resolved { comment: Option<String> },
+    /// A hold placed on the node; it must say why.
+    Hold { comment: String },
     /// No judgement: on the target, or, with `hold`, on whether the hold
-    /// with that record identifier should be released. Format 2 only.
+    /// with that record identifier should be released.
     Abstain {
         comment: Option<String>,
         #[serde(default)]
@@ -737,12 +730,9 @@ pub enum DecisionResponse {
     /// The records of the decision were appended.
     Recorded {
         /// The identifiers of the records written, in the order they were
-        /// written, in a project of format 2: a hold placed now can be told
-        /// from one that was there before. Left out for a project of format
-        /// 1, whose answer is spelled as it was.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        #[cfg_attr(test, ts(optional))]
-        records: Option<Vec<String>>,
+        /// written: a hold placed now can be told from one that was there
+        /// before.
+        records: Vec<String>,
         /// The defeaters written into the argument, `<kind>:<id>`: the one a
         /// Raise wrote. Left out for every other decision.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -756,7 +746,7 @@ pub enum DecisionResponse {
     /// should show the project as it is now.
     Changed,
     /// The decision cannot be recorded as asked — an unknown target, a target
-    /// with no hash to name, a decline without a reason. Nothing was written.
+    /// with no hash to name, a hold without a reason. Nothing was written.
     Refused {
         message: String,
         /// `true` when the decision was refused only for want of a reason:
@@ -772,8 +762,8 @@ pub enum DecisionResponse {
     Failed {
         message: String,
         /// What a write of a defeater that failed part-way has left behind
-        /// and what to do, as `inka review` says it: in a project of format
-        /// 2, when not all of the write was put back. Left out otherwise.
+        /// and what to do, as `inka review` says it, when not all of the
+        /// write was put back. Left out otherwise.
         #[serde(skip_serializing_if = "Option::is_none")]
         #[cfg_attr(test, ts(optional))]
         note: Option<String>,
@@ -793,18 +783,29 @@ pub enum DecisionResponse {
 /// does not stop the decision. Carrying the state a page was computed from
 /// to the request is ut-issl/inka#446.
 ///
-/// `approver`, `key_id` and `timestamp` are the caller's: a request cannot
-/// name them.
+/// `approver` and `timestamp` are the caller's: a request cannot name them.
+/// The signed records of the store are verified under `issuers`. The record
+/// is signed with `device` when one is given, whose reviewer is then
+/// `approver`, and is unsigned otherwise.
 #[must_use]
 pub fn decide(
     project_dir: &Path,
     approver: &str,
-    key_id: Option<&str>,
     request: DecisionRequest,
     timestamp: Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
 ) -> DecisionResponse {
     let storage = WorkingTree::new(project_dir);
-    decide_with(&storage, project_dir, approver, key_id, request, timestamp)
+    decide_with(
+        &storage,
+        project_dir,
+        approver,
+        request,
+        timestamp,
+        issuers,
+        device,
+    )
 }
 
 /// [`decide`] on a project kept in `storage` instead of the working tree.
@@ -826,9 +827,10 @@ pub fn decide_with<S: Storage>(
     storage: &S,
     project_dir: &Path,
     approver: &str,
-    key_id: Option<&str>,
     request: DecisionRequest,
     timestamp: Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
 ) -> DecisionResponse {
     let refused = |message: String| DecisionResponse::Refused {
         message,
@@ -851,10 +853,10 @@ pub fn decide_with<S: Storage>(
     let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
-    let approvals_dir = records::store_dir(project_dir, argument.view.format);
+    let records_dir = records::store_dir(project_dir, argument.view.format);
     // Read for the state: a decision is conditional on the records it was
     // made beside, whoever wrote them.
-    if let Err(error) = review::check_store(&approvals_dir, argument.view.format, storage) {
+    if let Err(error) = review::check_store(&records_dir, argument.view.format, storage, issuers) {
         return refused(error.to_string());
     }
     // The write is conditional on the state as these reads left it. A
@@ -864,12 +866,13 @@ pub fn decide_with<S: Storage>(
     let storage = &Pinned::new(storage);
     let reviewer = Reviewer {
         storage,
-        approvals_dir: &approvals_dir,
+        records_dir: &records_dir,
         approver,
-        key_id,
         phase: &argument.manifest.phases.current,
         // The one front end that records through this function.
         frontend: Frontend::Serve,
+        issuers,
+        device,
     };
     match review::apply(
         &reviewer,
@@ -882,13 +885,10 @@ pub fn decide_with<S: Storage>(
         Ok(written) => DecisionResponse::Recorded {
             defeaters: raised.map(|id| vec![format!("{}:{id}", Mode::Fiat.name())]),
             records: match written {
-                records::Records::V1(_) => None,
-                records::Records::V2(written) => Some(
-                    written
-                        .iter()
-                        .map(|record| record.id().to_string())
-                        .collect(),
-                ),
+                records::Records::V2(written) => written
+                    .iter()
+                    .map(|record| record.id().to_string())
+                    .collect(),
             },
         },
         Err(
@@ -898,7 +898,7 @@ pub fn decide_with<S: Storage>(
         ) => DecisionResponse::Changed,
         Err(error @ DecideError::Store(_)) => DecisionResponse::Failed {
             note: raising.as_ref().and_then(|raise| {
-                crate::defeater_notes::left_by(&error, raise, &approvals_dir, project_dir, approver)
+                crate::defeater_notes::left_by(&error, raise, &records_dir, project_dir, approver)
             }),
             message: match error {
                 DecideError::Store(error) => error.to_string(),
@@ -912,6 +912,26 @@ pub fn decide_with<S: Storage>(
             }
         }
         Err(error) => refused(error.to_string()),
+    }
+}
+
+/// The acceptance `label` asks for on `target`: an accept is for the pro
+/// side and a resolved for the con side, so a label that does not name the
+/// side the node was shown on is refused before anything is read.
+fn acceptance(
+    target: String,
+    side: Option<Side>,
+    label: Label,
+    comment: Option<String>,
+) -> Result<Operation, String> {
+    match side {
+        Some(shown) if Label::acceptance_on(shown) != label => Err(format!(
+            "`{target}` was shown on the {} side, which takes {}, not {}",
+            shown.name(),
+            Label::acceptance_on(shown).name(),
+            label.name()
+        )),
+        _ => Ok(Operation::Accept { target, comment }),
     }
 }
 
@@ -976,8 +996,9 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), Strin
         .parse::<ViewHash>()
         .map_err(|_| format!("`{view_hash}` is not a view hash"))?;
     let operation = match decision {
-        DecisionData::Approve { comment } => Operation::Approve { target, comment },
-        DecisionData::Decline { comment } => Operation::Hold {
+        DecisionData::Accept { comment } => acceptance(target, side, Label::Accept, comment)?,
+        DecisionData::Resolved { comment } => acceptance(target, side, Label::Resolved, comment)?,
+        DecisionData::Hold { comment } => Operation::Hold {
             target,
             comment: Some(comment),
         },
@@ -1018,14 +1039,23 @@ fn operation_of(request: DecisionRequest) -> Result<(Operation, Expected), Strin
 /// snapshot [`review::page`] generates, or the reasons there is none.
 ///
 /// `reviewer` is whose review queue the page carries: a reviewer is also
-/// offered the targets only others have approved. `None` reads the queue
+/// offered the targets only others have accepted. `None` reads the queue
 /// that is the same for everyone.
 ///
+/// Signed records are verified under `issuers`.
+///
 /// Never fails: whatever keeps the argument from being presented — a source
-/// that does not check, an unreadable approvals store, a phase the manifest
+/// that does not check, an unreadable record store, a phase the manifest
 /// does not order — is the content of a [`Page::Rejected`].
 #[must_use]
-pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
+pub fn page(project_dir: &Path, reviewer: Option<&str>, issuers: &Issuers) -> Page {
+    page_for(project_dir, reviewer.map(Reviewing::unsigned), issuers)
+}
+
+/// [`page`] for a session told apart as [`Reviewing`] says: one that signs
+/// what it records sees its own signed judgements as its own.
+#[must_use]
+pub fn page_for(project_dir: &Path, reviewer: Option<Reviewing<'_>>, issuers: &Issuers) -> Page {
     let argument = match load_argument(project_dir) {
         Ok(argument) => argument,
         Err(Rejected {
@@ -1039,7 +1069,7 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>) -> Page {
         }
     };
     let store = records::store_dir(project_dir, argument.view.format);
-    match review::page(&argument, &store, &DiskText, reviewer) {
+    match review::page_for(&argument, &store, &DiskText, reviewer, issuers) {
         Ok(page) => Page::Argument(page.snapshot),
         Err(error) => rejected(&argument, &error.to_string()),
     }
@@ -1099,7 +1129,7 @@ pub(crate) fn snapshot(
             );
             let below = relations.below(index);
             let view_hash = current_hash(view, node, evidence).ok();
-            let without = review::without_evidence(view, node, evidence);
+            let without = review::without_evidence(node, evidence);
             let blamed_below = below
                 .iter()
                 .filter(|&&below| blame.contains_key(view.nodes[below].id.as_str()))
@@ -1123,17 +1153,18 @@ pub(crate) fn snapshot(
                 status,
                 review: review.get(node.id.as_str()).cloned(),
                 local: LocalContent::of(view, node),
-                side: (view.format == Format::V2).then_some(node.side),
-                situation: (view.format == Format::V2 && takes_record.contains(node.id.as_str()))
+                side: node.side,
+                situation: takes_record
+                    .contains(node.id.as_str())
                     .then(|| situation_of(node, without.is_some()))
                     .flatten(),
                 without_evidence: without,
-                holds: (view.format == Format::V2)
-                    .then(|| holds_on(&node.id, view_hash, evaluation, reviewed)),
+                holds: holds_on(&node.id, view_hash, evaluation, reviewed),
+                holders: reviewed.holders.get(&node.id).cloned().unwrap_or_default(),
                 view_hash,
                 own: reviewed.own.get(&node.id).cloned(),
-                approved_before: reviewed.approved_before.get(&node.id).cloned(),
-                changed_since_approved: reviewed.differences.get(&node.id).cloned(),
+                accepted_before: reviewed.accepted_before.get(&node.id).cloned(),
+                changed_since_accepted: reviewed.differences.get(&node.id).cloned(),
             }
         })
         .collect();
@@ -1150,11 +1181,21 @@ pub(crate) fn snapshot(
             .map(|&index| view.nodes[index].id.clone())
             .collect(),
         queue: queue_data(queue),
-        unregistered: Some(reviewed.unregistered.clone()).filter(|ids| !ids.is_empty()),
-        failing_holds: Some(failing_holds(view, evaluation, reviewed, targets))
-            .filter(|holds| !holds.is_empty()),
+        unregistered: reviewed.unregistered.clone(),
+        uncovered: reviewed
+            .uncovered
+            .iter()
+            .zip(&reviewed.not_stored)
+            .map(|(gap, &text_not_stored)| UncoveredPlace {
+                hold: gap.hold.to_string(),
+                node: format!("{}:{}", gap.kind.name(), gap.node),
+                listers: gap.listers.clone(),
+                text_not_stored,
+            })
+            .collect(),
+        failing_holds: failing_holds(view, evaluation, reviewed, targets),
         warnings: warning_findings(source_map, warnings),
-        deadlines: (view.format == Format::V2).then(|| Deadlines::of(&argument.manifest.phases)),
+        deadlines: Deadlines::of(&argument.manifest.phases),
     }
 }
 
@@ -1199,7 +1240,7 @@ fn failing_holds(
         })
         .map(|(hold, side)| FailingHold {
             id: hold.id.clone(),
-            approver: hold.approver.clone(),
+            by: hold.by.clone(),
             target: hold.target.clone(),
             comment: hold.comment.clone(),
             in_force_on: hold.in_force_on.clone(),
@@ -1263,7 +1304,7 @@ fn holds_on(
         .filter(|hold| hold.in_force_on.contains(id))
         .map(|hold| HoldData {
             id: hold.id.clone(),
-            approver: hold.approver.clone(),
+            by: hold.by.clone(),
             comment: hold.comment.clone(),
             target: hold.target.clone(),
             text: reviewed.texts.get(&hold.id).cloned(),
@@ -1271,6 +1312,11 @@ fn holds_on(
             tags: hold.tags.clone(),
             without_target: !reviewed.targets.contains(&hold.target),
             same_as_now: now.is_some() && reviewed.hashes.get(&hold.id).copied() == now,
+            remaining_holders: reviewed
+                .remaining_holders
+                .get(&(id.clone(), hold.id.clone()))
+                .cloned()
+                .unwrap_or_default(),
             comment_not_text: crate::defeater_notes::comment_not_text(&hold.comment)
                 .map(str::to_owned),
         })
@@ -1281,17 +1327,14 @@ fn holds_on(
 fn review_states(queue: &ReviewQueue) -> HashMap<&str, ReviewState> {
     let items = queue.items.iter().map(|item| {
         let state = match &item.state {
-            QueueState::Missing => ReviewState::Unapproved,
-            QueueState::Stale { approvers } => ReviewState::Stale {
-                approvers: approvers.clone(),
-            },
-            QueueState::ApprovedByOthers { approvers } => ReviewState::ApprovedByOthers {
-                approvers: approvers.clone(),
-            },
-            QueueState::Declined { by, undecided } => ReviewState::Declined {
-                by: by.clone(),
-                ended_by: EndedBy::EditOrRetraction,
-                undecided: *undecided,
+            QueueState::NotAccepted => ReviewState::NotAccepted,
+            QueueState::ChangedSinceAccepted { by: approvers } => {
+                ReviewState::ChangedSinceAccepted {
+                    by: approvers.clone(),
+                }
+            }
+            QueueState::AcceptedByOthers { by: approvers } => ReviewState::AcceptedByOthers {
+                by: approvers.clone(),
             },
             QueueState::OnHold { by, undecided } => ReviewState::OnHold {
                 by: by.clone(),
@@ -1320,10 +1363,11 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
             .filter(|item| {
                 group
                     == match item.state {
-                        QueueState::Missing => ReviewGroup::Unapproved,
-                        QueueState::Stale { .. } => ReviewGroup::Stale,
-                        QueueState::ApprovedByOthers { .. } => ReviewGroup::ApprovedByOthers,
-                        QueueState::Declined { .. } => ReviewGroup::Declined,
+                        QueueState::NotAccepted => ReviewGroup::NotAccepted,
+                        QueueState::ChangedSinceAccepted { .. } => {
+                            ReviewGroup::ChangedSinceAccepted
+                        }
+                        QueueState::AcceptedByOthers { .. } => ReviewGroup::AcceptedByOthers,
                         QueueState::OnHold { .. } => ReviewGroup::OnHold,
                     }
             })
@@ -1331,13 +1375,15 @@ fn queue_data(queue: &ReviewQueue) -> QueueData {
             .collect()
     };
     let groups = [
-        (ReviewGroup::Unapproved, of(ReviewGroup::Unapproved)),
-        (ReviewGroup::Stale, of(ReviewGroup::Stale)),
+        (ReviewGroup::NotAccepted, of(ReviewGroup::NotAccepted)),
         (
-            ReviewGroup::ApprovedByOthers,
-            of(ReviewGroup::ApprovedByOthers),
+            ReviewGroup::ChangedSinceAccepted,
+            of(ReviewGroup::ChangedSinceAccepted),
         ),
-        (ReviewGroup::Declined, of(ReviewGroup::Declined)),
+        (
+            ReviewGroup::AcceptedByOthers,
+            of(ReviewGroup::AcceptedByOthers),
+        ),
         (ReviewGroup::OnHold, of(ReviewGroup::OnHold)),
         (
             ReviewGroup::Blocked,
@@ -1480,13 +1526,52 @@ fn findings(source_map: &SourceMap, diagnostics: &Diagnostics) -> Vec<Finding> {
 mod tests {
     use super::*;
 
+    /// An unsigned judge, as the records of these tests are made.
+    fn unsigned(reviewer: &str) -> crate::judge::Judge {
+        crate::judge::Judge {
+            reviewer: reviewer.to_owned(),
+            display_name: None,
+            frontend: crate::record::v2::Frontend::Serve,
+        }
+    }
+
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::PathBuf;
 
     use ts_rs::TS;
 
-    use crate::review::decide as record;
+    /// Records an accept of `target`, or with `hold` a hold that says so, as
+    /// the walk of a review would, on nothing that was shown.
+    fn record<S: crate::storage::Storage>(
+        reviewer: &Reviewer<'_, S>,
+        view: &ArgumentView,
+        evidence: &crate::evidence::EvidenceSet,
+        target: &str,
+        hold: Option<&str>,
+        timestamp: Timestamp,
+    ) -> Result<(), DecideError> {
+        let target = target.to_owned();
+        let operation = match hold {
+            None => Operation::Accept {
+                target,
+                comment: None,
+            },
+            Some(comment) => Operation::Hold {
+                target,
+                comment: Some(comment.to_owned()),
+            },
+        };
+        crate::recording::apply(
+            reviewer,
+            view,
+            evidence,
+            Expected::default(),
+            operation,
+            timestamp,
+        )
+        .map(|_| ())
+    }
 
     const MANIFEST: &str = "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n";
 
@@ -1494,7 +1579,10 @@ mod tests {
         let children = if children.is_empty() {
             String::new()
         } else {
-            format!("    children:\n        {}\n", children.join(",\n        "))
+            format!(
+                "    supporters:\n        {}\n",
+                children.join(",\n        ")
+            )
         };
         format!("{keyword} {id} {{\n    ```\n    {id} holds\n    ```\n{children}}}\n\n")
     }
@@ -1526,16 +1614,17 @@ mod tests {
         dir
     }
 
-    fn approve(dir: &Path, targets: &[&str]) {
+    fn accept(dir: &Path, targets: &[&str]) {
         let argument = load_argument(dir).expect("the project loads");
-        let approvals_dir = dir.join(APPROVALS_DIR);
+        let records_dir = dir.join(crate::records::RECORDS_DIR);
         let reviewer = Reviewer {
             storage: &WorkingTree::new(dir),
-            approvals_dir: &approvals_dir,
+            records_dir: &records_dir,
             approver: "iwata",
-            key_id: None,
             phase: "M1",
             frontend: crate::record::v2::Frontend::Serve,
+            issuers: crate::identity::Issuers::shipped(),
+            device: None,
         };
         for target in targets {
             record(
@@ -1544,7 +1633,6 @@ mod tests {
                 &argument.evidence,
                 target,
                 None,
-                Decision::Approve { comment: None },
                 "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
             )
             .expect("the approval records");
@@ -1552,7 +1640,7 @@ mod tests {
     }
 
     fn snapshot_of(dir: &Path) -> Snapshot {
-        match page(dir, None) {
+        match page(dir, None, crate::identity::Issuers::shipped()) {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("the project should present: {rejection:?}"),
         }
@@ -1615,9 +1703,9 @@ mod tests {
 
     #[test]
     fn status_tells_blamed_from_unestablished_only_through_children() {
-        // Arrange: everything approved but `left`.
+        // Arrange: everything accepted but `left`.
         let dir = diamond();
-        approve(dir.path(), &["root", "right", "shared", "lonely"]);
+        accept(dir.path(), &["root", "right", "shared", "lonely"]);
 
         // Act
         let snapshot = snapshot_of(dir.path());
@@ -1628,7 +1716,7 @@ mod tests {
         assert_eq!(
             node(&snapshot, "left").status,
             Status::Blamed {
-                reasons: vec![BlameReason::MissingApproval],
+                reasons: vec![BlameReason::MissingAcceptance],
             }
         );
         assert_eq!(node(&snapshot, "root").status, Status::Unestablished);
@@ -1638,29 +1726,27 @@ mod tests {
 
     #[test]
     fn the_queue_groups_by_state_and_walks_what_can_take_a_decision() {
-        // Arrange: `shared` is declined, the leaves-first rest is unapproved.
+        // Arrange: `shared` is held, the leaves-first rest is not accepted.
         let dir = diamond();
         let argument = load_argument(dir.path()).expect("the project loads");
-        let approvals_dir = dir.path().join(APPROVALS_DIR);
+        let records_dir = dir.path().join(crate::records::RECORDS_DIR);
         record(
             &Reviewer {
                 storage: &WorkingTree::new(dir.path()),
-                approvals_dir: &approvals_dir,
+                records_dir: &records_dir,
                 approver: "iwata",
-                key_id: None,
                 phase: "M1",
                 frontend: crate::record::v2::Frontend::Serve,
+                issuers: crate::identity::Issuers::shipped(),
+                device: None,
             },
             &argument.view,
             &argument.evidence,
             "shared",
-            None,
-            Decision::Decline {
-                comment: "not yet".to_owned(),
-            },
+            Some("not yet"),
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
         )
-        .expect("the decline records");
+        .expect("the hold records");
 
         // Act
         let snapshot = snapshot_of(dir.path());
@@ -1671,7 +1757,7 @@ mod tests {
             snapshot.queue.groups,
             [
                 QueueGroup {
-                    state: ReviewGroup::Unapproved,
+                    state: ReviewGroup::NotAccepted,
                     targets: vec![
                         "left".to_owned(),
                         "lonely".to_owned(),
@@ -1680,22 +1766,21 @@ mod tests {
                     ],
                 },
                 QueueGroup {
-                    state: ReviewGroup::Declined,
+                    state: ReviewGroup::OnHold,
                     targets: vec!["shared".to_owned()],
                 },
             ]
         );
         assert_eq!(
             node(&snapshot, "shared").review,
-            Some(ReviewState::Declined {
-                by: vec!["iwata".to_owned()],
-                ended_by: EndedBy::EditOrRetraction,
+            Some(ReviewState::OnHold {
+                by: vec![unsigned("iwata")],
                 undecided: false,
             })
         );
         assert_eq!(
             node(&snapshot, "left").review,
-            Some(ReviewState::Unapproved)
+            Some(ReviewState::NotAccepted)
         );
     }
 
@@ -1720,10 +1805,10 @@ mod tests {
     }
 
     #[test]
-    fn an_approved_node_leaves_the_queue_and_keeps_its_hash() {
+    fn an_accepted_node_leaves_the_queue_and_keeps_its_hash() {
         // Arrange
         let dir = diamond();
-        approve(dir.path(), &["lonely"]);
+        accept(dir.path(), &["lonely"]);
 
         // Act
         let snapshot = snapshot_of(dir.path());
@@ -1736,11 +1821,15 @@ mod tests {
     }
 
     #[test]
-    fn a_node_others_approved_stays_in_the_queue_of_a_reviewer_who_has_not() {
-        // Arrange: iwata approved `lonely`.
+    fn a_node_others_accepted_stays_in_the_queue_of_a_reviewer_who_has_not() {
+        // Arrange: iwata accepted `lonely`.
         let dir = diamond();
-        approve(dir.path(), &["lonely"]);
-        let snapshot_for = |reviewer: &str| match page(dir.path(), Some(reviewer)) {
+        accept(dir.path(), &["lonely"]);
+        let snapshot_for = |reviewer: &str| match page(
+            dir.path(),
+            Some(reviewer),
+            crate::identity::Issuers::shipped(),
+        ) {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("the fixture presents: {rejection:?}"),
         };
@@ -1752,13 +1841,13 @@ mod tests {
         // Assert: sato can still take a decision on it; iwata is done with it.
         assert_eq!(
             node(&sato, "lonely").review,
-            Some(ReviewState::ApprovedByOthers {
-                approvers: vec!["iwata".to_owned()],
+            Some(ReviewState::AcceptedByOthers {
+                by: vec![unsigned("iwata")],
             })
         );
         assert!(sato.queue.walk.contains(&"lonely".to_owned()));
         assert!(sato.queue.groups.contains(&QueueGroup {
-            state: ReviewGroup::ApprovedByOthers,
+            state: ReviewGroup::AcceptedByOthers,
             targets: vec!["lonely".to_owned()],
         }));
         assert_eq!(node(&sato, "lonely").status, Status::Established);
@@ -1767,38 +1856,39 @@ mod tests {
     }
 
     #[test]
-    fn a_node_others_declined_is_walked_by_a_reviewer_who_has_not_judged_it() {
-        // Arrange: iwata declines `lonely`.
+    fn a_node_others_hold_is_walked_by_a_reviewer_who_has_not_judged_it() {
+        // Arrange: iwata holds `lonely`.
         let dir = diamond();
         let argument = load_argument(dir.path()).expect("the project loads");
-        let approvals_dir = dir.path().join(APPROVALS_DIR);
+        let records_dir = dir.path().join(crate::records::RECORDS_DIR);
         record(
             &Reviewer {
                 storage: &WorkingTree::new(dir.path()),
-                approvals_dir: &approvals_dir,
+                records_dir: &records_dir,
                 approver: "iwata",
-                key_id: None,
                 phase: "M1",
                 frontend: crate::record::v2::Frontend::Serve,
+                issuers: crate::identity::Issuers::shipped(),
+                device: None,
             },
             &argument.view,
             &argument.evidence,
             "lonely",
-            None,
-            Decision::Decline {
-                comment: "not yet".to_owned(),
-            },
+            Some("not yet"),
             "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
         )
-        .expect("the decline records");
-        let snapshot_for = |reviewer: Option<&str>| match page(dir.path(), reviewer) {
+        .expect("the hold records");
+        let snapshot_for = |reviewer: Option<&str>| match page(
+            dir.path(),
+            reviewer,
+            crate::identity::Issuers::shipped(),
+        ) {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("the fixture presents: {rejection:?}"),
         };
-        let declined = |undecided: bool| {
-            Some(ReviewState::Declined {
-                by: vec!["iwata".to_owned()],
-                ended_by: EndedBy::EditOrRetraction,
+        let held = |undecided: bool| {
+            Some(ReviewState::OnHold {
+                by: vec![unsigned("iwata")],
                 undecided,
             })
         };
@@ -1808,13 +1898,15 @@ mod tests {
         let iwata = snapshot_for(Some("iwata"));
         let nobody = snapshot_for(None);
 
-        // Assert: listed as declined for everyone, walked only by sato.
-        assert_eq!(node(&sato, "lonely").review, declined(true));
-        assert!(sato.queue.walk.contains(&"lonely".to_owned()));
-        for snapshot in [&iwata, &nobody] {
-            assert_eq!(node(snapshot, "lonely").review, declined(false));
-            assert!(!snapshot.queue.walk.contains(&"lonely".to_owned()));
+        // Assert: listed as on hold for everyone, and walked by each who has
+        // neither released the hold nor abstained on it — iwata, who placed
+        // it, among them; a page with no reviewer walks nothing.
+        for snapshot in [&sato, &iwata] {
+            assert_eq!(node(snapshot, "lonely").review, held(true));
+            assert!(snapshot.queue.walk.contains(&"lonely".to_owned()));
         }
+        assert_eq!(node(&nobody, "lonely").review, held(false));
+        assert!(!nobody.queue.walk.contains(&"lonely".to_owned()));
     }
 
     #[test]
@@ -1825,7 +1917,7 @@ mod tests {
             .expect("the file is written");
 
         // Act
-        let page = page(dir.path(), None);
+        let page = page(dir.path(), None, crate::identity::Issuers::shipped());
 
         // Assert
         let Page::Rejected(rejection) = page else {
@@ -1842,20 +1934,24 @@ mod tests {
     }
 
     #[test]
-    fn a_missing_project_and_a_broken_approvals_store_are_rejected_unanchored() {
+    fn a_missing_project_and_a_broken_acceptances_store_are_rejected_unanchored() {
         // Arrange
         let empty = tempfile::tempdir().expect("a temporary directory");
         let broken = diamond();
-        fs::create_dir(broken.path().join(APPROVALS_DIR)).expect("the store is created");
+        fs::create_dir(broken.path().join(crate::records::RECORDS_DIR))
+            .expect("the store is created");
         fs::write(
-            broken.path().join(APPROVALS_DIR).join("iwata.jsonl"),
+            broken
+                .path()
+                .join(crate::records::RECORDS_DIR)
+                .join("iwata.jsonl"),
             "not json\n",
         )
         .expect("the record file is written");
 
         for dir in [empty.path(), broken.path()] {
             // Act
-            let page = page(dir, None);
+            let page = page(dir, None, crate::identity::Issuers::shipped());
 
             // Assert
             let Page::Rejected(rejection) = page else {
@@ -1870,19 +1966,21 @@ mod tests {
     #[test]
     fn a_rejection_after_loading_keeps_the_warnings_the_load_raised() {
         // Arrange: a node no objective reaches, which only warns, and an
-        // approvals store that cannot be read, which stops the page.
+        // record store that cannot be read, which stops the page.
         let dir = diamond();
         let stray = dir.path().join("argument/c.inka");
         fs::write(&stray, block("fiat", "stray", &[])).expect("the stray node is written");
-        fs::create_dir(dir.path().join(APPROVALS_DIR)).expect("the store is created");
+        fs::create_dir(dir.path().join(crate::records::RECORDS_DIR)).expect("the store is created");
         fs::write(
-            dir.path().join(APPROVALS_DIR).join("iwata.jsonl"),
+            dir.path()
+                .join(crate::records::RECORDS_DIR)
+                .join("iwata.jsonl"),
             "not json\n",
         )
         .expect("the record file is written");
 
         // Act
-        let page = page(dir.path(), None);
+        let page = page(dir.path(), None, crate::identity::Issuers::shipped());
 
         // Assert: the anchored warning first, then the unanchored error.
         let Page::Rejected(rejection) = page else {
@@ -2024,10 +2122,10 @@ mod tests {
     }
 
     #[test]
-    fn an_approval_of_earlier_content_reads_as_stale_and_stays_in_the_walk() {
-        // Arrange: approve the leaf, then reword it.
+    fn an_acceptance_of_earlier_content_reads_as_stale_and_stays_in_the_walk() {
+        // Arrange: accept the leaf, then reword it.
         let dir = diamond();
-        approve(dir.path(), &["lonely"]);
+        accept(dir.path(), &["lonely"]);
         let file = dir.path().join("argument/b.inka");
         let reworded = fs::read_to_string(&file)
             .expect("the file reads")
@@ -2041,21 +2139,21 @@ mod tests {
         let lonely = node(&snapshot, "lonely");
         assert_eq!(
             lonely.review,
-            Some(ReviewState::Stale {
-                approvers: vec!["iwata".to_owned()],
+            Some(ReviewState::ChangedSinceAccepted {
+                by: vec![unsigned("iwata")],
             })
         );
         assert_eq!(
             lonely.status,
             Status::Blamed {
-                reasons: vec![BlameReason::StaleApproval {
-                    approvers: vec!["iwata".to_owned()],
+                reasons: vec![BlameReason::ChangedSinceAccepted {
+                    by: vec![unsigned("iwata")],
                 }],
             }
         );
         assert!(snapshot.queue.walk.contains(&"lonely".to_owned()));
         assert!(snapshot.queue.groups.contains(&QueueGroup {
-            state: ReviewGroup::Stale,
+            state: ReviewGroup::ChangedSinceAccepted,
             targets: vec!["lonely".to_owned()],
         }));
     }
@@ -2107,7 +2205,12 @@ mod tests {
         let empty = tempfile::tempdir().expect("a temporary directory");
 
         // Act
-        let json = serde_json::to_value(page(empty.path(), None)).expect("a page serializes");
+        let json = serde_json::to_value(page(
+            empty.path(),
+            None,
+            crate::identity::Issuers::shipped(),
+        ))
+        .expect("a page serializes");
 
         // Assert
         assert_eq!(json["kind"], "rejected");
@@ -2118,7 +2221,7 @@ mod tests {
         DecisionRequest {
             target: Some(target.to_owned()),
             view_hash: Some(view_hash.to_owned()),
-            side: None,
+            side: Some(Side::Pro),
             decision,
         }
     }
@@ -2148,21 +2251,28 @@ mod tests {
         let response = decide(
             dir.path(),
             "iwata",
-            None,
-            request("lonely", &shown, DecisionData::Approve { comment: None }),
+            request("lonely", &shown, DecisionData::Accept { comment: None }),
             stamp(),
+            crate::identity::Issuers::shipped(),
+            None,
         );
 
-        // Assert: the answer of a project of format 1 is spelled as it was.
+        // Assert: the answer names the one record written.
+        let answer = serde_json::to_value(&response).expect("JSON");
+        assert_eq!(answer["outcome"], "recorded");
         assert_eq!(
-            serde_json::to_value(&response).expect("JSON"),
-            serde_json::json!({ "outcome": "recorded" })
+            answer["records"].as_array().map(Vec::len),
+            Some(1),
+            "{answer}"
         );
-        let records =
-            approvals::load_dir(&dir.path().join(APPROVALS_DIR)).expect("the store reads");
+        let records = crate::records::load_dir(
+            &dir.path().join(crate::records::RECORDS_DIR),
+            crate::identity::Issuers::shipped(),
+        )
+        .expect("the store reads");
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].approver(), "iwata");
-        assert_eq!(records[0].key_id(), "iwata");
+        assert_eq!(records[0].label(), crate::record::v2::Label::Accept);
         assert_eq!(node(&snapshot_of(dir.path()), "lonely").review, None);
     }
 
@@ -2181,14 +2291,15 @@ mod tests {
         let response = decide(
             dir.path(),
             "iwata",
-            None,
-            request("lonely", &shown, DecisionData::Approve { comment: None }),
+            request("lonely", &shown, DecisionData::Accept { comment: None }),
             stamp(),
+            crate::identity::Issuers::shipped(),
+            None,
         );
 
         // Assert
         assert_eq!(response, DecisionResponse::Changed);
-        assert!(!dir.path().join(APPROVALS_DIR).exists());
+        assert!(!dir.path().join(crate::records::RECORDS_DIR).exists());
     }
 
     #[test]
@@ -2196,36 +2307,42 @@ mod tests {
         // Arrange
         let dir = diamond();
         let shown = hash_on_screen(dir.path(), "lonely");
-        let approve = || DecisionData::Approve { comment: None };
-        let refusal =
-            |request: DecisionRequest| match decide(dir.path(), "iwata", None, request, stamp()) {
-                DecisionResponse::Refused { message, .. } => message,
-                other => panic!("expected a refusal, got {other:?}"),
-            };
+        let accept = || DecisionData::Accept { comment: None };
+        let refusal = |request: DecisionRequest| match decide(
+            dir.path(),
+            "iwata",
+            request,
+            stamp(),
+            crate::identity::Issuers::shipped(),
+            None,
+        ) {
+            DecisionResponse::Refused { message, .. } => message,
+            other => panic!("expected a refusal, got {other:?}"),
+        };
 
         // Act & Assert
         assert_eq!(
-            refusal(request("absent", &shown, approve())),
+            refusal(request("absent", &shown, accept())),
             "no block named `absent` in the argument"
         );
-        assert!(refusal(request("lonely", "sha256:nope", approve())).contains("not a view hash"));
+        assert!(refusal(request("lonely", "sha256:nope", accept())).contains("not a view hash"));
         assert!(
             refusal(request(
                 "lonely",
                 &shown,
-                DecisionData::Decline {
+                DecisionData::Hold {
                     comment: "  ".to_owned()
                 }
             ))
             .contains("comment")
         );
-        assert!(!dir.path().join(APPROVALS_DIR).exists());
+        assert!(!dir.path().join(crate::records::RECORDS_DIR).exists());
     }
 
     #[test]
     fn a_request_is_read_from_the_json_a_page_sends() {
         // Arrange
-        let json = r#"{"target":"leaf","view_hash":"sha256:00","decision":{"label":"decline","comment":"not yet"}}"#;
+        let json = r#"{"target":"leaf","view_hash":"sha256:00","side":"pro","decision":{"label":"hold","comment":"not yet"}}"#;
 
         // Act
         let parsed: DecisionRequest = serde_json::from_str(json).expect("the request parses");
@@ -2236,7 +2353,7 @@ mod tests {
             request(
                 "leaf",
                 "sha256:00",
-                DecisionData::Decline {
+                DecisionData::Hold {
                     comment: "not yet".to_owned()
                 }
             )

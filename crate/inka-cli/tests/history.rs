@@ -14,9 +14,11 @@ use std::path::{Path, PathBuf};
 use std::process::Command as Process;
 
 use assert_cmd::Command;
+use inka_core::identity::test_issuer;
+use inka_core::record::v2::{Record, RecordFields};
 use serde_json::Value;
 
-use common::{local_fixture, with_native_separators};
+use common::with_native_separators;
 
 /// The variables of the environment that point git at a repository or at a
 /// configuration: a test must not inherit one, from a hook that runs the
@@ -149,6 +151,10 @@ impl Sandbox {
     fn inka(&self, dir: &Path) -> Command {
         let mut command = Command::cargo_bin("inka").expect("the inka binary should build");
         command.current_dir(dir);
+        command.env(
+            "INKA_CONFIG_DIR",
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+        );
         for name in INHERITED {
             command.env_remove(name);
         }
@@ -189,10 +195,6 @@ impl Sandbox {
     }
 }
 
-/// What every command says first of a project of format 2.
-const EXPERIMENTAL: &str = "warning: project format 2 is experimental: what inka does under it changes \
-                            between releases until the format is complete\n";
-
 /// What one run of `inka eval` gave.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Evaluated {
@@ -215,7 +217,7 @@ impl Evaluated {
             .map(|error| format!("error: {}\n", with_native_separators(error)))
             .collect();
         let errors = errors.concat();
-        assert_eq!(self.stderr, format!("{EXPERIMENTAL}{errors}"));
+        assert_eq!(self.stderr, errors);
         assert_eq!(self.stdout, "");
         assert_eq!(self.code, Some(1));
     }
@@ -295,7 +297,7 @@ fn deleting_a_committed_line_stops_the_evaluation_and_restoring_it_lets_it_run()
     let sandbox = committed();
     let before = sandbox.evaluated();
     assert!(before.completed(), "{before:?}");
-    assert_eq!(before.stderr, EXPERIMENTAL);
+    assert_eq!(before.stderr, "");
     let records = sandbox.records("alice");
     let lines = lines_of(&records);
 
@@ -317,7 +319,7 @@ fn rewriting_a_committed_line_stops_the_evaluation() {
     let records = sandbox.records("alice");
     let mut lines = lines_of(&records);
 
-    // Act: the first line is still a record, of another approval.
+    // Act: the first line is still a record, of another acceptance.
     assert!(lines[0].contains("\"accept\""), "{}", lines[0]);
     lines[0] = lines[0].replace("fiat:leaf", "fiat:other");
     write_lines(&records, &lines);
@@ -392,7 +394,7 @@ fn deleting_a_line_that_is_in_no_commit_does_not_stop_the_evaluation() {
     // Assert
     let evaluated = sandbox.evaluated();
     assert!(evaluated.completed(), "{evaluated:?}");
-    assert_eq!(evaluated.stderr, EXPERIMENTAL);
+    assert_eq!(evaluated.stderr, "");
 }
 
 #[test]
@@ -412,7 +414,7 @@ fn a_line_added_between_committed_lines_does_not_stop_the_evaluation() {
     // Assert
     let evaluated = sandbox.evaluated();
     assert!(evaluated.completed(), "{evaluated:?}");
-    assert_eq!(evaluated.stderr, EXPERIMENTAL);
+    assert_eq!(evaluated.stderr, "");
 }
 
 #[test]
@@ -434,7 +436,7 @@ fn a_record_file_that_is_gone_or_renamed_has_every_line_missing() {
     assert_eq!(evaluated.code, Some(1));
     assert!(
         evaluated.stderr.starts_with(&format!(
-            "{EXPERIMENTAL}error: {}\n",
+            "error: {}\n",
             with_native_separators(&of_head("alice.jsonl", 1))
         )),
         "{}",
@@ -555,7 +557,7 @@ fn every_parent_of_a_merge_is_compared() {
     // Assert
     let evaluated = sandbox.evaluated();
     assert!(evaluated.completed(), "{evaluated:?}");
-    assert_eq!(evaluated.stderr, EXPERIMENTAL);
+    assert_eq!(evaluated.stderr, "");
 }
 
 #[test]
@@ -567,13 +569,13 @@ fn a_repository_without_commits_has_nothing_to_compare_and_one_with_a_single_com
 
     // Act / Assert: the check is made, and holds.
     let unborn = sandbox.evaluated_with(&sandbox.project(), &["--json"]);
-    assert_eq!(unborn.stderr, EXPERIMENTAL);
+    assert_eq!(unborn.stderr, "");
     assert_eq!(history_check(&unborn), Value::from("made"));
 
     // Act / Assert: so it does on the first commit, which has no parent.
     sandbox.commit("the first commit");
     let first = sandbox.evaluated_with(&sandbox.project(), &["--json"]);
-    assert_eq!(first.stderr, EXPERIMENTAL);
+    assert_eq!(first.stderr, "");
     assert_eq!(history_check(&first), Value::from("made"));
 
     // Act / Assert: a line that commit has must be in the working tree.
@@ -610,7 +612,7 @@ fn outside_a_repository_the_check_is_reported_as_not_made_and_the_evaluation_com
     // those of the checked project.
     assert_eq!(
         evaluated.stderr,
-        format!("{EXPERIMENTAL}{NOT_CHECKED}: the project is not in a git repository\n")
+        format!("{NOT_CHECKED}: the project is not in a git repository\n")
     );
     assert_eq!(evaluated.stdout, inside.stdout);
     assert_eq!(evaluated.code, inside.code);
@@ -652,7 +654,7 @@ fn in_a_shallow_clone_the_check_is_not_made_only_when_a_parent_cannot_be_read() 
     // Assert
     assert_eq!(
         evaluated.stderr,
-        format!("{EXPERIMENTAL}{NOT_CHECKED}: a parent commit of HEAD cannot be read\n")
+        format!("{NOT_CHECKED}: a parent commit of HEAD cannot be read\n")
     );
     assert_eq!(evaluated.stdout, full.stdout);
     assert_eq!(evaluated.code, full.code);
@@ -693,7 +695,7 @@ fn without_git_the_check_is_reported_as_not_made_and_the_evaluation_completes() 
     // Assert
     assert_eq!(
         String::from_utf8_lossy(&output.stderr),
-        format!("{EXPERIMENTAL}{NOT_CHECKED}: `git` cannot be run\n")
+        format!("{NOT_CHECKED}: `git` cannot be run\n")
     );
     assert_eq!(String::from_utf8_lossy(&output.stdout), with_git.stdout);
     assert_eq!(output.status.code(), with_git.code);
@@ -720,7 +722,7 @@ fn the_same_commit_evaluates_the_same_twice_and_in_a_separate_clone() {
 
         // Assert: the same bytes on both streams, and the same exit code.
         assert_ne!(first.stdout, "");
-        assert_eq!(first.stderr, EXPERIMENTAL);
+        assert_eq!(first.stderr, "");
         assert_eq!(second, first);
         assert_eq!(third, first);
     }
@@ -764,56 +766,6 @@ fn a_project_at_the_top_of_its_repository_is_checked() {
 }
 
 #[test]
-fn a_project_of_format_1_is_not_checked_and_says_nothing_of_the_history() {
-    // Arrange: a project of format 1 in a repository and the same outside
-    // one, each with a committed record line deleted.
-    let sandbox = Sandbox::new();
-    let fixture = local_fixture("unestablished");
-    let copy = |project: &Path| {
-        for directory in ["argument", "approvals"] {
-            fs::create_dir_all(project.join(directory)).expect("the directory creates");
-        }
-        for file in [
-            "inka.toml",
-            "evidence.json",
-            "argument/main.inka",
-            "approvals/iwata.jsonl",
-            "approvals/sato.jsonl",
-        ] {
-            fs::copy(fixture.join(file), project.join(file)).expect("the file copies");
-        }
-    };
-    let inside = sandbox.project();
-    let outside = sandbox.root().join("plain");
-    copy(&inside);
-    copy(&outside);
-    sandbox.commit("a project of format 1");
-    for project in [&inside, &outside] {
-        let records = project.join("approvals/iwata.jsonl");
-        let lines = lines_of(&records);
-        assert!(lines.len() > 1);
-        write_lines(&records, &lines[..lines.len() - 1]);
-    }
-
-    for arguments in [&[][..], &["--json"][..]] {
-        // Act
-        let checked = sandbox.evaluated_with(&inside, arguments);
-        let plain = sandbox.evaluated_with(&outside, arguments);
-
-        // Assert: the same bytes with a history and without one, and no
-        // word of the check.
-        assert_ne!(checked.stdout, "");
-        assert_eq!(checked, plain);
-        assert!(!checked.stderr.contains("history"), "{}", checked.stderr);
-        assert!(
-            !checked.stdout.contains("history_check"),
-            "{}",
-            checked.stdout
-        );
-    }
-}
-
-#[test]
 fn a_staged_deletion_is_not_looked_at_when_the_working_tree_has_the_line() {
     // Arrange: the deletion of a committed line is staged, and the line is
     // back in the working tree, which the index does not know.
@@ -832,7 +784,7 @@ fn a_staged_deletion_is_not_looked_at_when_the_working_tree_has_the_line() {
     // Act / Assert: the check is made, and nothing is missing.
     assert_eq!(sandbox.evaluated(), before);
     let report = sandbox.evaluated_with(&sandbox.project(), &["--json"]);
-    assert_eq!(report.stderr, EXPERIMENTAL);
+    assert_eq!(report.stderr, "");
     assert_eq!(history_check(&report), Value::from("made"));
 }
 
@@ -870,7 +822,7 @@ fn in_a_clone_that_lacks_the_parent_no_part_of_the_check_is_made() {
     assert!(evaluated.completed(), "{evaluated:?}");
     assert_eq!(
         evaluated.stderr,
-        format!("{EXPERIMENTAL}{NOT_CHECKED}: a parent commit of HEAD cannot be read\n")
+        format!("{NOT_CHECKED}: a parent commit of HEAD cannot be read\n")
     );
     assert_eq!(
         history_check(&sandbox.evaluated_with(&shallow, &["--json"])),
@@ -956,7 +908,7 @@ fn a_head_whose_commit_cannot_be_read_is_not_a_branch_without_commits() {
     // goes on.
     assert_eq!(
         evaluated.stderr,
-        format!("{EXPERIMENTAL}{NOT_CHECKED}: the commit at HEAD cannot be read\n")
+        format!("{NOT_CHECKED}: the commit at HEAD cannot be read\n")
     );
     assert_eq!(evaluated.stdout, before.stdout);
     assert_eq!(
@@ -987,7 +939,7 @@ fn a_records_directory_that_is_a_link_into_another_repository_is_checked_in_the_
     assert_eq!(evaluated.stdout, "");
     assert!(
         evaluated.stderr.starts_with(&format!(
-            "{EXPERIMENTAL}error: {}\nerror: {}\n",
+            "error: {}\nerror: {}\n",
             of_head("alice.jsonl", 1),
             of_head("alice.jsonl", 2)
         )),
@@ -1251,7 +1203,7 @@ fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_wha
         assert_eq!(
             evaluated.stderr,
             format!(
-                "{EXPERIMENTAL}{}{LINE_ENDINGS_HELP}",
+                "{}{LINE_ENDINGS_HELP}",
                 errors_of_line_endings(&committed_views)
             )
         );
@@ -1303,7 +1255,7 @@ fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_wha
         // commit was made.
         let evaluated = sandbox.evaluated_with(&clone, &[]);
         assert!(evaluated.completed(), "{evaluated:?}");
-        assert_eq!(evaluated.stderr, EXPERIMENTAL);
+        assert_eq!(evaluated.stderr, "");
         let with_lf: Vec<(PathBuf, Vec<u8>)> = before
             .iter()
             .map(|(path, content)| (path.clone(), without_crlf(content)))
@@ -1349,7 +1301,7 @@ fn a_converting_clone_without_the_attributes_stops_with_one_error_a_file_and_wha
         );
         let evaluated = sandbox.evaluated_with(&clone, &[]);
         assert!(evaluated.completed(), "{at_the_commit}: {evaluated:?}");
-        assert_eq!(evaluated.stderr, EXPERIMENTAL, "{at_the_commit}");
+        assert_eq!(evaluated.stderr, "", "{at_the_commit}");
     }
 }
 
@@ -1427,7 +1379,7 @@ fn fmt_leaves_a_file_committed_with_crlf_as_it_is_and_gives_the_others_lf() {
     assert_eq!(sandbox.git(&project, &["rev-parse", "HEAD"]), head);
     let evaluated = sandbox.evaluated();
     assert!(evaluated.completed(), "{evaluated:?}");
-    assert_eq!(evaluated.stderr, EXPERIMENTAL);
+    assert_eq!(evaluated.stderr, "");
 
     // Act / Assert: outside a repository every file with CRLF is listed.
     let outside = sandbox.root().join("outside");
@@ -1481,7 +1433,7 @@ fn when_a_line_is_missing_too_nothing_is_said_of_staging_before_it_is_put_back()
     assert_eq!(
         evaluated.stderr,
         format!(
-            "{EXPERIMENTAL}{missing}{}{LINE_ENDINGS_AND_MORE_HELP}",
+            "{missing}{}{LINE_ENDINGS_AND_MORE_HELP}",
             errors_of_line_endings(&committed_views)
         )
     );
@@ -1539,7 +1491,7 @@ fn a_record_file_committed_as_a_symbolic_link_stops_the_evaluation() {
     sandbox.commit("nothing new");
     let evaluated = sandbox.evaluated();
     assert!(evaluated.completed(), "{evaluated:?}");
-    assert_eq!(evaluated.stderr, EXPERIMENTAL);
+    assert_eq!(evaluated.stderr, "");
 }
 
 #[test]
@@ -1623,7 +1575,7 @@ fn a_file_that_cannot_be_read_is_said_of_the_commit_that_has_it() {
     // Act / Assert: there is no parent, and none is named.
     assert_eq!(
         sandbox.evaluated().stderr,
-        format!("{EXPERIMENTAL}{NOT_CHECKED}: the commit at HEAD cannot be read\n")
+        format!("{NOT_CHECKED}: the commit at HEAD cannot be read\n")
     );
 
     // Arrange: two commits, and the record file of the first, which the
@@ -1640,7 +1592,7 @@ fn a_file_that_cannot_be_read_is_said_of_the_commit_that_has_it() {
     // Act / Assert
     assert_eq!(
         sandbox.evaluated().stderr,
-        format!("{EXPERIMENTAL}{NOT_CHECKED}: a parent commit of HEAD cannot be read\n")
+        format!("{NOT_CHECKED}: a parent commit of HEAD cannot be read\n")
     );
 }
 
@@ -1923,34 +1875,6 @@ fn since_is_an_error_in_a_shallow_clone_that_lacks_a_commit_of_the_range() {
 }
 
 #[test]
-fn since_is_refused_on_a_project_of_format_1() {
-    // Arrange
-    let sandbox = Sandbox::new();
-    let project = sandbox.project();
-    fs::create_dir_all(project.join("argument")).expect("the directory creates");
-    for file in ["inka.toml", "evidence.json", "argument/main.inka"] {
-        fs::copy(
-            local_fixture("unestablished").join(file),
-            project.join(file),
-        )
-        .expect("copies");
-    }
-    sandbox.commit("a project of format 1");
-
-    // Act
-    let evaluated = sandbox.evaluated_with(&project, &["--since", "HEAD"]);
-
-    // Assert
-    assert_eq!(
-        evaluated.stderr,
-        "error: a project of format 1 has no records to check against the history: `--since` is \
-         for a project of format 2\n"
-    );
-    assert_eq!(evaluated.stdout, "");
-    assert_eq!(evaluated.code, Some(1));
-}
-
-#[test]
 fn since_reads_the_projects_repository_whatever_the_environment_names() {
     // Arrange: a line removed in a middle commit, and another repository,
     // without a commit, which the environment names.
@@ -2178,4 +2102,408 @@ fn since_names_the_commit_of_the_range_whose_file_cannot_be_read() {
              cannot be read"
         ),
     );
+}
+
+// --- The records a key signed, with `--signed-by` -----------------------------
+
+/// The SHA-256 fingerprint of the test device key `device`, as a record's
+/// `key_id` holds it.
+fn fingerprint(device: u8) -> String {
+    test_issuer::device_key(device)
+        .public_key()
+        .fingerprint(ssh_key::HashAlg::Sha256)
+        .to_string()
+}
+
+impl Sandbox {
+    /// The line of an accept of `id` by `approver` at `timestamp`, signed
+    /// with the test device key `device` under a certificate of the test
+    /// issuer. Made from the accept `inka review` writes for another
+    /// approver, whose file is then removed.
+    fn signed_accept(&self, approver: &str, id: &str, timestamp: &str, device: u8) -> String {
+        self.accept(&self.project(), "scratch", id);
+        let scratch = self.records("scratch");
+        let written = lines_of(&scratch).pop().expect("the accept is written");
+        fs::remove_file(&scratch).expect("the file is removed");
+        let written = Record::from_line(&written).expect("the accept reads");
+        let signed = test_issuer::signed(
+            RecordFields {
+                target: written.target().clone(),
+                view_hash: written.view_hash(),
+                side: written.side(),
+                label: written.label(),
+                comment: written.comment().map(str::to_owned),
+                re: written.re(),
+                ancestors: written.ancestors().to_vec(),
+                tags: written.tags().to_vec(),
+                approver: approver.to_owned(),
+                timestamp: timestamp.parse().expect("a timestamp"),
+                phase: written.phase().to_owned(),
+                until: written.until().map(str::to_owned),
+                policy_hash: written.policy_hash().map(str::to_owned),
+                frontend: written.frontend(),
+                signature: None,
+            },
+            "1001",
+            device,
+        );
+        serde_json::to_string(&signed).expect("JSON")
+    }
+
+    /// Appends `lines` to the records of `approver`.
+    fn append(&self, approver: &str, lines: &[String]) {
+        let records = self.records(approver);
+        let mut all = if records.exists() {
+            lines_of(&records)
+        } else {
+            Vec::new()
+        };
+        all.extend_from_slice(lines);
+        write_lines(&records, &all);
+    }
+
+    /// `inka eval --signed-by` of the project at `project` for the key of
+    /// the test device key `device`, with `arguments`.
+    fn signed_by(&self, project: &Path, device: u8, arguments: &[&str]) -> Evaluated {
+        let key = fingerprint(device);
+        let mut all = vec!["--signed-by", key.as_str()];
+        all.extend_from_slice(arguments);
+        self.evaluated_with(project, &all)
+    }
+}
+
+/// A repository whose records the key of device 1 signed three of: two in
+/// two commits after the first, one in the working tree alone. The key of
+/// device 2 signed another, and `alice`'s records are not signed. Returns the
+/// two commits.
+fn signed_records() -> (Sandbox, String, String) {
+    let sandbox = committed();
+    let first = sandbox.signed_accept("iwata", "root", "2026-12-08T10:02:11Z", 1);
+    let other = sandbox.signed_accept("noda", "leaf", "2026-12-07T00:00:00Z", 2);
+    sandbox.append("iwata", &[first]);
+    sandbox.append("noda", &[other]);
+    let added = sandbox.commit("two signed records");
+    // Signed before the one above, and added after it.
+    let earlier = sandbox.signed_accept("iwata", "leaf", "2026-12-07T08:30:00Z", 1);
+    sandbox.append("iwata", &[earlier]);
+    let later = sandbox.commit("one more signed record");
+    let pending = sandbox.signed_accept("iwata", "other", "2026-12-12T09:15:40Z", 1);
+    sandbox.append("iwata", &[pending]);
+    (sandbox, added, later)
+}
+
+#[test]
+fn signed_by_lists_the_records_of_the_key_alone_each_with_the_commit_that_added_it() {
+    // Arrange
+    let (sandbox, added, later) = signed_records();
+
+    // Act
+    let listed = sandbox.signed_by(&sandbox.project(), 1, &[]);
+
+    // Assert: in the order of their timestamps; the line in the working tree
+    // alone is not committed.
+    let file = with_native_separators("records/iwata.jsonl");
+    assert_eq!(
+        listed,
+        Evaluated {
+            code: Some(0),
+            stdout: format!(
+                "3 records signed by {key}\n\
+                 \x20 2026-12-07T08:30:00Z  accept  fiat:leaf       {later:<13}  {file}:2\n\
+                 \x20 2026-12-08T10:02:11Z  accept  objective:root  {added:<13}  {file}:1\n\
+                 \x20 2026-12-12T09:15:40Z  accept  fiat:other      not committed  {file}:3\n",
+                key = fingerprint(1),
+            ),
+            stderr: String::new(),
+        }
+    );
+
+    // Act / Assert: the other key's record alone.
+    let other = sandbox.signed_by(&sandbox.project(), 2, &[]);
+    assert_eq!(
+        other.stdout,
+        format!(
+            "1 record signed by {}\n  2026-12-07T00:00:00Z  accept  fiat:leaf  {added}  {}:1\n",
+            fingerprint(2),
+            with_native_separators("records/noda.jsonl"),
+        )
+    );
+}
+
+#[test]
+fn signed_by_gives_the_same_items_as_json() {
+    // Arrange
+    let (sandbox, added, later) = signed_records();
+
+    // Act
+    let listed = sandbox.signed_by(&sandbox.project(), 1, &["--json"]);
+
+    // Assert
+    assert_eq!(listed.code, Some(0));
+    let file = with_native_separators("records/iwata.jsonl");
+    let json: Value = serde_json::from_str(&listed.stdout).expect("the list is JSON");
+    assert_eq!(
+        json,
+        serde_json::json!([
+            {
+                "timestamp": "2026-12-07T08:30:00Z",
+                "label": "accept",
+                "target": "fiat:leaf",
+                "commit": later,
+                "commit_status": "committed",
+                "file": file,
+                "line": 2
+            },
+            {
+                "timestamp": "2026-12-08T10:02:11Z",
+                "label": "accept",
+                "target": "objective:root",
+                "commit": added,
+                "commit_status": "committed",
+                "file": file,
+                "line": 1
+            },
+            {
+                "timestamp": "2026-12-12T09:15:40Z",
+                "label": "accept",
+                "target": "fiat:other",
+                "commit": null,
+                "commit_status": "not committed",
+                "file": file,
+                "line": 3
+            }
+        ])
+    );
+}
+
+#[test]
+fn signed_by_a_key_that_signed_nothing_lists_none() {
+    // Arrange
+    let (sandbox, _, _) = signed_records();
+
+    // Act / Assert
+    assert_eq!(
+        sandbox.signed_by(&sandbox.project(), 3, &[]),
+        Evaluated {
+            code: Some(0),
+            stdout: format!("0 records signed by {}\n", fingerprint(3)),
+            stderr: String::new(),
+        }
+    );
+    assert_eq!(
+        sandbox.signed_by(&sandbox.project(), 3, &["--json"]).stdout,
+        "[]\n"
+    );
+}
+
+#[test]
+fn signed_by_takes_a_fingerprint_alone_and_not_with_since_or_tag() {
+    // Arrange
+    let (sandbox, _, _) = signed_records();
+
+    // Act / Assert: usage errors, and nothing listed.
+    for arguments in [
+        &["--signed-by", "nThbg6kXUpJWGl7E1IGOCspRomTxdCARLviKw6E5SY8"][..],
+        &["--signed-by", "iwata"][..],
+    ] {
+        let refused = sandbox.evaluated_with(&sandbox.project(), arguments);
+        assert_eq!(refused.code, Some(2), "{refused:?}");
+        assert_eq!(refused.stdout, "");
+    }
+    for arguments in [&["--since", "HEAD~1"][..], &["--tag", "mass"][..]] {
+        let refused = sandbox.signed_by(&sandbox.project(), 1, arguments);
+        assert_eq!(refused.code, Some(2), "{refused:?}");
+        assert_eq!(refused.stdout, "");
+    }
+}
+
+const COMMITS_NOT_READ: &str =
+    "warning: the commits that added the records were not read from the history";
+
+/// The list of the key of device 1 with every commit unknown.
+fn listed_unknown() -> String {
+    let file = with_native_separators("records/iwata.jsonl");
+    format!(
+        "3 records signed by {}\n\
+         \x20 2026-12-07T08:30:00Z  accept  fiat:leaf       unknown  {file}:2\n\
+         \x20 2026-12-08T10:02:11Z  accept  objective:root  unknown  {file}:1\n\
+         \x20 2026-12-12T09:15:40Z  accept  fiat:other      unknown  {file}:3\n",
+        fingerprint(1)
+    )
+}
+
+#[test]
+fn signed_by_says_unknown_and_why_when_the_history_cannot_be_read() {
+    // Arrange: the same records outside a repository.
+    let (sandbox, _, _) = signed_records();
+    let outside = sandbox.root().join("plain");
+    write_project(&outside);
+    fs::create_dir(outside.join("records")).expect("the directory creates");
+    fs::copy(
+        sandbox.records("iwata"),
+        outside.join("records/iwata.jsonl"),
+    )
+    .expect("copies");
+
+    // Act
+    let listed = sandbox.signed_by(&outside, 1, &[]);
+
+    // Assert
+    assert_eq!(
+        listed,
+        Evaluated {
+            code: Some(0),
+            stdout: listed_unknown(),
+            stderr: format!("{COMMITS_NOT_READ}: the project is not in a git repository\n"),
+        }
+    );
+    let json: Value = serde_json::from_str(&sandbox.signed_by(&outside, 1, &["--json"]).stdout)
+        .expect("the list is JSON");
+    assert_eq!(json[0]["commit"], Value::Null);
+    assert_eq!(json[0]["commit_status"], "unknown");
+
+    // Act / Assert: without `git`.
+    let output = sandbox
+        .inka(&sandbox.project())
+        .env("PATH", sandbox.root().join("no-git"))
+        .args(["eval", ".", "--signed-by", &fingerprint(1)])
+        .output()
+        .expect("inka runs");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), listed_unknown());
+    assert_eq!(
+        String::from_utf8_lossy(&output.stderr),
+        format!("{COMMITS_NOT_READ}: `git` cannot be run\n")
+    );
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[test]
+fn signed_by_in_a_shallow_clone_says_unknown_unless_the_commits_are_there() {
+    // Arrange: the records committed, in a full clone and in one of depth 1.
+    let (sandbox, added, later) = signed_records();
+    sandbox.commit("the last signed record");
+    let clone = |depth: Option<&str>, name: &str| {
+        let template = format!("--template={}", sandbox.root().join("template").display());
+        let mut arguments = vec!["clone", "--quiet", "--no-local", template.as_str()];
+        if let Some(depth) = depth {
+            arguments.extend(["--depth", depth]);
+        }
+        arguments.extend(["repo", name]);
+        sandbox.git(&sandbox.root(), &arguments);
+        sandbox.root().join(name).join("argued")
+    };
+
+    // Act: HEAD's parent is not in the shallow clone, and HEAD would seem to
+    // have added every line.
+    let shallow = sandbox.signed_by(&clone(Some("1"), "shallow"), 1, &[]);
+
+    // Assert
+    assert_eq!(shallow.code, Some(0));
+    assert_eq!(
+        shallow.stderr,
+        format!("{COMMITS_NOT_READ}: an earlier commit of the history cannot be read\n")
+    );
+    assert!(shallow.stdout.contains("  unknown  "), "{}", shallow.stdout);
+    assert!(!shallow.stdout.contains(&added), "{}", shallow.stdout);
+
+    // Act / Assert: a full clone names the commits.
+    let full = sandbox.signed_by(&clone(None, "full"), 1, &[]);
+    assert_eq!(full.stderr, "");
+    assert!(
+        full.stdout.contains(&format!("  {added}  ")),
+        "{}",
+        full.stdout
+    );
+    assert!(
+        full.stdout.contains(&format!("  {later}  ")),
+        "{}",
+        full.stdout
+    );
+}
+
+#[test]
+fn signed_by_names_the_commits_whatever_textconv_driver_the_repository_configures() {
+    // Arrange: a driver that shows every record file in capitals, which
+    // `git blame` would compare in place of the lines themselves.
+    let (sandbox, added, later) = signed_records();
+    let without = sandbox.signed_by(&sandbox.project(), 1, &[]);
+    fs::write(
+        sandbox.repo().join(".gitattributes"),
+        "*.jsonl diff=upper\n",
+    )
+    .expect("the attributes write");
+    sandbox.git(
+        &sandbox.repo(),
+        &["config", "diff.upper.textconv", "tr a-z A-Z"],
+    );
+
+    // Act
+    let listed = sandbox.signed_by(&sandbox.project(), 1, &[]);
+
+    // Assert: the commits are named as without the driver.
+    assert_eq!(listed, without);
+    assert!(
+        listed.stdout.contains(&format!("  {added}  ")),
+        "{}",
+        listed.stdout
+    );
+    assert!(
+        listed.stdout.contains(&format!("  {later}  ")),
+        "{}",
+        listed.stdout
+    );
+}
+
+/// Asserts that `inka eval --signed-by` of the key of device 1 stopped with
+/// exit code 1, listed nothing, and said `diagnostic`.
+fn refused_listing(sandbox: &Sandbox, diagnostic: &str) {
+    let refused = sandbox.signed_by(&sandbox.project(), 1, &[]);
+    assert_eq!(refused.code, Some(1), "{refused:?}");
+    assert_eq!(refused.stdout, "", "{refused:?}");
+    assert!(
+        refused.stderr.contains(&with_native_separators(diagnostic)),
+        "{refused:?}"
+    );
+}
+
+#[test]
+fn signed_by_lists_nothing_for_a_project_that_is_refused() {
+    // Arrange: a manifest that names format 1.
+    let (sandbox, _, _) = signed_records();
+    let manifest = sandbox.project().join("inka.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest reads");
+    fs::write(&manifest, text.replace("format = 2", "format = 1")).expect("the manifest writes");
+
+    // Act / Assert
+    refused_listing(&sandbox, "format 1 is no longer read");
+}
+
+#[test]
+fn signed_by_lists_nothing_when_a_record_of_another_key_does_not_verify() {
+    // Arrange: the record of the key of device 2 changed after it was
+    // signed. The key asked for did not sign it.
+    let (sandbox, _, _) = signed_records();
+    let records = sandbox.records("noda");
+    let changed: Vec<String> = lines_of(&records)
+        .iter()
+        .map(|line| line.replace("2026-12-07T00:00:00Z", "2026-12-07T00:00:01Z"))
+        .collect();
+    write_lines(&records, &changed);
+
+    // Act / Assert: the store does not load, whichever key signed the line.
+    refused_listing(
+        &sandbox,
+        "records/noda.jsonl:1: the signature of the record does not verify",
+    );
+}
+
+#[test]
+fn signed_by_lists_nothing_when_a_line_of_the_store_is_malformed() {
+    // Arrange: a line that is no record, in a file the key asked for has no
+    // record in.
+    let (sandbox, _, _) = signed_records();
+    sandbox.append("noda", &["not a record".to_owned()]);
+
+    // Act / Assert
+    refused_listing(&sandbox, "records/noda.jsonl:2");
 }

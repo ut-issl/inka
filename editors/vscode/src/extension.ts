@@ -1,6 +1,6 @@
 // The client half is deliberately thin: launch the server, hand it every
 // inka document, and forward watched-file events for the non-inka inputs a
-// project reads (manifest, values, evidence, approvals) so diagnostics
+// project reads (manifest, values, evidence, records) so diagnostics
 // follow disk changes too.
 //
 // The server is found in this order: the `inka.serverPath` setting when it
@@ -24,7 +24,7 @@ let client: LanguageClient | undefined;
 
 export function activate(context: ExtensionContext): void {
   // The inputs a project reads besides .inka sources: the manifest and
-  // values (*.toml), approvals (*.jsonl), and delivered evidence. Evidence
+  // values (*.toml), records (*.jsonl), and delivered evidence. Evidence
   // JSON is only watched under an evidence/ directory — a bare **/*.json
   // would forward every build artifact under target/ to the server.
   const watchers = [

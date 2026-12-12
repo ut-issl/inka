@@ -216,8 +216,6 @@ impl Printer {
         self.line(0, &header);
 
         self.description(common, values);
-        // Written `supporters:` whichever name the source used: `children:`
-        // is the earlier name, and formatting is what moves a file off it.
         if let Some(supporters) = &body.supporters {
             self.list("supporters", supporters);
         }

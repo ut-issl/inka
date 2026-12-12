@@ -4,9 +4,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use inka_core::approvals::{self, APPROVALS_DIR};
 use inka_core::argument::load_argument;
 use inka_core::eval::evaluate;
+use inka_core::identity::Issuers;
+use inka_core::records;
 use inka_core::review::{QueueState, derive_queue};
 use inka_core::wire::{Page, ReviewGroup, Snapshot, Status, page};
 
@@ -15,8 +16,58 @@ use common::fixture_dir;
 
 const FIXTURES: [&str; 2] = ["aocs", "dogfood"];
 
+/// The words for who made a judgement and where, as the front ends are tested
+/// on them: the Web UI builds the same words in TypeScript
+/// (`web/src/model/wording.test.ts`), and `inka review` lists them
+/// (`crate/inka-cli/src/review.rs`), from this one file.
+fn wording() -> serde_json::Value {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../web/fixtures/wording.json");
+    serde_json::from_str(&fs::read_to_string(&path).expect("the wording fixture reads"))
+        .expect("the wording fixture is JSON")
+}
+
+#[test]
+fn who_and_where_are_worded_as_the_front_ends_are_tested_on() {
+    use inka_core::eval::BlameReason;
+    use inka_core::judge::{self, Judge};
+
+    // Arrange
+    let wording = wording();
+    let cases = wording["judges"].as_array().expect("judges");
+    let judges: Vec<Judge> = cases
+        .iter()
+        .map(|case| serde_json::from_value(case["judge"].clone()).expect("a judge"))
+        .collect();
+
+    // Act & Assert: each judge, and all of them in one line. The two that
+    // share a display name are told apart by the reviewer name beside it.
+    for (case, judge) in cases.iter().zip(&judges) {
+        assert_eq!(judge.to_string(), case["text"], "{case}");
+    }
+    assert_eq!(judges[0].display_name, judges[1].display_name);
+    assert_ne!(judges[0].to_string(), judges[1].to_string());
+    assert_eq!(judge::list(&judges), wording["list"]);
+    // In the reasons `inka eval` gives, and the code lens repeats.
+    assert_eq!(
+        BlameReason::ChangedSinceAccepted { by: judges.clone() }.to_string(),
+        wording["blame"]["changed_since_accepted"]
+    );
+    assert_eq!(
+        BlameReason::OnHold {
+            by: judges[2].clone(),
+            comment: "not given".to_owned(),
+            target: "fiat:leaf".to_owned(),
+        }
+        .to_string(),
+        wording["blame"]["on_hold"]
+    );
+    // And a person alone, as a session that records is named.
+    assert_eq!(judges[0].person(), wording["recording_as"]["signed"]);
+    assert_eq!(judges[2].person(), wording["recording_as"]["unsigned"]);
+}
+
 fn snapshot(name: &str) -> Snapshot {
-    match page(&fixture_dir(name), None) {
+    match page(&fixture_dir(name), None, Issuers::shipped()) {
         Page::Argument(snapshot) => snapshot,
         Page::Rejected(rejection) => panic!("fixture `{name}` should present: {rejection:?}"),
     }
@@ -39,8 +90,9 @@ fn the_front_end_fixtures_are_the_pages_of_the_fixture_projects() {
         let path = fixture_file(name);
 
         // Act
-        let mut fresh = serde_json::to_string_pretty(&page(&fixture_dir(name), None))
-            .expect("a page serializes");
+        let mut fresh =
+            serde_json::to_string_pretty(&page(&fixture_dir(name), None, Issuers::shipped()))
+                .expect("a page serializes");
         fresh.push('\n');
 
         // Assert
@@ -73,7 +125,13 @@ fn statuses_agree_with_eval() {
         // Arrange
         let dir = fixture_dir(name);
         let argument = load_argument(&dir).expect("the fixture loads");
-        let records = approvals::load_dir(&dir.join(APPROVALS_DIR)).expect("the records load");
+        let format = argument.view.format;
+        let records = records::load(
+            &records::store_dir(&dir, format),
+            format,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the records load");
         let evaluation = evaluate(
             &argument.view,
             &argument.manifest.phases,
@@ -116,7 +174,7 @@ fn statuses_agree_with_eval() {
 #[test]
 fn the_queue_agrees_with_review() {
     // Without a reviewer, and for one who has recorded nothing and so is
-    // offered every target the others approved.
+    // offered every target the others accepted.
     let cases = FIXTURES
         .into_iter()
         .flat_map(|name| [(name, None), (name, Some("a newcomer"))]);
@@ -124,7 +182,13 @@ fn the_queue_agrees_with_review() {
         // Arrange
         let dir = fixture_dir(name);
         let argument = load_argument(&dir).expect("the fixture loads");
-        let records = approvals::load_dir(&dir.join(APPROVALS_DIR)).expect("the records load");
+        let format = argument.view.format;
+        let records = records::load(
+            &records::store_dir(&dir, format),
+            format,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the records load");
         let queue = derive_queue(
             &argument.view,
             &argument.manifest.phases,
@@ -143,7 +207,7 @@ fn the_queue_agrees_with_review() {
         };
 
         // Act
-        let snapshot = match page(&dir, reviewer) {
+        let snapshot = match page(&dir, reviewer, Issuers::shipped()) {
             Page::Argument(snapshot) => snapshot,
             Page::Rejected(rejection) => panic!("fixture `{name}` should present: {rejection:?}"),
         };
@@ -153,12 +217,13 @@ fn the_queue_agrees_with_review() {
         assert_eq!(snapshot.queue.walk, of(QueueState::takes_decision));
         for group in &snapshot.queue.groups {
             let expected: Vec<&str> = match group.state {
-                ReviewGroup::Unapproved => of(|state| matches!(state, QueueState::Missing)),
-                ReviewGroup::Stale => of(|state| matches!(state, QueueState::Stale { .. })),
-                ReviewGroup::ApprovedByOthers => {
-                    of(|state| matches!(state, QueueState::ApprovedByOthers { .. }))
+                ReviewGroup::NotAccepted => of(|state| matches!(state, QueueState::NotAccepted)),
+                ReviewGroup::ChangedSinceAccepted => {
+                    of(|state| matches!(state, QueueState::ChangedSinceAccepted { .. }))
                 }
-                ReviewGroup::Declined => of(|state| matches!(state, QueueState::Declined { .. })),
+                ReviewGroup::AcceptedByOthers => {
+                    of(|state| matches!(state, QueueState::AcceptedByOthers { .. }))
+                }
                 ReviewGroup::OnHold => of(|state| matches!(state, QueueState::OnHold { .. })),
                 ReviewGroup::Blocked => queue.blocked.iter().map(|item| item.id.as_str()).collect(),
             };

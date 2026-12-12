@@ -2,7 +2,7 @@
 //!
 //! Each test mirrors a row of the evaluation-example table in
 //! `docs/en/design/test-evidence.md`: a bind is established only when a
-//! valid approval and all-required-pass evidence exist together, approval
+//! valid acceptance and all-required-pass evidence exist together, acceptance
 //! staleness and evidence failure are independent causes, and a reference
 //! without imported evidence is the per-bind missing-evidence outcome.
 
@@ -11,9 +11,12 @@ use std::path::PathBuf;
 
 use inka_core::eval::{BlameReason, Evaluation, evaluate};
 use inka_core::evidence::{self, EvidenceSet};
+use inka_core::graph::Side;
 use inka_core::hash::LocalView;
 use inka_core::manifest::PhasesSection;
-use inka_core::record::{Record, RecordFields, Target};
+use inka_core::record::Target;
+use inka_core::record::v2::{Frontend, Label, Record, RecordFields};
+use inka_core::records::Records;
 use inka_core::view::{ArgumentView, Evidence, EvidenceKind, Mode, NodeComments, ViewNode};
 
 /// The bind under test and its contract fixtures.
@@ -82,14 +85,14 @@ fn bind_view() -> ArgumentView {
         deadline: None,
         children: Vec::new(),
         defeaters: Vec::new(),
-        side: None,
+        side: Some(Side::Pro),
         comments: NodeComments::default(),
     };
     ArgumentView {
         nodes: vec![node],
         edges: Vec::new(),
         roots: Vec::new(),
-        format: inka_core::manifest::Format::V1,
+        format: inka_core::manifest::Format::V2,
     }
 }
 
@@ -100,29 +103,39 @@ fn phases() -> PhasesSection {
     }
 }
 
-/// An approval bound to the interface of `body` + `cases`, the way a human
-/// approves the reviewed contract.
-fn approval_for(body: &str, cases: &[&str]) -> Record {
+/// An acceptance bound to the interface of `body` + `cases`, the way a human
+/// accepts the reviewed contract.
+fn acceptance_for(body: &str, cases: &[&str]) -> Record {
     let interface = evidence::interface_hash(TEST_ID, body, cases);
     let view_hash = LocalView::bind(DESCRIPTION, None, interface).view_hash();
-    Record::approve(
-        RecordFields {
-            target: Target::new(Mode::Bind, BIND_ID).expect("a valid target"),
-            view_hash,
-            approver: "iwata".to_owned(),
-            key_id: "iwata-2026".to_owned(),
-            timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
-            phase: "M1".to_owned(),
-            until: None,
-            policy_hash: None,
-        },
-        None,
-    )
+    Record::new(RecordFields {
+        target: Target::new(Mode::Bind, BIND_ID).expect("a valid target"),
+        view_hash,
+        side: Side::Pro,
+        label: Label::Accept,
+        comment: None,
+        re: None,
+        ancestors: Vec::new(),
+        tags: Vec::new(),
+        approver: "iwata".to_owned(),
+        timestamp: "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
+        phase: "M1".to_owned(),
+        until: None,
+        policy_hash: None,
+        frontend: Frontend::Review,
+        signature: None,
+    })
     .expect("a valid record")
 }
 
 fn run(records: &[Record], evidence: &EvidenceSet) -> Evaluation {
-    evaluate(&bind_view(), &phases(), records, evidence).expect("evaluation runs")
+    evaluate(
+        &bind_view(),
+        &phases(),
+        &Records::V2(records.to_vec()),
+        evidence,
+    )
+    .expect("evaluation runs")
 }
 
 fn bind_reasons(evaluation: &Evaluation) -> Vec<BlameReason> {
@@ -144,8 +157,8 @@ fn bind_established(evaluation: &Evaluation) -> bool {
 }
 
 #[test]
-fn matching_approval_and_all_required_passes_establish_the_bind() {
-    // Table row: contract body A, matching approval, all required pass.
+fn matching_acceptance_and_all_required_passes_establish_the_bind() {
+    // Table row: contract body A, matching acceptance, all required pass.
     let scratch = Scratch::new("established");
     let evidence = scratch.evidence(
         BODY_A,
@@ -154,7 +167,7 @@ fn matching_approval_and_all_required_passes_establish_the_bind() {
             r#"{"case": "n=2", "outcome": "pass"}"#,
         ],
     );
-    let records = [approval_for(BODY_A, &["n=1", "n=2"])];
+    let records = [acceptance_for(BODY_A, &["n=1", "n=2"])];
 
     let evaluation = run(&records, &evidence);
 
@@ -163,8 +176,8 @@ fn matching_approval_and_all_required_passes_establish_the_bind() {
 }
 
 #[test]
-fn a_failing_required_execution_blames_the_evidence_not_the_approval() {
-    // Table rows: matching approval + required fail; approval stays valid.
+fn a_failing_required_execution_blames_the_evidence_not_the_acceptance() {
+    // Table rows: matching acceptance + required fail; acceptance stays valid.
     let scratch = Scratch::new("failed");
     let evidence = scratch.evidence(
         BODY_A,
@@ -173,7 +186,7 @@ fn a_failing_required_execution_blames_the_evidence_not_the_approval() {
             r#"{"case": "n=2", "outcome": "fail"}"#,
         ],
     );
-    let records = [approval_for(BODY_A, &["n=1", "n=2"])];
+    let records = [acceptance_for(BODY_A, &["n=1", "n=2"])];
 
     let evaluation = run(&records, &evidence);
 
@@ -199,7 +212,7 @@ fn skipped_cancelled_and_missing_results_blame_incomplete_evidence() {
             r#"{"case": "c"}"#,
         ],
     );
-    let records = [approval_for(BODY_A, &["a", "b", "c"])];
+    let records = [acceptance_for(BODY_A, &["a", "b", "c"])];
 
     let evaluation = run(&records, &evidence);
 
@@ -213,40 +226,40 @@ fn skipped_cancelled_and_missing_results_blame_incomplete_evidence() {
 }
 
 #[test]
-fn passing_evidence_without_approval_blames_the_missing_approval_only() {
-    // Table row: passing evidence, no approval.
+fn passing_evidence_without_acceptance_blames_the_missing_acceptance_only() {
+    // Table row: passing evidence, no acceptance.
     let scratch = Scratch::new("no-approval");
     let evidence = scratch.evidence(BODY_A, &[r#"{"case": "default", "outcome": "pass"}"#]);
 
     let evaluation = run(&[], &evidence);
 
     assert!(!bind_established(&evaluation));
-    assert_eq!(bind_reasons(&evaluation), [BlameReason::MissingApproval]);
+    assert_eq!(bind_reasons(&evaluation), [BlameReason::MissingAcceptance]);
 }
 
 #[test]
-fn an_approval_of_the_old_body_is_stale_even_when_the_new_run_passes() {
-    // Table row: body B imported; only A was approved.
+fn an_acceptance_of_the_old_body_is_stale_even_when_the_new_run_passes() {
+    // Table row: body B imported; only A was accepted.
     let scratch = Scratch::new("stale-body");
     let evidence = scratch.evidence(BODY_B, &[r#"{"case": "default", "outcome": "pass"}"#]);
-    let records = [approval_for(BODY_A, &["default"])];
+    let records = [acceptance_for(BODY_A, &["default"])];
 
     let evaluation = run(&records, &evidence);
 
     assert!(!bind_established(&evaluation));
     assert_eq!(
         bind_reasons(&evaluation),
-        [BlameReason::StaleApproval {
-            approvers: vec!["iwata".to_owned()]
+        [BlameReason::ChangedSinceAccepted {
+            by: vec![unsigned("iwata")]
         }],
         "a stale approval must not read as a test failure"
     );
 }
 
 #[test]
-fn changing_the_required_case_set_stales_the_approval() {
+fn changing_the_required_case_set_stales_the_acceptance() {
     // The required set is part of the interface: silently adding a case (or
-    // dropping a failing one) demands reapproval even with the same body.
+    // dropping a failing one) demands reacceptance even with the same body.
     let scratch = Scratch::new("stale-cases");
     let evidence = scratch.evidence(
         BODY_A,
@@ -255,26 +268,26 @@ fn changing_the_required_case_set_stales_the_approval() {
             r#"{"case": "n=2", "outcome": "pass"}"#,
         ],
     );
-    let records = [approval_for(BODY_A, &["n=1"])];
+    let records = [acceptance_for(BODY_A, &["n=1"])];
 
     let evaluation = run(&records, &evidence);
 
     assert!(!bind_established(&evaluation));
     assert_eq!(
         bind_reasons(&evaluation),
-        [BlameReason::StaleApproval {
-            approvers: vec!["iwata".to_owned()]
+        [BlameReason::ChangedSinceAccepted {
+            by: vec![unsigned("iwata")]
         }]
     );
 }
 
 #[test]
-fn a_new_failing_run_keeps_the_approval_valid_and_reports_both_causes_independently() {
-    // Table row: same body A, new failing execution — approval stays valid,
+fn a_new_failing_run_keeps_the_acceptance_valid_and_reports_both_causes_independently() {
+    // Table row: same body A, new failing execution — acceptance stays valid,
     // and only the evidence cause is reported.
     let scratch = Scratch::new("fail-after-approve");
     let evidence = scratch.evidence(BODY_A, &[r#"{"case": "default", "outcome": "fail"}"#]);
-    let records = [approval_for(BODY_A, &["default"])];
+    let records = [acceptance_for(BODY_A, &["default"])];
 
     let evaluation = run(&records, &evidence);
 
@@ -369,17 +382,22 @@ fn a_veriq_bind_stays_unevaluated() {
         target: "aocs.verify_detumble".to_owned(),
     });
 
-    let evaluation =
-        evaluate(&view, &phases(), &[], &EvidenceSet::default()).expect("evaluation runs");
+    let evaluation = evaluate(
+        &view,
+        &phases(),
+        &Records::V2(Vec::new()),
+        &EvidenceSet::default(),
+    )
+    .expect("evaluation runs");
 
     assert!(!bind_established(&evaluation));
     assert_eq!(bind_reasons(&evaluation), [BlameReason::VeriqNotEvaluated]);
 }
 
 #[test]
-fn the_same_body_under_a_different_test_id_stales_the_approval() {
+fn the_same_body_under_a_different_test_id_stales_the_acceptance() {
     // Table row: same body under a different selected test-id — the identity
-    // is part of the interface, so re-pointing the bind demands reapproval.
+    // is part of the interface, so re-pointing the bind demands reacceptance.
     let scratch = Scratch::new("different-id");
     let renamed = "inka/tests/hash_props.rs::renamed";
     let evidence = scratch.evidence_for(
@@ -392,15 +410,25 @@ fn the_same_body_under_a_different_test_id_stales_the_approval() {
         kind: EvidenceKind::Test,
         target: renamed.to_owned(),
     });
-    let records = [approval_for(BODY_A, &["default"])];
+    let records = [acceptance_for(BODY_A, &["default"])];
 
-    let evaluation = evaluate(&view, &phases(), &records, &evidence).expect("evaluation runs");
+    let evaluation = evaluate(&view, &phases(), &Records::V2(records.to_vec()), &evidence)
+        .expect("evaluation runs");
 
     assert!(!bind_established(&evaluation));
     assert_eq!(
         bind_reasons(&evaluation),
-        [BlameReason::StaleApproval {
-            approvers: vec!["iwata".to_owned()]
+        [BlameReason::ChangedSinceAccepted {
+            by: vec![unsigned("iwata")]
         }]
     );
+}
+
+/// An unsigned judge, as the records of these tests are made.
+fn unsigned(reviewer: &str) -> inka_core::judge::Judge {
+    inka_core::judge::Judge {
+        reviewer: reviewer.to_owned(),
+        display_name: None,
+        frontend: Frontend::Review,
+    }
 }

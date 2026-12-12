@@ -33,7 +33,7 @@ use lsp_types::{
 };
 
 use inka_core::lexer::{Lexer, Token, TokenKind};
-use inka_core::manifest::{Format, Manifest, parse_manifest, require_running_version};
+use inka_core::manifest::{Manifest, parse_manifest, require_running_version};
 use inka_core::normalize;
 use inka_core::source::{FileId, SourceFile, SourceMap};
 use inka_core::storage::ReadText;
@@ -76,7 +76,7 @@ pub fn complete(
 
     let candidates = match context {
         Context::Keyword => keywords(),
-        Context::Property { mode, present } => property_names(mode, &present, format(root, reader)),
+        Context::Property { mode, present } => property_names(mode, &present),
         Context::Entry { own, listed } => entries(
             &inventory(root, path, file, offset, reader),
             own.as_deref(),
@@ -149,12 +149,11 @@ fn keywords() -> Vec<Candidate> {
         .collect()
 }
 
-/// The properties `mode` allows in a project of `format` that `present` does
-/// not rule out, each inserted with its colon.
-fn property_names(mode: Mode, present: &[String], format: Format) -> Vec<Candidate> {
+/// The properties `mode` allows that `present` does not rule out, each
+/// inserted with its colon.
+fn property_names(mode: Mode, present: &[String]) -> Vec<Candidate> {
     properties(mode)
         .iter()
-        .filter(|property| property.name != DEFEATERS.name || format.has_defeaters())
         .enumerate()
         .filter(|(_, property)| {
             !property
@@ -294,12 +293,10 @@ struct Property {
     excluded_by: &'static [&'static str],
 }
 
-/// `children` is the earlier name of `supporters`: it is not offered, and a
-/// block that has it has its supporters.
 const SUPPORTERS: Property = Property {
     name: "supporters",
     detail: "the nodes this one is discharged by",
-    excluded_by: &["supporters", "children"],
+    excluded_by: &["supporters"],
 };
 const DEFEATERS: Property = Property {
     name: "defeaters",
@@ -578,7 +575,7 @@ impl Body {
 /// Whether a property takes a list of block ids: `supporters:`, under either
 /// of its names, and `defeaters:`.
 fn is_list(property: &str) -> bool {
-    matches!(property, "supporters" | "children" | "defeaters")
+    matches!(property, "supporters" | "defeaters")
 }
 
 /// A block an argument file declares, as far as its tokens tell.
@@ -686,15 +683,6 @@ fn scratch_file() -> FileId {
 /// The project's manifest, when it reads and parses and this inka is the
 /// version it names. A project of another version offers nothing that is read
 /// from its files: this inka computes nothing for it.
-/// The format of the project, or the one a manifest without the key has
-/// when the manifest cannot be read.
-///
-/// Completion never loads the project, so it cannot ask `Project::format`;
-/// this is the same answer read from the manifest alone.
-fn format(root: &Path, reader: &dyn ReadText) -> Format {
-    manifest(root, reader).map_or_else(Format::default, |manifest| manifest.project.format)
-}
-
 fn manifest(root: &Path, reader: &dyn ReadText) -> Option<Manifest> {
     let text = reader.read_text(&root.join("inka.toml")).ok()?;
     require_running_version(&text).ok()?;
@@ -765,26 +753,51 @@ mod tests {
     }
 
     #[test]
-    fn children_take_ids_after_the_colon_and_each_comma() {
+    fn supporters_take_ids_after_the_colon_and_each_comma() {
         assert_eq!(at_end(&format!("{HEAD}    supporters:")), child("s", &[]));
         assert_eq!(
             at_end(&format!("{HEAD}    supporters: le")),
             child("s", &[])
         );
         // The earlier name of the list still takes ids.
-        assert_eq!(at_end(&format!("{HEAD}    children:")), child("s", &[]));
+        assert_eq!(at_end(&format!("{HEAD}    supporters:")), child("s", &[]));
         assert_eq!(
             at_end(&format!(
-                "{HEAD}    children:\n        a,\n        b,\n        "
+                "{HEAD}    supporters:\n        a,\n        b,\n        "
             )),
             child("s", &["a", "b"])
         );
     }
 
     #[test]
+    fn children_is_no_list_and_does_not_stand_for_supporters() {
+        // No block ids after the earlier name, nor after an entry of it.
+        for after in ["children:", "children: a,"] {
+            let found = at_end(&format!("{HEAD}    {after}"));
+            assert!(
+                !matches!(found, Some(Context::Entry { .. })),
+                "{after}: {found:?}"
+            );
+        }
+
+        // On the next line, `supporters` is still offered: the earlier name
+        // does not rule it out.
+        let Some(Context::Property { mode, present }) =
+            at_end(&format!("{HEAD}    children: a\n    "))
+        else {
+            panic!("a property is expected on the next line");
+        };
+        let offered: Vec<String> = property_names(mode, &present)
+            .into_iter()
+            .map(|candidate| candidate.label)
+            .collect();
+        assert!(offered.contains(&"supporters".to_owned()), "{offered:?}");
+    }
+
+    #[test]
     fn a_child_without_a_comma_may_be_followed_by_a_property() {
-        let text = format!("{HEAD}    children: a\n    ");
-        assert_eq!(at_end(&text), property(Mode::Structure, &["children"]));
+        let text = format!("{HEAD}    supporters: a\n    ");
+        assert_eq!(at_end(&text), property(Mode::Structure, &["supporters"]));
     }
 
     #[test]

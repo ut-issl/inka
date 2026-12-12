@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
-import { edge, node, snapshot } from './test/factory'
+import { edge, node, snapshot, unsigned } from './test/factory'
 import { App } from './App'
 
 afterEach(() => vi.unstubAllGlobals())
@@ -34,10 +34,6 @@ describe('App', () => {
     expect(screen.getByRole('link', { name: 'Review' })).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Graph' })).toBeInTheDocument()
     expect(screen.getByText('established 0/2')).toBeInTheDocument()
-    // A page of format 1 keeps the layout it had, at every width.
-    expect(document.querySelector('.masthead')).not.toHaveClass('masthead--format-2')
-    expect(document.querySelector('.review')).not.toHaveClass('review--format-2')
-    expect(screen.queryByRole('button', { name: 'Queue and nodes' })).not.toBeInTheDocument()
   })
 
   test('says in one line that a page of format 2 could not be read again, until it is', async () => {
@@ -78,11 +74,11 @@ describe('App', () => {
     window.location.hash = ''
     const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
     for (const each of built.nodes) each.side = 'pro'
-    built.queue = { walk: ['b', 'a'], groups: [{ state: 'unapproved', targets: ['b', 'a'] }] }
+    built.queue = { walk: ['b', 'a'], groups: [{ state: 'not_accepted', targets: ['b', 'a'] }] }
     built.failing_holds = [
       {
         id: 'sha256:ff',
-        approver: 'sato',
+        by: unsigned('sato'),
         target: 'objective:gone',
         comment: 'too strong',
         in_force_on: [],
@@ -97,7 +93,7 @@ describe('App', () => {
     ]
     let answerSession: () => void = () => {}
     const session = new Promise<Response>((settle) => {
-      answerSession = () => settle(Response.json({ reviewer: { approver: 'iwata', key_id: 'iwata', token: 't' } }))
+      answerSession = () => settle(Response.json({ reviewer: { approver: 'iwata', display_name: null, token: 't' } }))
     })
     vi.stubGlobal(
       'fetch',
@@ -121,17 +117,60 @@ describe('App', () => {
 
     // Assert: the hold comes first, and who records is said.
     await waitFor(() => expect(window.location.hash).toBe('#/review/hold/sha256%3Aff'))
-    expect(screen.getByRole('banner')).toHaveTextContent('recording as iwata')
+    expect(screen.getByRole('banner')).toHaveTextContent('recording as ? iwata')
     expect(screen.queryByText(/started without --as/)).not.toBeInTheDocument()
   })
 
-  test.each([
-    ['format 2', true],
-    ['format 1', false],
-  ])('says a server of %s records as nobody once it has said so', async (_format, format2) => {
+  test('names who records as the text it is, without the controls a display name may carry', async () => {
+    // Arrange: a server that signs under a display name with a right-to-left
+    // override in it, and a hold that opens the walk.
+    window.location.hash = ''
+    const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
+    for (const each of built.nodes) each.side = 'pro'
+    built.queue = { walk: ['b', 'a'], groups: [{ state: 'not_accepted', targets: ['b', 'a'] }] }
+    built.failing_holds = [
+      {
+        id: 'sha256:ff',
+        by: unsigned('sato'),
+        target: 'objective:gone',
+        comment: 'too strong',
+        in_force_on: [],
+        lost_at: [],
+        side: 'pro',
+        text: null,
+        abstained: false,
+        tags: [],
+        without_target: true,
+        destinations: ['b'],
+      },
+    ]
+    const reviewer = { approver: 'iwata', display_name: 'Iwata ‮Taro', token: 't' }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn((url: string) =>
+        Promise.resolve(
+          Response.json(String(url).includes('session') ? { reviewer } : { kind: 'argument', ...built }),
+        ),
+      ),
+    )
+
+    // Act
+    render(<App />)
+    await waitFor(() => expect(window.location.hash).toBe('#/review/hold/sha256%3Aff'))
+
+    // Assert: the masthead and the decision say who records, with the
+    // override dropped.
+    const banner = screen.getByRole('banner')
+    expect(banner).toHaveTextContent('recording as ✓ Iwata Taro <iwata>')
+    expect(banner.textContent).not.toContain('‮')
+    const decision = await screen.findByRole('group', { name: 'Decision' })
+    expect(decision).toHaveTextContent('Recording as ✓ Iwata Taro <iwata>')
+    expect(decision.textContent).not.toContain('‮')
+  })
+
+  test('says a server records as nobody once it has said so', async () => {
     window.location.hash = ''
     const built = snapshot([node('a', { mode: 'objective', root: true })])
-    if (format2) built.nodes[0]!.side = 'pro'
     let answerSession: () => void = () => {}
     const session = new Promise<Response>((settle) => {
       answerSession = () => settle(Response.json({ reviewer: null }))
@@ -145,15 +184,13 @@ describe('App', () => {
     render(<App />)
     await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
 
-    // Before the answer, a page of format 2 says nothing of it; one of
-    // format 1 says read-only, as it always did.
-    if (format2) expect(screen.queryByText('read-only')).not.toBeInTheDocument()
-    else expect(screen.getByText('read-only')).toBeInTheDocument()
+    // Before the answer, the page says nothing of it.
+    expect(screen.queryByText('read-only')).not.toBeInTheDocument()
 
     answerSession()
 
     await waitFor(() => expect(screen.getByText('read-only')).toBeInTheDocument())
-    if (format2) expect(screen.getByText(/This server was started without --as/)).toBeInTheDocument()
+    expect(screen.getByText(/This server was started without --as/)).toBeInTheDocument()
   })
 
   test('shows the findings of a project that does not check, each with where it points', async () => {

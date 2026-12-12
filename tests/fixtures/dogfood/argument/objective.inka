@@ -1,9 +1,9 @@
-// Root (concept §2.2). Nobody approves this wording inside inka; it is agreed
+// Root (concept §2.2). Nobody accepts this wording inside inka; it is agreed
 // and change-managed outside, as the mission statement.
 
 objective inka_ok {
     ```
-    A team adopting inka can maintain meaningful approvals and auditable records over a frequently edited argument, at a cost proportional to the size of each edit
+    A team adopting inka can maintain meaningful acceptances and auditable records over a frequently edited argument, at a cost proportional to the size of each edit
     ```
     supporters:
         edit_cost_proportional,

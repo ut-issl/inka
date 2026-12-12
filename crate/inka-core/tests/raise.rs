@@ -9,12 +9,14 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use inka_core::approvals::StoreError;
 use inka_core::argument::load_argument_with;
 use inka_core::format::format_source;
 use inka_core::graph::Side;
+use inka_core::identity::test_issuer::{self, Grant};
+use inka_core::identity::{Device, Issuers, Provider};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::records::StoreError;
 use inka_core::records::{self, Records};
 use inka_core::review::{
     self, DecideError, Expected, Operation, Raise, RaiseError, Refusal, Reviewer,
@@ -101,16 +103,29 @@ fn raise(
     raise: &Raise,
     second: u32,
 ) -> Result<Vec<Record>, DecideError> {
+    raise_signed(storage, approver, None, expected, raise, second)
+}
+
+/// As [`raise`], signing every record with `device` when one is given.
+fn raise_signed(
+    storage: &InMemory,
+    approver: &str,
+    device: Option<&Device>,
+    expected: impl Into<Expected>,
+    raise: &Raise,
+    second: u32,
+) -> Result<Vec<Record>, DecideError> {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &reading,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device,
     };
     let written = review::apply(
         &reviewer,
@@ -123,7 +138,6 @@ fn raise(
     keep(storage, &reading);
     written.map(|written| match written {
         Records::V2(records) => records,
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     })
 }
 
@@ -134,11 +148,12 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &reading,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     let written = review::apply(
         &reviewer,
@@ -155,7 +170,6 @@ fn hold(storage: &InMemory, approver: &str, target: &str, comment: &str, second:
     keep(storage, &reading);
     match written {
         Records::V2(mut records) => records.remove(0),
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     }
 }
 
@@ -179,7 +193,14 @@ fn page(storage: &InMemory, reviewer: &str) -> serde_json::Value {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let page = review::page(&argument, &store, &reading, Some(reviewer)).expect("the page reads");
+    let page = review::page(
+        &argument,
+        &store,
+        &reading,
+        Some(reviewer),
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the page reads");
     serde_json::to_value(&page.snapshot).expect("a page serializes")
 }
 
@@ -259,7 +280,7 @@ fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_ho
     let raised = node(&sent, "leaf_is_assumed");
     assert_eq!(raised["side"], "con");
     assert_eq!(raised["holds"].as_array().map(Vec::len), Some(1));
-    assert_eq!(raised["holds"][0]["approver"], "alice");
+    assert_eq!(raised["holds"][0]["by"]["reviewer"], "alice");
     assert_eq!(
         raised["holds"][0]["text"]["description"],
         "nothing shows that it is given"
@@ -270,6 +291,7 @@ fn a_defeater_is_written_after_the_block_it_argues_against_with_the_reviewers_ho
         &records::store_dir(Path::new(PROJECT), argument.view.format),
         argument.view.format,
         &reading_of(&storage),
+        inka_core::identity::Issuers::shipped(),
     ) else {
         panic!("the records read");
     };
@@ -285,7 +307,7 @@ fn a_hold_is_turned_into_a_defeater_and_released_in_the_same_write() {
     let storage = project(2, ARGUMENT);
     let held = hold(&storage, "bob", "leaf", "nothing shows that it is given", 1);
     assert_eq!(
-        node(&page(&storage, "carol"), "leaf")["holds"][0]["approver"],
+        node(&page(&storage, "carol"), "leaf")["holds"][0]["by"]["reviewer"],
         "bob"
     );
 
@@ -390,7 +412,7 @@ fn a_defeater_with_a_deadline_that_has_passed_is_written_and_is_blocked_at_once(
 
     // Assert: M1 is a phase of the project, so the defeater is written
     // with it, and its hold recorded. It is past its deadline from the
-    // start: no approval of it counts, and the review lists it as blocked.
+    // start: no acceptance of it counts, and the review lists it as blocked.
     assert_eq!(written.len(), 1);
     assert_eq!(written[0].label(), Label::Hold);
     assert!(text(&storage).contains("    until: M1\n"));
@@ -491,17 +513,6 @@ fn a_defeater_that_cannot_be_written_as_asked_writes_nothing() {
         Err(DecideError::Refused(Refusal::HashMissing { .. }))
     ));
     assert_eq!(everything(&storage), before);
-
-    // A project of format 1 has no defeaters.
-    let old = project(
-        1,
-        "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-    );
-    assert!(matches!(
-        raise(&old, "alice", None, &defeater("leaf", "x", "text"), 2),
-        Err(DecideError::Refused(Refusal::Format1))
-    ));
 }
 
 #[test]
@@ -512,11 +523,12 @@ fn a_source_edited_after_it_was_read_stops_the_write_of_the_defeater_and_its_hol
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver: "alice",
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     storage.put(source(), format!("// edited meanwhile\n{ARGUMENT}"));
     let before = everything(&storage);
@@ -552,11 +564,12 @@ fn a_defeater_handed_to_the_rules_without_the_project_is_refused_and_writes_noth
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver: "alice",
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     let before = everything(&storage);
 
@@ -589,11 +602,12 @@ fn a_defeater_is_not_written_on_a_node_that_is_not_on_the_side_it_was_shown_on()
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver: "alice",
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::Review,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     let before = everything(&storage);
     // What was shown is the hash and the side together.
@@ -755,4 +769,61 @@ fn a_deadline_is_not_written_with_a_phase_name_the_grammar_does_not_take() {
         "the defeater is not written: `until:` cannot be written with the phase name `phase three`"
     );
     assert_eq!(everything(&storage), before);
+}
+
+#[test]
+fn a_hold_turned_into_a_defeater_by_a_signed_session_is_signed_throughout() {
+    // Arrange: bob holds the leaf; carol signs with her device.
+    let storage = project(2, ARGUMENT);
+    let held = hold(&storage, "bob", "leaf", "nothing shows that it is given", 1);
+    let key = test_issuer::device_key(7);
+    let certificate = Grant {
+        reviewer: "carol",
+        provider: Provider::GitHub,
+        account: "1003",
+        display_name: "Carol",
+        valid_after: 0,
+        valid_before: u64::MAX,
+    }
+    .issue(key.public_key(), &test_issuer::current());
+    let device = Device::new(key, certificate, Issuers::shipped(), 0).expect("the device signs");
+
+    // Act
+    let written = raise_signed(
+        &storage,
+        "carol",
+        Some(&device),
+        None,
+        &Raise {
+            from_hold: Some(held.id()),
+            ..defeater("leaf", "leaf_is_assumed", "nothing shows that it is given")
+        },
+        2,
+    )
+    .expect("the defeater is written");
+
+    // Assert: the hold on the defeater and the release of bob's hold are
+    // both carol's, signed, as written and as read back.
+    assert_eq!(
+        written.iter().map(Record::label).collect::<Vec<_>>(),
+        [Label::Hold, Label::Release]
+    );
+    let own = |record: &Record| {
+        record
+            .signer()
+            .is_some_and(|signer| signer.same_reviewer(device.signer()))
+    };
+    assert!(written.iter().all(own));
+    let read = records::load_dir_to_record_with(
+        &Path::new(PROJECT).join(records::RECORDS_DIR),
+        &storage,
+        Issuers::shipped(),
+    )
+    .expect("the store reads");
+    let carol: Vec<&Record> = read
+        .iter()
+        .filter(|record| record.approver() == "carol")
+        .collect();
+    assert_eq!(carol.len(), 2);
+    assert!(carol.into_iter().all(own));
 }

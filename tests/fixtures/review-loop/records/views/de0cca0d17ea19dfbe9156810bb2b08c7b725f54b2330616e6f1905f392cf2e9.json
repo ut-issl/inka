@@ -1,0 +1,23 @@
+{
+  "kind": "structure",
+  "description": "the probe has power for the whole cruise",
+  "deadline": null,
+  "comments": {},
+  "supporters": [
+    {
+      "description": "the battery covers every eclipse",
+      "comment": null
+    },
+    {
+      "description": "the solar array gives 120 W at Mars",
+      "comment": null
+    }
+  ],
+  "defeaters": [
+    {
+      "description": "the high-gain antenna shades the array at some attitudes",
+      "comment": null
+    }
+  ],
+  "interface_hash": null
+}

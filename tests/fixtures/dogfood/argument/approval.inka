@@ -1,8 +1,8 @@
-// Branch 2: approvals do not degenerate into ritual (concept §4, §5, §7, §12).
+// Branch 2: acceptances do not degenerate into ritual (concept §4, §5, §7, §12).
 
 structure approvals_meaningful {
     ```
-    A recorded approve expresses a judgement the approver took on based solely on the local view, and does not degenerate into formal ritual
+    A recorded accept expresses a judgement the reviewer took on based solely on the local view, and does not degenerate into formal ritual
     ```
     supporters:
         description_is_contract,
@@ -23,7 +23,7 @@ structure description_is_contract {
 
 fiat lint_flags_leaky_contracts {
     ```
-    The LLM lint returns decline when the parent claim does not follow from the children's contracts, or when wording presupposes knowledge outside the local view
+    The LLM lint flags a node when its claim does not follow from its supporters' contracts, or when wording presupposes knowledge outside the local view
     ```
     until: M9
     promote: bind
@@ -33,27 +33,30 @@ fiat lint_flags_leaky_contracts {
 // Fence content is hashed near-verbatim: newlines are part of the contract.
 fiat labels_cover_reality {
     ```
-    The three labels approve / decline / cannot-take-responsibility express, without excess or gaps, the judgement states an approver can take:
+    The record labels express, without excess or gaps, what a reviewer can record on a local view:
 
-    - **approve**: take it on (optionally reserved with an approver-side `until:<phase>`)
-    - **decline**: refuse; a veto, with a reason comment required
-    - **cannot-take-responsibility**: cannot take this on personally; a delegate may be named
+    - **accept**: on a pro-side node, agree that the claim follows from its supporters taken together (optionally reserved with a reviewer-side `until:<phase>`)
+    - **resolved**: on a con-side node, agree that every ground listed is one the counterclaim cannot do without and every answer listed, once established, answers it
+    - **hold**: refuse that agreement, on either side, with a reason comment required; it stays in force until a release names it
+    - **abstain**: state no judgement
+    - **dismiss**: on a con-side bind whose evidence is not imported, set the counterclaim aside because its evidence cannot be gathered, with a reason
+    - **release**: end the hold it names, with a reason; it states no judgement
     ```
 }
 
 // Bind to policy parser + eval tests.
 fiat policy_is_reviewable {
     ```
-    Which targets need how many approvals from whom is defined by policy text in the repository, and changes to approval criteria go through PR review
+    Which targets need how many acceptances from whom is defined by policy text in the repository, and changes to the acceptance criteria go through PR review
     ```
     until: M3
     promote: bind
 }
 
-// Bind once the approve session lands.
+// Bind once the review session lands.
 fiat queue_minimizes_friction {
     ```
-    An approver is presented with only the unapproved or stale local views the policy demands of them, together with a diff against the local view they last approved
+    A reviewer is presented with only the not-accepted or changed-since-accepted local views the policy demands of them, together with a diff against the local view they last accepted
     ```
     until: M4
     promote: bind
@@ -64,7 +67,7 @@ fiat queue_minimizes_friction {
 // design puts on that; each is covered by tests today and is to be bound to them.
 structure browser_review_sound {
     ```
-    A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the approver the server was started as
+    A decision recorded from the browser is the judgement `inka review` would have recorded: taken on the whole local view, on the content that was on screen, by the reviewer the server was started as
     ```
     supporters:
         web_shows_whole_local_view,
@@ -93,7 +96,7 @@ fiat web_binds_hash_on_screen {
 
 fiat web_identity_is_servers {
     ```
-    The approver and the key id of a decision made in the browser are fixed when the server starts; no request can choose or change them
+    The reviewer of a decision made in the browser is fixed when the server starts; no request can choose or change it
     ```
     until: M4
     promote: bind

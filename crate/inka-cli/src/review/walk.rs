@@ -35,7 +35,7 @@ use inka_core::storage::WorkingTree;
 use inka_core::view::Mode;
 use inka_core::wire::{Deadlines, FailingHold, HoldData, NodeData, Status, ViewDifference};
 
-use super::single::{line_v2, places_line, remaining_on};
+use super::single::{covering_on, line_v2, places_line, remaining_on};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, every_hold, fail,
     frame, has_changed, holds_in_force as holds_of_the_page, listed, narrowed, prompt_comment,
@@ -48,13 +48,13 @@ use crate::check::Outcome;
 /// One answer on offer: the words of the operation, with the key that
 /// chooses it set in brackets inside them.
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Offer {
+pub(super) struct Offer {
     before: &'static str,
     key: char,
     after: &'static str,
 }
 
-const fn offer(before: &'static str, key: char, after: &'static str) -> Offer {
+pub(super) const fn offer(before: &'static str, key: char, after: &'static str) -> Offer {
     Offer { before, key, after }
 }
 
@@ -72,13 +72,13 @@ const CHANGE_DECISION: Offer = offer("", 'c', "hange decision");
 const RAISE_DEFEATER: Offer = offer("raise ", 'd', "efeater");
 const ANSWER_DEFEATER: Offer = offer("answer ", 'd', "efeater");
 const TURN_INTO_DEFEATER: Offer = offer("", 't', "urn into defeater");
-const SKIP: Offer = offer("", 's', "kip");
-const QUIT: Offer = offer("", 'q', "uit");
+pub(super) const SKIP: Offer = offer("", 's', "kip");
+pub(super) const QUIT: Offer = offer("", 'q', "uit");
 
 /// The judgement chosen on a node in step 1.
 enum Judgement {
     /// An accept or a resolved, by the side: recorded in step 5.
-    Approve {
+    Accept {
         comment: Option<String>,
     },
     /// A hold, with its reason: recorded in step 2.
@@ -214,16 +214,24 @@ pub(super) fn run(
     match register(
         project_dir,
         &request.approver,
-        request.key_id.as_deref(),
+        request.device.as_ref(),
         Frontend::Review,
-        (session.now)(),
+        &(session.now)(),
     ) {
         Ok(lines) => {
             for line in lines {
                 writeln!(out, "{line}")?;
             }
         }
-        Err(message) => return fail(&message, err, color),
+        // What was written before the step that failed is said all the
+        // same: it stays written, and a session started again would not
+        // say it.
+        Err(failed) => {
+            for line in &failed.done {
+                writeln!(out, "{line}")?;
+            }
+            return fail(&failed.to_string(), err, color);
+        }
     }
     let Some(reading) = read_again(project_dir, request, err, color)? else {
         return Ok(Outcome::Failed);
@@ -278,91 +286,241 @@ pub(super) fn run(
     })
 }
 
+/// What a session does when it starts, and how far it came when it could
+/// not finish: the lines of what was written before the step that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartFailed {
+    /// The lines of what was written, which stays written.
+    pub done: Vec<String>,
+    /// The step that failed.
+    pub step: StartStep,
+    /// Why.
+    pub message: String,
+}
+
+/// A step of what a session does when it starts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartStep {
+    /// The holds on the defeaters that are not registered.
+    Registering,
+    /// The holds on the places a hold does not reach.
+    Covering,
+}
+
+impl std::fmt::Display for StartFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.step {
+            StartStep::Registering => f.write_str(&self.message),
+            StartStep::Covering => write!(
+                f,
+                "the places a hold does not reach are not covered: {}",
+                self.message
+            ),
+        }
+    }
+}
+
 /// Writes the hold a session places on each defeater of the project at
-/// `project_dir` that is not registered, as `approver`, and returns a line
-/// for each. Nothing is written, and nothing returned, when every defeater
-/// is registered, or when the project is of format 1, which has none.
+/// `project_dir` that is not registered, and then on each place a hold
+/// stands on by its text and does not reach, as `approver`, and returns a
+/// line for each. Nothing is written, and nothing returned, when every
+/// defeater is registered and every place covered.
 ///
 /// # Errors
 ///
 /// Returns what is to be said when the project or its records do not read,
-/// or the holds could not be written.
+/// or the holds could not be written, with the lines of the holds that
+/// were written before: the registrations stay when the covering fails.
 pub fn register(
     project_dir: &Path,
     approver: &str,
-    key_id: Option<&str>,
+    device: Option<&inka_core::identity::Device>,
     frontend: Frontend,
-    timestamp: inka_core::record::Timestamp,
-) -> Result<Vec<String>, String> {
+    timestamp: &inka_core::record::Timestamp,
+) -> Result<Vec<String>, StartFailed> {
+    let before = |message: String| StartFailed {
+        done: Vec::new(),
+        step: StartStep::Registering,
+        message,
+    };
     let storage = WorkingTree::new(project_dir);
-    let argument = inka_core::argument::load_argument_with(project_dir, &storage)
-        .map_err(|_| "the project does not check; run `inka check` to see why".to_owned())?;
+    let argument =
+        inka_core::argument::load_argument_with(project_dir, &storage).map_err(|_| {
+            before("the project does not check; run `inka check` to see why".to_owned())
+        })?;
     let format = argument.view.format;
     let store = records::store_dir(project_dir, format);
-    core_review::check_store(&store, format, &storage).map_err(|error| error.to_string())?;
+    core_review::check_store(
+        &store,
+        format,
+        &storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .map_err(|error| before(error.to_string()))?;
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
-        key_id,
         phase: &argument.manifest.phases.current,
         frontend,
-    };
-    let written = core_review::apply(
-        &reviewer,
-        project_dir,
-        &argument,
-        None,
-        Operation::Register,
-        timestamp,
-    )
-    .map_err(|error| error.to_string())?;
-    let Records::V2(written) = written else {
-        return Ok(Vec::new());
+        issuers: inka_core::identity::Issuers::shipped(),
+        device,
     };
     let file = format!(
         "{}/{}.jsonl",
         records::store_name(format),
         records::file_stem(&store, format, approver)
     );
-    Ok(written
-        .iter()
-        .map(|record| {
-            format!(
-                "registered {} from source: recorded a hold on it in {file}",
-                sanitize(&record.target().to_string())
-            )
-        })
-        .collect())
+    started(|operation| {
+        let covering = matches!(operation, Operation::Cover);
+        let written = core_review::apply(
+            &reviewer,
+            project_dir,
+            &argument,
+            None,
+            operation,
+            timestamp.clone(),
+        )
+        .map_err(|error| error.to_string())?;
+        let Records::V2(written) = written;
+        Ok(written
+            .iter()
+            .map(|record| {
+                let target = sanitize(&record.target().to_string());
+                match record
+                    .comment()
+                    .and_then(|comment| comment.strip_prefix("covers "))
+                {
+                    Some(covered) if covering => {
+                        let (hold, listers) = covered.split_once(" on ").unwrap_or((covered, ""));
+                        format!(
+                            "covered {target} under {} for hold {hold}: recorded a hold on it \
+                             in {file}",
+                            sanitize(listers)
+                        )
+                    }
+                    _ => {
+                        format!("registered {target} from source: recorded a hold on it in {file}")
+                    }
+                }
+            })
+            .collect())
+    })
 }
 
-/// The defeaters of the project at `project_dir` that are not registered,
-/// by id: those a session would place a hold on when it starts. None for a
-/// project of format 1, which has no defeaters, and none when the project
-/// itself does not load, which `inka check` reports for itself.
+/// The steps of a session's start, in order, each through `step`, which
+/// writes what the operation asks for and returns a line for each record:
+/// the defeaters first, since a registration hold may itself name a place a
+/// hold of its text stands, which is then not covered twice. What a step
+/// wrote stays written, and is said, when a later one fails.
+pub(super) fn started(
+    mut step: impl FnMut(Operation) -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, StartFailed> {
+    let mut done = step(Operation::Register).map_err(|message| StartFailed {
+        done: Vec::new(),
+        step: StartStep::Registering,
+        message,
+    })?;
+    match step(Operation::Cover) {
+        Ok(lines) => {
+            done.extend(lines);
+            Ok(done)
+        }
+        Err(message) => Err(StartFailed {
+            done,
+            step: StartStep::Covering,
+            message,
+        }),
+    }
+}
+
+/// The places of the project at `project_dir` that an unreleased hold
+/// stands on by its text and does not reach: those a session covers when
+/// it starts. None when the project itself does not load, which `inka
+/// check` reports for itself.
 ///
 /// # Errors
 ///
-/// Returns what is wrong with the record store of a project of format 2
-/// when its records do not read: which defeaters they register is then not
+/// Returns what is wrong with the record store when its records do not
+/// read.
+pub fn uncovered(project_dir: &Path) -> Result<Vec<Uncovered>, String> {
+    let Ok(argument) = inka_core::argument::load_argument(project_dir) else {
+        return Ok(Vec::new());
+    };
+    let format = argument.view.format;
+    let store = records::store_dir(project_dir, format);
+    match records::load(&store, format, inka_core::identity::Issuers::shipped()) {
+        Ok(Records::V2(recorded)) => {
+            Ok(
+                core_review::uncovered(&argument.view, &argument.evidence, &recorded)
+                    .into_iter()
+                    .map(|gap| {
+                        let text_not_stored = gap.held_text.is_some_and(|(_, hash)| {
+                            records::load_view_with(&store, hash, &inka_core::storage::DiskText)
+                                .ok()
+                                .flatten()
+                                .is_none()
+                        });
+                        Uncovered {
+                            gap,
+                            text_not_stored,
+                        }
+                    })
+                    .collect(),
+            )
+        }
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// A place a hold stands on and does not reach, as the command line says
+/// it.
+#[derive(Debug, Clone)]
+pub struct Uncovered {
+    pub gap: core_review::Uncovered,
+    /// No session can cover it: the holds stand on the node by its id, and
+    /// the stored view of their text is not in the store.
+    pub text_not_stored: bool,
+}
+
+impl Uncovered {
+    /// What is to be done about it: what a session does, or, where no
+    /// session can, what a person can.
+    #[must_use]
+    pub fn remedy(&self) -> &'static str {
+        if self.text_not_stored {
+            "no hold names it there, and the text it was placed on is not stored; restore that \
+             stored view, or release the hold"
+        } else {
+            "no hold names it there; start `inka review` to cover it"
+        }
+    }
+}
+
+/// The defeaters of the project at `project_dir` that are not registered,
+/// by id: those a session would place a hold on when it starts. None when
+/// the project itself does not load, which `inka check` reports for itself.
+///
+/// # Errors
+///
+/// Returns what is wrong with the record store when its records do not
+/// read: which defeaters they register is then not
 /// known, and is not taken to be all of them.
 pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
     let Ok(argument) = inka_core::argument::load_argument(project_dir) else {
         return Ok(Vec::new());
     };
     let format = argument.view.format;
-    // A project of format 1 has no defeaters: its store is not read for
-    // them, and what is wrong with it is not this check's to find.
-    if format == Format::V1 {
-        return Ok(Vec::new());
-    }
-    match records::load(&records::store_dir(project_dir, format), format) {
+    match records::load(
+        &records::store_dir(project_dir, format),
+        format,
+        inka_core::identity::Issuers::shipped(),
+    ) {
         Ok(Records::V2(recorded)) => Ok(core_review::unregistered(
             &argument.view,
             &argument.evidence,
             &recorded,
         )),
-        Ok(Records::V1(_)) => Ok(Vec::new()),
         Err(error) => Err(error.to_string()),
     }
 }
@@ -371,6 +529,44 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
 /// to be of another format.
 const NO_LONGER_FORMAT_2: &str = "the project is no longer of format 2: the session ends here; \
                                   start `inka review` again to review it as it is now";
+
+/// Prompts on `out` with `offers` until one of them is answered on the
+/// input of `session`, and returns its key; end of input is a quit.
+pub(super) fn choose(
+    session: &mut Session<'_>,
+    out: &mut impl Write,
+    offers: &[Offer],
+) -> io::Result<char> {
+    let key = session.screen.bold();
+    loop {
+        let shown: Vec<String> = offers
+            .iter()
+            .map(|offer| {
+                format!(
+                    "{}[{}]{}",
+                    offer.before,
+                    key.apply_to(offer.key),
+                    offer.after
+                )
+            })
+            .collect();
+        write!(out, "{} > ", shown.join("  "))?;
+        out.flush()?;
+        let Some(line) = read_answer(session)? else {
+            writeln!(out)?;
+            return Ok(QUIT.key);
+        };
+        let mut typed = line.chars();
+        if let (Some(typed), None) = (typed.next(), typed.next())
+            && offers.iter().any(|offer| offer.key == typed)
+        {
+            return Ok(typed);
+        }
+        let keys: Vec<String> = offers.iter().map(|offer| offer.key.to_string()).collect();
+        let (last, rest) = keys.split_last().expect("something is on offer");
+        writeln!(out, "please answer {} or {last}", rest.join(", "))?;
+    }
+}
 
 /// What of `judgement` on the target `id` is recorded at once, in step 2:
 /// a hold, an abstain or a dismissal.
@@ -389,7 +585,7 @@ fn at_once(judgement: &Judgement, id: &str) -> Option<Operation> {
             target,
             comment: Some(comment.clone()),
         }),
-        Judgement::Approve { .. } | Judgement::None | Judgement::Quit => None,
+        Judgement::Accept { .. } | Judgement::None | Judgement::Quit => None,
         Judgement::Defeater(_) => unreachable!("a defeater is written before step 2"),
     }
 }
@@ -413,7 +609,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             // The holds are those `--list` counts: every one in force that
             // was recorded on a node that carried the tags, and those that
             // fail the overall result.
-            let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+            let failing = &page.snapshot.failing_holds;
             let in_force = holds_of_the_page(&page.snapshot.nodes, failing)
                 .iter()
                 .filter(|hold| crate::eval::carries(&hold.hold.tags, tags))
@@ -438,7 +634,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .failing_holds
             .iter()
-            .flatten()
             .filter(carried)
             .filter(|hold| hold.abstained)
             .cloned()
@@ -452,7 +647,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 &queue,
                 &[Group::OnHold, Group::Blocked],
                 true,
-                Format::V2,
                 screen,
                 self.out,
             )?;
@@ -461,7 +655,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .failing_holds
             .iter()
-            .flatten()
             .filter(carried)
             .any(|hold| !hold.abstained);
         Ok(Opened {
@@ -527,7 +720,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             return Vec::new();
         }
         let page = &self.reading.page;
-        let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+        let failing = &page.snapshot.failing_holds;
         holds_of_the_page(&page.snapshot.nodes, failing)
             .into_iter()
             .filter(|found| !found.hold.abstained)
@@ -542,7 +735,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// and the reviewer has not abstained on it.
     fn beside(&self, id: &str) -> Option<(HoldData, Vec<String>)> {
         let page = &self.reading.page;
-        let failing = page.snapshot.failing_holds.as_deref().unwrap_or_default();
+        let failing = &page.snapshot.failing_holds;
         holds_of_the_page(&page.snapshot.nodes, failing)
             .into_iter()
             .find(|found| found.hold.id == id && !found.hold.abstained)
@@ -619,7 +812,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             self.out,
             "  {} by {} on {}: {} ({})",
             sanitize(&hold.id),
-            sanitize(&hold.approver),
+            sanitize(&hold.by.to_string()),
             sanitize(&hold.target),
             sanitize(&hold.comment),
             sanitize(&crate::eval::place_of_a_hold(hold.without_target, on))
@@ -631,35 +824,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// Prompts with `offers` until one of them is answered, and returns its
     /// key; end of input is a quit.
     fn choose(&mut self, offers: &[Offer]) -> io::Result<char> {
-        let key = self.screen().bold();
-        loop {
-            let shown: Vec<String> = offers
-                .iter()
-                .map(|offer| {
-                    format!(
-                        "{}[{}]{}",
-                        offer.before,
-                        key.apply_to(offer.key),
-                        offer.after
-                    )
-                })
-                .collect();
-            write!(self.out, "{} > ", shown.join("  "))?;
-            self.out.flush()?;
-            let Some(line) = read_answer(self.session)? else {
-                writeln!(self.out)?;
-                return Ok(QUIT.key);
-            };
-            let mut typed = line.chars();
-            if let (Some(typed), None) = (typed.next(), typed.next())
-                && offers.iter().any(|offer| offer.key == typed)
-            {
-                return Ok(typed);
-            }
-            let keys: Vec<String> = offers.iter().map(|offer| offer.key.to_string()).collect();
-            let (last, rest) = keys.split_last().expect("something is on offer");
-            writeln!(self.out, "please answer {} or {last}", rest.join(", "))?;
-        }
+        choose(self.session, self.out, offers)
     }
 
     /// A comment that may be left empty.
@@ -714,9 +879,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         loop {
             // Where a hold about to be released is in force, read before
             // it ends.
-            let released_on = match &operation {
-                Operation::Release { hold, .. } => self.in_force_on(&hold.to_string()),
-                _ => Vec::new(),
+            let (released, released_on) = match &operation {
+                Operation::Release { hold, .. } => {
+                    (Some(hold.to_string()), self.in_force_on(&hold.to_string()))
+                }
+                _ => (None, Vec::new()),
             };
             let timestamp = (self.session.now)();
             let outcome = core_review::apply(
@@ -753,9 +920,13 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     for line in remaining_on(&self.reading.page.snapshot.nodes, &released_on) {
                         writeln!(self.out, "{line}")?;
                     }
+                    if let Some(released) = &released {
+                        for line in covering_on(&self.reading.page.snapshot, released) {
+                            writeln!(self.out, "{line}")?;
+                        }
+                    }
                     return Ok(Tried::Recorded(records));
                 }
-                Ok(Records::V1(_)) => unreachable!("the walk is of a project of format 2"),
                 // A further record of this reviewer on the target must say
                 // why. Nothing was written: the reason is asked for, and
                 // the same operation is tried again with it.
@@ -968,7 +1139,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             timestamp,
         );
         match outcome {
-            Ok(Records::V1(_)) => unreachable!("the walk is of a project of format 2"),
             Ok(Records::V2(records)) => {
                 let screen = self.screen();
                 let attacked = self
@@ -1036,7 +1206,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .nodes
             .iter()
-            .filter(|node| node.holds.iter().flatten().any(|hold| hold.id == id))
+            .filter(|node| node.holds.iter().any(|hold| hold.id == id))
             .map(|node| node.id.clone())
             .collect()
     }
@@ -1053,7 +1223,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .failing_holds
             .iter()
-            .flatten()
             .filter(|hold| crate::eval::carries(&hold.tags, &self.request.tags))
             .filter(|hold| !hold.abstained)
             .map(|hold| hold.id.clone())
@@ -1133,7 +1302,6 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .failing_holds
             .iter()
-            .flatten()
             .find(|hold| hold.id == id && !hold.abstained)
             .cloned()
     }
@@ -1196,7 +1364,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             page.targets
                 .iter()
                 .filter_map(|id| page.snapshot.nodes.iter().find(|node| &node.id == id))
-                .filter(|node| node.side == Some(Some(hold.side)))
+                .filter(|node| node.side == Some(hold.side))
                 .map(|node| (node.id.clone(), hash_of(node)))
                 .collect()
         };
@@ -1266,7 +1434,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                     remaining.push_front(id);
                 }
             } else {
-                // A record can settle more than its own target: an approval
+                // A record can settle more than its own target: an acceptance
                 // counts for every node with the same kind and local view.
                 let screen = self.screen();
                 let open: HashSet<&str> = self
@@ -1349,14 +1517,14 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 Holds::Done => {}
             }
             // Step 5: the accept or the resolved, when no hold is left.
-            let Judgement::Approve { comment } = judgement else {
+            let Judgement::Accept { comment } = judgement else {
                 return Ok(Flow::On);
             };
-            let label = shown.side.map_or(Label::Accept, Label::approval_on);
+            let label = shown.side.map_or(Label::Accept, Label::acceptance_on);
             // The holds were gone through on readings taken after the
-            // target was shown. What was recorded there stays; the approval
+            // target was shown. What was recorded there stays; the acceptance
             // is for the target as the last of them has it.
-            if let Some(why) = self.takes_no_approval(id) {
+            if let Some(why) = self.takes_no_acceptance(id) {
                 writeln!(
                     self.out,
                     "no {} recorded: {} {why}",
@@ -1403,7 +1571,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 )?;
                 return Ok(Flow::On);
             }
-            let operation = Operation::Approve {
+            let operation = Operation::Accept {
                 target: id.to_owned(),
                 comment,
             };
@@ -1417,10 +1585,10 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         }
     }
 
-    /// Why the reading in hand takes no approval of the target `id`, in
+    /// Why the reading in hand takes no acceptance of the target `id`, in
     /// words that follow its name: it is gone from the argument, or it is
     /// blocked. `None` when it takes one.
-    fn takes_no_approval(&self, id: &str) -> Option<String> {
+    fn takes_no_acceptance(&self, id: &str) -> Option<String> {
         if self.reading.argument.view.node(id).is_none() {
             return Some("is no longer in the argument".to_owned());
         }
@@ -1455,8 +1623,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .nodes
             .iter()
             .find(|node| node.id == id)
-            .and_then(|node| node.holds.as_deref())
-            .unwrap_or_default()
+            .map_or(&[], |node| node.holds.as_slice())
     }
 
     /// Steps 3 and 4: each hold in force on the node `id` that the reviewer
@@ -1465,7 +1632,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// has just recorded on the node, which is not one that was already
     /// there. A hold that fails the overall result was asked about when
     /// the session started and is not asked about here; left in force, it
-    /// still keeps an approval from being recorded.
+    /// still keeps an acceptance from being recorded.
     ///
     /// `shown` is what the reviewer was shown of the node: a defeater a
     /// hold is turned into is written on the node as that, and on nothing
@@ -1506,7 +1673,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                         && !passed.contains(&hold.id)
                         // Under a filter, the holds it lists: those recorded
                         // on a node that carried every tag. One that is left
-                        // out here still keeps an approval from being
+                        // out here still keeps an acceptance from being
                         // recorded.
                         && crate::eval::carries(&hold.tags, &self.request.tags)
                 })
@@ -1523,7 +1690,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 self.out,
                 "  hold {} by {} on {}: {}",
                 sanitize(&hold.id),
-                sanitize(&hold.approver),
+                sanitize(&hold.by.to_string()),
                 sanitize(&hold.target),
                 sanitize(&hold.comment)
             )?;
@@ -1636,7 +1803,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 let group = Group::of(&item.state);
                 Heading {
                     side: node.side,
-                    state: group.name(Format::V2),
+                    state: group.name(),
                     group,
                     detail: state_detail(&item.state),
                     without_evidence: data.without_evidence.clone(),
@@ -1646,8 +1813,8 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 side: node.side,
                 state: status_name(&data.status),
                 group: match data.status {
-                    Status::Established | Status::DefeaterResolved => Group::ApprovedByOthers,
-                    _ => Group::Declined,
+                    Status::Established | Status::DefeaterResolved => Group::AcceptedByOthers,
+                    _ => Group::OnHold,
                 },
                 detail: None,
                 without_evidence: data.without_evidence.clone(),
@@ -1666,7 +1833,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 own.label.name()
             )?;
         }
-        if let Some(changed) = &data.changed_since_approved {
+        if let Some(changed) = &data.changed_since_accepted {
             for line in difference(changed) {
                 writeln!(self.out, "  {}", sanitize(&line))?;
             }
@@ -1734,7 +1901,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         };
         Ok(match chosen {
             'a' | 'r' => match reason(self)? {
-                Some(comment) => Judgement::Approve { comment },
+                Some(comment) => Judgement::Accept { comment },
                 None => Judgement::None,
             },
             'h' | 'n' => match self.required_comment("a hold must say why")? {
@@ -1797,7 +1964,7 @@ struct Shown {
 
 impl Shown {
     /// What a judgement on the target is held to: the hash that was on
-    /// screen, and the side, which decides what an approval is.
+    /// screen, and the side, which decides what an acceptance is.
     fn expected(&self) -> Expected {
         Expected {
             view_hash: self.hash,
@@ -1813,38 +1980,44 @@ fn hash_of(node: &NodeData) -> Option<ViewHash> {
 
 fn comment_of(operation: &Operation) -> Option<&String> {
     match operation {
-        Operation::Approve { comment, .. }
+        Operation::Accept { comment, .. }
         | Operation::Hold { comment, .. }
         | Operation::Abstain { comment, .. }
         | Operation::Dismiss { comment, .. }
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => comment.as_ref(),
-        Operation::Register | Operation::Raise(_) => None,
+        Operation::Register
+        | Operation::Cover
+        | Operation::Raise(_)
+        | Operation::SignAgain { .. } => None,
     }
 }
 
 fn with_comment(mut operation: Operation, reason: String) -> Operation {
     match &mut operation {
-        Operation::Approve { comment, .. }
+        Operation::Accept { comment, .. }
         | Operation::Hold { comment, .. }
         | Operation::Abstain { comment, .. }
         | Operation::Dismiss { comment, .. }
         | Operation::AbstainOnHold { comment, .. }
         | Operation::Release { comment, .. }
         | Operation::Reattach { comment, .. } => *comment = Some(reason),
-        Operation::Register | Operation::Raise(_) => {}
+        Operation::Register
+        | Operation::Cover
+        | Operation::Raise(_)
+        | Operation::SignAgain { .. } => {}
     }
     operation
 }
 
-/// What changed in a local view since the reviewer approved it, item by
+/// What changed in a local view since the reviewer accepted it, item by
 /// item, each under its own label: the description and the comments line by
 /// line, the deadline and the interface hash as what was there and what is
 /// there now, and the entries of each list that are gone and that are new.
 /// An item that did not change is left out.
 fn difference(changed: &ViewDifference) -> Vec<String> {
-    let mut lines = vec!["changed since you approved it:".to_owned()];
+    let mut lines = vec!["changed since you accepted it:".to_owned()];
     if let Some(description) = &changed.description {
         lines.push("description:".to_owned());
         lines.extend(printed(&description.lines));

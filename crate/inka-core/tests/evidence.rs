@@ -3,7 +3,7 @@
 //! The contract is `docs/en/design/test-evidence.md` with the wire format in
 //! `schemas/test-evidence-v1.schema.json`: strict loading of configured
 //! files, semantic checks the schema cannot express, and the interface hash
-//! each bind approval is bound to. Loading failures are loud input errors;
+//! each bind acceptance is bound to. Loading failures are loud input errors;
 //! a test-id absent from valid evidence is evaluation's "missing evidence",
 //! which simply reads as `None` here.
 

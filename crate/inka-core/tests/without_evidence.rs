@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use inka_core::argument::{Argument, load_argument_with};
-use inka_core::eval::{Evaluation, evaluate_records};
+use inka_core::eval::{Evaluation, evaluate};
 use inka_core::hash::LocalView;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
@@ -115,14 +115,21 @@ fn apply_on(
 ) -> Result<Vec<Record>, DecideError> {
     let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    review::check_store(&store, argument.view.format, storage).expect("the store reads");
+    review::check_store(
+        &store,
+        argument.view.format,
+        storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the store reads");
     let reviewer = Reviewer {
         storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     review::apply(
         &reviewer,
@@ -134,7 +141,6 @@ fn apply_on(
     )
     .map(|written| match written {
         Records::V2(written) => written,
-        Records::V1(_) => panic!("a project of format 2 writes v2 records"),
     })
 }
 
@@ -150,7 +156,14 @@ fn page(storage: &InMemory, reviewer: &str) -> serde_json::Value {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let page = review::page(&argument, &store, &reading, Some(reviewer)).expect("the page reads");
+    let page = review::page(
+        &argument,
+        &store,
+        &reading,
+        Some(reviewer),
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the page reads");
     serde_json::to_value(&page.snapshot).expect("a page serializes")
 }
 
@@ -229,7 +242,7 @@ fn node_has_hash(page: &serde_json::Value, id: &str) -> bool {
 }
 
 #[test]
-fn a_bind_without_its_evidence_takes_a_hold_and_an_abstain_and_no_approval() {
+fn a_bind_without_its_evidence_takes_a_hold_and_an_abstain_and_no_acceptance() {
     // Arrange: `leaf` is given a pro-side bind of its own, without
     // evidence.
     let storage = project();
@@ -259,18 +272,18 @@ fn a_bind_without_its_evidence_takes_a_hold_and_an_abstain_and_no_approval() {
     assert_eq!(on_veriq[0].label(), Label::Hold);
 
     // An accept and a resolved are refused, with the words of the reason.
-    let approve = |target: &str| Operation::Approve {
+    let acceptance = |target: &str| Operation::Accept {
         target: target.to_owned(),
         comment: Some("fine".to_owned()),
     };
     // The project imports no test evidence yet, which is said.
-    let accept = refusal(apply(&storage, "carol", approve("shown"), 3).expect_err("refused"));
+    let accept = refusal(apply(&storage, "carol", acceptance("shown"), 3).expect_err("refused"));
     assert_eq!(
         accept.to_string(),
         "`shown` takes no accept now: the project imports no test evidence: nothing provides \
          `t::shown`"
     );
-    let resolved = refusal(apply(&storage, "carol", approve("calc"), 4).expect_err("refused"));
+    let resolved = refusal(apply(&storage, "carol", acceptance("calc"), 4).expect_err("refused"));
     assert_eq!(
         resolved.to_string(),
         "`calc` takes no resolved now: veriq evidence is not evaluated yet"
@@ -294,7 +307,7 @@ fn a_bind_without_its_evidence_takes_a_hold_and_an_abstain_and_no_approval() {
     // Evidence is imported that lacks the test of `shown`: the words and
     // the data say the evidence lacks it.
     import(&storage, "pass");
-    let accept = refusal(apply(&storage, "carol", approve("shown"), 6).expect_err("refused"));
+    let accept = refusal(apply(&storage, "carol", acceptance("shown"), 6).expect_err("refused"));
     assert_eq!(
         accept.to_string(),
         "`shown` takes no accept now: no imported test evidence provides `t::shown`"
@@ -319,7 +332,10 @@ fn a_defeater_without_its_evidence_is_registered_and_its_hold_lands_on_its_liste
     // source.
     let registered = apply(&storage, "carol", Operation::Register, 1).expect("registered");
     assert_eq!(registered.len(), 2);
-    assert_eq!(page(&storage, "carol").get("unregistered"), None);
+    assert_eq!(
+        page(&storage, "carol")["unregistered"],
+        serde_json::json!([])
+    );
     storage.put(
         Path::new(PROJECT).join("argument").join("a.inka"),
         ARGUMENT
@@ -353,7 +369,7 @@ fn a_counterclaim_without_its_evidence_that_is_dismissed_no_longer_stops_its_par
         let _ = apply(
             &storage,
             "alice",
-            Operation::Approve {
+            Operation::Accept {
                 target: id.to_owned(),
                 comment: None,
             },
@@ -430,7 +446,7 @@ fn a_dismissal_stops_counting_once_the_evidence_is_imported_and_the_test_decides
     apply(
         &storage,
         "bob",
-        Operation::Approve {
+        Operation::Accept {
             target: "contrary".to_owned(),
             comment: Some("the test fails".to_owned()),
         },
@@ -475,7 +491,7 @@ fn a_dismissal_is_refused_where_it_does_not_apply() {
 }
 
 #[test]
-fn a_hold_on_a_bind_stays_in_force_after_its_evidence_is_imported_and_only_the_same_text_is_approved_again()
+fn a_hold_on_a_bind_stays_in_force_after_its_evidence_is_imported_and_only_the_same_text_is_accepted_again()
  {
     // Arrange: alice accepts the pro-side bind while its evidence is there,
     // the evidence goes, and bob holds it.
@@ -489,7 +505,7 @@ fn a_hold_on_a_bind_stays_in_force_after_its_evidence_is_imported_and_only_the_s
     apply(
         &storage,
         "alice",
-        Operation::Approve {
+        Operation::Accept {
             target: "shown".to_owned(),
             comment: None,
         },
@@ -506,7 +522,7 @@ fn a_hold_on_a_bind_stays_in_force_after_its_evidence_is_imported_and_only_the_s
     // not there; the text is another now, and the hold stays on the node.
     let sent = page(&storage, "carol");
     let held = &node(&sent, "shown")["holds"][0];
-    assert_eq!(held["approver"], "bob");
+    assert_eq!(held["by"]["reviewer"], "bob");
     assert_eq!(held["same_as_now"], false);
     assert_eq!(node(&sent, "shown")["status"]["state"], "blamed");
 
@@ -554,9 +570,14 @@ fn evaluation(storage: &InMemory) -> Evaluation {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let records =
-        records::load_with(&store, argument.view.format, &reading).expect("the store reads");
-    evaluate_records(
+    let records = records::load_with(
+        &store,
+        argument.view.format,
+        &reading,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the store reads");
+    evaluate(
         &argument.view,
         &argument.manifest.phases,
         &records,
@@ -619,7 +640,7 @@ fn a_counterclaim_without_its_evidence_is_blamed_for_the_evidence_and_a_dismisse
     assert_eq!(
         reasons_of(&evaluation(&storage), "contrary"),
         [
-            "on hold by carol, placed on bind:contrary: it can be gathered",
+            "on hold by ? carol on the command line, placed on bind:contrary: it can be gathered",
             "the project imports no test evidence: nothing provides `t::contrary`",
         ]
     );
@@ -642,7 +663,7 @@ fn reasons_of(evaluated: &Evaluation, id: &str) -> Vec<String> {
 fn an_accept_or_a_resolved_written_by_hand_on_a_bind_without_its_evidence_counts_for_nothing() {
     // Arrange: `shown`, a pro-side bind, and `contrary`, a counterclaim,
     // neither with its evidence; the registration holds released. Mallory
-    // holds each, and the holds are then rewritten as the approval of the
+    // holds each, and the holds are then rewritten as the acceptance of the
     // side — as a tool other than inka could write them; inka refuses them.
     let storage = project();
     storage.put(
@@ -672,14 +693,14 @@ fn an_accept_or_a_resolved_written_by_hand_on_a_bind_without_its_evidence_counts
     let sent = page(&storage, "carol");
 
     // Assert: neither counts. The counterclaim stands, and the bind of the
-    // pro side waits for an approval it cannot take yet.
+    // pro side waits for an acceptance it cannot take yet.
     assert_eq!(
         node(&sent, "contrary")["status"]["state"],
         "defeater_standing"
     );
     assert_ne!(node(&sent, "root")["status"]["state"], "established");
-    assert_eq!(node(&sent, "shown")["review"]["state"], "unapproved");
-    assert_eq!(node(&sent, "contrary")["review"]["state"], "unapproved");
+    assert_eq!(node(&sent, "shown")["review"]["state"], "not_accepted");
+    assert_eq!(node(&sent, "contrary")["review"]["state"], "not_accepted");
 }
 
 #[test]
@@ -767,7 +788,7 @@ fn a_dismissal_of_a_veriq_bind_no_longer_counts_past_its_deadline() {
     // Act: the project moves on to M2.
     storage.put(Path::new(PROJECT).join("inka.toml"), in_phase("M2"));
 
-    // Assert: expiry is hard, for a dismissal as for any approval: the
+    // Assert: expiry is hard, for a dismissal as for any acceptance: the
     // counterclaim stands again. `inka eval` says why, the deadline first,
     // then the evidence, in the order of the queue.
     assert_eq!(
@@ -777,7 +798,7 @@ fn a_dismissal_of_a_veriq_bind_no_longer_counts_past_its_deadline() {
     assert_eq!(
         reasons_of(&evaluation(&storage), "calc"),
         [
-            "approvals no longer count: the current phase is past until:M1",
+            "acceptances no longer count: the current phase is past until:M1",
             "veriq evidence is not evaluated yet",
         ]
     );

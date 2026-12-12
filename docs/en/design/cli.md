@@ -16,33 +16,38 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - A decision that is refused writes nothing, prints `error:` and the reason on standard error, and exits
   with 1. Arguments that cannot be told apart at all — a node with no flag of a decision, two decisions at
   once — are a usage error, which exits with 2 before the project is read.
+- Wherever a judgement of a record is shown — by `inka eval`, by `inka review --list` and in the walk — it is
+  shown with who made it and the front end it was made in, in the words of every front end (`spec.md`,
+  Identity): a signed record as `✓ <display name> <<reviewer>>`, an unsigned one as `? <reviewer>`, then
+  `in the browser`, `in inka serve`, `in inka review` or `on the command line`. For example
+  `on hold by ✓ Iwata Taro <iwata> in inka serve, placed on fiat:leaf: …` and
+  `fiat:leaf  ? sato on the command line accepted an earlier version`. Several are separated by commas, each
+  approver once for each front end their records were made in, sorted by reviewer name, the signed before the
+  unsigned. A signed and an unsigned record under the same name and front end are two entries, since the name
+  on an unsigned record is not verified. Two reviewers who share a display name are told apart by the reviewer
+  name beside it. In `inka eval --json` each is an object: `reviewer`, the record's `approver`;
+  `display_name`, that of its verified certificate, `null` when the record is not signed; and `frontend`, as
+  the record spells it.
 
 ## One decision on the command line
 
-`inka review --as <approver>` with the flag of a decision records that one decision and exits. No page is
+`inka review --as <reviewer>` with the flag of a decision records that one decision and exits. No page is
 shown for it, and the record says so: its `frontend` is `review-args`, the value of the one front end in
 which a record can be made without a person looking at a page (`spec.md`, Identity).
 
-### Flags follow the format of the project
+### Flags
 
-| Format | Decision | Arguments |
-| --- | --- | --- |
-| 1 | Approve | `<node> --approve [--comment <text>]` |
-| 1 | Decline | `<node> --decline --comment <text>` |
-| 2 | Accept | `<node> --accept [--comment <text>]` |
-| 2 | Mark resolved | `<node> --resolved [--comment <text>]` |
-| 2 | Place hold | `<node> --hold --comment <text>` |
-| 2 | Abstain, on a node | `<node> --abstain [--comment <text>]` |
-| 2 | Abstain, on a hold | `--abstain --on <hold> [--comment <text>]` |
-| 2 | Dismiss | `<node> --dismiss --comment <text>` |
-| 2 | Release hold | `--release <hold> --comment <text>` |
-| 2 | Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
+| Decision | Arguments |
+| --- | --- |
+| Accept | `<node> --accept [--comment <text>]` |
+| Mark resolved | `<node> --resolved [--comment <text>]` |
+| Place hold | `<node> --hold --comment <text>` |
+| Abstain, on a node | `<node> --abstain [--comment <text>]` |
+| Abstain, on a hold | `--abstain --on <hold> [--comment <text>]` |
+| Dismiss | `<node> --dismiss --comment <text>` |
+| Release hold | `--release <hold> --comment <text>` |
+| Reattach hold | `--reattach <hold> --to <node> [--comment <text>]` |
 
-- A project of format 1 takes `--approve` and `--decline`, as it always has. A project of format 2 takes the
-  other flags and only those.
-- A flag of the other format is refused in one sentence, the same for every such flag, and nothing is written:
-  `` `--approve` is a flag of format 1; this project is of format 2 ``. No flag is translated into one of the
-  other format.
 - `--hold` only ever places a hold. A hold that already exists is named by the flag of what is done with it:
   `--release <hold>`, `--abstain --on <hold>`, `--reattach <hold>`. A decision about a hold names no node.
 - A hold on a node whose text stands in other places — nodes of the same kind and view hash under other
@@ -55,7 +60,7 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   flag a node of that side takes.
 - A bind whose evidence is not there — no imported test evidence provides its test, or its veriq evidence is
   not evaluated — takes `--hold` and `--abstain`, and, on the con side, `--dismiss` (`spec.md`, Sides).
-  The flag of an approval that fits its side — `--accept` on the pro side, `--resolved` on the con side — is
+  The flag of an acceptance that fits its side — `--accept` on the pro side, `--resolved` on the con side — is
   refused with why its evidence is not there:
   `` `shown` takes no accept now: no imported test evidence provides `t::shown` ``. The other is refused for
   the side first, as on any node. `--dismiss` on any other
@@ -64,7 +69,7 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   imported, and `shown` is on the pro side `` — or `is no bind`, or `has its evidence`.
 - A comment the rules require is asked for by the rules, not by the parser: `--hold`, `--release` or
   `--dismiss` without `--comment` is refused with the rule's sentence and exits with 1, like every other
-  refusal. So is any further record on a target the approver has already judged: a decision can be changed,
+  refusal. So is any further record on a target the reviewer has already judged: a decision can be changed,
   and the reason is kept.
 
 ### Naming a hold
@@ -82,17 +87,22 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 - One line for each record written, on standard output:
   `recorded <label> of <kind>:<id> in <store>/<file>.jsonl`. The file is the one the record is in, which may
-  spell the approver's name in another case than it was given in (`spec.md`, Records).
+  spell the reviewer's name in another case than it was given in (`spec.md`, Records).
 - A record about a hold names the hold, and in brackets what the hold was placed on:
   `recorded release of <hold> (on <kind>:<id>) in <store>/<file>.jsonl`. An abstain on a hold reads the same
   way, with `abstain`.
 - Reattaching prints two lines, for the two records it writes together: the new hold on the destination, then
   the release of the old hold.
 - After the release of a hold that was in force on a node of the con side that still stands, one more line
-  says how many holds remain on that node and whose they are: `2 holds remain on fiat:doubt: by bob, carol`.
+  says how many holds remain on that node and whose they are:
+  `2 holds remain on fiat:doubt: by ? bob on the command line, ? carol in inka review`.
   When none remains it says so, and that the node can be removed:
   `no hold remains on fiat:doubt: it can be removed`. Such a node can be taken out of the argument without
   leaving a hold without a target only once every hold on it is released.
+- After the release of a hold that a session covered (`spec.md`, Recording), one more line for each hold that
+  covers it says that it remains, since it is a hold of its own:
+  `hold sha256:… by ? carol in inka review remains on fiat:twin: it was placed to cover the released hold on
+  structure:right, and is released on its own`.
 
 ### Reattaching a hold
 
@@ -105,20 +115,51 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 
 ### Signing
 
-- A record made on the command line is unsigned, under the name given with `--as`. Signing with the
-  certificate on the device (`spec.md`, Identity) is not built yet; when it is, a device that holds a valid
-  certificate signs, and `--as` is what a device without one records under.
+- The device key and its certificate (`spec.md`, Identity) are two files in inka's configuration directory:
+  `device_ed25519`, an OpenSSH private key without a passphrase, and `device_ed25519-cert.pub`, its OpenSSH
+  certificate. The directory is `~/.config/inka/` on Linux (`$XDG_CONFIG_HOME/inka/` when `XDG_CONFIG_HOME`
+  is an absolute path; a relative one is ignored),
+  `~/Library/Application Support/inka/` on macOS and `%APPDATA%\inka\` on Windows; the environment variable
+  `INKA_CONFIG_DIR` names another. `inka auth` puts them there; `inka review` and `inka serve` only read them.
+- A certificate is valid when it certifies the key beside it, verifies under an issuer key inka ships, has the
+  form of a certificate (`spec.md`, Identity) and is valid at the time on the device's clock. On Unix, the key
+  file must also be readable and writable by its owner only, as ssh requires of a private key. With a valid
+  certificate, every record `inka review` and a recording `inka serve` write is signed — decisions, holds,
+  releases, the holds a session registers and covers with — under the certificate's reviewer:
+  - without `--as`, `inka review` records as the certificate's reviewer;
+  - without `--as`, `inka serve` on a loopback address records as the certificate's reviewer too, and says so
+    as it starts: ``inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the
+    certificate on this device``. On any other address it stays read-only, since a recording server listens on
+    a loopback address only, and when a certificate file is on the device, valid or not, it says so:
+    `inka serve: read-only: a server that listens beyond this machine does not record, even with the
+    certificate on this device`;
+  - `--as` with the certificate's name, in any case, records as the certificate spells it;
+  - `--as` with another name is refused before anything is read, and nothing is written:
+    `` error: the certificate on this device is for `iwata`; `--as sato` cannot record under another name ``.
+- A certificate that cannot be used — expired, not valid yet, not verifying under an issuer key, for another
+  key, with a key protected by a passphrase or that others than its owner can read or change, or a file that
+  cannot be read — is warned of with the reason, and records are written unsigned under `--as`:
+  `` warning: the certificate on this device cannot sign: the certificate expired at 2026-12-08T00:00:00Z;
+  records are written unsigned, under --as; `inka auth` gets a new certificate ``. A key others can reach is
+  named with what to do: `` …: ~/.config/inka/device_ed25519 can be read or changed by others than its owner;
+  `chmod 600` it; … ``. Without `--as` there is then no reviewer: `inka review` stops with the usage error for
+  a missing `--as`, which exits with 2, and `inka serve` is read-only, which the warning says in place of the
+  unsigned records: `the server is read-only`.
+- With no certificate on the device, records are written unsigned under `--as`, and nothing is said of it;
+  `inka serve` without `--as` is read-only.
+- A session takes the time of each record from the clock. A record whose time is past the end of the
+  certificate's validity — a session that outlived its certificate — is refused and not written, with the
+  reason and that `inka auth` gets a new certificate.
 
 ## The interactive walk
 
-`inka review --as <approver>` with no flag of a decision walks the review on a terminal. In a project of
-format 1 it is the walk it has always been: `[a]pprove  [d]ecline  [s]kip  [q]uit`. What follows is the walk of
-a project of format 2. A record made in it has the `frontend` value `review`.
+`inka review --as <reviewer>` with no flag of a decision walks the review on a terminal. A record made in it
+has the `frontend` value `review`.
 
 ### When a session starts
 
 - A session writes, before anything is shown, a hold on every defeater of the source that is not registered
-  (`spec.md`, Sides), under the approver of the session, with the comment `registered from source`, and prints
+  (`spec.md`, Sides), under the reviewer of the session, with the comment `registered from source`, and prints
   a line for each: `registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl`. All of
   them are written together or not at all. A session started again writes nothing more.
 - Each defeater that is not registered gets a hold of its own, also when two of them have the same kind and
@@ -131,9 +172,27 @@ a project of format 2. A record made in it has the `frontend` value `review`.
   and view hash is therefore registered by the hold that is there: the next session writes no second hold
   and prints no line for it. Added under another node, it gets a hold.
 - Only a session registers: `inka review --list` and a decision given on the command line write no such hold.
-  `inka serve` started with `--as` is a session and registers as it starts, once it has its address: a
+  A recording `inka serve` — started with `--as`, or without it on a device with a valid certificate (Signing)
+  — is a session and registers as it starts, once it has its address: a
   server that cannot listen registers nothing. Started read-only it writes nothing and warns of the
   defeaters that are not registered.
+- After the registrations, a session covers each place a hold stands on, by its text or by its id after an
+  edit, and does not reach (`spec.md`, Recording): a hold on the node, under the reviewer of the session, with the comment
+  `covers <hold> on <lister>`, and a line for each:
+  `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`.
+  All of them are written together or not at all, and a session started again writes nothing more.
+  A recording `inka serve` covers as it registers. Started read-only it writes nothing and warns of
+  each place: `` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
+  writes nothing: start `inka review`, or `inka serve` with --as, to cover it ``.
+- `inka check` fails on each such place and names it:
+  `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
+  `inka review` to cover it ``.
+- A place of holds that stand on a node by its id, whose text is not stored, is one no session can cover
+  (`spec.md`, Recording). `inka check` says what a person can do instead:
+  `` hold sha256:… does not cover `fiat:leaf` under `structure:right`: no hold names it there, and the text it
+  was placed on is not stored; restore that stored view, or release the hold ``. A read-only server warns of it
+  in the same words, with `warning:` in front and the node and lister without backquotes, and does not say that
+  a session would cover it.
 - `inka check` fails on a defeater that is not registered and names it:
   `` defeater `doubt` is not registered: no hold names it; start `inka review` to register it ``. When the
   records do not read, which defeaters they register is not known: the check fails with what is wrong with
@@ -178,11 +237,10 @@ a project of format 2. A record made in it has the `frontend` value `review`.
    view printed then. The holds that are left on the node follow.
 
 - The header names the place in the walk, the target, its side and its state:
-  `── [1/3] fiat:leaf ── pro ── unapproved ──`. The side is a word; colour only repeats it. The states are
-  those of the queue, by the names of `web-ui.md`: unapproved, changed since accepted, approved by others, on
-  hold. `inka review --list` heads its sections with the same names; a project of format 1 keeps calling an
-  approval of an earlier text stale.
-- Evidence that is not there does not block a bind of format 2 by itself. A bind that is otherwise
+  `── [1/3] fiat:leaf ── pro ── not accepted ──`. The side is a word; colour only repeats it. The states are
+  those of the queue, by the names of `web-ui.md`: not accepted, changed since accepted, accepted by others, on
+  hold. `inka review --list` heads its sections with the same names.
+- Evidence that is not there does not block a bind by itself. A bind that is otherwise
   reviewable — on a side, its `until:` not passed — is a target like any other, and its header says so after
   its state — `── [2/3] bind:contrary ── con ── on hold ── evidence not there ──` — and a line under the
   header says why, in the words of a blocked reason: `` no imported test evidence provides `t::contrary` ``.
@@ -191,31 +249,28 @@ a project of format 2. A record made in it has the `frontend` value `review`.
 - A bind whose test no imported evidence provides is said so in one of two ways, wherever the reason is given:
   `` no imported test evidence provides `t::shown` `` when the project imports evidence that lacks the test, and
   `` the project imports no test evidence: nothing provides `t::shown` `` when its `[evidence]` section names no
-  file (`test-evidence.md`). In a project of format 1, where such a bind is blocked, an approval of it is refused
-  with what to do: `` bind `shown` has no imported evidence for `t::shown`: the project imports no test evidence;
-  configure it under `[evidence]` first ``, or `; deliver the evidence first` when evidence is imported.
+  file (`test-evidence.md`).
 - A blocked target is listed by `inka review --list`, and in the walk's prelude, with every reason it is blocked
   for, one to a line under the first — on neither side first, then in the order `inka eval` gives them, a
-  deadline that has passed, then the evidence — and who holds it after the last. A bind on veriq evidence of
-  format 2 lists its deadline before the evidence too, as any other: it takes records, so the deadline is what
-  takes them away, and past it a dismissal of the bind no longer counts. `inka eval` gives the two in the same
-  order. In a project of format 1 a bind on veriq evidence is blocked for its evidence alone, and `inka eval`
-  does not give its deadline. With `--all` the walk has no such prelude, and a blocked target is not walked, so
+  deadline that has passed, then the evidence — and who holds it after the last. A bind on veriq evidence
+  lists its deadline before the evidence too, as any other: it takes records, so the deadline is what takes
+  them away, and past it a dismissal of the bind no longer counts. `inka eval` gives the two in the same order.
+  With `--all` the walk has no such prelude, and a blocked target is not walked, so
   its reasons are not given there: `inka review --list` gives them. A target that turns out blocked at step 5 is
   said to take no decision now, with its reasons, either way.
 - `[s]kip` at the judgement gives none now; the holds on the node are still gone through, each of which can be
   skipped too. `[q]uit` ends the session at any prompt that offers it.
 - Step 5 is for the target as the project reads after the holds: one that is gone from the argument by then,
-  or blocked — its `until:` has passed — gets no approval, which is said, as in
+  or blocked — its `until:` has passed — gets no acceptance, which is said, as in
   `no accept recorded: fiat:leaf is no longer in the argument`, and is not a failure. What was recorded for
   its holds stays.
 - The hold a reviewer has just placed in step 2 is not one that was already there, and is not shown to them
   in step 3. A hold they have abstained on is not shown either, also after the text of its node has changed,
   until it is released.
-- A target the reviewer approved in an earlier version is shown with what changed, under the local view,
+- A target the reviewer accepted in an earlier version is shown with what changed, under the local view,
   item by item over everything the view hash covers. Each item that changed has its own label, and one that
   did not is left out:
-  - `description:` — the description they approved and the one it has now, line by line: a line that is
+  - `description:` — the description they accepted and the one it has now, line by line: a line that is
     gone under `-`, a new one under `+`, one that stayed under neither. Two texts that differ over too many
     lines to compare are not compared: one line says so, with the number of lines of each.
   - `until:` and `promote:` — what was there and what is there now, `none` for an annotation that is not
@@ -230,11 +285,9 @@ a project of format 2. A record made in it has the `frontend` value `review`.
     edited is one entry gone and one new.
   - `interface hash:` — for a bind, the hash that was there and the one that is there now.
 - A decision is recorded only on the local view that was on screen, and on the side the target was shown on:
-  the view hash does not cover the side, and the side decides whether an approval is an accept or a resolved.
+  the view hash does not cover the side, and the side decides whether an acceptance is an accept or a resolved.
   When the project has changed since — by an edit, or by a record someone else wrote — nothing is recorded,
   that is said, and the target is shown again as it reads now. That is not a failure.
-- A session is of a project of format 2. When the project turns out to be of another format at any reading,
-  the session ends there with an error, and nothing more is recorded.
 
 ### Words and keys
 
@@ -254,6 +307,7 @@ A key means one thing wherever it is offered.
 | Answer defeater | `answer [d]efeater` | `d` |
 | Turn into defeater | `[t]urn into defeater` | `t` |
 | Dismiss | `d[i]smiss` | `i` |
+| Sign hold again | `si[g]n` | `g` |
 | (go on) | `[s]kip` | `s` |
 | (end the session) | `[q]uit` | `q` |
 
@@ -267,6 +321,7 @@ A key means one thing wherever it is offered.
 | A con-side bind whose evidence is not there | `place [h]old`, `a[b]stain`, `d[i]smiss`, `answer [d]efeater` |
 | A hold in force on the node | `re[l]ease hold`, `a[b]stain`, `[t]urn into defeater` |
 | A target the reviewer has judged as it reads | `[c]hange decision`, and `raise [d]efeater` or `answer [d]efeater` |
+| An unsigned hold, with `--sign-holds` | `si[g]n  [s]kip  [q]uit` |
 
 For a bind whose evidence is not there, the row of its side for such a bind takes the place of the row of its
 side for any other node. The rows that are not about a node's side apply as they do to any node: a bind the
@@ -366,16 +421,84 @@ Change decision offers the words of the bind's row.
 
 ### Every target, with `--all`
 
-- Without `--all` the walk is the targets that still take a decision of the reviewer: unapproved, changed
-  since accepted, approved by others, and those on hold with a hold the reviewer has neither released nor abstained on.
+- Without `--all` the walk is the targets that still take a decision of the reviewer: not accepted,
+  changed since accepted, accepted by others, and those on hold with a hold the reviewer has neither released
+  nor abstained on.
 - `inka review --all` walks every node a record can be made on, in the order of the review, those the reviewer
   has judged among them. A blocked target — one whose deadline has passed, or that is on neither side — is
   not among them, and one that becomes blocked during the session is not offered. A target that is not
-  in the reviewer's queue is shown under the status of its node. Only a project of format 2 takes the flag.
+  in the reviewer's queue is shown under the status of its node.
 - A defeater raised during a walk with `--all` is a target that was not there when the walk started: it is
   walked next, before the targets that were to follow. The walk writes no defeater that is blocked from the
   start, since it offers no deadline that has passed. The core takes such a deadline when it is asked
   for one — the phase is one of the project's — and that defeater is then blocked and is no target.
+
+## Signing holds again
+
+`inka review --sign-holds` offers the unsigned holds one at a time, for the person with the certificate on the
+device to take over as signed ones (`spec.md`, Identity, Signing again). A record it writes has the `frontend`
+value `review`.
+
+- It signs with the certificate on the device (Signing), and with nothing else. Without a valid one it is an
+  error before the project is read, and nothing is written:
+  `` error: --sign-holds signs with the certificate on this device, and there is none; nothing is written;
+  `inka auth` gets a certificate ``. A certificate that cannot be used is said with the reason in place of
+  `there is none`, as in `and it cannot sign: the certificate expired at 2026-12-08T00:00:00Z`. `--as` may only
+  repeat the certificate's name, as anywhere else; another name is refused with the error of Signing.
+- It takes `--as` and `--path` and no other flag of `inka review`: `--list`, `--all`, `--tag` and the flag of a
+  decision are a usage error with it.
+- It asks on a terminal only, as the walk does: from a pipe it is refused and writes nothing. It registers and
+  covers nothing when it starts: it writes the holds that are chosen and nothing else.
+- It offers each unsigned hold that no effective release refers to. With no policy, a release is effective when
+  it is signed: an unsigned release does not settle a hold here, even though unsigned records count. A hold
+  the signer has signed again already — a signed hold of the same reviewer, the same reviewer name, provider
+  and account, with the same six fields below — is not offered to them again; to another reviewer it is.
+  Accepts, resolveds, dismissals, releases and abstains are never offered. The holds come in the order of the
+  store: file by file, each in the order of its lines.
+- It says once, before the first hold, that signing takes the hold on as the signer's own judgement:
+  `Signing a hold takes it on as your own judgement, as ✓ Iwata Taro <iwata>: the name an unsigned hold was
+  recorded under cannot be verified.`
+- Each hold is shown under a ruled line with its place among those offered, then its identifier and what it
+  was placed on, the name it was recorded under in the words of every front end, its comment, and the stored
+  local view it was placed on:
+
+  ```text
+  ── [1/2] Unsigned hold ──────────────────────────────────────
+    sha256:8375… on fiat:leaf
+    recorded by ? sato on the command line
+    comment: not given yet
+    the local view it was placed on, as records/views/4205….json holds it:
+      ╭────────────────╮
+      │ taken as given │
+      ╰────────────────╯
+
+  si[g]n  [s]kip  [q]uit >
+  ```
+
+- The view is the one in the file the hold names by its view hash, `records/views/<hash>.json`, and not the
+  text the node has now. Its description is in a frame; then `until:` and `promote:`, the entries of
+  `supporters:` and `defeaters:`, each in a frame of its own, and the interface hash of a bind or the reference
+  of evidence that is not imported. Every comment the view holds is shown above what it is on, as in the
+  walk: the comment on the block, on each property — `until:`, `promote:`, `supporters:`, `defeaters:`,
+  `test:`, `veriq:` — and on each entry. The view hash covers each of them, so each is part of what is signed.
+  When the file is not there, that is said, and the hold can be signed all the same:
+  `the local view it was placed on is not stored: records/views/<hash>.json is not there`.
+- It takes `si[g]n`, `[s]kip` or `[q]uit`. `s` is skip wherever it is offered, so signing takes `g`.
+- Sign appends one hold, signed under the certificate's reviewer, with the same `target`, `view_hash`, `side`,
+  `comment`, `ancestors` and `tags` as the unsigned one, through the same conditional write as any decision,
+  and prints `recorded hold of fiat:leaf in records/iwata.jsonl`. Every line that was there is left as it was,
+  the unsigned hold among them, and no stored view is written. The unsigned hold stays in force, and is
+  released on its own.
+- A hold that is skipped is not offered again in the session; the next session offers it again. Quit ends the
+  session.
+- When the records have changed since the hold was shown — a signed release of it landed, say — nothing is
+  written, that is said, and what is offered is shown as the records read now. That is not a failure. Any
+  other refusal is an error, and the session goes on with the next hold.
+- When no hold is left to offer, the session ends with how many were signed and how many unsigned holds are
+  still offered, the skipped ones: `holds signed: 1; no unsigned hold is left to sign`, or
+  `holds signed: 0; 2 unsigned holds are left to sign`. Quit ends with the same line. With nothing to offer
+  from the start it says `no unsigned hold to sign`. It exits with 0 unless a hold that was chosen was not
+  recorded. A session started again does not offer the holds it signed.
 
 ## Holds in force
 
@@ -404,7 +527,7 @@ names them all.
 | `id` | The identifier of the hold record, `sha256:` and 64 hex digits, which a release names it by |
 | `target` | What it was placed on when it was recorded, `<kind>:<id>` |
 | `view_hash` | The hash of the local view it was placed on |
-| `approver` | Who placed it |
+| `by` | Who placed it, and where: `reviewer`, `display_name` and `frontend` (see [Foundation](#foundation)) |
 | `comment` | Why: the reviewer's instruction to the author of the argument |
 | `tags` | The tags the node carried when the hold was recorded |
 | `in_force_on` | The ids of the nodes it is in force on now, in the order of the argument; empty when there is none |
@@ -415,10 +538,9 @@ names them all.
 
 ## Records against the history
 
-`inka eval` holds the records of a project of format 2 against the git history before it reads them: what
-each parent commit of HEAD has under `records/` must still be in HEAD, and what HEAD has must be in the
-working tree (`spec.md`, Evaluation semantics). No other command makes the check, and a project of format 1
-is not checked: nothing below is printed for one.
+`inka eval` holds the records of a project against the git history before it reads them: what each parent
+commit of HEAD has under `records/` must still be in HEAD, and what HEAD has must be in the working tree
+(`spec.md`, Evaluation semantics). No other command makes the check.
 
 - Everything that is missing is one `error:` line on standard error, in the order of the files and of the
   lines. Nothing is printed on standard output, and the command exits with 1.
@@ -485,8 +607,7 @@ is not checked: nothing below is printed for one.
     this system`
   - ``warning: the records were not checked against the history: `git` cannot be run``, when `git` is not
     on the path
-- `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`. The key
-  is left out for a project of format 1.
+- `inka eval --json` says which it was in `history_check`, after `total`: `"made"` or `"not made"`.
 
 ### A range of commits, with `--since`
 
@@ -524,11 +645,58 @@ This is what CI runs over the commits of a pull request, on a full clone:
 - `--since` goes with `--json` and with `--tag`. `inka eval --json` then has `history_range`, after
   `history_check`, with the short ids of the commit the range starts after and of the one it ends with:
   `{"since": "1a2b3c4", "head": "9f8e7d6"}`. The key is left out without `--since`.
-- On a project of format 1 the flag is refused: ``error: a project of format 1 has no records to check
-  against the history: `--since` is for a project of format 2``.
 - The range check compares the commits that are there. A branch that was rewritten by a rebase or a force
   push no longer has the commits it had, so what they held is not compared with anything: that is left to
   the branch protection of the hosting service.
+
+## Records signed by a key
+
+The records a key signed are not invalidated when the key is stopped: they are listed, and people decide
+(`spec.md`, Identity). `inka eval --signed-by <fingerprint>` lists them in place of the evaluation, and exits
+with 0.
+
+```text
+3 records signed by SHA256:nThbg6…
+  2026-12-07T08:30:00Z  accept  fiat:drag_model_valid  1a2b3c4        records/iwata.jsonl:4
+  2026-12-08T10:02:11Z  hold    bind:margin_ok         5d6e7f8        records/iwata.jsonl:7
+  2026-12-12T09:15:40Z  accept  fiat:attitude_rule     not committed  records/iwata.jsonl:9
+```
+
+- `<fingerprint>` is the SHA-256 fingerprint of the key, as a record's `key_id` holds it and as `ssh-keygen -l`
+  prints it: `SHA256:` and 43 characters of base64. Anything else is a usage error.
+- Every record whose `key_id` is the fingerprint is listed, and no other: a record is read and verified as
+  `inka eval` reads it, and a store that does not read is an error, with exit code 1. A heading counts them,
+  `1 record signed by …` for one; a key that signed nothing gives the heading alone,
+  `0 records signed by SHA256:…`.
+- One line for each record, in the order of their timestamps, its columns lined up: the timestamp, the
+  label, the target, the commit that first added the line, and the file, from the project directory, with
+  the line.
+- The commit is the short id of the commit that added the line, as `git blame` finds it in HEAD's file. A
+  line HEAD does not have is `not committed`: it is in the working tree alone.
+- The project is loaded as it is for an evaluation, and a project that does not load is reported in the same
+  way. Nothing is evaluated, and the records are not checked against the history.
+- When the history cannot be read, every commit is `unknown`, and one `warning:` line on standard error says
+  why, as the check of the records against the history does:
+  - `warning: the commits that added the records were not read from the history: the project is not in a git
+    repository`
+  - `warning: the commits that added the records were not read from the history: an earlier commit of the
+    history cannot be read`, as in a shallow clone, where the commit at the edge would seem to have added
+    every line it has
+  - ``warning: the commits that added the records were not read from the history: `git` cannot be run``
+- `--json` gives the same records as a JSON array, in the same order, one object for each:
+
+  | Key | Value |
+  | --- | --- |
+  | `timestamp` | The record's timestamp, as it is stored |
+  | `label` | The record's label |
+  | `target` | What the record judges, `<kind>:<id>` |
+  | `commit` | The short id of the commit that added the line; `null` when it is not committed or not known |
+  | `commit_status` | `"committed"`, `"not committed"`, or `"unknown"` when the history cannot be read |
+  | `file` | The record's file, from the project directory |
+  | `line` | The record's line in the file, from 1 |
+
+- `--signed-by` goes with `--json`. With `--since` or `--tag` it is a usage error: nothing is evaluated for
+  a range to be checked before, and the records are listed whatever the nodes carry.
 
 ## Narrowing by tag
 

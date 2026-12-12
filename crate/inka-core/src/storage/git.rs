@@ -1,9 +1,11 @@
 //! The git history of a working tree, read by running `git`.
 //!
 //! Only objects are read: the commit `HEAD` names, the commits it names as
-//! its parents, and the files those hold under one directory. The index is
-//! not looked at, nothing is written, and nothing is fetched: an object that
-//! is not in the repository is not read, whatever could deliver it.
+//! its parents, and the files those hold under one directory; and, for the
+//! commit that added each line of a file, the commits before `HEAD` that
+//! `git blame` reads. The index is not looked at, nothing is written, and
+//! nothing is fetched: an object that is not in the repository is not read,
+//! whatever could deliver it.
 //!
 //! The repository is the one the project directory is in. Git is run there,
 //! and never in a directory of the project that may be a link to somewhere
@@ -11,7 +13,10 @@
 //! repository are not passed on.
 //!
 //! Every command is one of git's plumbing, whose output does not follow the
-//! user's configuration or language. Paths are kept as the bytes git gives:
+//! user's configuration or language, but for `git blame`, whose
+//! `--porcelain` output is made for programs as well, and which is told to
+//! pass over no commit whatever the configuration names. Paths are kept as
+//! the bytes git gives:
 //! a path the platform cannot hold makes the history unreadable, and is not
 //! passed over.
 
@@ -22,7 +27,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::thread;
 
-use super::{Committed, Ends, Parent, RangeError, Step, Unread};
+use super::{AddedLine, Committed, Ends, Parent, RangeError, Step, Unread};
 
 /// The variables that select a repository, or a part of one, whatever
 /// directory git runs in: those `git rev-parse --local-env-vars` lists, but
@@ -149,6 +154,108 @@ pub(super) fn committed_since(
         since: place.short(&since)?,
         head: place.short(&head)?,
     })
+}
+
+/// The lines of `file`, a path inside the project at `project`, as `HEAD`
+/// holds it, each with the commit that added it: what
+/// [`super::ReadText::added_lines`] returns for a working tree.
+pub(super) fn added_lines(project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
+    // The file is named as a directory would be: its path from the top of
+    // the repository, and a final `/` that is taken off again.
+    let place = Place::of(project, file)?;
+    let Some(head) = place.head()? else {
+        return Ok(Vec::new());
+    };
+    let at = os_of(&place.tree[..place.tree.len() - 1])?;
+    // What `HEAD` holds at the path: a file of its own, or nothing to give.
+    let listed = place.git(&[
+        OsStr::new("ls-tree"),
+        OsStr::new("-z"),
+        OsStr::new("--full-tree"),
+        OsStr::new(&head),
+        OsStr::new("--"),
+        &at,
+    ])?;
+    if !listed.status.success() {
+        return Err(Unread::Head);
+    }
+    let regular = listed
+        .stdout
+        .split(|&byte| byte == 0)
+        .any(|entry| entry.starts_with(b"100644 blob ") || entry.starts_with(b"100755 blob "));
+    if !regular {
+        return Ok(Vec::new());
+    }
+    let blamed = place.git(&[
+        OsStr::new("blame"),
+        OsStr::new("--porcelain"),
+        // A commit without a parent added what it has: it is not the edge
+        // of what was looked at.
+        OsStr::new("--root"),
+        // Every commit is looked at, whatever the configuration asks to
+        // pass over.
+        OsStr::new("--ignore-revs-file"),
+        OsStr::new(""),
+        // The lines as they are stored, and not as a driver the
+        // configuration names would show them: it is those that are
+        // compared, and nothing is run but git.
+        OsStr::new("--no-textconv"),
+        OsStr::new(&head),
+        OsStr::new("--"),
+        // From the project directory, where git runs: the path of `blame`
+        // is not read from the top of the repository.
+        place.inside.as_os_str(),
+    ])?;
+    if !blamed.status.success() {
+        return Err(Unread::Earlier);
+    }
+    let lines = porcelain(&blamed.stdout).ok_or(Unread::Earlier)?;
+    // A shallow clone gives a commit at its edge no parent, so that it seems
+    // to have added every line it holds: a commit named here whose parents
+    // are not all in the repository may not be the one that added the line.
+    let named: BTreeSet<&str> = lines.iter().map(|(commit, _)| *commit).collect();
+    let named: Vec<&str> = named.into_iter().collect();
+    if place.first_without_a_parent(&named)?.is_some() {
+        return Err(Unread::Earlier);
+    }
+    let mut short = BTreeMap::new();
+    for commit in named {
+        short.insert(commit, place.short(commit).map_err(|_| Unread::Earlier)?);
+    }
+    Ok(lines
+        .into_iter()
+        .map(|(commit, line)| AddedLine {
+            line: line.to_vec(),
+            commit: short[commit].clone(),
+        })
+        .collect())
+}
+
+/// The lines `git blame --porcelain` gave, in order, each with the full id
+/// of its commit; none when the output is not in that form.
+///
+/// Each line is a header that starts with the id, the lines that describe
+/// the commit the first time it is named, and the line itself after a tab.
+fn porcelain(output: &[u8]) -> Option<Vec<(&str, &[u8])>> {
+    let mut lines = Vec::new();
+    let mut commit = None;
+    let output = output.strip_suffix(b"\n").unwrap_or(output);
+    if output.is_empty() {
+        return Some(lines);
+    }
+    for row in output.split(|&byte| byte == b'\n') {
+        if let Some(line) = row.strip_prefix(b"\t") {
+            lines.push((commit.take()?, line));
+        } else if commit.is_none() {
+            let id = row.split(|&byte| byte == b' ').next()?;
+            let id = std::str::from_utf8(id).ok()?;
+            if id.is_empty() || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            commit = Some(id);
+        }
+    }
+    commit.is_none().then_some(lines)
 }
 
 /// Where a directory of a project is in the project's repository.
@@ -599,4 +706,35 @@ fn parents_of(commit: &[u8]) -> Vec<String> {
         .filter_map(|line| line.strip_prefix("parent "))
         .map(|id| id.trim().to_owned())
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::porcelain;
+
+    #[test]
+    fn the_porcelain_of_blame_gives_each_line_with_its_commit() {
+        // Arrange: a commit described the first time it is named, and not
+        // the second; a line with a tab and a carriage return in it.
+        let output = b"aaaa 1 1 2\nauthor x\nsummary first\nfilename f\n\tone\n\
+                       aaaa 2 2\n\tt\two\r\n\
+                       bbbb 1 3 1\nauthor y\nboundary\nfilename f\n\tthree\n";
+
+        // Act / Assert
+        assert_eq!(
+            porcelain(output),
+            Some(vec![
+                ("aaaa", &b"one"[..]),
+                ("aaaa", &b"t\two\r"[..]),
+                ("bbbb", &b"three"[..]),
+            ])
+        );
+        assert_eq!(porcelain(b""), Some(Vec::new()));
+    }
+
+    #[test]
+    fn what_is_not_the_porcelain_of_blame_is_none() {
+        assert_eq!(porcelain(b"fatal: no such path\n"), None);
+        assert_eq!(porcelain(b"aaaa 1 1 1\nauthor x\n"), None);
+    }
 }

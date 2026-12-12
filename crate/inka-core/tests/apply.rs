@@ -8,14 +8,14 @@
 
 use std::path::{Path, PathBuf};
 
-use inka_core::approvals::StoreError;
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
 use inka_core::hash::{LocalView, StoredView, ViewHash};
+use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::record::{Label as LabelV1, Timestamp};
+use inka_core::records::StoreError;
 use inka_core::records::{self, Records, VIEWS_DIR};
-use inka_core::review::{self, DecideError, Decision, Expected, Operation, Refusal, Reviewer};
+use inka_core::review::{self, DecideError, Expected, Operation, Refusal, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
@@ -75,14 +75,21 @@ fn apply(
     let argument =
         load_argument_with(Path::new(PROJECT), storage).expect("the project loads through it");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    review::check_store(&store, argument.view.format, storage).expect("the store reads");
+    review::check_store(
+        &store,
+        argument.view.format,
+        storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the store reads");
     let reviewer = Reviewer {
         storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
-        key_id: None,
         phase: &argument.manifest.phases.current,
         frontend: Frontend::ReviewArgs,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     review::apply(
         &reviewer,
@@ -177,8 +184,8 @@ fn stored_view(storage: &InMemory, hash: ViewHash) -> Option<StoredView> {
         .map(|content| serde_json::from_slice(&content).expect("a stored view"))
 }
 
-fn approve(target: &str) -> Operation {
-    Operation::Approve {
+fn acceptance(target: &str) -> Operation {
+    Operation::Accept {
         target: target.to_owned(),
         comment: None,
     }
@@ -205,16 +212,16 @@ fn each_of_the_five_labels_is_recorded_through_the_function_that_applies_an_oper
             .view_hash()
     };
 
-    // An accept: an approval of a node of the pro side.
-    let accept = taken(&storage, "alice", approve("leaf"), 1).remove(0);
+    // An accept: an acceptance of a node of the pro side.
+    let accept = taken(&storage, "alice", acceptance("leaf"), 1).remove(0);
     assert_eq!(accept.label(), Label::Accept);
     assert_eq!(accept.side(), Side::Pro);
     assert_eq!(accept.target().to_string(), "fiat:leaf");
     assert_eq!(accept.view_hash(), hash_of("leaf"));
     assert_eq!(accept.re(), None);
 
-    // A resolved: an approval of a node of the con side.
-    let resolved = taken(&storage, "alice", approve("doubt"), 2).remove(0);
+    // A resolved: an acceptance of a node of the con side.
+    let resolved = taken(&storage, "alice", acceptance("doubt"), 2).remove(0);
     assert_eq!(resolved.label(), Label::Resolved);
     assert_eq!(resolved.side(), Side::Con);
     assert_eq!(resolved.view_hash(), hash_of("doubt"));
@@ -349,12 +356,12 @@ fn an_operation_the_rules_refuse_writes_nothing_and_returns_the_reason() {
     let storage = project(2, ARGUMENT);
     let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
 
-    // An approval of a node on hold.
-    let refusal = refused(&storage, "alice", approve("leaf"), 2);
+    // An acceptance of a node on hold.
+    let refusal = refused(&storage, "alice", acceptance("leaf"), 2);
     assert_eq!(
         refusal.to_string(),
         "`leaf` is on hold, and an accept is not recorded on it until every hold on it is \
-         released: by bob on fiat:leaf (not given at all)"
+         released: by ? bob on the command line on fiat:leaf (not given at all)"
     );
     // A hold, and a release, that do not say why.
     let refusal = refused(
@@ -412,8 +419,8 @@ fn an_operation_the_rules_refuse_writes_nothing_and_returns_the_reason() {
     // What is not a rule is not recorded either, and writes as little: a
     // node that is not there, and a view that is no longer the one shown.
     let before = every_content(&storage);
-    let error =
-        apply(&storage, "alice", None, approve("missing"), 7).expect_err("there is no such node");
+    let error = apply(&storage, "alice", None, acceptance("missing"), 7)
+        .expect_err("there is no such node");
     assert!(
         matches!(error, DecideError::UnknownTarget { .. }),
         "{error}"
@@ -425,7 +432,7 @@ fn an_operation_the_rules_refuse_writes_nothing_and_returns_the_reason() {
             view_hash: Some(placed.view_hash()),
             side: Some(Side::Pro),
         },
-        approve("answer"),
+        acceptance("answer"),
         8,
     )
     .expect_err("the hash is that of another node");
@@ -441,14 +448,21 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
     let loaded =
         load_argument_with(Path::new(PROJECT), &storage).expect("the project loads through it");
     let store = records::store_dir(Path::new(PROJECT), loaded.view.format);
-    review::check_store(&store, loaded.view.format, &storage).expect("the store reads");
+    review::check_store(
+        &store,
+        loaded.view.format,
+        &storage,
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the store reads");
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &store,
+        records_dir: &store,
         approver: "alice",
-        key_id: None,
         phase: "M1",
         frontend: Frontend::ReviewArgs,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
 
     // Act: another writer adds a file to the store, and then the operation
@@ -459,7 +473,7 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
         Path::new(PROJECT),
         &loaded,
         None,
-        approve("leaf"),
+        acceptance("leaf"),
         instant(1),
     )
     .expect_err("the store is not the one that was read");
@@ -470,118 +484,6 @@ fn a_record_that_lands_after_the_store_was_read_stops_the_operation() {
         "{error}"
     );
     assert_eq!(lines(&storage, "alice"), [] as [String; 0]);
-}
-
-#[test]
-fn in_a_project_of_format_1_an_approval_and_a_decline_are_applied_and_nothing_else() {
-    let argument_1 = "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n";
-    let storage = project(1, argument_1);
-    let record_file = Path::new(PROJECT).join("approvals").join("alice.jsonl");
-    let stored = |storage: &InMemory| {
-        storage
-            .get(&record_file)
-            .map(|content| String::from_utf8(content).expect("text"))
-            .unwrap_or_default()
-    };
-
-    // An approval, and a hold, which is a decline there.
-    let Ok(Records::V1(approved)) = apply(&storage, "alice", None, approve("leaf"), 1) else {
-        panic!("an approval writes one v1 record");
-    };
-    let Ok(Records::V1(declined)) = apply(&storage, "alice", None, hold("root", "too strong"), 2)
-    else {
-        panic!("a hold writes one v1 record");
-    };
-    assert_eq!(approved.len(), 1);
-    assert_eq!(approved[0].label(), LabelV1::Approve);
-    assert_eq!(declined.len(), 1);
-    assert_eq!(declined[0].label(), LabelV1::Decline);
-    assert_eq!(declined[0].comment(), Some("too strong"));
-    let lines: Vec<String> = [&approved[0], &declined[0]]
-        .iter()
-        .map(|record| serde_json::to_string(record).expect("JSON"))
-        .collect();
-    assert_eq!(stored(&storage), format!("{}\n{}\n", lines[0], lines[1]));
-
-    // The same two, asked for as the decisions they are, are the same
-    // records to the byte: one write path.
-    let other = project(1, argument_1);
-    let loaded = load_argument_with(Path::new(PROJECT), &other).expect("the project loads");
-    let store = records::store_dir(Path::new(PROJECT), loaded.view.format);
-    let reviewer = Reviewer {
-        storage: &other,
-        approvals_dir: &store,
-        approver: "alice",
-        key_id: None,
-        phase: "M1",
-        frontend: Frontend::ReviewArgs,
-    };
-    for (target, decision, second) in [
-        ("leaf", Decision::Approve { comment: None }, 1),
-        (
-            "root",
-            Decision::Decline {
-                comment: "too strong".to_owned(),
-            },
-            2,
-        ),
-    ] {
-        review::decide(
-            &reviewer,
-            &loaded.view,
-            &loaded.evidence,
-            target,
-            None,
-            decision,
-            instant(second),
-        )
-        .expect("the decision is recorded");
-    }
-    assert_eq!(stored(&other), stored(&storage));
-
-    // Everything else is refused, and writes nothing: that format has an
-    // approval and a decline, and no more.
-    let digest: inka_core::record::v2::RecordId = approved[0]
-        .view_hash()
-        .to_string()
-        .parse()
-        .expect("a digest");
-    for operation in [
-        Operation::Abstain {
-            target: "leaf".to_owned(),
-            comment: None,
-        },
-        Operation::AbstainOnHold {
-            hold: digest,
-            comment: None,
-        },
-        Operation::Release {
-            hold: digest,
-            comment: Some("why".to_owned()),
-        },
-        Operation::Reattach {
-            hold: digest,
-            to: "leaf".to_owned(),
-            comment: None,
-        },
-    ] {
-        let refusal = refused(&storage, "alice", operation, 3);
-        assert_eq!(refusal, Refusal::Format1);
-    }
-    let refusal = refused(
-        &storage,
-        "alice",
-        Operation::Hold {
-            target: "leaf".to_owned(),
-            comment: None,
-        },
-        4,
-    );
-    assert!(
-        matches!(refusal, Refusal::CommentRequired { .. }),
-        "{refusal:?}"
-    );
 }
 
 // --- Through the request a page sends ---------------------------------------
@@ -622,7 +524,6 @@ fn send(
         &reading,
         Path::new(PROJECT),
         approver,
-        None,
         DecisionRequest {
             target: target.map(str::to_owned),
             view_hash,
@@ -630,6 +531,8 @@ fn send(
             decision,
         },
         instant(second),
+        inka_core::identity::Issuers::shipped(),
+        None,
     );
     (response, reading)
 }
@@ -650,22 +553,27 @@ fn a_page_asks_for_every_operation_through_one_request_and_the_server_records_it
         storage = after;
         (response, reading_of(&storage))
     };
-    let approve = || DecisionData::Approve { comment: None };
+    let acceptance = || DecisionData::Accept { comment: None };
 
-    // An approval is an accept on the pro side and a resolved on the con
-    // side; a decline is a hold.
+    // An accept on the pro side and a resolved on the con side; a hold.
     assert!(matches!(
-        step("alice", Some("leaf"), approve(), 1).0,
+        step("alice", Some("leaf"), acceptance(), 1).0,
         DecisionResponse::Recorded { .. }
     ));
     assert!(matches!(
-        step("alice", Some("doubt"), approve(), 2).0,
+        step(
+            "alice",
+            Some("doubt"),
+            DecisionData::Resolved { comment: None },
+            2
+        )
+        .0,
         DecisionResponse::Recorded { .. }
     ));
     let (response, now) = step(
         "bob",
         Some("answer"),
-        DecisionData::Decline {
+        DecisionData::Hold {
             comment: "it answers nothing".to_owned(),
         },
         3,
@@ -746,11 +654,11 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
         }
     };
 
-    // A rule: an approval of a node on hold.
-    let message = refused_with(Some("leaf"), DecisionData::Approve { comment: None });
+    // A rule: an acceptance of a node on hold.
+    let message = refused_with(Some("leaf"), DecisionData::Accept { comment: None });
     assert!(message.starts_with("`leaf` is on hold"), "{message}");
     // A decision on a node that names no node.
-    let message = refused_with(None, DecisionData::Approve { comment: None });
+    let message = refused_with(None, DecisionData::Accept { comment: None });
     assert_eq!(
         message,
         "a decision on a node names the node and the view hash that was shown"
@@ -797,14 +705,15 @@ fn a_request_the_rules_or_the_request_itself_rule_out_is_refused_and_writes_noth
         &reading,
         Path::new(PROJECT),
         "alice",
-        None,
         DecisionRequest {
             target: Some("answer".to_owned()),
             view_hash: Some(placed.view_hash().to_string()),
             side: Some(Side::Pro),
-            decision: DecisionData::Approve { comment: None },
+            decision: DecisionData::Accept { comment: None },
         },
         instant(7),
+        inka_core::identity::Issuers::shipped(),
+        None,
     );
     assert_eq!(response, DecisionResponse::Changed);
     assert_eq!(every_content(&reading), before);
@@ -852,12 +761,10 @@ fn a_reattachment_asked_for_by_a_page_names_the_destination_as_its_target() {
         response,
         DecisionResponse::Recorded {
             defeaters: None,
-            records: Some(
-                written
-                    .iter()
-                    .map(|record| record.id().to_string())
-                    .collect()
-            ),
+            records: written
+                .iter()
+                .map(|record| record.id().to_string())
+                .collect(),
         }
     );
 }
@@ -869,7 +776,14 @@ fn page(storage: &InMemory, reviewer: &str) -> serde_json::Value {
     let reading = reading_of(storage);
     let argument = load_argument_with(Path::new(PROJECT), &reading).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let page = review::page(&argument, &store, &reading, Some(reviewer)).expect("the page reads");
+    let page = review::page(
+        &argument,
+        &store,
+        &reading,
+        Some(reviewer),
+        inka_core::identity::Issuers::shipped(),
+    )
+    .expect("the page reads");
     serde_json::to_value(&page.snapshot).expect("a page serializes")
 }
 
@@ -918,7 +832,7 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
         node(&sent, "leaf")["holds"],
         serde_json::json!([{
             "id": placed.id().to_string(),
-            "approver": "bob",
+            "by": {"reviewer": "bob", "display_name": null, "frontend": "review-args"},
             "comment": "not given at all",
             "target": "fiat:leaf",
             "text": serde_json::to_value(&view).expect("JSON"),
@@ -926,7 +840,12 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
             "tags": [],
             "without_target": false,
             "same_as_now": true,
+            "remaining_holders": [],
         }])
+    );
+    assert_eq!(
+        node(&sent, "leaf")["holders"],
+        serde_json::json!([{"reviewer": "bob", "display_name": null, "frontend": "review-args"}])
     );
     assert_eq!(view.description, "taken as given");
     assert_eq!(node(&sent, "root")["holds"], serde_json::json!([]));
@@ -960,7 +879,7 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
     );
     let sent = page(&storage, "carol");
     assert_eq!(node(&sent, "root")["holds"][0]["target"], "fiat:leaf");
-    assert_eq!(node(&sent, "root")["holds"][0]["approver"], "bob");
+    assert_eq!(node(&sent, "root")["holds"][0]["by"]["reviewer"], "bob");
 
     // Act: the stored view is taken away.
     let spelled = placed.view_hash().to_string();
@@ -995,8 +914,8 @@ fn a_page_of_format_2_gives_each_node_its_side_and_the_holds_in_force_on_it() {
         assert_eq!(shown["holds"], serde_json::json!([]), "{}", shown["id"]);
     }
     // Nor is it among the holds that fail the overall result: the page
-    // has none, and leaves the key out.
-    assert_eq!(sent.get("failing_holds"), None);
+    // has none.
+    assert_eq!(sent["failing_holds"], serde_json::json!([]));
 }
 
 #[test]
@@ -1062,37 +981,9 @@ fn a_page_says_which_judgements_a_node_takes_and_which_defeaters_are_not_registe
     // Act: a session registers it.
     taken(&storage, "carol", Operation::Register, 1);
 
-    // Assert: the page leaves the key out.
+    // Assert: the page lists none.
     let sent = page(&storage, "carol");
-    assert_eq!(sent.get("unregistered"), None, "{sent}");
-}
-
-#[test]
-fn a_page_of_format_1_has_neither_sides_nor_holds() {
-    let storage = project(
-        1,
-        "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
-    );
-    assert!(matches!(
-        apply(&storage, "alice", None, hold("leaf", "not given"), 1),
-        Ok(Records::V1(_))
-    ));
-
-    let sent = page(&storage, "bob");
-
-    // The keys are not there at all: the page is spelled as it was before
-    // a project could have sides and holds.
-    for id in ["root", "leaf"] {
-        let node = node(&sent, id).as_object().expect("an object");
-        assert!(!node.contains_key("side"), "{id}");
-        assert!(!node.contains_key("holds"), "{id}");
-        assert!(!node.contains_key("situation"), "{id}");
-    }
-    let text = sent.to_string();
-    for key in ["side", "holds", "situation", "unregistered", "deadlines"] {
-        assert!(!text.contains(&format!("\"{key}\"")), "{text}");
-    }
+    assert_eq!(sent["unregistered"], serde_json::json!([]), "{sent}");
 }
 
 // --- Findings of the review of the page and the request ------------------------
@@ -1130,7 +1021,6 @@ fn a_request_about_a_hold_that_names_a_node_or_a_hash_is_refused_before_anything
             storage,
             Path::new(PROJECT),
             "carol",
-            None,
             DecisionRequest {
                 target: target.map(str::to_owned),
                 view_hash: view_hash.map(str::to_owned),
@@ -1138,6 +1028,8 @@ fn a_request_about_a_hold_that_names_a_node_or_a_hash_is_refused_before_anything
                 decision,
             },
             instant(2),
+            inka_core::identity::Issuers::shipped(),
+            None,
         )
     };
     let stray = |field: &str| DecisionResponse::Refused {
@@ -1210,7 +1102,7 @@ fn a_hold_whose_stored_view_cannot_be_used_is_kept_on_the_page_with_no_text() {
     // another view is in the store.
     let storage = project(2, ARGUMENT);
     let placed = taken(&storage, "bob", hold("leaf", "not given at all"), 1).remove(0);
-    let other = taken(&storage, "alice", approve("answer"), 2).remove(0);
+    let other = taken(&storage, "alice", acceptance("answer"), 2).remove(0);
     let path = view_path(placed.view_hash());
     let stored = storage.get(&path).expect("the view of the hold is stored");
     let held = |sent: &serde_json::Value| node(sent, "leaf")["holds"][0].clone();
@@ -1230,7 +1122,7 @@ fn a_hold_whose_stored_view_cannot_be_used_is_kept_on_the_page_with_no_text() {
     );
     let sent = held(&page(&storage, "carol"));
     assert_eq!(sent["id"], placed.id().to_string());
-    assert_eq!(sent["approver"], "bob");
+    assert_eq!(sent["by"]["reviewer"], "bob");
     assert_eq!(sent["text"], serde_json::Value::Null);
 
     // A file that is no stored view.
@@ -1249,9 +1141,15 @@ fn a_hold_whose_stored_view_cannot_be_used_is_kept_on_the_page_with_no_text() {
         path: path.clone(),
     };
     let sent = serde_json::to_value(
-        &review::page(&argument, &store, &unreadable, Some("carol"))
-            .expect("the page reads")
-            .snapshot,
+        &review::page(
+            &argument,
+            &store,
+            &unreadable,
+            Some("carol"),
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the page reads")
+        .snapshot,
     )
     .expect("a page serializes");
     let sent = held(&sent);
@@ -1534,7 +1432,7 @@ fn hash_of(storage: &InMemory, id: &str) -> ViewHash {
 }
 
 #[test]
-fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_was_shown() {
+fn an_acceptance_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_was_shown() {
     // Arrange: the leaf is shown on the pro side; then it is listed as a
     // defeater instead. Its own text is untouched, and so is its hash.
     let shown = project(2, AS_SUPPORTER);
@@ -1551,18 +1449,19 @@ fn an_approval_is_not_recorded_on_a_node_that_changed_sides_under_the_hash_that_
         let store = records::store_dir(Path::new(PROJECT), argument.view.format);
         let reviewer = Reviewer {
             storage,
-            approvals_dir: &store,
+            records_dir: &store,
             approver: "alice",
-            key_id: None,
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Serve,
+            issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
         };
         review::apply(
             &reviewer,
             Path::new(PROJECT),
             &argument,
             expected,
-            approve("leaf"),
+            acceptance("leaf"),
             instant(1),
         )
     };
@@ -1654,16 +1553,17 @@ fn a_request_that_states_a_side_and_no_view_hash_is_refused_and_writes_nothing()
     let storage = project(2, AS_DEFEATER);
     let before = every_content(&storage);
     let reading = reading_of(&storage);
-    let request = r#"{"target":"leaf","view_hash":null,"side":"con","decision":{"label":"approve","comment":null}}"#;
+    let request = r#"{"target":"leaf","view_hash":null,"side":"con","decision":{"label":"accept","comment":null}}"#;
 
     // Act
     let answer = wire::decide_with(
         &reading,
         Path::new(PROJECT),
         "alice",
-        None,
         serde_json::from_str(request).expect("a request"),
         instant(1),
+        inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: the side would be found right, and the text was not
@@ -1690,21 +1590,28 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
             storage,
             Path::new(PROJECT),
             "alice",
-            None,
             serde_json::from_str(request).expect("a request"),
             instant(1),
+            inka_core::identity::Issuers::shipped(),
+            None,
         )
     };
-    let approval = |side: &str| {
+    // The label is the one of the side stated: a resolved on the con side.
+    let acceptance = |side: &str| {
+        let label = if side.contains("\"con\"") {
+            "resolved"
+        } else {
+            "accept"
+        };
         format!(
-            r#"{{"target":"leaf","view_hash":"{hash}"{side},"decision":{{"label":"approve","comment":null}}}}"#
+            r#"{{"target":"leaf","view_hash":"{hash}"{side},"decision":{{"label":"{label}","comment":null}}}}"#
         )
     };
 
     // Act & Assert: the side shown is not the node's any more.
     let reading = reading_of(&storage);
     assert_eq!(
-        answer(&reading, &approval(r#","side":"pro""#)),
+        answer(&reading, &acceptance(r#","side":"pro""#)),
         DecisionResponse::Changed
     );
     assert_eq!(every_content(&reading), before);
@@ -1731,7 +1638,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     for side in ["", r#","side":null"#] {
         let reading = reading_of(&storage);
         assert_eq!(
-            answer(&reading, &approval(side)),
+            answer(&reading, &acceptance(side)),
             DecisionResponse::Refused {
                 comment_required: None,
                 message: "the side `leaf` was shown on is missing: in a project of format 2 a \
@@ -1744,7 +1651,7 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     }
     // So are a decline and an abstain on a node.
     for decision in [
-        r#"{"label":"decline","comment":"why"}"#,
+        r#"{"label":"hold","comment":"why"}"#,
         r#"{"label":"abstain","comment":null}"#,
     ] {
         let request = format!(r#"{{"target":"leaf","view_hash":"{hash}","decision":{decision}}}"#);
@@ -1760,36 +1667,62 @@ fn a_request_states_the_side_that_was_shown_and_a_changed_side_is_answered_as_ch
     }
     // With the side the target is on now, it is recorded.
     assert!(matches!(
-        answer(&reading_of(&storage), &approval(r#","side":"con""#)),
+        answer(&reading_of(&storage), &acceptance(r#","side":"con""#)),
         DecisionResponse::Recorded { .. }
     ));
-    let old = project(
-        1,
-        "objective root {\n    ```\n    the claim\n    ```\n    children: leaf\n}\n\n\
-         fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+}
+
+#[test]
+fn a_label_that_does_not_name_the_side_shown_is_refused_and_writes_nothing() {
+    // Arrange: first the leaf is on the con side, as the page showed it.
+    let storage = project(2, AS_DEFEATER);
+    let hash = hash_of(&storage, "leaf").to_string();
+    let before = every_content(&storage);
+    let answer = |storage: &InMemory, request: &str| {
+        wire::decide_with(
+            storage,
+            Path::new(PROJECT),
+            "alice",
+            serde_json::from_str(request).expect("a request"),
+            instant(1),
+            inka_core::identity::Issuers::shipped(),
+            None,
+        )
+    };
+
+    // Act & Assert
+    // An accept is for the pro side.
+    let reading = reading_of(&storage);
+    let mismatched = format!(
+        r#"{{"target":"leaf","view_hash":"{hash}","side":"con","decision":{{"label":"accept","comment":null}}}}"#
     );
-    let hash = hash_of(&old, "leaf");
-    let request = format!(
-        r#"{{"target":"leaf","view_hash":"{hash}","decision":{{"label":"approve","comment":null}}}}"#
-    );
-    assert!(matches!(
-        answer(&reading_of(&old), &request),
-        DecisionResponse::Recorded { .. }
-    ));
-    // A project of format 1 has no sides: a request that states one there
-    // is refused, and writes nothing.
-    let with_a_side = request.replace(r#","decision""#, r#","side":"pro","decision""#);
-    let reading = reading_of(&old);
     assert_eq!(
-        answer(&reading, &with_a_side),
+        answer(&reading, &mismatched),
         DecisionResponse::Refused {
             comment_required: None,
-            message: "a project of format 1 has no sides: `side` does not belong in a decision \
-                      on it"
+            message: "`leaf` was shown on the con side, which takes resolved, not accept"
                 .to_owned()
         }
     );
-    assert_eq!(every_content(&reading), every_content(&old));
+    assert_eq!(every_content(&reading), before);
+    // And a resolved is for the con side: one on a leaf that is on the pro
+    // side, with the hash that was shown, is refused all the same.
+    let storage = project(2, AS_SUPPORTER);
+    let hash = hash_of(&storage, "leaf").to_string();
+    let before = every_content(&storage);
+    let reading = reading_of(&storage);
+    let mismatched = format!(
+        r#"{{"target":"leaf","view_hash":"{hash}","side":"pro","decision":{{"label":"resolved","comment":null}}}}"#
+    );
+    assert_eq!(
+        answer(&reading, &mismatched),
+        DecisionResponse::Refused {
+            comment_required: None,
+            message: "`leaf` was shown on the pro side, which takes accept, not resolved"
+                .to_owned()
+        }
+    );
+    assert_eq!(every_content(&reading), before);
 }
 
 #[test]
@@ -1815,14 +1748,14 @@ fn an_accept_after_a_release_on_the_same_text_is_refused_for_want_of_a_reason_an
         &storage,
         "carol",
         Some("leaf"),
-        DecisionData::Approve { comment: None },
+        DecisionData::Accept { comment: None },
         3,
     );
     let (accepted, _) = send(
         &storage,
         "carol",
         Some("leaf"),
-        DecisionData::Approve {
+        DecisionData::Accept {
             comment: Some("checked".to_owned()),
         },
         4,
@@ -1924,12 +1857,10 @@ fn a_defeater_raised_from_a_page_is_written_as_inka_review_writes_it() {
     assert_eq!(
         response,
         DecisionResponse::Recorded {
-            records: Some(
-                page_records
-                    .iter()
-                    .map(|record| record.id().to_string())
-                    .collect()
-            ),
+            records: page_records
+                .iter()
+                .map(|record| record.id().to_string())
+                .collect(),
             defeaters: Some(vec!["fiat:overreach".to_owned()]),
         }
     );
@@ -1992,7 +1923,6 @@ fn a_defeater_is_not_written_on_a_block_the_page_showed_as_it_no_longer_reads() 
         &reading_of(&storage),
         Path::new(PROJECT),
         "carol",
-        None,
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(shown),
@@ -2000,6 +1930,8 @@ fn a_defeater_is_not_written_on_a_block_the_page_showed_as_it_no_longer_reads() 
             decision: raise_asked(None),
         },
         instant(1),
+        inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert
@@ -2075,9 +2007,10 @@ fn a_defeater_whose_write_failed_part_way_is_answered_with_what_it_left_and_what
         &LeavesTheSource(&reading),
         Path::new(PROJECT),
         "carol",
-        None,
         request,
         instant(1),
+        inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: the note `inka review` prints, from the same words.
@@ -2179,7 +2112,6 @@ fn a_defeater_whose_values_read_otherwise_while_it_is_written_is_not_written() {
         &changing,
         Path::new(PROJECT),
         "carol",
-        None,
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(shown),
@@ -2192,6 +2124,8 @@ fn a_defeater_whose_values_read_otherwise_while_it_is_written_is_not_written() {
             },
         },
         instant(1),
+        inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: nothing is written, so no hold names the view of a text the
@@ -2251,19 +2185,19 @@ impl inka_core::storage::Storage for RewritesAfterReading<'_> {
 
 #[test]
 fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
-    // Arrange: alice's approval of the leaf has stored its view; bob is
+    // Arrange: alice's acceptance of the leaf has stored its view; bob is
     // to place a hold on the same view.
     let storage = project(2, ARGUMENT);
-    let (approved, storage) = send(
+    let (accepted, storage) = send(
         &storage,
         "alice",
         Some("leaf"),
-        DecisionData::Approve { comment: None },
+        DecisionData::Accept { comment: None },
         1,
     );
     assert!(
-        matches!(approved, DecisionResponse::Recorded { .. }),
-        "{approved:?}"
+        matches!(accepted, DecisionResponse::Recorded { .. }),
+        "{accepted:?}"
     );
     let hash = hash_of(&storage, "leaf");
     let view = every_file(&storage)
@@ -2281,16 +2215,17 @@ fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
         &rewriting,
         Path::new(PROJECT),
         "bob",
-        None,
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(hash.to_string()),
             side: Some(Side::Pro),
-            decision: DecisionData::Decline {
+            decision: DecisionData::Hold {
                 comment: "not given".to_owned(),
             },
         },
         instant(2),
+        inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: no record names a view whose file no longer holds it.

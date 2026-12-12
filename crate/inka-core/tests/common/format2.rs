@@ -5,7 +5,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use inka_core::argument::{Argument, load_argument};
-use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate_records};
+use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Record, RecordFields};
 use inka_core::recording::{self, Operation};
@@ -153,16 +153,30 @@ impl Project {
         operation: Operation,
         timestamp: Timestamp,
     ) -> Result<Vec<Record>, DecideError> {
+        self.apply_signed(approver, None, operation, timestamp)
+    }
+
+    /// As [`Project::apply_at`], signing every record with `device` when
+    /// one is given.
+    #[allow(dead_code)]
+    pub fn apply_signed(
+        &mut self,
+        approver: &str,
+        device: Option<&inka_core::identity::Device>,
+        operation: Operation,
+        timestamp: Timestamp,
+    ) -> Result<Vec<Record>, DecideError> {
         let argument = self.argument();
         let store = self.store();
         let storage = inka_core::storage::WorkingTree::new(self.dir.path());
         let reviewer = Reviewer {
             storage: &storage,
-            approvals_dir: &store,
+            records_dir: &store,
             approver,
-            key_id: None,
             phase: &argument.manifest.phases.current,
             frontend: Frontend::Review,
+            issuers: inka_core::identity::Issuers::shipped(),
+            device,
         };
         recording::apply(
             &reviewer,
@@ -185,18 +199,18 @@ impl Project {
     }
 
     /// An accept or a resolved, by the side of the node.
-    pub fn approve(&mut self, approver: &str, id: &str) -> Record {
+    pub fn accept(&mut self, approver: &str, id: &str) -> Record {
         self.record(
             approver,
-            Operation::Approve {
+            Operation::Accept {
                 target: id.to_owned(),
                 comment: None,
             },
         )
     }
 
-    /// Approves every node `approver` has no approval of as it reads now.
-    pub fn approve_all(&mut self, approver: &str) {
+    /// Accepts every node `approver` has no acceptance of as it reads now.
+    pub fn accept_all(&mut self, approver: &str) {
         let ids: Vec<String> = self
             .argument()
             .view
@@ -205,7 +219,7 @@ impl Project {
             .map(|node| node.id.clone())
             .collect();
         for id in ids {
-            self.approve(approver, &id);
+            self.accept(approver, &id);
         }
     }
 
@@ -242,13 +256,19 @@ impl Project {
     }
 
     pub fn records(&self) -> Vec<Record> {
-        records::load_dir(&self.store()).expect("the store loads")
+        records::load_dir(&self.store(), inka_core::identity::Issuers::shipped())
+            .expect("the store loads")
     }
 
     pub fn evaluate(&self) -> Evaluation {
         let argument = self.argument();
-        let records = records::load(&self.store(), argument.view.format).expect("the store loads");
-        evaluate_records(
+        let records = records::load(
+            &self.store(),
+            argument.view.format,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the store loads");
+        evaluate(
             &argument.view,
             &argument.manifest.phases,
             &records,

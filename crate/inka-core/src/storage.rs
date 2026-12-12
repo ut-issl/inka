@@ -31,8 +31,11 @@
 //! that already holds a reader can reach it. The two implementations over
 //! the working tree answer it by running `git`; the one in memory answers
 //! with the history a test gave it. [`ReadText::committed_since`] gives the
-//! same for each commit of a range, in the same way. What is done with the answer — the check
-//! of record lines against the history — is the core's ([`crate::history`]).
+//! same for each commit of a range, in the same way, and
+//! [`ReadText::added_lines`] the commit that added each line of a file. What
+//! is done with the answers — the check of record lines against the history,
+//! the list of the records a key signed — is the core's ([`crate::history`],
+//! [`crate::signed`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -169,6 +172,35 @@ pub trait ReadText {
         let _ = (project, dir, since, each);
         Err(Unread::NotKept.into())
     }
+
+    /// The lines of the file at `file`, a path inside the project at
+    /// `project`, as `HEAD` holds it, in its order, each with the commit that
+    /// added it: the commit `git blame` names for the line. The history is
+    /// that of the project directory, as for [`ReadText::committed`].
+    ///
+    /// A history without a commit has no lines to give, and neither has a
+    /// `HEAD` that does not hold the file as a file: neither is an error.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the history cannot be read ([`Unread`]), among
+    /// them [`Unread::Earlier`] when a commit the answer would come from is
+    /// not in the repository. An implementation that keeps no history
+    /// returns [`Unread::NotKept`], which is what this default does.
+    fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
+        let _ = (project, file);
+        Err(Unread::NotKept)
+    }
+}
+
+/// One line of a file as `HEAD` holds it, with the commit that added it
+/// ([`ReadText::added_lines`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AddedLine {
+    /// The line, without the line feed that ends it.
+    pub line: Vec<u8>,
+    /// The short id of the commit that added it.
+    pub commit: String,
 }
 
 /// The two ends of a range that was read ([`ReadText::committed_since`]).
@@ -272,6 +304,11 @@ pub enum Unread {
     /// not passed over: what is under it would go unchecked.
     #[error("a path in the history cannot be named on this system")]
     Path,
+    /// A commit before `HEAD` that an answer would come from cannot be read:
+    /// it, or a parent it names, is not in the repository — a shallow
+    /// clone — or cannot be read.
+    #[error("an earlier commit of the history cannot be read")]
+    Earlier,
     /// The storage is one that keeps no history.
     #[error("this storage keeps no history")]
     NotKept,
@@ -463,6 +500,10 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
         each: &mut dyn FnMut(Step),
     ) -> Result<Ends, RangeError> {
         self.storage.committed_since(project, dir, since, each)
+    }
+
+    fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
+        self.storage.added_lines(project, file)
     }
 }
 
@@ -850,6 +891,10 @@ impl ReadText for DiskText {
     ) -> Result<Ends, RangeError> {
         git::committed_since(project, dir, since, each)
     }
+
+    fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
+        git::added_lines(project, file)
+    }
 }
 
 /// The name of the lock file a [`WorkingTree`] keeps in its root.
@@ -1043,6 +1088,10 @@ impl ReadText for WorkingTree {
         each: &mut dyn FnMut(Step),
     ) -> Result<Ends, RangeError> {
         git::committed_since(project, dir, since, each)
+    }
+
+    fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
+        git::added_lines(project, file)
     }
 }
 
@@ -1761,7 +1810,15 @@ pub struct InMemory {
     history: Mutex<Option<Result<Committed, Unread>>>,
     /// The range a test gave it, or the reason it cannot be read.
     range: Mutex<Option<Result<Range, RangeError>>>,
+    /// The lines of each file with the commit that added them, as a test
+    /// gave them, or the reason they cannot be read.
+    added: Mutex<Option<Result<AddedLines, Unread>>>,
 }
+
+/// The lines of each file of `HEAD` with the commit that added them, a file
+/// by the path the core forms for it, as a test gives them to an
+/// [`InMemory`].
+pub type AddedLines = BTreeMap<PathBuf, Vec<AddedLine>>;
 
 #[derive(Debug, Default)]
 struct Files(BTreeMap<PathBuf, Vec<u8>>);
@@ -1804,6 +1861,14 @@ impl InMemory {
     /// it is asked to start from, or the reason the range cannot be read.
     pub fn set_range(&self, range: Result<Range, RangeError>) {
         *self.range.lock().unwrap_or_else(PoisonError::into_inner) = Some(range);
+    }
+
+    /// Gives the files of `HEAD` their lines, each with the commit that
+    /// added it: what [`ReadText::added_lines`] answers from then on, a file
+    /// by the path the core forms for it, or the reason they cannot be read.
+    /// A file the map does not name has no lines.
+    pub fn set_added_lines(&self, added: Result<AddedLines, Unread>) {
+        *self.added.lock().unwrap_or_else(PoisonError::into_inner) = Some(added);
     }
 
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -1897,6 +1962,17 @@ impl ReadText for InMemory {
             since: range.since,
             head: range.head,
         })
+    }
+
+    /// The lines given for `file` in `project`; none for a file not given.
+    fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
+        let added = self
+            .added
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or(Err(Unread::NotKept))?;
+        Ok(added.get(&project.join(file)).cloned().unwrap_or_default())
     }
 }
 
@@ -2274,9 +2350,9 @@ mod tests {
         // Arrange: the directory is listed, then a write adds a file to it.
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let approvals = dir.path().join("approvals");
-        storage.list(&approvals).expect("the directory lists");
-        let first = approvals.join("suzuki.jsonl");
+        let acceptances = dir.path().join("approvals");
+        storage.list(&acceptances).expect("the directory lists");
+        let first = acceptances.join("suzuki.jsonl");
         storage
             .write(&storage.state(), &write(&first, "{}\n"))
             .expect("nothing changed");
@@ -2318,12 +2394,12 @@ mod tests {
         // Arrange
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let approvals = dir.path().join("approvals");
-        let record = approvals.join("iwata.jsonl");
-        storage.list(&approvals).expect("the directory lists");
+        let acceptances = dir.path().join("approvals");
+        let record = acceptances.join("iwata.jsonl");
+        storage.list(&acceptances).expect("the directory lists");
         storage.read(&record).expect("the file reads");
         let state = storage.state();
-        fs::write(approvals.join("suzuki.jsonl"), "{}\n").expect("the file is added");
+        fs::write(acceptances.join("suzuki.jsonl"), "{}\n").expect("the file is added");
         let before = contents(dir.path());
 
         // Act
@@ -2331,7 +2407,7 @@ mod tests {
 
         // Assert
         assert!(
-            matches!(&result, Err(WriteError::Changed { path }) if path == &approvals),
+            matches!(&result, Err(WriteError::Changed { path }) if path == &acceptances),
             "{result:?}"
         );
         assert_eq!(contents(dir.path()), before);
@@ -2425,12 +2501,12 @@ mod tests {
         // Arrange
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let approvals = dir.path().join("approvals");
-        let record = approvals.join("iwata.jsonl");
-        let theirs = approvals.join("suzuki.jsonl");
-        storage.list(&approvals).expect("the directory lists");
+        let acceptances = dir.path().join("approvals");
+        let record = acceptances.join("iwata.jsonl");
+        let theirs = acceptances.join("suzuki.jsonl");
+        storage.list(&acceptances).expect("the directory lists");
         fs::write(&theirs, "{}\n").expect("the file is added");
-        storage.list(&approvals).expect("the directory lists");
+        storage.list(&acceptances).expect("the directory lists");
         fs::remove_file(&theirs).expect("the file is removed");
         let before = contents(dir.path());
 
@@ -2439,7 +2515,7 @@ mod tests {
 
         // Assert
         assert!(
-            matches!(&result, Err(WriteError::Changed { path }) if path == &approvals),
+            matches!(&result, Err(WriteError::Changed { path }) if path == &acceptances),
             "{result:?}"
         );
         assert_eq!(contents(dir.path()), before);
@@ -2450,13 +2526,13 @@ mod tests {
         // Arrange
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let approvals = dir.path().join("approvals");
-        let record = approvals.join("iwata.jsonl");
+        let acceptances = dir.path().join("approvals");
+        let record = acceptances.join("iwata.jsonl");
         for _ in 0..2 {
             storage.read(&record).expect("the file reads");
-            storage.list(&approvals).expect("the directory lists");
+            storage.list(&acceptances).expect("the directory lists");
             storage
-                .read(&approvals.join("suzuki.jsonl"))
+                .read(&acceptances.join("suzuki.jsonl"))
                 .expect_err("no such file");
         }
 
@@ -2473,9 +2549,9 @@ mod tests {
         // Arrange: the directory is listed; this storage then adds one file
         // to it, and another writer adds a second before the write is over.
         let storage = InMemory::new();
-        let approvals = Path::new("p/approvals");
+        let acceptances = Path::new("p/approvals");
         storage.put("p/approvals/iwata.jsonl", "{}\n");
-        storage.list(approvals).expect("the directory lists");
+        storage.list(acceptances).expect("the directory lists");
         let mut state = storage.state();
         let files = Files(BTreeMap::from([
             (PathBuf::from("p/approvals/iwata.jsonl"), b"{}\n".to_vec()),
@@ -2487,7 +2563,7 @@ mod tests {
         state.wrote(&write(Path::new("p/approvals/sato.jsonl"), "{}\n"), &files);
 
         // Assert: the state is of no further use.
-        assert_eq!(state.first_change(&files), Some(approvals.to_owned()));
+        assert_eq!(state.first_change(&files), Some(acceptances.to_owned()));
     }
 
     #[test]
@@ -2645,12 +2721,12 @@ mod tests {
         // listing and gone, renamed into place, for the second.
         let dir = tree();
         let storage = WorkingTree::new(dir.path());
-        let approvals = dir.path().join("approvals");
-        let record = approvals.join("iwata.jsonl");
+        let acceptances = dir.path().join("approvals");
+        let record = acceptances.join("iwata.jsonl");
         let (staged, _) = stage(&record).expect("a staging file creates");
-        let first = storage.list(&approvals).expect("the directory lists");
+        let first = storage.list(&acceptances).expect("the directory lists");
         fs::remove_file(&staged).expect("the staging file goes");
-        let second = storage.list(&approvals).expect("the directory lists");
+        let second = storage.list(&acceptances).expect("the directory lists");
 
         // Act
         let result = storage.write(&storage.state(), &write(&record, "{}\n{}\n"));

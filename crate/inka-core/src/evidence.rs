@@ -4,7 +4,7 @@
 //! `inka-evidence` crate, so a producer cannot emit what this consumer
 //! rejects. This module adds what only the consumer needs: reading the files
 //! an `inka.toml` `[evidence]` section names, anchoring every defect to the
-//! file that carried it, and the interface hash each bind approval is bound
+//! file that carried it, and the interface hash each bind acceptance is bound
 //! to.
 //!
 //! Loading is offline and content-only: no source checkout, no language
@@ -43,7 +43,7 @@ pub struct TestEvidence {
     pub body: String,
     /// The declared required executions, in delivery order.
     pub executions: Vec<Execution>,
-    /// The hash the bind approval is bound to.
+    /// The hash the bind acceptance is bound to.
     pub interface_hash: InterfaceHash,
 }
 

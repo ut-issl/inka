@@ -5,11 +5,15 @@
 
 use std::fs;
 
+use inka_core::counting::Reviewing;
 use inka_core::graph::Side;
+use inka_core::identity::test_issuer::{self, Grant};
+use inka_core::identity::{Device, Issuers, Provider, SignatureError};
+use inka_core::judge::Judge;
 use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::recording::{HoldInForce, Operation, Refusal};
+use inka_core::recording::{self, Expected, HoldInForce, Operation, Refusal};
 use inka_core::records::VIEWS_DIR;
-use inka_core::review::{DecideError, Decision, Reviewer, decide};
+use inka_core::review::{DecideError, Reviewer};
 use inka_core::wire::{self, DecisionData, DecisionRequest, DecisionResponse};
 
 mod common;
@@ -33,8 +37,8 @@ fn argument() -> Vec<String> {
     ]
 }
 
-fn approve(target: &str, comment: Option<&str>) -> Operation {
-    Operation::Approve {
+fn acceptance(target: &str, comment: Option<&str>) -> Operation {
+    Operation::Accept {
         target: target.to_owned(),
         comment: comment.map(str::to_owned),
     }
@@ -106,17 +110,21 @@ fn refused(project: &mut Project, approver: &str, operation: Operation) -> Refus
 
 #[test]
 fn the_page_names_the_cause_of_a_counterclaim_that_stands() {
-    // Arrange: a counterclaim that lists nothing, approved with the rest.
+    // Arrange: a counterclaim that lists nothing, accepted with the rest.
     let mut project = Project::new(&[
         block("objective", "root", "the claim", &["leaf"], &["doubt"]),
         fiat("leaf", "taken as given"),
         fiat("doubt", "the claim is too strong"),
     ]);
-    project.approve_all("alice");
+    project.accept_all("alice");
 
     // Act
-    let page = serde_json::to_value(wire::page(project.dir.path(), Some("bob")))
-        .expect("a page serializes");
+    let page = serde_json::to_value(wire::page(
+        project.dir.path(),
+        Some("bob"),
+        inka_core::identity::Issuers::shipped(),
+    ))
+    .expect("a page serializes");
 
     // Assert: the counterclaim is standing, with its cause — not sent as
     // failing through nodes below it, of which it has none.
@@ -142,7 +150,7 @@ fn the_page_names_the_cause_of_a_counterclaim_that_stands() {
 fn a_first_accept_and_a_first_abstain_need_no_comment() {
     let mut project = Project::new(&argument());
 
-    let accept = project.record("alice", approve("leaf", None));
+    let accept = project.record("alice", acceptance("leaf", None));
     let abstained = project.record("bob", abstain("leaf", None));
 
     assert_eq!(accept.label(), Label::Accept);
@@ -206,13 +214,13 @@ fn a_release_must_say_why() {
 fn a_second_record_under_another_spelling_of_the_approvers_name_must_say_why() {
     // Arrange: an accept under one spelling of an address.
     let mut project = Project::new(&argument());
-    project.approve("alice@example.com", "leaf");
+    project.accept("alice@example.com", "leaf");
     assert!(good(&project.evaluate()).contains(&"leaf"));
 
     // Refused: the same approver under another spelling already has a
     // record on the target, under either id it has. The refusal names the
     // approver as entered this time.
-    for operation in [abstain("leaf", None), approve("twin", None)] {
+    for operation in [abstain("leaf", None), acceptance("twin", None)] {
         let refusal = refused(&mut project, "Alice@Example.com", operation);
         assert!(
             matches!(
@@ -254,18 +262,18 @@ fn a_second_record_under_another_spelling_of_the_approvers_name_must_say_why() {
 
     // A name that differs by more than case has no record there, and needs
     // no comment.
-    project.record("alice@example.org", approve("leaf", None));
+    project.record("alice@example.org", acceptance("leaf", None));
 
     // A hold is named in a refusal as it was entered on the hold.
     project.hold("Bob@Example.com", "answer", "it answers nothing");
-    let refusal = refused(&mut project, "carol", approve("answer", None));
+    let refusal = refused(&mut project, "carol", acceptance("answer", None));
     let Refusal::OnHold { holds, .. } = &refusal else {
         panic!("expected a refusal for the hold, got {refusal:?}");
     };
     assert_eq!(
         holds,
         &[HoldInForce {
-            approver: "Bob@Example.com".to_owned(),
+            by: in_review("Bob@Example.com"),
             comment: "it answers nothing".to_owned(),
             target: "fiat:answer".to_owned(),
         }]
@@ -281,11 +289,11 @@ fn a_second_record_under_another_spelling_of_the_approvers_name_must_say_why() {
 #[test]
 fn a_second_record_of_an_approver_on_a_target_must_say_why() {
     let mut project = Project::new(&argument());
-    project.approve("alice", "leaf");
+    project.accept("alice", "leaf");
 
     // Refused: an abstain after her accept, and an accept of `twin`, which
     // is the same target — the same kind and hash — under another name.
-    for operation in [abstain("leaf", None), approve("twin", None)] {
+    for operation in [abstain("leaf", None), acceptance("twin", None)] {
         let refusal = refused(&mut project, "alice", operation);
         assert!(
             matches!(&refusal, Refusal::CommentRequiredAgain { approver, .. } if approver == "alice"),
@@ -300,13 +308,13 @@ fn a_second_record_of_an_approver_on_a_target_must_say_why() {
 
     // Taken with a comment; and bob, who has no record there, needs none.
     project.record("alice", abstain("leaf", Some("I looked too quickly")));
-    project.record("bob", approve("leaf", None));
+    project.record("bob", acceptance("leaf", None));
 }
 
 #[test]
 fn a_record_on_the_same_node_after_its_text_changed_is_a_first_record() {
     let mut project = Project::new(&argument());
-    project.approve("alice", "answer");
+    project.accept("alice", "answer");
 
     // Act: reword the node; her record is on the earlier text.
     let mut reworded = argument();
@@ -314,7 +322,7 @@ fn a_record_on_the_same_node_after_its_text_changed_is_a_first_record() {
     project.write(&reworded);
 
     // Assert: not the same target, so no comment is asked for.
-    project.record("alice", approve("answer", None));
+    project.record("alice", acceptance("answer", None));
 }
 
 #[test]
@@ -325,25 +333,25 @@ fn a_release_is_a_record_on_the_target_of_its_hold_for_the_releasers_next_record
 
     // The release carries the target of the hold, so alice already has a
     // record there: her accept of it must say why.
-    let refusal = refused(&mut project, "alice", approve("leaf", None));
+    let refusal = refused(&mut project, "alice", acceptance("leaf", None));
     assert!(matches!(refusal, Refusal::CommentRequiredAgain { .. }));
     project.record(
         "alice",
-        approve("leaf", Some("with the objection answered")),
+        acceptance("leaf", Some("with the objection answered")),
     );
 }
 
-// --- An approval and a hold in force ---------------------------------------
+// --- An acceptance and a hold in force ---------------------------------------
 
 #[test]
-fn an_approval_is_not_recorded_on_a_node_a_hold_is_in_force_on() {
+fn an_acceptance_is_not_recorded_on_a_node_a_hold_is_in_force_on() {
     let mut project = Project::new(&argument());
     project.hold("bob", "leaf", "not given at all");
     project.hold("carol", "leaf", "nor shown");
 
     // Refused, on the held node and on the node with the same text, naming
     // each hold and who placed it.
-    let refusal = refused(&mut project, "alice", approve("twin", None));
+    let refusal = refused(&mut project, "alice", acceptance("twin", None));
     assert_eq!(
         refusal,
         Refusal::OnHold {
@@ -351,12 +359,12 @@ fn an_approval_is_not_recorded_on_a_node_a_hold_is_in_force_on() {
             label: Label::Accept,
             holds: vec![
                 HoldInForce {
-                    approver: "bob".to_owned(),
+                    by: in_review("bob"),
                     comment: "not given at all".to_owned(),
                     target: "fiat:leaf".to_owned(),
                 },
                 HoldInForce {
-                    approver: "carol".to_owned(),
+                    by: in_review("carol"),
                     comment: "nor shown".to_owned(),
                     target: "fiat:leaf".to_owned(),
                 },
@@ -366,11 +374,12 @@ fn an_approval_is_not_recorded_on_a_node_a_hold_is_in_force_on() {
     assert_eq!(
         refusal.to_string(),
         "`twin` is on hold, and an accept is not recorded on it until every hold on it is \
-         released: by bob on fiat:leaf (not given at all); by carol on fiat:leaf (nor shown)"
+         released: by ? bob in inka review on fiat:leaf (not given at all); by ? carol in inka \
+         review on fiat:leaf (nor shown)"
     );
 
-    // A node nothing holds takes its approval as before.
-    project.record("alice", approve("answer", None));
+    // A node nothing holds takes its acceptance as before.
+    project.record("alice", acceptance("answer", None));
 }
 
 #[test]
@@ -378,12 +387,12 @@ fn a_resolved_is_refused_on_a_held_node_of_the_con_side_too() {
     let mut project = Project::new(&argument());
     project.hold("bob", "doubt", "the doubt is not grounded");
 
-    let refusal = refused(&mut project, "alice", approve("doubt", None));
+    let refusal = refused(&mut project, "alice", acceptance("doubt", None));
 
     assert_eq!(
         refusal.to_string(),
         "`doubt` is on hold, and a resolved is not recorded on it until every hold on it is \
-         released: by bob on fiat:doubt (the doubt is not grounded)"
+         released: by ? bob in inka review on fiat:doubt (the doubt is not grounded)"
     );
 }
 
@@ -402,25 +411,25 @@ fn a_hold_and_an_abstain_can_always_be_recorded() {
 }
 
 #[test]
-fn after_the_release_the_approval_is_recorded() {
+fn after_the_release_the_acceptance_is_recorded() {
     let mut project = Project::new(&argument());
     let placed = project.hold("bob", "leaf", "not given at all");
-    refused(&mut project, "alice", approve("leaf", None));
+    refused(&mut project, "alice", acceptance("leaf", None));
 
     project.release("bob", &placed);
 
-    project.record("alice", approve("leaf", None));
+    project.record("alice", acceptance("leaf", None));
     assert_eq!(good(&project.evaluate()), ["leaf", "twin"]);
 }
 
 // --- The label follows the side --------------------------------------------
 
 #[test]
-fn an_approval_is_an_accept_on_the_pro_side_and_a_resolved_on_the_con_side() {
+fn an_acceptance_is_an_accept_on_the_pro_side_and_a_resolved_on_the_con_side() {
     let mut project = Project::new(&argument());
 
-    let on_pro = project.record("alice", approve("answer", None));
-    let on_con = project.record("alice", approve("doubt", None));
+    let on_pro = project.record("alice", acceptance("answer", None));
+    let on_con = project.record("alice", acceptance("doubt", None));
 
     // `answer` is a defeater of a defeater: back on the pro side.
     assert_eq!((on_pro.label(), on_pro.side()), (Label::Accept, Side::Pro));
@@ -440,7 +449,7 @@ fn a_node_on_neither_side_takes_no_record() {
 
     // Act
     let error = project
-        .apply("alice", approve("orphan", None))
+        .apply("alice", acceptance("orphan", None))
         .expect_err("it is on neither side");
 
     // Assert
@@ -454,8 +463,8 @@ fn a_node_on_neither_side_takes_no_record() {
 fn a_node_is_judged_while_what_it_lists_is_still_unestablished() {
     let mut project = Project::new(&argument());
 
-    // Nothing below the root is approved, and its counterclaim stands.
-    let accept = project.record("alice", approve("root", None));
+    // Nothing below the root is accepted, and its counterclaim stands.
+    let accept = project.record("alice", acceptance("root", None));
 
     assert_eq!(accept.label(), Label::Accept);
     assert_eq!(good(&project.evaluate()), [] as [&str; 0]);
@@ -464,9 +473,9 @@ fn a_node_is_judged_while_what_it_lists_is_still_unestablished() {
 // --- An abstain ------------------------------------------------------------
 
 #[test]
-fn an_abstain_replaces_the_approvers_earlier_approval_and_keeps_the_record() {
+fn an_abstain_replaces_the_approvers_earlier_acceptance_and_keeps_the_record() {
     let mut project = Project::new(&argument());
-    let accept = project.approve("alice", "leaf");
+    let accept = project.accept("alice", "leaf");
     assert_eq!(good(&project.evaluate()), ["leaf", "twin"]);
 
     project.record("alice", abstain("leaf", Some("I looked too quickly")));
@@ -479,10 +488,10 @@ fn an_abstain_replaces_the_approvers_earlier_approval_and_keeps_the_record() {
 }
 
 #[test]
-fn an_abstain_on_a_hold_leaves_the_hold_in_force_and_the_approval_of_its_writer_as_it_was() {
-    // Arrange: alice approves `leaf`, and then bob holds it.
+fn an_abstain_on_a_hold_leaves_the_hold_in_force_and_the_acceptance_of_its_writer_as_it_was() {
+    // Arrange: alice accepts `leaf`, and then bob holds it.
     let mut project = Project::new(&argument());
-    project.approve("alice", "leaf");
+    project.accept("alice", "leaf");
     assert!(good(&project.evaluate()).contains(&"leaf"));
     let placed = project.hold("bob", "leaf", "not given at all");
     assert!(!good(&project.evaluate()).contains(&"leaf"));
@@ -522,9 +531,9 @@ fn an_abstain_on_a_hold_leaves_the_hold_in_force_and_the_approval_of_its_writer_
     // Act: the hold is released.
     project.release("carol", &placed);
 
-    // Assert: alice's approval counts again. The abstain was about the
+    // Assert: alice's acceptance counts again. The abstain was about the
     // hold, and is not her last judgement on the node: read as one, it
-    // would have replaced the accept and left `leaf` unapproved.
+    // would have replaced the accept and left `leaf` not accepted.
     let evaluation = project.evaluate();
     assert_eq!(evaluation.holds, []);
     assert!(good(&evaluation).contains(&"leaf"), "{evaluation:?}");
@@ -573,10 +582,10 @@ fn refused_at(
 
 #[test]
 fn a_hold_placed_again_at_the_instant_of_a_released_one_is_refused_and_not_reported_as_placed() {
-    // Arrange: everything approved; bob holds `leaf` at one instant, and
+    // Arrange: everything accepted; bob holds `leaf` at one instant, and
     // carol releases the hold.
     let mut project = Project::new(&argument());
-    project.approve("alice", "leaf");
+    project.accept("alice", "leaf");
     let instant = "2026-12-07T12:00:00Z";
     let placed = project
         .apply_at("bob", hold("leaf", Some("not given at all")), at(instant))
@@ -599,7 +608,7 @@ fn a_hold_placed_again_at_the_instant_of_a_released_one_is_refused_and_not_repor
     // Assert: refused, saying that the record is there already and that
     // trying again makes a new one. Had it been appended, the store would
     // have kept it where the first stood, the release would still have
-    // ended it, and `leaf` would have gone on being approved under a hold
+    // ended it, and `leaf` would have gone on being accepted under a hold
     // reported as placed.
     assert_eq!(
         refusal,
@@ -642,7 +651,7 @@ fn any_record_said_again_at_the_same_instant_is_refused_whatever_its_label() {
     // An accept, an abstain after it, and the accept again: appended, the
     // accept would have stayed before the abstain, and counted for nothing.
     let accept = project
-        .apply_at("alice", approve("leaf", Some("as given")), at(instant))
+        .apply_at("alice", acceptance("leaf", Some("as given")), at(instant))
         .expect("the accept is recorded")
         .remove(0);
     project.record("alice", abstain("leaf", Some("I looked too quickly")));
@@ -650,7 +659,7 @@ fn any_record_said_again_at_the_same_instant_is_refused_whatever_its_label() {
     let refusal = refused_at(
         &mut project,
         "alice",
-        approve("leaf", Some("as given")),
+        acceptance("leaf", Some("as given")),
         instant,
     );
     assert_eq!(
@@ -671,7 +680,7 @@ fn any_record_said_again_at_the_same_instant_is_refused_whatever_its_label() {
         )
         .expect("the abstain is recorded")
         .remove(0);
-    project.record("bob", approve("answer", Some("on reflection")));
+    project.record("bob", acceptance("answer", Some("on reflection")));
     let refusal = refused_at(
         &mut project,
         "bob",
@@ -719,12 +728,12 @@ fn any_record_said_again_at_the_same_instant_is_refused_whatever_its_label() {
 
     // The same words at another instant are another record, and it takes
     // effect: alice's abstain was her last judgement on `leaf`, nobody else
-    // has approved it, and now it is approved.
+    // has accepted it, and now it is accepted.
     assert!(!good(&project.evaluate()).contains(&"leaf"));
     let fresh = project
         .apply_at(
             "alice",
-            approve("leaf", Some("as given")),
+            acceptance("leaf", Some("as given")),
             at("2026-12-07T12:00:01Z"),
         )
         .expect("a record at another instant is new")
@@ -736,12 +745,12 @@ fn any_record_said_again_at_the_same_instant_is_refused_whatever_its_label() {
 
 #[test]
 fn the_same_words_at_the_same_instant_by_another_approver_are_another_record() {
-    // Arrange: alice accepts `leaf` and then abstains, so nothing approves
+    // Arrange: alice accepts `leaf` and then abstains, so nothing accepts
     // it.
     let mut project = Project::new(&argument());
     let instant = "2026-12-07T12:00:00Z";
     let hers = project
-        .apply_at("alice", approve("leaf", Some("as given")), at(instant))
+        .apply_at("alice", acceptance("leaf", Some("as given")), at(instant))
         .expect("the accept is recorded")
         .remove(0);
     project.record("alice", abstain("leaf", Some("I looked too quickly")));
@@ -749,7 +758,7 @@ fn the_same_words_at_the_same_instant_by_another_approver_are_another_record() {
 
     // Act: frank says the same, at the same instant.
     let his = project
-        .apply_at("frank", approve("leaf", Some("as given")), at(instant))
+        .apply_at("frank", acceptance("leaf", Some("as given")), at(instant))
         .expect("another approver's record is new")
         .remove(0);
 
@@ -765,13 +774,13 @@ fn a_record_said_again_without_a_comment_is_told_it_is_there_and_not_to_say_why(
     let mut project = Project::new(&argument());
     let instant = "2026-12-07T12:00:00Z";
     let accept = project
-        .apply_at("alice", approve("leaf", None), at(instant))
+        .apply_at("alice", acceptance("leaf", None), at(instant))
         .expect("a first accept needs no comment")
         .remove(0);
 
     // Act & Assert: the same again, at the same instant. It is the record
     // that is there — with a comment it would be another.
-    let refusal = refused_at(&mut project, "alice", approve("leaf", None), instant);
+    let refusal = refused_at(&mut project, "alice", acceptance("leaf", None), instant);
     assert_eq!(
         refusal,
         Refusal::AlreadyRecorded {
@@ -785,7 +794,7 @@ fn a_record_said_again_without_a_comment_is_told_it_is_there_and_not_to_say_why(
     let refusal = refused_at(
         &mut project,
         "alice",
-        approve("leaf", None),
+        acceptance("leaf", None),
         "2026-12-07T12:00:01Z",
     );
     assert!(
@@ -816,20 +825,20 @@ fn a_record_said_again_without_a_comment_is_told_it_is_there_and_not_to_say_why(
 }
 
 #[test]
-fn an_approval_said_again_after_a_hold_is_told_it_is_recorded_and_a_new_one_that_it_is_on_hold() {
+fn an_acceptance_said_again_after_a_hold_is_told_it_is_recorded_and_a_new_one_that_it_is_on_hold() {
     // Arrange: alice accepts `leaf`, and then bob holds it.
     let mut project = Project::new(&argument());
     let instant = "2026-12-07T12:00:00Z";
     let accept = project
-        .apply_at("alice", approve("leaf", None), at(instant))
+        .apply_at("alice", acceptance("leaf", None), at(instant))
         .expect("the accept is recorded")
         .remove(0);
     project.hold("bob", "leaf", "not given at all");
 
-    // Act & Assert: the same approval again, at the same instant, is the
+    // Act & Assert: the same acceptance again, at the same instant, is the
     // record that is there. It is told so — not that the hold placed since
     // stands in the way of a new one.
-    let refusal = refused_at(&mut project, "alice", approve("leaf", None), instant);
+    let refusal = refused_at(&mut project, "alice", acceptance("leaf", None), instant);
     assert_eq!(
         refusal,
         Refusal::AlreadyRecorded {
@@ -838,12 +847,12 @@ fn an_approval_said_again_after_a_hold_is_told_it_is_recorded_and_a_new_one_that
         }
     );
 
-    // Act & Assert: the same request a second later is another approval,
+    // Act & Assert: the same request a second later is another acceptance,
     // and that one the hold refuses — before it is asked to say why.
     let refusal = refused_at(
         &mut project,
         "alice",
-        approve("leaf", None),
+        acceptance("leaf", None),
         "2026-12-07T12:00:01Z",
     );
     assert!(
@@ -853,7 +862,7 @@ fn an_approval_said_again_after_a_hold_is_told_it_is_recorded_and_a_new_one_that
     let refusal = refused_at(
         &mut project,
         "alice",
-        approve("leaf", Some("all the same")),
+        acceptance("leaf", Some("all the same")),
         "2026-12-07T12:00:01Z",
     );
     assert!(matches!(refusal, Refusal::OnHold { .. }), "{refusal:?}");
@@ -944,7 +953,7 @@ fn a_release_ends_the_hold_it_names_and_no_other_and_only_once() {
         format!("the hold {} is already released", first.id())
     );
     // Refused: a record that is not a hold cannot be released.
-    let accept = project.approve("dave", "leaf");
+    let accept = project.accept("dave", "leaf");
     let refusal = refused(
         &mut project,
         "alice",
@@ -1109,11 +1118,12 @@ fn apply_through<S: inka_core::storage::Storage>(
     let store = inka_core::records::store_dir(project, argument.view.format);
     let reviewer = Reviewer {
         storage: through,
-        approvals_dir: &store,
+        records_dir: &store,
         approver,
-        key_id: None,
         phase: "M1",
         frontend: Frontend::Serve,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
     inka_core::recording::apply(
         &reviewer,
@@ -1166,11 +1176,12 @@ fn a_record_that_lands_after_the_store_was_checked_stops_the_operation_and_nothi
     .expect("the hold is placed")
     .remove(0);
     let store = std::path::Path::new("project/records");
-    inka_core::records::load_dir_with(store, &storage).expect("the store is checked");
+    inka_core::records::load_dir_with(store, &storage, inka_core::identity::Issuers::shipped())
+        .expect("the store is checked");
     let checked = Pinned::new(&storage);
 
     // Act: carol releases the hold through the same storage, and then the
-    // operation that checked before the release asks to approve `leaf`.
+    // operation that checked before the release asks to accept `leaf`.
     apply_through(
         &storage,
         &storage,
@@ -1183,29 +1194,30 @@ fn a_record_that_lands_after_the_store_was_checked_stops_the_operation_and_nothi
     )
     .expect("the release is recorded");
     let before = held(&storage);
-    let error = apply_through(&storage, &checked, "alice", approve("leaf", None), 3)
+    let error = apply_through(&storage, &checked, "alice", acceptance("leaf", None), 3)
         .expect_err("the store is not the one that was checked");
 
     // Assert: the rules were applied to the records as they are now — the
-    // hold is released, so the approval is not refused for it — and the
+    // hold is released, so the acceptance is not refused for it — and the
     // write is conditional on the records as they were checked: it does not
     // happen, and neither the record nor its view is written.
     assert!(
         matches!(
             error,
-            DecideError::Store(inka_core::approvals::StoreError::Changed { .. })
+            DecideError::Store(inka_core::records::StoreError::Changed { .. })
         ),
         "{error}"
     );
     assert_eq!(held(&storage), before);
 
     // Act & Assert: checked again, the same operation is recorded.
-    inka_core::records::load_dir_with(store, &storage).expect("the store is checked");
+    inka_core::records::load_dir_with(store, &storage, inka_core::identity::Issuers::shipped())
+        .expect("the store is checked");
     let written = apply_through(
         &storage,
         &Pinned::new(&storage),
         "alice",
-        approve("leaf", None),
+        acceptance("leaf", None),
         4,
     )
     .expect("the approval is recorded");
@@ -1261,9 +1273,10 @@ fn the_two_records_of_a_reattachment_are_one_conditional_write() {
 
     // Act: the store is checked, another record lands, and the
     // reattachment is asked for.
-    inka_core::records::load_dir_with(store, &storage).expect("the store is checked");
+    inka_core::records::load_dir_with(store, &storage, inka_core::identity::Issuers::shipped())
+        .expect("the store is checked");
     let checked = Pinned::new(&storage);
-    apply_through(&storage, &storage, "dave", approve("leaf", None), 2)
+    apply_through(&storage, &storage, "dave", acceptance("leaf", None), 2)
         .expect("the approval is recorded");
     let before = held(&storage);
     let error = apply_through(&storage, &checked, "carol", reattach(), 3)
@@ -1274,7 +1287,7 @@ fn the_two_records_of_a_reattachment_are_one_conditional_write() {
     assert!(
         matches!(
             error,
-            DecideError::Store(inka_core::approvals::StoreError::Changed { .. })
+            DecideError::Store(inka_core::records::StoreError::Changed { .. })
         ),
         "{error}"
     );
@@ -1428,9 +1441,9 @@ impl inka_core::storage::Storage for Probe<'_> {
 }
 
 #[test]
-fn a_hold_placed_through_the_same_storage_after_the_rules_were_applied_stops_the_approval() {
+fn a_hold_placed_through_the_same_storage_after_the_rules_were_applied_stops_the_acceptance() {
     // Arrange: one storage, shared by every operation. Alice asks to
-    // approve `leaf`; when her rules have read the store, and before she
+    // accept `leaf`; when her rules have read the store, and before she
     // writes, bob holds `leaf` through the same storage.
     let probe = Probe::over(in_memory(&argument()));
     *probe.after_the_rules_read.borrow_mut() = Some(Box::new(|probe: &Probe<'_>| {
@@ -1441,17 +1454,17 @@ fn a_hold_placed_through_the_same_storage_after_the_rules_were_applied_stops_the
 
     // Act
     let error = probe
-        .apply("alice", approve("leaf", None), 1)
+        .apply("alice", acceptance("leaf", None), 1)
         .expect_err("a hold was placed after the rules were applied");
 
-    // Assert: the approval is not recorded. A storage takes in what is
+    // Assert: the acceptance is not recorded. A storage takes in what is
     // written through it, so its state at the time of the write includes
     // the hold; the write is conditional on the state as it was when the
     // rules read the store, which does not.
     assert!(
         matches!(
             error,
-            DecideError::Store(inka_core::approvals::StoreError::Changed { .. })
+            DecideError::Store(inka_core::records::StoreError::Changed { .. })
         ),
         "{error}"
     );
@@ -1468,10 +1481,10 @@ fn a_hold_placed_through_the_same_storage_after_the_rules_were_applied_stops_the
     // then hers, which stored nothing.
     assert_eq!(probe.writes.borrow().len(), 2);
 
-    // Act & Assert: asked again, the approval is refused by the rule, for
+    // Act & Assert: asked again, the acceptance is refused by the rule, for
     // the hold it now reads.
     let error = probe
-        .apply("alice", approve("leaf", None), 3)
+        .apply("alice", acceptance("leaf", None), 3)
         .expect_err("the hold is in force");
     assert!(
         matches!(error, DecideError::Refused(Refusal::OnHold { .. })),
@@ -1483,7 +1496,7 @@ fn a_hold_placed_through_the_same_storage_after_the_rules_were_applied_stops_the
 #[test]
 fn operations_in_sequence_through_one_storage_are_each_recorded() {
     // Arrange & Act: a hold, its release, another hold and its release,
-    // and then an approval, all through one storage and on one node.
+    // and then an acceptance, all through one storage and on one node.
     let probe = Probe::over(in_memory(&argument()));
     let first = probe
         .apply("bob", hold("leaf", Some("not given at all")), 1)
@@ -1513,7 +1526,7 @@ fn operations_in_sequence_through_one_storage_are_each_recorded() {
         )
         .expect("the second release is recorded");
     probe
-        .apply("alice", approve("leaf", None), 5)
+        .apply("alice", acceptance("leaf", None), 5)
         .expect("nothing holds the node any more");
 
     // Assert: each operation was one write, and all of them are stored.
@@ -1605,7 +1618,7 @@ fn the_two_records_of_a_reattachment_reach_the_storage_in_one_write_or_not_at_al
     assert!(
         matches!(
             error,
-            DecideError::Store(inka_core::approvals::StoreError::Write { .. })
+            DecideError::Store(inka_core::records::StoreError::Write { .. })
         ),
         "{error}"
     );
@@ -1651,23 +1664,26 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
         .view_hash();
     let records_dir = project.store();
 
-    // Act: an approval the way `inka review` records one...
+    // Act: an acceptance the way `inka review` records one...
     let storage = inka_core::storage::WorkingTree::new(project.dir.path());
     let reviewer = Reviewer {
         storage: &storage,
-        approvals_dir: &records_dir,
+        records_dir: &records_dir,
         approver: "alice",
-        key_id: None,
         phase: "M1",
         frontend: Frontend::ReviewArgs,
+        issuers: inka_core::identity::Issuers::shipped(),
+        device: None,
     };
-    let from_review = decide(
+    let from_review = recording::apply(
         &reviewer,
         &loaded.view,
         &loaded.evidence,
-        "leaf",
-        None,
-        Decision::Approve { comment: None },
+        Expected::default(),
+        Operation::Accept {
+            target: "leaf".to_owned(),
+            comment: None,
+        },
         "2026-12-08T00:00:00Z".parse().expect("a valid timestamp"),
     )
     .expect_err("the node is on hold");
@@ -1675,20 +1691,21 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
     let from_serve = wire::decide(
         project.dir.path(),
         "alice",
-        None,
         DecisionRequest {
             target: Some("leaf".to_owned()),
             view_hash: Some(hash.to_string()),
             side: loaded.view.node("leaf").and_then(|node| node.side),
-            decision: DecisionData::Approve { comment: None },
+            decision: DecisionData::Accept { comment: None },
         },
         "2026-12-08T00:00:00Z".parse().expect("a valid timestamp"),
+        inka_core::identity::Issuers::shipped(),
+        None,
     );
 
     // Assert: the same rule refuses both, in the same words, and neither
     // wrote anything.
     let message = "`leaf` is on hold, and an accept is not recorded on it until every hold on \
-                   it is released: by bob on fiat:leaf (not given at all)";
+                   it is released: by ? bob in inka review on fiat:leaf (not given at all)";
     assert!(matches!(from_review, DecideError::Refused(_)));
     assert_eq!(from_review.to_string(), message);
     assert_eq!(
@@ -1701,78 +1718,251 @@ fn the_command_line_and_the_server_reach_the_rules_through_the_same_function() {
     assert_eq!(store(&project), before);
 }
 
-#[test]
-fn a_project_of_format_1_records_as_it_did_and_takes_no_other_operation() {
-    use inka_core::argument::load_argument;
-    use inka_core::recording;
+// --- Signed with the key on the device ---------------------------------------
 
-    // Arrange: the same shape of project, of format 1.
-    let dir = tempfile::tempdir().expect("a temporary directory");
-    fs::write(
-        dir.path().join("inka.toml"),
-        "[project]\nname = \"t\"\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
-    )
-    .expect("the manifest writes");
-    fs::create_dir(dir.path().join("argument")).expect("the directory creates");
-    fs::write(
-        dir.path().join("argument/a.inka"),
-        [
-            block("objective", "root", "the claim", &["leaf"], &[]),
-            fiat("leaf", "taken as given"),
-        ]
-        .concat(),
-    )
-    .expect("the argument writes");
-    let argument = load_argument(dir.path()).expect("the project loads");
-    let approvals = dir.path().join("approvals");
-    let storage = inka_core::storage::WorkingTree::new(dir.path());
-    let reviewer = Reviewer {
-        storage: &storage,
-        approvals_dir: &approvals,
-        approver: "alice",
-        key_id: None,
-        phase: "M1",
-        frontend: Frontend::ReviewArgs,
-    };
-    let now = || "2026-12-08T00:00:00Z".parse().expect("a valid timestamp");
-    let decline = || Decision::Decline {
-        comment: "not given".to_owned(),
-    };
-
-    // Act & Assert: a decline, then an approval over it, twice — none of
-    // the rules of format 2 is asked.
-    for decision in [
-        decline(),
-        Decision::Approve { comment: None },
-        Decision::Approve { comment: None },
-    ] {
-        decide(
-            &reviewer,
-            &argument.view,
-            &argument.evidence,
-            "leaf",
-            None,
-            decision,
-            now(),
-        )
-        .expect("format 1 records it");
+/// The device of `iwata`, whose certificate from the current test issuer is
+/// valid on 2026-12-07, the day [`Project`] records on.
+fn iwata_s_device() -> Device {
+    let key = test_issuer::device_key(3);
+    let certificate = Grant {
+        reviewer: "iwata",
+        provider: Provider::GitHub,
+        account: "1001",
+        display_name: "Iwata Satoru",
+        // 2026-12-07T00:00:00Z up to 2026-12-08T00:00:00Z.
+        valid_after: 1_796_601_600,
+        valid_before: 1_796_688_000,
     }
-    let lines = fs::read_to_string(approvals.join("alice.jsonl")).expect("the v1 file");
-    assert_eq!(lines.lines().count(), 3);
-    assert!(lines.lines().all(|line| line.starts_with("{\"v\":1,")));
+    .issue(key.public_key(), &test_issuer::current());
+    Device::new(key, certificate, Issuers::shipped(), 1_796_601_600).expect("the device signs")
+}
 
-    // An operation of format 2 is refused there.
-    let error = recording::apply(
-        &reviewer,
-        &argument.view,
-        &argument.evidence,
-        None,
-        abstain("leaf", None),
-        now(),
-    )
-    .expect_err("format 1 has no abstain");
-    assert_eq!(
-        error.to_string(),
-        "a project of format 1 records an approval or a decline, and nothing else"
+#[test]
+fn every_record_a_reviewer_with_a_device_writes_is_signed_by_it_and_verifies() {
+    // Arrange
+    let mut project = Project::new(&argument());
+    let device = iwata_s_device();
+
+    // Act: a hold and an acceptance.
+    let holds = project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            hold("leaf", Some("why so")),
+            at("2026-12-07T08:30:00Z"),
+        )
+        .expect("the holds record");
+    let accept = project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            acceptance("answer", None),
+            at("2026-12-07T08:31:00Z"),
+        )
+        .expect("the acceptance records");
+
+    // Assert: each is signed as written, and verifies as read back.
+    for record in holds.iter().chain(&accept) {
+        let signer = record.signer().expect("the record is signed");
+        assert!(signer.same_reviewer(device.signer()));
+    }
+    let read = project.records();
+    assert_eq!(read.len(), holds.len() + accept.len());
+    assert!(read.iter().all(|record| {
+        record
+            .signer()
+            .is_some_and(|signer| signer.same_reviewer(device.signer()))
+    }));
+}
+
+#[test]
+fn a_device_signs_only_under_its_reviewer_and_within_its_validity() {
+    let mut project = Project::new(&argument());
+    let device = iwata_s_device();
+
+    // Another name than the certificate's.
+    let error = project
+        .apply_signed(
+            "sato",
+            Some(&device),
+            acceptance("leaf", None),
+            at("2026-12-07T08:30:00Z"),
+        )
+        .expect_err("another reviewer is refused");
+    assert!(
+        matches!(
+            error,
+            DecideError::Signature(SignatureError::AnotherReviewer { .. })
+        ),
+        "{error}"
     );
+
+    // An instant after the certificate expired: a session that outlived
+    // it.
+    let error = project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            acceptance("leaf", None),
+            at("2026-12-08T00:00:00Z"),
+        )
+        .expect_err("an expired certificate is refused");
+    assert!(
+        matches!(
+            error,
+            DecideError::Signature(SignatureError::OutsideValidity { .. })
+        ),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("`inka auth` gets a new certificate")
+    );
+
+    // Nothing was written.
+    assert_eq!(project.records().len(), 0);
+}
+
+/// The node `id` as the page of the session `reviewer` gives it.
+fn as_seen_by(project: &Project, reviewer: Reviewing<'_>, id: &str) -> wire::NodeData {
+    let storage = inka_core::storage::WorkingTree::new(project.dir.path());
+    let page = inka_core::review::page_for(
+        &project.argument(),
+        &project.store(),
+        &storage,
+        Some(reviewer),
+        Issuers::shipped(),
+    )
+    .expect("the page reads");
+    page.snapshot
+        .nodes
+        .into_iter()
+        .find(|node| node.id == id)
+        .unwrap_or_else(|| panic!("`{id}` is on the page"))
+}
+
+#[test]
+fn a_signed_session_reads_its_own_signed_acceptance_as_its_own() {
+    // Arrange: iwata's signed session accepts `answer`.
+    let mut project = Project::new(&argument());
+    let device = iwata_s_device();
+    project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            acceptance("answer", None),
+            at("2026-12-07T08:30:00Z"),
+        )
+        .expect("the acceptance records");
+
+    // Act: the page is read again, for the signed session and for an
+    // unsigned one under the same name.
+    let signed = as_seen_by(&project, Reviewing::signed(device.signer()), "answer");
+    let unsigned = as_seen_by(&project, Reviewing::unsigned("iwata"), "answer");
+
+    // Assert: the signed session's own, not asked again; the unsigned
+    // session is someone else, as the rule of the same reviewer says.
+    assert_eq!(
+        signed.own.as_ref().map(|own| own.label),
+        Some(Label::Accept)
+    );
+    assert_eq!(signed.review, None);
+    assert_eq!(unsigned.own, None);
+    assert!(matches!(
+        unsigned.review,
+        Some(wire::ReviewState::AcceptedByOthers { .. })
+    ));
+}
+
+#[test]
+fn a_signed_session_reads_its_own_signed_abstain_on_a_hold_as_dealt_with() {
+    // Arrange: bob holds `answer`, and iwata's signed session abstains on
+    // that hold.
+    let mut project = Project::new(&argument());
+    let held = project.hold("bob", "answer", "is it?");
+    let device = iwata_s_device();
+    project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            Operation::AbstainOnHold {
+                hold: held.id(),
+                comment: None,
+            },
+            at("2026-12-07T08:30:00Z"),
+        )
+        .expect("the abstain records");
+
+    // Act
+    let signed = as_seen_by(&project, Reviewing::signed(device.signer()), "answer");
+    let unsigned = as_seen_by(&project, Reviewing::unsigned("iwata"), "answer");
+
+    // Assert: dealt with for the signed session; not for an unsigned one.
+    assert_eq!(
+        signed.review,
+        Some(wire::ReviewState::OnHold {
+            by: vec![in_review("bob")],
+            undecided: false,
+        })
+    );
+    assert!(signed.holds.iter().all(|hold| hold.abstained));
+    assert_eq!(
+        unsigned.review,
+        Some(wire::ReviewState::OnHold {
+            by: vec![in_review("bob")],
+            undecided: true,
+        })
+    );
+}
+
+#[test]
+fn a_signed_session_reads_what_it_accepted_before_an_edit_as_its_own_history() {
+    // Arrange: iwata's signed session accepts `answer`, whose text is then
+    // edited.
+    let mut project = Project::new(&argument());
+    let device = iwata_s_device();
+    project
+        .apply_signed(
+            "iwata",
+            Some(&device),
+            acceptance("answer", None),
+            at("2026-12-07T08:30:00Z"),
+        )
+        .expect("the acceptance records");
+    let mut edited = argument();
+    edited[4] = fiat("answer", "the claim is weaker than the evidence");
+    project.write(&edited);
+
+    // Act
+    let signed = as_seen_by(&project, Reviewing::signed(device.signer()), "answer");
+    let unsigned = as_seen_by(&project, Reviewing::unsigned("iwata"), "answer");
+
+    // Assert: the signed session is shown the text it accepted and the
+    // edit since; an unsigned session under the same name sees neither, as
+    // the signed history is not its own.
+    assert_eq!(
+        signed
+            .accepted_before
+            .as_ref()
+            .map(|view| view.description.as_str()),
+        Some("the claim is as strong as the evidence")
+    );
+    let change = signed
+        .changed_since_accepted
+        .as_ref()
+        .expect("the edit is shown");
+    assert!(change.description.is_some(), "{change:?}");
+    assert_eq!(signed.own, None);
+    assert_eq!(unsigned.accepted_before, None);
+    assert_eq!(unsigned.changed_since_accepted, None);
+}
+
+/// An unsigned judge, as the test project records in `inka review`.
+fn in_review(reviewer: &str) -> Judge {
+    Judge {
+        reviewer: reviewer.to_owned(),
+        display_name: None,
+        frontend: Frontend::Review,
+    }
 }

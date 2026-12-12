@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crate/*"]
 
 [workspace.package]
-version = "0.0.10"
+version = "0.0.11"
 edition = "2024"
 rust-version = "1.96"
 repository = "https://github.com/ut-issl/inka"
@@ -15,13 +15,14 @@ assert_cmd = "2"
 axum = "0.8"
 clap = { version = "4", features = ["derive"] }
 console = "0.16"
-inka-core = { path = "crate/inka-core", version = "0.0.10" }
-inka-evidence = { path = "crate/inka-evidence", version = "0.0.10" }
+inka-core = { path = "crate/inka-core", version = "0.0.11" }
+inka-evidence = { path = "crate/inka-evidence", version = "0.0.11" }
 insta = "1"
 jiff = { version = "1.0", default-features = false, features = ["std"] }
 js-sys = "0.3.106"
 lsp-server = "0.10"
 lsp-types = "0.97"
+p256 = { version = "0.14", default-features = false, features = ["arithmetic"] }
 petgraph = { version = "0.8", default-features = false, features = ["std"] }
 predicates = "3"
 proc-macro2 = { version = "1.0.107", features = ["span-locations"] }
@@ -32,6 +33,7 @@ roxmltree = "0.21.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.11"
+ssh-key = { version = "0.7", default-features = false, features = ["alloc", "ed25519"] }
 syn = { version = "3.0.9", features = ["full"] }
 tempfile = "3"
 termtree = "1"

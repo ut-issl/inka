@@ -6,11 +6,10 @@
 export type DecisionResponse = { "outcome": "recorded",
 /**
  * The identifiers of the records written, in the order they were
- * written, in a project of format 2: a hold placed now can be told
- * from one that was there before. Left out for a project of format
- * 1, whose answer is spelled as it was.
+ * written: a hold placed now can be told from one that was there
+ * before.
  */
-records?: Array<string>,
+records: Array<string>,
 /**
  * The defeaters written into the argument, `<kind>:<id>`: the one a
  * Raise wrote. Left out for every other decision.
@@ -26,7 +25,7 @@ defeaters?: Array<string>, } | { "outcome": "changed" } | { "outcome": "refused"
 comment_required?: boolean, } | { "outcome": "failed", message: string,
 /**
  * What a write of a defeater that failed part-way has left behind
- * and what to do, as `inka review` says it: in a project of format
- * 2, when not all of the write was put back. Left out otherwise.
+ * and what to do, as `inka review` says it, when not all of the
+ * write was put back. Left out otherwise.
  */
 note?: string, };

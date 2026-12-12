@@ -2,7 +2,7 @@
 
 structure records_auditable {
     ```
-    A third party can mechanically verify, for the approval state at any commit, who approved what, and under which policy and phase
+    A third party can mechanically verify, for the records at any commit, who recorded which judgement on what, and under which policy and phase
     ```
     supporters:
         target_unswappable,
@@ -14,17 +14,17 @@ structure records_auditable {
 
 structure target_unswappable {
     ```
-    Swapping an approval record's target (pretending an approval covers different content) is detected by checking the view_hash
+    Swapping a record's target (pretending an acceptance covers different content) is detected by checking the view_hash
     ```
     supporters: local_view_hash_sound
 }
 
 // approver_unforgeable is the value-interpolation example; sig_scheme is defined
 // in values.toml. Contracts are hashed after interpolation, so changing the value
-// precisely invalidates this approval and the parent's structure approval.
+// precisely invalidates the acceptances of this node and of the structure that lists it.
 fiat approver_unforgeable {
     ```
-    Forging an approval record's approver is detected by verifying the record's signature ({$sig_scheme})
+    Forging the reviewer of a record is detected by verifying the record's signature ({$sig_scheme})
     ```
     until: M7
     promote: bind
@@ -32,7 +32,7 @@ fiat approver_unforgeable {
 
 fiat log_tamper_evident {
     ```
-    Deleting or rewriting approval records (including suppressing a decline) is detected by reconciliation against the anchoring
+    Deleting or rewriting records (including suppressing a hold) is detected by reconciliation against the anchoring
     ```
     until: M7
     promote: bind

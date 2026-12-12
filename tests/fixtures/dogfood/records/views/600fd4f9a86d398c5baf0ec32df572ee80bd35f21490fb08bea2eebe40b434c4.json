@@ -1,0 +1,11 @@
+{
+  "kind": "bind",
+  "description": "The frozen hash v1 golden vectors replay byte-for-byte on the current implementation",
+  "deadline": null,
+  "comments": {
+    "block": "The first real CI bind (#75): the broad soundness claim above stays a\nfiat, while this narrow slice of it is established through evidence the\nRust adapter emitted from an actual test run and capsula delivered."
+  },
+  "supporters": [],
+  "defeaters": [],
+  "interface_hash": "sha256:a4655336f6ab53465e6d9ee73fa9b2c590930ac48dc069fdbd029b8f9a0f5fca"
+}

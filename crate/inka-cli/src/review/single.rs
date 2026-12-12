@@ -1,12 +1,10 @@
 //! The form of `inka review` that records one decision, given whole on the
 //! command line: no page is shown for it.
 //!
-//! The flags follow the format of the project. A project of format 1 takes
-//! `--approve` and `--decline`. One of format 2 takes the five labels:
-//! `--accept`, `--resolved`, `--hold` and `--abstain` on a node, `--abstain
-//! --on <hold>` and `--release <hold>` on a hold, and `--reattach <hold> --to
-//! <node>`, which writes a hold and a release together. A flag of the other
-//! format is refused, and nothing is written.
+//! The flags are the labels a record can carry: `--accept`, `--resolved`,
+//! `--hold`, `--abstain` and `--dismiss` on a node, `--abstain --on <hold>`
+//! and `--release <hold>` on a hold, and `--reattach <hold> --to <node>`,
+//! which writes a hold and a release together.
 //!
 //! Every decision is applied by [`core_review::apply`], the function `inka
 //! serve` applies a page's request by: what is recorded, what is refused and
@@ -17,34 +15,19 @@ use std::path::Path;
 
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::graph::Side;
+use inka_core::judge::{self, Judge};
 use inka_core::manifest::Format;
-use inka_core::record::Record as RecordV1;
 use inka_core::record::v2::{Label, Record, RecordId};
 use inka_core::records::{self, Records};
 use inka_core::review::{self as core_review, Operation, Reviewer};
 use inka_core::storage::WorkingTree;
-use inka_core::wire::{NodeData, Status};
+use inka_core::wire::{NodeData, Snapshot, Status};
 
-use super::{ReviewLabel, Screen, Session, recorded_line, sanitize};
+use super::{Screen, Session, sanitize};
 
 /// A decision the non-interactive form records, as its flags give it.
 #[derive(Debug)]
 pub enum Decision {
-    /// `<node> --approve`, with an optional comment. Format 1.
-    Approve {
-        /// The block id the decision targets.
-        target: String,
-        /// An optional note the record carries.
-        comment: Option<String>,
-    },
-    /// `<node> --decline`; the comment is mandatory and clap enforces it.
-    /// Format 1.
-    Decline {
-        /// The block id the decision targets.
-        target: String,
-        /// Why the content is vetoed.
-        comment: String,
-    },
     /// `<node> --accept`: the node, which is on the pro side, is accepted.
     Accept {
         target: String,
@@ -95,39 +78,6 @@ pub enum Decision {
     },
 }
 
-impl Decision {
-    /// The flag that selects the decision.
-    const fn flag(&self) -> &'static str {
-        match self {
-            Decision::Approve { .. } => "--approve",
-            Decision::Decline { .. } => "--decline",
-            Decision::Accept { .. } => "--accept",
-            Decision::Resolved { .. } => "--resolved",
-            Decision::Hold { .. } => "--hold",
-            Decision::Abstain { .. } | Decision::AbstainOn { .. } => "--abstain",
-            Decision::Dismiss { .. } => "--dismiss",
-            Decision::Release { .. } => "--release",
-            Decision::Reattach { .. } => "--reattach",
-        }
-    }
-
-    /// The format whose flag it is.
-    const fn format(&self) -> Format {
-        match self {
-            Decision::Approve { .. } | Decision::Decline { .. } => Format::V1,
-            _ => Format::V2,
-        }
-    }
-}
-
-/// The number a format is written as in `inka.toml`.
-const fn number(format: Format) -> u8 {
-    match format {
-        Format::V1 => 1,
-        Format::V2 => 2,
-    }
-}
-
 /// Records `decision` in the project read as `argument` through the storage
 /// of `context`, and returns the lines that confirm it, or what refused it.
 ///
@@ -143,22 +93,21 @@ pub(super) fn run(
     session: &mut Session<'_>,
 ) -> Result<Vec<String>, String> {
     let format = argument.view.format;
-    // A flag of the other format: one sentence for every such flag.
-    if decision.format() != format {
-        return Err(format!(
-            "`{}` is a flag of format {}; this project is of format {}",
-            decision.flag(),
-            number(decision.format()),
-            number(format)
-        ));
-    }
-    core_review::check_store(context.approvals_dir, format, context.storage)
-        .map_err(|error| error.to_string())?;
+    core_review::check_store(
+        context.records_dir,
+        format,
+        context.storage,
+        context.issuers,
+    )
+    .map_err(|error| error.to_string())?;
     let operation = operation_of(context, argument, decision)?;
     // Where a hold about to be released is in force, read before it ends.
-    let released_on = match &operation {
-        Operation::Release { hold, .. } => in_force_on(context, argument, *hold),
-        _ => Vec::new(),
+    let (released, released_on) = match &operation {
+        Operation::Release { hold, .. } => (
+            Some(hold.to_string()),
+            in_force_on(context, argument, *hold),
+        ),
+        _ => (None, Vec::new()),
     };
 
     let timestamp = (session.now)();
@@ -168,22 +117,23 @@ pub(super) fn run(
     let file = format!(
         "{}/{}.jsonl",
         records::store_name(format),
-        // The file the record is in, which under format 2 may spell the
-        // approver's name in another case than it was given in.
-        records::file_stem(context.approvals_dir, format, context.approver)
+        // The file the record is in, which may spell the approver's name in
+        // another case than it was given in.
+        records::file_stem(context.records_dir, format, context.approver)
     );
     let mut lines: Vec<String> = match &written {
-        Records::V1(records) => records
-            .iter()
-            .map(|record| format!("{} in {file}", line_v1(record, session.screen)))
-            .collect(),
         Records::V2(records) => records
             .iter()
             .map(|record| format!("{} in {file}", line_v2(record, session.screen)))
             .chain(places_line(records))
             .collect(),
     };
-    lines.extend(remaining_holds(project_dir, context.approver, &released_on));
+    lines.extend(remaining_holds(
+        project_dir,
+        context.approver,
+        released.as_deref(),
+        &released_on,
+    ));
     Ok(lines)
 }
 
@@ -197,24 +147,16 @@ fn operation_of(
 ) -> Result<Operation, String> {
     let hold = |named: &str| hold_named(context, argument.view.format, named);
     Ok(match decision {
-        Decision::Approve { target, comment } => Operation::Approve {
-            target: target.clone(),
-            comment: comment.clone(),
-        },
-        Decision::Decline { target, comment } => Operation::Hold {
-            target: target.clone(),
-            comment: Some(comment.clone()),
-        },
         Decision::Accept { target, comment } => {
             on_the_side(argument, target, Side::Pro)?;
-            Operation::Approve {
+            Operation::Accept {
                 target: target.clone(),
                 comment: comment.clone(),
             }
         }
         Decision::Resolved { target, comment } => {
             on_the_side(argument, target, Side::Con)?;
-            Operation::Approve {
+            Operation::Accept {
                 target: target.clone(),
                 comment: comment.clone(),
             }
@@ -311,17 +253,20 @@ fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<Rec
             sanitize(named)
         ));
     }
-    let recorded = records::load_with(context.approvals_dir, format, context.storage)
-        .map_err(|error| error.to_string())?;
-    let Records::V2(recorded) = recorded else {
-        return Err("a project of format 1 has no holds".to_owned());
-    };
+    let recorded = records::load_with(
+        context.records_dir,
+        format,
+        context.storage,
+        context.issuers,
+    )
+    .map_err(|error| error.to_string())?;
+    let Records::V2(recorded) = recorded;
     let holds: Vec<Named> = recorded
         .iter()
         .filter(|record| record.label() == Label::Hold)
         .map(|record| Named {
             id: record.id(),
-            approver: record.approver(),
+            by: Judge::of(record),
             target: record.target().to_string(),
         })
         .collect();
@@ -329,18 +274,18 @@ fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<Rec
 }
 
 /// A recorded hold, as a prefix is looked up among them.
-struct Named<'a> {
+struct Named {
     id: RecordId,
-    approver: &'a str,
+    by: Judge,
     target: String,
 }
 
 /// The one hold of `holds` whose identifier starts with `digits`, or why
 /// there is not one: none does, or several do, which are then listed so
 /// that one can be named by more digits.
-fn one_of(digits: &str, holds: &[Named<'_>]) -> Result<RecordId, String> {
+fn one_of(digits: &str, holds: &[Named]) -> Result<RecordId, String> {
     let prefix = format!("sha256:{digits}");
-    let matching: Vec<&Named<'_>> = holds
+    let matching: Vec<&Named> = holds
         .iter()
         .filter(|hold| hold.id.to_string().starts_with(&prefix))
         .collect();
@@ -357,7 +302,7 @@ fn one_of(digits: &str, holds: &[Named<'_>]) -> Result<RecordId, String> {
                 .map(|hold| format!(
                     "{} (by {} on {})",
                     hold.id,
-                    sanitize(hold.approver),
+                    sanitize(&hold.by.to_string()),
                     sanitize(&hold.target)
                 ))
                 .collect::<Vec<_>>()
@@ -370,11 +315,12 @@ fn one_of(digits: &str, holds: &[Named<'_>]) -> Result<RecordId, String> {
 /// when the page does not evaluate, which stops no release.
 fn in_force_on(context: &Reviewer<'_>, argument: &Argument, id: RecordId) -> Vec<String> {
     let id = id.to_string();
-    core_review::page(
+    core_review::page_for(
         argument,
-        context.approvals_dir,
+        context.records_dir,
         context.storage,
-        Some(context.approver),
+        Some(context.reviewing()),
+        context.issuers,
     )
     .map(|page| {
         page.snapshot
@@ -400,7 +346,7 @@ pub(super) fn places_line(records: &[Record]) -> Option<String> {
 
 /// The identifiers of the holds in force on `node`.
 fn held(node: &NodeData) -> impl Iterator<Item = &str> {
-    node.holds.iter().flatten().map(|hold| hold.id.as_str())
+    node.holds.iter().map(|hold| hold.id.as_str())
 }
 
 /// What is said after a release about each node of the con side the hold
@@ -411,19 +357,72 @@ fn held(node: &NodeData) -> impl Iterator<Item = &str> {
 ///
 /// The project is read again for it, as it is after the release. Nothing is
 /// said when that reading has no page: the release is recorded all the same.
-fn remaining_holds(project_dir: &Path, approver: &str, released_on: &[String]) -> Vec<String> {
-    if released_on.is_empty() {
+fn remaining_holds(
+    project_dir: &Path,
+    approver: &str,
+    released: Option<&str>,
+    released_on: &[String],
+) -> Vec<String> {
+    let Some(released) = released else {
         return Vec::new();
-    }
+    };
     let storage = WorkingTree::new(project_dir);
     let Ok(argument) = load_argument_with(project_dir, &storage) else {
         return Vec::new();
     };
     let store = records::store_dir(project_dir, argument.view.format);
-    let Ok(page) = core_review::page(&argument, &store, &storage, Some(approver)) else {
+    let Ok(page) = core_review::page(
+        &argument,
+        &store,
+        &storage,
+        Some(approver),
+        inka_core::identity::Issuers::shipped(),
+    ) else {
         return Vec::new();
     };
-    remaining_on(&page.snapshot.nodes, released_on)
+    let mut lines = remaining_on(&page.snapshot.nodes, released_on);
+    lines.extend(covering_on(&page.snapshot, released));
+    lines
+}
+
+/// What is said after the hold `released` is released about each hold that
+/// a session placed to cover it ([`core_review::covers`]): that it remains.
+/// Such a hold is one of its own, and a release of the hold it covered does
+/// not end it.
+///
+/// The holds are those in force on a node of the page, and those that fail
+/// the overall result: a covering hold whose nodes and their listers are
+/// all gone stands on no node, and remains all the same. Each is said once.
+pub(super) fn covering_on(page: &Snapshot, released: &str) -> Vec<String> {
+    let covering = format!("covers {released} on ");
+    let on_nodes = page
+        .nodes
+        .iter()
+        .flat_map(|node| node.holds.iter())
+        .map(|hold| (&hold.id, &hold.by, &hold.target, &hold.comment));
+    let failing = page
+        .failing_holds
+        .iter()
+        .map(|hold| (&hold.id, &hold.by, &hold.target, &hold.comment));
+    let mut said: Vec<&str> = Vec::new();
+    let mut lines = Vec::new();
+    for (id, by, target, comment) in on_nodes.chain(failing) {
+        let Some(listers) = comment.strip_prefix(&covering) else {
+            continue;
+        };
+        if said.contains(&id.as_str()) {
+            continue;
+        }
+        said.push(id);
+        lines.push(format!(
+            "hold {id} by {} remains on {}: it was placed to cover the released hold on {}, and \
+             is released on its own",
+            sanitize(&by.to_string()),
+            sanitize(target),
+            sanitize(listers)
+        ));
+    }
+    lines
 }
 
 /// As [`remaining_holds`], of the nodes of a page that was read already:
@@ -436,43 +435,19 @@ pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<St
         .filter(|node| matches!(node.status, Status::DefeaterStanding { .. }))
         .map(|node| {
             let target = format!("{}:{}", node.mode.name(), node.id);
-            let mut by: Vec<&str> = Vec::new();
-            for hold in node.holds.iter().flatten() {
-                if !by.contains(&hold.approver.as_str()) {
-                    by.push(&hold.approver);
-                }
-            }
-            match node.holds.as_ref().map_or(0, Vec::len) {
+            // Who holds it, as the page groups them: the core tells people
+            // apart, not this front end.
+            let by = judge::list(&node.holders);
+            match node.holds.len() {
                 0 => format!("no hold remains on {target}: it can be removed"),
-                1 => format!(
-                    "1 hold remains on {target}: by {}",
-                    sanitize(&by.join(", "))
-                ),
-                count => format!(
-                    "{count} holds remain on {target}: by {}",
-                    sanitize(&by.join(", "))
-                ),
+                1 => format!("1 hold remains on {target}: by {}", sanitize(&by)),
+                count => format!("{count} holds remain on {target}: by {}", sanitize(&by)),
             }
         })
         .collect()
 }
 
-/// The confirmation of one record of format 1, as it has always read.
-fn line_v1(record: &RecordV1, screen: Screen) -> String {
-    let label = match record.label() {
-        inka_core::record::Label::Approve => ReviewLabel::Approve,
-        inka_core::record::Label::Decline => ReviewLabel::Decline,
-    };
-    recorded_line(
-        label,
-        label.name(),
-        record.target().kind(),
-        record.target().id(),
-        screen,
-    )
-}
-
-/// The confirmation of one record of format 2: the label and what it is on.
+/// The confirmation of one record: the label and what it is on.
 /// A record about a hold — a release, an abstain on a hold — names the hold,
 /// and in brackets what the hold was placed on.
 pub(super) fn line_v2(record: &Record, screen: Screen) -> String {
@@ -495,6 +470,17 @@ pub(super) fn line_v2(record: &Record, screen: Screen) -> String {
 mod tests {
     use super::*;
 
+    use inka_core::record::v2::Frontend;
+
+    /// An unsigned hold's judge, made on the command line.
+    fn by(reviewer: &str) -> Judge {
+        Judge {
+            reviewer: reviewer.to_owned(),
+            display_name: None,
+            frontend: Frontend::ReviewArgs,
+        }
+    }
+
     /// The identifier whose digits are `start` followed by zeros.
     fn id(start: &str) -> RecordId {
         format!("sha256:{start:0<64}")
@@ -502,21 +488,21 @@ mod tests {
             .expect("an identifier")
     }
 
-    fn holds() -> Vec<Named<'static>> {
+    fn holds() -> Vec<Named> {
         vec![
             Named {
                 id: id("aaaaaaaa11"),
-                approver: "bob",
+                by: by("bob"),
                 target: "fiat:leaf".to_owned(),
             },
             Named {
                 id: id("aaaaaaaa22"),
-                approver: "carol",
+                by: by("carol"),
                 target: "objective:root".to_owned(),
             },
             Named {
                 id: id("bbbbbbbb"),
-                approver: "dave",
+                by: by("dave"),
                 target: "fiat:leaf".to_owned(),
             },
         ]
@@ -544,25 +530,11 @@ mod tests {
             message,
             format!(
                 "aaaaaaaa is the start of the identifier of 2 holds; name one by more digits: \
-                 {} (by bob on fiat:leaf), {} (by carol on objective:root)",
+                 {} (by ? bob on the command line on fiat:leaf), {} (by ? carol on the command \
+                 line on objective:root)",
                 id("aaaaaaaa11"),
                 id("aaaaaaaa22")
             )
         );
-    }
-
-    #[test]
-    fn a_flag_names_the_format_it_belongs_to() {
-        let old = Decision::Approve {
-            target: "leaf".to_owned(),
-            comment: None,
-        };
-        let new = Decision::Release {
-            hold: "aaaaaaaa".to_owned(),
-            comment: None,
-        };
-
-        assert_eq!((old.flag(), old.format()), ("--approve", Format::V1));
-        assert_eq!((new.flag(), new.format()), ("--release", Format::V2));
     }
 }

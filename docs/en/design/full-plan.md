@@ -11,30 +11,59 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 
 ## Capability areas
 
+The areas are written in the terms of format 2, the only format inka reads since #432: a node lists its
+`supporters:` and `defeaters:`, a reviewer records `accept`, `resolved`, `hold`, `abstain`, `release` or `dismiss`
+under `records/`, and an accept or a resolved is an *acceptance*. An area or a part of one that is done says
+**Delivered** and names the issues that delivered it.
+
+Format 2 itself came with the revision #406, outside these areas, and is delivered: `supporters:` and `defeaters:`
+on every mode, and the side of each node (#408, #409, #410); the hash v2, whose local view holds the direct
+defeaters (#411); record v2 under `records/`, with the local view stored beside each record (#412, #413);
+acceptances matched by kind and hash, and holds that stay in force until a release ends them (#415, #416); the
+counting rule, under which a defeater blocks the node that lists it until it is defeated (#417), and one place that
+decides what can be recorded (#418); the check of records against the history (#420, #421); the labels on the
+command line, the review walk and the registration of defeaters (#424, #425, #423); writing a defeater from a
+review, in a terminal and in the browser (#426, #431); the Web UI of format 2 (#429, #430, #452); and the switch
+that made format 2 the only format (#432). Signed records and `inka auth` (#467), the Web UI computing in the
+browser (#468) and the Web UI opened directly in a browser (#469) are the parts of #406 still to come.
+
 1. **Policy language.** Selectors (mode × id/namespace/`#tag`) and predicates
    (`any`, `role`, `including`, `not-author`, `fresh`, `forbidden`) parsed from
-   a policy file referenced by `inka.toml`; `policy_hash` recorded in
-   approvals; a selector matching no existing tag warns (the tag-typo
-   detector). Replaces the built-in `any(1)`.
-2. **Approval-session upgrades.** Diff against the local view the approver last
-   approved (requires recovering the prior source); approver-side `until:`
-   enforcement; a review session in the browser, served by `inka serve`, that
-   presents each target as `inka review` does and records the same record
-   ([Web UI](web-ui.md)). The no-subtree-expansion rule holds in any UI.
+   a policy file referenced by `inka.toml`; `policy_hash` recorded in each
+   record; a selector matching no existing tag warns (the tag-typo detector).
+   Replaces the built-in `any(1)`. It also carries who may release a hold and
+   which records count (#419). Not delivered (#34); record v2 already has the
+   `policy_hash` field (#412).
+2. **Review-session upgrades.** Diff against the local view the reviewer last
+   accepted; reviewer-side `until:` enforcement; a review session in the
+   browser, served by `inka serve`, that presents each target as `inka review`
+   does and records the same record ([Web UI](web-ui.md)). The
+   no-subtree-expansion rule holds in any UI. **Delivered:** the review session
+   in the browser (#340), brought to format 2 with the review walk, holds and
+   defeaters (#406: #429, #430, #431, #452); the diff, from the local view stored beside each
+   record (#406: #413, #425, #429). Reviewer-side `until:` is not delivered
+   (#35).
 3. **What-if evaluation.** `--forecast <phase>`, `--margin`,
-   `--without-approver`, `--as-of`, `--diff-approvals` — all thin wrappers that
-   re-run the pure eval with substituted inputs.
+   `--without-reviewer`, `--as-of`, `--diff-acceptances` — all thin wrappers
+   that re-run the pure eval with substituted inputs. Not delivered (#36).
 4. **LSP.** Workspace split (core / cli / lsp; core stays sync, no tokio);
-   `lsp-server` + `lsp-types`; diagnostics, hover, inlay hints (children's
-   descriptions at reference sites), read-only code lenses (approval state),
+   `lsp-server` + `lsp-types`; diagnostics, hover, inlay hints (the
+   descriptions of supporters and defeaters at reference sites, and each
+   block's side), read-only code lenses (established or not),
    goto/references, rename (the zero-invalidation demo). Semantic tokens
    supply rich description highlighting: the server parses each description
    range with a real CommonMark parser and emits tokens, superseding the
-   deliberately simple TextMate grammar inside the editor.
-5. **Signatures and integrity.** SSH signatures (ed25519, sshsig) over the
-   canonical record bytes; `eval --verify`; lightweight anchoring (record
-   count + hash chain) to make deletion tamper-evident; phase transitions as
-   approvable events (`eval-clean` predicate + promotion attestations).
+   deliberately simple TextMate grammar inside the editor. **Delivered**
+   (#37); under format 2 the side as an inlay hint (#406: #435) and a rename
+   that rewrites no record line (#406: #422).
+5. **Signatures and integrity.** A record signed over its canonical bytes by
+   a key on the device, carrying the certificate of that key, and verified
+   offline (`spec.md`, Identity); removed or changed record lines detected;
+   phase transitions as accepted events (an `eval-clean` predicate).
+   **Delivered:** the check of record lines against the git history, by
+   `inka eval` for one step and by `inka eval --since <commit>` for a range
+   (#406: #420, #421). Signed records and `inka auth` are not delivered
+   (#406: #467); nor is `eval-clean` (#474).
 6. **Evidence-provider extensions.** Function-granularity test evidence
    (source-side adapter collection; reviewable source with CRLF-only normalization);
    execution-closure hashing recorded per evidence item, surfacing
@@ -46,23 +75,24 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
    references, contract hashes from normalized ASTs); the shared-assumption
    registry; identity-based aggregation of the total assumption set through
    interfaces; the bind hash's assumption slot filled; assumption-set diffs
-   presented at bind approval. Rust never parses Python — the JSON adapter is
-   the entire seam.
+   presented when a bind is accepted. Rust never parses Python — the JSON
+   adapter is the entire seam.
 8. **LLM lint.** A version-controlled prompt template; local-view-only review
-   ("does the parent follow from the children?", "what presupposes knowledge
-   outside the view?"); `llm:<model>` attestations recording template hash and
-   model id; decline resolvable by a single human override with a logged
-   reason.
+   ("does the claim follow from its supporters taken together?", "what
+   presupposes knowledge outside the view?"); `llm:<model>` attestations
+   recording template hash and model id; an objection of the lint resolvable
+   by a single human override with a logged reason. Not delivered (#41).
 9. **Cross-project reuse.** Export/import of bundles (nodes + attestations +
    originating policy); trust clauses on the importing side; portability rules
-   (structure approvals travel; fiat must be re-accepted; bind must be re-bound
-   and re-approved). Depends on signatures.
+   (structure acceptances travel; fiat must be accepted again; bind must be
+   re-bound and accepted again). Depends on signatures. Not delivered (#42).
 10. **Visualization.** The graph surface of the [Web UI](web-ui.md): the
     argument as cards carrying description and evaluation status, explored by
     expanding and collapsing from the objectives down; layout delegated to an
     existing JS graph library. The graph itself records nothing — a decision is
     only ever taken on a node's local view, under the Web UI's recording
-    conditions.
+    conditions. **Delivered** (#340, #348); under format 2 a defeater is drawn
+    apart from a supporter (#406: #430).
 
 ## Standing technology choices
 
@@ -75,7 +105,7 @@ recomputation until measured otherwise), async in core, and any binary format
 
 ## Discipline
 
-- The dogfood argument is updated as each capability lands, and the approval
+- The dogfood argument is updated as each capability lands, and the review
   loop is re-run on it — the tool's own argument stays its first user.
 - Golden-vector directories stay append-only; incompatible layout changes ship
   as a parallel v2, never in place.

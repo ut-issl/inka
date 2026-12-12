@@ -4,7 +4,13 @@
  * The identity a recording server was started with. The page shows it and
  * cannot choose or change it.
  */
-export type ReviewerSession = { approver: string, key_id: string,
+export type ReviewerSession = { approver: string,
+/**
+ * The display name of the certificate the server signs with; `null`
+ * when it records unsigned. The page shows the reviewer as every front
+ * end shows a person ([`crate::judge::person`]).
+ */
+display_name: string | null,
 /**
  * Proof that a request comes from a page this server served for this
  * run; sent back with every decision.

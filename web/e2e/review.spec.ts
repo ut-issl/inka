@@ -9,7 +9,7 @@ test('opens on the first target of the walk, with the queue beside it', async ({
   await page.goto('/')
 
   const queue = page.getByRole('navigation', { name: 'Review queue' })
-  await expect(queue.getByRole('heading').first()).toContainText('Unapproved')
+  await expect(queue.getByRole('heading').first()).toContainText('Not accepted')
   await expect(page.getByRole('heading', { level: 2 })).toBeVisible()
   await expect(page.getByText(/^Target 1 of \d+/)).toBeVisible()
   await expect(page.getByText(/^established \d+\/17$/)).toBeVisible()
@@ -33,11 +33,11 @@ test('the whole local view is on screen without any interaction', async ({ page 
   expect(clipped).toBe(false)
 })
 
-test('skipping walks the queue in order, and a child opens its own local view', async ({ page }) => {
+test('moving on walks the queue in order, and a child opens its own local view', async ({ page }) => {
   await page.goto('/')
   const first = await page.getByRole('heading', { level: 2 }).textContent()
 
-  await page.getByRole('link', { name: 'Skip' }).click()
+  await page.getByRole('link', { name: 'Next' }).click()
 
   await expect(page.getByText(/^Target 2 of \d+/)).toBeVisible()
   await expect(page.getByRole('heading', { level: 2 })).not.toHaveText(first ?? '')
@@ -64,11 +64,12 @@ test('nothing on the review surface can change the argument', async ({ page }) =
   })
 
   await page.goto('/')
-  await page.getByRole('link', { name: 'Skip' }).click()
+  await page.getByRole('link', { name: 'Next' }).click()
   await page.getByRole('button', { name: 'Source' }).first().click()
 
   expect(writes).toEqual([])
-  await expect(page.getByRole('button', { name: /approve|decline/i })).toHaveCount(0)
+  await expect(page.getByRole('group', { name: 'Decision' })).toHaveCount(0)
+  await expect(page.getByRole('button', { name: /accept|hold|abstain|defeater/i })).toHaveCount(0)
 })
 
 test('a newly opened target is read from its top, wherever the last one was scrolled to', async ({ page }) => {

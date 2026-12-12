@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { Finding } from '../generated/Finding'
 import type { Snapshot } from '../generated/Snapshot'
-import { isFormat2Page } from '../model/format2'
 import { loadPage } from '../model/source'
 import { viewOf, type ArgumentView } from '../model/view'
 
@@ -30,12 +29,11 @@ export interface PageHandle {
    */
   readonly reload: () => void
   /**
-   * Why the last reading of a page of format 2 failed, while the page in
-   * hand stays on screen; `null` once a reading succeeds, and always for a
-   * page of format 1.
+   * Why the last reading of a page failed, while the page in hand stays on
+   * screen; `null` once a reading succeeds.
    */
   readonly readFailure: string | null
-  /** How many readings of a page of format 2 have failed: each one counts. */
+  /** How many readings of a page have failed: each one counts. */
   readonly failedReads: number
 }
 
@@ -46,7 +44,7 @@ export function usePage(url: string): PageHandle {
     count: 0,
     message: null,
   })
-  // The page in hand, which a failed reading of format 2 keeps.
+  // The page in hand, which a failed reading keeps.
   const inHand = useRef(state)
   inHand.current = state
 
@@ -64,12 +62,11 @@ export function usePage(url: string): PageHandle {
       .catch((error: unknown) => {
         if (!live || controller.signal.aborted) return
         const message = error instanceof Error ? error.message : String(error)
-        // A page of format 2 read again — after a write, or when the window
-        // comes back into focus — that cannot be read keeps the review on
-        // screen, with whatever it holds, says why, and is read again on the
-        // next focus. A page of format 1 is read as it always was.
+        // A page read again — after a write, or when the window comes back
+        // into focus — that cannot be read keeps the review on screen, with
+        // whatever it holds, says why, and is read again on the next focus.
         const last = inHand.current
-        if (last.status === 'ready' && isFormat2Page(last.snapshot)) {
+        if (last.status === 'ready') {
           setFailure((before) => ({ count: before.count + 1, message }))
         } else setState({ status: 'error', message })
       })
@@ -83,14 +80,13 @@ export function usePage(url: string): PageHandle {
   const reload = useCallback(() => setRequest((count) => count + 1), [])
 
   // What changed while the window was elsewhere — another reviewer's record,
-  // an edit — is read when the reviewer comes back to it, on a page of
-  // format 2. A page of format 1 is read as it always was.
-  const format2 = state.status === 'ready' && isFormat2Page(state.snapshot)
+  // an edit — is read when the reviewer comes back to a page.
+  const ready = state.status === 'ready'
   useEffect(() => {
-    if (!format2) return
+    if (!ready) return
     window.addEventListener('focus', reload)
     return () => window.removeEventListener('focus', reload)
-  }, [format2, reload])
+  }, [ready, reload])
 
   return { state, reload, readFailure: failure.message, failedReads: failure.count }
 }

@@ -123,14 +123,14 @@ objective root {
   ```
   r
   ```
-  children: s
+  supporters: s
   until: X1
 }
 structure s {
   ```
   s
   ```
-  children: b
+  supporters: b
   until: X2
 }
 bind b {

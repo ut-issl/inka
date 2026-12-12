@@ -6,7 +6,7 @@ import type { Mode } from "./Mode";
  */
 export type Deadline = {
 /**
- * Phase after which approvals for this node no longer count.
+ * Phase after which acceptances for this node no longer count.
  */
 until: string,
 /**

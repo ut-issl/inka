@@ -5,15 +5,11 @@ expression: stdout
 {
   "established": 0,
   "total": 9,
+  "history_check": "not made",
   "nodes": [
     {
       "id": "branch",
       "mode": "structure",
-      "established": false
-    },
-    {
-      "id": "declined_leaf",
-      "mode": "fiat",
       "established": false
     },
     {
@@ -24,6 +20,11 @@ expression: stdout
     {
       "id": "failing",
       "mode": "bind",
+      "established": false
+    },
+    {
+      "id": "held_leaf",
+      "mode": "fiat",
       "established": false
     },
     {
@@ -58,18 +59,7 @@ expression: stdout
       "mode": "structure",
       "reasons": [
         {
-          "cause": "missing_approval"
-        }
-      ]
-    },
-    {
-      "node": "declined_leaf",
-      "mode": "fiat",
-      "reasons": [
-        {
-          "cause": "declined",
-          "by": "sato",
-          "comment": "the margin calculation omits thermal losses"
+          "cause": "missing_acceptance"
         }
       ]
     },
@@ -88,7 +78,7 @@ expression: stdout
       "mode": "bind",
       "reasons": [
         {
-          "cause": "missing_approval"
+          "cause": "missing_acceptance"
         },
         {
           "cause": "evidence_failed",
@@ -99,13 +89,33 @@ expression: stdout
       ]
     },
     {
+      "node": "held_leaf",
+      "mode": "fiat",
+      "reasons": [
+        {
+          "cause": "on_hold",
+          "by": {
+            "reviewer": "sato",
+            "display_name": null,
+            "frontend": "review-args"
+          },
+          "comment": "the margin calculation omits thermal losses",
+          "target": "fiat:held_leaf"
+        }
+      ]
+    },
+    {
       "node": "leaf",
       "mode": "fiat",
       "reasons": [
         {
-          "cause": "stale_approval",
-          "approvers": [
-            "iwata"
+          "cause": "changed_since_accepted",
+          "by": [
+            {
+              "reviewer": "iwata",
+              "display_name": null,
+              "frontend": "review-args"
+            }
           ]
         }
       ]
@@ -124,7 +134,7 @@ expression: stdout
       "mode": "bind",
       "reasons": [
         {
-          "cause": "missing_approval"
+          "cause": "missing_acceptance"
         },
         {
           "cause": "evidence_incomplete",
@@ -140,7 +150,7 @@ expression: stdout
       "mode": "objective",
       "reasons": [
         {
-          "cause": "missing_approval"
+          "cause": "missing_acceptance"
         }
       ]
     },
@@ -153,6 +163,35 @@ expression: stdout
           "target": "tests/hash_props.rs"
         }
       ]
+    }
+  ],
+  "holds": [
+    {
+      "id": "sha256:cf9e5f03c057a55b484642eee0e874b987be8d8850c4455eac79409837941d7e",
+      "target": "fiat:held_leaf",
+      "view_hash": "sha256:4b987450ff1351ac2314ba15832944b34a3c5fa9a3e78d1523365858d9d7e806",
+      "by": {
+        "reviewer": "sato",
+        "display_name": null,
+        "frontend": "review-args"
+      },
+      "comment": "the margin calculation omits thermal losses",
+      "tags": [],
+      "in_force_on": [
+        "held_leaf"
+      ],
+      "lost_at": [],
+      "fails": false,
+      "without_target": false,
+      "text": {
+        "kind": "fiat",
+        "description": "the margin is sufficient",
+        "deadline": null,
+        "comments": {},
+        "supporters": [],
+        "defeaters": [],
+        "interface_hash": null
+      }
     }
   ]
 }

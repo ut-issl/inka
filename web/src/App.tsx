@@ -6,7 +6,7 @@
  * cannot disagree about what the project says.
  *
  * On a server started without an approver the whole application is read-only.
- * On one that records, the review surface can append one approval record per
+ * On one that records, the review surface can append one record per
  * decision — the only thing the Web UI can change. Nothing here edits the
  * argument, the values, the evidence, or an existing record.
  */
@@ -18,9 +18,10 @@ import type { Finding } from './generated/Finding'
 import type { ReviewerSession } from './generated/ReviewerSession'
 import type { Snapshot } from './generated/Snapshot'
 import { GraphSurface } from './graph/GraphSurface'
-import { isFormat2Page } from './model/format2'
 import { useSessionState } from './hooks/useSession'
 import { usePage } from './hooks/useView'
+import { person } from './model/wording'
+import { neutralize } from './text/neutralize'
 import { ReviewSurface } from './review/ReviewSurface'
 
 export function App() {
@@ -47,7 +48,7 @@ export function App() {
     <HashRouter>
       <div className={`shell${readFailure === null ? '' : ' shell--stale'}`}>
         <Masthead snapshot={state.snapshot} reviewer={reviewer} sessionKnown={sessionKnown} />
-        {/* Only a page of format 2 is kept when it cannot be read again. */}
+        {/* A page is kept when it cannot be read again. */}
         {readFailure === null ? null : (
           <p className="notice notice--stale" role="alert">
             The page could not be read again: {readFailure.replace(/\.$/, '')}. It is read again when the window comes
@@ -92,12 +93,11 @@ function Masthead({
   reviewer: ReviewerSession | null
   sessionKnown: boolean
 }) {
-  // A page of format 2 says who records only once the server has said it; a
-  // page of format 1 is drawn as it always was.
-  const unsaid = !sessionKnown && isFormat2Page(snapshot)
+  // A page says who records only once the server has said it.
+  const unsaid = !sessionKnown
   return (
-    // A page of format 2 lays its masthead out for a narrow screen too.
-    <header className={`masthead${isFormat2Page(snapshot) ? ' masthead--format-2' : ''}`}>
+    // The masthead is laid out for a narrow screen too.
+    <header className="masthead">
       <span className="masthead__name">inka</span>
       <nav className="masthead__surfaces" aria-label="Surfaces">
         <NavLink to="/review" className="masthead__surface">
@@ -110,7 +110,7 @@ function Masthead({
       <span className="masthead__reviewer">
         {reviewer ? (
           <>
-            recording as <strong>{reviewer.approver}</strong>
+            recording as <strong>{neutralize(person(reviewer.approver, reviewer.display_name))}</strong>
           </>
         ) : unsaid ? null : (
           'read-only'
@@ -119,7 +119,7 @@ function Masthead({
       <span className="masthead__count">
         established {snapshot.established}/{snapshot.total}
         {/* Every node carries its status, but the argument does not pass while such a hold stands. */}
-        {(snapshot.failing_holds ?? []).length > 0 ? ' · the argument does not pass' : null}
+        {snapshot.failing_holds.length > 0 ? ' · the argument does not pass' : null}
       </span>
     </header>
   )

@@ -10,8 +10,8 @@
 //! the file. Fences are single tokens from the lexer, so a `}` inside a
 //! description can never be mistaken for the end of a block.
 //!
-//! The one warning is for `children:`, the earlier name of `supporters:`,
-//! which still parses and means the same.
+//! `children:`, the earlier name of `supporters:`, is an error that names
+//! the property to write instead.
 //!
 //! Comments never cause an error. The parser reads the comment-free token
 //! stream, records which tokens each anchor of a block covers, and then hands
@@ -77,8 +77,6 @@ enum SourceScheme {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ListName {
     Supporters,
-    /// The earlier name of `supporters:`, which means the same.
-    Children,
     Defeaters,
 }
 
@@ -86,7 +84,6 @@ impl ListName {
     fn of(name: &str) -> Option<Self> {
         match name {
             "supporters" => Some(Self::Supporters),
-            "children" => Some(Self::Children),
             "defeaters" => Some(Self::Defeaters),
             _ => None,
         }
@@ -95,7 +92,6 @@ impl ListName {
     const fn text(self) -> &'static str {
         match self {
             Self::Supporters => "supporters",
-            Self::Children => "children",
             Self::Defeaters => "defeaters",
         }
     }
@@ -104,7 +100,6 @@ impl ListName {
     const fn entry(self) -> &'static str {
         match self {
             Self::Supporters => "supporter",
-            Self::Children => "child",
             Self::Defeaters => "defeater",
         }
     }
@@ -410,9 +405,18 @@ impl<'a> Parser<'a> {
         self.pos += 1;
 
         let anchor = match name.as_str() {
-            "supporters" | "children" | "defeaters" => {
-                let list = ListName::of(&name).expect("the arm names the three lists");
+            "supporters" | "defeaters" => {
+                let list = ListName::of(&name).expect("the arm names the two lists");
                 self.parse_list(raw, name_span, list)
+            }
+            // The earlier name of `supporters:`, which is no longer read.
+            "children" => {
+                self.error(
+                    name_span,
+                    "`children:` is no longer read: write `supporters:`".to_owned(),
+                );
+                self.skip_to_entry_boundary();
+                None
             }
             "test" => self.parse_source(raw, name_span, SourceScheme::Test),
             "veriq" => self.parse_source(raw, name_span, SourceScheme::Veriq),
@@ -488,16 +492,8 @@ impl<'a> Parser<'a> {
         } else {
             &mut raw.supporters
         };
-        if let Some(earlier) = slot {
-            let message = if earlier.name == name {
-                format!("duplicate property `{}`", name.text())
-            } else {
-                // Only `supporters:` has a second name.
-                "a block cannot have both `supporters:` and `children:`: `children:` is the \
-                 earlier name of `supporters:`"
-                    .to_owned()
-            };
-            self.error(name_span, message);
+        if slot.is_some() {
+            self.error(name_span, format!("duplicate property `{}`", name.text()));
             return None;
         }
         *slot = Some(RawList {
@@ -823,8 +819,7 @@ impl<'a> Parser<'a> {
     }
 
     /// Builds the `supporters:` entries, each with its comment, or reports
-    /// the missing property. A list written as `children:` is taken as it is
-    /// and warned about.
+    /// the missing property.
     fn require_supporters(
         &mut self,
         supporters: Option<RawList>,
@@ -836,13 +831,6 @@ impl<'a> Parser<'a> {
             self.error(header, format!("a {mode} requires `supporters:`"));
             return Vec::new();
         };
-        if supporters.name == ListName::Children {
-            self.warnings.push(Warning::new(
-                supporters.name_span,
-                "`children:` is now written `supporters:`, and will stop being accepted; \
-                 `inka fmt` rewrites it",
-            ));
-        }
         supporters
             .ids
             .into_iter()
@@ -1093,7 +1081,8 @@ mod tests {
 
     #[test]
     fn parses_objective_with_children() {
-        let parse = parse_str("objective root {\n```\nRoot claim\n```\nchildren: alpha, beta\n}\n");
+        let parse =
+            parse_str("objective root {\n```\nRoot claim\n```\nsupporters: alpha, beta\n}\n");
 
         assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
         let Some(Block::Objective(block)) = parse.blocks.first() else {
@@ -1112,8 +1101,9 @@ mod tests {
 
     #[test]
     fn parses_structure_with_tag() {
-        let parse =
-            parse_str("structure safe_mode #safety {\n```\nSafe mode claim\n```\nchildren: a\n}\n");
+        let parse = parse_str(
+            "structure safe_mode #safety {\n```\nSafe mode claim\n```\nsupporters: a\n}\n",
+        );
 
         assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
         let Some(Block::Structure(block)) = parse.blocks.first() else {
@@ -1186,7 +1176,7 @@ mod tests {
     #[test]
     fn parses_objective_promote_to_structure() {
         let parse = parse_str(
-            "objective root {\n```\nRoot claim\n```\nchildren: a\nuntil: M2\npromote: structure\n}\n",
+            "objective root {\n```\nRoot claim\n```\nsupporters: a\nuntil: M2\npromote: structure\n}\n",
         );
 
         assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
@@ -1236,10 +1226,10 @@ mod tests {
 
     #[test]
     fn rejects_children_on_fiat() {
-        let parse = parse_str("fiat leaf {\n```\nLeaf\n```\nchildren: a\n}\n");
+        let parse = parse_str("fiat leaf {\n```\nLeaf\n```\nsupporters: a\n}\n");
 
         assert!(
-            has_message(&parse, "a fiat cannot have `children:`"),
+            has_message(&parse, "a fiat cannot have `supporters:`"),
             "{:?}",
             messages(&parse)
         );
@@ -1279,7 +1269,7 @@ mod tests {
     #[test]
     fn rejects_promote_on_structure() {
         let parse = parse_str(
-            "structure s {\n```\nStruct\n```\nchildren: a\nuntil: M2\npromote: bind\n}\n",
+            "structure s {\n```\nStruct\n```\nsupporters: a\nuntil: M2\npromote: bind\n}\n",
         );
 
         assert!(
@@ -1292,7 +1282,7 @@ mod tests {
     #[test]
     fn rejects_objective_promote_to_bind() {
         let parse = parse_str(
-            "objective root {\n```\nRoot\n```\nchildren: a\nuntil: M2\npromote: bind\n}\n",
+            "objective root {\n```\nRoot\n```\nsupporters: a\nuntil: M2\npromote: bind\n}\n",
         );
 
         assert!(
@@ -1342,10 +1332,11 @@ mod tests {
 
     #[test]
     fn rejects_duplicate_property() {
-        let parse = parse_str("objective root {\n```\nRoot\n```\nchildren: a\nchildren: b\n}\n");
+        let parse =
+            parse_str("objective root {\n```\nRoot\n```\nsupporters: a\nsupporters: b\n}\n");
 
         assert!(
-            has_message(&parse, "duplicate property `children`"),
+            has_message(&parse, "duplicate property `supporters`"),
             "{:?}",
             messages(&parse)
         );
@@ -1356,7 +1347,7 @@ mod tests {
         // The structure block is never closed; the parser must stop at the next
         // mode keyword and still parse the fiat that follows.
         let parse = parse_str(
-            "structure broken {\n```\nBroken\n```\nchildren: a\nfiat healthy {\n```\nHealthy\n```\n}\n",
+            "structure broken {\n```\nBroken\n```\nsupporters: a\nfiat healthy {\n```\nHealthy\n```\n}\n",
         );
 
         assert!(
@@ -1376,7 +1367,7 @@ mod tests {
     #[test]
     fn parses_multiple_blocks_in_sequence() {
         let parse = parse_str(
-            "objective root {\n```\nRoot\n```\nchildren: a\n}\nfiat a {\n```\nLeaf\n```\n}\n",
+            "objective root {\n```\nRoot\n```\nsupporters: a\n}\nfiat a {\n```\nLeaf\n```\n}\n",
         );
 
         assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
@@ -1393,7 +1384,7 @@ mod tests {
 
     #[test]
     fn parses_namespaced_children() {
-        let input = "objective root {\n```\nRoot\n```\nchildren: power::x, y\n}\n";
+        let input = "objective root {\n```\nRoot\n```\nsupporters: power::x, y\n}\n";
         let parse = parse_str(input);
 
         assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
@@ -1413,7 +1404,7 @@ mod tests {
 
     #[test]
     fn parses_multiple_tags() {
-        let parse = parse_str("structure s #a #b {\n```\nClaim\n```\nchildren: c\n}\n");
+        let parse = parse_str("structure s #a #b {\n```\nClaim\n```\nsupporters: c\n}\n");
 
         assert!(parse.errors.is_empty(), "{:?}", messages(&parse));
         let Some(Block::Structure(block)) = parse.blocks.first() else {
@@ -1452,7 +1443,7 @@ mod tests {
 
     #[test]
     fn recovers_to_next_property_after_missing_colon() {
-        let parse = parse_str("objective root {\n```\nRoot\n```\nfoo\nchildren: a\n}\n");
+        let parse = parse_str("objective root {\n```\nRoot\n```\nfoo\nsupporters: a\n}\n");
 
         assert_eq!(
             messages(&parse),
@@ -1504,7 +1495,7 @@ mod tests {
 
     #[test]
     fn reports_mode_violations_even_without_description() {
-        let parse = parse_str("fiat f {\nchildren: a\n}\n");
+        let parse = parse_str("fiat f {\nsupporters: a\n}\n");
 
         assert_eq!(parse.blocks, []);
         assert!(
@@ -1513,7 +1504,7 @@ mod tests {
             messages(&parse)
         );
         assert!(
-            has_message(&parse, "a fiat cannot have `children:`"),
+            has_message(&parse, "a fiat cannot have `supporters:`"),
             "mode validation must run even when the description is missing: {:?}",
             messages(&parse)
         );
@@ -1521,7 +1512,7 @@ mod tests {
 
     #[test]
     fn rejects_keyword_as_child_identifier_with_one_diagnostic() {
-        let parse = parse_str("objective root {\n```\nRoot\n```\nchildren: fiat\n}\n");
+        let parse = parse_str("objective root {\n```\nRoot\n```\nsupporters: fiat\n}\n");
 
         assert_eq!(
             messages(&parse),
@@ -1557,7 +1548,7 @@ structure s { // (3) block
     claim
     ```
     // (2) children
-    children:
+    supporters:
         // (2) child a
         a, // (3) child a
         b
@@ -1769,39 +1760,27 @@ structure s { // (3) block
     }
 
     #[test]
-    fn children_means_supporters_and_is_warned_about_at_the_keyword() {
+    fn children_is_an_error_at_the_keyword_naming_supporters() {
+        // Arrange: `children:`, the earlier name of `supporters:`.
         let input = "structure s {\n```\nClaim\n```\nchildren: a, b\n}\n";
-        let old = parse_str(input);
-        let new = parse_str(&input.replace("children", "supporters"));
 
-        assert!(old.errors.is_empty(), "{:?}", messages(&old));
+        // Act
+        let parse = parse_str(input);
+
+        // Assert: an error on the keyword that names the property to write,
+        // and no warning.
+        let error = parse
+            .errors
+            .iter()
+            .find(|error| error.message.contains("children"))
+            .unwrap_or_else(|| panic!("an error on `children:`: {:?}", messages(&parse)));
         assert_eq!(
-            ids(old.blocks[0].supporters()),
-            ids(new.blocks[0].supporters())
+            error.message,
+            "`children:` is no longer read: write `supporters:`"
         );
-        let [warning] = old.warnings.as_slice() else {
-            panic!("expected one warning, got {:?}", old.warnings);
-        };
-        assert!(
-            warning.message.contains("`supporters:`"),
-            "{}",
-            warning.message
-        );
-        let span = warning.span.expect("anchored on the keyword");
+        let span = error.span.expect("anchored on the keyword");
         assert_eq!(&input[span.start..span.end], "children");
-    }
-
-    #[test]
-    fn a_block_with_both_names_of_supporters_is_an_error() {
-        for body in ["supporters: a\nchildren: b", "children: a\nsupporters: b"] {
-            let parse = parse_str(&format!("structure s {{\n```\nClaim\n```\n{body}\n}}\n"));
-
-            assert!(
-                has_message(&parse, "cannot have both `supporters:` and `children:`"),
-                "{body}: {:?}",
-                messages(&parse)
-            );
-        }
+        assert!(parse.warnings.is_empty(), "{:?}", parse.warnings);
     }
 
     #[test]
@@ -1817,11 +1796,11 @@ structure s { // (3) block
     fn a_missing_or_misplaced_list_is_named_as_it_is_written() {
         let missing = parse_str("structure s {\n```\nC\n```\n}\n");
         let on_fiat = parse_str("fiat f {\n```\nC\n```\nsupporters: a\n}\n");
-        let on_bind = parse_str("bind b {\n```\nC\n```\ntest: \"t\"\nchildren: a\n}\n");
+        let on_bind = parse_str("bind b {\n```\nC\n```\ntest: \"t\"\nsupporters: a\n}\n");
 
         assert!(has_message(&missing, "a structure requires `supporters:`"));
         assert!(has_message(&on_fiat, "a fiat cannot have `supporters:`"));
-        assert!(has_message(&on_bind, "a bind cannot have `children:`"));
+        assert!(has_message(&on_bind, "a bind cannot have `supporters:`"));
         // A list in the wrong place is an error already, not a warning too.
         assert_eq!(warnings(&on_bind), [] as [&str; 0]);
     }

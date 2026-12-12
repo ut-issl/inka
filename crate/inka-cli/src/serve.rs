@@ -15,9 +15,11 @@
 //!
 //! Started plainly, the server is read-only: the router answers `GET` and
 //! offers no route that writes anything — neither to the argument, nor to
-//! approvals, nor to any other state.
+//! the records, nor to any other state.
 //!
-//! Started with an approver (`--as`), it also records decisions: one route
+//! Started with an approver (`--as`), or on a loopback address on a device
+//! with a valid certificate, whose reviewer is then the approver, it also
+//! records decisions: one route
 //! through the core's [`wire::decide`], the code path `inka review` writes
 //! through. Two things can change through it and nothing else: records are
 //! appended, and, for Raise defeater, Answer defeater and Turn into defeater,
@@ -57,6 +59,7 @@ use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use inka_core::identity::Device;
 use inka_core::project::version_mismatch;
 use inka_core::storage::DiskText;
 use inka_core::wire::{
@@ -161,50 +164,98 @@ fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) ->
                 )];
             }
         };
-        if missing.is_empty() {
-            return Vec::new();
+        let mut warnings = Vec::new();
+        if !missing.is_empty() {
+            let count = match missing.len() {
+                1 => "1 defeater is".to_owned(),
+                count => format!("{count} defeaters are"),
+            };
+            warnings.push(format!(
+                "warning: {count} not registered: {}; a read-only server writes nothing: start \
+                 `inka review`, or `inka serve` with --as, to register them",
+                missing.join(", ")
+            ));
         }
-        let count = match missing.len() {
-            1 => "1 defeater is".to_owned(),
-            count => format!("{count} defeaters are"),
-        };
-        return vec![format!(
-            "warning: {count} not registered: {}; a read-only server writes nothing: start \
-             `inka review`, or `inka serve` with --as, to register them",
-            missing.join(", ")
-        )];
+        // What a session covers, said as `inka check` says it. A store that
+        // does not read was said above.
+        if let Ok(places) = crate::review::uncovered(project_dir) {
+            for place in places {
+                let gap = &place.gap;
+                let what = format!(
+                    "warning: hold {} does not cover {}:{} under {}",
+                    gap.hold,
+                    gap.kind.name(),
+                    gap.node,
+                    gap.listers.join(", ")
+                );
+                // A place no session can cover is said with what a person
+                // can do instead.
+                warnings.push(if place.text_not_stored {
+                    format!("{what}: {}", place.remedy())
+                } else {
+                    format!(
+                        "{what}; a read-only server writes nothing: start `inka review`, or \
+                         `inka serve` with --as, to cover it"
+                    )
+                });
+            }
+        }
+        return warnings;
     };
     match crate::review::register(
         project_dir,
         &reviewer.approver,
-        reviewer.key_id.as_deref(),
+        reviewer.device.as_ref(),
         inka_core::record::v2::Frontend::Serve,
-        crate::review::now(),
+        &crate::review::now(),
     ) {
         Ok(lines) => lines
             .into_iter()
             .map(|line| format!("inka serve: {line}"))
             .collect(),
-        Err(message) => vec![format!(
-            "warning: the defeaters of the source are not registered: {message}"
-        )],
+        Err(failed) => started_in_part(&failed),
     }
 }
 
-/// The identity `--as` and `--key-id` give a recording server.
+/// What a recording server says when its start could not finish: what was
+/// written before the step that failed, which stays written, and a warning
+/// for the step.
+fn started_in_part(failed: &crate::review::StartFailed) -> Vec<String> {
+    let warning = match failed.step {
+        crate::review::StartStep::Registering => format!(
+            "warning: the defeaters of the source are not registered: {}",
+            failed.message
+        ),
+        crate::review::StartStep::Covering => format!(
+            "warning: the places a hold does not reach are not covered: {}",
+            failed.message
+        ),
+    };
+    failed
+        .done
+        .iter()
+        .map(|line| format!("inka serve: {line}"))
+        .chain([warning])
+        .collect()
+}
+
+/// The identity a recording server records under: the reviewer `--as`
+/// gives, or the certificate on the device, which also signs.
 #[derive(Debug, Clone)]
 pub struct ReviewerOptions {
-    /// Who is reviewing; records append to `approvals/<approver>.jsonl`.
+    /// Who is reviewing; records append to `records/<approver>.jsonl`.
     pub approver: String,
-    /// The key id records name; the approver name when not given.
-    pub key_id: Option<String>,
+    /// The key and the certificate every record is signed with, whose
+    /// reviewer is `approver`; `None` writes unsigned records.
+    pub device: Option<Device>,
 }
 
 /// What a recording server holds for the length of its run.
 #[derive(Debug)]
 struct Recording {
     approver: String,
-    key_id: Option<String>,
+    /// What every record is signed with, if anything.
+    device: Option<Device>,
     /// Proof a request comes from a page served for this run.
     token: String,
     /// The names this server answers to, as a `Host` header spells them.
@@ -224,16 +275,27 @@ impl Recording {
         });
         Ok(Self {
             approver: reviewer.approver.clone(),
-            key_id: reviewer.key_id.clone(),
+            device: reviewer.device.clone(),
             token,
             hosts: loopback_hosts(bound),
         })
     }
 
+    /// Who the session is, as its records are told apart.
+    fn reviewing(&self) -> inka_core::counting::Reviewing<'_> {
+        match &self.device {
+            Some(device) => inka_core::counting::Reviewing::signed(device.signer()),
+            None => inka_core::counting::Reviewing::unsigned(&self.approver),
+        }
+    }
+
     fn session(&self) -> ReviewerSession {
         ReviewerSession {
             approver: self.approver.clone(),
-            key_id: self.key_id.clone().unwrap_or_else(|| self.approver.clone()),
+            display_name: self
+                .device
+                .as_ref()
+                .map(|device| device.signer().display_name().to_owned()),
             token: self.token.clone(),
         }
     }
@@ -370,15 +432,22 @@ pub fn run(
             }
         }
         if let Some(recording) = &recording {
+            // Whether the records are signed is said, since a server
+            // started without `--as` records only because they are.
+            let signed = if recording.device.is_some() {
+                ", signed with the certificate on this device"
+            } else {
+                ""
+            };
             match &store {
                 Some((store, Some(file))) => writeln!(
                     err,
-                    "inka serve: recording decisions as `{}` in {store}/{file}.jsonl",
+                    "inka serve: recording decisions as `{}` in {store}/{file}.jsonl{signed}",
                     recording.approver
                 )?,
                 _ => writeln!(
                     err,
-                    "inka serve: recording decisions as `{}`",
+                    "inka serve: recording decisions as `{}`{signed}",
                     recording.approver
                 )?,
             }
@@ -451,17 +520,20 @@ fn routes(app: App, assets: Assets) -> Router {
 
 /// Reads the project and answers with its page. A recording server reads the
 /// review queue of its approver, who is also offered what only others have
-/// approved.
+/// accepted.
 ///
 /// The response is never cached: it is a reading of files that may have
 /// changed by the next request.
 async fn page(State(app): State<App>) -> Response {
     let read = move || {
-        let reviewer = app
-            .recording
-            .as_deref()
-            .map(|recording| &*recording.approver);
-        wire::page(&app.project_dir, reviewer)
+        // A server that signs owns the signed records of its certificate's
+        // reviewer, as its records are told apart.
+        let reviewer = app.recording.as_deref().map(Recording::reviewing);
+        wire::page_for(
+            &app.project_dir,
+            reviewer,
+            inka_core::identity::Issuers::shipped(),
+        )
     };
     match tokio::task::spawn_blocking(read).await {
         Ok(page) => page_response(&page),
@@ -489,9 +561,10 @@ async fn decide(State(app): State<App>, Json(request): Json<DecisionRequest>) ->
         wire::decide(
             &app.project_dir,
             &recording.approver,
-            recording.key_id.as_deref(),
             request,
             now(),
+            inka_core::identity::Issuers::shipped(),
+            recording.device.as_ref(),
         )
     })
     .await;
@@ -671,7 +744,7 @@ mod tests {
     use axum::http::{Method, Request};
     use tower::ServiceExt;
 
-    /// A project of one approved-by-nobody objective over one fiat.
+    /// A project of one accepted-by-nobody objective over one fiat.
     fn project() -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("a temporary directory");
         std::fs::write(
@@ -688,7 +761,7 @@ mod tests {
         std::fs::write(
             dir.join("argument/a.inka"),
             format!(
-                "objective root {{\n    ```\n    {claim}\n    ```\n    children:\n        leaf\n}}\n\n\
+                "objective root {{\n    ```\n    {claim}\n    ```\n    supporters:\n        leaf\n}}\n\n\
                  fiat leaf {{\n    ```\n    given\n    ```\n}}\n"
             ),
         )
@@ -799,7 +872,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_recorded_approval_shows_on_the_next_request() {
+    async fn a_recorded_acceptance_shows_on_the_next_request() {
         // Arrange
         let dir = project();
         let app = read_only(dir.path(), Assets::None);
@@ -808,18 +881,24 @@ mod tests {
             .as_str()
             .expect("the leaf can be approved");
 
-        // Act: a record appended by anything else, here by hand.
-        std::fs::create_dir(dir.path().join("approvals")).expect("the store is created");
-        std::fs::write(
-            dir.path().join("approvals/iwata.jsonl"),
-            format!(
-                "{{\"v\":1,\"target\":\"fiat:leaf\",\"view_hash\":\"{hash}\",\"label\":\"approve\",\
-                 \"comment\":null,\"approver\":\"iwata\",\"key_id\":\"iwata\",\
-                 \"timestamp\":\"2026-09-10T08:30:00Z\",\"phase\":\"M1\",\"until\":null,\
-                 \"policy_hash\":null,\"sig\":\"\"}}\n"
-            ),
-        )
-        .expect("the record is written");
+        // Act: a record appended by anything else, here through the core.
+        let response = inka_core::wire::decide(
+            dir.path(),
+            "iwata",
+            inka_core::wire::DecisionRequest {
+                target: Some("leaf".to_owned()),
+                view_hash: Some(hash.to_owned()),
+                side: Some(inka_core::graph::Side::Pro),
+                decision: inka_core::wire::DecisionData::Accept { comment: None },
+            },
+            "2026-09-10T08:30:00Z".parse().expect("a valid timestamp"),
+            inka_core::identity::Issuers::shipped(),
+            None,
+        );
+        assert!(
+            matches!(response, inka_core::wire::DecisionResponse::Recorded { .. }),
+            "{response:?}"
+        );
         let after = page_of(app).await;
 
         // Assert
@@ -878,12 +957,17 @@ mod tests {
     /// A server recording as `approver` over `project_dir`, answering to
     /// [`HOST`].
     fn recording_as(approver: &str, project_dir: &Path) -> Router {
+        recording_signed(approver, None, project_dir)
+    }
+
+    /// As [`recording_as`], signing every record with `device`.
+    fn recording_signed(approver: &str, device: Option<Device>, project_dir: &Path) -> Router {
         router(
             App {
                 project_dir: project_dir.to_path_buf(),
                 recording: Some(Arc::new(Recording {
                     approver: approver.to_owned(),
-                    key_id: None,
+                    device,
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(local(8080)),
                 })),
@@ -908,9 +992,9 @@ mod tests {
             .to_owned()
     }
 
-    fn approval(target: &str, view_hash: &str) -> String {
+    fn acceptance(target: &str, view_hash: &str) -> String {
         format!(
-            r#"{{"target":"{target}","view_hash":"{view_hash}","decision":{{"label":"approve","comment":null}}}}"#
+            r#"{{"target":"{target}","view_hash":"{view_hash}","side":"pro","decision":{{"label":"accept","comment":null}}}}"#
         )
     }
 
@@ -945,7 +1029,7 @@ mod tests {
     ];
 
     fn records(dir: &Path) -> Vec<serde_json::Value> {
-        std::fs::read_to_string(dir.join("approvals/iwata.jsonl"))
+        std::fs::read_to_string(dir.join("records/iwata.jsonl"))
             .unwrap_or_default()
             .lines()
             .map(|line| serde_json::from_str(line).expect("a record is JSON"))
@@ -965,7 +1049,7 @@ mod tests {
             Method::POST,
             DECISIONS_PATH,
             &OWN_PAGE,
-            Some(&approval("leaf", "sha256:00")),
+            Some(&acceptance("leaf", "sha256:00")),
         )
         .await;
 
@@ -996,8 +1080,35 @@ mod tests {
         let session: serde_json::Value =
             serde_json::from_str(&body_of(response).await).expect("the session is JSON");
         assert_eq!(session["reviewer"]["approver"], "iwata");
-        assert_eq!(session["reviewer"]["key_id"], "iwata");
+        assert_eq!(session["reviewer"].get("key_id"), None);
         assert_eq!(session["reviewer"]["token"], TOKEN);
+        // It records unsigned: the display name is there, and is null.
+        assert_eq!(
+            session["reviewer"].get("display_name"),
+            Some(&serde_json::Value::Null)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_signing_server_tells_its_own_page_the_display_name_it_signs_under() {
+        // Arrange
+        let dir = project();
+
+        // Act
+        let response = send(
+            recording_signed("iwata", Some(iwata_s_device()), dir.path()),
+            Method::GET,
+            SESSION_PATH,
+            &[("host", HOST)],
+            None,
+        )
+        .await;
+
+        // Assert
+        let session: serde_json::Value =
+            serde_json::from_str(&body_of(response).await).expect("the session is JSON");
+        assert_eq!(session["reviewer"]["approver"], "iwata");
+        assert_eq!(session["reviewer"]["display_name"], "Iwata Satoru");
     }
 
     #[tokio::test]
@@ -1013,32 +1124,167 @@ mod tests {
             Method::POST,
             DECISIONS_PATH,
             &OWN_PAGE,
-            Some(&approval("leaf", &hash)),
+            Some(&acceptance("leaf", &hash)),
         )
         .await;
 
         // Assert: one record, in the form and the file `inka review` uses.
         assert_eq!(response.status(), StatusCode::OK);
-        // The answer of format 1 is as it was: it names no records.
+        // The answer names the one record written.
         let answer: serde_json::Value =
             serde_json::from_str(&body_of(response).await).expect("the answer is JSON");
         assert_eq!(answer["outcome"], "recorded");
-        assert!(answer.get("records").is_none(), "{answer}");
+        assert_eq!(
+            answer["records"].as_array().map(Vec::len),
+            Some(1),
+            "{answer}"
+        );
         let written = records(dir.path());
         assert_eq!(written.len(), 1);
         let record = &written[0];
-        assert_eq!(record["v"], 1);
+        assert_eq!(record["v"], 2);
         assert_eq!(record["target"], "fiat:leaf");
         assert_eq!(record["view_hash"], hash.as_str());
-        assert_eq!(record["label"], "approve");
+        assert_eq!(record["side"], "pro");
+        assert_eq!(record["label"], "accept");
         assert_eq!(record["approver"], "iwata");
-        assert_eq!(record["key_id"], "iwata");
         assert_eq!(record["phase"], "M1");
+        assert_eq!(record["frontend"], "serve");
         // And the next page reflects it.
         let page = send(app, Method::GET, PAGE_PATH, &[("host", HOST)], None).await;
         let page: serde_json::Value =
             serde_json::from_str(&body_of(page).await).expect("the page is JSON");
         assert_eq!(page["established"], 1);
+    }
+
+    #[tokio::test]
+    async fn a_decision_on_a_server_with_a_device_is_signed_by_it() {
+        // Arrange
+        let dir = project();
+        let app = recording_signed("iwata", Some(iwata_s_device()), dir.path());
+        let hash = hash_of(app.clone(), "leaf").await;
+
+        // Act
+        let response = send(
+            app,
+            Method::POST,
+            DECISIONS_PATH,
+            &OWN_PAGE,
+            Some(&acceptance("leaf", &hash)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::OK);
+        let written = records(dir.path());
+        assert_eq!(written.len(), 1);
+        let record = inka_core::record::v2::Record::from_line(&written[0].to_string())
+            .expect("the line reads")
+            .verified(inka_core::identity::Issuers::shipped())
+            .expect("the line verifies");
+        assert_eq!(
+            record.signer().map(inka_core::identity::Signer::reviewer),
+            Some("iwata")
+        );
+    }
+
+    /// iwata's device, with a certificate valid at any time.
+    fn iwata_s_device() -> Device {
+        let key = inka_core::identity::test_issuer::device_key(4);
+        let certificate = inka_core::identity::test_issuer::Grant {
+            reviewer: "iwata",
+            provider: inka_core::identity::Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: 0,
+            valid_before: u64::MAX,
+        }
+        .issue(
+            key.public_key(),
+            &inka_core::identity::test_issuer::current(),
+        );
+        Device::new(key, certificate, inka_core::identity::Issuers::shipped(), 0)
+            .expect("the device signs")
+    }
+
+    /// The page a server signing with iwata's device sends.
+    async fn signed_page(dir: &Path) -> serde_json::Value {
+        let page = send(
+            recording_signed("iwata", Some(iwata_s_device()), dir),
+            Method::GET,
+            PAGE_PATH,
+            &[("host", HOST)],
+            None,
+        )
+        .await;
+        serde_json::from_str(&body_of(page).await).expect("the page is JSON")
+    }
+
+    /// Posts `decision` on `target` to a server signing with iwata's device.
+    async fn decide_signed(
+        dir: &Path,
+        target: Option<&str>,
+        decision: serde_json::Value,
+    ) -> serde_json::Value {
+        let page = signed_page(dir).await;
+        let view_hash = target.map(|id| node_of(&page, id)["view_hash"].clone());
+        let side = target.map(|id| node_of(&page, id)["side"].clone());
+        let body = serde_json::json!({
+            "target": target,
+            "view_hash": view_hash,
+            "side": side,
+            "decision": decision,
+        })
+        .to_string();
+        let response = send(
+            recording_signed("iwata", Some(iwata_s_device()), dir),
+            Method::POST,
+            DECISIONS_PATH,
+            &OWN_PAGE,
+            Some(&body),
+        )
+        .await;
+        serde_json::from_str(&body_of(response).await).expect("the answer is JSON")
+    }
+
+    #[tokio::test]
+    async fn a_signing_server_reads_its_own_signed_acceptance_and_abstain_as_its_own() {
+        // Arrange
+        let dir = project_of_format_2();
+
+        // Act: iwata's signing server accepts `answer`; sato holds `leaf`,
+        // and iwata's server abstains on that hold.
+        let accept = serde_json::json!({"label": "accept", "comment": null});
+        assert_eq!(
+            decide_signed(dir.path(), Some("answer"), accept).await["outcome"],
+            "recorded"
+        );
+        let hold = serde_json::json!({"label": "hold", "comment": "not given at all"});
+        let placed = decide_as("sato", dir.path(), Some("leaf"), hold).await;
+        assert_eq!(placed["outcome"], "recorded", "{placed}");
+        let id = placed["records"][0].clone();
+        let on_hold = serde_json::json!({"label": "abstain", "comment": null, "hold": id});
+        assert_eq!(
+            decide_signed(dir.path(), None, on_hold).await["outcome"],
+            "recorded"
+        );
+
+        // Assert: the page read again gives the acceptance as iwata's own,
+        // not as one of others, and the hold as dealt with.
+        let page = signed_page(dir.path()).await;
+        let answer = node_of(&page, "answer");
+        assert_eq!(answer["own"]["label"], "accept", "{answer}");
+        assert_eq!(answer["review"], serde_json::Value::Null, "{answer}");
+        let leaf = node_of(&page, "leaf");
+        assert_eq!(
+            leaf["review"],
+            serde_json::json!({"state": "on_hold", "by": [{"reviewer": "sato", "display_name": null, "frontend": "serve"}], "undecided": false})
+        );
+        assert_eq!(leaf["holds"][0]["abstained"], true, "{leaf}");
+        // Both records are signed.
+        for record in records_of(dir.path(), "iwata") {
+            assert!(record.get("sig").is_some(), "{record}");
+        }
     }
 
     /// A project of format 2: a root with a supporter and a counterclaim
@@ -1123,6 +1369,421 @@ mod tests {
             .collect()
     }
 
+    /// Turns the one record of `iwata` into `carol`'s, signed under a
+    /// certificate of the test issuer, which the binary of the tests trusts.
+    /// With `tampered`, a comment is added to it after it was signed.
+    fn sign_as_carol(dir: &Path, tampered: bool) {
+        use inka_core::record::v2::{Record, RecordFields};
+        let iwata = dir.join("records").join("iwata.jsonl");
+        let written = Record::from_line(
+            std::fs::read_to_string(&iwata)
+                .expect("iwata's file")
+                .trim_end(),
+        )
+        .expect("the record reads");
+        std::fs::remove_file(&iwata).expect("the file is removed");
+        let fields = RecordFields {
+            target: written.target().clone(),
+            view_hash: written.view_hash(),
+            side: written.side(),
+            label: written.label(),
+            comment: None,
+            re: None,
+            ancestors: written.ancestors().to_vec(),
+            tags: written.tags().to_vec(),
+            approver: "carol".to_owned(),
+            timestamp: written.timestamp().clone(),
+            phase: written.phase().to_owned(),
+            until: None,
+            policy_hash: None,
+            frontend: written.frontend(),
+            signature: None,
+        };
+        let signed = inka_core::identity::test_issuer::signed(fields.clone(), "1001", 1);
+        let record = if tampered {
+            Record::new(RecordFields {
+                comment: Some("added afterwards".to_owned()),
+                signature: signed.signature().cloned(),
+                ..fields
+            })
+            .expect("a valid record")
+        } else {
+            signed
+        };
+        std::fs::write(
+            dir.join("records").join("carol.jsonl"),
+            format!("{}\n", serde_json::to_string(&record).expect("JSON")),
+        )
+        .expect("the record is written");
+    }
+
+    #[tokio::test]
+    async fn a_signed_store_is_read_by_the_page_and_the_decisions_and_refused_when_changed() {
+        // Arrange: the leaf accepted by carol, signed.
+        let dir = project_of_format_2();
+        let accept = serde_json::json!({"label": "accept", "comment": null});
+        assert_eq!(
+            decide_as("iwata", dir.path(), Some("leaf"), accept.clone()).await["outcome"],
+            "recorded"
+        );
+        sign_as_carol(dir.path(), false);
+
+        // Act & Assert: the page counts the signed acceptance, and a
+        // decision is recorded beside it.
+        let page = page_for("bob", dir.path()).await;
+        assert_eq!(page["kind"], "argument", "{page}");
+        assert_eq!(
+            node_of(&page, "leaf")["review"],
+            serde_json::json!({"state": "accepted_by_others", "by": [{"reviewer": "carol", "display_name": "carol", "frontend": "serve"}]})
+        );
+        let hash = node_of(&page, "leaf")["view_hash"]
+            .as_str()
+            .expect("the leaf can be decided on")
+            .to_owned();
+        assert_eq!(
+            decide_as("bob", dir.path(), Some("leaf"), accept).await["outcome"],
+            "recorded"
+        );
+        assert_eq!(records_of(dir.path(), "bob").len(), 1);
+
+        // Arrange: the signed record changed without being signed again.
+        let dir = project_of_format_2();
+        assert_eq!(
+            decide_as(
+                "iwata",
+                dir.path(),
+                Some("leaf"),
+                serde_json::json!({"label": "accept", "comment": null})
+            )
+            .await["outcome"],
+            "recorded"
+        );
+        sign_as_carol(dir.path(), true);
+
+        // Act & Assert: the page is rejected, naming the file and the line.
+        let page = page_for("bob", dir.path()).await;
+        assert_eq!(page["kind"], "rejected", "{page}");
+        assert!(
+            page.to_string()
+                .contains("carol.jsonl:1: the signature of the record does not verify"),
+            "{page}"
+        );
+        // A decision is refused, and nothing is appended.
+        let response = send(
+            recording_as("bob", dir.path()),
+            Method::POST,
+            DECISIONS_PATH,
+            &OWN_PAGE,
+            Some(&acceptance("leaf", &hash)),
+        )
+        .await;
+        let answer: serde_json::Value =
+            serde_json::from_str(&body_of(response).await).expect("the answer is JSON");
+        assert_eq!(answer["outcome"], "refused", "{answer}");
+        assert!(
+            answer["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("does not verify")),
+            "{answer}"
+        );
+        assert_eq!(
+            records_of(dir.path(), "bob"),
+            Vec::<serde_json::Value>::new()
+        );
+        assert_eq!(
+            std::fs::read_dir(dir.path().join("records"))
+                .expect("the store")
+                .filter(|entry| entry
+                    .as_ref()
+                    .is_ok_and(|entry| entry.path().extension().is_some_and(|ext| ext == "jsonl")))
+                .count(),
+            1,
+            "only carol's file"
+        );
+    }
+
+    #[test]
+    fn a_recording_server_covers_a_held_node_edited_and_moved_under_another_lister() {
+        // Arrange: bob holds the leaf under `left`; the leaf is then edited
+        // and moved under `right`.
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        std::fs::create_dir(dir.path().join("argument")).expect("creates");
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"moved\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        )
+        .expect("writes");
+        let source = |leaf: &str, left: &str, right: &str| {
+            format!(
+                "objective root {{\n    ```\n    the claim\n    ```\n    supporters: left, right\n}}\n\n\
+                 structure left {{\n    ```\n    the left half\n    ```\n    supporters: {left}\n}}\n\n\
+                 structure right {{\n    ```\n    the right half\n    ```\n    supporters: {right}\n}}\n\n\
+                 fiat leaf {{\n    ```\n    {leaf}\n    ```\n}}\n\n\
+                 fiat other {{\n    ```\n    something else\n    ```\n}}\n"
+            )
+        };
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            source("taken as given", "leaf", "other"),
+        )
+        .expect("writes");
+        let storage = inka_core::storage::WorkingTree::new(dir.path());
+        let argument =
+            inka_core::argument::load_argument_with(dir.path(), &storage).expect("it loads");
+        let store = inka_core::records::store_dir(dir.path(), argument.view.format);
+        inka_core::review::apply(
+            &inka_core::review::Reviewer {
+                storage: &storage,
+                records_dir: &store,
+                approver: "bob",
+                phase: &argument.manifest.phases.current,
+                frontend: inka_core::record::v2::Frontend::ReviewArgs,
+                issuers: inka_core::identity::Issuers::shipped(),
+                device: None,
+            },
+            dir.path(),
+            &argument,
+            None,
+            inka_core::review::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+            crate::review::now(),
+        )
+        .expect("a hold");
+        let hold = inka_core::record::v2::Record::from_line(
+            std::fs::read_to_string(dir.path().join("records/bob.jsonl"))
+                .expect("reads")
+                .trim_end(),
+        )
+        .expect("a record")
+        .id();
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            source("taken as given, edited", "other", "other, leaf"),
+        )
+        .expect("writes");
+
+        // Act & Assert: a read-only server warns; a recording one covers.
+        assert_eq!(
+            defeaters_at_start(dir.path(), None),
+            [format!(
+                "warning: hold {hold} does not cover fiat:leaf under structure:right; a read-only \
+                 server writes nothing: start `inka review`, or `inka serve` with --as, to cover \
+                 it"
+            )]
+        );
+        assert_eq!(
+            defeaters_at_start(
+                dir.path(),
+                Some(&ReviewerOptions {
+                    approver: "iwata".to_owned(),
+                    device: None,
+                }),
+            ),
+            [format!(
+                "inka serve: covered fiat:leaf under structure:right for hold {hold}: recorded a \
+                 hold on it in records/iwata.jsonl"
+            )]
+        );
+        assert_eq!(defeaters_at_start(dir.path(), None), [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_read_only_server_says_what_a_person_can_do_where_no_session_can_cover() {
+        // Arrange: bob holds the leaf under `left`; the leaf is edited and
+        // moved under `right`; the stored view of the text bob held is gone.
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        std::fs::create_dir(dir.path().join("argument")).expect("creates");
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"moved\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        )
+        .expect("writes");
+        let source = |leaf: &str, left: &str, right: &str| {
+            format!(
+                "objective root {{\n    ```\n    the claim\n    ```\n    supporters: left, right\n}}\n\n\
+                 structure left {{\n    ```\n    the left half\n    ```\n    supporters: {left}\n}}\n\n\
+                 structure right {{\n    ```\n    the right half\n    ```\n    supporters: {right}\n}}\n\n\
+                 fiat leaf {{\n    ```\n    {leaf}\n    ```\n}}\n\n\
+                 fiat other {{\n    ```\n    something else\n    ```\n}}\n"
+            )
+        };
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            source("taken as given", "leaf", "other"),
+        )
+        .expect("writes");
+        let storage = inka_core::storage::WorkingTree::new(dir.path());
+        let argument =
+            inka_core::argument::load_argument_with(dir.path(), &storage).expect("it loads");
+        let store = inka_core::records::store_dir(dir.path(), argument.view.format);
+        let written = inka_core::review::apply(
+            &inka_core::review::Reviewer {
+                storage: &storage,
+                records_dir: &store,
+                approver: "bob",
+                phase: &argument.manifest.phases.current,
+                frontend: inka_core::record::v2::Frontend::ReviewArgs,
+                issuers: inka_core::identity::Issuers::shipped(),
+                device: None,
+            },
+            dir.path(),
+            &argument,
+            None,
+            inka_core::review::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+            crate::review::now(),
+        )
+        .expect("a hold");
+        let inka_core::records::Records::V2(written) = written;
+        let hold = written[0].id();
+        let hash = written[0].view_hash().to_string();
+        let hex = hash.rsplit(':').next().expect("a digest");
+        std::fs::remove_file(dir.path().join(format!("records/views/{hex}.json")))
+            .expect("removes");
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            source("taken as given, edited", "other", "other, leaf"),
+        )
+        .expect("writes");
+
+        // Act & Assert
+        assert_eq!(
+            defeaters_at_start(dir.path(), None),
+            [format!(
+                "warning: hold {hold} does not cover fiat:leaf under structure:right: no hold \
+                 names it there, and the text it was placed on is not stored; restore that stored \
+                 view, or release the hold"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_recording_server_covers_a_twin_a_hold_does_not_reach_and_a_read_only_one_warns() {
+        // Arrange: a project of format 2 whose root rests on `left` and
+        // `right`; bob holds the leaf under `left`, and then a twin of the
+        // leaf is written under `right`.
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        std::fs::create_dir(dir.path().join("argument")).expect("creates");
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            "[project]\nname = \"twins\"\nformat = 2\n\n[phases]\norder = [\"M1\"]\ncurrent = \"M1\"\n\n[values]\nfiles = []\n",
+        )
+        .expect("writes");
+        let source = |twin: &str| {
+            format!(
+                "objective root {{\n    ```\n    the claim\n    ```\n    supporters: left, right\n}}\n\n\
+                 structure left {{\n    ```\n    the left half\n    ```\n    supporters: leaf\n}}\n\n\
+                 structure right {{\n    ```\n    the right half\n    ```\n    supporters: other{twin}\n}}\n\n\
+                 fiat leaf {{\n    ```\n    taken as given\n    ```\n}}\n\n\
+                 fiat other {{\n    ```\n    something else\n    ```\n}}\n"
+            )
+        };
+        std::fs::write(dir.path().join("argument/a.inka"), source("")).expect("writes");
+        let storage = inka_core::storage::WorkingTree::new(dir.path());
+        let argument =
+            inka_core::argument::load_argument_with(dir.path(), &storage).expect("it loads");
+        let store = inka_core::records::store_dir(dir.path(), argument.view.format);
+        let reviewer = inka_core::review::Reviewer {
+            storage: &storage,
+            records_dir: &store,
+            approver: "bob",
+            phase: &argument.manifest.phases.current,
+            frontend: inka_core::record::v2::Frontend::ReviewArgs,
+            issuers: inka_core::identity::Issuers::shipped(),
+            device: None,
+        };
+        inka_core::review::apply(
+            &reviewer,
+            dir.path(),
+            &argument,
+            None,
+            inka_core::review::Operation::Hold {
+                target: "leaf".to_owned(),
+                comment: Some("not given at all".to_owned()),
+            },
+            crate::review::now(),
+        )
+        .expect("a hold");
+        let hold = inka_core::record::v2::Record::from_line(
+            std::fs::read_to_string(dir.path().join("records/bob.jsonl"))
+                .expect("reads")
+                .trim_end(),
+        )
+        .expect("a record")
+        .id();
+        std::fs::write(
+            dir.path().join("argument/a.inka"),
+            source(", twin") + "\nfiat twin {\n    ```\n    taken as given\n    ```\n}\n",
+        )
+        .expect("writes");
+
+        // Act & Assert: a read-only server writes nothing, and says what a
+        // session would cover.
+        assert_eq!(
+            defeaters_at_start(dir.path(), None),
+            [format!(
+                "warning: hold {hold} does not cover fiat:twin under structure:right; a read-only \
+                 server writes nothing: start `inka review`, or `inka serve` with --as, to cover \
+                 it"
+            )]
+        );
+        assert_eq!(
+            records_of(dir.path(), "iwata"),
+            [] as [serde_json::Value; 0]
+        );
+
+        // Act: a server that records starts.
+        let said = defeaters_at_start(
+            dir.path(),
+            Some(&ReviewerOptions {
+                approver: "iwata".to_owned(),
+                device: None,
+            }),
+        );
+
+        // Assert: the place is covered with a hold of the server's reviewer.
+        assert_eq!(
+            said,
+            [format!(
+                "inka serve: covered fiat:twin under structure:right for hold {hold}: recorded a \
+                 hold on it in records/iwata.jsonl"
+            )]
+        );
+        let written = records_of(dir.path(), "iwata");
+        assert_eq!(written.len(), 1);
+        assert_eq!(
+            written[0]["comment"],
+            format!("covers {hold} on structure:right")
+        );
+        assert_eq!(written[0]["frontend"], "serve");
+        assert_eq!(defeaters_at_start(dir.path(), None), [] as [String; 0]);
+    }
+
+    #[test]
+    fn a_server_whose_covering_fails_at_start_still_says_what_it_registered() {
+        let said = started_in_part(&crate::review::StartFailed {
+            done: vec![
+                "registered fiat:doubt from source: recorded a hold on it in \
+                        records/iwata.jsonl"
+                    .to_owned(),
+            ],
+            step: crate::review::StartStep::Covering,
+            message: "the store changed".to_owned(),
+        });
+        assert_eq!(
+            said,
+            [
+                "inka serve: registered fiat:doubt from source: recorded a hold on it in \
+                 records/iwata.jsonl",
+                "warning: the places a hold does not reach are not covered: the store changed",
+            ]
+        );
+    }
+
     #[test]
     fn a_recording_server_registers_the_defeaters_at_start_and_a_read_only_one_warns() {
         // Arrange: two defeaters in the source, and no record.
@@ -1143,7 +1804,7 @@ mod tests {
         // Act: a server that records starts.
         let reviewer = ReviewerOptions {
             approver: "iwata".to_owned(),
-            key_id: None,
+            device: None,
         };
         let said = defeaters_at_start(dir.path(), Some(&reviewer));
 
@@ -1176,13 +1837,17 @@ mod tests {
         let dir = project_of_format_2();
         // What came of a decision; the records it wrote are named beside it.
         let recorded = serde_json::json!("recorded");
-        let approve = || serde_json::json!({"label": "approve", "comment": null});
+        let accept = |label: &str| serde_json::json!({"label": label, "comment": null});
 
-        // Act & Assert: an approval is an accept on the pro side and a
-        // resolved on the con side.
-        for id in ["leaf", "answer", "doubt"] {
+        // Act & Assert: an accept on the pro side and a resolved on the con
+        // side.
+        for (id, label) in [
+            ("leaf", "accept"),
+            ("answer", "accept"),
+            ("doubt", "resolved"),
+        ] {
             assert_eq!(
-                decide_as("iwata", dir.path(), Some(id), approve()).await["outcome"],
+                decide_as("iwata", dir.path(), Some(id), accept(label)).await["outcome"],
                 recorded,
                 "{id}"
             );
@@ -1205,7 +1870,7 @@ mod tests {
 
         // A decline is a hold: the page says the node is on hold, by whom,
         // and gives the hold with the text it was placed on.
-        let hold = serde_json::json!({"label": "decline", "comment": "not given at all"});
+        let hold = serde_json::json!({"label": "hold", "comment": "not given at all"});
         let placed = decide_as("sato", dir.path(), Some("leaf"), hold).await;
         assert_eq!(placed["outcome"], recorded);
         let page = page_for("abe", dir.path()).await;
@@ -1220,26 +1885,26 @@ mod tests {
         assert_eq!(placed["records"], serde_json::json!([id]), "{placed}");
         assert_eq!(
             leaf["review"],
-            serde_json::json!({"state": "on_hold", "by": ["sato"], "undecided": true})
+            serde_json::json!({"state": "on_hold", "by": [{"reviewer": "sato", "display_name": null, "frontend": "serve"}], "undecided": true})
         );
         assert_eq!(
             leaf["status"],
             serde_json::json!({"state": "blamed", "reasons": [{
                 "cause": "on_hold",
-                "by": "sato",
+                "by": {"reviewer": "sato", "display_name": null, "frontend": "serve"},
                 "comment": "not given at all",
                 "target": "fiat:leaf",
             }]})
         );
-        assert_eq!(leaf["holds"][0]["approver"], "sato");
+        assert_eq!(leaf["holds"][0]["by"]["reviewer"], "sato");
         assert_eq!(leaf["holds"][0]["text"]["description"], "taken as given");
         let sent = page.to_string();
         assert!(!sent.contains("declined"), "{sent}");
 
-        // An approval of a node on hold is refused, with what is missing,
+        // An accept of a node on hold is refused, with what is missing,
         // and writes nothing.
         let before = records_of(dir.path(), "abe");
-        let refused = decide_as("abe", dir.path(), Some("leaf"), approve()).await;
+        let refused = decide_as("abe", dir.path(), Some("leaf"), accept("accept")).await;
         assert_eq!(refused["outcome"], "refused");
         assert!(
             refused["message"]
@@ -1280,8 +1945,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_page_offers_its_reviewer_what_only_others_have_approved() {
-        // Arrange: iwata approves the leaf.
+    async fn a_page_offers_its_reviewer_what_only_others_have_accepted() {
+        // Arrange: iwata accepts the leaf.
         let dir = project();
         let iwata = recording(dir.path());
         let hash = hash_of(iwata.clone(), "leaf").await;
@@ -1290,7 +1955,7 @@ mod tests {
             Method::POST,
             DECISIONS_PATH,
             &OWN_PAGE,
-            Some(&approval("leaf", &hash)),
+            Some(&acceptance("leaf", &hash)),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -1315,7 +1980,7 @@ mod tests {
         // Assert: the leaf is still sato's to judge, and nobody else's.
         assert_eq!(
             for_sato,
-            serde_json::json!({"state": "approved_by_others", "approvers": ["iwata"]})
+            serde_json::json!({"state": "accepted_by_others", "by": [{"reviewer": "iwata", "display_name": null, "frontend": "serve"}]})
         );
         assert_eq!(for_iwata, serde_json::Value::Null);
         assert_eq!(for_nobody, serde_json::Value::Null);
@@ -1328,14 +1993,14 @@ mod tests {
         let app = recording(dir.path());
         let hash = hash_of(app.clone(), "leaf").await;
         let body = format!(
-            r#"{{"target":"leaf","view_hash":"{hash}","approver":"mallory","key_id":"mallory","decision":{{"label":"approve","comment":null}}}}"#
+            r#"{{"target":"leaf","view_hash":"{hash}","side":"pro","approver":"mallory","key_id":"mallory","decision":{{"label":"accept","comment":null}}}}"#
         );
 
         // Act
         send(app, Method::POST, DECISIONS_PATH, &OWN_PAGE, Some(&body)).await;
 
         // Assert: whatever was recorded, it was recorded as the server's reviewer.
-        assert!(!dir.path().join("approvals/mallory.jsonl").exists());
+        assert!(!dir.path().join("records/mallory.jsonl").exists());
         for record in records(dir.path()) {
             assert_eq!(record["approver"], "iwata");
         }
@@ -1355,7 +2020,7 @@ mod tests {
             Method::POST,
             DECISIONS_PATH,
             &OWN_PAGE,
-            Some(&approval("root", &shown)),
+            Some(&acceptance("root", &shown)),
         )
         .await;
 
@@ -1423,7 +2088,7 @@ mod tests {
         let app = recording(dir.path());
         let hash = hash_of(app.clone(), "leaf").await;
         let body = format!(
-            r#"{{"target":"leaf","view_hash":"{hash}","decision":{{"label":"decline","comment":" "}}}}"#
+            r#"{{"target":"leaf","view_hash":"{hash}","side":"pro","decision":{{"label":"hold","comment":" "}}}}"#
         );
 
         // Act
@@ -1440,7 +2105,7 @@ mod tests {
         let dir = project();
         let app = recording(dir.path());
         let hash = hash_of(app.clone(), "leaf").await;
-        let body = approval("leaf", &hash);
+        let body = acceptance("leaf", &hash);
         let attempts: [(&str, Vec<(&str, &str)>); 5] = [
             (
                 "no token",
@@ -1548,7 +2213,7 @@ mod tests {
                 project_dir: project_dir.to_path_buf(),
                 recording: Some(Arc::new(Recording {
                     approver: "iwata".to_owned(),
-                    key_id: None,
+                    device: None,
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(bound),
                 })),
@@ -1566,7 +2231,7 @@ mod tests {
             Method::POST,
             DECISIONS_PATH,
             &headers,
-            Some(&approval("leaf", "sha256:00")),
+            Some(&acceptance("leaf", "sha256:00")),
         )
         .await;
         response.status() != StatusCode::FORBIDDEN
@@ -1609,7 +2274,7 @@ mod tests {
     fn each_run_records_under_a_token_of_its_own() {
         let reviewer = ReviewerOptions {
             approver: "iwata".to_owned(),
-            key_id: Some("key-1".to_owned()),
+            device: None,
         };
 
         let first = Recording::new(&reviewer, local(8080)).expect("a session starts");
@@ -1617,7 +2282,6 @@ mod tests {
 
         assert_eq!(first.token.len(), 64);
         assert_ne!(first.token, second.token);
-        assert_eq!(first.session().key_id, "key-1");
     }
 
     #[tokio::test]

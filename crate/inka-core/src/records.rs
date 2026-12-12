@@ -1,38 +1,41 @@
-//! The record store of a project, in whichever format the project is of.
+//! The record store of a project.
 //!
-//! A project of format 1 keeps v1 records under `approvals/`; that store is
-//! [`crate::approvals`], unchanged, and this module only names it. A project
-//! of format 2 keeps v2 records under `records/` — one `<name>.jsonl` per
+//! A project keeps v2 records under `records/` — one `<name>.jsonl` per
 //! approver, append-only — and, beside them, the local view each record
-//! refers to, under `records/views/`.
+//! refers to, under `records/views/`. Append-only is the storage-side shape
+//! of accountability: a judgement, once written, is never edited in place;
+//! a change of mind is a new record.
 //!
-//! Both are read and written through the storage interface
-//! ([`crate::storage`]), as the store of v1 records is: a write is
-//! conditional on what was read, and nothing here touches the file system
-//! itself.
+//! The store is read and written through the storage interface
+//! ([`crate::storage`]): a write is conditional on what was read, and
+//! nothing here touches the file system itself.
 //!
-//! Loading is as loud as it is for v1: a line that is not a well-formed v2
-//! record fails with the file and the line, never a skip. A v1 line is such a
-//! line, refused by its version. Two lines with the same identifier are one
-//! record, and are read as one.
+//! Loading is loud on purpose: a line that is not a well-formed v2 record
+//! fails with the file and the line, never a skip, since a silently dropped
+//! record would change what the argument appears to have agreed without
+//! anyone noticing. A v1 line is such a line, refused by its version, and so
+//! is a signed record whose signature does not verify under the issuer keys
+//! the caller trusts ([`Issuers`]): every signed record loaded is verified,
+//! and carries who signed it ([`v2::Record::signer`]). Two
+//! lines with the same identifier are one record, and are read as one. The
+//! one quiet case is a missing `records/` directory, which is how a project
+//! that has recorded nothing yet looks.
 //!
 //! # Which records count
 //!
-//! That is not decided here. [`load`] answers with the records of the store
-//! in the version the format reads, and the rule of that version counts
-//! them: [`crate::eval::approval_status`] for v1, [`crate::counting`] for v2.
+//! That is not decided here. [`load`] answers with the records of the store,
+//! and [`crate::counting`] counts them.
 
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
-use crate::approvals::{self, APPROVALS_DIR, StoreError};
 use crate::hash::{StoredView, ViewHash};
+use crate::identity::{Issuers, SignatureError};
 use crate::manifest::Format;
-use crate::record::v2::{self, Label, RecordId};
-use crate::record::{Record as RecordV1, RecordFields as FieldsV1};
-use crate::source::{Diagnostics, Error, Warning};
+use crate::record::v2::{self, RecordId};
+use crate::source::{Diagnostics, Error};
 use crate::storage::{DiskText, EntryKind, FileWrite, ReadText, Storage, WriteError};
 
 /// The directory v2 records live under, relative to the project root.
@@ -46,7 +49,6 @@ pub const VIEWS_DIR: &str = "views";
 #[must_use]
 pub const fn store_name(format: Format) -> &'static str {
     match format {
-        Format::V1 => APPROVALS_DIR,
         Format::V2 => RECORDS_DIR,
     }
 }
@@ -61,38 +63,37 @@ pub fn store_dir(project_dir: &Path, format: Format) -> PathBuf {
 /// The records of a store, in the version its project's format reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Records {
-    /// The v1 records of a project of format 1.
-    V1(Vec<RecordV1>),
     /// The v2 records of a project of format 2, each once.
     V2(Vec<v2::Record>),
 }
 
 /// Loads the records in `store`, the record directory of a project of
-/// `format`, from the working tree.
+/// `format`, from the working tree, verifying signed records under
+/// `issuers`.
 ///
 /// # Errors
 ///
 /// As [`load_with`].
-pub fn load(store: &Path, format: Format) -> Result<Records, StoreError> {
-    load_with(store, format, &DiskText)
+pub fn load(store: &Path, format: Format, issuers: &Issuers) -> Result<Records, StoreError> {
+    load_with(store, format, &DiskText, issuers)
 }
 
 /// Loads the records in `store`, the record directory of a project of
-/// `format`, read through `reader`.
+/// `format`, read through `reader`, verifying signed records under
+/// `issuers`.
 ///
 /// # Errors
 ///
 /// Returns the [`StoreError`] reading the store reports: see
-/// [`approvals::load_dir_with`] for format 1 and [`load_dir_with`] for
-/// format 2.
+/// [`load_dir_with`].
 pub fn load_with(
     store: &Path,
     format: Format,
     reader: &dyn ReadText,
+    issuers: &Issuers,
 ) -> Result<Records, StoreError> {
     Ok(match format {
-        Format::V1 => Records::V1(approvals::load_dir_with(store, reader)?),
-        Format::V2 => Records::V2(load_dir_with(store, reader)?),
+        Format::V2 => Records::V2(load_dir_with(store, reader, issuers)?),
     })
 }
 
@@ -108,52 +109,11 @@ pub fn load_to_record_with(
     store: &Path,
     format: Format,
     reader: &dyn ReadText,
+    issuers: &Issuers,
 ) -> Result<Records, StoreError> {
     Ok(match format {
-        Format::V1 => Records::V1(approvals::load_dir_with(store, reader)?),
-        Format::V2 => Records::V2(load_dir_to_record_with(store, reader)?),
+        Format::V2 => Records::V2(load_dir_to_record_with(store, reader, issuers)?),
     })
-}
-
-/// A v2 record in the shape of a v1 one, for a caller that was handed a v1
-/// record when it recorded a decision and reads only what the two share:
-/// an accept or a resolved as an approval, a hold as a decline; `None` for
-/// an abstain, a release and a dismissal, which have no such shape.
-///
-/// Nothing is counted by it — the records of a project of format 2 are
-/// counted as what they are — and it is never written anywhere. Its key id
-/// is the record's, or the approver's name for an unsigned record, as a v1
-/// record written without one has it.
-///
-/// # Panics
-///
-/// Never in practice: every invariant of a v1 record this builds is one the
-/// v2 record already holds.
-#[must_use]
-pub fn as_counted(record: &v2::Record) -> Option<RecordV1> {
-    let fields = FieldsV1 {
-        target: record.target().clone(),
-        view_hash: record.view_hash(),
-        approver: record.approver().to_owned(),
-        key_id: record.signature().map_or_else(
-            || record.approver().to_owned(),
-            |signature| signature.key_id,
-        ),
-        timestamp: record.timestamp().clone(),
-        phase: record.phase().to_owned(),
-        until: record.until().map(str::to_owned),
-        policy_hash: record.policy_hash().map(str::to_owned),
-    };
-    let comment = record.comment().map(str::to_owned);
-    // The approver's name is one a v2 record takes, which may be more than
-    // a v1 record does: an email address.
-    let label = match record.label() {
-        Label::Accept | Label::Resolved => crate::record::Label::Approve,
-        Label::Hold => crate::record::Label::Decline,
-        Label::Abstain | Label::Release | Label::Dismiss => return None,
-    };
-    let counted = RecordV1::of_a_v2_judgement(label, comment, fields);
-    Some(counted.expect("a valid v2 record reads as a valid v1 one"))
 }
 
 /// Appends one v2 record to its approver's file under `records_dir`,
@@ -334,7 +294,7 @@ pub fn record_beside<S: Storage>(
     beside: &[(PathBuf, Vec<u8>)],
 ) -> Result<(), StoreError> {
     static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-    // Held from the reads to the write, as in `approvals::append`: a storage
+    // Held from the reads to the write, as in `acceptances::append`: a storage
     // keeps one state for everything read through it, and two writes
     // through one storage at once could each take the other's for part of
     // what it had read.
@@ -437,16 +397,14 @@ pub fn record_beside<S: Storage>(
 
 /// The stem of the file under `store`, the record directory of a project of
 /// `format`, that a record of `approver` written now goes in, as the working
-/// tree has it: what follows `<store>/` and precedes `.jsonl`. Under format
-/// 1 that is the approver's name. Under format 2 it is the name as the
-/// approver's file has it, which may differ from `approver` in the case of
-/// its letters (see [`record`]). A store that cannot be listed gives the
+/// tree has it: what follows `<store>/` and precedes `.jsonl`. That is the
+/// name as the approver's file has it, which may differ from `approver` in
+/// the case of its letters (see [`record`]). A store that cannot be listed gives the
 /// name as entered: this is for saying where a record went or will go, and
 /// the write itself reports what is wrong with the store.
 #[must_use]
 pub fn file_stem(store: &Path, format: Format, approver: &str) -> String {
     match format {
-        Format::V1 => approver.to_owned(),
         Format::V2 => {
             file_owner(store, approver, &DiskText).unwrap_or_else(|_| approver.to_owned())
         }
@@ -501,10 +459,12 @@ fn file_owner(
 /// Returns [`StoreError::Read`] when the directory or a file in it cannot be
 /// read, [`StoreError::MalformedLine`] when a line is not a well-formed v2
 /// record — a blank line, an unknown or missing field, a v1 record, a release
-/// without `re` — and [`StoreError::ApproverMismatch`] when a record names an
-/// approver other than the one whose file it sits in.
-pub fn load_dir(records_dir: &Path) -> Result<Vec<v2::Record>, StoreError> {
-    load_dir_with(records_dir, &DiskText)
+/// without `re` — [`StoreError::ApproverMismatch`] when a record names an
+/// approver other than the one whose file it sits in, and
+/// [`StoreError::Unverified`] when a signed record does not verify under
+/// `issuers`.
+pub fn load_dir(records_dir: &Path, issuers: &Issuers) -> Result<Vec<v2::Record>, StoreError> {
+    load_dir_with(records_dir, &DiskText, issuers)
 }
 
 /// As [`load_dir`], read through `reader`.
@@ -521,13 +481,52 @@ pub fn load_dir(records_dir: &Path) -> Result<Vec<v2::Record>, StoreError> {
 pub fn load_dir_with(
     records_dir: &Path,
     reader: &dyn ReadText,
+    issuers: &Issuers,
 ) -> Result<Vec<v2::Record>, StoreError> {
+    Ok(load_placed_with(records_dir, reader, issuers)?
+        .into_iter()
+        .map(|placed| placed.record)
+        .collect())
+}
+
+/// One record as it was read, with where it stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Placed {
+    pub record: v2::Record,
+    /// Its file, by the path the core forms for it.
+    pub path: PathBuf,
+    /// Its line in the file, from 1.
+    pub line: usize,
+    /// The line as it was read and verified, without the line feed that
+    /// ends it: what is compared with the history, so that it is the line
+    /// the record was read from and not what the file holds by then.
+    pub source: Vec<u8>,
+}
+
+/// As [`load_dir_with`], each record with its file and its line: the first
+/// line of the record, when it stands on several.
+///
+/// # Errors
+///
+/// As [`load_dir`].
+pub fn load_placed_with(
+    records_dir: &Path,
+    reader: &dyn ReadText,
+    issuers: &Issuers,
+) -> Result<Vec<Placed>, StoreError> {
     let mut seen: HashSet<RecordId> = HashSet::new();
     let mut records = Vec::new();
     for file in files_with_extension(records_dir, "jsonl", reader)? {
-        for record in load_file(&file, reader)? {
+        // Every line is a record: a blank one is an error.
+        for (index, (record, source)) in load_file(&file, reader, issuers)?.into_iter().enumerate()
+        {
             if seen.insert(record.id()) {
-                records.push(record);
+                records.push(Placed {
+                    record,
+                    path: file.clone(),
+                    line: index + 1,
+                    source,
+                });
             }
         }
     }
@@ -547,8 +546,9 @@ pub fn load_dir_with(
 pub fn load_dir_to_record_with(
     records_dir: &Path,
     reader: &dyn ReadText,
+    issuers: &Issuers,
 ) -> Result<Vec<v2::Record>, StoreError> {
-    let records = load_dir_with(records_dir, reader)?;
+    let records = load_dir_with(records_dir, reader, issuers)?;
     // Not read: only what is there, and that it may not be.
     let views = records_dir.join(VIEWS_DIR);
     match reader.list(&views) {
@@ -565,8 +565,13 @@ pub fn load_dir_to_record_with(
 }
 
 /// Loads every line of one approver's file, in stored order, duplicates
-/// included.
-fn load_file(path: &Path, reader: &dyn ReadText) -> Result<Vec<v2::Record>, StoreError> {
+/// included, each signed one verified under `issuers`, each with the line it
+/// was read from.
+fn load_file(
+    path: &Path,
+    reader: &dyn ReadText,
+    issuers: &Issuers,
+) -> Result<Vec<(v2::Record, Vec<u8>)>, StoreError> {
     let content = reader.read(path).map_err(|source| StoreError::Read {
         path: path.to_owned(),
         source,
@@ -609,7 +614,14 @@ fn load_file(path: &Path, reader: &dyn ReadText) -> Result<Vec<v2::Record>, Stor
                     expected: owner.clone(),
                 });
             }
-            Ok(record)
+            record
+                .verified(issuers)
+                .map(|record| (record, bytes.to_vec()))
+                .map_err(|reason| StoreError::Unverified {
+                    path: path.to_owned(),
+                    line: line_number,
+                    reason,
+                })
         })
         .collect()
 }
@@ -674,11 +686,9 @@ pub struct WithCrlf {
 /// byte ([`crate::history`]), each with the LF line endings `inka fmt` gives
 /// it back.
 ///
-/// Under format 2 those are the `*.jsonl` files directly in `records/` and
-/// every file under `records/views/`, at any depth: what the two lines of
-/// `.gitattributes` a new project has keep git from converting. A project of
-/// format 1 is not checked against the history, and none of its files is
-/// given.
+/// Those are the `*.jsonl` files directly in `records/` and every file under
+/// `records/views/`, at any depth: what the two lines of `.gitattributes` a
+/// new project has keep git from converting.
 ///
 /// Only regular files are read, and none is written. Each file is given
 /// once, by the first of its paths in sorted order, however many paths lead
@@ -701,9 +711,6 @@ pub fn with_crlf(
     format: Format,
     reader: &dyn ReadText,
 ) -> Result<Vec<WithCrlf>, StoreError> {
-    if format == Format::V1 {
-        return Ok(Vec::new());
-    }
     let records_dir = store_dir(project_dir, format);
     let mut files = files_with_extension(&records_dir, "jsonl", reader)?;
     files_below(
@@ -893,23 +900,11 @@ fn parse_view(path: &Path, text: &str) -> Result<StoredView, StoreError> {
 /// What `inka check` says about the record store of the project at
 /// `project_dir`, of `format`, without reading any record.
 ///
-/// For a project of format 2:
-///
-/// - an `approvals/` directory is a warning naming `records/`: nothing reads
-///   it under this format;
-/// - a stored view whose content does not hash to its name, or that is not a
-///   stored view at all, is an error naming the file.
-///
-/// A project of format 1 has nothing to report here.
+/// A stored view whose content does not hash to its name, or that is not a
+/// stored view at all, is an error naming the file.
 #[must_use]
 pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
     let mut diagnostics = Diagnostics::new();
-    if format != Format::V2 {
-        return diagnostics;
-    }
-    diagnostics
-        .warnings
-        .extend(leftover_approvals(project_dir, format));
     let records_dir = store_dir(project_dir, format);
     let views = match files_with_extension(&records_dir.join(VIEWS_DIR), "json", &DiskText) {
         Ok(views) => views,
@@ -930,20 +925,6 @@ pub fn check(project_dir: &Path, format: Format) -> Diagnostics {
     diagnostics
 }
 
-/// The warning for a project of format 2 that still has an `approvals/`
-/// directory, which this format does not read.
-#[must_use]
-pub fn leftover_approvals(project_dir: &Path, format: Format) -> Option<Warning> {
-    // A directory that can be listed is there.
-    let leftover = format == Format::V2 && DiskText.list(&project_dir.join(APPROVALS_DIR)).is_ok();
-    leftover.then(|| {
-        Warning::unanchored(format!(
-            "`{APPROVALS_DIR}/` is not read in a project of format 2: its records live under \
-             `{RECORDS_DIR}/`, and are v2 records, which v1 records are not converted to"
-        ))
-    })
-}
-
 /// Recomputes the hash of one stored view and holds it against its name.
 fn check_view(path: &Path) -> Result<(), String> {
     let text = DiskText
@@ -962,6 +943,94 @@ fn check_view(path: &Path) -> Result<(), String> {
              stored view is never edited"
         ))
     }
+}
+
+/// A reason the record store could not be read or written.
+#[derive(Debug, thiserror::Error)]
+pub enum StoreError {
+    #[error("failed to read {}: {source}", path.display())]
+    Read { path: PathBuf, source: io::Error },
+    /// Nothing of the write remains.
+    #[error("failed to write {}: {source}; nothing was written", path.display())]
+    Write { path: PathBuf, source: io::Error },
+    /// The write failed, and not everything written before the failure
+    /// was put back: the files of `left` hold what it gave them, which was
+    /// read and compared; those of `changed` hold what something else gave
+    /// them after it did; those of `unread` could not be read, and what
+    /// they hold is not known.
+    #[error(
+        "failed to write {}: {source}; {}",
+        path.display(),
+        crate::storage::not_put_back(left, changed, unread)
+    )]
+    WriteLeft {
+        path: PathBuf,
+        source: io::Error,
+        left: Vec<PathBuf>,
+        changed: Vec<PathBuf>,
+        unread: Vec<PathBuf>,
+    },
+    /// A file handed over to be written beside the records is one of the
+    /// record store, which the records alone write. Nothing was written.
+    #[error(
+        "{} is a file of the record store, which only the records write; nothing was written",
+        path.display()
+    )]
+    InTheStore { path: PathBuf },
+    /// What the record was computed from is no longer what the storage
+    /// holds. Nothing was written.
+    #[error(
+        "{} changed after it was read; nothing was recorded", path.display()
+    )]
+    Changed { path: PathBuf },
+    /// Another writer kept the storage locked. Nothing was written.
+    #[error(
+        "another inka process has kept {} locked; nothing was recorded",
+        path.display()
+    )]
+    Locked { path: PathBuf },
+    #[error("{}:{line}: malformed record: {message}", path.display())]
+    MalformedLine {
+        path: PathBuf,
+        line: usize,
+        message: String,
+    },
+    /// A signed record whose signature does not verify under the issuer
+    /// keys trusted: as loud as a malformed line.
+    #[error("{}:{line}: the signature of the record does not verify: {reason}", path.display())]
+    Unverified {
+        path: PathBuf,
+        line: usize,
+        reason: SignatureError,
+    },
+    #[error("{}: not a stored local view: {message}", path.display())]
+    MalformedView { path: PathBuf, message: String },
+    /// The file under the name of a view to store does not hold that view.
+    /// It is left as it is: a stored view is never rewritten.
+    #[error(
+        "{}: the stored local view does not match its name: {message}; nothing was recorded, \
+         and a stored view is never rewritten",
+        path.display()
+    )]
+    BrokenView { path: PathBuf, message: String },
+    /// A view handed over to be stored is not the one its hash names: it
+    /// does not hash to it, or is no local view at all. Nothing was written.
+    #[error(
+        "{}: the local view to store there does not hash to that name: {message}; nothing \
+         was recorded",
+        path.display()
+    )]
+    MismatchedView { path: PathBuf, message: String },
+    #[error(
+        "{}:{line}: record names reviewer `{found}` but the file belongs to `{expected}`",
+        path.display()
+    )]
+    ApproverMismatch {
+        path: PathBuf,
+        line: usize,
+        found: String,
+        expected: String,
+    },
 }
 
 #[cfg(test)]
@@ -1039,19 +1108,5 @@ mod tests {
             .map(|file| file.path.to_string_lossy().replace('\\', "/"))
             .collect();
         assert_eq!(paths, ["project/records/alice.jsonl"]);
-    }
-
-    #[test]
-    fn a_project_of_format_1_has_no_file_to_give_lf_line_endings() {
-        // Arrange
-        let storage = InMemory::new();
-        storage.put("project/approvals/alice.jsonl", "one\r\n");
-        storage.put("project/records/alice.jsonl", "one\r\n");
-
-        // Act / Assert
-        assert_eq!(
-            with_crlf(Path::new("project"), Format::V1, &storage).expect("it reads"),
-            []
-        );
     }
 }

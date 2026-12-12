@@ -2,8 +2,9 @@
 
 inka 自身の設計主張を inka DSL で書いたもの(ut-issl/inka#6)。
 標準サンプルプロジェクトであり、PoC([docs/ja/design/poc-plan.md](../../docs/ja/design/poc-plan.md))の主フィクスチャ。
-ゴールのループ — 書く → check → approve → eval → 編集 → stale → 再承認 — は
-このプロジェクトに対して回す。
+ゴールのループ — 書く → check → review → eval → 編集 → 受け入れ後に変更あり → 再び受け入れ — は
+このプロジェクトに対して回す。hold とその解除、defeater とその答えのループは
+[`tests/fixtures/review-loop`](../review-loop/README_ja.md) で回す。
 
 英語版(正): [README.md](README.md)
 
@@ -16,7 +17,7 @@ inka 自身の設計主張を inka DSL で書いたもの(ut-issl/inka#6)。
 | `argument/` | 論証本体。規約で配下の `*.inka` がすべて読まれる |
 | `argument/objective.inka` | ルート: 4本の枝への分解 |
 | `argument/editing.inka` | 枝1: 編集コストが界面の差分に比例する(§3, §11) |
-| `argument/approval.inka` | 枝2: 承認が儀式化しない(§4, §5, §7)。ブラウザでのレビューを含む |
+| `argument/approval.inka` | 枝2: 受け入れが儀式化しない(§4, §5, §7)。ブラウザでのレビューを含む |
 | `argument/audit.inka` | 枝3: 記録の監査可能性(§9)。`{$sig_scheme}` の値埋め込み例を含む |
 | `argument/truth-validity.inka` | 枝4: 真実性と妥当性の分離(§6) |
 | `argument/assumptions.inka` | 環境仮定(ただの fiat 命題) |
@@ -55,6 +56,6 @@ cp "$(capsula run-dir <RUN_NAME>)/post-0-capture-file/evidence.json" \
     tests/fixtures/dogfood/evidence/test-evidence.json
 ```
 
-参照先テストを編集すると契約本文が変わるため、`approvals/shimomura.jsonl`
-の承認は失効し、`bind:hash_vectors_replay` は再生成した証拠に対する再承認が
-必要になる。
+参照先テストを編集すると契約本文が変わるため、`records/shimomura.jsonl`
+の受け入れはそれを覆わなくなり、`bind:hash_vectors_replay` は再生成した証拠に対する
+受け入れのやり直しが必要になる。

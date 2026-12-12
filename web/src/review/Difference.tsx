@@ -1,5 +1,5 @@
 /**
- * What changed in a local view since the reviewer approved it, item by item,
+ * What changed in a local view since the reviewer accepted it, item by item,
  * as `inka review` prints it under the local view: the description and the
  * comments line by line, the deadline and the interface hash as what was
  * there and what is there now, and the entries of each list that are gone
@@ -19,8 +19,8 @@ import { neutralize } from '../text/neutralize'
 
 export function Difference({ changed }: { changed: ViewDifference }) {
   return (
-    <section className="difference" aria-label="Changed since you approved it">
-      <h3 className="difference__heading">Changed since you approved it</h3>
+    <section className="difference" aria-label="Changed since you accepted it">
+      <h3 className="difference__heading">Changed since you accepted it</h3>
       {changed.description ? (
         <Item label="description:">
           <Lines difference={changed.description.lines} />

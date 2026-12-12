@@ -2,9 +2,9 @@
 //! currently established, straight from evaluation's judgement.
 //!
 //! A lens is informational — its command is empty, so clicking does nothing.
-//! Approval records are read from disk, not through the overlay store: an
-//! editor session edits the argument, while records are appended by `inka
-//! approve` outside it. The server asks clients that support it to re-request
+//! Records are read from disk, not through the overlay store: an editor
+//! session edits the argument, while records are appended by `inka review`
+//! outside it. The server asks clients that support it to re-request
 //! lenses when a watched file changes (see the server's refresh request).
 
 use std::collections::HashMap;
@@ -12,7 +12,7 @@ use std::path::Path;
 
 use lsp_types::{CodeLens, Command, Range};
 
-use inka_core::eval::{Blame, evaluate_records};
+use inka_core::eval::{Blame, evaluate};
 use inka_core::graph::Graph;
 use inka_core::project::Project;
 use inka_core::records;
@@ -31,14 +31,17 @@ pub fn lenses(root: &Path, project: &Project, file: FileId) -> Option<Vec<CodeLe
     let graph = Graph::build(&project.blocks).ok()?;
     let view = ArgumentView::of_project(project, &graph);
     let format = project.format();
-    let records = match records::load(&records::store_dir(root, format), format) {
+    let records = match records::load(
+        &records::store_dir(root, format),
+        format,
+        inka_core::identity::Issuers::shipped(),
+    ) {
         Ok(records) => records,
         // A record store that cannot be read is one loud lens, not a guess:
         // judging without the records would misreport every node.
-        Err(error) => return Some(vec![note(format!("approvals unreadable: {error}"))]),
+        Err(error) => return Some(vec![note(format!("records unreadable: {error}"))]),
     };
-    let evaluation =
-        evaluate_records(&view, &project.manifest.phases, &records, &project.evidence).ok()?;
+    let evaluation = evaluate(&view, &project.manifest.phases, &records, &project.evidence).ok()?;
     let established: HashMap<&str, bool> = evaluation
         .nodes
         .iter()
@@ -113,14 +116,14 @@ mod tests {
         let blame = Blame {
             node: "leaf".to_owned(),
             mode: Mode::Fiat,
-            reasons: vec![BlameReason::MissingApproval],
+            reasons: vec![BlameReason::MissingAcceptance],
         };
 
         // Act & Assert
         assert_eq!(title(true, None), "✓ established");
         assert_eq!(
             title(false, Some(&blame)),
-            "✗ no approval covers the current content"
+            "✗ no acceptance covers the current content"
         );
         assert_eq!(title(false, None), "✗ a child is not established");
     }

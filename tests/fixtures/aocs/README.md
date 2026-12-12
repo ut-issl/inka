@@ -42,7 +42,7 @@ Still open / standing observations:
 
 1. **bind description vs. evidence statement duplication.** The description
    (human-side contract) restates what the verification claims. Not redundant by
-   design — a bind approval presents both — but worth tracking as writing
+   design — an acceptance of a bind presents both — but worth tracking as writing
    experience.
 2. **Values as plain strings suffice** (`"0.05 deg (3σ)"`); unit typing is not
    needed so far.

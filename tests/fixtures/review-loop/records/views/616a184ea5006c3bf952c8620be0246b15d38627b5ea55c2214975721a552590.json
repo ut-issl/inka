@@ -1,0 +1,9 @@
+{
+  "kind": "fiat",
+  "description": "flight rules keep the antenna out of the array's view",
+  "deadline": null,
+  "comments": {},
+  "supporters": [],
+  "defeaters": [],
+  "interface_hash": null
+}

@@ -225,6 +225,8 @@ fn manifest_text(name: &str, phases: &[String]) -> String {
 
 [project]
 name = {name}
+# How the project's hashes and records are laid out.
+format = 2
 # The version of inka this project uses. An inka of another version stops
 # instead of computing; change this when the project moves to another one.
 inka-version = {version}
@@ -275,6 +277,11 @@ const VALUES_TEXT: &str = "\
 /// argument `inka check` accepts.
 const STARTER_TEXT: &str = "\
 // The root of the argument. Replace these claims with your own.
+//
+// `inka check` reads it, and `inka review --as <reviewer>` walks it: each
+// claim is accepted, or held with the reason. A claim that argues against
+// another is listed in that one's `defeaters:`, and is answered by a claim
+// listed in its own.
 
 objective goal {
     ```

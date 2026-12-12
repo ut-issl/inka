@@ -73,7 +73,7 @@ describe('GraphSurface', () => {
     renderAt('/graph/branch')
 
     const panel = screen.getByRole('region', { name: 'Selected node' })
-    expect(within(panel).queryByRole('button', { name: /approve|decline/i })).toBeNull()
+    expect(within(panel).queryByRole('button', { name: /accept|hold|abstain|defeater/i })).toBeNull()
     expect(within(panel).queryByRole('form')).toBeNull()
   })
 })
@@ -200,13 +200,5 @@ describe('GraphSurface on a narrow screen', () => {
   test('the local view beside the graph on a wide screen is no dialog', () => {
     renderFormat2('/graph/leaf')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  })
-
-  test('keeps the layout of a page of format 1', () => {
-    narrow()
-    renderAt('/graph/leaf')
-
-    expect(document.querySelector('.graph-surface')).not.toHaveClass('graph-surface--narrow')
-    expect(screen.queryByRole('button', { name: 'Queue and nodes' })).toBeNull()
   })
 })

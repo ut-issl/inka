@@ -35,7 +35,7 @@ describe('NodeReference', () => {
     const preview = await screen.findByRole('note', { name: 'Preview of sensor' })
     expect(preview).toHaveTextContent('fiat:sensor')
     expect(preview).toHaveTextContent('pointing')
-    expect(preview).toHaveTextContent('blamed')
+    expect(preview).toHaveTextContent('Not established')
     expect(preview).toHaveTextContent('The star tracker meets its accuracy.')
     expect(preview.querySelector('strong')).toHaveTextContent('its accuracy')
   })

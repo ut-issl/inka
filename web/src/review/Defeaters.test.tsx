@@ -8,11 +8,11 @@ import type { HoldData } from '../generated/HoldData'
 import type { NodeData } from '../generated/NodeData'
 import type { Snapshot } from '../generated/Snapshot'
 import { viewOf } from '../model/view'
-import { defeater, edge, node, snapshot } from '../test/factory'
+import { defeater, edge, node, snapshot, unsigned } from '../test/factory'
 import { expectInert, PAYLOADS } from '../test/hostile'
 import { ReviewSurface } from './ReviewSurface'
 
-const reviewer = { approver: 'iwata', key_id: 'iwata', token: 'the-token' }
+const reviewer = { approver: 'iwata', display_name: null, token: 'the-token' }
 const FIRST = `sha256:${'1'.repeat(64)}`
 const AFTER = `sha256:${'2'.repeat(64)}`
 
@@ -34,7 +34,7 @@ function page(hash: string, holds: HoldData[] = []): Snapshot {
   leaf.view_hash = hash
   leaf.holds = holds
   built.deadlines = { offered: ['M1', 'M2'], passed: ['M0'], unnamable: ['phase two'] }
-  built.queue = { walk: ['leaf', 'doubt', 'root'], groups: [{ state: 'unapproved', targets: ['leaf', 'doubt', 'root'] }] }
+  built.queue = { walk: ['leaf', 'doubt', 'root'], groups: [{ state: 'not_accepted', targets: ['leaf', 'doubt', 'root'] }] }
   return built
 }
 
@@ -45,7 +45,7 @@ function find(built: Snapshot, id: string): NodeData {
 function hold(comment: string): HoldData {
   return {
     id: 'sha256:aa',
-    approver: 'sato',
+    by: unsigned('sato'),
     comment,
     target: 'fiat:leaf',
     text: null,
@@ -53,6 +53,7 @@ function hold(comment: string): HoldData {
     tags: [],
     without_target: false,
     same_as_now: true,
+    remaining_holders: [],
   }
 }
 
@@ -156,7 +157,7 @@ describe('a defeater written from the review', () => {
           from_hold: null,
         },
       },
-      { target: 'leaf', view_hash: AFTER, side: 'pro', decision: { label: 'approve', comment: null } },
+      { target: 'leaf', view_hash: AFTER, side: 'pro', decision: { label: 'accept', comment: null } },
     ])
   })
 
@@ -191,7 +192,7 @@ describe('a defeater written from the review', () => {
           from_hold: 'sha256:aa',
         },
       },
-      { target: 'leaf', view_hash: AFTER, side: 'pro', decision: { label: 'approve', comment: null } },
+      { target: 'leaf', view_hash: AFTER, side: 'pro', decision: { label: 'accept', comment: null } },
     ])
   })
 
