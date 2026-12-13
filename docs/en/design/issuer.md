@@ -307,9 +307,17 @@ verifying, and inka trusts only the keys of that file. The key that `make-next` 
 Only a next key that was never promoted may be removed from the file, when `make-next` replaces it before any
 `promote`: it never signed, and a release that shipped it shipped a key that will never be used.
 
-Every step that makes a key makes it, writes its public key and puts it into the Worker before anything else; if
-one of them fails, the run fails and nothing else changes. `promote` and `emergency` change `ISSUER_KEY_SLOT` only
-after all of that, and the lists of [Renewal](#renewal), have been put.
+Every step that makes a key makes it, writes its public key and puts it into the Worker before it changes
+`ISSUER_KEY_SLOT`, and a run that fails changes the slot no more. `promote` and `emergency` change `ISSUER_KEY_SLOT`
+only after all of that, and the lists of [Renewal](#renewal), have been put. The lists are put first, and are not
+put back when a later step fails:
+
+- `promote` that fails after it put `RENEWABLE_ISSUER_KEYS` leaves the key still current listed as renewable, which
+  changes nothing, since the current key is renewed for anyway. Run `promote` again.
+- `emergency` that fails after it put `UNRENEWABLE_ISSUER_KEYS` leaves the old key still current and signing, while
+  no certificate under it is renewed, its own new ones included: devices sign until their certificates expire, and
+  then log in again. This is what an emergency asks for, so recover by finishing it, as
+  [When the current key may be known to others](#when-the-current-key-may-be-known-to-others) says.
 
 On the first setup, `setup` makes both slots at once: add both public keys to `issuer-keys` and release inka before
 any certificate is relied on. Since that release ships the next key too, the first replacement can start at step 4.
@@ -320,6 +328,13 @@ any certificate is relied on. Since that release ships the next key too, the fir
    certificate under it is renewed; then the issuer signs with a new key at once, and the old key signs nothing more.
    Check that `GET /issuer-key` shows the old key in `not_renewable` and not in `renewable`. Its devices log in again
    with `inka auth`.
+
+   If the run fails, read its job summary and `GET /issuer-key`. When `not_renewable` lists the old key but
+   `current` is still the old key, the lists were changed and the new key was not made or not switched to; they
+   stay changed. Run `emergency` again: it lists the old key again, which changes nothing, makes a new key in the
+   other slot, replacing whatever a failed run left there, and switches to it. When `not_renewable` does not list
+   the old key yet, nothing was changed. Either way, check again that `current` is a new key, that `not_renewable`
+   lists the old one, and that `renewable` does not.
 2. Add the new public key to `crate/inka-core/issuer-keys` by a pull request and release inka at once. Until people
    update, their inka does not trust the certificates the issuer gives.
 3. Keep the old key in `issuer-keys`, so that records certified under it still verify. Decide, in an issue, what to
