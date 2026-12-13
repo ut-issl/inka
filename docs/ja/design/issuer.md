@@ -265,7 +265,9 @@ inka をリリースできるメンテナが、次の順で 1 度だけ行う。
    (inka のものは *inka-login*)。ホームページは `https://github.com/ut-issl/inka`、コールバック URL はなし、
    *Expire user authorization tokens* と *Enable Device Flow* は有効、webhook は無効、権限は何も与えず、どのアカウントにも
    インストールできるようにする。リポジトリを自動で操作するアプリとは分ける。ログインで知るのは利用者が誰かだけなので、
-   レビューする人の端末に渡るトークンはほかに何もできず、8 時間以内に切れる。その client id を `issuer/wrangler.toml` の
+   レビューする人の端末に渡るトークンはほかに何もできず、8 時間以内に切れる。デバイスフローは、client secret なしでトークンを
+   更新できる 6 か月有効のリフレッシュトークンも返すが、`inka auth` (#438) はアクセストークンを発行者への 1 回の依頼にだけ使い、
+   どちらも保存しない。その client id を `issuer/wrangler.toml` の
    `GITHUB_CLIENT_ID` のプレースホルダーと置き換える。client id は公開してよく、inka に組み込む (#438)。client secret を
    作り、手順 5 のためだけに控えておく。秘密鍵は要らない。
 4. **プルリクエスト。** 手順 2 と 3 のプレースホルダーの置き換えをプルリクエストでマージする。デプロイの

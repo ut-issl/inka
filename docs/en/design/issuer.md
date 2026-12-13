@@ -277,6 +277,8 @@ Done once by a maintainer who can release inka, in this order:
    *Expire user authorization tokens* checked, *Enable Device Flow* checked, the webhook inactive, no permission at
    all, and installable on any account. It is apart from any app that automates the repository: a login only learns
    who the user is, so the token a reviewer's device holds can do nothing else, and it expires within eight hours.
+   The device flow also returns a refresh token, valid for six months, which renews the token without the client
+   secret: `inka auth` (#438) uses the access token for the one request to the issuer and keeps neither.
    Put its client id into `issuer/wrangler.toml` as `GITHUB_CLIENT_ID` in place of the placeholder; it is public and
    is compiled into inka (#438). Generate a client secret, and keep it for step 5 only. No private key is needed.
 4. **Pull request.** Merge the two placeholders' replacements, steps 2 and 3, by a pull request. The deploy workflow
