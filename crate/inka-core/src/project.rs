@@ -21,7 +21,8 @@ use crate::format::format_source;
 use crate::interpolate::{RenderedDescription, interpolate};
 use crate::lexer::Lexer;
 use crate::manifest::{
-    Format, Manifest, ManifestError, VersionMismatch, parse_manifest, require_running_version,
+    Format, Manifest, ManifestError, PolicySection, VersionMismatch, parse_manifest,
+    require_running_version,
 };
 use crate::parser::{Parse, parse};
 use crate::policy::ast::Policy;
@@ -267,7 +268,7 @@ fn load(project_dir: &Path, reader: &dyn ReadText) -> Result<Project, LoadError>
     // `until:` names.
     let policy = match (&manifest.project.format, &manifest.policy) {
         (Format::V3, Some(section)) => {
-            let path = project_dir.join(&section.file);
+            let path = policy_path(project_dir, section);
             let text = read_file(&path, reader)?;
             let file_id = source_map.add_file(path, text.clone());
             let parse = crate::policy::parse(file_id, &text);
@@ -372,7 +373,7 @@ pub fn format_project(
     // formatted with the others, once.
     let mut policies = policy_files(project_dir, reader)?;
     if let (Format::V3, Some(section)) = (manifest.project.format, &manifest.policy) {
-        let named = project_dir.join(&section.file);
+        let named = policy_path(project_dir, section);
         if !policies.contains(&named) {
             policies.push(named);
         }
@@ -389,6 +390,14 @@ pub fn format_project(
         source_map,
         files,
     })
+}
+
+/// The policy file `section` names, in the project at `project_dir`, with
+/// the separators of the platform: `inka.toml` may write `config/x.inkapolicy`
+/// on Windows too, and the path is compared with paths the walk of the root
+/// forms.
+fn policy_path(project_dir: &Path, section: &PolicySection) -> PathBuf {
+    project_dir.join(section.file.components().collect::<PathBuf>())
 }
 
 /// Every policy file (`*.inkapolicy`) directly in the project root, sorted
