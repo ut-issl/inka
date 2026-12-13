@@ -26,6 +26,7 @@ nav = [
     { "Web UI" = "design/web-ui.md" },
     { "Command Line" = "design/cli.md" },
     { "Issuer" = "design/issuer.md" },
+    { "Policy Language" = "design/policy-language.md" },
     { "Open Questions" = "design/open-questions.md" },
   ] },
 ]
