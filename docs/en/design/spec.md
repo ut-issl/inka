@@ -231,9 +231,10 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   writes no ignore rule into a project, so a project that does not want git to
   show the file adds `.inka.lock` to its `.gitignore`. The one git rule inka
   writes is the `.gitattributes` `inka init` puts in a new project, with
-  `records/*.jsonl -text` and `records/views/** -text`: records are compared
-  with the git history byte for byte, so git must not convert their line
-  endings on checkout. A `.gitattributes` that is there already is left as it
+  `records/*.jsonl -text`, `records/views/** -text` and
+  `records/policies/** -text`: records, stored views and stored versions of
+  the policy are compared with the git history byte for byte, so git must not
+  convert their line endings on checkout. A `.gitattributes` that is there already is left as it
   is, and `inka init` says which lines to add. While a file is being
   written, a staging file named `.inka-….inka-tmp` may appear beside it; it is
   gone when the write ends. What a write guarantees is under
@@ -496,7 +497,9 @@ Format 3 uses the record v3. It is the record v2, with these differences.
 
 - `v` is 3. A record on a node refers to a hash v3.
 - The field `approver` is named `reviewer`. Record v2 keeps `approver`, which
-  its golden vectors fix.
+  its golden vectors fix. Where this document speaks of the `approver` of a
+  record — the signed bytes, the principal of the certificate, who made a
+  judgement — a record v3 reads `reviewer`.
 - A record can target a *part* of the policy (see
   [Policy language](policy-language.md), Reviewing the policy): the target is
   `"policy:<part>"`, where the part is `role:<name>`, `phases`, `current`,
@@ -627,7 +630,10 @@ UI alike.
   before anything else. *Reattaching* places a new hold on a chosen node, quoting the comment
   and the reviewer of the old hold, and releases the old hold with a comment
   naming the new one. It is a hold plus a release, not a record of its own
-  kind. The chosen node must be on the side of the old hold. The new hold
+  kind. Where the `release` rules on the old hold ask for more than one
+  reviewer, that release is one of those they need: the old hold stays in
+  force beside the new one until the others are recorded, and the review says
+  which rule is not met yet. The chosen node must be on the side of the old hold. The new hold
   belongs to the reviewer who reattached it, and because reattaching includes
   a release, only someone who may release the old hold can do it. Which node
   is chosen is the reattacher's call; the tool does not judge the choice.
@@ -707,7 +713,7 @@ the key on the device, sign records with that key.
   over the record's canonical bytes, under the namespace of a record, with the
   key in `cert`; `key_id` is the fingerprint of that key; `cert` has the form
   above and verifies under an issuer key; its principal is the record's
-  `approver`; and the record's `timestamp` lies within the certificate's
+  reviewer name, `approver` in a record v2 and `reviewer` in a record v3; and the record's `timestamp` lies within the certificate's
   validity, from `valid after` up to, but not including, `valid before`. inka
   ships the issuer's public keys, past ones included, and eval uses only those
   and the records in the repository: it reads no clock, and makes no request.
@@ -740,9 +746,11 @@ the key on the device, sign records with that key.
   Holds). eval and the review show how many records were left out, and with
   `--verbose` list each with the reason; none is dropped silently.
 - Signing again. `inka review --sign-holds` lets a person take over unsigned
-  holds as signed ones. It offers each unsigned hold that no effective release refers to,
-  where a release is effective when it is signed, counts under the policy, and
-  comes from someone who may release that hold. An unsigned release does not
+  holds as signed ones. It offers each unsigned hold that its effective releases
+  do not end, where a release is effective when it is signed and counts under
+  the policy, and the effective releases end a hold when they meet every
+  `release` rule on it (with none, when there is one). A hold that is released
+  only in part stays in the offer. An unsigned release does not
   settle a hold here even where unsigned records count, since it may have been
   recorded freely; nor does a signed one that the policy leaves out or does not
   allow, since it ends nothing. Each hold is offered with the name it was
@@ -875,8 +883,10 @@ record can be written.
   resolved, or not, on what its evidence says. A hold placed on the bind while
   its evidence was not there stays in force, as every hold does, until it is
   released.
-- A hold is in force from the record that places it until a release that
-  refers to it, regardless of quorum. The nodes it is in force on are the
+- A hold is in force from the record that places it until the counting
+  releases that refer to it meet every `release` rule on the hold; with no
+  `release` rule on it, any one counting release ends it. The acceptances a
+  node needs play no part in this. The nodes it is in force on are the
   following, taken together:
   1. the *successors* of the held nodes: each held node that exists,
      whatever its text has become, and every node whose kind and hash equal

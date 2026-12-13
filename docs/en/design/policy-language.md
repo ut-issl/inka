@@ -257,9 +257,14 @@ acceptance of the whole file would invite accepting without reading.
   read without the history.
 - **Formal versions.** A version becomes *formal* when each of its parts either is in the version it replaces with
   the same hash, or has acceptances that name the replaced version and satisfy that version's `accept policy`
-  rules, with that version's roles. A version therefore cannot loosen the terms on which it becomes formal. The
+  rules, with that version's roles, and no part of it has a hold in force. A version therefore cannot loosen the
+  terms on which it becomes formal. The
   versions form a tree, and two branches may each replace the same version; nothing compares versions in order or
   by time.
+- **Holds on parts.** A reviewer can hold a part, as a node, to stop a version they object to. A hold in force on
+  a part keeps every version that has the part with that hash from becoming formal, whether the part changed or
+  not; a version that is formal already stays formal, and eval reports the hold. `hold` and `release` rules select
+  nodes, so on a part every hold counts and any one counting release ends it.
 - **Rules from now, roles from then.** What a target needs is read from the policy in the file. The roles an
   reviewer holds are read from the version named by the `policy_hash` of their record. An acceptance by someone who
   was the chief stays the chief's acceptance after they leave the role, and an acceptance given before joining a role
@@ -274,10 +279,14 @@ acceptance of the whole file would invite accepting without reading.
   carry `null`, and `any(1)` applies. Who may start a policy is decided, as who may be a reviewer is, by the
   permissions of the place that hosts the repository. When everyone the rules ask for has left, the policy can be
   accepted again in the same way, as a *restart*. Records that name earlier versions keep the roles of those
-  versions.
+  versions. An earlier acceptance with `null` of a part whose text is unchanged counts for the restart as well:
+  under `any(1)` anyone who is still there could give it again, so asking for it again would protect nothing.
+  What guards a restart is the check against the history below.
 - **The check against the history.** The check of record lines against the parent commits (`spec.md`, Evaluation
-  semantics) also checks versions. An added record line that names an older version than the policy in the file
-  of its commit or of the parent fails it: from one commit alone, a record that names an old version because it
+  semantics) also checks versions. An added record line on a node that names an older version than the policy in
+  the file of its commit or of the parent fails it, and so does an added record line on a part that names an older
+  version than the one that was formal in the parent commit; a replacement of P by Q passes, since its acceptances
+  name P: from one commit alone, a record that names an old version because it
   is old cannot be told from one written today under that name by someone who has left a role. A step whose
   policy cannot be reached from the version that was formal in the parent commit is a restart, and fails it. So
   only the pull request that contains a restart fails its checks, and whether it is merged is decided by the
@@ -332,9 +341,13 @@ before the version becomes formal.
 
 - Since a requirement is monotone, some set of reviewers meets it exactly when it is met with each predicate
   replaced by whether it can be met at all: `any(n)`, `including(a)` and `holder` always, since anyone may log in
-  and record; `role(r, n)` when the role has `n` members; `forbidden` never. The rules that apply to one target
-  are asked together, and for monotone requirements the conjunction can be met exactly when each can. One
-  evaluation per part is enough, and no search over sets of reviewers is needed.
+  and record; `forbidden` never; and `role(r, n)` when the role can be held by `n` reviewers, told apart as the
+  counting tells them apart. A member named by `id(...)` is one reviewer. A member named by name is matched by any
+  record with that name, signed by any account or unsigned, so it can be more than one: `role(r, n)` can be met
+  when the role has a member named by name, or `n` members named by `id(...)`. A rule with `only: signed` still
+  lets a name be held by more than one account, so the number of members is never an upper bound. The rules
+  that apply to one target are asked together, and for monotone requirements the conjunction can be met exactly
+  when each can. One evaluation per part is enough, and no search over sets of reviewers is needed.
 - The filters of a rule count too: a rule whose filters admit no record cannot be met, whatever its requirement.
   Filters are joined, so two `frontend(...)` filters with no front end in common admit none. The check is made at
   the `current` phase of the version: a rule whose `when` does not hold there does not apply, and `fresh(p)` with
@@ -385,9 +398,11 @@ and carry the same comments.
 the order inside lists, so that the grouping in the file survives. Sorting belongs to the canonical form.
 
 - Four spaces of indentation, and one blank line between declarations.
-- A role, `phases` and `current` on one line when they fit the line width, otherwise one member per line.
-- `require:` and `only:` each on a line of their own. An expression that does not fit is broken before `or`, then
-  before `and`.
+- A role, `phases` and `current` on one line when the line is at most 120 bytes of UTF-8, otherwise one member per
+  line. The width is fixed, and not a setting, since the canonical form, and so every hash, follows this layout.
+  Unlike the argument, whose lines are never wrapped, a policy is broken at this width.
+- `require:` and `only:` each on a line of their own. An expression that does not fit in that width is broken
+  before `or`, then before `and`.
 - A comment stays with the declaration, property or list entry that follows it, as in the argument.
 
 ## Grammar
