@@ -437,7 +437,7 @@ fn settled_line(mode: Mode, id: &str, screen: Screen) -> String {
 /// the filters no longer admit as the project reads now: one that lost a
 /// tag, or was moved to another namespace.
 fn untagged_line(mode: Mode, id: &str, choice: &QueueChoice, screen: Screen) -> String {
-    if choice.namespaces.is_empty() {
+    if choice.namespaces.is_empty() && choice.states.is_empty() {
         return format!(
             "{} no longer carries {}: left out of this walk",
             screen.target(mode, id),
