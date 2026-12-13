@@ -261,3 +261,39 @@ fn the_dogfood_project_is_clean_under_the_server() {
 
     client.shutdown();
 }
+
+#[test]
+fn a_syntax_error_in_a_policy_file_is_shown_at_its_position() {
+    // Arrange: a policy file on disk, as the language server finds the files
+    // of a project; the buffer ends a requirement where a predicate should be.
+    let (temp, _argument) = scenario_project();
+    let policy = temp.path().join("project.inkapolicy");
+    std::fs::write(&policy, "role chief { alice }\n").expect("the policy file");
+    let uri = uri_of(&policy);
+    let client = Client::start();
+
+    // Act
+    client.open(
+        &uri,
+        "role chief { alice }\naccept * {\n    require: role(chief) and\n}\n",
+    );
+    let published = loop {
+        let published = client.receive_diagnostics();
+        if published.uri == uri {
+            break published;
+        }
+    };
+
+    // Assert: one error, on the line of the brace that came too early.
+    assert_eq!(
+        published.diagnostics.len(),
+        1,
+        "{:?}",
+        published.diagnostics
+    );
+    let error = &published.diagnostics[0];
+    assert_eq!(error.severity, Some(DiagnosticSeverity::ERROR));
+    assert_eq!(error.source.as_deref(), Some("inka"));
+    assert_eq!(error.range.start.line, 3, "{}", error.message);
+    client.shutdown();
+}
