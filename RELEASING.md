@@ -82,7 +82,7 @@ while the rest of the release goes through; see [Fixing a release](#fixing-a-rel
    Then create an access token and store it as the secret `OVSX_PAT` of the `open-vsx` environment.
 7. **The issuer.** Those who can release inka also run the issuer, which certifies device keys. Its one-time setup —
    the Cloudflare account and D1 database, the API token, the `issuer` environment, the issuer keys and the GitHub
-   OAuth App with device flow — is in [the issuer's design](docs/en/design/issuer.md#setting-up). A release does not
+   login app with device flow — is in [the issuer's design](docs/en/design/issuer.md#setting-up). A release does not
    deploy the issuer. When a release ships a new issuer key in `crate/inka-core/issuer-keys`, say so in the release
    notes: the issuer signs with that key only once it is promoted after the release
    ([Replacing the issuer key](docs/en/design/issuer.md#replacing-the-issuer-key)).

@@ -44,7 +44,7 @@
     "public_key": "ssh-ed25519 AAAA…",
     "challenge": "<POST /challenge の値>",
     "signature": "<sshsig の blob を base64 で>",
-    "login": {"provider": "github", "access_token": "<inka の GitHub OAuth App のデバイスフローで得たもの>"},
+    "login": {"provider": "github", "access_token": "<inka の GitHub のログイン用アプリ のデバイスフローで得たもの>"},
     "display_name": "Iwata Taro"
   }
   ```
@@ -58,7 +58,7 @@
      `Content-Length` は何も読む前に断る)。続けてデバイスの鍵を読む。鍵は ed25519 でなければならない。
   3. チャレンジへの署名を確かめる (400 `signature`)。署名が誤っていても、チャレンジは使われずに残る。
   4. チャレンジを取り出し、1 回しか使えないようにする (知らない、使用済み、期限切れのときは 400 `challenge`)。
-  5. トークンが inka の OAuth App に与えられたものかを、app の client id と client secret を使って GitHub の
+  5. トークンが inka のログイン用アプリ に与えられたものかを、app の client id と client secret を使って GitHub の
      `POST /applications/{client_id}/token` に尋ねる。ほかの app のトークンや、GitHub が知らないトークンは 401
      `login_refused` になり、GitHub にそれ以上は尋ねない。
   6. トークンで GitHub の `GET /user` を呼び、ログイン名、アカウント番号、プロフィール名を得る。手順 5 で示された
@@ -162,7 +162,7 @@ Worker は次のシークレットと、設定を 1 つ持つ。
 - `ISSUER_KEY_SLOT`: `a` か `b` で、署名に使う *現在の* 鍵のスロットを示す。もう一方のスロットには *次の* 鍵が
   あればそれが入る。次の鍵は昇格するまで何にも署名しないので、inka のリリースが先にそれを信頼できる。
 - `ACCOUNT_HMAC_KEY`: 32 バイトの乱数の base64。`openssl rand -base64 32` が書くもの。
-- `GITHUB_CLIENT_SECRET`: inka の GitHub OAuth App の client secret。
+- `GITHUB_CLIENT_SECRET`: inka の GitHub のログイン用アプリ の client secret。
 - `GITHUB_CLIENT_ID`: シークレットではなく `wrangler.toml` の変数。app の client id で、公開してよい。
 
 これらは、`main` で手で起動するワークフロー `issuer-keys.yaml` が環境 `issuer` で変える。
@@ -249,7 +249,7 @@ Worker のデプロイは、同じく `main` で手で起動し、環境 `issuer
 - 鍵とデプロイは `issuer-keys.yaml` と `issuer-deploy.yaml` を通り、これらは環境 `issuer` でしか動かない。その環境の
   必須レビュアーは inka をリリースできる人で、Cloudflare の API トークンを持つのはその環境だけである。
 - Worker を動かす Cloudflare アカウントのメンバーは、inka をリリースできる人だけである。
-- GitHub の OAuth App は組織のもので、組織のオーナーが管理する。
+- GitHub のログイン用アプリは組織 inka-project のもので、組織のオーナーが管理する。
 
 その全員が、GitHub (組織の設定で必須にする) でも Cloudflare (アカウントで必須にする) でも 2段階認証を使う。
 
@@ -261,11 +261,15 @@ inka をリリースできるメンテナが、次の順で 1 度だけ行う。
    アカウントの設定で 2段階認証を必須にする。ゾーン `inka-project.org` がなければアカウントに加える。
 2. **D1 データベース。** そのアカウントにログインして `npx wrangler d1 create inka-issuer` を実行し、表示された
    `database_id` を `issuer/wrangler.toml` のプレースホルダーと置き換える。
-3. **GitHub の OAuth App。** 組織の Settings → Developer settings → OAuth Apps で、ホームページ
-   `https://github.com/ut-issl/inka` の app *inka* を作る。コールバック URL は何でもよい (デバイスフローは使わない)。
-   *Enable Device Flow* を有効にする。app はスコープを求めない。`GET /user` にスコープは要らない。その client id を
-   `issuer/wrangler.toml` の `GITHUB_CLIENT_ID` のプレースホルダーと置き換える。client id は公開してよく、inka に
-   組み込む (#438)。client secret を作り、手順 5 のためだけに控えておく。
+3. **GitHub のログイン用アプリ。** 組織 inka-project の設定の Developer settings → GitHub Apps で、GitHub App を作る
+   (inka のものは *inka-login*)。ホームページは `https://github.com/ut-issl/inka`、コールバック URL はなし、
+   *Expire user authorization tokens* と *Enable Device Flow* は有効、webhook は無効、権限は何も与えず、どのアカウントにも
+   インストールできるようにする。リポジトリを自動で操作するアプリとは分ける。ログインで知るのは利用者が誰かだけなので、
+   レビューする人の端末に渡るトークンはほかに何もできず、8 時間以内に切れる。デバイスフローは、client secret なしでトークンを
+   更新できる 6 か月有効のリフレッシュトークンも返すが、`inka auth` (#438) はアクセストークンを発行者への 1 回の依頼にだけ使い、
+   どちらも保存しない。その client id を `issuer/wrangler.toml` の
+   `GITHUB_CLIENT_ID` のプレースホルダーと置き換える。client id は公開してよく、inka に組み込む (#438)。client secret を
+   作り、手順 5 のためだけに控えておく。秘密鍵は要らない。
 4. **プルリクエスト。** 手順 2 と 3 のプレースホルダーの置き換えをプルリクエストでマージする。デプロイの
    ワークフローはプレースホルダーのままでは動かない。
 5. **API トークンと GitHub の環境。** Cloudflare のダッシュボードの My Profile → API Tokens で、そのアカウント

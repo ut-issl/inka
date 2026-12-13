@@ -27,7 +27,7 @@ const DATABASE: &str = "DB";
 const ISSUER_KEY_SLOT: &str = "ISSUER_KEY_SLOT";
 /// The secret the account numbers are transformed with.
 const ACCOUNT_HMAC_KEY: &str = "ACCOUNT_HMAC_KEY";
-/// The variable holding the client id of inka's GitHub OAuth App.
+/// The variable holding the client id of inka's GitHub login app.
 const GITHUB_CLIENT_ID: &str = "GITHUB_CLIENT_ID";
 /// The secret holding its client secret.
 const GITHUB_CLIENT_SECRET: &str = "GITHUB_CLIENT_SECRET";
