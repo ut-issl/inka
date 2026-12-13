@@ -154,6 +154,39 @@ mod tests {
         temp
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn two_argument_files_that_lead_to_one_file_are_an_error_on_the_second() {
+        // Arrange: `one/a.inka` and `two/a.inka` both lead to `shared.inka`.
+        let temp = project_with(&[("argument/root.inka", "fiat r {\n  ```\n  ok\n  ```\n}\n")]);
+        let shared = temp.path().join("shared.inka");
+        std::fs::write(&shared, "fiat a {\n  ```\n  ok\n  ```\n}\n").expect("shared file");
+        let argument = temp.path().join("argument");
+        for namespace in ["one", "two"] {
+            std::fs::create_dir_all(argument.join(namespace)).expect("a directory");
+            std::os::unix::fs::symlink(&shared, argument.join(namespace).join("a.inka"))
+                .expect("a link");
+        }
+
+        // Act: through the reader the server analyzes with.
+        let found = analyze(temp.path(), &crate::state::Overlays::default());
+
+        // Assert: one error, on the second file in the sorted walk, and none
+        // on the manifest.
+        let second = argument.join("two").join("a.inka");
+        assert_eq!(found.len(), 1, "{found:?}");
+        let diagnostics = found.get(&second).expect("a finding on two/a.inka");
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("an argument file is reached twice through a link"),
+            "{}",
+            diagnostics[0].message
+        );
+    }
+
     #[test]
     fn a_clean_project_yields_no_diagnostics() {
         // Arrange
