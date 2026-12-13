@@ -60,3 +60,6 @@ simple = { limit = 10, period = 60 }
 #   holds the next key, if any.
 # - ACCOUNT_HMAC_KEY: the key account numbers are transformed with.
 # - GITHUB_CLIENT_SECRET: the client secret of inka's GitHub OAuth App.
+# - RENEWABLE_ISSUER_KEYS, UNRENEWABLE_ISSUER_KEYS: the earlier issuer keys
+#   whose certificates POST /renew renews, set by `promote`, and those it
+#   never renews, set by `emergency`. Public keys, optional.

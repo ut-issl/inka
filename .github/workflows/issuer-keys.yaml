@@ -22,10 +22,19 @@
 # * `promote`: makes the next key current. Only after a release of inka
 #   ships its public key: the run checks that the latest release's
 #   crate/inka-core/issuer-keys has it, and that it is the key given in
-#   `next-public-key`.
+#   `next-public-key`. It first lists the key it replaces in
+#   RENEWABLE_ISSUER_KEYS, so that POST /renew goes on renewing the
+#   certificates issued under it and no one logs in again for the change.
 # * `emergency`: makes a new key in the slot that is not current and makes
 #   it current at once, for when the current key may be known to others.
-#   Until a release ships it, inka does not trust what the issuer gives.
+#   Until a release ships it, inka does not trust what the issuer gives. It
+#   first lists the key it replaces in UNRENEWABLE_ISSUER_KEYS and takes it
+#   out of RENEWABLE_ISSUER_KEYS, so that no certificate under it is renewed
+#   from then on.
+#
+# The two lists of keys are secrets only so that a run can change them
+# without a deploy; they hold public keys, and GET /issuer-key shows them as
+# `renewable` and `not_renewable`, which is where a run reads them from.
 # * `github-client-secret`: puts the environment secret
 #   INKA_OAUTH_CLIENT_SECRET into the Worker as GITHUB_CLIENT_SECRET.
 
@@ -154,6 +163,13 @@ jobs:
             curl --fail --silent --show-error --retry 3 "${ISSUER}/issuer-key"
           }
 
+          # Puts the public keys of the lines on standard input into the
+          # list $1 (RENEWABLE_ISSUER_KEYS or UNRENEWABLE_ISSUER_KEYS), under
+          # a comment line, so that it is never empty.
+          put_list() {
+            { echo "# Set by issuer-keys.yaml. See docs/en/design/issuer.md, Renewal."; cat; } | put "$1"
+          }
+
           # The slot that is not the current one in the keys $1.
           other_slot() {
             case "$(jq -r '.current.slot' <<< "$1")" in
@@ -235,8 +251,23 @@ jobs:
                 --jq .content | base64 -d)" || fail "The issuer keys of ${tag} could not be read."
               grep -qxF "${next}" <<< "$(awk '!/^#/ && NF { print $1 " " $2 }' <<< "${shipped}")" \
                 || fail "The latest release, ${tag}, does not ship the next key yet."
-              printf '%s' "${slot}" | put ISSUER_KEY_SLOT || fail "ISSUER_KEY_SLOT could not be put."
+              # A key an emergency replaced is never made current again.
+              jq -e --arg key "${next}" 'any((.not_renewable // [])[]; . == $key) | not' \
+                <<< "${state}" > /dev/null \
+                || fail "The next key is one an emergency replaced; make a new next key with make-next."
+              # The key replaced goes on being renewed for: listed before the
+              # switch, it is renewable while it is still current, which
+              # changes nothing.
+              old="$(jq -r '.current.public_key' <<< "${state}")"
+              renewable="$(jq -r --arg old "${old}" \
+                '((.renewable // []) + [$old]) - (.not_renewable // []) | unique | .[]' <<< "${state}")" \
+                || fail "The keys renewed for could not be read; nothing was changed."
+              printf '%s\n' "${renewable}" | put_list RENEWABLE_ISSUER_KEYS \
+                || fail "RENEWABLE_ISSUER_KEYS could not be put; nothing signs differently."
+              printf '%s' "${slot}" | put ISSUER_KEY_SLOT \
+                || fail "ISSUER_KEY_SLOT could not be put; the current key still signs, and is listed as renewable, which changes nothing."
               show "The key now current (slot ${slot}), shipped since ${tag}" "${next}"
+              show "The key replaced, whose certificates POST /renew goes on renewing" "${old}"
               echo "Make a new next key with \`make-next\` when it is time." >> "${GITHUB_STEP_SUMMARY}"
               ;;
 
@@ -244,6 +275,21 @@ jobs:
               state="$(keys)" || fail "GET /issuer-key failed."
               slot="$(other_slot "${state}")"
               [ -n "${slot}" ] || fail "GET /issuer-key does not name the current slot."
+              # First, no certificate under the key replaced is renewed any
+              # more, even while it still signs: the list of keys never
+              # renewed for wins over the current key.
+              old="$(jq -r '.current.public_key' <<< "${state}")"
+              unrenewable="$(jq -r --arg old "${old}" \
+                '((.not_renewable // []) + [$old]) | unique | .[]' <<< "${state}")" \
+                || fail "The keys not renewed for could not be read; nothing was changed."
+              renewable="$(jq -r --arg old "${old}" \
+                '(.renewable // []) - [$old] - (.not_renewable // []) | unique | .[]' <<< "${state}")" \
+                || fail "The keys renewed for could not be read; nothing was changed."
+              printf '%s\n' "${unrenewable}" | put_list UNRENEWABLE_ISSUER_KEYS \
+                || fail "UNRENEWABLE_ISSUER_KEYS could not be put; the current key still signs and renews."
+              printf '%s\n' "${renewable}" | put_list RENEWABLE_ISSUER_KEYS \
+                || fail "RENEWABLE_ISSUER_KEYS could not be put; the current key still signs, and renews nothing."
+              show "The key replaced, whose certificates are renewed no more" "${old}"
               # The slot is switched only once the new key is in it.
               current="$(make_key "${slot}")" \
                 || fail "The new key could not be made; the current key still signs."

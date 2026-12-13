@@ -9,7 +9,7 @@ use crate::certificate::{IssuerKeys, Slot};
 use crate::challenge::{self, Challenge, ChallengeResponse};
 use crate::log::{LogRow, utc_day};
 use crate::provider::{self, GitHubApp, Http};
-use crate::renewal::{self, RenewalRequest};
+use crate::renewal::{self, RenewalKeys, RenewalRequest};
 use crate::request::{self, CertificateRequest};
 use crate::route::Route;
 use crate::store::Store;
@@ -83,6 +83,12 @@ pub struct Secrets<'a> {
     pub github_client_id: &'a str,
     /// `GITHUB_CLIENT_SECRET`.
     pub github_client_secret: &'a str,
+    /// `RENEWABLE_ISSUER_KEYS`, when it is set: the earlier issuer keys
+    /// whose certificates are renewed.
+    pub renewable_issuer_keys: Option<&'a str>,
+    /// `UNRENEWABLE_ISSUER_KEYS`, when it is set: the issuer keys whose
+    /// certificates are never renewed.
+    pub unrenewable_issuer_keys: Option<&'a str>,
 }
 
 /// The values are left out.
@@ -103,6 +109,7 @@ pub struct Issuer {
     keys: IssuerKeys,
     accounts: AccountKey,
     app: GitHubApp,
+    renewal_keys: RenewalKeys,
 }
 
 /// The answer to `POST /certificate` and to `POST /renew`.
@@ -137,6 +144,11 @@ pub struct IssuerKeyResponse {
     /// The key made ahead, which signs nothing until it is promoted, or
     /// `null`.
     pub next: Option<SlotKey>,
+    /// The earlier keys whose certificates `POST /renew` still renews, as
+    /// OpenSSH lines without a comment.
+    pub renewable: Vec<String>,
+    /// The keys whose certificates `POST /renew` never renews.
+    pub not_renewable: Vec<String>,
 }
 
 /// An issuer key as `GET /issuer-key` shows it.
@@ -157,7 +169,16 @@ impl Issuer {
             keys,
             accounts,
             app,
+            renewal_keys: RenewalKeys::default(),
         }
+    }
+
+    /// The issuer, renewing the certificates of the earlier keys
+    /// `renewal_keys` allows besides those of its current key.
+    #[must_use]
+    pub fn with_renewal_keys(mut self, renewal_keys: RenewalKeys) -> Self {
+        self.renewal_keys = renewal_keys;
+        self
     }
 
     /// The issuer of the Worker's secrets and settings: the current key is
@@ -184,11 +205,15 @@ impl Issuer {
             .map_err(|_| Error::Internal("read its account key"))?;
         let app = GitHubApp::new(secrets.github_client_id, secrets.github_client_secret)
             .map_err(|_| Error::Internal("read the settings of the GitHub app"))?;
-        Ok(Self::new(
-            IssuerKeys::new(slot, current, next),
-            accounts,
-            app,
-        ))
+        let renewal_keys = RenewalKeys::from_secrets(
+            secrets.renewable_issuer_keys,
+            secrets.unrenewable_issuer_keys,
+        )
+        .map_err(|_| Error::Internal("read the keys it renews for"))?;
+        Ok(
+            Self::new(IssuerKeys::new(slot, current, next), accounts, app)
+                .with_renewal_keys(renewal_keys),
+        )
     }
 
     /// The issuer keys.
@@ -209,6 +234,8 @@ impl Issuer {
                 slot: self.keys.slot().other(),
                 public_key: key.public_key_line(),
             }),
+            renewable: lines(self.renewal_keys.renewable()),
+            not_renewable: lines(self.renewal_keys.not_renewable()),
         }
     }
 
@@ -293,7 +320,8 @@ impl Issuer {
         let old = ssh_key::Certificate::from_openssh(request.certificate.trim()).map_err(|_| {
             Error::Certificate("`certificate` is not an OpenSSH certificate line".to_owned())
         })?;
-        let renewable = renewal::renewable(&old, self.keys.current(), now)?;
+        let accepted = self.renewal_keys.accepted(self.keys.current().public_key());
+        let renewable = renewal::renewable(&old, &accepted, now)?;
         let challenge = Challenge::parse(&request.challenge).ok_or(Error::Challenge)?;
         request::check_signature(
             &renewable.device,
@@ -486,6 +514,17 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
             json(&KeyRows { rows })
         }
     }
+}
+
+/// `keys` as OpenSSH lines without a comment.
+fn lines(keys: &[ssh_key::PublicKey]) -> Vec<String> {
+    keys.iter()
+        .filter_map(|key| {
+            ssh_key::PublicKey::new(key.key_data().clone(), "")
+                .to_openssh()
+                .ok()
+        })
+        .collect()
 }
 
 fn json(value: &impl Serialize) -> Result<String, Error> {

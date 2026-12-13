@@ -817,7 +817,8 @@ the key on the device, sign records with that key.
   certificate is on the device, signing needs no network.
 - Renewal. A certificate is renewed with the certificate and a signature by
   its key alone, so inka keeps no token of the provider. The issuer renews only
-  a certificate it issued and logged, under its current key, that has not
+  a certificate it issued and logged, under its current key or a key a
+  planned change of key replaced (never one an emergency replaced), that has not
   expired, of a key that has not been stopped, and only while fewer than 90
   days have passed since the UTC day of the login the certificate records.
   The new certificate states the same reviewer, account, display name and day

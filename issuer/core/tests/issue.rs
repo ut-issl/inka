@@ -617,6 +617,8 @@ fn the_issuer_keys_are_public_with_their_slots() {
         json!({
             "current": {"slot": "a", "public_key": issuer_key().public_key_line()},
             "next": null,
+            "renewable": [],
+            "not_renewable": [],
         })
     );
 }
@@ -644,6 +646,8 @@ fn secrets<'a>(slot: &'a str, a: Option<&'a str>, b: Option<&'a str>) -> Secrets
         account_hmac_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         github_client_id: CLIENT_ID,
         github_client_secret: CLIENT_SECRET,
+        renewable_issuer_keys: None,
+        unrenewable_issuer_keys: None,
     }
 }
 

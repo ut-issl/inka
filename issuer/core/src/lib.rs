@@ -31,6 +31,7 @@ pub use certificate::{Holder, IssuerKey, IssuerKeys, Slot};
 pub use error::Error;
 pub use log::LogRow;
 pub use provider::{GitHubApp, Http, HttpRequest, HttpResponse};
+pub use renewal::RenewalKeys;
 pub use route::Route;
 pub use service::{Clock, Context, Issuer, Limited, RateLimiter, Secrets};
 pub use store::Store;

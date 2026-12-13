@@ -35,7 +35,7 @@ status; a message names what was wrong, and quotes nothing of the request. No an
 | `GET /log?after=<seq>&limit=<n>` | `{"rows", "next_after"}`: up to `limit` rows after `after`, in order. |
 | `GET /log/certificate/<hash>` | The row of the certificate of that hash, or 404. |
 | `GET /log/key/<fingerprint>` | `{"rows"}`: the rows of the key of that fingerprint, in order. |
-| `GET /issuer-key` | `{"current", "next"}`: the issuer keys, each `{"slot", "public_key"}`; `next` may be `null`. |
+| `GET /issuer-key` | `{"current", "next", "renewable", "not_renewable"}`: the issuer keys ([The keys](#the-keys)). |
 
 - A challenge is 32 random bytes in lowercase hexadecimal. It can be used once, within 5 minutes; the time it is
   held to is read when the body of `POST /certificate` or `POST /renew` has come in, not when the request started.
@@ -90,8 +90,8 @@ status; a message names what was wrong, and quotes nothing of the request. No an
   1. It holds the request to the rate limit of its address (429 `rate_limited`). Nothing of the body is read before.
   2. It reads the body as a stream, as `POST /certificate` does (413 `too_large`).
   3. It checks the certificate (400 `certificate`): an OpenSSH user certificate of an ed25519 key with no critical
-     option, signed with the issuer's *current* key, not expired, and valid now, with one principal and a display
-     name.
+     option, signed with the issuer's current key or a key of `RENEWABLE_ISSUER_KEYS`, and not with a key of
+     `UNRENEWABLE_ISSUER_KEYS`; not expired, and valid now, with one principal and a display name.
   4. It checks that the certificate's `logged-in` day began less than 90 days ago (403 `login_expired`). A
      certificate without the extension, or with one that is not a day, is refused the same way.
   5. It checks the signature over the challenge (400 `signature`). A bad signature leaves the challenge unused.
@@ -106,8 +106,10 @@ status; a message names what was wrong, and quotes nothing of the request. No an
   `after` of the next; otherwise it is `null`. `GET /log/key/` gives 1000 rows at most. The hash in
   `/log/certificate/` is as the log holds it. The fingerprint in `/log/key/` is `SHA256:…` as OpenSSH prints it; its
   `/` and `+` may be percent-encoded or not.
-- `GET /issuer-key` shows the current key, which signs, and the next key, which does not sign until it is promoted
-  (see [The keys](#the-keys)). Anyone can compare them with `crate/inka-core/issuer-keys`.
+- `GET /issuer-key` shows the current key, which signs, and the next key, which does not sign until it is promoted,
+  each `{"slot", "public_key"}`, `next` possibly `null`; and the lists `renewable` and `not_renewable` of
+  [Renewal](#renewal), public keys as OpenSSH lines (see [The keys](#the-keys)). Anyone can compare them with
+  `crate/inka-core/issuer-keys`.
 - Logging in with Google (#470) will be another value of `login.provider`: everything after step 6 is the same.
 
 ## The certificate
@@ -145,10 +147,17 @@ renewal to 30 days after it, as at issue. It is logged as an issued certificate 
   gives a certificate valid for 30 days more, so a device can sign up to about 120 days after a login.
 - **Not after expiry.** An expired certificate is not renewed, however little past its expiry: the device logs in
   again. inka renews a certificate while it has days left (`cli.md`, `inka auth`).
-- **The current key only.** A certificate signed with another key than the current one, the next key or one
-  replaced, is not renewed, and its device logs in again. After a key is replaced, the devices whose certificates are
-  under the old key log in again within 30 days; after an emergency replacement, nothing signed with the key that
-  may be known to others is renewed.
+- **The current key, and the keys a planned change replaced.** The issuer renews a certificate signed with its
+  current key or with a key of the secret `RENEWABLE_ISSUER_KEYS`, and never one signed with a key of the secret
+  `UNRENEWABLE_ISSUER_KEYS`, which wins over both, the current key included. The renewed certificate is signed with
+  the current key. `promote` adds the key it replaces to `RENEWABLE_ISSUER_KEYS`, so a planned change of key asks no
+  one to log in again; `emergency` adds the key it replaces to `UNRENEWABLE_ISSUER_KEYS` and takes it out of
+  `RENEWABLE_ISSUER_KEYS`, so nothing signed with a key that may be known to others is renewed, and its devices log
+  in again. Each list is one OpenSSH ed25519 public key a line, `#` lines and blank lines passed over; a list that
+  does not read fails every request that needs the issuer's secrets, as any secret does. The keys come from the
+  Worker's secrets alone, never from a request, and the next key is not renewed for unless it is listed. A key may
+  stay in `RENEWABLE_ISSUER_KEYS` for good: 30 days after it last signed, no certificate under it is valid to
+  renew.
 - **Only what was logged.** The certificate must be in the public log, so a certificate made with a stolen issuer key
   is not laundered into one under the current key.
 - **Not a stopped key** (#441).
@@ -231,6 +240,10 @@ The Worker holds these secrets, and one setting:
 - `ACCOUNT_HMAC_KEY`: 32 random bytes in base64, as `openssl rand -base64 32` writes them.
 - `GITHUB_CLIENT_SECRET`: the client secret of inka's GitHub login app.
 - `GITHUB_CLIENT_ID`, a variable in `wrangler.toml` and not a secret: the app's client id, which is public.
+- `RENEWABLE_ISSUER_KEYS` and `UNRENEWABLE_ISSUER_KEYS`, optional: the earlier issuer keys whose certificates
+  `POST /renew` renews, and the keys whose certificates it never renews ([Renewal](#renewal)). They hold public keys,
+  and `GET /issuer-key` shows them; they are secrets so that `issuer-keys.yaml` can change them without a deploy,
+  reading them back from `GET /issuer-key`. Missing, each is empty.
 
 They are changed by the workflow `issuer-keys.yaml`, started by hand on `main`, in the environment `issuer`:
 
@@ -257,8 +270,12 @@ Its operations are:
   refused when the Worker has a next key already, unless `replace-next-public-key` names that key; the key is then
   replaced, and the summary says so.
 - `promote`: makes the next key current. It is refused unless the key given as `next-public-key` is the Worker's next
-  key and the latest release of inka ships it in `crate/inka-core/issuer-keys`.
-- `emergency`: makes a new key in the slot that is not current and makes it current at once.
+  key and the latest release of inka ships it in `crate/inka-core/issuer-keys`, and when that key is in
+  `UNRENEWABLE_ISSUER_KEYS`. Before it switches the slot, it puts the key then current into
+  `RENEWABLE_ISSUER_KEYS`, with the keys already there, less those of `UNRENEWABLE_ISSUER_KEYS`.
+- `emergency`: first puts the key then current into `UNRENEWABLE_ISSUER_KEYS`, and `RENEWABLE_ISSUER_KEYS` without
+  it, so that no certificate under it is renewed from that moment, even while it still signs; then makes a new key
+  in the slot that is not current and makes it current at once.
 - `github-client-secret`: puts the environment secret `INKA_OAUTH_CLIENT_SECRET` into the Worker as
   `GITHUB_CLIENT_SECRET`.
 
@@ -278,9 +295,11 @@ followed by one that trusts the new key before the issuer signs with it:
    notes that it trusts a new issuer key.
 4. Give people time to update: an inka older than the release does not trust what the new key signs.
 5. Run `issuer-keys.yaml` with `promote`, giving the public key as `next-public-key`. The run checks that the
-   Worker's next key is that key and that the latest release ships it, then makes it current.
-6. Check that `GET /issuer-key` shows it as `current`. The old key stays in the other slot as `next`, and signs
-   nothing. To make a new next key, run `make-next` with `replace-next-public-key` set to that old key, as
+   Worker's next key is that key and that the latest release ships it, lists the old key in
+   `RENEWABLE_ISSUER_KEYS`, then makes the new key current.
+6. Check that `GET /issuer-key` shows it as `current`, and the old key in `renewable`. The old key stays in the other
+   slot as `next`, and signs nothing; the certificates it signed are renewed under the new key, so no one logs in
+   again for the change. To make a new next key, run `make-next` with `replace-next-public-key` set to that old key, as
    `GET /issuer-key` shows it: `make-next` does not overwrite a next key that is not named.
 
 A key that was ever current stays in `crate/inka-core/issuer-keys` for good: records certified under it must keep
@@ -290,15 +309,17 @@ Only a next key that was never promoted may be removed from the file, when `make
 
 Every step that makes a key makes it, writes its public key and puts it into the Worker before anything else; if
 one of them fails, the run fails and nothing else changes. `promote` and `emergency` change `ISSUER_KEY_SLOT` only
-after all of that has succeeded.
+after all of that, and the lists of [Renewal](#renewal), have been put.
 
 On the first setup, `setup` makes both slots at once: add both public keys to `issuer-keys` and release inka before
 any certificate is relied on. Since that release ships the next key too, the first replacement can start at step 4.
 
 ### When the current key may be known to others
 
-1. Run `issuer-keys.yaml` with `emergency`. The issuer signs with a new key at once, and the old key signs nothing
-   more.
+1. Run `issuer-keys.yaml` with `emergency`. The old key is listed in `UNRENEWABLE_ISSUER_KEYS` first, so no
+   certificate under it is renewed; then the issuer signs with a new key at once, and the old key signs nothing more.
+   Check that `GET /issuer-key` shows the old key in `not_renewable` and not in `renewable`. Its devices log in again
+   with `inka auth`.
 2. Add the new public key to `crate/inka-core/issuer-keys` by a pull request and release inka at once. Until people
    update, their inka does not trust the certificates the issuer gives.
 3. Keep the old key in `issuer-keys`, so that records certified under it still verify. Decide, in an issue, what to

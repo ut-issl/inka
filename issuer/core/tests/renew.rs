@@ -9,7 +9,7 @@ use inka_issuer::service::handle;
 use inka_issuer::{
     AccountKey, BACKDATE_SECONDS, Context, DISPLAY_NAME_EXTENSION, Error, GitHubApp, Holder,
     Issuer, IssuerKey, IssuerKeys, LOGGED_IN_EXTENSION, Limited, RENEWAL_NAMESPACE,
-    REQUEST_NAMESPACE, Route, Slot, VALIDITY_SECONDS, Whole, certificate,
+    REQUEST_NAMESPACE, RenewalKeys, Route, Secrets, Slot, VALIDITY_SECONDS, Whole, certificate,
 };
 use serde_json::{Value, json};
 use ssh_key::encoding::Encode;
@@ -341,7 +341,7 @@ fn an_expired_certificate_is_not_renewed() {
 }
 
 #[test]
-fn only_a_certificate_under_the_current_issuer_key_is_renewed() {
+fn a_certificate_under_a_key_not_renewed_for_is_not_renewed() {
     let store = SqliteStore::new();
     let key = device(1);
     for issuer in [next_key(), IssuerKey::from_seed([0x74; 32])] {
@@ -354,6 +354,151 @@ fn only_a_certificate_under_the_current_issuer_key_is_renewed() {
             other => panic!("{other:?}"),
         }
     }
+}
+
+/// Renews `certificate` at `now` with the issuer `issuer`, as the Worker
+/// answers `POST /renew`.
+fn renew_under(
+    store: &SqliteStore,
+    issuer: &Issuer,
+    certificate: &Certificate,
+    key: &PrivateKey,
+    now: u64,
+) -> Result<Certificate, Error> {
+    let challenge = challenge(store, now);
+    let body = body(&line(certificate), key, RENEWAL_NAMESPACE, &challenge);
+    let github = github();
+    let limiter = MockLimiter::allowing();
+    let context = Context {
+        store,
+        http: &github,
+        limiter: &limiter,
+        clock: &move || now,
+        random: [4; 32],
+    };
+    let answer = block_on(handle(
+        Route::Renewal,
+        &mut Whole::new(body),
+        || Ok(issuer.clone()),
+        &context,
+    ))?;
+    let answer: Value = serde_json::from_str(&answer).expect("JSON");
+    Ok(
+        Certificate::from_openssh(answer["certificate"].as_str().expect("a line"))
+            .expect("a certificate"),
+    )
+}
+
+/// The issuer after `promote` made the next key current: the key it
+/// replaced is listed as renewable, as the workflow lists it.
+fn promoted(not_renewable: &[&IssuerKey]) -> Issuer {
+    Issuer::new(
+        IssuerKeys::new(Slot::B, next_key(), Some(current_key())),
+        AccountKey::from_bytes(&[0x73; 32]),
+        GitHubApp::new(CLIENT_ID, CLIENT_SECRET).expect("the app"),
+    )
+    .with_renewal_keys(RenewalKeys::new(
+        &[current_key().public_key().clone()],
+        &not_renewable
+            .iter()
+            .map(|key| key.public_key().clone())
+            .collect::<Vec<_>>(),
+    ))
+}
+
+#[test]
+fn after_a_planned_switch_a_certificate_of_the_replaced_key_is_renewed_under_the_new_one() {
+    // Arrange: issued under the key then current, which `promote` replaced.
+    let store = SqliteStore::new();
+    let key = device(1);
+    let old = issue(&store, &key, NOW);
+
+    // Act
+    let renewed =
+        renew_under(&store, &promoted(&[]), &old, &key, NOW + 20 * DAY).expect("a renewal");
+
+    // Assert: signed with the new current key, for the same login.
+    let new = next_key().public_key().fingerprint(HashAlg::Sha256);
+    renewed
+        .validate_at(NOW + 20 * DAY, [&new])
+        .expect("the renewal verifies under the new current key");
+    assert_eq!(extension(&renewed, LOGGED_IN_EXTENSION), Some("2026-12-13"));
+    assert_eq!(renewed.valid_principals(), [LOGIN]);
+    // And a certificate of the new key renews as ever.
+    renew_under(&store, &promoted(&[]), &renewed, &key, NOW + 40 * DAY)
+        .expect("a renewal of a renewal");
+}
+
+#[test]
+fn after_an_emergency_switch_no_certificate_of_the_replaced_key_is_renewed() {
+    let store = SqliteStore::new();
+    let key = device(1);
+    let old = issue(&store, &key, NOW);
+
+    // The replaced key is not renewable, even when it is still listed as
+    // renewable, as after a `promote` and then an `emergency`.
+    let refused = renew_under(&store, &promoted(&[&current_key()]), &old, &key, NOW + DAY);
+    assert!(matches!(refused, Err(Error::Certificate(_))), "{refused:?}");
+
+    // Not even as the current key: the list of keys never renewed for wins.
+    let emergency =
+        issuer().with_renewal_keys(RenewalKeys::new(&[], &[current_key().public_key().clone()]));
+    let refused = renew_under(&store, &emergency, &old, &key, NOW + DAY);
+    assert!(matches!(refused, Err(Error::Certificate(_))), "{refused:?}");
+    assert_eq!(store.table("log").len(), 1, "nothing is issued");
+}
+
+#[test]
+fn the_keys_renewed_for_come_from_the_secrets_and_are_public() {
+    let renewable = format!(
+        "# promoted on 2027-03-01\n\n{} old@issuer\n",
+        current_key().public_key_line()
+    );
+    let not_renewable = format!("{}\n", IssuerKey::from_seed([0x74; 32]).public_key_line());
+    let read = RenewalKeys::from_secrets(Some(&renewable), Some(&not_renewable)).expect("lists");
+    assert_eq!(read.renewable(), [current_key().public_key().clone()]);
+    assert_eq!(
+        RenewalKeys::from_secrets(None, None),
+        Ok(RenewalKeys::default())
+    );
+    let rsa = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC0";
+    assert!(RenewalKeys::from_secrets(Some(rsa), None).is_err());
+    assert!(RenewalKeys::from_secrets(None, Some("not a key")).is_err());
+
+    let pem = |seed: u8| {
+        let mut der = vec![
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ];
+        der.extend_from_slice(&[seed; 32]);
+        let label = "PRIVATE KEY";
+        format!(
+            "-----BEGIN {label}-----\n{}\n-----END {label}-----\n",
+            Base64::encode_string(&der)
+        )
+    };
+    let (a, b) = (pem(0x71), pem(0x72));
+    let secrets = |renewable, unrenewable| Secrets {
+        issuer_key_slot: "b",
+        issuer_key_a: Some(&a),
+        issuer_key_b: Some(&b),
+        account_hmac_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+        github_client_id: CLIENT_ID,
+        github_client_secret: CLIENT_SECRET,
+        renewable_issuer_keys: renewable,
+        unrenewable_issuer_keys: unrenewable,
+    };
+    let issuer =
+        Issuer::from_secrets(&secrets(Some(&renewable), Some(&not_renewable))).expect("an issuer");
+    let shown = serde_json::to_value(issuer.key_response()).expect("JSON");
+    assert_eq!(shown["renewable"], json!([current_key().public_key_line()]));
+    assert_eq!(
+        shown["not_renewable"],
+        json!([IssuerKey::from_seed([0x74; 32]).public_key_line()])
+    );
+    // A list that cannot be read fails the issuer, as any secret does.
+    let error = Issuer::from_secrets(&secrets(Some("garbage"), None)).expect_err("refused");
+    assert_eq!(error.status(), 500);
 }
 
 fn log_day(now: u64) -> String {

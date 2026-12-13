@@ -31,6 +31,12 @@ const ACCOUNT_HMAC_KEY: &str = "ACCOUNT_HMAC_KEY";
 const GITHUB_CLIENT_ID: &str = "GITHUB_CLIENT_ID";
 /// The secret holding its client secret.
 const GITHUB_CLIENT_SECRET: &str = "GITHUB_CLIENT_SECRET";
+/// The secret listing the earlier issuer keys whose certificates are
+/// renewed, set by `promote`.
+const RENEWABLE_ISSUER_KEYS: &str = "RENEWABLE_ISSUER_KEYS";
+/// The secret listing the issuer keys whose certificates are never renewed,
+/// set by `emergency`.
+const UNRENEWABLE_ISSUER_KEYS: &str = "UNRENEWABLE_ISSUER_KEYS";
 /// The rate limit of `POST /challenge` per client address.
 const CHALLENGE_LIMIT: &str = "CHALLENGE_LIMIT";
 /// The rate limit of `POST /certificate` per client address.
@@ -79,6 +85,8 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
             .map(|var| var.to_string())
             .map_err(|_| Error::Internal("read the settings of the GitHub app"))?;
         let github_client_secret = secret(GITHUB_CLIENT_SECRET)?;
+        let renewable = optional(RENEWABLE_ISSUER_KEYS);
+        let unrenewable = optional(UNRENEWABLE_ISSUER_KEYS);
         Issuer::from_secrets(&Secrets {
             issuer_key_slot: &slot,
             issuer_key_a: key_a.as_deref(),
@@ -86,6 +94,8 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
             account_hmac_key: &account_hmac_key,
             github_client_id: &github_client_id,
             github_client_secret: &github_client_secret,
+            renewable_issuer_keys: renewable.as_deref(),
+            unrenewable_issuer_keys: unrenewable.as_deref(),
         })
     };
     let limiter = AddressLimiter {
