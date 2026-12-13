@@ -367,8 +367,9 @@ Change decision offers the words of the bind's row.
   cancelled on a node is no judgement: the holds on the node follow, as after a skip. One that was cancelled
   on a hold leaves the hold as it is, and the walk moves on from that hold, as after a skip of it.
 - Turn into defeater, on a hold, asks the same. The comment of the hold is the text unless another is typed.
-  A comment that has `{$` in it is not taken as the text: a comment is plain, and the text of a block reads
-  `{$name}` as the name of a value, so the defeater would not say what the hold said. The walk says so, and
+  A comment that has `{$` or `{@` in it is not taken as the text: a comment is plain, and the text of a block
+  reads `{$name}` as the name of a value and `{@id}` as a reference to an item, so the defeater would not say
+  what the hold said. The walk says so, and
   the text is typed.
   The defeater is written on the node the hold is shown on, as the reviewer was shown it; a hold is turned
   into a defeater only on a node it is in force on.
