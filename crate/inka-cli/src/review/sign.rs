@@ -569,7 +569,7 @@ mod tests {
         let request = Request {
             approver: approver.to_owned(),
             device,
-            tags: Vec::new(),
+            choice: inka_core::queue::QueueChoice::default(),
             action: Action::Single { decision },
         };
         let (outcome, out, err) = run_request(dir, &request, "");
@@ -607,7 +607,7 @@ mod tests {
         let request = Request {
             approver: device.signer().reviewer().to_owned(),
             device: Some(device),
-            tags: Vec::new(),
+            choice: inka_core::queue::QueueChoice::default(),
             action: Action::SignHolds,
         };
         run_request(dir, &request, answers)
@@ -868,7 +868,7 @@ mod tests {
         let request = Request {
             approver: iwata.signer().reviewer().to_owned(),
             device: Some(iwata),
-            tags: Vec::new(),
+            choice: inka_core::queue::QueueChoice::default(),
             action: Action::SignHolds,
         };
 
@@ -1093,7 +1093,7 @@ bind solved {
         let request = Request {
             approver: "iwata".to_owned(),
             device: None,
-            tags: Vec::new(),
+            choice: inka_core::queue::QueueChoice::default(),
             action: Action::SignHolds,
         };
         let (outcome, _, err) = run_request(dir.path(), &request, "g\n");
@@ -1108,7 +1108,7 @@ bind solved {
         let request = Request {
             approver: "iwata".to_owned(),
             device: Some(iwata()),
-            tags: Vec::new(),
+            choice: inka_core::queue::QueueChoice::default(),
             action: Action::SignHolds,
         };
         let mut input = Cursor::new(b"g\n".to_vec());

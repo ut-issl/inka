@@ -21,6 +21,7 @@ pub mod manifest;
 pub mod normalize;
 pub mod parser;
 pub mod project;
+pub mod queue;
 pub mod record;
 pub mod recording;
 pub mod records;

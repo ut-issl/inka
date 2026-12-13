@@ -104,6 +104,21 @@ pub enum Command {
         /// What remains to review stays that of the whole argument.
         #[arg(long = "tag", value_name = "TAG", conflicts_with_all = ["target", "decision", "on", "to", "comment"], value_parser = clap::builder::NonEmptyStringValueParser::new())]
         tags: Vec<String>,
+        /// List and walk only the targets in this review state:
+        /// not-accepted, changed, accepted-by-others, on-hold or blocked.
+        /// Several are joined by "or". What remains to review stays that of
+        /// the whole argument.
+        #[arg(long = "state", value_name = "STATE", conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"], value_parser = clap::value_parser!(inka_core::queue::StateFilter))]
+        states: Vec<inka_core::queue::StateFilter>,
+        /// List and walk only the targets in this namespace or one under it;
+        /// `::` is the root alone. Several are joined by "or". What remains
+        /// to review stays that of the whole argument.
+        #[arg(long = "namespace", value_name = "NAMESPACE", conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"], value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        namespaces: Vec<String>,
+        /// The order targets are listed in within each state, and walked in:
+        /// leaves-up (the default), roots-down, file or id.
+        #[arg(long, value_name = "ORDER", default_value = "leaves-up", conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"], value_parser = clap::value_parser!(inka_core::queue::QueueOrder))]
+        order: inka_core::queue::QueueOrder,
         #[command(flatten)]
         decision: ReviewFlags,
     },

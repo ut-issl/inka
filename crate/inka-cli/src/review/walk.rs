@@ -38,7 +38,7 @@ use inka_core::wire::{Deadlines, FailingHold, HoldData, NodeData, Status, ViewDi
 use super::single::{covering_on, line_v2, places_line, remaining_on};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, every_hold, fail,
-    frame, has_changed, holds_in_force as holds_of_the_page, listed, narrowed, prompt_comment,
+    filter_line, frame, has_changed, holds_in_force as holds_of_the_page, listed, prompt_comment,
     read_again, read_answer, remaining_line, sanitize, settled_line, state_detail, status_name,
     statuses_of, untagged_line, wrap, write_failing_hold, write_failing_holds, write_sections,
     write_shown,
@@ -276,7 +276,11 @@ pub(super) fn run(
         }
     }
     if !walked.is_empty() || asked || walk.recorded > 0 || walk.failed > 0 {
-        let left = remaining_line(&walk.reading.page, &request.tags);
+        let left = remaining_line(
+            &walk.reading.page,
+            &walk.reading.argument.view,
+            &request.choice,
+        );
         writeln!(walk.out, "decisions recorded: {}; {left}", walk.recorded)?;
     }
     Ok(if walk.failed == 0 {
@@ -599,20 +603,19 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     fn open(&mut self, all: bool) -> io::Result<Opened> {
         let screen = self.screen();
         let page = &self.reading.page;
-        let tags = &self.request.tags;
-        // Under a filter, the targets that carry every tag and the holds
-        // recorded on nodes that carried them; what remains is not
-        // narrowed, and that is said first.
-        let queue = narrowed(&page.queue, &page.snapshot.nodes, tags);
-        let carried = |hold: &&FailingHold| crate::eval::carries(&hold.tags, tags);
-        if !tags.is_empty() {
+        let choice = &self.request.choice;
+        // Under a filter, the targets it admits and the holds it lists; what
+        // remains is not narrowed, and that is said first.
+        let queue = choice.arrange(&self.reading.argument.view, &page.queue);
+        let carried = |hold: &&FailingHold| choice.admits_hold(&hold.tags, hold.without_target);
+        if choice.filters() {
             // The holds are those `--list` counts: every one in force that
             // was recorded on a node that carried the tags, and those that
             // fail the overall result.
             let failing = &page.snapshot.failing_holds;
             let in_force = holds_of_the_page(&page.snapshot.nodes, failing)
                 .iter()
-                .filter(|hold| crate::eval::carries(&hold.hold.tags, tags))
+                .filter(|hold| choice.admits_hold(&hold.hold.tags, hold.hold.without_target))
                 .count();
             let holds = (
                 in_force + failing.iter().filter(carried).count(),
@@ -621,8 +624,8 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             writeln!(
                 self.out,
                 "{}",
-                crate::eval::filter_line(
-                    tags,
+                filter_line(
+                    choice,
                     &listed(page, &queue, holds),
                     "what remains to review is"
                 )
@@ -667,21 +670,12 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// reading in hand has them.
     fn walked_targets(&self, all: bool) -> Vec<String> {
         let page = &self.reading.page;
-        let tags = &self.request.tags;
-        // Under a filter, only the targets that carry every tag.
-        let queue = narrowed(&page.queue, &page.snapshot.nodes, tags);
+        let choice = &self.request.choice;
+        let view = &self.reading.argument.view;
+        // Under a filter, only the targets it admits, in the chosen order.
+        let queue = choice.arrange(view, &page.queue);
         if all {
-            page.targets
-                .iter()
-                .filter(|id| {
-                    page.snapshot
-                        .nodes
-                        .iter()
-                        .find(|node| &&node.id == id)
-                        .is_some_and(|node| crate::eval::carries(&node.tags, tags))
-                })
-                .cloned()
-                .collect()
+            choice.arrange_ids(view, &page.targets)
         } else {
             queue
                 .items
@@ -701,7 +695,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 "no target needs a decision; the argument does not pass while the holds above \
                  stand"
             )
-        } else if self.request.tags.is_empty() {
+        } else if !self.request.choice.filters() {
             writeln!(self.out, "nothing needs a decision")
         } else {
             writeln!(self.out, "nothing that is listed needs a decision")
@@ -715,8 +709,8 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// placed, say. One the reviewer has abstained on is not asked about.
     /// A hold that fails the overall result is asked about before these.
     fn holds_beside(&self, walked: &[String]) -> Vec<String> {
-        let tags = &self.request.tags;
-        if tags.is_empty() {
+        let choice = &self.request.choice;
+        if !choice.filters() {
             return Vec::new();
         }
         let page = &self.reading.page;
@@ -724,7 +718,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         holds_of_the_page(&page.snapshot.nodes, failing)
             .into_iter()
             .filter(|found| !found.hold.abstained)
-            .filter(|found| crate::eval::carries(&found.hold.tags, tags))
+            .filter(|found| choice.admits_hold(&found.hold.tags, found.hold.without_target))
             .filter(|found| !found.on.iter().any(|on| walked.contains(on)))
             .map(|found| found.hold.id.clone())
             .collect()
@@ -1223,7 +1217,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .snapshot
             .failing_holds
             .iter()
-            .filter(|hold| crate::eval::carries(&hold.tags, &self.request.tags))
+            .filter(|hold| {
+                self.request
+                    .choice
+                    .admits_hold(&hold.tags, hold.without_target)
+            })
             .filter(|hold| !hold.abstained)
             .map(|hold| hold.id.clone())
             .collect();
@@ -1675,7 +1673,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                         // on a node that carried every tag. One that is left
                         // out here still keeps an acceptance from being
                         // recorded.
-                        && crate::eval::carries(&hold.tags, &self.request.tags)
+                        && self.request.choice.admits_hold(&hold.tags, hold.without_target)
                 })
                 .map(|(index, hold)| (index, hold.clone()));
             let Some((index, hold)) = next else {
@@ -1781,12 +1779,12 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         // is left out, which is said.
         if let Some(node) = view.node(id)
             && offered
-            && !crate::eval::carries(&node.tags, &self.request.tags)
+            && !self.request.choice.admits_node(node)
         {
             writeln!(
                 self.out,
                 "{}",
-                untagged_line(node.mode, id, &self.request.tags, screen)
+                untagged_line(node.mode, id, &self.request.choice, screen)
             )?;
             return Ok(None);
         }
