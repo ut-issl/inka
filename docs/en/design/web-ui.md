@@ -159,6 +159,10 @@ The local view is the unit both surfaces present a node in. It is what an accept
   acceptances of others already establish stays in the queue of a reviewer who has not accepted its current
   content, as accepted by others, and leaves it when they do. A read-only server has no reviewer and lists no
   such target.
+- A target whose acceptances do not meet a rule of the policy that applies to it is listed as accepted by others
+  too, read-only server included, since it waits for more acceptances. It is offered to every reviewer who has no
+  acceptance of its current content that every applying rule keeps, and leaves the queue of one who has. A
+  reviewer whose acceptance a filter such as `fresh` leaves out is therefore asked again.
 - A target on hold is listed for everyone with what resolves it: an acceptance does not end a hold, a release
   does. It stays in the queue of a reviewer who has neither released nor abstained on each hold in force on it.
 - A session walks the targets that can take a decision — not accepted, changed since accepted, accepted by others,
