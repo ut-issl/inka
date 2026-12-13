@@ -55,23 +55,34 @@ impl CertificateRequest {
     /// [`Error::BadRequest`] when it is not such JSON. The message says
     /// where the JSON is wrong, but quotes nothing of it.
     pub fn parse(body: &[u8]) -> Result<Self, Error> {
-        if body.len() > MAX_BODY_BYTES {
-            return Err(Error::TooLarge);
-        }
-        serde_json::from_slice(body).map_err(|error| {
-            Error::BadRequest(format!(
-                "the body is not a certificate request: a JSON {} error at line {}, column {}",
-                match error.classify() {
-                    serde_json::error::Category::Io => "read",
-                    serde_json::error::Category::Syntax => "syntax",
-                    serde_json::error::Category::Data => "field",
-                    serde_json::error::Category::Eof => "truncation",
-                },
-                error.line(),
-                error.column()
-            ))
-        })
+        parse_json(body, "a certificate request")
     }
+}
+
+/// The JSON of `body`, a request of the kind `what` names.
+///
+/// # Errors
+///
+/// Returns [`Error::TooLarge`] for a body over [`MAX_BODY_BYTES`] and
+/// [`Error::BadRequest`] when it is not such JSON. The message says where
+/// the JSON is wrong, but quotes nothing of it.
+pub fn parse_json<T: serde::de::DeserializeOwned>(body: &[u8], what: &str) -> Result<T, Error> {
+    if body.len() > MAX_BODY_BYTES {
+        return Err(Error::TooLarge);
+    }
+    serde_json::from_slice(body).map_err(|error| {
+        Error::BadRequest(format!(
+            "the body is not {what}: a JSON {} error at line {}, column {}",
+            match error.classify() {
+                serde_json::error::Category::Io => "read",
+                serde_json::error::Category::Syntax => "syntax",
+                serde_json::error::Category::Data => "field",
+                serde_json::error::Category::Eof => "truncation",
+            },
+            error.line(),
+            error.column()
+        ))
+    })
 }
 
 /// The device key `line` names: an ed25519 key, as inka signs records with.
@@ -103,23 +114,38 @@ pub fn check_proof(
     challenge: &Challenge,
     signature: &str,
 ) -> Result<(), Error> {
+    check_signature(device, challenge, signature, REQUEST_NAMESPACE)
+}
+
+/// Checks that `signature` is an sshsig by `device` over `challenge`, under
+/// `namespace`.
+///
+/// # Errors
+///
+/// Returns [`Error::Signature`] naming what does not hold.
+pub fn check_signature(
+    device: &PublicKey,
+    challenge: &Challenge,
+    signature: &str,
+    namespace: &str,
+) -> Result<(), Error> {
     let unreadable = || Error::Signature("`signature` is not an sshsig blob in base64".to_owned());
     let bytes = Base64::decode_vec(signature.trim()).map_err(|_| unreadable())?;
     let mut decoder = Decoder::from_bytes(&bytes).map_err(|_| unreadable())?;
     let sig = SshSig::decode(&mut decoder).map_err(|_| unreadable())?;
     decoder.finish(()).map_err(|_| unreadable())?;
-    if sig.namespace() != REQUEST_NAMESPACE {
+    if sig.namespace() != namespace {
         return Err(Error::Signature(format!(
-            "`signature` is not made under the namespace `{REQUEST_NAMESPACE}`"
+            "`signature` is not made under the namespace `{namespace}`"
         )));
     }
     if sig.public_key() != device.key_data() {
         return Err(Error::Signature(
-            "`signature` is made by another key than `public_key`".to_owned(),
+            "`signature` is made by another key than the device key".to_owned(),
         ));
     }
     device
-        .verify(REQUEST_NAMESPACE, challenge.as_str().as_bytes(), &sig)
+        .verify(namespace, challenge.as_str().as_bytes(), &sig)
         .map_err(|_| Error::Signature("`signature` does not match the challenge".to_owned()))
 }
 

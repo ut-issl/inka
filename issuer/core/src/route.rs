@@ -15,6 +15,8 @@ pub enum Route {
     Challenge,
     /// `POST /certificate`.
     Certificate,
+    /// `POST /renew`.
+    Renewal,
     /// `GET /log?after=<seq>&limit=<n>`: up to `limit` rows after `after`.
     Log { after: u64, limit: u32 },
     /// `GET /log/certificate/<hash>`.
@@ -40,6 +42,8 @@ impl Route {
             ("POST", Route::Challenge)
         } else if path == "/certificate" {
             ("POST", Route::Certificate)
+        } else if path == "/renew" {
+            ("POST", Route::Renewal)
         } else if path == "/issuer-key" {
             ("GET", Route::IssuerKey)
         } else if path == "/log" {
@@ -150,6 +154,11 @@ mod tests {
         assert_eq!(
             Route::parse("POST", "/certificate", ""),
             Ok(Route::Certificate)
+        );
+        assert_eq!(Route::parse("POST", "/renew", ""), Ok(Route::Renewal));
+        assert_eq!(
+            Route::parse("GET", "/renew", ""),
+            Err(Error::MethodNotAllowed)
         );
         assert_eq!(Route::parse("GET", "/issuer-key", ""), Ok(Route::IssuerKey));
         assert_eq!(

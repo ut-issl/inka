@@ -36,6 +36,8 @@ pub struct SqliteStore {
     /// When set, the next append finds another row came in first, as when
     /// two certificates are issued at once.
     pub lose_next_append: Cell<bool>,
+    /// The fingerprints of the keys taken as stopped, standing in for #441.
+    pub stopped: RefCell<Vec<String>>,
 }
 
 impl SqliteStore {
@@ -58,6 +60,7 @@ impl SqliteStore {
         Self {
             connection: RefCell::new(connection),
             lose_next_append: Cell::new(false),
+            stopped: RefCell::new(Vec::new()),
         }
     }
 
@@ -227,6 +230,14 @@ impl Store for SqliteStore {
             .map_err(|_| StoreError)?
             .collect::<Result<_, _>>()
             .map_err(|_| StoreError)
+    }
+
+    async fn key_stopped(&self, fingerprint: &str) -> Result<bool, StoreError> {
+        Ok(self
+            .stopped
+            .borrow()
+            .iter()
+            .any(|stopped| stopped == fingerprint))
     }
 }
 
