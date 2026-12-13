@@ -176,7 +176,9 @@ Its operations are:
 
 - `setup`: the first setup. It makes a key in each slot, names `a` current, and makes `ACCOUNT_HMAC_KEY`. It is
   refused once the Worker has any of them.
-- `make-next`: makes a new next key in the slot that is not current, without touching the current key.
+- `make-next`: makes a new next key in the slot that is not current, without touching the current key. It is
+  refused when the Worker has a next key already, unless `replace-next-public-key` names that key; the key is then
+  discarded, and the summary says so.
 - `promote`: makes the next key current. It is refused unless the key given as `next-public-key` is the Worker's next
   key and the latest release of inka ships it in `crate/inka-core/issuer-keys`.
 - `emergency`: makes a new key in the slot that is not current and makes it current at once.
@@ -191,7 +193,8 @@ certified.
 A key is replaced in two steps, with a release of inka between them, so that every inka that trusts the old key is
 followed by one that trusts the new key before the issuer signs with it:
 
-1. Run `issuer-keys.yaml` with `make-next`. Copy the public key from the job summary.
+1. Run `issuer-keys.yaml` with `make-next`. Copy the public key from the job summary. If the Worker has a next key
+   already, the run is refused: promote that key instead, or name it in `replace-next-public-key` to discard it.
 2. Add the line to `crate/inka-core/issuer-keys` by a pull request, below the keys already there. Keep the old keys:
    records certified under them still verify.
 3. Release inka ([RELEASING.md](https://github.com/ut-issl/inka/blob/main/RELEASING.md)), and say in the release
@@ -199,8 +202,13 @@ followed by one that trusts the new key before the issuer signs with it:
 4. Give people time to update: an inka older than the release does not trust what the new key signs.
 5. Run `issuer-keys.yaml` with `promote`, giving the public key as `next-public-key`. The run checks that the
    Worker's next key is that key and that the latest release ships it, then makes it current.
-6. Check that `GET /issuer-key` shows it as `current`. The old key stays in the other slot as `next` until the next
-   `make-next` replaces it; it signs nothing.
+6. Check that `GET /issuer-key` shows it as `current`. The old key stays in the other slot as `next`, and signs
+   nothing. To make a new next key, run `make-next` with `replace-next-public-key` set to that old key, as
+   `GET /issuer-key` shows it: `make-next` does not overwrite a next key that is not named.
+
+A next key that has not been promoted is discarded only by naming it to `make-next` in `replace-next-public-key`.
+The summary then says that it is discarded and will never sign: a release that ships it in `issuer-keys` ships a key
+that will never be used, and it may be removed from the file.
 
 On the first setup, `setup` makes both slots at once: add both public keys to `issuer-keys` and release inka before
 any certificate is relied on. Since that release ships the next key too, the first replacement can start at step 4.

@@ -14,7 +14,9 @@
 # * `setup`: the first setup. Makes a key in each slot, names `a` current,
 #   and makes ACCOUNT_HMAC_KEY. Refused once the Worker has any of them.
 # * `make-next`: makes a new next key in the slot that is not current,
-#   without touching the current key, and prints its public key.
+#   without touching the current key, and prints its public key. Refused
+#   when the Worker has a next key already, unless
+#   `replace-next-public-key` names that key: it is then discarded.
 # * `promote`: makes the next key current. Only after a release of inka
 #   ships its public key: the run checks that the latest release's
 #   crate/inka-core/issuer-keys has it, and that it is the key given in
@@ -43,6 +45,11 @@ on:
           - github-client-secret
       next-public-key:
         description: For `promote`, the public key of the next key, as the release ships it
+        required: false
+        default: ""
+        type: string
+      replace-next-public-key:
+        description: For `make-next`, the public key of the next key it may discard, if there is one
         required: false
         default: ""
         type: string
@@ -86,6 +93,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           NEXT_PUBLIC_KEY: ${{ inputs.next-public-key }}
+          REPLACE_NEXT_PUBLIC_KEY: ${{ inputs.replace-next-public-key }}
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
         run: |
@@ -172,9 +180,25 @@ jobs:
               ;;
 
             make-next)
+              state="$(keys)"
               slot="$(next_slot)"
               [ -n "${slot}" ] || fail "GET /issuer-key does not name the current slot."
+              existing="$(jq -r '.next.public_key // empty' <<< "${state}")"
+              if [ -n "${existing}" ]; then
+                given="$(printf '%s' "${REPLACE_NEXT_PUBLIC_KEY}" | awk '{ print $1 " " $2 }')"
+                [ "${given}" = "${existing}" ] \
+                  || fail "There is a next key already: promote it, or name it in replace-next-public-key."
+              fi
               next="$(make_key "${slot}")"
+              if [ -n "${existing}" ]; then
+                show "The discarded next key (slot ${slot})" "${existing}"
+                {
+                  echo "**This key is discarded and will never sign.** A release of inka that"
+                  echo "ships it in \`crate/inka-core/issuer-keys\` ships a key that will never be"
+                  echo "used; it may be removed from the file."
+                  echo
+                } >> "${GITHUB_STEP_SUMMARY}"
+              fi
               show "The new next key (slot ${slot}), which signs nothing yet" "${next}"
               {
                 echo "Add the line to \`crate/inka-core/issuer-keys\` by a pull request,"
