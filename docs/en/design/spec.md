@@ -78,9 +78,11 @@ itself accepts any layout.
   `{$instrument.diameter_cm}`); everything else is literal. The `.` is a path
   separator inside `{$...}` only and is unrelated to the `::` of namespaces.
 - Property order is free; duplicate properties are an error.
-- Tags are free vocabulary; `check` says nothing about them (typo detection
-  belongs to policy selectors: a selector naming a tag no node carries warns;
-  see [Policy language](policy-language.md)).
+- Tags are free vocabulary; `check` says nothing about their names (typo
+  detection belongs to policy selectors: a selector naming a tag no node
+  carries warns; see [Policy language](policy-language.md)). In format 3 a tag
+  written twice on one block is an error, at the second occurrence (see
+  [Hashing (v3)](#hashing-v3)); format 2 accepts it.
 - Namespaces: `::` separator, assigned by directory under `argument/`
   (`argument/power/x.inka` → `power::<id>`, `argument/power/eps/y.inka` →
   `power::eps::<id>`); root-level files are unnamespaced; the name of a
@@ -474,6 +476,9 @@ the items it refers to added.
 - Rules of a policy select nodes by tag, so the tags of a node decide what it
   needs. Outside the hash, a tag could be removed while every acceptance stays.
 - Tag canonical form: the tag names without `#`, sorted bytewise, as a list.
+  A policy reads the tags of a node as a set, so a tag written twice on one
+  block is a `check` error, at the second occurrence, and the list never
+  holds a name twice.
 - References. A `{@id}` in a description, or in the body of an item, expands
   to the display name of the item before normalization, as `{$var}` does, so
   the hash never sees a reference. References are found in the text as
@@ -636,7 +641,11 @@ Format 3 uses the record v3. It is the record v2, with these differences.
 - Stored local views. A stored local view of format 3 also holds the tags and
   the item table and positions of the node — for a figure, the digest of its
   image, not the image — so the hash recomputed from the file still equals its
-  name.
+  name. The tags are under the key `tags`, in their canonical form: the names
+  without `#`, sorted bytewise. The key is there on every stored view of the
+  hash v3, as `[]` when the node has no tags, and on no stored view of the
+  hash v2: its presence is what says the view is of the layout v3. The keys of
+  the item table and positions sit beside it.
 - Stored versions. Writing a record on a part also writes the canonical text of
   the version it accepts to `records/policies/<hash in hex>.inkapolicy`, so
   the hash recomputed from a file equals its name. The directory is add-only.

@@ -31,6 +31,7 @@ pub mod sign_again;
 pub mod signed;
 pub mod source;
 pub mod storage;
+pub mod tags;
 pub mod values;
 pub mod view;
 pub mod wire;

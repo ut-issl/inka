@@ -36,6 +36,7 @@ use crate::deadline;
 use crate::interpolate::RenderedDescription;
 use crate::project::Project;
 use crate::source::{Diagnostics, Error, Warning};
+use crate::tags;
 
 /// Identity of a node in the argument graph.
 ///
@@ -763,7 +764,8 @@ fn reach(graph: &DiGraph<&Block<RenderedDescription>, EdgeKind>) -> Vec<Reached>
 /// ids, duplicate or undefined references) and shape problems (a missing
 /// objective, cycles, a node on both sides, unreachable nodes) come back as
 /// one [`Diagnostics`] either way, together with every `until:` naming a
-/// phase the manifest does not declare and every warning the sources raised
+/// phase the manifest does not declare, every tag a block of format 3 writes
+/// twice, and every warning the sources raised
 /// when they were read. A project with no blocks has no objective, so an empty
 /// argument is rejected here too.
 #[must_use]
@@ -775,6 +777,10 @@ pub fn check(project: &Project) -> Diagnostics {
     errors.extend(deadline::check(
         &project.blocks,
         &project.manifest.phases,
+        project.manifest.project.format,
+    ));
+    errors.extend(tags::check(
+        &project.blocks,
         project.manifest.project.format,
     ));
     // Sides are those of an argument that has them: one whose graph builds

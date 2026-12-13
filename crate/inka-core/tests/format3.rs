@@ -278,3 +278,20 @@ fn check_says_that_format_3_is_experimental() {
         "{warnings:?}"
     );
 }
+
+#[test]
+fn check_reports_a_tag_written_twice_on_one_block() {
+    // Arrange
+    let leaf = "fiat leaf #eps #eps {\n    ```\n    the leaf\n    ```\n}\n\n".to_owned();
+    let project = format_3(&[root_with("leaf"), leaf], None);
+
+    // Act
+    let loaded = load_project(project.dir.path())
+        .result
+        .expect("the project loads");
+    let errors = graph::check(&loaded).errors;
+
+    // Assert
+    let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
+    assert_eq!(messages, ["duplicate tag `#eps`"]);
+}
