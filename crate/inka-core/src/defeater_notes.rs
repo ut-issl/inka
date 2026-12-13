@@ -202,6 +202,40 @@ mod tests {
     }
 
     #[test]
+    fn a_defeater_left_in_a_namespace_is_named_by_its_full_id() {
+        // Arrange: a defeater raised on `power::leaf`, whose source was left
+        // as the write made it.
+        let project = Path::new("/tmp/project");
+        let store = project.join("records");
+        let error = DecideError::Store(StoreError::WriteLeft {
+            path: project.join("argument/power/a.inka"),
+            source: std::io::Error::other("the disk is full"),
+            left: vec![project.join("argument/power/a.inka")],
+            changed: Vec::new(),
+            unread: Vec::new(),
+        });
+        let raise = Raise {
+            on: "power::leaf".to_owned(),
+            id: "doubt".to_owned(),
+            description: "text".to_owned(),
+            until: None,
+            from_hold: None,
+        };
+
+        // Act
+        let note = left_by(&error, &raise, &store, project, "carol").expect("something was left");
+
+        // Assert: the note and the command that holds the defeater name it
+        // in its namespace, as `inka review` takes it.
+        assert!(note.contains("the defeater `power::doubt` in it"), "{note}");
+        assert!(
+            note.contains("inka review --path /tmp/project --as carol power::doubt --hold"),
+            "{note}"
+        );
+        assert!(!note.contains("`doubt`"), "{note}");
+    }
+
+    #[test]
     fn a_comment_that_names_a_value_is_not_the_text_of_a_defeater() {
         assert_eq!(comment_not_text("the mass is too high"), None);
         assert!(

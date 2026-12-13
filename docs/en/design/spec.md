@@ -80,8 +80,10 @@ itself accepts any layout.
   (`argument/power/x.inka` → `power::<id>`, `argument/power/eps/y.inka` →
   `power::eps::<id>`); root-level files are unnamespaced; the name of a
   directory under `argument/` must be an identifier; `::` cannot be written
-  inside an ID. A reference without `::` names a block of its own namespace
-  only; a reference with `::` is the full name from the root, and a block at
+  inside an ID. A directory or an argument file that is reached twice through
+  links is refused, since a write through one would change the other. A
+  reference without `::` names a block of its own namespace only; a reference
+  with `::` is the full name from the root, and a block at
   the root is written `::x` from inside a namespace. A finding about a
   reference names it by its full name. Policy selectors use the same notation
   (`power::*`); `veriq:` references keep Python's dotted `module.function`
