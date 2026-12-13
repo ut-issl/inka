@@ -175,11 +175,13 @@ They are changed by the workflow `issuer-keys.yaml`, started by hand on `main`, 
 
 Its operations are:
 
-- `setup`: the first setup. It makes a key in each slot, names `a` current, and makes `ACCOUNT_HMAC_KEY`. It is
-  refused once the Worker has any of them.
+- `setup`: the first setup. It makes a key in each slot, makes `ACCOUNT_HMAC_KEY`, and names `a` current, in that
+  order. It is refused once the Worker has `ISSUER_KEY_SLOT` or `ACCOUNT_HMAC_KEY`, and when the Worker's secrets
+  cannot be listed. Until `ISSUER_KEY_SLOT` is set nothing is signed, so a setup that stopped before it can run
+  again.
 - `make-next`: makes a new next key in the slot that is not current, without touching the current key. It is
   refused when the Worker has a next key already, unless `replace-next-public-key` names that key; the key is then
-  discarded, and the summary says so.
+  replaced, and the summary says so.
 - `promote`: makes the next key current. It is refused unless the key given as `next-public-key` is the Worker's next
   key and the latest release of inka ships it in `crate/inka-core/issuer-keys`.
 - `emergency`: makes a new key in the slot that is not current and makes it current at once.
@@ -207,9 +209,14 @@ followed by one that trusts the new key before the issuer signs with it:
    nothing. To make a new next key, run `make-next` with `replace-next-public-key` set to that old key, as
    `GET /issuer-key` shows it: `make-next` does not overwrite a next key that is not named.
 
-A next key that has not been promoted is discarded only by naming it to `make-next` in `replace-next-public-key`.
-The summary then says that it is discarded and will never sign: a release that ships it in `issuer-keys` ships a key
-that will never be used, and it may be removed from the file.
+A key that was ever current stays in `crate/inka-core/issuer-keys` for good: records certified under it must keep
+verifying, and inka trusts only the keys of that file. The key that `make-next` replaces in step 6 is such a key.
+Only a next key that was never promoted may be removed from the file, when `make-next` replaces it before any
+`promote`: it never signed, and a release that shipped it shipped a key that will never be used.
+
+Every step that makes a key makes it, writes its public key and puts it into the Worker before anything else; if
+one of them fails, the run fails and nothing else changes. `promote` and `emergency` change `ISSUER_KEY_SLOT` only
+after all of that has succeeded.
 
 On the first setup, `setup` makes both slots at once: add both public keys to `issuer-keys` and release inka before
 any certificate is relied on. Since that release ships the next key too, the first replacement can start at step 4.
@@ -220,8 +227,9 @@ any certificate is relied on. Since that release ships the next key too, the fir
    more.
 2. Add the new public key to `crate/inka-core/issuer-keys` by a pull request and release inka at once. Until people
    update, their inka does not trust the certificates the issuer gives.
-3. Decide, in an issue, what to do with the old key: certificates the issuer logged were issued by the issuer, and a
-   certificate under the old key that is not in the public log was not.
+3. Keep the old key in `issuer-keys`, so that records certified under it still verify. Decide, in an issue, what to
+   do about certificates under it: those the issuer logged were issued by the issuer, and one under the old key that
+   is not in the public log was not.
 
 ## Deploying
 

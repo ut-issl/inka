@@ -12,11 +12,13 @@
 # slot holds the next key, which signs nothing until it is promoted.
 #
 # * `setup`: the first setup. Makes a key in each slot, names `a` current,
-#   and makes ACCOUNT_HMAC_KEY. Refused once the Worker has any of them.
+#   and makes ACCOUNT_HMAC_KEY. Refused once the Worker has
+#   ISSUER_KEY_SLOT or ACCOUNT_HMAC_KEY, or when its secrets cannot be listed.
 # * `make-next`: makes a new next key in the slot that is not current,
 #   without touching the current key, and prints its public key. Refused
 #   when the Worker has a next key already, unless
-#   `replace-next-public-key` names that key: it is then discarded.
+#   `replace-next-public-key` names that key: it is then replaced. A key
+#   that was ever current stays in crate/inka-core/issuer-keys.
 # * `promote`: makes the next key current. Only after a release of inka
 #   ships its public key: the run checks that the latest release's
 #   crate/inka-core/issuer-keys has it, and that it is the key given in
@@ -98,6 +100,8 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           set -euo pipefail
+          # A command substitution stops at a failure too, as the script does.
+          shopt -s inherit_errexit
 
           fail() {
             echo "::error title=Issuer keys::$1"
@@ -110,24 +114,23 @@ jobs:
             npx --yes "${WRANGLER}" secret put "$1" --name "${WORKER}" >&2
           }
 
-          # The names of the Worker's secrets.
-          secret_names() {
-            npx --yes "${WRANGLER}" secret list --name "${WORKER}" --format json | jq -r '.[].name'
-          }
-
-          # Makes an issuer key in the slot $1 (a or b), and prints its public
-          # key. The private key lives in a shell variable only: PKCS #8 PEM
-          # on openssl's standard output, which the Worker reads.
+          # Makes an issuer key, puts it into the slot $1 (a or b), and prints
+          # its public key. It fails, and prints nothing, unless the key was
+          # made, its public key written, and the key put into the Worker. The
+          # private key lives in a shell variable only: PKCS #8 PEM on
+          # openssl's standard output, which the Worker reads.
           make_key() {
             local key blob
-            key="$(openssl genpkey -algorithm ed25519)"
-            printf '%s\n' "${key}" | put "ISSUER_KEY_${1^^}"
+            key="$(openssl genpkey -algorithm ed25519)" || return 1
+            [ -n "${key}" ] || return 1
             # The OpenSSH public key: the string "ssh-ed25519" and the 32
-            # bytes of the key, each after its length, in base64.
+            # bytes of the key, each after its length (51 bytes), in base64.
             blob="$( {
               printf '\000\000\000\013ssh-ed25519\000\000\000\040'
               printf '%s\n' "${key}" | openssl pkey -pubout -outform DER | tail -c 32
-            } | base64 -w0)"
+            } | base64 -w0)" || return 1
+            [ "${#blob}" -eq 68 ] || return 1
+            printf '%s\n' "${key}" | put "ISSUER_KEY_${1^^}" || return 1
             unset key
             printf 'ssh-ed25519 %s\n' "${blob}"
           }
@@ -151,9 +154,9 @@ jobs:
             curl --fail --silent --show-error --retry 3 "${ISSUER}/issuer-key"
           }
 
-          # The slot that is not the current one, as GET /issuer-key says.
-          next_slot() {
-            case "$(keys | jq -r '.current.slot')" in
+          # The slot that is not the current one in the keys $1.
+          other_slot() {
+            case "$(jq -r '.current.slot' <<< "$1")" in
               a) echo b ;;
               b) echo a ;;
             esac
@@ -164,13 +167,23 @@ jobs:
 
           case "${OPERATION}" in
             setup)
-              if secret_names | grep -qxE 'ISSUER_KEY_SLOT|ISSUER_KEY_A|ISSUER_KEY_B|ACCOUNT_HMAC_KEY'; then
+              # The listing must succeed: a failed one is not "no secrets".
+              listing="$(npx --yes "${WRANGLER}" secret list --name "${WORKER}" --format json)" \
+                || fail "The Worker's secrets could not be listed; nothing was changed."
+              names="$(jq -r '.[].name' <<< "${listing}")" \
+                || fail "The Worker's secrets could not be read; nothing was changed."
+              # Certificates need ISSUER_KEY_SLOT, so while it is unset, no key
+              # has signed and no account has been transformed: a setup that
+              # stopped before it may run again.
+              if grep -qxE 'ISSUER_KEY_SLOT|ACCOUNT_HMAC_KEY' <<< "${names}"; then
                 fail "The Worker has issuer secrets already; setup is for the first time only."
               fi
-              current="$(make_key a)"
-              next="$(make_key b)"
-              printf 'a' | put ISSUER_KEY_SLOT
-              openssl rand -base64 32 | put ACCOUNT_HMAC_KEY
+              current="$(make_key a)" || fail "The key of slot a could not be made; run setup again."
+              next="$(make_key b)" || fail "The key of slot b could not be made; run setup again."
+              openssl rand -base64 32 | put ACCOUNT_HMAC_KEY \
+                || fail "ACCOUNT_HMAC_KEY could not be put; run setup again."
+              printf 'a' | put ISSUER_KEY_SLOT \
+                || fail "ISSUER_KEY_SLOT could not be put. Delete ACCOUNT_HMAC_KEY with wrangler, then run setup again."
               show "The current key (slot a), which signs from now on" "${current}"
               show "The next key (slot b)" "${next}"
               {
@@ -180,8 +193,8 @@ jobs:
               ;;
 
             make-next)
-              state="$(keys)"
-              slot="$(next_slot)"
+              state="$(keys)" || fail "GET /issuer-key failed."
+              slot="$(other_slot "${state}")"
               [ -n "${slot}" ] || fail "GET /issuer-key does not name the current slot."
               existing="$(jq -r '.next.public_key // empty' <<< "${state}")"
               if [ -n "${existing}" ]; then
@@ -189,13 +202,15 @@ jobs:
                 [ "${given}" = "${existing}" ] \
                   || fail "There is a next key already: promote it, or name it in replace-next-public-key."
               fi
-              next="$(make_key "${slot}")"
+              next="$(make_key "${slot}")" || fail "The next key could not be made; nothing signs differently."
               if [ -n "${existing}" ]; then
-                show "The discarded next key (slot ${slot})" "${existing}"
+                show "The replaced next key (slot ${slot})" "${existing}"
                 {
-                  echo "**This key is discarded and will never sign.** A release of inka that"
-                  echo "ships it in \`crate/inka-core/issuer-keys\` ships a key that will never be"
-                  echo "used; it may be removed from the file."
+                  echo "**This key signs nothing from now on.** If it was ever the current key — after"
+                  echo "a \`promote\`, the key it replaced is the next key — keep its line in"
+                  echo "\`crate/inka-core/issuer-keys\`: records certified under it must keep verifying."
+                  echo "Only a next key that was never promoted may be removed from the file; a release"
+                  echo "that ships such a key ships a key that will never be used."
                   echo
                 } >> "${GITHUB_STEP_SUMMARY}"
               fi
@@ -207,33 +222,39 @@ jobs:
               ;;
 
             promote)
-              given="$(printf '%s' "${NEXT_PUBLIC_KEY}" | awk '{ print $1 " " $2 }')"
               [ -n "${NEXT_PUBLIC_KEY}" ] || fail "Give the next key's public key in next-public-key."
-              state="$(keys)"
+              given="$(printf '%s' "${NEXT_PUBLIC_KEY}" | awk '{ print $1 " " $2 }')"
+              state="$(keys)" || fail "GET /issuer-key failed."
               slot="$(jq -r '.next.slot // empty' <<< "${state}")"
               next="$(jq -r '.next.public_key // empty' <<< "${state}")"
               [ -n "${slot}" ] || fail "The Worker has no next key; make one with make-next."
               [ "${next}" = "${given}" ] || fail "The Worker's next key is not the key given."
-              tag="$(gh release view --repo "${REPOSITORY}" --json tagName --jq .tagName)"
+              tag="$(gh release view --repo "${REPOSITORY}" --json tagName --jq .tagName)" \
+                || fail "The latest release could not be read."
               shipped="$(gh api "repos/${REPOSITORY}/contents/crate/inka-core/issuer-keys?ref=${tag}" \
-                --jq .content | base64 -d)"
+                --jq .content | base64 -d)" || fail "The issuer keys of ${tag} could not be read."
               grep -qxF "${next}" <<< "$(awk '!/^#/ && NF { print $1 " " $2 }' <<< "${shipped}")" \
                 || fail "The latest release, ${tag}, does not ship the next key yet."
-              printf '%s' "${slot}" | put ISSUER_KEY_SLOT
+              printf '%s' "${slot}" | put ISSUER_KEY_SLOT || fail "ISSUER_KEY_SLOT could not be put."
               show "The key now current (slot ${slot}), shipped since ${tag}" "${next}"
               echo "Make a new next key with \`make-next\` when it is time." >> "${GITHUB_STEP_SUMMARY}"
               ;;
 
             emergency)
-              slot="$(next_slot)"
+              state="$(keys)" || fail "GET /issuer-key failed."
+              slot="$(other_slot "${state}")"
               [ -n "${slot}" ] || fail "GET /issuer-key does not name the current slot."
-              current="$(make_key "${slot}")"
-              printf '%s' "${slot}" | put ISSUER_KEY_SLOT
+              # The slot is switched only once the new key is in it.
+              current="$(make_key "${slot}")" \
+                || fail "The new key could not be made; the current key still signs."
+              printf '%s' "${slot}" | put ISSUER_KEY_SLOT \
+                || fail "ISSUER_KEY_SLOT could not be put; the current key still signs."
               show "The new current key (slot ${slot}), made and promoted at once" "${current}"
               {
                 echo "**Until a release of inka ships this key, inka does not trust the"
                 echo "certificates the issuer gives.** Add the line to"
-                echo "\`crate/inka-core/issuer-keys\` by a pull request and release inka now."
+                echo "\`crate/inka-core/issuer-keys\` by a pull request and release inka now. Keep the"
+                echo "line of the key it replaced: records certified under it must keep verifying."
               } >> "${GITHUB_STEP_SUMMARY}"
               ;;
 
