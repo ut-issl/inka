@@ -8,6 +8,7 @@ mod export;
 mod fmt;
 mod init;
 mod load;
+mod policy;
 mod render;
 mod review;
 mod serve;
@@ -19,7 +20,7 @@ use std::process::ExitCode;
 use clap::Parser;
 
 use crate::check::Outcome;
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, PolicyCommand};
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
@@ -121,6 +122,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             out.flush()?;
             Ok(outcome)
         }
+        Command::Policy { command } => run_policy(command, color_choice, no_color),
         Command::Export { path } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let mut out = io::BufWriter::new(io::stdout().lock());
@@ -347,4 +349,23 @@ fn run_init(path: &std::path::Path, options: &init::Options, color: bool) -> io:
     err.flush()?;
     out.flush()?;
     Ok(outcome)
+}
+
+/// Runs an `inka policy` subcommand.
+fn run_policy(
+    command: PolicyCommand,
+    color_choice: cli::ColorChoice,
+    no_color: bool,
+) -> io::Result<Outcome> {
+    let color = color_choice.resolve(no_color, io::stderr().is_terminal());
+    match command {
+        PolicyCommand::Canon { file, hashes } => {
+            let mut out = io::BufWriter::new(io::stdout().lock());
+            let mut err = io::BufWriter::new(io::stderr().lock());
+            let outcome = policy::canon(&file, hashes, &mut out, &mut err, color)?;
+            err.flush()?;
+            out.flush()?;
+            Ok(outcome)
+        }
+    }
 }
