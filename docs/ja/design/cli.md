@@ -203,8 +203,11 @@
 - ログインから 90 日以上経っているとき (証明書の `logged-in` の日による。または発行者がそう答えたとき) は
   更新せず、証明書の期限が切れるまで、そのようなセッションのたびに警告する:
   `` warning: the login of the certificate on this device is 90 days old or more, so it is not renewed, and
-  it expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``。発行者がログインの日を書く前に出した、
-  その日を持たない証明書も同じに扱う。
+  it expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``。
+- ログインがいつだったかを示さない証明書 (発行者がその日を書く前に出したもの) も更新せず、期限が切れるまで、
+  そのようなセッションのたびにそう示す:
+  `` warning: the certificate on this device does not say when you logged in, so it is not renewed, and it
+  expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``。
 - 期限が切れた証明書は更新しない。使えない証明書であり ([署名](#署名))、`inka auth` で新しいものを得る。有効な
   証明書があれば、ネットワークがなくても署名はいつもどおりできる。署名にネットワークは要らない。
 

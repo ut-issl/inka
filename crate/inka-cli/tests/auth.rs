@@ -777,6 +777,36 @@ fn a_login_90_days_old_is_not_renewed_and_auth_is_asked_for() {
 }
 
 #[test]
+fn a_certificate_that_does_not_say_when_the_login_was_is_not_renewed_and_says_so() {
+    let stand = Stand::start();
+    let project = project();
+    for logged_in in [None, Some("13 December 2026")] {
+        let config = device(now() + 3 * DAY, logged_in);
+        let review = on(&stand, config.path())
+            .args(["review", "--path"])
+            .arg(project.path())
+            .args(["leaf", "--accept"])
+            .assert()
+            .success();
+        let stderr = String::from_utf8(review.get_output().stderr.clone()).expect("UTF-8");
+        assert!(
+            stderr.starts_with(
+                "warning: the certificate on this device does not say when you logged in, so it \
+                 is not renewed, and it expires at "
+            ),
+            "{stderr}"
+        );
+        assert!(
+            stderr.ends_with("; run `inka auth` to log in again\n"),
+            "{stderr}"
+        );
+        assert!(!stderr.contains("90 days"), "{stderr}");
+        std::fs::remove_dir_all(project.path().join("records")).expect("the records go");
+    }
+    assert_eq!(stand.paths(), Vec::<String>::new());
+}
+
+#[test]
 fn when_the_issuer_says_the_login_is_too_old_auth_is_asked_for() {
     let stand = Stand::start();
     stand.state.lock().expect("the state").renewal_refused = Some((

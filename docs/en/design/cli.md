@@ -208,8 +208,11 @@ read the device's certificate, once fewer than 7 days of the certificate are lef
 - When the login is 90 days old or more — by the certificate's `logged-in` day, or as the issuer answers — it
   is not renewed, and every such session warns until the certificate expires:
   `` warning: the login of the certificate on this device is 90 days old or more, so it is not renewed, and
-  it expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``. A certificate without the day of
-  its login, as the issuer gave before it wrote one, is treated so too.
+  it expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``.
+- A certificate that does not say when the login was — as the issuer gave before it wrote the day — is not
+  renewed either, and every such session says so until it expires:
+  `` warning: the certificate on this device does not say when you logged in, so it is not renewed, and it
+  expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``.
 - An expired certificate is not renewed: it cannot be used ([Signing](#signing)), and `inka auth` gets a new
   one. With a valid certificate and no network, signing works as ever: it needs no network.
 

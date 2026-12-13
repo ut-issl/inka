@@ -645,6 +645,9 @@ enum Renewal {
     Renewed(Box<Device>),
     /// The login is too old: only `inka auth` gets a new certificate.
     LoginTooOld,
+    /// The certificate does not say when the login was, so the issuer does
+    /// not renew it: only `inka auth` gets a new certificate.
+    NoLoginDay,
     /// It failed, as said.
     Failed(String),
 }
@@ -655,7 +658,8 @@ enum Renewal {
 /// renewed one is written and used.
 ///
 /// Nothing is asked when the certificate's login is [`LOGIN_DAYS`] days old
-/// or more; it says to run `inka auth` again. A renewal that fails, offline
+/// or more, or when the certificate does not say when it was; each is said,
+/// with that `inka auth` gets a new one. A renewal that fails, offline
 /// say, is passed over in silence and the certificate on the device used,
 /// unless fewer than [`WARN_WITHIN_SECONDS`] are left; then it is warned of.
 /// Warnings go to `warnings`.
@@ -675,13 +679,13 @@ pub fn renew_if_due(
         return found;
     }
     let expires = instant(valid_before);
-    let renewal = if login_too_old(device, now) {
-        Renewal::LoginTooOld
-    } else {
-        match endpoints {
+    let renewal = match device.logged_in().and_then(day_start) {
+        None => Renewal::NoLoginDay,
+        Some(start) if now >= start.saturating_add(LOGIN_DAYS * 86_400) => Renewal::LoginTooOld,
+        Some(_) => match endpoints {
             Ok(endpoints) => renew(dir, device, &endpoints, now),
             Err(why) => Renewal::Failed(why),
-        }
+        },
     };
     match renewal {
         Renewal::Renewed(device) => Found::Valid(device),
@@ -690,6 +694,13 @@ pub fn renew_if_due(
                 "warning: the login of the certificate on this device is {LOGIN_DAYS} days old \
                  or more, so it is not renewed, and it expires at {expires}; run `inka auth` to \
                  log in again"
+            ));
+            found
+        }
+        Renewal::NoLoginDay => {
+            warnings.push(format!(
+                "warning: the certificate on this device does not say when you logged in, so it \
+                 is not renewed, and it expires at {expires}; run `inka auth` to log in again"
             ));
             found
         }
@@ -703,16 +714,6 @@ pub fn renew_if_due(
             found
         }
     }
-}
-
-/// Whether the issuer would refuse to renew `device`'s certificate at `now`
-/// for its login: one without a day of login, or with a day [`LOGIN_DAYS`]
-/// days or more before `now`.
-fn login_too_old(device: &Device, now: u64) -> bool {
-    device
-        .logged_in()
-        .and_then(day_start)
-        .is_none_or(|start| now >= start.saturating_add(LOGIN_DAYS * 86_400))
 }
 
 /// The Unix time of the start of the UTC day `day`, an RFC 3339
