@@ -2138,7 +2138,10 @@ impl Sandbox {
                 tags: written.tags().to_vec(),
                 approver: approver.to_owned(),
                 timestamp: timestamp.parse().expect("a timestamp"),
-                phase: written.phase().to_owned(),
+                phase: written
+                    .phase()
+                    .expect("a record v2 names its phase")
+                    .to_owned(),
                 until: written.until().map(str::to_owned),
                 policy_hash: written.policy_hash().map(str::to_owned),
                 frontend: written.frontend(),

@@ -11,7 +11,7 @@ use inka_core::identity::{Device, Issuers, Provider, Signer, test_issuer};
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record, RecordId};
 use inka_core::recording::Refusal;
-use inka_core::records::{self, Records};
+use inka_core::records;
 use inka_core::review::{self, DecideError, Expected, Operation, Reviewer};
 use inka_core::sign_again::NotOffered;
 use inka_core::storage::{EntryKind, InMemory, ReadText};
@@ -89,6 +89,7 @@ fn apply(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
+        policy: argument.policy.as_ref(),
         frontend: Frontend::Review,
         issuers: Issuers::shipped(),
         device,
@@ -101,9 +102,7 @@ fn apply(
         operation,
         instant(second),
     )
-    .map(|written| match written {
-        Records::V2(written) => written,
-    });
+    .map(inka_core::records::Records::into_nodes);
     for (path, content) in everything(&reading) {
         storage.put(path, content);
     }

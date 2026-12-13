@@ -1418,7 +1418,10 @@ mod tests {
             tags: written.tags().to_vec(),
             approver: "carol".to_owned(),
             timestamp: written.timestamp().clone(),
-            phase: written.phase().to_owned(),
+            phase: written
+                .phase()
+                .expect("a record v2 names its phase")
+                .to_owned(),
             until: None,
             policy_hash: None,
             frontend: written.frontend(),
@@ -1562,6 +1565,7 @@ mod tests {
                 records_dir: &store,
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
+                policy: argument.policy.as_ref(),
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
                 issuers: inka_core::identity::Issuers::shipped(),
                 device: None,
@@ -1649,6 +1653,7 @@ mod tests {
                 records_dir: &store,
                 approver: "bob",
                 phase: &argument.manifest.phases.current,
+                policy: argument.policy.as_ref(),
                 frontend: inka_core::record::v2::Frontend::ReviewArgs,
                 issuers: inka_core::identity::Issuers::shipped(),
                 device: None,
@@ -1663,7 +1668,7 @@ mod tests {
             crate::review::now(),
         )
         .expect("a hold");
-        let inka_core::records::Records::V2(written) = written;
+        let written = written.into_nodes();
         let hold = written[0].id();
         let hash = written[0].view_hash().to_string();
         let hex = hash.rsplit(':').next().expect("a digest");
@@ -1717,6 +1722,7 @@ mod tests {
             records_dir: &store,
             approver: "bob",
             phase: &argument.manifest.phases.current,
+            policy: argument.policy.as_ref(),
             frontend: inka_core::record::v2::Frontend::ReviewArgs,
             issuers: inka_core::identity::Issuers::shipped(),
             device: None,

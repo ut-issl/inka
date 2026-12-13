@@ -6,6 +6,7 @@ use std::path::PathBuf;
 
 use inka_core::argument::{Argument, load_argument};
 use inka_core::eval::{BlameReason, Evaluation, HoldStanding, evaluate};
+use inka_core::manifest::Format;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Record, RecordFields};
 use inka_core::recording::{self, Operation};
@@ -174,6 +175,7 @@ impl Project {
             records_dir: &store,
             approver,
             phase: &argument.manifest.phases.current,
+            policy: argument.policy.as_ref(),
             frontend: Frontend::Review,
             issuers: inka_core::identity::Issuers::shipped(),
             device,
@@ -255,9 +257,17 @@ impl Project {
         record
     }
 
+    /// The records on nodes, in the version the project's format reads.
     pub fn records(&self) -> Vec<Record> {
-        records::load_dir(&self.store(), inka_core::identity::Issuers::shipped())
-            .expect("the store loads")
+        let format = load_argument(self.dir.path())
+            .map_or_else(|_| Format::V2, |argument| argument.view.format);
+        records::load(
+            &self.store(),
+            format,
+            inka_core::identity::Issuers::shipped(),
+        )
+        .expect("the store loads")
+        .into_nodes()
     }
 
     pub fn evaluate(&self) -> Evaluation {

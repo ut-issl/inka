@@ -27,7 +27,7 @@ use inka_core::lines::{LineChange, LineDifference};
 use inka_core::manifest::Format;
 use inka_core::record::v2::{Frontend, Label, Record, RecordId};
 use inka_core::recording::Refusal;
-use inka_core::records::{self, Records};
+use inka_core::records;
 use inka_core::review::{
     self as core_review, BlockedReason, DecideError, Expected, Operation, Reviewer,
 };
@@ -362,6 +362,7 @@ pub fn register(
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
+        policy: argument.policy.as_ref(),
         frontend,
         issuers: inka_core::identity::Issuers::shipped(),
         device,
@@ -382,7 +383,7 @@ pub fn register(
             timestamp.clone(),
         )
         .map_err(|error| error.to_string())?;
-        let Records::V2(written) = written;
+        let written = written.into_nodes();
         Ok(written
             .iter()
             .map(|record| {
@@ -450,7 +451,8 @@ pub fn uncovered(project_dir: &Path) -> Result<Vec<Uncovered>, String> {
     let format = argument.view.format;
     let store = records::store_dir(project_dir, format);
     match records::load(&store, format, inka_core::identity::Issuers::shipped()) {
-        Ok(Records::V2(recorded)) => {
+        Ok(recorded) => {
+            let recorded = recorded.into_nodes();
             Ok(
                 core_review::uncovered(&argument.view, &argument.evidence, &recorded)
                     .into_iter()
@@ -516,10 +518,10 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
         format,
         inka_core::identity::Issuers::shipped(),
     ) {
-        Ok(Records::V2(recorded)) => Ok(core_review::unregistered(
+        Ok(recorded) => Ok(core_review::unregistered(
             &argument.view,
             &argument.evidence,
-            &recorded,
+            recorded.on_nodes(),
         )),
         Err(error) => Err(error.to_string()),
     }
@@ -895,7 +897,8 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 timestamp,
             );
             match outcome {
-                Ok(Records::V2(records)) => {
+                Ok(records) => {
+                    let records = records.into_nodes();
                     let screen = self.screen();
                     for record in &records {
                         writeln!(self.out, "{}", line_v2(record, screen))?;
@@ -1139,7 +1142,8 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             timestamp,
         );
         match outcome {
-            Ok(Records::V2(records)) => {
+            Ok(records) => {
+                let records = records.into_nodes();
                 let screen = self.screen();
                 let attacked = self
                     .reading

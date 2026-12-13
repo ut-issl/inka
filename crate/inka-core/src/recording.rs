@@ -1,5 +1,8 @@
-//! What may be recorded, and when: the rules for a project of format 2, in
-//! the one place every front end records through.
+//! What may be recorded, and when: the rules every front end records
+//! through, in the one place they are applied. A project of format 2 writes
+//! the record v2, and one of format 3 the record v3, which on a node names
+//! the version of the policy in the file; a record on a part of the policy
+//! is written by [`apply_on_part`].
 //!
 //! [`apply`] takes an [`Operation`] and either writes the records it stands
 //! for or refuses it with a [`Refusal`] that says what is missing. Nothing
@@ -39,8 +42,11 @@ use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::ViewHash;
+use crate::identity::Unsigned;
 use crate::judge::Judge;
+use crate::manifest::Format;
 use crate::record::v2::{Label, Record, RecordFields, RecordId};
+use crate::record::v3::{NodeFields, Part, PartFields, PartRecord};
 use crate::record::{Target, Timestamp};
 use crate::records;
 use crate::review::{DecideError, Reviewer, ancestors_of, current_local};
@@ -347,9 +353,10 @@ pub(crate) fn raise<S: Storage>(
     let view = &argument.view;
     let store = reviewer.records_dir;
     // As in `apply`: the store is read into the state, which is then held.
-    records::load_dir_to_record_with(store, reviewer.storage, reviewer.issuers)?;
+    records::load_to_record_with(store, view.format, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
-    let existing = records::load_dir_to_record_with(store, storage, reviewer.issuers)?;
+    let existing =
+        records::load_to_record_with(store, view.format, storage, reviewer.issuers)?.into_nodes();
 
     if let Some(from) = raise.from_hold {
         in_force_on_the_node(&existing, argument, from, &raise.on)?;
@@ -1010,33 +1017,56 @@ impl<S> State<'_, S> {
     /// first. Appending it would succeed and mean nothing, so it is refused,
     /// whatever its label.
     fn candidate(&self, said: Said) -> Result<Record, DecideError> {
-        if self.reviewer.phase.is_empty() {
-            return Err(DecideError::NoPhase);
-        }
-        let fields = RecordFields {
-            target: said.target,
-            view_hash: said.view_hash,
-            side: said.side,
-            label: said.label,
-            comment: said.comment,
-            re: said.re,
-            ancestors: said.ancestors,
-            tags: said.tags,
-            approver: self.reviewer.approver.to_owned(),
-            timestamp: self.timestamp.clone(),
-            phase: self.reviewer.phase.to_owned(),
-            until: None,
-            policy_hash: None,
-            frontend: self.reviewer.frontend,
-            signature: None,
-        };
-        // Every record a reviewer writes is built here, so every one is
-        // signed when the reviewer has a device to sign with; and checked
-        // as it will be read, so a record that would not load is never
-        // written.
-        let record = match self.reviewer.device {
-            None => Record::new(fields)?,
-            Some(device) => device.sign(fields)?.verified(self.reviewer.issuers)?,
+        // Every record a reviewer writes is built here, in the layout of the
+        // project's format, so every one is signed when the reviewer has a
+        // device to sign with; and checked as it will be read, so a record
+        // that would not load is never written.
+        let record = match self.view.format {
+            Format::V2 => built(
+                self.reviewer,
+                RecordFields {
+                    target: said.target,
+                    view_hash: said.view_hash,
+                    side: said.side,
+                    label: said.label,
+                    comment: said.comment,
+                    re: said.re,
+                    ancestors: said.ancestors,
+                    tags: said.tags,
+                    approver: self.reviewer.approver.to_owned(),
+                    timestamp: self.timestamp.clone(),
+                    phase: self.reviewer.phase.to_owned(),
+                    until: None,
+                    policy_hash: None,
+                    frontend: self.reviewer.frontend,
+                    signature: None,
+                },
+            )?,
+            // A record v3 on a node names the version of the policy in the
+            // file, and no phase in a project without phases.
+            Format::V3 => built(
+                self.reviewer,
+                NodeFields {
+                    target: said.target,
+                    view_hash: said.view_hash,
+                    side: said.side,
+                    label: said.label,
+                    comment: said.comment,
+                    re: said.re,
+                    ancestors: said.ancestors,
+                    tags: said.tags,
+                    reviewer: self.reviewer.approver.to_owned(),
+                    timestamp: self.timestamp.clone(),
+                    phase: phase_of(self.reviewer),
+                    until: None,
+                    policy_hash: self
+                        .reviewer
+                        .policy
+                        .map(|policy| policy.version.to_string()),
+                    frontend: self.reviewer.frontend,
+                    signature: None,
+                },
+            )?,
         };
         let id = record.id();
         if self.existing.iter().any(|earlier| earlier.id() == id) {
@@ -1520,13 +1550,14 @@ pub fn apply<S: Storage>(
     // state is held as it then is, and the rules read the store through
     // that: whatever is written from here on, through this storage or any
     // other, is not in the state the write is conditional on, and stops it.
-    records::load_dir_to_record_with(store, reviewer.storage, reviewer.issuers)?;
+    records::load_to_record_with(store, view.format, reviewer.storage, reviewer.issuers)?;
     let storage = &Pinned::new(reviewer.storage);
     let state = State {
         reviewer,
         view,
         evidence,
-        existing: records::load_dir_to_record_with(store, storage, reviewer.issuers)?,
+        existing: records::load_to_record_with(store, view.format, storage, reviewer.issuers)?
+            .into_nodes(),
         current: Current::of(view, evidence).map_err(|error| match error {
             EvalError::LocalView(error) => DecideError::LocalView(error),
             other => unreachable!("reading the argument for holds only hashes it: {other}"),
@@ -1603,4 +1634,223 @@ pub fn apply<S: Storage>(
     let views: Vec<_> = views.iter().map(|(hash, view)| (*hash, view)).collect();
     records::record(storage, store, &views, &written)?;
     Ok(written)
+}
+
+/// The record `fields` make for `reviewer`: signed with the reviewer's
+/// device when there is one, and verified as it will be read.
+fn built<S, F: Unsigned>(reviewer: &Reviewer<'_, S>, fields: F) -> Result<F::Record, DecideError>
+where
+    F::Record: crate::identity::Signable,
+{
+    Ok(match reviewer.device {
+        None => fields.build(None)?,
+        Some(device) => {
+            crate::identity::Signable::verified(device.sign(fields)?, reviewer.issuers)?
+        }
+    })
+}
+
+/// The phase a record v3 of `reviewer` names: the current phase, or none in
+/// a project without phases.
+fn phase_of<S>(reviewer: &Reviewer<'_, S>) -> Option<String> {
+    (!reviewer.phase.is_empty()).then(|| reviewer.phase.to_owned())
+}
+
+/// One thing a reviewer does to a part of the policy (`policy-language.md`
+/// → Reviewing the policy), in a project of format 3.
+///
+/// A part is named as a record names it: `role:<name>`, `phases`,
+/// `current`, `list`, or `rule:<heading>` with the heading in its canonical
+/// text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PartOperation {
+    /// Accepts the part as the policy in the file has it.
+    Accept {
+        part: String,
+        comment: Option<String>,
+    },
+    /// Holds the part, and says why.
+    Hold {
+        part: String,
+        comment: Option<String>,
+    },
+    /// States no judgement on the part.
+    Abstain {
+        part: String,
+        comment: Option<String>,
+    },
+    /// Ends the hold on a part `hold` names, and says why.
+    Release {
+        hold: RecordId,
+        comment: Option<String>,
+    },
+}
+
+/// Applies `operation`, on a part of the policy in the file
+/// ([`Reviewer::policy`]), for `reviewer`: writes the record it stands for
+/// and the canonical text of that version of the policy, under
+/// `records/policies/`, in one conditional write ([`records::record_on_parts`]),
+/// and returns the record — or refuses, and writes nothing.
+///
+/// `replaces` is the version the record replaces, which it names as its
+/// `policy_hash`: `None` on the acceptances of a first version or a
+/// restart. Which version that is, is the caller's to say.
+///
+/// The rules held here are those every record is held to: a hold and a
+/// release say why, a further record of the reviewer on the same part as
+/// it reads now says why, a release ends a hold on a part that is not
+/// released yet, and a record is new to the store. Which acceptances make a
+/// version formal is not decided here.
+///
+/// # Errors
+///
+/// Returns [`DecideError::NoPolicy`] in a project of format 2 or without a
+/// policy, [`DecideError::UnknownPart`] when the policy has no such part,
+/// [`DecideError::Refused`] with the rule that refuses the operation, and
+/// [`DecideError::Store`] when the records cannot be read or written, or
+/// have changed since they were read.
+pub fn apply_on_part<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
+    operation: PartOperation,
+    replaces: Option<ViewHash>,
+    timestamp: Timestamp,
+) -> Result<PartRecord, DecideError> {
+    let policy = reviewer.policy.ok_or(DecideError::NoPolicy)?;
+    let store = reviewer.records_dir;
+    // As in `apply`: the store is read into the state, which is then held.
+    records::load_to_record_with(store, Format::V3, reviewer.storage, reviewer.issuers)?;
+    let storage = &Pinned::new(reviewer.storage);
+    let existing = records::load_to_record_with(store, Format::V3, storage, reviewer.issuers)?;
+    let existing = existing.on_parts();
+
+    let OnPart {
+        part,
+        view_hash,
+        label,
+        comment,
+        re,
+    } = on_part(policy, existing, operation)?;
+    if matches!(label, Label::Hold | Label::Release) && comment.is_none() {
+        return Err(Refusal::CommentRequired { label }.into());
+    }
+    let part: Part = part.parse().map_err(crate::record::v2::RecordError::from)?;
+    let record = built(
+        reviewer,
+        PartFields {
+            part,
+            view_hash,
+            label,
+            comment,
+            re,
+            reviewer: reviewer.approver.to_owned(),
+            timestamp,
+            phase: phase_of(reviewer),
+            until: None,
+            policy_hash: replaces.map(|version| version.to_string()),
+            frontend: reviewer.frontend,
+            signature: None,
+        },
+    )?;
+    let id = record.id();
+    if existing.iter().any(|earlier| earlier.id() == id) {
+        return Err(Refusal::AlreadyRecorded { id, label }.into());
+    }
+    let session = reviewer.reviewing();
+    let again = existing.iter().any(|earlier| {
+        session.owns_part(earlier)
+            && earlier.part() == record.part()
+            && earlier.view_hash() == record.view_hash()
+    });
+    if again && record.comment().is_none() {
+        return Err(Refusal::CommentRequiredAgain {
+            id: record.target(),
+            approver: record.reviewer().to_owned(),
+        }
+        .into());
+    }
+    records::record_on_parts(
+        storage,
+        store,
+        (policy.version, &policy.text),
+        std::slice::from_ref(&record),
+    )?;
+    Ok(record)
+}
+
+/// What a record on a part says, apart from who says it, when, and the
+/// version it replaces.
+struct OnPart {
+    part: String,
+    view_hash: ViewHash,
+    label: Label,
+    comment: Option<String>,
+    re: Option<RecordId>,
+}
+
+/// What `operation` says of a part of `policy`, the records on parts
+/// `existing` being those of the store: the part it names, or, for a
+/// release, the part of the hold it ends, which must be unreleased.
+fn on_part(
+    policy: &crate::policy::canonical::Canonical,
+    existing: &[PartRecord],
+    operation: PartOperation,
+) -> Result<OnPart, DecideError> {
+    let part_of = |name: &str| {
+        policy
+            .parts
+            .iter()
+            .find(|part| part.name == name)
+            .ok_or_else(|| DecideError::UnknownPart {
+                part: name.to_owned(),
+            })
+    };
+    let (part, view_hash, label, comment, re) = match operation {
+        PartOperation::Accept { part, comment } => {
+            let found = part_of(&part)?;
+            (found.name.clone(), found.hash, Label::Accept, comment, None)
+        }
+        PartOperation::Hold { part, comment } => {
+            let found = part_of(&part)?;
+            (found.name.clone(), found.hash, Label::Hold, comment, None)
+        }
+        PartOperation::Abstain { part, comment } => {
+            let found = part_of(&part)?;
+            (
+                found.name.clone(),
+                found.hash,
+                Label::Abstain,
+                comment,
+                None,
+            )
+        }
+        PartOperation::Release { hold, comment } => {
+            let released: HashSet<RecordId> = existing
+                .iter()
+                .filter(|record| record.label() == Label::Release)
+                .filter_map(PartRecord::re)
+                .collect();
+            let held = existing
+                .iter()
+                .find(|record| record.label() == Label::Hold && record.id() == hold)
+                .ok_or(Refusal::NoSuchHold { id: hold })?;
+            if released.contains(&hold) {
+                return Err(Refusal::AlreadyReleased { id: hold }.into());
+            }
+            // A release carries the target and the view hash of the hold.
+            (
+                held.part().to_string(),
+                held.view_hash(),
+                Label::Release,
+                comment,
+                Some(hold),
+            )
+        }
+    };
+    Ok(OnPart {
+        part,
+        view_hash,
+        label,
+        comment,
+        re,
+    })
 }

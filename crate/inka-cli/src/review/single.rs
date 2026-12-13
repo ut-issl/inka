@@ -18,7 +18,7 @@ use inka_core::graph::Side;
 use inka_core::judge::{self, Judge};
 use inka_core::manifest::Format;
 use inka_core::record::v2::{Label, Record, RecordId};
-use inka_core::records::{self, Records};
+use inka_core::records;
 use inka_core::review::{self as core_review, Operation, Reviewer};
 use inka_core::storage::WorkingTree;
 use inka_core::wire::{NodeData, Snapshot, Status};
@@ -121,13 +121,12 @@ pub(super) fn run(
         // another case than it was given in.
         records::file_stem(context.records_dir, format, context.approver)
     );
-    let mut lines: Vec<String> = match &written {
-        Records::V2(records) => records
-            .iter()
-            .map(|record| format!("{} in {file}", line_v2(record, session.screen)))
-            .chain(places_line(records))
-            .collect(),
-    };
+    let records = written.on_nodes();
+    let mut lines: Vec<String> = records
+        .iter()
+        .map(|record| format!("{} in {file}", line_v2(record, session.screen)))
+        .chain(places_line(records))
+        .collect();
     lines.extend(remaining_holds(
         project_dir,
         context.approver,
@@ -260,7 +259,7 @@ fn hold_named(context: &Reviewer<'_>, format: Format, named: &str) -> Result<Rec
         context.issuers,
     )
     .map_err(|error| error.to_string())?;
-    let Records::V2(recorded) = recorded;
+    let recorded = recorded.into_nodes();
     let holds: Vec<Named> = recorded
         .iter()
         .filter(|record| record.label() == Label::Hold)

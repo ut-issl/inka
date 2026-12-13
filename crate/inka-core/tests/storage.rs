@@ -16,7 +16,7 @@ use inka_core::hash::ViewHash;
 use inka_core::local::LocalContent;
 use inka_core::record::v2::{self, Frontend};
 use inka_core::record::{Target, Timestamp};
-use inka_core::records::{self, RECORDS_DIR, Records, StoreError};
+use inka_core::records::{self, RECORDS_DIR, StoreError};
 use inka_core::review::{self, DecideError, Expected, Operation, Reviewer};
 use inka_core::storage::{
     Entry, FileWrite, InMemory, LOCK_FILE, Pinned, Read, ReadState, ReadText, Storage, WorkingTree,
@@ -128,6 +128,7 @@ fn accept_leaf_after<S: Storage>(
         records_dir: &records_dir,
         approver: "iwata",
         phase: &argument.manifest.phases.current,
+        policy: argument.policy.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -146,8 +147,9 @@ fn accept_leaf_after<S: Storage>(
         },
         now(),
     )
-    .map(|written| match written {
-        Records::V2(mut written) => written.remove(0),
+    .map(|written| {
+        let mut written = written.into_nodes();
+        written.remove(0)
     })
 }
 

@@ -15,9 +15,10 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::identity::Issuers;
+use crate::manifest::Format;
 use crate::record::Timestamp;
-use crate::record::v2::Record;
-use crate::records::{RECORDS_DIR, StoreError, load_placed_with};
+use crate::record::v3::Recorded;
+use crate::records::{StoreError, load_lines_with, store_dir};
 use crate::storage::{AddedLine, ReadText, Unread};
 
 /// The commit that added the line of a record.
@@ -35,7 +36,9 @@ pub enum Commit {
 /// One record a key signed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Signed {
-    pub record: Record,
+    /// The record: on a node, or, in a project of format 3, on a part of
+    /// the policy.
+    pub record: Recorded,
     /// Its file, by the path the core forms for it.
     pub path: PathBuf,
     /// Its line in the file, from 1.
@@ -56,7 +59,7 @@ pub struct SignedBy {
     pub unread: Option<Unread>,
 }
 
-/// The records of the project of format 2 at `project_dir` whose `key_id` is
+/// The records of the project of `format` at `project_dir` whose `key_id` is
 /// `key_id`, read through `reader`, each signed one verified under
 /// `issuers`, and the commit that added each one's line.
 ///
@@ -65,17 +68,18 @@ pub struct SignedBy {
 ///
 /// # Errors
 ///
-/// Returns what loading the records returns ([`load_placed_with`]): a
+/// Returns what loading the records returns ([`load_lines_with`]): a
 /// store that does not load is an error, whichever key signed the line that
 /// is wrong.
 pub fn signed_by(
     project_dir: &Path,
+    format: Format,
     reader: &dyn ReadText,
     issuers: &Issuers,
     key_id: &str,
 ) -> Result<SignedBy, StoreError> {
-    let records_dir = project_dir.join(RECORDS_DIR);
-    let placed: Vec<_> = load_placed_with(&records_dir, reader, issuers)?
+    let records_dir = store_dir(project_dir, format);
+    let placed: Vec<_> = load_lines_with(&records_dir, format, reader, issuers)?
         .into_iter()
         .filter(|placed| {
             placed
@@ -168,7 +172,7 @@ mod tests {
     use super::*;
     use crate::graph::Side;
     use crate::identity::test_issuer;
-    use crate::record::v2::{Frontend, Label, RecordFields};
+    use crate::record::v2::{Frontend, Label, Record, RecordFields};
     use crate::storage::{AddedLine, InMemory};
 
     const PROJECT: &str = "proj";
@@ -236,8 +240,14 @@ mod tests {
     }
 
     fn listed(storage: &InMemory, key_id: &str) -> SignedBy {
-        signed_by(Path::new(PROJECT), storage, &test_issuer::issuers(), key_id)
-            .expect("the records load")
+        signed_by(
+            Path::new(PROJECT),
+            Format::V2,
+            storage,
+            &test_issuer::issuers(),
+            key_id,
+        )
+        .expect("the records load")
     }
 
     fn summary(listed: &SignedBy) -> Vec<(String, String, usize, Commit)> {
@@ -246,7 +256,7 @@ mod tests {
             .iter()
             .map(|signed| {
                 (
-                    signed.record.target().to_string(),
+                    signed.record.target(),
                     signed.record.timestamp().to_string(),
                     signed.line,
                     signed.commit.clone(),
@@ -499,6 +509,7 @@ mod tests {
         // Act
         let listed = signed_by(
             Path::new(PROJECT),
+            Format::V2,
             &changing,
             &test_issuer::issuers(),
             &key_of(&record),

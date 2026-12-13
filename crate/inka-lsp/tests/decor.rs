@@ -855,7 +855,10 @@ fn in_a_project_of_format_2_a_lens_follows_a_hold_from_its_record_to_its_release
         tags: hold.tags().to_vec(),
         approver: "carol".to_owned(),
         timestamp: "2026-11-05T00:00:00Z".parse().expect("valid timestamp"),
-        phase: hold.phase().to_owned(),
+        phase: hold
+            .phase()
+            .expect("a record v2 names its phase")
+            .to_owned(),
         until: None,
         policy_hash: None,
         frontend: hold.frontend(),
@@ -927,7 +930,10 @@ fn a_signed_record_that_does_not_verify_is_one_loud_lens_until_it_is_replaced() 
         tags: written.tags().to_vec(),
         approver: "carol".to_owned(),
         timestamp: written.timestamp().clone(),
-        phase: written.phase().to_owned(),
+        phase: written
+            .phase()
+            .expect("a record v2 names its phase")
+            .to_owned(),
         until: None,
         policy_hash: None,
         frontend: written.frontend(),

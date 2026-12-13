@@ -85,6 +85,13 @@ pub fn canonical(policy: &Policy) -> Canonical {
     }
 }
 
+/// The hash of the version whose canonical text is `text`: what a stored
+/// version is named by, recomputed from the file.
+#[must_use]
+pub fn version_hash(text: &str) -> ViewHash {
+    digest(VERSION_DOMAIN, text)
+}
+
 /// The name of the part a declaration is.
 #[must_use]
 pub fn part_name(declaration: &Declaration) -> String {

@@ -1,0 +1,5 @@
+# An accept of a rule, by its canonical heading, in the first version of a
+# policy, which replaces none: `policy_hash` is null. The policy declares no phases yet.
+line = "{\"v\":3,\"target\":\"policy:rule:accept structure * #power except heritage_bus\",\"view_hash\":\"sha256:3dbaf5fe28342111b636ec220fb65d15c4ece0988825f3279c34c64d3f8b0ebe\",\"side\":null,\"label\":\"accept\",\"comment\":\"first version\",\"re\":null,\"ancestors\":[],\"tags\":[],\"reviewer\":\"dave\",\"timestamp\":\"2026-12-10T00:01:00Z\",\"phase\":null,\"until\":null,\"policy_hash\":null,\"frontend\":\"browser\",\"key_id\":null,\"sig\":null,\"cert\":null}"
+canonical = "{\"ancestors\":[],\"comment\":\"first version\",\"frontend\":\"browser\",\"key_id\":null,\"label\":\"accept\",\"phase\":null,\"policy_hash\":null,\"re\":null,\"reviewer\":\"dave\",\"side\":null,\"tags\":[],\"target\":\"policy:rule:accept structure * #power except heritage_bus\",\"timestamp\":\"2026-12-10T00:01:00Z\",\"until\":null,\"v\":3,\"view_hash\":\"sha256:3dbaf5fe28342111b636ec220fb65d15c4ece0988825f3279c34c64d3f8b0ebe\"}"
+id = "sha256:c355cc456f593daa3b1e72a6b1023c85f445f885aafe08e959a38cabc968f8ca"

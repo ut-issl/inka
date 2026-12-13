@@ -879,6 +879,7 @@ pub fn decide_with<S: Storage>(
         records_dir: &records_dir,
         approver,
         phase: &argument.manifest.phases.current,
+        policy: argument.policy.as_ref(),
         // The one front end that records through this function.
         frontend: Frontend::Serve,
         issuers,
@@ -894,12 +895,11 @@ pub fn decide_with<S: Storage>(
     ) {
         Ok(written) => DecisionResponse::Recorded {
             defeaters: raised.map(|id| vec![format!("{}:{id}", Mode::Fiat.name())]),
-            records: match written {
-                records::Records::V2(written) => written
-                    .iter()
-                    .map(|record| record.id().to_string())
-                    .collect(),
-            },
+            records: written
+                .on_nodes()
+                .iter()
+                .map(|record| record.id().to_string())
+                .collect(),
         },
         Err(
             DecideError::Changed { .. }
@@ -1654,6 +1654,7 @@ mod tests {
             records_dir: &records_dir,
             approver: "iwata",
             phase: "M1",
+            policy: None,
             frontend: crate::record::v2::Frontend::Serve,
             issuers: crate::identity::Issuers::shipped(),
             device: None,
@@ -1790,6 +1791,7 @@ mod tests {
                 records_dir: &records_dir,
                 approver: "iwata",
                 phase: "M1",
+                policy: None,
                 frontend: crate::record::v2::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
                 device: None,
@@ -1921,6 +1923,7 @@ mod tests {
                 records_dir: &records_dir,
                 approver: "iwata",
                 phase: "M1",
+                policy: None,
                 frontend: crate::record::v2::Frontend::Serve,
                 issuers: crate::identity::Issuers::shipped(),
                 device: None,

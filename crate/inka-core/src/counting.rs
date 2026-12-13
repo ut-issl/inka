@@ -411,6 +411,17 @@ impl<'a> Reviewing<'a> {
         )
     }
 
+    /// Whether the record on a part of the policy `record` is the
+    /// session's own, by the same rule as [`Reviewing::owns`].
+    #[must_use]
+    pub fn owns_part(&self, record: &crate::record::v3::PartRecord) -> bool {
+        self.is(
+            record.reviewer(),
+            record.signature().is_some(),
+            record.signer(),
+        )
+    }
+
     /// Whether the approver `name`, signed or not, and when signed by
     /// `verified` as its certificate was verified, is this session. A signed record that has not
     /// been verified is no session's.

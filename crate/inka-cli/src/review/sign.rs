@@ -17,7 +17,7 @@ use inka_core::hash::ViewHash;
 use inka_core::identity::{Issuers, Signer};
 use inka_core::judge::{self, Judge};
 use inka_core::record::v2::{Frontend, Record, RecordId};
-use inka_core::records::{self, Records};
+use inka_core::records;
 use inka_core::review::{self as core_review, DecideError, Operation, Reviewer};
 use inka_core::sign_again;
 use inka_core::storage::WorkingTree;
@@ -50,8 +50,14 @@ impl Reading {
         let store = records::store_dir(project_dir, argument.view.format);
         // Read through the storage the hold is written through, so that the
         // write is conditional on the records it was offered from.
-        let records = records::load_dir_to_record_with(&store, &storage, Issuers::shipped())
-            .map_err(|error| error.to_string())?;
+        let records = records::load_to_record_with(
+            &store,
+            argument.view.format,
+            &storage,
+            Issuers::shipped(),
+        )
+        .map_err(|error| error.to_string())?
+        .into_nodes();
         Ok(Self {
             storage,
             argument,
@@ -196,6 +202,7 @@ fn sign(
         records_dir: &reading.store,
         approver: &request.approver,
         phase: &reading.argument.manifest.phases.current,
+        policy: reading.argument.policy.as_ref(),
         frontend: Frontend::Review,
         issuers: Issuers::shipped(),
         device: Some(device),
@@ -209,7 +216,8 @@ fn sign(
         (session.now)(),
     );
     match written {
-        Ok(Records::V2(written)) => {
+        Ok(written) => {
+            let written = written.into_nodes();
             let file = format!(
                 "{}/{}.jsonl",
                 records::store_name(format),

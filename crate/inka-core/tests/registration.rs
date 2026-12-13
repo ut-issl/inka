@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use inka_core::argument::load_argument_with;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Label, Record};
-use inka_core::records::{self, Records};
+use inka_core::records;
 use inka_core::review::{self, Operation, Reviewer};
 use inka_core::storage::{EntryKind, InMemory, ReadText};
 
@@ -68,6 +68,7 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
         records_dir: &store,
         approver,
         phase: &argument.manifest.phases.current,
+        policy: argument.policy.as_ref(),
         frontend: Frontend::Review,
         issuers: inka_core::identity::Issuers::shipped(),
         device: None,
@@ -87,16 +88,14 @@ fn register(storage: &InMemory, approver: &str, second: u32) -> Vec<Record> {
     for (path, content) in everything(&reading) {
         storage.put(path, content);
     }
-    match written {
-        Records::V2(records) => records,
-    }
+    written.into_nodes()
 }
 
 /// The defeaters of the project that no hold registers.
 fn unregistered(storage: &InMemory) -> Vec<String> {
     let argument = load_argument_with(Path::new(PROJECT), storage).expect("the project loads");
     let store = records::store_dir(Path::new(PROJECT), argument.view.format);
-    let Ok(Records::V2(recorded)) = records::load_with(
+    let Ok(recorded) = records::load_with(
         &store,
         argument.view.format,
         storage,
@@ -104,6 +103,7 @@ fn unregistered(storage: &InMemory) -> Vec<String> {
     ) else {
         panic!("the records read");
     };
+    let recorded = recorded.into_nodes();
     review::unregistered(&argument.view, &argument.evidence, &recorded)
 }
 

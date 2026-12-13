@@ -56,6 +56,7 @@ use crate::hash::{InterfaceHash, LocalView, LocalViewError, StoredView, ViewHash
 use crate::identity::{Device, Issuers, SignError, SignatureError};
 use crate::judge::{Judge, judges_of};
 use crate::manifest::{Format, PhasesSection};
+use crate::policy::canonical::Canonical;
 use crate::record::v2::{self, Frontend};
 use crate::record::{InvalidTarget, Timestamp};
 use crate::recording;
@@ -809,7 +810,7 @@ fn reviewed(
     reader: &dyn ReadText,
     reviewer: Option<Reviewing<'_>>,
 ) -> Reviewed {
-    let Records::V2(records) = records;
+    let records = records.on_nodes();
     let stored = |hash: ViewHash| {
         records::load_view_with(records_dir, hash, reader)
             .ok()
@@ -952,8 +953,15 @@ pub struct Reviewer<'a, S = WorkingTree> {
     pub records_dir: &'a Path,
     /// Who is reviewing.
     pub approver: &'a str,
-    /// The project's current phase, which every record carries.
+    /// The project's current phase, which every record carries; empty in a
+    /// project of format 3 without phases, whose records v3 then name none.
     pub phase: &'a str,
+    /// The policy in the file of a project of format 3, as the argument was
+    /// read with it ([`crate::argument::Argument::policy`]): a record v3 on
+    /// a node names its version, and a record on a part names one of its
+    /// parts and stores it. `None` in a project without a policy, and in
+    /// every project of format 2.
+    pub policy: Option<&'a Canonical>,
     /// The front end the decision is made in, which a record names.
     pub frontend: Frontend,
     /// The issuer keys the signed records of the store are verified under.
@@ -1034,14 +1042,13 @@ pub enum DecideError {
     /// record says which side its target is on.
     #[error("`{id}` is on neither side: no objective reaches it, so nothing can be recorded on it")]
     NoSide { id: String },
-    /// A record names the current phase, and the project has none: one of
-    /// format 3 without a policy, or whose policy declares no `phases`. The
-    /// record v3 is to let such a record say no phase.
-    #[error(
-        "nothing can be recorded yet in a project of format 3 without phases: a record names the \
-         current phase, so declare `phases` and `current` in the policy"
-    )]
-    NoPhase,
+    /// A record on a part of the policy was asked for in a project that
+    /// has no policy, or of format 2.
+    #[error("the project has no policy: a part of the policy is recorded on in format 3 only")]
+    NoPolicy,
+    /// The policy in the file has no part of that name.
+    #[error("the policy has no part `{part}`")]
+    UnknownPart { part: String },
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The record could not be signed with the key on the device.
@@ -1228,7 +1235,7 @@ pub fn apply<S: Storage>(
             raise,
             timestamp,
         )
-        .map(Records::V2);
+        .map(|written| Records::on_nodes_of(argument.view.format, written));
     }
     judge(
         reviewer,
@@ -1251,7 +1258,8 @@ fn judge<S: Storage>(
     operation: Operation,
     timestamp: Timestamp,
 ) -> Result<Records, DecideError> {
-    recording::apply(reviewer, view, evidence, expected, operation, timestamp).map(Records::V2)
+    recording::apply(reviewer, view, evidence, expected, operation, timestamp)
+        .map(|written| Records::on_nodes_of(view.format, written))
 }
 
 #[cfg(test)]

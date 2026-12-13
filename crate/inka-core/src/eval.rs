@@ -146,7 +146,7 @@ pub(crate) fn rule_of<'a>(
     records: &'a Records,
     evidence: &EvidenceSet,
 ) -> Result<Counting<'a>, EvalError> {
-    let Records::V2(records) = records;
+    let records = records.on_nodes();
     Counting::new(view, records, evidence, phases)
 }
 

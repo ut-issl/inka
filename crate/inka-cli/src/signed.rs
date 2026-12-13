@@ -37,10 +37,11 @@ pub fn run(
 ) -> io::Result<Outcome> {
     // The project loads as it does for an evaluation, which refuses one
     // this inka must not read.
-    if load_project_view(project_dir, err, color)?.is_none() {
+    let Some(argument) = load_project_view(project_dir, err, color)? else {
         return Ok(Outcome::Failed);
-    }
-    let listed = match signed_by(project_dir, &DiskText, Issuers::shipped(), key_id) {
+    };
+    let format = argument.view.format;
+    let listed = match signed_by(project_dir, format, &DiskText, Issuers::shipped(), key_id) {
         Ok(listed) => listed,
         Err(error) => return fail(&error.to_string(), err, color),
     };
@@ -94,7 +95,7 @@ impl<'s> Row<'s> {
         Self {
             timestamp: signed.record.timestamp().to_string(),
             label: signed.record.label().name(),
-            target: signed.record.target().to_string(),
+            target: signed.record.target(),
             commit,
             commit_status,
             file: signed

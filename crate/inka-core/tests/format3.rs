@@ -1,15 +1,13 @@
 //! Format 3 as far as it is built: a project names it, reads the policy that
 //! `[policy]` names, and takes its phases from the policy
-//! (`docs/en/design/policy-language.md`). It hashes under the hash v3; its
-//! records are still those of format 2.
+//! (`docs/en/design/policy-language.md`). It hashes under the hash v3, and
+//! records the record v3.
 
 use std::fs;
 
 use inka_core::argument::load_argument;
 use inka_core::graph;
 use inka_core::project::load_project;
-use inka_core::recording::Operation;
-use inka_core::review::DecideError;
 
 mod common;
 use common::format2::{Project, fiat, good};
@@ -74,7 +72,7 @@ fn the_phases_of_the_policy_are_the_phases_of_the_project() {
         project
             .records()
             .iter()
-            .all(|record| record.phase() == "design")
+            .all(|record| record.phase() == Some("design"))
     );
     assert_eq!(good(&before), ["leaf", "root"]);
     assert!(!good(&after).contains(&"leaf"), "{:?}", good(&after));
@@ -215,15 +213,10 @@ fn a_syntax_error_in_the_policy_keeps_the_project_from_loading() {
 
 #[test]
 fn a_project_of_format_3_without_a_policy_needs_one_acceptance_of_anyone() {
-    // Arrange: accepted while the project has a policy with phases, since a
-    // project without phases cannot record yet; then the policy is dropped.
-    let mut project = format_3(
-        &[root_with("leaf"), fiat("leaf", "the leaf")],
-        Some("phases { design }\ncurrent design\n"),
-    );
+    // Arrange
+    let mut project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
     project.accept("alice", "leaf");
     project.accept("bob", "root");
-    fs::write(project.dir.path().join("inka.toml"), manifest(None)).expect("the manifest writes");
 
     // Act
     let evaluation = project.evaluate();
@@ -233,30 +226,24 @@ fn a_project_of_format_3_without_a_policy_needs_one_acceptance_of_anyone() {
 }
 
 #[test]
-fn nothing_is_recorded_in_a_project_of_format_3_without_phases() {
-    // Arrange
-    let mut project = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
-
-    // Act
-    let refused = project.apply(
-        "alice",
-        Operation::Accept {
-            target: "leaf".to_owned(),
-            comment: None,
-        },
+fn a_record_in_a_project_of_format_3_without_phases_names_no_phase() {
+    // Arrange: one project without a policy, one whose policy declares no
+    // phases.
+    let without_policy = format_3(&[root_with("leaf"), fiat("leaf", "the leaf")], None);
+    let without_phases = format_3(
+        &[root_with("leaf"), fiat("leaf", "the leaf")],
+        Some("role chief { alice }\n"),
     );
 
-    // Assert
-    let Err(error) = refused else {
-        panic!("recorded without a phase: {refused:?}");
-    };
-    assert!(matches!(error, DecideError::NoPhase), "{error}");
-    assert!(
-        error
-            .to_string()
-            .contains("declare `phases` and `current` in the policy")
-    );
-    assert_eq!(project.records().len(), 0);
+    for mut project in [without_policy, without_phases] {
+        // Act
+        let record = project.accept("alice", "leaf");
+
+        // Assert: a record v3 with no phase, as the store reads it back.
+        assert_eq!(record.version(), 3);
+        assert_eq!(record.phase(), None);
+        assert_eq!(project.records(), [record]);
+    }
 }
 
 #[test]
