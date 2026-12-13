@@ -142,8 +142,8 @@ The local view is the unit both surfaces present a node in. It is what an accept
   image, and the target cannot be accepted until the page is reloaded. A target that refers to a figure can be
   accepted only once its image is shown: while the image is being fetched the page says so, and when the fetch
   fails it says why and the target cannot be accepted until the page is reloaded. So the image a reviewer sees is
-  the one the view they accept holds, and no figure is accepted unseen. It is served with the media type of its kind and shown only as an image element, so an
-  SVG can run no script.
+  the one the view they accept holds, and no figure is accepted unseen. It is served with the media type of its
+  kind and shown only as an image element, so an SVG can run no script.
 - The description's source — the interpolated, normalized text the hash is computed from — is one control away
   from its rendering. Rendering is for reading: every word of the description is on screen in it, but Markdown
   folds whitespace and line breaks, and those are contract content too. The source is where they are inspected,
