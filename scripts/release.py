@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Keep every inka package on one version, and extract release notes.
 
-Every package in the repository (the Cargo workspace, both Python projects,
-and the three npm packages) carries the same version, recorded once in its
-manifest and again in its lockfile. This script is the one place that knows
+Every package in the repository (the Cargo workspace, the issuer's Cargo
+workspace under `issuer/`, both Python projects, and the three npm packages)
+carries the same version, recorded once in its manifest and again in its
+lockfile. This script is the one place that knows
 where those fields live:
 
     python3 scripts/release.py version        # print the workspace version
@@ -28,7 +29,10 @@ holds a draft fails its checks.
 `Cargo.toml`'s `[workspace.package]` version is the reference the others
 must match. The `[workspace.dependencies]` entries that point at a workspace
 member by `path` carry the same version as their requirement, because
-`cargo publish` replaces the path with that requirement. Versions are plain `MAJOR.MINOR.PATCH`: pre-release and build
+`cargo publish` replaces the path with that requirement. The issuer's
+workspace is kept the same way: its `[workspace.package]` version, its path
+dependencies (inka-core among them), and in its `Cargo.lock` every package
+of this repository, which are the ones without a `source`. Versions are plain `MAJOR.MINOR.PATCH`: pre-release and build
 suffixes are spelled differently by Cargo, Python, and npm, so none is
 accepted. Only the standard library is used (Python 3.11 or later).
 
@@ -52,6 +56,9 @@ from typing import Any, NamedTuple
 
 CARGO_MANIFEST = "Cargo.toml"
 CARGO_LOCK = "Cargo.lock"
+# The Cargo workspaces: the repository's, and the issuer's, which is apart
+# because it builds for wasm32 only (docs/en/design/issuer.md).
+CARGO_WORKSPACES = (".", "issuer")
 PYTHON_PROJECTS = (".", "crate/inka-evidence-py")
 NPM_PACKAGES = ("web", "editors/vscode", "crate/inka-evidence-wasm")
 CHANGELOGS = ("CHANGELOG.md", "CHANGELOG.ja.md")
@@ -70,8 +77,8 @@ def _relative(directory: str, name: str) -> str:
 
 
 VERSIONED_FILES = (
-    CARGO_MANIFEST,
-    CARGO_LOCK,
+    *(_relative(d, CARGO_MANIFEST) for d in CARGO_WORKSPACES),
+    *(_relative(d, CARGO_LOCK) for d in CARGO_WORKSPACES),
     *(_relative(d, "pyproject.toml") for d in PYTHON_PROJECTS),
     *(_relative(d, "uv.lock") for d in PYTHON_PROJECTS),
     *(_relative(d, "package.json") for d in NPM_PACKAGES),
@@ -146,13 +153,15 @@ def workspace_version(root: Path) -> str:
     return _field(_toml(root, CARGO_MANIFEST), CARGO_MANIFEST, "workspace", "package", "version")
 
 
-def _workspace_members(root: Path) -> list[str]:
-    """Package names of the workspace members, as Cargo.lock records them."""
-    patterns = _toml(root, CARGO_MANIFEST).get("workspace", {}).get("members", [])
+def _workspace_members(root: Path, directory: str = ".") -> list[str]:
+    """Package names of the members of the workspace in `directory`, as its
+    Cargo.lock records them."""
+    manifest = _relative(directory, CARGO_MANIFEST)
+    patterns = _toml(root, manifest).get("workspace", {}).get("members", [])
     names = []
     for pattern in patterns:
-        for manifest in sorted(root.glob(f"{pattern}/Cargo.toml")):
-            relative = manifest.relative_to(root).as_posix()
+        for member in sorted((root / directory).glob(f"{pattern}/Cargo.toml")):
+            relative = member.relative_to(root).as_posix()
             names.append(_field(_toml(root, relative), relative, "package", "name"))
     return names
 
@@ -165,16 +174,22 @@ def _lock_packages(lock: Table, relative: str) -> list[Table]:
     return packages
 
 
-def _cargo_lock_versions(root: Path) -> list[Found]:
-    # Workspace members are the only packages without a `source`.
-    packages = _lock_packages(_toml(root, CARGO_LOCK), CARGO_LOCK)
-    local = {p["name"]: p["version"] for p in packages if "source" not in p}
-    found = []
-    for name in _workspace_members(root):
+def _local_lock_packages(root: Path, directory: str) -> dict[str, str]:
+    """The packages of this repository in the Cargo.lock of `directory`, by
+    name: the ones without a `source`, which are the workspace's members and
+    the crates it reaches by `path`."""
+    relative = _relative(directory, CARGO_LOCK)
+    packages = _lock_packages(_toml(root, relative), relative)
+    return {p["name"]: p["version"] for p in packages if "source" not in p}
+
+
+def _cargo_lock_versions(root: Path, directory: str = ".") -> list[Found]:
+    relative = _relative(directory, CARGO_LOCK)
+    local = _local_lock_packages(root, directory)
+    for name in _workspace_members(root, directory):
         if name not in local:
-            raise ReleaseError(f"workspace member {name} is missing from {CARGO_LOCK}; run `cargo update --workspace`")
-        found.append(Found(CARGO_LOCK, name, local[name]))
-    return found
+            raise ReleaseError(f"workspace member {name} is missing from {relative}; run `cargo update --workspace`")
+    return [Found(relative, name, version) for name, version in local.items()]
 
 
 def _project_name(root: Path, directory: str) -> str:
@@ -198,24 +213,27 @@ def _path_dependencies(manifest: Table) -> dict[str, Any]:
     return {name: spec for name, spec in dependencies.items() if isinstance(spec, dict) and "path" in spec}
 
 
-def _path_dependency_versions(root: Path) -> list[Found]:
-    manifest = _toml(root, CARGO_MANIFEST)
+def _path_dependency_versions(root: Path, directory: str = ".") -> list[Found]:
+    relative = _relative(directory, CARGO_MANIFEST)
+    manifest = _toml(root, relative)
     found = []
     for name, spec in _path_dependencies(manifest).items():
         field = f"workspace.dependencies.{name}.version"
         if "version" not in spec:
-            raise ReleaseError(
-                f"{CARGO_MANIFEST}: {field} is missing; cargo publish needs the requirement next to the path"
-            )
-        found.append(Found(CARGO_MANIFEST, field, spec["version"]))
+            raise ReleaseError(f"{relative}: {field} is missing; cargo publish needs the requirement next to the path")
+        found.append(Found(relative, field, spec["version"]))
     return found
 
 
 def versions(root: Path) -> list[Found]:
     """Every version field the release process keeps in step."""
-    found = [Found(CARGO_MANIFEST, "workspace.package.version", workspace_version(root))]
-    found += _path_dependency_versions(root)
-    found += _cargo_lock_versions(root)
+    found = []
+    for directory in CARGO_WORKSPACES:
+        manifest = _relative(directory, CARGO_MANIFEST)
+        version = _field(_toml(root, manifest), manifest, "workspace", "package", "version")
+        found.append(Found(manifest, "workspace.package.version", version))
+        found += _path_dependency_versions(root, directory)
+        found += _cargo_lock_versions(root, directory)
     for directory in PYTHON_PROJECTS:
         relative = _relative(directory, "pyproject.toml")
         found.append(Found(relative, "project.version", _field(_toml(root, relative), relative, "project", "version")))
@@ -362,7 +380,6 @@ def bump(root: Path, version: str) -> None:
     them untouched.
     """
     _check_semver(version)
-    members = set(_workspace_members(root))
     rewritten: dict[str, str] = {}
 
     def toml(relative: str, target: _TomlTarget) -> None:
@@ -371,9 +388,14 @@ def bump(root: Path, version: str) -> None:
     def npm(relative: str, paths: list[tuple[str, ...]]) -> None:
         rewritten[relative] = _rewrite_json(_read(root, relative), relative, paths, version)
 
-    toml(CARGO_MANIFEST, _TomlTarget("[workspace.package]", lambda _n, _s: True, 1))
-    rewritten[CARGO_MANIFEST] = _rewrite_path_dependencies(rewritten[CARGO_MANIFEST], CARGO_MANIFEST, version)
-    toml(CARGO_LOCK, _TomlTarget("[[package]]", lambda n, has_source: n in members and not has_source, len(members)))
+    for directory in CARGO_WORKSPACES:
+        manifest = _relative(directory, CARGO_MANIFEST)
+        toml(manifest, _TomlTarget("[workspace.package]", lambda _n, _s: True, 1))
+        rewritten[manifest] = _rewrite_path_dependencies(rewritten[manifest], manifest, version)
+        # Every package of this repository in the lockfile: those without a
+        # `source`, whose versions their manifests give.
+        local = len(_local_lock_packages(root, directory))
+        toml(_relative(directory, CARGO_LOCK), _TomlTarget("[[package]]", lambda _n, has_source: not has_source, local))
     for directory in PYTHON_PROJECTS:
         toml(_relative(directory, "pyproject.toml"), _TomlTarget("[project]", lambda _n, _s: True, 1))
         name = _project_name(root, directory)

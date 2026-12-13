@@ -1,0 +1,82 @@
+# Deploy the issuer Worker from main. See docs/en/design/issuer.md.
+#
+# Run it with workflow_dispatch from the Actions tab, on main. It runs in the
+# environment `issuer`, which requires a maintainer's approval and holds the
+# Cloudflare API token. It applies the D1 migrations not applied yet, then
+# deploys the Worker built from the dispatched commit. It sets no secret:
+# those are made by issuer-keys.yaml.
+#
+# A deploy is started by hand, not by a release of inka: the issuer changes
+# far less often than inka, and a release should not change what signs
+# certificates for every project as a side effect.
+
+name: Issuer deploy
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: issuer-deploy
+  cancel-in-progress: false
+
+jobs:
+
+  deploy:
+    name: Deploy the issuer Worker
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: issuer
+      url: https://issuer.inka-project.org/log
+    permissions:
+      contents: read
+    defaults:
+      run:
+        working-directory: issuer
+
+    env:
+      WRANGLER: wrangler@4.173.1
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: "false"
+
+    steps:
+      - name: Checkout the main repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          # A deploy is built from the commit and its lockfile alone.
+          cache: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Refuse the placeholders
+        run: |
+          if grep -q '^database_id = "00000000-0000-0000-0000-000000000000"' wrangler.toml; then
+            echo "::error title=Issuer deploy::Set the D1 database id in issuer/wrangler.toml first."
+            exit 1
+          fi
+          if grep -q '^GITHUB_CLIENT_ID = "PLACEHOLDER"' wrangler.toml; then
+            echo "::error title=Issuer deploy::Set the GitHub OAuth App's client id in issuer/wrangler.toml first."
+            exit 1
+          fi
+
+      - name: Apply the D1 migrations
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes "${WRANGLER}" d1 migrations apply inka-issuer --remote
+
+      - name: Deploy the Worker
+        # wrangler runs the build command of wrangler.toml first.
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes "${WRANGLER}" deploy

@@ -1,0 +1,57 @@
+# The Cloudflare Worker of the inka issuer (docs/en/design/issuer.md). Who
+# may change this file, and the Worker it deploys, is written there.
+name = "inka-issuer"
+main = "worker/build/index.js"
+compatibility_date = "2026-12-01"
+
+# Served at its own domain only: no *.workers.dev address and no preview
+# addresses, so there is one URL to trust.
+routes = [{ pattern = "issuer.inka-project.org", custom_domain = true }]
+workers_dev = false
+preview_urls = false
+
+# No logs: Workers Logs and Logpush would keep each request's URL and
+# headers, and the issuer keeps nothing of a request.
+logpush = false
+
+[build]
+command = "cargo install --quiet --locked worker-build@0.9.0 && worker-build --release worker"
+
+[observability]
+enabled = false
+
+[[d1_databases]]
+binding = "DB"
+database_name = "inka-issuer"
+# PLACEHOLDER: replace with the id `wrangler d1 create inka-issuer` prints
+# (docs/en/design/issuer.md, "Setting up"). Nothing deploys until it is set.
+database_id = "00000000-0000-0000-0000-000000000000"
+migrations_dir = "migrations"
+
+[vars]
+# The client id of inka's GitHub OAuth App, which is public.
+# PLACEHOLDER: replace with the client id of the app once it is made
+# (docs/en/design/issuer.md, "Setting up"). Nothing deploys until it is set.
+GITHUB_CLIENT_ID = "PLACEHOLDER"
+
+# The rate limits per client address, over 60 seconds. The address is the
+# key of the count, held in memory by Cloudflare's rate limiter for the
+# period, and is not stored or logged by the issuer. Generous enough for a
+# room of people behind one address logging in at once.
+[[ratelimits]]
+name = "CHALLENGE_LIMIT"
+namespace_id = "4371"
+simple = { limit = 20, period = 60 }
+
+[[ratelimits]]
+name = "CERTIFICATE_LIMIT"
+namespace_id = "4372"
+simple = { limit = 10, period = 60 }
+
+# Secrets, set by .github/workflows/issuer-keys.yaml and never written here:
+# - ISSUER_KEY_A, ISSUER_KEY_B: the two slots of ed25519 private keys
+#   certificates are signed with.
+# - ISSUER_KEY_SLOT: `a` or `b`, the slot of the current key; the other slot
+#   holds the next key, if any.
+# - ACCOUNT_HMAC_KEY: the key account numbers are transformed with.
+# - GITHUB_CLIENT_SECRET: the client secret of inka's GitHub OAuth App.

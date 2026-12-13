@@ -47,6 +47,13 @@ impl ReadText for Overlays {
     fn list(&self, dir: &Path) -> std::io::Result<Vec<Entry>> {
         DiskText.list(dir)
     }
+
+    /// Where a path leads is the disk's to say too, so that the editor
+    /// refuses the directories and files that links reach twice, as the
+    /// command line does, and never walks a loop of links.
+    fn real_path(&self, path: &Path) -> std::io::Result<PathBuf> {
+        DiskText.real_path(path)
+    }
 }
 
 #[cfg(test)]
