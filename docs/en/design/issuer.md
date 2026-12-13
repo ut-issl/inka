@@ -9,8 +9,9 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 ## The code
 
 - `issuer/core` (the crate `inka-issuer`) holds all the logic: reading a request, checking the signature over the
-  challenge, confirming the login with GitHub, building the certificate, the rows of the log, the transformed account
-  numbers, the rate limits, the routes and their answers, and the SQL. It builds and is tested natively.
+  challenge, confirming the login with GitHub, building and renewing the certificate, the rows of the log, the
+  transformed account numbers, the rate limits, the routes and their answers, and the SQL. It builds and is tested
+  natively.
 - `issuer/worker` (the crate `inka-issuer-worker`) joins it to Cloudflare: the D1 database, `fetch`, the rate
   limiters, the secrets and the clock. It is built for `wasm32-unknown-unknown` with `worker-build`.
 - `issuer/migrations` holds the D1 tables, and `issuer/wrangler.toml` the Worker's settings.
@@ -30,13 +31,14 @@ status; a message names what was wrong, and quotes nothing of the request. No an
 | --- | --- |
 | `POST /challenge` | `{"challenge", "expires_at"}`: a one-time value and its expiry in Unix seconds. |
 | `POST /certificate` | `{"certificate"}`: the certificate, one OpenSSH line without a comment. |
+| `POST /renew` | `{"certificate"}`: a new certificate in place of the one given, as `POST /certificate` answers. |
 | `GET /log?after=<seq>&limit=<n>` | `{"rows", "next_after"}`: up to `limit` rows after `after`, in order. |
 | `GET /log/certificate/<hash>` | The row of the certificate of that hash, or 404. |
 | `GET /log/key/<fingerprint>` | `{"rows"}`: the rows of the key of that fingerprint, in order. |
 | `GET /issuer-key` | `{"current", "next"}`: the issuer keys, each `{"slot", "public_key"}`; `next` may be `null`. |
 
 - A challenge is 32 random bytes in lowercase hexadecimal. It can be used once, within 5 minutes; the time it is
-  held to is read when the body of `POST /certificate` has come in, not when the request started.
+  held to is read when the body of `POST /certificate` or `POST /renew` has come in, not when the request started.
 - The body of `POST /certificate`, at most 16 KiB:
 
   ```json
@@ -68,6 +70,38 @@ status; a message names what was wrong, and quotes nothing of the request. No an
      Windows, such as `con`, cannot.
   8. It issues the certificate, appends its row to the log, stores the transformed account number for the key, and
      returns the certificate.
+- The body of `POST /renew`, at most 16 KiB:
+
+  ```json
+  {
+    "certificate": "ssh-ed25519-cert-v01@openssh.com AAAA…",
+    "challenge": "<from POST /challenge>",
+    "signature": "<sshsig blob in base64>"
+  }
+  ```
+
+  `certificate` is the certificate the device holds, as the issuer gave it. `signature` is an sshsig by the
+  certified key over the characters of the challenge, under the namespace `certificate-renewal@inka-project.org`,
+  in the form of `POST /certificate`. The namespace is apart from that of a request, so that a proof made for one
+  route is good for no other.
+- A renewal asks the provider nothing: the device proves it holds the certified key, and the certificate says who it
+  is for and when the login was ([Renewal](#renewal)). The issuer answers `POST /renew` in this order, all at the time
+  read when the body has come in, and a step that fails ends the request with no certificate:
+  1. It holds the request to the rate limit of its address (429 `rate_limited`). Nothing of the body is read before.
+  2. It reads the body as a stream, as `POST /certificate` does (413 `too_large`).
+  3. It checks the certificate (400 `certificate`): an OpenSSH user certificate of an ed25519 key with no critical
+     option, signed with the issuer's *current* key, not expired, and valid now, with one principal and a display
+     name.
+  4. It checks that the certificate's `logged-in` day began less than 90 days ago (403 `login_expired`). A
+     certificate without the extension, or with one that is not a day, is refused the same way.
+  5. It checks the signature over the challenge (400 `signature`). A bad signature leaves the challenge unused.
+  6. It checks that the certificate is in the public log (400 `certificate`): what the issuer did not log, it did not
+     issue, and it is not renewed.
+  7. It checks that the key was not stopped (403 `key_stopped`). Keys cannot be stopped yet (#441); the store has
+     the step already, answering that no key is stopped.
+  8. It takes the challenge, so that it is used once (400 `challenge`).
+  9. It issues the new certificate, appends its row to the log, and returns it, as `POST /certificate` does in its
+     step 8. The transformed account number is stored already, so nothing new is stored.
 - `GET /log` gives 100 rows when `limit` is left out, and 500 at most. When a page is full, `next_after` is the
   `after` of the next; otherwise it is `null`. `GET /log/key/` gives 1000 rows at most. The hash in
   `/log/certificate/` is as the log holds it. The fingerprint in `/log/key/` is `SHA256:…` as OpenSSH prints it; its
@@ -85,12 +119,39 @@ An OpenSSH user certificate of the device key (`spec.md`, Identity):
 - its extension `display-name@inka-project.org` holds the display name: the one given, or else the GitHub profile
   name, or else the login. A display name is 1 to 100 characters with no control character, with the whitespace
   around it dropped; one given that is not is refused, and a profile name that is not is passed over;
+- its extension `logged-in@inka-project.org` holds the UTC day the issuer confirmed the login with GitHub, as an
+  RFC 3339 `full-date`, `YYYY-MM-DD`: the day of the moment of issue. A renewal carries it over unchanged, so the
+  certificate always says when its holder last logged in, and the issuer need store nothing to know it;
 - its `valid after` is the moment of issue minus 5 minutes, so that a device whose clock is a little behind can use
   it at once, and its `valid before` is the moment of issue plus 30 days. It is so valid for 30 days and 5 minutes,
   and stops being valid exactly 30 days after it was issued. The moment of issue is read after GitHub has confirmed
   the login, and the day of the certificate's row in the log is the UTC day of that same moment;
 - it has no critical option and no other extension, a random nonce and the serial 0;
 - it is signed with the current issuer key.
+
+inka verifies a certificate with or without the `logged-in` extension: those the issuer gave before it wrote one
+still verify, and verifying a record does not read it.
+
+## Renewal
+
+A certificate is renewed by `POST /renew`, with the certificate and a signature by its key alone: inka keeps no
+GitHub token, so the issuer cannot ask GitHub again. The new certificate is of the same key, with the same
+principal, key id, display name and `logged-in` day; its validity is new, from 5 minutes before the moment of
+renewal to 30 days after it, as at issue. It is logged as an issued certificate is.
+
+- **90 days from the login.** A certificate is renewed only while fewer than 90 days have passed since the start of
+  its `logged-in` day: one whose day is `D` is renewed up to the end of the UTC day `D + 89`, and refused from the
+  start of `D + 90` with 403 `login_expired`. The user then logs in again with `inka auth`. A renewal on the last day
+  gives a certificate valid for 30 days more, so a device can sign up to about 120 days after a login.
+- **Not after expiry.** An expired certificate is not renewed, however little past its expiry: the device logs in
+  again. inka renews a certificate while it has days left (`cli.md`, `inka auth`).
+- **The current key only.** A certificate signed with another key than the current one, the next key or one
+  replaced, is not renewed, and its device logs in again. After a key is replaced, the devices whose certificates are
+  under the old key log in again within 30 days; after an emergency replacement, nothing signed with the key that
+  may be known to others is renewed.
+- **Only what was logged.** The certificate must be in the public log, so a certificate made with a stolen issuer key
+  is not laundered into one under the current key.
+- **Not a stopped key** (#441).
 
 ## The public log
 
@@ -144,18 +205,20 @@ finds only these values.
 | What | Limit |
 | --- | --- |
 | A challenge | used once, within 5 minutes |
-| The body of `POST /certificate` | 16 KiB |
+| The body of `POST /certificate` or `POST /renew` | 16 KiB |
 | A display name | 1 to 100 characters, no control character |
 | `GET /log` | 100 rows by default, 500 at most |
 | `GET /log/key/` | 1000 rows at most |
 | `POST /challenge` | 20 per minute per address |
 | `POST /certificate` | 10 per minute per address |
+| `POST /renew` | 10 per minute per address |
+| Renewing a certificate | while its `logged-in` day began less than 90 days ago |
 
-The rate limits are the Workers Rate Limiting bindings `CHALLENGE_LIMIT` and `CERTIFICATE_LIMIT` of `wrangler.toml`,
-counted per client address over 60 seconds. They are generous enough for a room of people behind one address to log
-in at once. A request over the limit gets 429 `rate_limited` with `Retry-After: 60`, and changes nothing: no
-challenge is stored or used, and GitHub is not asked. Should the rate limiter itself fail, requests are let through,
-so that its outage does not keep everyone out.
+The rate limits are the Workers Rate Limiting bindings `CHALLENGE_LIMIT`, `CERTIFICATE_LIMIT` and `RENEWAL_LIMIT` of
+`wrangler.toml`, counted per client address over 60 seconds. They are generous enough for a room of people behind one
+address to log in at once. A request over the limit gets 429 `rate_limited` with `Retry-After: 60`, and changes
+nothing: no challenge is stored or used, and GitHub is not asked. Should the rate limiter itself fail, requests are
+let through, so that its outage does not keep everyone out.
 
 ## The keys
 

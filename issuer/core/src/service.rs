@@ -7,12 +7,13 @@ use ssh_key::HashAlg;
 use crate::body::{self, Chunks};
 use crate::certificate::{IssuerKeys, Slot};
 use crate::challenge::{self, Challenge, ChallengeResponse};
-use crate::log::LogRow;
+use crate::log::{LogRow, utc_day};
 use crate::provider::{self, GitHubApp, Http};
+use crate::renewal::{self, RenewalRequest};
 use crate::request::{self, CertificateRequest};
 use crate::route::Route;
 use crate::store::Store;
-use crate::{AccountKey, Error, IssuerKey, certificate};
+use crate::{AccountKey, Error, Holder, IssuerKey, RENEWAL_NAMESPACE, certificate};
 
 /// The time, in Unix seconds: the Worker's clock, a stand-in in the tests.
 ///
@@ -40,7 +41,7 @@ pub struct Context<'a, S, H, L> {
     pub limiter: &'a L,
     pub clock: &'a dyn Clock,
     /// The challenge of `POST /challenge`, or the nonce of the certificate
-    /// of `POST /certificate`.
+    /// of `POST /certificate` or `POST /renew`.
     pub random: [u8; challenge::BYTES],
 }
 
@@ -51,6 +52,8 @@ pub enum Limited {
     Challenge,
     /// `POST /certificate`.
     Certificate,
+    /// `POST /renew`.
+    Renewal,
 }
 
 /// The rate limit of the address a request comes from: the Workers Rate
@@ -102,7 +105,7 @@ pub struct Issuer {
     app: GitHubApp,
 }
 
-/// The answer to `POST /certificate`.
+/// The answer to `POST /certificate` and to `POST /renew`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct CertificateResponse {
     /// The certificate, one OpenSSH line without a comment.
@@ -248,26 +251,119 @@ impl Issuer {
         let display_name = request::display_name(request.display_name.as_deref(), &account)?;
         let key_id = account.key_id();
 
-        // The moment of issue: after GitHub answered, so that the validity
-        // and the day in the log are those of the issue itself.
+        // The moment of issue: after GitHub answered, so that the validity,
+        // the day of the login and the day in the log are those of the
+        // issue itself.
         let issued_at = clock.now();
+        let holder = Holder {
+            key_id: &key_id,
+            reviewer: &account.name,
+            display_name: &display_name,
+            logged_in: &utc_day(issued_at),
+        };
+        self.issue_and_log(store, &device, &holder, issued_at, nonce)
+            .await
+    }
+
+    /// Answers `POST /renew` with `body`, already read, with `nonce` as the
+    /// new certificate's nonce.
+    ///
+    /// In order, all at `clock`'s time when the body has come in: the body
+    /// is read; the certificate is held to [`renewal::renewable`]; the
+    /// signature over the challenge is checked against the certified key;
+    /// the certificate must be in the public log; its key must not be
+    /// stopped; the challenge is taken, so that it is used once. Then a new
+    /// certificate is issued to the same key with the same principal, key
+    /// id, display name and day of login, logged and returned. A step that
+    /// fails ends the request with no certificate, and every step before the
+    /// challenge is taken leaves it unused. The provider is not asked.
+    ///
+    /// # Errors
+    ///
+    /// The [`Error`] of the step that failed.
+    pub async fn renew(
+        &self,
+        store: &impl Store,
+        body: &[u8],
+        clock: &dyn Clock,
+        nonce: [u8; 32],
+    ) -> Result<CertificateResponse, Error> {
+        let request = RenewalRequest::parse(body)?;
+        let now = clock.now();
+        let old = ssh_key::Certificate::from_openssh(request.certificate.trim()).map_err(|_| {
+            Error::Certificate("`certificate` is not an OpenSSH certificate line".to_owned())
+        })?;
+        let renewable = renewal::renewable(&old, self.keys.current(), now)?;
+        let challenge = Challenge::parse(&request.challenge).ok_or(Error::Challenge)?;
+        request::check_signature(
+            &renewable.device,
+            &challenge,
+            &request.signature,
+            RENEWAL_NAMESPACE,
+        )?;
+        // Only what the issuer issued and logged is renewed: a certificate
+        // made with a stolen key, which the issuer never logged, is not
+        // laundered into a new one.
+        let old_line =
+            certificate::line(&old).map_err(|_| Error::Internal("write the certificate"))?;
+        let old_hash =
+            certificate::hash(&old_line).ok_or(Error::Internal("hash the certificate"))?;
+        let logged = store
+            .row_of_certificate(&old_hash)
+            .await
+            .map_err(|_| Error::Internal("read the log"))?;
+        if logged.is_none() {
+            return Err(Error::Certificate(
+                "the certificate is not in the issuer's public log".to_owned(),
+            ));
+        }
+        let fingerprint = renewable.device.fingerprint(HashAlg::Sha256).to_string();
+        if store
+            .key_stopped(&fingerprint)
+            .await
+            .map_err(|_| Error::Internal("read the stopped keys"))?
+        {
+            return Err(Error::KeyStopped);
+        }
+        let taken = store
+            .take_challenge(challenge.as_str(), now)
+            .await
+            .map_err(|_| Error::Internal("take the challenge"))?;
+        if !taken {
+            return Err(Error::Challenge);
+        }
+
+        let holder = Holder {
+            key_id: &renewable.key_id,
+            reviewer: &renewable.reviewer,
+            display_name: &renewable.display_name,
+            logged_in: &renewable.logged_in,
+        };
+        self.issue_and_log(store, &renewable.device, &holder, now, nonce)
+            .await
+    }
+
+    /// Issues the certificate of `device` for `holder` at `issued_at`, with
+    /// `nonce`; appends its row to the log under that moment's UTC day, with
+    /// the transformed account for the key; and returns it.
+    async fn issue_and_log(
+        &self,
+        store: &impl Store,
+        device: &ssh_key::PublicKey,
+        holder: &Holder<'_>,
+        issued_at: u64,
+        nonce: [u8; 32],
+    ) -> Result<CertificateResponse, Error> {
         let certificate = self
             .keys
             .current()
-            .issue(
-                &device,
-                &key_id,
-                &account.name,
-                &display_name,
-                issued_at,
-                nonce,
-            )
+            .issue(device, holder, issued_at, nonce)
             .map_err(|_| Error::Internal("build the certificate"))?;
         let line = certificate::line(&certificate)
             .map_err(|_| Error::Internal("write the certificate"))?;
         let hash = certificate::hash(&line).ok_or(Error::Internal("hash the certificate"))?;
         let fingerprint = device.fingerprint(HashAlg::Sha256).to_string();
-        let transformed = self.accounts.transform(&key_id);
+        let transformed = self.accounts.transform(holder.key_id);
         append(store, &hash, &fingerprint, &transformed, issued_at).await?;
         Ok(CertificateResponse { certificate: line })
     }
@@ -303,10 +399,10 @@ async fn append(
 /// is 200, or the error.
 ///
 /// `issuer` gives the issuer's secrets, read only by the routes that need
-/// them. `POST /challenge` and `POST /certificate` are first held to the
-/// rate limit of the client's address, before anything of the body is
-/// read. Only `POST /certificate` reads the body, and stops reading it once
-/// it is past [`crate::MAX_BODY_BYTES`].
+/// them. `POST /challenge`, `POST /certificate` and `POST /renew` are
+/// first held to the rate limit of the client's address, before anything of
+/// the body is read. Only `POST /certificate` and `POST /renew` read the
+/// body, and stop reading it once it is past [`crate::MAX_BODY_BYTES`].
 ///
 /// # Errors
 ///
@@ -327,6 +423,7 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
     let limited = match route {
         Route::Challenge => Some(Limited::Challenge),
         Route::Certificate => Some(Limited::Certificate),
+        Route::Renewal => Some(Limited::Renewal),
         _ => None,
     };
     if let Some(limited) = limited
@@ -357,6 +454,11 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
                     .certificate(store, http, &body, clock, random)
                     .await?,
             )
+        }
+        Route::Renewal => {
+            let body = body::read_limited(body).await?;
+            let issuer = issuer()?;
+            json(&issuer.renew(store, &body, clock, random).await?)
         }
         Route::IssuerKey => json(&issuer()?.key_response()),
         Route::Log { after, limit } => {

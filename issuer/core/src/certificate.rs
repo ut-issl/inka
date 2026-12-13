@@ -6,7 +6,7 @@ use ssh_key::encoding::base64::{Base64, Encoding};
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::{Certificate, PrivateKey, PublicKey};
 
-use crate::{BACKDATE_SECONDS, DISPLAY_NAME_EXTENSION, VALIDITY_SECONDS, hex};
+use crate::{BACKDATE_SECONDS, DISPLAY_NAME_EXTENSION, LOGGED_IN_EXTENSION, VALIDITY_SECONDS, hex};
 
 /// The PEM label of a PKCS #8 private key. Kept apart from the armour so
 /// that no line of this file looks like the start of a key.
@@ -97,12 +97,12 @@ impl IssuerKey {
         self.0.public_key()
     }
 
-    /// The certificate of `device` for `reviewer`, the account `key_id`
-    /// (`<provider>:<account number>`) and `display_name`, issued at `now`
-    /// (Unix seconds): valid after `now` − [`BACKDATE_SECONDS`] and before
-    /// `now` + [`VALIDITY_SECONDS`]. Its nonce is `nonce`. It is
-    /// an OpenSSH user certificate with no critical option and no other
-    /// extension, signed with this key.
+    /// The certificate of `device` for `holder`, issued at `now` (Unix
+    /// seconds): valid after `now` − [`BACKDATE_SECONDS`] and before `now` +
+    /// [`VALIDITY_SECONDS`]. Its nonce is `nonce`. It is an OpenSSH user
+    /// certificate with no critical option and the two extensions
+    /// [`DISPLAY_NAME_EXTENSION`] and [`LOGGED_IN_EXTENSION`], signed with
+    /// this key.
     ///
     /// # Errors
     ///
@@ -111,9 +111,7 @@ impl IssuerKey {
     pub fn issue(
         &self,
         device: &PublicKey,
-        key_id: &str,
-        reviewer: &str,
-        display_name: &str,
+        holder: &Holder<'_>,
         now: u64,
         nonce: [u8; 32],
     ) -> Result<Certificate, ssh_key::Error> {
@@ -123,11 +121,25 @@ impl IssuerKey {
             Builder::new(nonce, device.key_data().clone(), valid_after, valid_before)?;
         builder
             .cert_type(CertType::User)?
-            .key_id(key_id)?
-            .valid_principal(reviewer)?
-            .extension(DISPLAY_NAME_EXTENSION, display_name)?;
+            .key_id(holder.key_id)?
+            .valid_principal(holder.reviewer)?
+            .extension(DISPLAY_NAME_EXTENSION, holder.display_name)?
+            .extension(LOGGED_IN_EXTENSION, holder.logged_in)?;
         builder.sign(&self.0)
     }
+}
+
+/// What a certificate states of the one it is issued to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Holder<'a> {
+    /// The account, `<provider>:<account number>`.
+    pub key_id: &'a str,
+    /// The reviewer name, the certificate's one principal.
+    pub reviewer: &'a str,
+    /// The display name.
+    pub display_name: &'a str,
+    /// The UTC day the login was confirmed, `YYYY-MM-DD`.
+    pub logged_in: &'a str,
 }
 
 /// The private key is left out.
@@ -255,8 +267,19 @@ mod tests {
     use ssh_key::encoding::Encode;
     use ssh_key::encoding::base64::{Base64, Encoding};
 
-    use super::{IssuerKey, IssuerKeyError, PKCS8_ED25519_PREFIX, PKCS8_LABEL, hash, line};
-    use crate::{BACKDATE_SECONDS, DISPLAY_NAME_EXTENSION, VALIDITY_SECONDS, hex};
+    use super::{Holder, IssuerKey, IssuerKeyError, PKCS8_ED25519_PREFIX, PKCS8_LABEL, hash, line};
+    use crate::{
+        BACKDATE_SECONDS, DISPLAY_NAME_EXTENSION, LOGGED_IN_EXTENSION, VALIDITY_SECONDS, hex,
+    };
+
+    fn holder(display_name: &str) -> Holder<'_> {
+        Holder {
+            key_id: "github:42",
+            reviewer: "iwata",
+            display_name,
+            logged_in: "1970-01-01",
+        }
+    }
 
     /// The PEM `openssl genpkey -algorithm ed25519` would write for `seed`,
     /// made here so that no key is kept in the repository.
@@ -305,14 +328,7 @@ mod tests {
         let issuer = IssuerKey::from_seed([3; 32]);
         let device = IssuerKey::from_seed([4; 32]);
         let certificate = issuer
-            .issue(
-                device.public_key(),
-                "github:42",
-                "iwata",
-                "Iwata Taro",
-                1_000,
-                [9; 32],
-            )
+            .issue(device.public_key(), &holder("Iwata Taro"), 1_000, [9; 32])
             .expect("a certificate");
         assert_eq!(certificate.cert_type(), CertType::User);
         assert_eq!(certificate.key_id(), "github:42");
@@ -320,13 +336,20 @@ mod tests {
         assert_eq!(certificate.valid_after(), 1_000 - BACKDATE_SECONDS);
         assert_eq!(certificate.valid_before(), 1_000 + VALIDITY_SECONDS);
         assert!(certificate.critical_options().is_empty());
-        assert_eq!(certificate.extensions().len(), 1);
+        assert_eq!(certificate.extensions().len(), 2);
         assert_eq!(
             certificate
                 .extensions()
                 .get(DISPLAY_NAME_EXTENSION)
                 .map(String::as_str),
             Some("Iwata Taro")
+        );
+        assert_eq!(
+            certificate
+                .extensions()
+                .get(LOGGED_IN_EXTENSION)
+                .map(String::as_str),
+            Some("1970-01-01")
         );
         assert_eq!(certificate.public_key(), device.public_key().key_data());
         let fingerprint = issuer.public_key().fingerprint(ssh_key::HashAlg::Sha256);
@@ -340,14 +363,7 @@ mod tests {
         let issuer = IssuerKey::from_seed([3; 32]);
         let device = IssuerKey::from_seed([4; 32]);
         let certificate = issuer
-            .issue(
-                device.public_key(),
-                "github:42",
-                "iwata",
-                "Iwata",
-                0,
-                [9; 32],
-            )
+            .issue(device.public_key(), &holder("Iwata"), 0, [9; 32])
             .expect("a certificate");
         let line = line(&certificate).expect("a line");
         assert_eq!(line.split(' ').count(), 2, "no comment");

@@ -815,14 +815,26 @@ the key on the device, sign records with that key.
   `approver` is not accepted. While the login lasts, inka renews the
   certificate before it expires without asking the user, and while a valid
   certificate is on the device, signing needs no network.
+- Renewal. A certificate is renewed with the certificate and a signature by
+  its key alone, so inka keeps no token of the provider. The issuer renews only
+  a certificate it issued and logged, under its current key, that has not
+  expired, of a key that has not been stopped, and only while fewer than 90
+  days have passed since the UTC day of the login the certificate records.
+  The new certificate states the same reviewer, account, display name and day
+  of the login, with a new validity. After the 90 days, or once a certificate
+  has expired, the user logs in again with `inka auth`.
 - The form of a certificate. It is an OpenSSH user certificate of an ed25519
   key. Its principals are the reviewer name alone. Its key id is
   `<provider>:<account number>`: the provider is `github` or `google`, and the
   number is in decimal digits, as in `github:12345`. The extension
-  `display-name@inka-project.org` holds the display name. Its own `valid
-  after` and `valid before` are its validity, and its signature key is the
-  issuer's key. It has no critical option: one that inka does not know, and it
-  knows none, is refused.
+  `display-name@inka-project.org` holds the display name, and the extension
+  `logged-in@inka-project.org` the UTC day the issuer confirmed the login with
+  the provider, as an RFC 3339 `full-date` (`2026-12-13`), which a renewal
+  carries over. Its own `valid after` and `valid before` are its validity, and
+  its signature key is the issuer's key. It has no critical option: one that
+  inka does not know, and it knows none, is refused. Other extensions,
+  `logged-in@inka-project.org` among them, play no part in verification: a
+  certificate verifies with or without them.
 - The display name is a label: the profile name of the account by default, or
   one the user chooses, remembered on the device and not by the issuer. People
   are shown by display name with the reviewer name beside it. It identifies no

@@ -35,6 +35,8 @@ const GITHUB_CLIENT_SECRET: &str = "GITHUB_CLIENT_SECRET";
 const CHALLENGE_LIMIT: &str = "CHALLENGE_LIMIT";
 /// The rate limit of `POST /certificate` per client address.
 const CERTIFICATE_LIMIT: &str = "CERTIFICATE_LIMIT";
+/// The rate limit of `POST /renew` per client address.
+const RENEWAL_LIMIT: &str = "RENEWAL_LIMIT";
 
 #[event(fetch)]
 async fn fetch(mut request: Request, env: Env, _context: Context) -> worker::Result<Response> {
@@ -54,7 +56,9 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
     // A body declared too large is refused from its header, before
     // anything is read. Any other is read by `handle`, as a stream, after
     // the rate limit, and only up to the limit.
-    if route == Route::Certificate && declared_length(request).is_some_and(|n| n > MAX_BODY_BYTES) {
+    if matches!(route, Route::Certificate | Route::Renewal)
+        && declared_length(request).is_some_and(|n| n > MAX_BODY_BYTES)
+    {
         return Err(Error::TooLarge);
     }
     let store = D1Store(
@@ -124,6 +128,7 @@ impl RateLimiter for AddressLimiter<'_> {
         let binding = match route {
             Limited::Challenge => CHALLENGE_LIMIT,
             Limited::Certificate => CERTIFICATE_LIMIT,
+            Limited::Renewal => RENEWAL_LIMIT,
         };
         // A limiter that cannot be asked lets the request through: the
         // limits keep out floods, and an outage of theirs should not keep

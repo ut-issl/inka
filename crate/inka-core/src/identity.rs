@@ -42,6 +42,13 @@ pub const NAMESPACE: &str = "record@inka-project.org";
 /// The certificate extension that holds the display name of the reviewer.
 pub const DISPLAY_NAME_EXTENSION: &str = "display-name@inka-project.org";
 
+/// The certificate extension that holds the UTC day the issuer confirmed the
+/// login with the provider, as an RFC 3339 `full-date` (`2026-12-13`). The
+/// issuer reads it to renew a certificate only while the login is recent;
+/// verifying a record does not read it, and a certificate verifies with or
+/// without it.
+pub const LOGGED_IN_EXTENSION: &str = "logged-in@inka-project.org";
+
 /// The issuer keys inka ships, one OpenSSH public-key line each: the file
 /// `issuer-keys` beside this crate's manifest.
 const SHIPPED: &str = include_str!("../issuer-keys");
@@ -795,8 +802,8 @@ mod tests {
 
     use super::test_issuer::{self, Grant, device_key};
     use super::{
-        DISPLAY_NAME_EXTENSION, Device, DeviceError, Issuers, NAMESPACE, Provider, SHIPPED,
-        SignError, SignatureError, sign, verify,
+        DISPLAY_NAME_EXTENSION, Device, DeviceError, Issuers, LOGGED_IN_EXTENSION, NAMESPACE,
+        Provider, SHIPPED, SignError, SignatureError, sign, verify,
     };
     use crate::graph::Side;
     use crate::record::Target;
@@ -1090,6 +1097,27 @@ mod tests {
         .expect("a signer");
         assert_eq!(signer.provider(), Provider::Google);
         assert_eq!(signer.account(), "123456789012345678901");
+    }
+
+    #[test]
+    fn a_certificate_verifies_with_or_without_the_day_of_the_login_and_other_extensions() {
+        for extensions in [
+            &[][..],
+            &[(LOGGED_IN_EXTENSION, "2026-12-01")],
+            &[(LOGGED_IN_EXTENSION, "not a day")],
+            &[(LOGGED_IN_EXTENSION, "2026-12-01"), ("permit-pty", "")],
+        ] {
+            let mut builder = grant().builder(key().public_key());
+            for (name, value) in extensions {
+                builder.extension(*name, *value).expect("an extension");
+            }
+            let certificate = builder.sign(&test_issuer::current()).expect("signs");
+            let signer = verify(&signed_under(&certificate), &test_issuer::issuers())
+                .expect("the record verifies")
+                .expect("a signer");
+            assert_eq!(signer.display_name(), "Iwata Satoru", "{extensions:?}");
+            assert!(device_under(certificate).is_ok(), "{extensions:?}");
+        }
     }
 
     #[test]
