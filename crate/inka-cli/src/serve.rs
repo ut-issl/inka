@@ -529,11 +529,16 @@ async fn page(State(app): State<App>) -> Response {
         // A server that signs owns the signed records of its certificate's
         // reviewer, as its records are told apart.
         let reviewer = app.recording.as_deref().map(Recording::reviewing);
-        wire::page_for(
+        let mut page = wire::page_for(
             &app.project_dir,
             reviewer,
             inka_core::identity::Issuers::shipped(),
-        )
+        );
+        // What the page remembers in the browser is this project's alone.
+        if let Page::Argument(snapshot) = &mut page {
+            snapshot.project = Some(wire::project_id(&app.project_dir));
+        }
+        page
     };
     match tokio::task::spawn_blocking(read).await {
         Ok(page) => page_response(&page),
@@ -844,6 +849,26 @@ mod tests {
             serde_json::from_str(&body_of(response).await).expect("the page is JSON");
         assert_eq!(page["kind"], "argument");
         assert_eq!(page["roots"][0], "root");
+    }
+
+    #[tokio::test]
+    async fn the_page_names_its_project_the_same_on_every_run_and_apart_from_others() {
+        // Arrange: two projects, the first served by two servers in turn.
+        let first = project();
+        let second = project();
+
+        // Act
+        let once = page_of(read_only(first.path(), Assets::None)).await;
+        let again = page_of(read_only(first.path(), Assets::None)).await;
+        let other = page_of(read_only(second.path(), Assets::None)).await;
+
+        // Assert
+        let id = once["project"]
+            .as_str()
+            .expect("the page names its project");
+        assert_eq!(id.len(), 16, "{id}");
+        assert_eq!(again["project"], once["project"]);
+        assert_ne!(other["project"], once["project"]);
     }
 
     #[tokio::test]

@@ -67,4 +67,12 @@ warnings: Array<Finding>,
  * The phases the `until:` of a defeater written from a review may
  * name, and those it may not.
  */
-deadlines: Deadlines, };
+deadlines: Deadlines,
+/**
+ * What tells this project apart from any other the same address may
+ * serve, as [`project_id`] gives it: the page scopes everything it
+ * remembers in the browser by it. Filled in by the server that answers
+ * the page; `None`, and left out of the JSON, for a page made without
+ * one, as the pages of the fixtures are.
+ */
+project?: string, };

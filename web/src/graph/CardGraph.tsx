@@ -6,6 +6,11 @@
  * — is React Flow's. What is on it is decided in two pure steps this component
  * only connects: `visibility` says which nodes are shown, and `layout` says
  * where, from the sizes the cards turn out to have once drawn.
+ *
+ * The pan and zoom are remembered for the project whenever the view comes to
+ * rest. The first layout after the canvas is drawn again puts the view back
+ * where it was left instead of framing it, unless the selected card would be
+ * out of sight there.
  */
 
 import {
@@ -17,6 +22,7 @@ import {
   useNodesInitialized,
   useNodesState,
   useReactFlow,
+  useViewportStore,
   type Edge,
 } from '@xyflow/react'
 import { useCallback, useEffect, useMemo, useRef } from 'react'
@@ -24,6 +30,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react'
 import '@xyflow/react/dist/style.css'
 
 import type { NodeData } from '../generated/NodeData'
+import { rememberedViewport, rememberViewport, type Viewport } from '../model/remembered'
 import { Card, type CardNode } from './Card'
 import { layoutCards } from './layout'
 import { hungAsDefeaters, visibleEdges } from './visibility'
@@ -44,6 +51,8 @@ interface Props {
   readonly onClear: () => void
   /** Changes whenever the room the canvas has changes, so the view is framed again. */
   readonly frame?: unknown
+  /** The project the viewport is remembered for; none remembers nothing. */
+  readonly project?: string | undefined
 }
 
 /** What sets an edge apart: a comment on its entry, and its being one to a defeater. */
@@ -68,7 +77,7 @@ export function CardGraph(props: Props) {
   )
 }
 
-function Canvas({ nodes, visible, expanded, unreachable, selectedId, onToggle, onSelect, onClear, frame }: Props) {
+function Canvas({ nodes, visible, expanded, unreachable, selectedId, onToggle, onSelect, onClear, frame, project }: Props) {
   const flow = useReactFlow<CardNode>()
   const [cards, setCards, onCardsChange] = useNodesState<CardNode>([])
   const measured = useNodesInitialized()
@@ -77,6 +86,12 @@ function Canvas({ nodes, visible, expanded, unreachable, selectedId, onToggle, o
   const laidOut = useRef('')
   const selectedRef = useRef(selectedId)
   selectedRef.current = selectedId
+  /** The view as it was left, put back by the first layout and then not again. */
+  const restore = useRef<Viewport | undefined>(rememberedViewport(project))
+  const width = useViewportStore((state) => state.width)
+  const height = useViewportStore((state) => state.height)
+  const size = useRef({ width, height })
+  size.current = { width, height }
 
   // The cards on the canvas follow the visible set. A card keeps the position
   // it has; a new one waits, unseen, until the layout has placed it.
@@ -181,12 +196,22 @@ function Canvas({ nodes, visible, expanded, unreachable, selectedId, onToggle, o
         })),
       )
       // Once the new positions are on the canvas.
-      window.setTimeout(reframe, 50)
+      const at = restore.current
+      restore.current = undefined
+      const focus = selectedRef.current
+      const box = focus === undefined ? undefined : cards.find((card) => card.id === focus)
+      const position = focus === undefined ? undefined : positions.get(focus)
+      const hidden =
+        at !== undefined &&
+        box !== undefined &&
+        position !== undefined &&
+        !inSight(at, size.current, position, box.measured?.width ?? 0, box.measured?.height ?? 0)
+      window.setTimeout(() => (at !== undefined && !hidden ? void flow.setViewport(at) : reframe()), 50)
     })
     return () => {
       live = false
     }
-  }, [measured, cards, edges, setCards, flow])
+  }, [measured, cards, edges, setCards, flow, reframe])
 
   return (
     <ReactFlow
@@ -197,6 +222,7 @@ function Canvas({ nodes, visible, expanded, unreachable, selectedId, onToggle, o
       onNodesChange={onCardsChange}
       onNodeClick={(_event, card) => onSelect(card.id)}
       onPaneClick={onClear}
+      onMoveEnd={(_event, viewport) => rememberViewport(project, viewport)}
       nodesDraggable={false}
       nodesFocusable={false}
       nodesConnectable={false}
@@ -210,4 +236,17 @@ function Canvas({ nodes, visible, expanded, unreachable, selectedId, onToggle, o
       <Controls showInteractive={false} />
     </ReactFlow>
   )
+}
+
+/** Whether a card at `position`, of the given size, lies wholly inside the canvas of `size` under `viewport`. */
+export function inSight(
+  viewport: Viewport,
+  size: { readonly width: number; readonly height: number },
+  position: { readonly x: number; readonly y: number },
+  width: number,
+  height: number,
+): boolean {
+  const left = position.x * viewport.zoom + viewport.x
+  const top = position.y * viewport.zoom + viewport.y
+  return left >= 0 && top >= 0 && left + width * viewport.zoom <= size.width && top + height * viewport.zoom <= size.height
 }
