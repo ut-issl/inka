@@ -119,7 +119,8 @@
   証明書である。ディレクトリは、Linux では `~/.config/inka/`(`XDG_CONFIG_HOME` が絶対パスなら
   `$XDG_CONFIG_HOME/inka/` で、相対パスは無視する)、macOS では `~/Library/Application Support/inka/`、Windows では
   `%APPDATA%\inka\` で、環境変数 `INKA_CONFIG_DIR` で別のディレクトリを指定できる。ファイルを置くのは
-  `inka auth` で、`inka review` と `inka serve` は読むだけである。
+  `inka auth` で ([ログイン](#ログイン-inka-auth))、`inka review` と `inka serve` は読み、書くのは更新した証明書
+  だけである ([更新](#更新))。
 - 証明書が有効なのは、隣にある鍵を証明し、inka が同梱する発行者の鍵で検証でき、証明書の形
   (`spec.md` の「本人確認」)を満たし、端末の時計の時刻で有効期間内にあるときである。Unix では、ssh が
   秘密鍵に求めるのと同じく、鍵のファイルを所有者だけが読み書きできることも要る。有効な証明書があるとき、
@@ -148,6 +149,74 @@
   ない `inka serve` は read-only である。
 - セッションは、レコードごとに時刻を時計から取る。時刻が証明書の有効期間の終わりを過ぎたレコード
   (証明書より長く続いたセッション)は拒否して書かず、理由と、`inka auth` で新しい証明書を得られることを示す。
+
+## ログイン: `inka auth`
+
+`inka auth` は、端末が署名するのに要るもの、つまり鍵と、GitHub でログインした後に発行者 (`issuer.md`) から
+受け取るその鍵の証明書を用意する。フラグは `--display-name <NAME>` の 1 つである。
+
+- **鍵。** 設定ディレクトリに `device_ed25519` がなければ、`inka auth` は必要ならディレクトリを作り、そこに
+  パスフレーズのない ed25519 の鍵を作る。Unix では所有者だけが読み書きできるようにし、標準エラーにそう示す:
+  `inka auth: made the device key ~/.config/inka/device_ed25519`。秘密鍵はそこにだけ書き、送るのは公開鍵だけで
+  ある。すでにある鍵は [署名](#署名) の規則のもとでそのまま使う。所有者以外が触れられる鍵、パスフレーズのある鍵、
+  ed25519 でない鍵は拒否し、何も尋ねない。
+- **ログイン。** inka のログイン用アプリの client id (バイナリに組み込んである) で GitHub のデバイスフローを
+  行う。標準エラーに `inka auth: open https://github.com/login/device and enter the code WDJB-MJHT`、続けて
+  `inka auth: waiting for the login on GitHub…` と示し、コードが入力されるか期限が切れるまで待つ。バイナリは
+  秘密を持たない。GitHub のアクセストークンは発行者への 1 回のリクエストに使ってメモリから消す。それも、GitHub が
+  一緒に渡すリフレッシュトークンも保存しない。
+- **証明書。** 発行者からチャレンジを受け取り、鍵で署名し、トークンを添えて証明書を求める。証明書は
+  [署名](#署名) と同じく確かめてから `device_ed25519-cert.pub` に書き、前のものと置き換える。標準出力には、端末が
+  誰として記録するかを、すべてのフロントエンドと同じ言葉で、いつまで有効かとともに示す:
+
+  ```text
+  this device records as ✓ Iwata Taro <iwata>
+  the certificate is valid until 2027-01-12T09:00:00Z
+  ```
+
+- **書き込み。** 鍵も証明書も、まずそれぞれ専用のファイルに
+  すべて書いてから所定の場所に置くので、書きかけで残ることはない。途中で別の鍵が現れたときは、その上に鍵を
+  置かない。証明書は空のファイル `device_ed25519-cert.pub.lock` のロックを持って置くので、2 つの inka が同時に
+  置き換えても 1 つずつになる。表示名を覚えられなかっただけのときは、そのことを警告し、ログインは成り立つ。
+- **表示名。** `--display-name` はその表示名を求め、証明書を書いた後に、設定ディレクトリのファイル
+  `display-name` に保存して端末に覚えておく。フラグがなければ覚えている名前を求め、それもなければ、発行者は
+  GitHub のアカウントのプロフィール名を、それもなければログイン名を使う。表示名は制御文字を含まない 1 から
+  100 文字で、前後の空白は落とす。そうでないものは何かを尋ねる前に拒否する。プロフィール名に戻すには、
+  このファイルを消す。
+- **発行者と GitHub はバイナリに組み込んである**: `https://issuer.inka-project.org` と `https://github.com`。
+  リリースされた inka をほかの発行者に向けることはできない。テストの発行者の鍵を信頼するビルド (テストだけが
+  作る) は、変数 `INKA_ISSUER_URL` と `INKA_GITHUB_URL` が指す発行者と GitHub にだけ尋ね、ほかには尋ねない。
+  そのためテストが本物に届くことはない。
+- 失敗したときは、標準エラーに `error:` と理由を示し、終了コード 1 で終わる。コードの期限切れ
+  (`` the code expired before the login; run `inka auth` again ``)、ログインの取り消し、発行者の拒否
+  (`the issuer gave no certificate: it refused: …` で、発行者のメッセージを添える)、発行者に届かないとき
+  である。端末の証明書はそのまま残る。
+
+### 更新
+
+発行者は、ログインから 90 日経たないあいだ、GitHub なしで証明書を更新する (`issuer.md` の「更新」)。inka は
+`inka review` と記録する `inka serve` の開始時、つまり端末の証明書を読むセッションの始まりに、証明書の残りが
+7 日を切っていれば更新を求める:
+
+- 発行者には 2 つのリクエストのそれぞれを 3 秒のタイムアウトで尋ねるので、セッションが長く待つことはない。
+  更新した証明書は前のものと置き換えて書き、セッションはそれで署名する。何も示さず、何も尋ねない。
+- 更新した証明書は、端末にある証明書が送ったものと同じときだけ書く。その間に終わったログインの証明書のほうが
+  新しいので残し、セッションは端末を読み直してそれで署名する。
+- 失敗したとき (ネットワークがない、発行者が止まっている、拒否された) は、手元の証明書のまま続け、それで署名
+  できるので何も示さない。残りが 2 日を切ると警告する:
+  `` warning: the certificate on this device expires at 2027-01-12T09:00:00Z, and it could not be renewed:
+  the issuer: it could not be reached: …; `inka auth` gets a new one ``。更新を試みる間に期限が切れた証明書は
+  使わない。セッションはほかの期限切れの証明書と同じく警告する ([署名](#署名))。
+- ログインから 90 日以上経っているとき (証明書の `logged-in` の日による。または発行者がそう答えたとき) は
+  更新せず、証明書の期限が切れるまで、そのようなセッションのたびに警告する:
+  `` warning: the login of the certificate on this device is 90 days old or more, so it is not renewed, and
+  it expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``。
+- ログインがいつだったかを示さない証明書 (発行者がその日を書く前に出したもの) も更新せず、期限が切れるまで、
+  そのようなセッションのたびにそう示す:
+  `` warning: the certificate on this device does not say when you logged in, so it is not renewed, and it
+  expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``。
+- 期限が切れた証明書は更新しない。使えない証明書であり ([署名](#署名))、`inka auth` で新しいものを得る。有効な
+  証明書があれば、ネットワークがなくても署名はいつもどおりできる。署名にネットワークは要らない。
 
 ## 対話的なレビュー
 
