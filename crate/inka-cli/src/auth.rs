@@ -55,6 +55,11 @@ pub const GITHUB_URL_VAR: &str = "INKA_GITHUB_URL";
 /// `inka auth --display-name` was given.
 pub const DISPLAY_NAME_FILE: &str = "display-name";
 
+/// The file in the configuration directory whose lock is held while the
+/// certificate is replaced, so that a login and a renewal, or two of either,
+/// replace it one at a time. It stays empty.
+pub const LOCK_FILE: &str = "device_ed25519-cert.pub.lock";
+
 /// The sshsig namespace of the proof that asks for a certificate.
 const REQUEST_NAMESPACE: &str = "certificate-request@inka-project.org";
 
@@ -392,11 +397,23 @@ fn authenticate(
         .map_err(|error| format!("the issuer's certificate cannot be read: {error}"))?;
     let device = Device::new(key, certificate, Issuers::shipped(), now())
         .map_err(|error| format!("the issuer's certificate cannot sign here: {error}"))?;
-    write_certificate(dir, &line)?;
+    {
+        let _lock = lock(dir)?;
+        write_certificate(dir, &line)?;
+    }
+    // The certificate is written: the device records under it from now on,
+    // so a display name that cannot be remembered is warned of, and the
+    // login still succeeds.
     if let Some(given) = given {
         let path = dir.join(DISPLAY_NAME_FILE);
-        std::fs::write(&path, format!("{given}\n"))
-            .map_err(|error| format!("{} cannot be written: {error}", path.display()))?;
+        if let Err(error) = std::fs::write(&path, format!("{given}\n")) {
+            let _ = writeln!(
+                err,
+                "warning: the display name could not be remembered in {}: {error}; the \
+                 certificate has it, and a later `inka auth` needs --display-name again",
+                path.display()
+            );
+        }
     }
     Ok(device)
 }
@@ -463,27 +480,110 @@ fn make_key(path: &Path) -> Result<PrivateKey, String> {
     let text = key
         .to_openssh(LineEnding::LF)
         .map_err(|error| format!("the key cannot be written: {error}"))?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+    let cannot = |error: io::Error| format!("{} cannot be written: {error}", path.display());
+    let staged = Staged::write(path, text.as_bytes()).map_err(cannot)?;
+    // Published without replacing a key that appeared meanwhile: a hard
+    // link fails when the name is taken. Where the file system has no hard
+    // links, a rename after a check is what is left.
+    match std::fs::hard_link(&staged.path, path) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            return Err(format!(
+                "{} was made by another inka meanwhile; run `inka auth` again",
+                path.display()
+            ));
+        }
+        Err(_) if !path.exists() => {
+            std::fs::rename(&staged.path, path).map_err(cannot)?;
+        }
+        Err(error) => return Err(cannot(error)),
     }
-    let written = options.open(path).and_then(|mut file| {
-        file.write_all(text.as_bytes())
-            .and_then(|()| file.sync_all())
-    });
-    written.map_err(|error| format!("{} cannot be written: {error}", path.display()))?;
     Ok(key)
 }
 
+/// A file written in full under a name of its own beside the one it is
+/// staged for, readable and writable by its owner alone on Unix; removed
+/// when dropped, unless it was renamed.
+struct Staged {
+    path: std::path::PathBuf,
+}
+
+impl Staged {
+    /// Writes `contents` to a new file beside `path`, named for it and
+    /// for this write alone.
+    fn write(path: &Path, contents: &[u8]) -> io::Result<Self> {
+        let dir = path.parent().unwrap_or(Path::new("."));
+        let name = path
+            .file_name()
+            .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
+        let mut attempts = 0;
+        loop {
+            let mut random = [0; 8];
+            getrandom::fill(&mut random).map_err(|error| io::Error::other(error.to_string()))?;
+            let suffix = format!("{:016x}", u64::from_le_bytes(random));
+            let staged = Self {
+                path: dir.join(format!(".{name}.{suffix}.staged")),
+            };
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
+            match options.open(&staged.path) {
+                Ok(mut file) => {
+                    file.write_all(contents)?;
+                    file.sync_all()?;
+                    return Ok(staged);
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && attempts < 8 => {
+                    attempts += 1;
+                }
+                Err(error) => {
+                    // Nothing of this write is there to remove.
+                    std::mem::forget(staged);
+                    return Err(error);
+                }
+            }
+        }
+    }
+
+    /// Renames the file to `path`, replacing what is there.
+    fn rename_to(self, path: &Path) -> io::Result<()> {
+        std::fs::rename(&self.path, path)?;
+        std::mem::forget(self);
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Holds the lock of [`LOCK_FILE`] in `dir` until the file returned is
+/// dropped.
+fn lock(dir: &Path) -> Result<std::fs::File, String> {
+    let path = dir.join(LOCK_FILE);
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|error| format!("{} cannot be opened: {error}", path.display()))?;
+    file.lock()
+        .map_err(|error| format!("{} cannot be locked: {error}", path.display()))?;
+    Ok(file)
+}
+
 /// Writes the certificate `line` to `dir`, replacing the one there at once.
+/// The caller holds the [`lock`].
 fn write_certificate(dir: &Path, line: &str) -> Result<(), String> {
     let path = dir.join(CERTIFICATE_FILE);
-    let partial = dir.join(format!("{CERTIFICATE_FILE}.partial"));
-    std::fs::write(&partial, format!("{}\n", line.trim()))
-        .and_then(|()| std::fs::rename(&partial, &path))
+    Staged::write(&path, format!("{}\n", line.trim()).as_bytes())
+        .and_then(|staged| staged.rename_to(&path))
         .map_err(|error| format!("{} cannot be written: {error}", path.display()))
 }
 
@@ -547,13 +647,15 @@ fn github_login(
     }
     let code: DeviceCode = serde_json::from_str(&text)
         .map_err(|_| "GitHub's answer to starting a login cannot be read".to_owned())?;
-    let _ = writeln!(
+    // A user who does not see the code cannot log in: then nothing waits.
+    writeln!(
         err,
         "inka auth: open {} and enter the code {}",
         code.verification_uri, code.user_code
-    );
-    let _ = writeln!(err, "inka auth: waiting for the login on GitHub…");
-    let _ = err.flush();
+    )
+    .and_then(|()| writeln!(err, "inka auth: waiting for the login on GitHub…"))
+    .and_then(|()| err.flush())
+    .map_err(|error| format!("the code to enter cannot be shown: {error}"))?;
 
     let deadline = Instant::now() + Duration::from_secs(code.expires_in);
     let mut interval = code.interval;
@@ -648,6 +750,9 @@ enum Renewal {
     /// The certificate does not say when the login was, so the issuer does
     /// not renew it: only `inka auth` gets a new certificate.
     NoLoginDay,
+    /// Another inka replaced the certificate meanwhile: the one on the
+    /// device is read again.
+    Superseded,
     /// It failed, as said.
     Failed(String),
 }
@@ -663,13 +768,18 @@ enum Renewal {
 /// say, is passed over in silence and the certificate on the device used,
 /// unless fewer than [`WARN_WITHIN_SECONDS`] are left; then it is warned of.
 /// Warnings go to `warnings`.
+///
+/// `clock` gives the time in Unix seconds; it is read again after a renewal
+/// that failed, since the network may have taken the last seconds of the
+/// certificate.
 pub fn renew_if_due(
     dir: Option<&Path>,
     found: Found,
     endpoints: Result<Endpoints, String>,
-    now: u64,
+    clock: &dyn Fn() -> u64,
     warnings: &mut Vec<String>,
 ) -> Found {
+    let now = clock();
     let (Some(dir), Found::Valid(device)) = (dir, &found) else {
         return found;
     };
@@ -704,7 +814,15 @@ pub fn renew_if_due(
             ));
             found
         }
+        Renewal::Superseded => device::find(dir, Issuers::shipped(), clock()),
         Renewal::Failed(why) => {
+            // The certificate is used only if it is still valid after the
+            // wait; otherwise the session says why, as for any expired one.
+            if let Err(error) =
+                device.with_certificate(device.certificate().clone(), Issuers::shipped(), clock())
+            {
+                return Found::Unusable(error.to_string());
+            }
             if left < WARN_WITHIN_SECONDS {
                 warnings.push(format!(
                     "warning: the certificate on this device expires at {expires}, and it could \
@@ -764,11 +882,22 @@ fn renew(dir: &Path, device: &Device, endpoints: &Endpoints, now: u64) -> Renewa
                 .with_certificate(certificate, Issuers::shipped(), now)
                 .map_err(|error| format!("the issuer's certificate cannot sign here: {error}"))
         });
-    match renewed {
-        Ok(renewed) => match write_certificate(dir, &issued.certificate) {
-            Ok(()) => Renewal::Renewed(Box::new(renewed)),
-            Err(why) => Renewal::Failed(why),
-        },
+    let renewed = match renewed {
+        Ok(renewed) => renewed,
+        Err(why) => return Renewal::Failed(why),
+    };
+    // Written only if the certificate on the device is still the one sent:
+    // a login that finished meanwhile is newer, and is kept.
+    let _lock = match lock(dir) {
+        Ok(lock) => lock,
+        Err(why) => return Renewal::Failed(why),
+    };
+    let on_disk = std::fs::read_to_string(dir.join(CERTIFICATE_FILE)).unwrap_or_default();
+    if strip_comment(&on_disk) != strip_comment(&current) {
+        return Renewal::Superseded;
+    }
+    match write_certificate(dir, &issued.certificate) {
+        Ok(()) => Renewal::Renewed(Box::new(renewed)),
         Err(why) => Renewal::Failed(why),
     }
 }
@@ -829,6 +958,56 @@ mod tests {
         for refused in ["", "2026-12-13T00:00:00Z", "2026-02-30", "13 December 2026"] {
             assert_eq!(day_start(refused), None, "{refused}");
         }
+    }
+
+    #[test]
+    fn a_staged_file_is_its_own_and_is_removed_unless_renamed() {
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        let path = dir.path().join("device_ed25519-cert.pub");
+        let one = Staged::write(&path, b"one\n").expect("staged");
+        let two = Staged::write(&path, b"two\n").expect("staged");
+        assert_ne!(one.path, two.path);
+        drop(one);
+        two.rename_to(&path).expect("renamed");
+        assert_eq!(std::fs::read_to_string(&path).expect("read"), "two\n");
+        let left: Vec<_> = std::fs::read_dir(dir.path())
+            .expect("the directory")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert_eq!(left, [std::ffi::OsString::from("device_ed25519-cert.pub")]);
+    }
+
+    #[test]
+    fn a_key_is_made_whole_or_not_at_all_and_never_over_another() {
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        let path = dir.path().join(KEY_FILE);
+        let key = make_key(&path).expect("a key");
+        let read = PrivateKey::from_openssh(std::fs::read_to_string(&path).expect("read"))
+            .expect("a whole key");
+        assert_eq!(read.public_key(), key.public_key());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path)
+                .expect("there")
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+        let again = make_key(&path).expect_err("a key is there");
+        assert!(
+            again.contains("was made by another inka meanwhile"),
+            "{again}"
+        );
+        let after = PrivateKey::from_openssh(std::fs::read_to_string(&path).expect("read"))
+            .expect("a whole key");
+        assert_eq!(after.public_key(), key.public_key());
+        assert_eq!(
+            std::fs::read_dir(dir.path())
+                .expect("the directory")
+                .count(),
+            1
+        );
     }
 
     #[test]

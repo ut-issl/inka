@@ -59,6 +59,12 @@ struct State {
     renewal_refused: Option<(u16, Value)>,
     /// Challenges handed out.
     challenges: usize,
+    /// How long `POST /issuer/challenge` waits before it answers 503
+    /// instead of a challenge.
+    challenge_stalls: Option<std::time::Duration>,
+    /// A certificate line written to this file as `POST /issuer/renew`
+    /// is answered, as a login that finishes meanwhile writes one.
+    login_meanwhile: Option<(std::path::PathBuf, String)>,
 }
 
 /// GitHub under `/github` and the issuer under `/issuer`, on a port of this
@@ -192,6 +198,11 @@ fn route(path: &str, body: &str, state: &Mutex<State>) -> (u16, Value) {
             )
         }
         "/issuer/challenge" => {
+            if let Some(stall) = state.challenge_stalls {
+                drop(state);
+                std::thread::sleep(stall);
+                return (503, json!({"error": "internal", "message": "down"}));
+            }
             state.challenges += 1;
             (
                 200,
@@ -218,6 +229,9 @@ fn route(path: &str, body: &str, state: &Mutex<State>) -> (u16, Value) {
         "/issuer/renew" => {
             if let Some((status, refusal)) = state.renewal_refused.clone() {
                 return (status, refusal);
+            }
+            if let Some((path, line)) = state.login_meanwhile.take() {
+                std::fs::write(path, format!("{line}\n")).expect("the newer certificate writes");
             }
             let request: Value = serde_json::from_str(body).expect("JSON");
             let old = Certificate::from_openssh(request["certificate"].as_str().expect("a line"))
@@ -419,14 +433,21 @@ fn nothing_secret_left(stand: &Stand, config: &Path, key: &PrivateKey) {
             "/issuer/certificate",
         ]
     );
-    assert_eq!(
-        stand
-            .bodies("/issuer/certificate")
-            .iter()
-            .filter(|body| body.contains(TOKEN))
-            .count(),
-        1
-    );
+    // The access token went in the certificate request alone, once, and the
+    // refresh token nowhere.
+    let carrying: Vec<String> = stand
+        .state
+        .lock()
+        .expect("the state")
+        .requests
+        .iter()
+        .filter(|(_, body)| body.contains(TOKEN))
+        .map(|(path, _)| path.clone())
+        .collect();
+    assert_eq!(carrying, ["/issuer/certificate"]);
+    for (path, body) in &stand.state.lock().expect("the state").requests {
+        assert!(!body.contains(REFRESH_TOKEN), "{path}: {body}");
+    }
     let files: BTreeSet<String> = std::fs::read_dir(config)
         .expect("the directory")
         .map(|entry| {
@@ -441,7 +462,8 @@ fn nothing_secret_left(stand: &Stand, config: &Path, key: &PrivateKey) {
         files,
         BTreeSet::from([
             "device_ed25519".to_owned(),
-            "device_ed25519-cert.pub".to_owned()
+            "device_ed25519-cert.pub".to_owned(),
+            "device_ed25519-cert.pub.lock".to_owned(),
         ])
     );
     for file in &files {
@@ -824,6 +846,110 @@ fn when_the_issuer_says_the_login_is_too_old_auth_is_asked_for() {
         .success()
         .stderr(predicate::str::contains("run `inka auth` to log in again"));
     assert_eq!(stand.paths(), ["/issuer/challenge", "/issuer/renew"]);
+}
+
+#[test]
+fn a_certificate_near_its_expiry_is_renewed_when_signing_holds_again_starts() {
+    let stand = Stand::start();
+    let project = project();
+    let config = device(now() + 3 * DAY, Some(&day(now() - DAY)));
+
+    // Without a terminal it asks nothing and stops, after the renewal.
+    on(&stand, config.path())
+        .args(["review", "--sign-holds", "--path"])
+        .arg(project.path())
+        .write_stdin("")
+        .assert()
+        .code(1)
+        .stderr(predicate::str::contains("standard input is not a terminal"));
+
+    assert_eq!(stand.paths(), ["/issuer/challenge", "/issuer/renew"]);
+    assert!(certificate_in(config.path()).valid_before() > now() + 29 * DAY);
+}
+
+#[test]
+fn a_renewal_does_not_overwrite_a_login_that_finished_meanwhile() {
+    let stand = Stand::start();
+    let project = project();
+    let config = device(now() + 3 * DAY, Some(&day(now() - DAY)));
+    let newer = issue(
+        test_issuer::device_key(7).public_key(),
+        "Logged In Meanwhile",
+        &day(now()),
+        now(),
+    );
+    stand.state.lock().expect("the state").login_meanwhile =
+        Some((config.path().join("device_ed25519-cert.pub"), newer.clone()));
+
+    on(&stand, config.path())
+        .args(["review", "--path"])
+        .arg(project.path())
+        .args(["leaf", "--accept"])
+        .assert()
+        .success()
+        .stderr("");
+
+    // The newer certificate is kept, and the session signs under it.
+    assert_eq!(stand.paths(), ["/issuer/challenge", "/issuer/renew"]);
+    assert_eq!(
+        certificate_in(config.path()).to_openssh().expect("a line"),
+        newer
+    );
+    let record = record_of(project.path(), LOGIN);
+    assert_eq!(record.signature().expect("a signature").cert, newer);
+    assert_eq!(
+        record.signer().expect("signed").display_name(),
+        "Logged In Meanwhile"
+    );
+}
+
+#[test]
+fn a_certificate_that_expires_while_its_renewal_fails_is_not_used() {
+    let stand = Stand::start();
+    stand.state.lock().expect("the state").challenge_stalls =
+        Some(std::time::Duration::from_millis(2_500));
+    let project = project();
+    // Two seconds left, which the stalled issuer outlasts.
+    let config = device(now() + 2, Some(&day(now() - DAY)));
+
+    on(&stand, config.path())
+        .args(["review", "--path"])
+        .arg(project.path())
+        .args(["leaf", "--accept", "--as", LOGIN])
+        .assert()
+        .success()
+        .stderr(
+            predicate::str::starts_with(
+                "warning: the certificate on this device cannot sign: the certificate expired at ",
+            )
+            .and(predicate::str::contains(
+                "records are written unsigned, under --as",
+            )),
+        );
+    let text = std::fs::read_to_string(project.path().join(format!("records/{LOGIN}.jsonl")))
+        .expect("the record is written");
+    let record = Record::from_line(text.trim_end()).expect("the line reads");
+    assert!(record.signature().is_none(), "{text}");
+}
+
+#[test]
+fn a_display_name_that_cannot_be_remembered_is_warned_of_and_the_login_stands() {
+    let stand = Stand::start();
+    let config = tempfile::tempdir().expect("a temp dir creates");
+    // A directory where the file would go: it cannot be written.
+    std::fs::create_dir(config.path().join("display-name")).expect("a directory");
+
+    on(&stand, config.path())
+        .args(["auth", "--display-name", "Iwata Taro"])
+        .assert()
+        .success()
+        .stdout(predicate::str::starts_with(
+            "this device records as ✓ Iwata Taro <octo-reviewer>\n",
+        ))
+        .stderr(predicate::str::contains(
+            "warning: the display name could not be remembered in ",
+        ));
+    assert!(config.path().join("device_ed25519-cert.pub").exists());
 }
 
 #[test]

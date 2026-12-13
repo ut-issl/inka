@@ -178,6 +178,11 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   the certificate is valid until 2027-01-12T09:00:00Z
   ```
 
+- **Writing.** A key and a certificate are each written in full to a
+  file of their own first, then put in place, so neither is ever left half written; a key is never put over one
+  that appeared meanwhile. A certificate is put in place while the lock of the empty file
+  `device_ed25519-cert.pub.lock` is held, so two inka replace it one at a time. If only the display name cannot be
+  remembered, that is warned of, and the login stands.
 - **The display name.** `--display-name` asks for that display name and remembers it on the device, in the
   file `display-name` of the configuration directory, once the certificate is written. Without the flag, the
   name remembered is asked for, or, when there is none, the issuer uses the profile name of the GitHub account,
@@ -201,10 +206,13 @@ read the device's certificate, once fewer than 7 days of the certificate are lef
 - It asks the issuer with a timeout of 3 seconds for each of its two requests, so a session never waits long.
   The renewed certificate is written in place of the old one, and the session signs with it. Nothing is said
   and nothing is asked.
+- The renewed certificate is written only if the one on the device is still the one sent: a login that finished
+  meanwhile is newer, and is kept, and the session reads the device again and signs under it.
 - When it fails — no network, the issuer down, a refusal — the session goes on with the certificate it has,
   which still signs, and says nothing; once fewer than 2 days are left it warns:
   `` warning: the certificate on this device expires at 2027-01-12T09:00:00Z, and it could not be renewed:
-  the issuer: it could not be reached: …; `inka auth` gets a new one ``.
+  the issuer: it could not be reached: …; `inka auth` gets a new one ``. A certificate that expired while the
+  renewal was tried is not used: the session warns of it as of any expired one ([Signing](#signing)).
 - When the login is 90 days old or more — by the certificate's `logged-in` day, or as the issuer answers — it
   is not renewed, and every such session warns until the certificate expires:
   `` warning: the login of the certificate on this device is 90 days old or more, so it is not renewed, and

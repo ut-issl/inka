@@ -208,7 +208,7 @@ fn device_at_start(warnings: &mut Vec<String>) -> device::Found {
         device::config_dir().as_deref(),
         device::on_this_device(),
         auth::Endpoints::of_this_build(),
-        auth::now(),
+        &auth::now,
         warnings,
     )
 }
