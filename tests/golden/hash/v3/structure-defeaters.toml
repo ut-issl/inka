@@ -1,0 +1,25 @@
+# A structure with one tag, its supporters and defeaters written out of
+# order. Each list of entries is sorted on its own, as in v2; the tags of
+# the listed nodes are not in the entries.
+kind = "structure"
+description = "the pointing error stays within budget"
+normalized = "the pointing error stays within budget"
+tags = ["aocs"]
+view_hash = "sha256:3533bbaed5495ec44f18b38f5feac91e6705f359bab42d0fd5b585f5f015523e"
+
+[comments]
+defeaters = "raised at the review"
+
+[[supporters]]
+description = "the control error is bounded"
+comment = "the wheel loop"
+
+[[supporters]]
+description = "the attitude knowledge error is bounded"
+
+[[defeaters]]
+description = "the wheel jitter exceeds its allocation"
+
+[[defeaters]]
+description = "the gyro bias drifts over an orbit"
+comment = "from the datasheet\nand the thermal test"

@@ -1,7 +1,7 @@
 //! Format 3 as far as it is built: a project names it, reads the policy that
 //! `[policy]` names, and takes its phases from the policy
-//! (`docs/en/design/policy-language.md`). Its hashes and records are still
-//! those of format 2.
+//! (`docs/en/design/policy-language.md`). It hashes under the hash v3; its
+//! records are still those of format 2.
 
 use std::fs;
 

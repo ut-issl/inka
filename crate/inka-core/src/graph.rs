@@ -782,8 +782,8 @@ pub fn check(project: &Project) -> Diagnostics {
     let mut warnings = [project.source_warnings.clone(), warnings].concat();
     if project.manifest.project.format.is_experimental() {
         warnings.push(Warning::unanchored(
-            "format 3 is experimental: it is built a piece at a time, its hashes and records are \
-             still those of format 2, and its policy is read for its phases only",
+            "format 3 is experimental: it is built a piece at a time, its records are still those \
+             of format 2, and its policy is read for its phases only",
         ));
     }
     Diagnostics { errors, warnings }

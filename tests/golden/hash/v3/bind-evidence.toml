@@ -1,0 +1,13 @@
+# A bind with a tag and without defeaters: the tags and the empty items
+# after the annotations, then the comments, the interface hash as a field of
+# its 32 raw bytes, the empty assumption list, and the empty list of defeater
+# entries.
+kind = "bind"
+description = "the qualification firing reaches the rated impulse"
+normalized = "the qualification firing reaches the rated impulse"
+tags = ["propulsion"]
+interface_hash = "sha256:9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f9f04040404040404040404040404040404"
+view_hash = "sha256:5164f8aa987bd70fff59515e01232f18f74939177a68ebdbb1f093a0fc527bf5"
+
+[comments]
+test = "the firing of the flight unit"

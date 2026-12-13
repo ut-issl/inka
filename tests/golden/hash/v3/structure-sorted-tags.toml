@@ -1,0 +1,25 @@
+# The tags are sorted bytewise, so the order they are written in is not
+# content: here they are written out of order, one is a prefix of another,
+# and one is upper case, which sorts before every lower case letter
+# (`EPS`, `power`, `power-margin`, `thermal`). The entry comment spans two
+# lines.
+kind = "structure"
+description = "the pointing error stays within budget"
+normalized = "the pointing error stays within budget"
+tags = ["thermal", "power-margin", "power", "EPS"]
+view_hash = "sha256:4f2efaaea9e6a6db48d9a0130afe94296351e8d1f443159996572c9c7c5a4bd5"
+
+[annotations]
+until = "CDR"
+
+[comments]
+block = "shared with momentum_ok"
+supporters = "one entry per error source"
+until = "revisit once the wheel model lands"
+
+[[supporters]]
+description = "the attitude knowledge error is bounded"
+comment = "from the star tracker datasheet\nand the gyro noise model"
+
+[[supporters]]
+description = "the control error is bounded"

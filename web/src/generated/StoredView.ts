@@ -5,7 +5,7 @@ import type { StoredEntry } from "./StoredEntry";
 import type { StoredEvidence } from "./StoredEvidence";
 
 /**
- * The components a v2 view hash is computed from, as they are stored beside
+ * The components a view hash is computed from, as they are stored beside
  * the records: `records/views/<hash in hex>.json`.
  *
  * A record names a hash, which says which text was judged only to someone
@@ -53,4 +53,11 @@ interface_hash: string | null,
  * hash is made with in place of an interface hash. Absent on every
  * other view, so a stored view of anything else reads as it always did.
  */
-evidence?: StoredEvidence, };
+evidence?: StoredEvidence,
+/**
+ * The tags of the node without `#`, sorted bytewise, on a view of the
+ * hash v3, which format 3 uses: present there even when the node has no
+ * tags, since it is what says the view is of v3. Absent on a view of the
+ * hash v2, so a stored view of format 2 reads as it always did.
+ */
+tags?: Array<string>, };

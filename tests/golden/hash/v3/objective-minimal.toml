@@ -1,0 +1,12 @@
+# The smallest objective: one supporter, no tags. Under v3 the list of tags
+# is framed even though it is empty, and so are the item table and the
+# positions after it, which a node that refers to no item has empty; so is
+# the list of defeater entries.
+kind = "objective"
+description = "the satellite keeps its orbit"
+normalized = "the satellite keeps its orbit"
+tags = []
+view_hash = "sha256:828fc009ac7e1801099d0b1d013b917b7304270b39af65f941fbf4598d282448"
+
+[[supporters]]
+description = "the thruster delivers the impulse each manoeuvre needs"

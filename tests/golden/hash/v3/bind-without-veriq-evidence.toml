@@ -1,0 +1,25 @@
+# A bind without tags on `veriq:` evidence, which is not evaluated yet: the
+# kind `veriq` and the string of the reference in place of the interface
+# hash, then the assumption list and the defeater entries. The text is that
+# of `bind-defeaters.toml`.
+kind = "bind"
+description = "the propellant margin covers the drag at solar maximum"
+normalized = "the propellant margin covers the drag at solar maximum"
+tags = []
+view_hash = "sha256:dc5cfa9f295405d037c3c9bacd12b452499324d7cb409c4a6bf0c6890709ed07"
+
+[evidence]
+kind = "veriq"
+reference = "margins/propellant"
+
+[annotations]
+until = "FM"
+
+[comments]
+block = "computed, not measured"
+defeaters = "what the analysis leaves out"
+veriq = "the margin analysis"
+
+[[defeaters]]
+description = "the analysis assumes a constant ballistic coefficient"
+comment = "true only while the panels track the sun"

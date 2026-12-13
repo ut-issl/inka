@@ -27,7 +27,7 @@
 //!
 //! The view also says which [`Format`] its project is of, so that a pass
 //! handed a view knows the layout of its hashes and records without reading
-//! the manifest. Format 2 is the one there is.
+//! the manifest.
 
 use std::collections::BTreeMap;
 
