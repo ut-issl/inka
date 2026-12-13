@@ -792,7 +792,8 @@ the key on the device, sign records with that key.
   account number transformed with a secret of its own — no number, name,
   address, token or origin of a connection; and only the issuer's function can
   use the private key, changed only by those who can release inka, all with
-  two-factor authentication.
+  two-factor authentication. Its API, its log and its keys are in
+  [issuer.md](issuer.md).
 
 ## Front ends
 

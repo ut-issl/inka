@@ -50,6 +50,39 @@ version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 """
 
+ISSUER_CARGO_TOML = """\
+[workspace]
+members = ["core"]
+
+[workspace.package]
+version = "0.1.0"
+
+[workspace.dependencies]
+inka-core = { path = "../crate/inka-core", version = "0.1.0" }
+inka-issuer = { path = "core", version = "0.1.0" }
+serde = { version = "1" }
+"""
+
+ISSUER_CARGO_LOCK = """\
+version = 4
+
+[[package]]
+name = "inka-core"
+version = "0.1.0"
+
+[[package]]
+name = "inka-issuer"
+version = "0.1.0"
+dependencies = [
+ "inka-core",
+]
+
+[[package]]
+name = "serde"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"""
+
 DOCS_PYPROJECT = """\
 [project]
 name = "inka"
@@ -122,6 +155,9 @@ def make_repository(root: Path) -> None:
     write(root, "Cargo.lock", CARGO_LOCK)
     write(root, "crate/inka-cli/Cargo.toml", '[package]\nname = "inka-cli"\nversion.workspace = true\n')
     write(root, "crate/inka-core/Cargo.toml", '[package]\nname = "inka-core"\nversion.workspace = true\n')
+    write(root, "issuer/Cargo.toml", ISSUER_CARGO_TOML)
+    write(root, "issuer/Cargo.lock", ISSUER_CARGO_LOCK)
+    write(root, "issuer/core/Cargo.toml", '[package]\nname = "inka-issuer"\nversion.workspace = true\n')
     write(root, "pyproject.toml", DOCS_PYPROJECT)
     write(root, "uv.lock", DOCS_UV_LOCK)
     write(root, "crate/inka-evidence-py/pyproject.toml", PY_PYPROJECT)
@@ -145,9 +181,30 @@ class CheckTest(RepositoryTest):
         self.assertEqual(release.mismatches(self.root), [])
 
     def test_every_version_field_is_found(self) -> None:
-        # 6 manifests, 1 path dependency, 2 Cargo.lock members, 2 uv.lock
-        # projects, and 2 fields in each of the 3 package-lock.json files.
-        self.assertEqual(len(release.versions(self.root)), 6 + 1 + 2 + 2 + 6)
+        # 7 manifests (the issuer's workspace among them), 3 path
+        # dependencies, 4 local packages in the two Cargo.lock files, 2
+        # uv.lock projects, and 2 fields in each of the 3 package-lock.json
+        # files.
+        self.assertEqual(len(release.versions(self.root)), 7 + 3 + 4 + 2 + 6)
+
+    def test_the_issuer_workspace_is_checked(self) -> None:
+        write(self.root, "issuer/Cargo.toml", ISSUER_CARGO_TOML.replace('version = "0.1.0"\n\n', 'version = "0.0.9"\n\n'))
+        old = 'name = "inka-core"\nversion = "0.1.0"'
+        write(self.root, "issuer/Cargo.lock", ISSUER_CARGO_LOCK.replace(old, old.replace("0.1.0", "0.0.9")))
+
+        self.assertEqual(
+            release.mismatches(self.root),
+            [
+                release.Found("issuer/Cargo.toml", "workspace.package.version", "0.0.9"),
+                release.Found("issuer/Cargo.lock", "inka-core", "0.0.9"),
+            ],
+        )
+
+    def test_an_issuer_path_dependency_without_a_version_is_an_error(self) -> None:
+        write(self.root, "issuer/Cargo.toml", ISSUER_CARGO_TOML.replace('"core", version = "0.1.0" }', '"core" }'))
+
+        with self.assertRaisesRegex(release.ReleaseError, "issuer/Cargo.toml.*inka-issuer.version is missing"):
+            release.versions(self.root)
 
     def test_a_disagreeing_path_dependency_is_reported(self) -> None:
         write(self.root, "Cargo.toml", CARGO_TOML.replace('version = "0.1.0" }', 'version = "0.0.9" }'))
@@ -215,6 +272,11 @@ class BumpTest(RepositoryTest):
         cargo_toml = (self.root / "Cargo.toml").read_text(encoding="utf-8")
         self.assertIn('serde = { version = "1" }', cargo_toml)
         self.assertIn('inka-core = { path = "crate/inka-core", version = "0.0.1" }', cargo_toml)
+        issuer_lock = (self.root / "issuer/Cargo.lock").read_text(encoding="utf-8")
+        self.assertIn('name = "inka-core"\nversion = "0.0.1"', issuer_lock)
+        self.assertIn('name = "serde"\nversion = "0.1.0"', issuer_lock)
+        issuer_toml = (self.root / "issuer/Cargo.toml").read_text(encoding="utf-8")
+        self.assertIn('inka-core = { path = "../crate/inka-core", version = "0.0.1" }', issuer_toml)
         python = (self.root / "crate/inka-evidence-py/pyproject.toml").read_text(encoding="utf-8")
         self.assertIn('[tool.other]\nversion = "9.9.9"', python)
         npm_lock = json.loads((self.root / "web/package-lock.json").read_text(encoding="utf-8"))
@@ -344,7 +406,7 @@ class MainTest(RepositoryTest):
         return code, out.getvalue(), err.getvalue()
 
     def test_check_succeeds_when_versions_agree(self) -> None:
-        self.assertEqual(self.run_main("check"), (0, "All 17 version fields are 0.1.0.\n", ""))
+        self.assertEqual(self.run_main("check"), (0, "All 22 version fields are 0.1.0.\n", ""))
 
     def test_check_names_each_disagreeing_field(self) -> None:
         write(self.root, "web/package.json", package_json("web", "0.2.0"))
