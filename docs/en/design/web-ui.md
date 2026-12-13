@@ -139,8 +139,10 @@ The local view is the unit both surfaces present a node in. It is what an accept
   not a remote resource, and it is fetched by the digest the local view holds: `inka serve` serves the file only
   while its bytes have that digest, and the Web UI opened directly in a browser reads it from the commit the page
   was built from. When the digest no longer matches, the page shows that the image has changed instead of an
-  image, and the target cannot be accepted until the page is reloaded. So the image a reviewer sees is the one the
-  view they accept holds. It is served with the media type of its kind and shown only as an image element, so an
+  image, and the target cannot be accepted until the page is reloaded. A target that refers to a figure can be
+  accepted only once its image is shown: while the image is being fetched the page says so, and when the fetch
+  fails it says why and the target cannot be accepted until the page is reloaded. So the image a reviewer sees is
+  the one the view they accept holds, and no figure is accepted unseen. It is served with the media type of its kind and shown only as an image element, so an
   SVG can run no script.
 - The description's source — the interpolated, normalized text the hash is computed from — is one control away
   from its rendering. Rendering is for reading: every word of the description is on screen in it, but Markdown
