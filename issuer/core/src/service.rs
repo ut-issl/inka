@@ -94,7 +94,7 @@ impl std::fmt::Debug for Secrets<'_> {
 const APPEND_ATTEMPTS: usize = 8;
 
 /// The issuer's keys and settings: the keys it signs with, the key it
-/// transforms account numbers with, and inka's GitHub OAuth App.
+/// transforms account numbers with, and inka's GitHub login app.
 #[derive(Debug, Clone)]
 pub struct Issuer {
     keys: IssuerKeys,

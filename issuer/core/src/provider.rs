@@ -62,7 +62,7 @@ impl Provider {
     }
 }
 
-/// inka's GitHub OAuth App: only a token it was given is taken.
+/// inka's GitHub login app: only a token it was given is taken.
 #[derive(Clone)]
 pub struct GitHubApp {
     client_id: String,
@@ -126,7 +126,7 @@ impl std::fmt::Debug for GitHubApp {
 #[derive(Clone, Deserialize)]
 #[serde(tag = "provider", deny_unknown_fields)]
 pub enum Login {
-    /// A GitHub access token, as the device flow of inka's OAuth App gives
+    /// A GitHub access token, as the device flow of inka's login app gives
     /// it.
     #[serde(rename = "github")]
     GitHub { access_token: String },
@@ -166,7 +166,7 @@ impl Account {
 ///
 /// For GitHub, two requests: `POST /applications/{client_id}/token`, with
 /// the app's client id and secret, confirms that the token was given to
-/// inka's OAuth App and not to another app the user authorised; then
+/// inka's login app and not to another app the user authorised; then
 /// `GET /user` with the token gives the login, the number and the profile
 /// name, of the same account.
 ///

@@ -44,7 +44,7 @@ status; a message names what was wrong, and quotes nothing of the request. No an
     "public_key": "ssh-ed25519 AAAA…",
     "challenge": "<from POST /challenge>",
     "signature": "<sshsig blob in base64>",
-    "login": {"provider": "github", "access_token": "<from the device flow of inka's GitHub OAuth App>"},
+    "login": {"provider": "github", "access_token": "<from the device flow of inka's GitHub login app>"},
     "display_name": "Iwata Taro"
   }
   ```
@@ -58,7 +58,7 @@ status; a message names what was wrong, and quotes nothing of the request. No an
      `Content-Length` is refused before anything); then the device key, which must be ed25519.
   3. It checks the signature over the challenge (400 `signature`). A bad signature leaves the challenge unused.
   4. It takes the challenge, so that it is used once (400 `challenge` when it is unknown, used or expired).
-  5. It asks GitHub whether the token was given to inka's OAuth App: `POST /applications/{client_id}/token`, with the
+  5. It asks GitHub whether the token was given to inka's login app: `POST /applications/{client_id}/token`, with the
      app's client id and client secret. A token of another app, or one GitHub does not know, gets 401
      `login_refused`, and GitHub is asked nothing more.
   6. It asks GitHub's `GET /user` with the token for the login, the account number and the profile name, which must
@@ -166,7 +166,7 @@ The Worker holds these secrets, and one setting:
 - `ISSUER_KEY_SLOT`: `a` or `b`, the slot of the *current* key, which signs. The other slot holds the *next* key, if
   there is one: it signs nothing until it is promoted, so that a release of inka can trust it first.
 - `ACCOUNT_HMAC_KEY`: 32 random bytes in base64, as `openssl rand -base64 32` writes them.
-- `GITHUB_CLIENT_SECRET`: the client secret of inka's GitHub OAuth App.
+- `GITHUB_CLIENT_SECRET`: the client secret of inka's GitHub login app.
 - `GITHUB_CLIENT_ID`, a variable in `wrangler.toml` and not a secret: the app's client id, which is public.
 
 They are changed by the workflow `issuer-keys.yaml`, started by hand on `main`, in the environment `issuer`:
@@ -258,7 +258,7 @@ settings are those who can release inka:
 - the keys and the deploys go through `issuer-keys.yaml` and `issuer-deploy.yaml`, which run only in the environment
   `issuer`, whose required reviewers are those who can release inka, and which holds the only Cloudflare API token;
 - the Cloudflare account that runs the Worker has as members only those who can release inka;
-- the GitHub OAuth App belongs to the organization, and is managed by its owners.
+- the GitHub login app belongs to the organization inka-project, and is managed by its owners.
 
 All of them use two-factor authentication, on GitHub (which the organization requires in its settings) and on
 Cloudflare (which the account requires).
@@ -272,11 +272,13 @@ Done once by a maintainer who can release inka, in this order:
    there.
 2. **D1 database.** Run `npx wrangler d1 create inka-issuer`, logged in to that account, and put the `database_id`
    it prints into `issuer/wrangler.toml` in place of the placeholder.
-3. **GitHub OAuth App.** In the organization's Settings → Developer settings → OAuth Apps, create the app *inka*
-   with the homepage `https://github.com/ut-issl/inka` and any callback URL (the device flow does not use it), and
-   check *Enable Device Flow*. The app asks for no scope: `GET /user` needs none. Put its client id into
-   `issuer/wrangler.toml` as `GITHUB_CLIENT_ID` in place of the placeholder; it is public and is compiled into inka
-   (#438). Generate a client secret, and keep it for step 5 only.
+3. **GitHub login app.** In the settings of the organization inka-project, under Developer settings → GitHub Apps,
+   create a GitHub App (inka's is *inka-login*) with the homepage `https://github.com/ut-issl/inka`, no callback URL,
+   *Expire user authorization tokens* checked, *Enable Device Flow* checked, the webhook inactive, no permission at
+   all, and installable on any account. It is apart from any app that automates the repository: a login only learns
+   who the user is, so the token a reviewer's device holds can do nothing else, and it expires within eight hours.
+   Put its client id into `issuer/wrangler.toml` as `GITHUB_CLIENT_ID` in place of the placeholder; it is public and
+   is compiled into inka (#438). Generate a client secret, and keep it for step 5 only. No private key is needed.
 4. **Pull request.** Merge the two placeholders' replacements, steps 2 and 3, by a pull request. The deploy workflow
    refuses the placeholders.
 5. **API token and GitHub environment.** In the Cloudflare dashboard, under My Profile → API Tokens, create a token
