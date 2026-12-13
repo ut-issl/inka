@@ -361,9 +361,14 @@ pub fn format_project(
 }
 
 /// Every policy file (`*.inkapolicy`) directly in the project root, sorted
-/// by path. No project reads a policy yet, so every such file is formatted,
-/// whatever `inka.toml` says.
-fn policy_files(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<PathBuf>, LoadError> {
+/// by path. No project reads a policy yet, so every such file is formatted
+/// and checked by the language server, whatever `inka.toml` says.
+///
+/// # Errors
+///
+/// Returns [`LoadError::Read`] when the root cannot be listed, or when the
+/// kind of a `*.inkapolicy` entry cannot be found out.
+pub fn policy_files(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<PathBuf>, LoadError> {
     let mut entries = reader.list(project_dir).map_err(|source| LoadError::Read {
         path: project_dir.to_path_buf(),
         source,
@@ -394,7 +399,15 @@ fn policy_files(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<PathBuf
 /// Every `*.inka` under `argument/`, in its subdirectories too, sorted by
 /// path. A subdirectory is a namespace (`argument/power/x.inka` is in
 /// `power`), so its name must be an identifier.
-fn argument_files(argument_dir: &Path, reader: &dyn ReadText) -> Result<Vec<PathBuf>, LoadError> {
+///
+/// # Errors
+///
+/// Returns a [`LoadError`] when `argument_dir` or one of its directories
+/// cannot be listed, or holds a directory or file that the project refuses.
+pub fn argument_files(
+    argument_dir: &Path,
+    reader: &dyn ReadText,
+) -> Result<Vec<PathBuf>, LoadError> {
     let mut files = Vec::new();
     collect_argument_files(argument_dir, argument_dir, reader, &mut files)?;
     files.sort();

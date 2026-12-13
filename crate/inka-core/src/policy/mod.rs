@@ -7,6 +7,7 @@
 
 pub mod ast;
 pub mod canonical;
+pub mod complete;
 mod lexer;
 mod parser;
 pub mod print;

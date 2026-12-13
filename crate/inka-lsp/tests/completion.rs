@@ -305,3 +305,88 @@ fn between_blocks_the_mode_keywords_are_offered() {
     assert_eq!(labels(&items), ["bind", "fiat", "objective", "structure"]);
     client.shutdown();
 }
+
+/// A policy file in the root of the scenario project, open in the client
+/// with `text`; the argument tags `#power` and `#safety`.
+fn policy(client: &Client, text: &str) -> (tempfile::TempDir, Uri) {
+    let (temp, _) = project();
+    std::fs::write(
+        temp.path().join("argument/tagged.inka"),
+        "fiat tagged #power #safety {\n    ```\n    ok\n    ```\n}\n",
+    )
+    .expect("tagged file");
+    let uri = uri_of(&temp.path().join("project.inkapolicy"));
+    client.open(&uri, text);
+    (temp, uri)
+}
+
+#[test]
+fn a_policy_requirement_offers_the_roles_it_declares() {
+    // Arrange: the rule is unfinished, so the file does not parse.
+    let client = Client::start();
+    let text = "role chief { alice }\nrole lead { bob }\naccept * {\n    require: role(\n";
+    let (_temp, uri) = policy(&client, text);
+
+    // Act
+    let items = complete(&client, 2, &uri, Position::new(3, 18));
+
+    // Assert
+    assert_eq!(labels(&items), ["chief", "lead"]);
+    client.shutdown();
+}
+
+#[test]
+fn a_policy_offers_its_phases_in_order_after_current_and_in_fresh() {
+    // Arrange
+    let client = Client::start();
+    let text = "phases { design, test, flight }\ncurrent \naccept * {\n    only: fresh(\n";
+    let (_temp, uri) = policy(&client, text);
+
+    // Act
+    let after_current = complete(&client, 2, &uri, Position::new(1, 8));
+    let in_fresh = complete(&client, 3, &uri, Position::new(3, 16));
+
+    // Assert: in the order of `phases`, which the sort text keeps.
+    for mut items in [after_current, in_fresh] {
+        items.sort_by(|a, b| a.sort_text.cmp(&b.sort_text));
+        let names: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(names, ["design", "test", "flight"]);
+    }
+    client.shutdown();
+}
+
+#[test]
+fn a_policy_tag_offers_the_tags_of_the_argument_and_of_the_policy() {
+    // Arrange: `#late` is only in the policy; `#sa` is being typed.
+    let client = Client::start();
+    let text = "hold * held #late { only: signed }\naccept fiat * #sa";
+    let (_temp, uri) = policy(&client, text);
+
+    // Act
+    let items = complete(&client, 2, &uri, Position::new(1, 17));
+
+    // Assert: the names without `#`, replacing what follows it.
+    assert_eq!(labels(&items), ["late", "power", "safety"]);
+    let Some(CompletionTextEdit::Edit(edit)) = &items[0].text_edit else {
+        panic!("a text edit");
+    };
+    assert_eq!(
+        edit.range,
+        Range::new(Position::new(1, 15), Position::new(1, 17))
+    );
+    client.shutdown();
+}
+
+#[test]
+fn a_new_name_in_a_policy_is_offered_nothing() {
+    // Arrange
+    let client = Client::start();
+    let (_temp, uri) = policy(&client, "role ");
+
+    // Act
+    let items = complete(&client, 2, &uri, Position::new(0, 5));
+
+    // Assert
+    assert!(items.is_empty(), "{items:?}");
+    client.shutdown();
+}

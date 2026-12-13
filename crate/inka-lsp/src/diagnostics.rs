@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use inka_core::evidence::EvidenceError;
 use inka_core::graph;
-use inka_core::project::{LoadError, load_project_with};
+use inka_core::policy;
+use inka_core::project::{LoadError, load_project_with, policy_files};
 use inka_core::source::{DiagnosticRef, SourceMap, Span};
 use inka_core::storage::ReadText;
 use inka_core::values::ValuesError;
@@ -63,7 +64,7 @@ pub fn analyze(root: &Path, reader: &dyn ReadText) -> HashMap<PathBuf, Vec<Diagn
             }
         }
         Err(error) => {
-            let path = anchor_of(&error).unwrap_or(manifest);
+            let path = anchor_of(&error).unwrap_or(manifest.clone());
             found.entry(path).or_default().push(diagnostic(
                 Range::default(),
                 DiagnosticSeverity::ERROR,
@@ -71,7 +72,60 @@ pub fn analyze(root: &Path, reader: &dyn ReadText) -> HashMap<PathBuf, Vec<Diagn
             ));
         }
     }
+    policy_syntax(root, reader, &manifest, &mut found);
     found
+}
+
+/// The syntax errors of each policy file in the project root, at their
+/// positions. No project reads its policy yet, so these are the only findings
+/// on a policy file, and a broken argument does not hide them.
+fn policy_syntax(
+    root: &Path,
+    reader: &dyn ReadText,
+    manifest: &Path,
+    found: &mut HashMap<PathBuf, Vec<Diagnostic>>,
+) {
+    let paths = match policy_files(root, reader) {
+        Ok(paths) => paths,
+        Err(error) => {
+            let path = anchor_of(&error).unwrap_or(manifest.to_path_buf());
+            found.entry(path).or_default().push(diagnostic(
+                Range::default(),
+                DiagnosticSeverity::ERROR,
+                &error.to_string(),
+            ));
+            return;
+        }
+    };
+    for path in paths {
+        let text = match reader.read_text(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                found.entry(path).or_default().push(diagnostic(
+                    Range::default(),
+                    DiagnosticSeverity::ERROR,
+                    &error.to_string(),
+                ));
+                continue;
+            }
+        };
+        let mut source_map = SourceMap::new();
+        let file_id = source_map.add_file(path, text);
+        let text = &source_map
+            .file(file_id)
+            .expect("the file was just added")
+            .text;
+        for error in policy::parse(file_id, text).errors {
+            push(
+                found,
+                &source_map,
+                manifest,
+                error.span,
+                DiagnosticSeverity::ERROR,
+                &error.message,
+            );
+        }
+    }
 }
 
 /// Appends one finding under the file its span resolves to, or under the

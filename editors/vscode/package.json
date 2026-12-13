@@ -46,6 +46,16 @@
           ".inka"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "inka-policy",
+        "aliases": [
+          "inka policy"
+        ],
+        "extensions": [
+          ".inkapolicy"
+        ],
+        "configuration": "./language-configuration-policy.json"
       }
     ],
     "grammars": [
@@ -53,6 +63,11 @@
         "language": "inka",
         "scopeName": "source.inka",
         "path": "./syntaxes/inka.tmLanguage.json"
+      },
+      {
+        "language": "inka-policy",
+        "scopeName": "source.inkapolicy",
+        "path": "./syntaxes/inkapolicy.tmLanguage.json"
       }
     ],
     "configurationDefaults": {
