@@ -109,6 +109,7 @@ fn diagnostic(range: Range, severity: DiagnosticSeverity, message: &str) -> Diag
 fn anchor_of(error: &LoadError) -> Option<PathBuf> {
     match error {
         LoadError::Read { path, .. }
+        | LoadError::AliasedArgumentFile { path }
         | LoadError::Manifest { path, .. }
         | LoadError::Version { path, .. } => Some(path.clone()),
         LoadError::Values(values) => Some(match values {

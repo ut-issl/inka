@@ -834,3 +834,56 @@ fn a_directory_two_links_reach_is_refused_without_a_cycle() {
         "{error}"
     );
 }
+
+#[cfg(unix)]
+#[test]
+fn two_argument_files_that_lead_to_one_file_are_refused() {
+    // Arrange: `one/a.inka` and `two/a.inka` both lead to `shared.inka`, so
+    // a write through one would change the other.
+    let project = TempProject::new("argument-file-alias");
+    project.write("inka.toml", MANIFEST_WITHOUT_VALUES);
+    project.write("argument/root.inka", PLAIN_FIAT_BLOCK);
+    project.write("shared.inka", "fiat a {\n  ```\n  a\n  ```\n}\n");
+    let argument = project.root.join("argument");
+    let shared = project.root.join("shared.inka");
+    std::fs::create_dir_all(argument.join("one")).expect("a directory");
+    std::fs::create_dir_all(argument.join("two")).expect("a directory");
+    std::os::unix::fs::symlink(&shared, argument.join("one").join("a.inka")).expect("a link");
+    std::os::unix::fs::symlink(&shared, argument.join("two").join("a.inka")).expect("a link");
+
+    // Act
+    let error = load_project(&project.root)
+        .result
+        .expect_err("a file reached twice should fail");
+
+    // Assert: the second of the two, in the sorted walk, is named.
+    let LoadError::AliasedArgumentFile { path } = &error else {
+        panic!("not refused as an alias: {error}");
+    };
+    assert_eq!(path, &argument.join("two").join("a.inka"));
+}
+
+#[cfg(unix)]
+#[test]
+fn one_link_to_an_argument_file_is_read() {
+    // Arrange: `power/a.inka` leads to a file outside `argument/`, and
+    // nothing else leads there.
+    let project = TempProject::new("argument-file-link");
+    project.write("inka.toml", MANIFEST_WITHOUT_VALUES);
+    project.write("argument/root.inka", PLAIN_FIAT_BLOCK);
+    project.write("elsewhere.inka", "fiat a {\n  ```\n  a\n  ```\n}\n");
+    let power = project.root.join("argument").join("power");
+    std::fs::create_dir_all(&power).expect("a directory");
+    std::os::unix::fs::symlink(project.root.join("elsewhere.inka"), power.join("a.inka"))
+        .expect("a link");
+
+    // Act
+    let loaded = load_project(&project.root).result;
+
+    // Assert
+    assert!(
+        loaded.is_ok(),
+        "{:?}",
+        loaded.err().map(|error| error.to_string())
+    );
+}

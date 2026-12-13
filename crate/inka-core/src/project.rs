@@ -111,6 +111,11 @@ pub enum LoadError {
     MissingArgumentDir { path: PathBuf },
     #[error("a directory under argument/ is a namespace: its name must be an identifier other than a mode keyword, and it must not be reached twice: {}", .path.display())]
     UnsupportedSubdirectory { path: PathBuf },
+    /// Two argument files lead to one file through a link. Each would be
+    /// loaded in its own namespace, but a write through one changes the
+    /// other, so what was checked before a write is not what is written.
+    #[error("an argument file is reached twice through a link: {}", .path.display())]
+    AliasedArgumentFile { path: PathBuf },
     /// The sources were readable but their content is broken. Constructed
     /// only from a non-empty error batch: a stage that found no error keeps
     /// loading instead.
@@ -368,9 +373,10 @@ fn collect_argument_files(
 }
 
 /// [`collect_argument_files`], with the real paths of every directory it has
-/// entered, so that a directory reached a second time — through a link back
-/// up, or through two links to the same place — is refused instead of read
-/// again: a plain tree has one real path for each directory.
+/// entered and every argument file it has taken, so that a directory or a
+/// file reached a second time — through a link back up, or through two links
+/// to the same place — is refused instead of read again: a plain tree has one
+/// real path for each directory and each file.
 fn collect_under(
     argument_dir: &Path,
     dir: &Path,
@@ -442,6 +448,13 @@ fn collect_under(
                             "the name of an argument file must be valid UTF-8",
                         ),
                     });
+                }
+                let real = reader.real_path(&path).map_err(|source| LoadError::Read {
+                    path: path.clone(),
+                    source,
+                })?;
+                if !entered.insert(real) {
+                    return Err(LoadError::AliasedArgumentFile { path });
                 }
                 files.push(path);
             }
