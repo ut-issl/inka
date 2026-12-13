@@ -1049,14 +1049,17 @@ record can be written.
     said with it is only what is safe whatever git is set to. When the line
     endings are all that is reported: that nothing is missing, that
     `inka fmt` of the project gives the files their LF line endings again,
-    and the two attribute lines that keep git from converting them again.
+    and the attribute lines that keep git from converting them again:
+    `records/*.jsonl -text` and `records/views/** -text`, and in format 3
+    `records/policies/** -text` as well.
     When something else is missing too: that it is put back before anything
     is staged, and no command. No command that stages, commits or deletes is
     given. The `.gitattributes` of a new project keeps git from converting
     these files.
-  - Bringing LF back. `inka fmt` of a project of format 2 takes away each
-    carriage return that a line feed immediately follows in the record files
-    and the stored views, and changes nothing else of them: the file has the
+  - Bringing LF back. `inka fmt` of a project of format 2 or 3 takes away
+    each carriage return that a line feed immediately follows in the record
+    files and the stored views, and in format 3 in the stored versions of the
+    policy under `records/policies/` too, and changes nothing else of them: the file has the
     lines HEAD has again, and those added after them. It writes as every
     other write to the working tree does, under the lock and only if nothing
     it read has changed, and rewrites files git does not track or ignores
