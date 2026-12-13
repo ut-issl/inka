@@ -734,7 +734,7 @@ listed and walked, and nothing else.
 
 `inka review`, for the list and for the interactive walk, also narrows what is listed and walked by review
 state and by namespace, and lets the reviewer choose the order. Each filter and each order is defined once, in
-the core (`queue::QueueChoice`), and the Web UI offers the same ones with the same result.
+the core (`queue::QueueChoice`), so that a front end that offers them gets the same result as the command line.
 
 - `--state <state>` leaves the targets in that state: `not-accepted`, `changed` (changed since accepted),
   `accepted-by-others`, `on-hold` or `blocked`. Several are joined by "or".

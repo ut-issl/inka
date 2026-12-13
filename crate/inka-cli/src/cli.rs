@@ -445,4 +445,68 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn review_takes_states_namespaces_and_an_order_for_a_list_or_a_walk() {
+        use inka_core::queue::{QueueOrder, StateFilter};
+
+        // Act: several states and namespaces, and an order, on a list.
+        let parsed = Cli::try_parse_from([
+            "inka",
+            "review",
+            "--list",
+            "--state",
+            "on-hold",
+            "--state",
+            "blocked",
+            "--namespace",
+            "power",
+            "--namespace",
+            "::",
+            "--order",
+            "roots-down",
+        ])
+        .expect("it parses");
+
+        // Assert
+        let Command::Review {
+            states,
+            namespaces,
+            order,
+            ..
+        } = parsed.command
+        else {
+            panic!("a review");
+        };
+        assert_eq!(states, [StateFilter::OnHold, StateFilter::Blocked]);
+        assert_eq!(namespaces, ["power", "::"]);
+        assert_eq!(order, QueueOrder::RootsDown);
+
+        // Without `--order`, the queue's own order; and the flags go with a walk.
+        let Command::Review { order, .. } =
+            Cli::try_parse_from(["inka", "review", "--state", "changed"])
+                .expect("a walk parses")
+                .command
+        else {
+            panic!("a review");
+        };
+        assert_eq!(order, QueueOrder::LeavesUp);
+    }
+
+    #[test]
+    fn review_refuses_an_unknown_state_or_order_and_the_flags_with_a_decision_or_sign_holds() {
+        for args in [
+            vec!["inka", "review", "--state", "stale"],
+            vec!["inka", "review", "--order", "top-down"],
+            vec!["inka", "review", "--namespace", ""],
+            vec!["inka", "review", "leaf", "--accept", "--state", "on-hold"],
+            vec!["inka", "review", "leaf", "--accept", "--namespace", "power"],
+            vec!["inka", "review", "leaf", "--accept", "--order", "id"],
+            vec!["inka", "review", "--sign-holds", "--state", "on-hold"],
+            vec!["inka", "review", "--sign-holds", "--namespace", "power"],
+            vec!["inka", "review", "--sign-holds", "--order", "id"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
+        }
+    }
 }

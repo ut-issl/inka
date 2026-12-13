@@ -25,6 +25,7 @@ use inka_core::graph::Side;
 use inka_core::hash::{StoredView, ViewHash};
 use inka_core::lines::{LineChange, LineDifference};
 use inka_core::manifest::Format;
+use inka_core::queue::{QueueChoice, StateFilter};
 use inka_core::record::v2::{Frontend, Label, Record, RecordId};
 use inka_core::recording::Refusal;
 use inka_core::records::{self, Records};
@@ -165,6 +166,10 @@ enum Flow {
 struct Walk<'a, 's, 'i, O, E> {
     project_dir: &'a Path,
     request: &'a Request,
+    /// The choice the walk goes by: the request's, without the filter by
+    /// state under `--all`, where a target already judged has no single
+    /// state of the queue to be filtered by (`cli.md`).
+    choice: QueueChoice,
     session: &'s mut Session<'i>,
     out: &'a mut O,
     err: &'a mut E,
@@ -241,9 +246,18 @@ pub(super) fn run(
     if reading.argument.view.format != Format::V2 {
         return fail(NO_LONGER_FORMAT_2, err, color);
     }
+    let choice = if all {
+        QueueChoice {
+            states: Vec::new(),
+            ..request.choice.clone()
+        }
+    } else {
+        request.choice.clone()
+    };
     let mut walk = Walk {
         project_dir,
         request,
+        choice,
         session,
         out,
         err,
@@ -279,7 +293,7 @@ pub(super) fn run(
         let left = remaining_line(
             &walk.reading.page,
             &walk.reading.argument.view,
-            &request.choice,
+            &walk.choice,
         );
         writeln!(walk.out, "decisions recorded: {}; {left}", walk.recorded)?;
     }
@@ -603,7 +617,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     fn open(&mut self, all: bool) -> io::Result<Opened> {
         let screen = self.screen();
         let page = &self.reading.page;
-        let choice = &self.request.choice;
+        let choice = &self.choice;
         // Under a filter, the targets it admits and the holds it lists; what
         // remains is not narrowed, and that is said first.
         let queue = choice.arrange(&self.reading.argument.view, &page.queue);
@@ -670,7 +684,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// reading in hand has them.
     fn walked_targets(&self, all: bool) -> Vec<String> {
         let page = &self.reading.page;
-        let choice = &self.request.choice;
+        let choice = &self.choice;
         let view = &self.reading.argument.view;
         // Under a filter, only the targets it admits, in the chosen order.
         let queue = choice.arrange(view, &page.queue);
@@ -695,7 +709,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 "no target needs a decision; the argument does not pass while the holds above \
                  stand"
             )
-        } else if !self.request.choice.filters() {
+        } else if !self.choice.filters() {
             writeln!(self.out, "nothing needs a decision")
         } else {
             writeln!(self.out, "nothing that is listed needs a decision")
@@ -709,7 +723,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     /// placed, say. One the reviewer has abstained on is not asked about.
     /// A hold that fails the overall result is asked about before these.
     fn holds_beside(&self, walked: &[String]) -> Vec<String> {
-        let choice = &self.request.choice;
+        let choice = &self.choice;
         if !choice.filters() {
             return Vec::new();
         }
@@ -1301,6 +1315,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
             .failing_holds
             .iter()
             .find(|hold| hold.id == id && !hold.abstained)
+            .filter(|hold| self.choice.admits_hold(&hold.tags, hold.without_target))
             .cloned()
     }
 
@@ -1673,7 +1688,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                         // on a node that carried every tag. One that is left
                         // out here still keeps an acceptance from being
                         // recorded.
-                        && self.request.choice.admits_hold(&hold.tags, hold.without_target)
+                        && self.choice.admits_hold(&hold.tags, hold.without_target)
                 })
                 .map(|(index, hold)| (index, hold.clone()));
             let Some((index, hold)) = next else {
@@ -1777,14 +1792,16 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
         // Under a filter, a target is one that carries every tag as the
         // project reads now: one that lost a tag since the walk was built
         // is left out, which is said.
+        let in_states =
+            queued.is_none_or(|item| self.choice.in_states(StateFilter::of(&item.state)));
         if let Some(node) = view.node(id)
             && offered
-            && !self.request.choice.admits_node(node)
+            && !(self.choice.admits_node(node) && in_states)
         {
             writeln!(
                 self.out,
                 "{}",
-                untagged_line(node.mode, id, &self.request.choice, screen)
+                untagged_line(node.mode, id, &self.choice, screen)
             )?;
             return Ok(None);
         }
