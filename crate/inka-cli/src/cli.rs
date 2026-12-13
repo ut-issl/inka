@@ -37,6 +37,16 @@ pub enum Command {
         #[arg(long, value_delimiter = ',', num_args = 1.., default_value = "M0")]
         phases: Vec<String>,
     },
+    /// Log in with GitHub and receive a certificate for this device's key,
+    /// so that `inka review` and `inka serve` write signed records. The key
+    /// is made when the device has none.
+    Auth {
+        /// The name shown beside the reviewer name in what this device
+        /// signs; remembered on this device. Without it, the one remembered
+        /// is used, or else the profile name of the GitHub account.
+        #[arg(long, value_name = "NAME")]
+        display_name: Option<String>,
+    },
     /// Load a project and report every structural problem in its argument.
     Check {
         /// Project directory holding `inka.toml`; defaults to the current

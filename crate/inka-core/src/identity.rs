@@ -49,6 +49,11 @@ pub const DISPLAY_NAME_EXTENSION: &str = "display-name@inka-project.org";
 /// without it.
 pub const LOGGED_IN_EXTENSION: &str = "logged-in@inka-project.org";
 
+/// Whether this build trusts the keys of [`test_issuer`] beside the shipped
+/// ones: true only when built with the feature `test-issuer`, which only
+/// tests enable. A released inka is built without it.
+pub const TRUSTS_TEST_ISSUER: bool = cfg!(feature = "test-issuer");
+
 /// The issuer keys inka ships, one OpenSSH public-key line each: the file
 /// `issuer-keys` beside this crate's manifest.
 const SHIPPED: &str = include_str!("../issuer-keys");
@@ -451,6 +456,8 @@ pub enum SignError {
     Certificate(String),
     #[error("signing failed: {0}")]
     Signing(String),
+    #[error("only a record is signed under the namespace `{NAMESPACE}`")]
+    Namespace,
     #[error(transparent)]
     Record(#[from] RecordError),
 }
@@ -607,6 +614,54 @@ impl Device {
     #[must_use]
     pub fn signer(&self) -> &Signer {
         &self.signer
+    }
+
+    /// The certificate the device signs under.
+    #[must_use]
+    pub fn certificate(&self) -> &Certificate {
+        &self.certificate
+    }
+
+    /// The device of the same key under `certificate`, as [`Device::new`]
+    /// takes it: a renewed certificate, say.
+    ///
+    /// # Errors
+    ///
+    /// As [`Device::new`].
+    pub fn with_certificate(
+        &self,
+        certificate: Certificate,
+        issuers: &Issuers,
+        now: u64,
+    ) -> Result<Self, DeviceError> {
+        Self::new(self.key.clone(), certificate, issuers, now)
+    }
+
+    /// The UTC day of the login the certificate records in its extension
+    /// [`LOGGED_IN_EXTENSION`], as written there; `None` when it has none.
+    #[must_use]
+    pub fn logged_in(&self) -> Option<&str> {
+        self.certificate
+            .extensions()
+            .get(LOGGED_IN_EXTENSION)
+            .map(String::as_str)
+    }
+
+    /// An sshsig by the device key over `message`, under `namespace`, as
+    /// the issuer asks for one over a challenge: never under [`NAMESPACE`],
+    /// which only a record's signature is made under.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SignError::Signing`] when the key cannot sign, and
+    /// [`SignError::Namespace`] for [`NAMESPACE`].
+    pub fn prove(&self, namespace: &str, message: &[u8]) -> Result<SshSig, SignError> {
+        if namespace == NAMESPACE {
+            return Err(SignError::Namespace);
+        }
+        self.key
+            .sign(namespace, HashAlg::Sha512, message)
+            .map_err(|error| SignError::Signing(error.to_string()))
     }
 
     /// Signs the record `fields` describe, as [`sign`] does.
@@ -1465,6 +1520,38 @@ mod tests {
         assert!(signer.same_reviewer(device.signer()));
         // The private key is not printed.
         assert!(!format!("{device:?}").contains("PRIVATE"));
+    }
+
+    #[test]
+    fn a_device_proves_its_key_under_another_namespace_than_a_record_and_says_when_it_logged_in() {
+        let mut builder = grant().builder(key().public_key());
+        builder
+            .extension(LOGGED_IN_EXTENSION, "2026-12-01")
+            .expect("an extension");
+        let certificate = builder.sign(&test_issuer::current()).expect("signs");
+        let device = device_under(certificate.clone()).expect("the device signs");
+        assert_eq!(device.logged_in(), Some("2026-12-01"));
+        assert_eq!(device.certificate(), &certificate);
+        let without = device
+            .with_certificate(
+                grant().issue(key().public_key(), &test_issuer::current()),
+                &test_issuer::issuers(),
+                AT,
+            )
+            .expect("the device signs");
+        assert_eq!(without.logged_in(), None);
+        assert_eq!(without.signer(), device.signer());
+
+        let namespace = "certificate-renewal@inka-project.org";
+        let sig = device.prove(namespace, b"challenge").expect("a proof");
+        key()
+            .public_key()
+            .verify(namespace, b"challenge", &sig)
+            .expect("the proof verifies");
+        assert!(matches!(
+            device.prove(NAMESPACE, b"challenge"),
+            Err(SignError::Namespace)
+        ));
     }
 
     #[test]

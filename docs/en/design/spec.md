@@ -805,7 +805,17 @@ the key on the device, sign records with that key.
 - `inka auth` logs in to the provider — by a code shown in the terminal and
   entered on the provider's page, so that the binary carries no application
   secret — receives a certificate from the issuer, and stores it. From then on
-  `inka review` and `inka serve` write signed records as that reviewer.
+  `inka review` and `inka serve` write signed records as that reviewer. The
+  provider's token is used for that one request and kept nowhere. The issuer
+  is compiled into inka. `inka auth --display-name` chooses the display name,
+  which the device remembers in the file `display-name` beside the key
+  (`cli.md`, Logging in).
+- When renewal is tried. At the start of `inka review` and of a recording
+  `inka serve`, once fewer than 7 days of the certificate are left, inka asks
+  the issuer to renew it, with a timeout of a few seconds. Without a network it
+  goes on with the certificate it has and says nothing, and warns once fewer
+  than 2 days are left; when the login is 90 days old, it says to run
+  `inka auth` again (`cli.md`, Renewal).
 - The certificate. The issuer gives one to a device's public key only when it
   has confirmed with the provider that the user logged in. It holds the public
   key, a value that identifies the issuer's key, the provider, the account's
