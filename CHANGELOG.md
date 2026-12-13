@@ -5,6 +5,80 @@ Each `## v<version>` section becomes the body of its GitHub Release, and `CHANGE
 GitHub Releases keep line breaks, so write one sentence per line.
 See [RELEASING.md](RELEASING.md) for how a release is cut.
 
+## v0.0.12
+
+This release prepares signed records and brings namespaces from the directories under `argument/`.
+inka now verifies the records signed under a certificate of the issuer at `issuer.inka-project.org`, and signs what it
+records when the device has such a certificate.
+Until `inka auth` exists, nobody can obtain a certificate from inka itself, so existing projects behave as before.
+A project may now put argument files in subdirectories of `argument/`, which become namespaces.
+The release also names who made each judgement and in which front end, remembers what the Web UI had open, and starts
+the policy language with its parser, its formatter and editor support.
+
+### Breaking changes
+
+- In `inka eval --json` and the page of `inka serve`, a judge is an object `{"reviewer", "display_name", "frontend"}`
+  where it was a name.
+  This is so for `by` of the blame causes `changed_since_accepted` and `on_hold`, `by` of the review states
+  `changed_since_accepted`, `accepted_by_others` and `on_hold`, and `held_by` of `blocked`.
+  A hold has `by` in place of `approver`.
+  A program that read the name reads `by.reviewer`.
+- In the view, the page and `inka export`, `namespace` is the namespace from the directories under `argument/`, empty
+  for a node at the root, where it was the stem of the argument file.
+  The argument file is in the new field `file`.
+- A store with a signed record that does not verify no longer loads: `inka eval`, `inka review`, `inka serve` and the
+  language server report the file and the line.
+- `inka-core`: the loading functions, `review::page`, `review::check_store`, `wire::page` and `wire::decide` take
+  `&Issuers`; `Reviewer` has the fields `issuers` and `device`; `Record::signature` returns `Option<&Signature>`;
+  `recording::Operation` has `SignAgain`, and `Refusal` two more variants.
+
+### Namespaces
+
+- Argument files may sit in subdirectories of `argument/`.
+  A block in `argument/power/eps/wheels.inka` is in the namespace `power::eps`, and its id is qualified with it.
+- A reference without `::` names a block of the same namespace.
+  A block at the root is written `::x` from inside a namespace.
+- A project without subdirectories sees the same ids and the same results, and no record is lost: records are matched
+  by kind and hash.
+- The language server does not rename a block whose id has `::` yet.
+
+### Signed records
+
+- With a valid certificate on the device, `inka review` and `inka serve --as` sign every record they write, and `--as`
+  cannot name another reviewer.
+  `inka review` without `--as`, and `inka serve` without it on a loopback address, read the device first.
+- inka verifies a signed record on load against the keys of the issuer it ships.
+  Two keys of one account are one reviewer; one name under two accounts is two.
+- `inka review --sign-holds` offers each unsigned hold, one at a time, to be signed again under the certificate on the
+  device.
+- `inka eval --signed-by <fingerprint>` lists the records a key signed, each with the commit that added it.
+- The issuer, a Cloudflare Worker under `issuer/`, issues certificates for device keys.
+  It is deployed on its own, not by a release.
+
+### Who made a judgement
+
+- `inka eval`, `inka review`, the code lens and the Web UI name each judge with the front end the record was made in,
+  such as `? sato on the command line` or `✓ Iwata Taro <iwata> in inka serve`.
+  A reviewer is listed once for each front end, and a signed and an unsigned record under one name are listed apart.
+
+### Web UI
+
+- The Web UI remembers, per project, the nodes expanded on the graph, the pan and zoom of its canvas, the sidebar's
+  search, and the comment of a decision being written.
+  The page of `inka serve` carries `project`, the identifier they are kept under.
+- The two surfaces share one search.
+
+### The policy language
+
+- `*.inkapolicy` files in a project root are parsed, given a canonical form, and laid out by `inka fmt`.
+  No project reads a policy yet.
+- The language server diagnoses and completes policy files, and VS Code highlights them.
+
+### Design
+
+- The design documents describe the policy language and format 3, terms, figures and tables in format 3, and how a
+  decision is to be recorded from the local view beside the graph.
+
 ## v0.0.11
 
 This release makes format 2 the only format.
