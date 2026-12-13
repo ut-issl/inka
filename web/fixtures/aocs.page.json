@@ -6,7 +6,8 @@
     {
       "id": "actuator_authority_ok",
       "mode": "bind",
-      "namespace": "pointing",
+      "namespace": "",
+      "file": "pointing.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -53,7 +54,8 @@
     {
       "id": "aocs_ok",
       "mode": "objective",
-      "namespace": "objective",
+      "namespace": "",
+      "file": "objective.inka",
       "tags": [],
       "root": true,
       "parents": [],
@@ -119,7 +121,8 @@
     {
       "id": "attitude_knowledge_ok",
       "mode": "bind",
-      "namespace": "pointing",
+      "namespace": "",
+      "file": "pointing.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -165,7 +168,8 @@
     {
       "id": "control_law_ok",
       "mode": "bind",
-      "namespace": "pointing",
+      "namespace": "",
+      "file": "pointing.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -211,7 +215,8 @@
     {
       "id": "detumble_convergence_ok",
       "mode": "bind",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -257,7 +262,8 @@
     {
       "id": "detumble_ok",
       "mode": "structure",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "tags": [
         "safety"
       ],
@@ -321,7 +327,8 @@
     {
       "id": "disturbance_model_valid",
       "mode": "fiat",
-      "namespace": "assumptions",
+      "namespace": "",
+      "file": "assumptions.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -361,7 +368,8 @@
     {
       "id": "fdir_transition_ok",
       "mode": "fiat",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -407,7 +415,8 @@
     {
       "id": "mass_properties_valid",
       "mode": "fiat",
-      "namespace": "assumptions",
+      "namespace": "",
+      "file": "assumptions.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -453,7 +462,8 @@
     {
       "id": "momentum_ok",
       "mode": "structure",
-      "namespace": "momentum",
+      "namespace": "",
+      "file": "momentum.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -515,7 +525,8 @@
     {
       "id": "mtq_authority_ok",
       "mode": "fiat",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -561,7 +572,8 @@
     {
       "id": "pointing_ok",
       "mode": "structure",
-      "namespace": "pointing",
+      "namespace": "",
+      "file": "pointing.inka",
       "tags": [
         "mission"
       ],
@@ -637,7 +649,8 @@
     {
       "id": "rate_sensor_available",
       "mode": "fiat",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -676,7 +689,8 @@
     {
       "id": "safe_mode_ok",
       "mode": "structure",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "tags": [
         "safety"
       ],
@@ -740,7 +754,8 @@
     {
       "id": "safemode_power_positive",
       "mode": "fiat",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -779,7 +794,8 @@
     {
       "id": "sun_pointing_stable",
       "mode": "bind",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "tags": [],
       "root": false,
       "parents": [
@@ -825,7 +841,8 @@
     {
       "id": "unloading_plan_ok",
       "mode": "fiat",
-      "namespace": "momentum",
+      "namespace": "",
+      "file": "momentum.inka",
       "tags": [],
       "root": false,
       "parents": [

@@ -72,7 +72,8 @@ pub fn left_by(
     else {
         return None;
     };
-    let id = &raise.id;
+    // The defeater by its full id, which is how the commands name it.
+    let id = &raise.raised_id();
     let on = &raise.on;
     // The path and the name as one word each, however they are written: a
     // space or a quote in them is quoted so that the command runs as shown.
