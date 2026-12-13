@@ -19,7 +19,7 @@ thiserror.workspace = true
 [dev-dependencies]
 # What verifies the certificates the issuer issues: a test holds that it
 # accepts them.
-inka-core = { path = "../../crate/inka-core" }
+inka-core.workspace = true
 # The tables and the SQL of D1, run on SQLite.
 rusqlite = { version = "0.44", features = ["bundled"] }
 
