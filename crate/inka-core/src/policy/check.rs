@@ -19,7 +19,7 @@ use crate::ast::Block;
 use crate::deadline::listing;
 use crate::manifest::PhasesSection;
 use crate::record::v2::Frontend;
-use crate::source::{Diagnostics, Error, Span, Warning};
+use crate::source::{Diagnostics, Error, Span, Spanned, Warning};
 
 use super::ast::{
     Atom, DeclarationKind, Expr, Filter, Label, Owner, Part, Pattern, Policy, Role, Rule, Selector,
@@ -45,7 +45,18 @@ pub fn check<D>(policy: &Policy, blocks: &[Block<D>], phases: &PhasesSection) ->
         blocks,
         phases,
         asked: HashSet::new(),
-        named_as_part: HashSet::new(),
+        selector_tags: policy
+            .declarations
+            .iter()
+            .filter_map(|declaration| match &declaration.kind {
+                DeclarationKind::Rule(rule) => match &rule.target.value {
+                    Target::Nodes(selector) => Some(selector),
+                    Target::Policy(_) => None,
+                },
+                _ => None,
+            })
+            .flat_map(|selector| selector.tags.iter().map(|tag| tag.value.as_str()))
+            .collect(),
         owner_asked: false,
         found: Diagnostics::new(),
     };
@@ -78,8 +89,9 @@ struct Checker<'a, D> {
     phases: &'a PhasesSection,
     /// The roles some `role(...)` asks for.
     asked: HashSet<&'a str>,
-    /// The roles an `accept policy role <name>` names.
-    named_as_part: HashSet<&'a str>,
+    /// Every tag the selector of some rule names, which an
+    /// `accept policy rule #tag` selects rules by.
+    selector_tags: HashSet<&'a str>,
     /// Whether some rule asks for `owner(...)`.
     owner_asked: bool,
     found: Diagnostics,
@@ -95,6 +107,9 @@ impl<'a, D> Checker<'a, D> {
     }
 
     fn declare(&mut self, role: &'a Role) {
+        for tag in &role.tags {
+            self.tag(tag);
+        }
         let name = role.name.value.as_str();
         if self.roles.contains_key(name) {
             self.error(
@@ -144,11 +159,22 @@ impl<'a, D> Checker<'a, D> {
         let on_policy = matches!(rule.target.value, Target::Policy(_));
         match &rule.target.value {
             Target::Policy(Some(Part::Role(Some(name)))) => {
-                if self.roles.contains_key(name.as_str()) {
-                    self.named_as_part.insert(name);
-                } else {
+                if !self.roles.contains_key(name.as_str()) {
                     let message = self.unknown_role(name, &format!("`policy role {name}`"));
                     self.error(rule.target.span, message);
+                }
+            }
+            Target::Policy(Some(Part::Rule { tags, .. })) => {
+                for tag in tags {
+                    if !self.selector_tags.contains(tag.as_str()) {
+                        self.warning(
+                            rule.target.span,
+                            format!(
+                                "no rule's selector names the tag `#{tag}`, so `policy rule` \
+                                 selects no rule by it"
+                            ),
+                        );
+                    }
                 }
             }
             Target::Policy(_) => {}
@@ -313,19 +339,7 @@ impl<'a, D> Checker<'a, D> {
     fn selector(&mut self, selector: &Selector) {
         let mut named_missing = false;
         for tag in &selector.tags {
-            if !self.blocks.iter().any(|block| {
-                block
-                    .common()
-                    .tags
-                    .iter()
-                    .any(|carried| carried.value == tag.value)
-            }) {
-                named_missing = true;
-                self.warning(
-                    tag.span,
-                    format!("no node carries the tag `#{}`", tag.value),
-                );
-            }
+            named_missing |= !self.tag(tag);
         }
         if let Pattern::Id(id) = &selector.pattern.value
             && !self.has_node(&selector.pattern.value)
@@ -336,13 +350,40 @@ impl<'a, D> Checker<'a, D> {
                 format!("the selector names `{id}`, and no node has that id"),
             );
         }
+        // What the selector selects before `except` takes anything out.
+        let rest = Selector {
+            except: Vec::new(),
+            ..selector.clone()
+        };
+        // When the rest selects nothing, the selector as a whole is reported
+        // below, and each `except` would only repeat it.
+        let rest_selects = self
+            .blocks
+            .iter()
+            .any(|block| select::selects(&rest, block));
         for entry in &selector.except {
-            if let Pattern::Id(id) = &entry.value
-                && !self.has_node(&entry.value)
-            {
+            let Pattern::Id(id) = &entry.value else {
+                continue;
+            };
+            if !self.has_node(&entry.value) {
                 self.warning(
                     entry.span,
                     format!("`except` names `{id}`, and no node has that id"),
+                );
+            } else if !named_missing
+                && rest_selects
+                && !self.blocks.iter().any(|block| {
+                    select::selects(&rest, block)
+                        && select::matches(&entry.value, &block.common().id.value)
+                })
+            {
+                self.warning(
+                    entry.span,
+                    format!(
+                        "`except` names `{id}`, which the rest of the selector `{}` does not \
+                         select, so it takes out nothing",
+                        print::selector(&rest)
+                    ),
                 );
             }
         }
@@ -375,6 +416,25 @@ impl<'a, D> Checker<'a, D> {
         }
     }
 
+    /// Warns of a tag that no node carries, and says whether some node
+    /// carries it.
+    fn tag(&mut self, tag: &Spanned<String>) -> bool {
+        let carried = self.blocks.iter().any(|block| {
+            block
+                .common()
+                .tags
+                .iter()
+                .any(|carried| carried.value == tag.value)
+        });
+        if !carried {
+            self.warning(
+                tag.span,
+                format!("no node carries the tag `#{}`", tag.value),
+            );
+        }
+        carried
+    }
+
     fn has_node(&self, pattern: &Pattern) -> bool {
         self.blocks
             .iter()
@@ -383,8 +443,9 @@ impl<'a, D> Checker<'a, D> {
 
     /// Warns of each role that no rule asks for. A role is asked for by a
     /// `role(...)`, and, when it is in charge of a tag, by any `owner(...)`.
-    /// A role that `accept policy role <name>` names is left alone: whether
-    /// that counts as a use is not settled.
+    /// Naming a role as a part of the policy, `accept policy role <name>`,
+    /// says who accepts its declaration and asks nothing of it, so it is no
+    /// use.
     fn unasked_roles(&mut self, policy: &'a Policy) {
         for declaration in &policy.declarations {
             let DeclarationKind::Role(role) = &declaration.kind else {
@@ -395,9 +456,7 @@ impl<'a, D> Checker<'a, D> {
                 .roles
                 .get(name)
                 .is_some_and(|declared| std::ptr::eq(*declared, role));
-            let asked = self.asked.contains(name)
-                || (self.owner_asked && !role.tags.is_empty())
-                || self.named_as_part.contains(name);
+            let asked = self.asked.contains(name) || (self.owner_asked && !role.tags.is_empty());
             if first && !asked {
                 self.warning(role.name.span, format!("no rule asks for role `{name}`"));
             }
@@ -566,7 +625,8 @@ accept * { require: role(power-lead, 2) }
         // Arrange, Act
         let found = check_rules(
             "\
-accept structure * #thermal except power::bus { require: any(2) and role(chief) }
+accept structure * #thermal { require: any(2) and role(chief) }
+accept * #power except power::bus { require: any(1) }
 resolved * #power when phase >= cdr {
     require: role(power-lead) or owner(node)
     only: fresh(cdr), signed, frontend(browser, serve, review, review-args)
@@ -574,6 +634,7 @@ resolved * #power when phase >= cdr {
 release * held #power { require: holder or owner(node) or owner(hold) }
 hold * #power { only: signed }
 accept policy role chief { require: role(chief) }
+accept policy rule #power { require: role(chief) }
 ",
         );
 
@@ -912,6 +973,91 @@ release * when phase >= cdr { require: holder }
 
         // Assert
         assert_eq!(found, [warning("no node carries the tag `#powr`", "#powr")]);
+    }
+
+    #[test]
+    fn an_except_pattern_the_rest_of_the_selector_does_not_select_is_a_warning() {
+        // Arrange, Act: `heritage` is a node, but no `#power` one.
+        let found = check_rules("accept * #power except heritage { require: any(1) }\n");
+
+        // Assert
+        assert_eq!(
+            found,
+            [warning(
+                "`except` names `heritage`, which the rest of the selector `* #power` does not \
+                 select, so it takes out nothing",
+                "heritage"
+            )]
+        );
+    }
+
+    #[test]
+    fn an_except_pattern_of_another_mode_is_a_warning() {
+        // Arrange, Act: `cell` carries `#power`, and is a bind.
+        let found = check_rules("accept fiat * #power except cell { require: any(1) }\n");
+
+        // Assert
+        assert_eq!(
+            found,
+            [warning(
+                "`except` names `cell`, which the rest of the selector `fiat * #power` does not \
+                 select, so it takes out nothing",
+                "cell"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_tag_no_node_carries_after_for_in_a_role_is_a_warning_at_the_tag() {
+        // Arrange, Act: the role is asked for, so the tag is the one finding.
+        let found = check_rules(
+            "role thermal-lead for #thermal #thermall { carol }\n\
+             accept fiat * { require: role(thermal-lead) }\n",
+        );
+
+        // Assert
+        assert_eq!(
+            found,
+            [warning("no node carries the tag `#thermall`", "#thermall")]
+        );
+    }
+
+    #[test]
+    fn a_tag_of_a_policy_part_no_selector_names_is_a_warning_at_the_part() {
+        // Arrange, Act: `#thermal` is carried by a node, but no rule selects
+        // by it.
+        let found = check_rules("accept policy rule * #thermal { require: role(chief) }\n");
+
+        // Assert
+        assert_eq!(
+            found,
+            [warning(
+                "no rule's selector names the tag `#thermal`, so `policy rule` selects no rule \
+                 by it",
+                "policy rule * #thermal"
+            )]
+        );
+    }
+
+    #[test]
+    fn tags_after_held_are_not_checked_against_the_nodes() {
+        // Arrange, Act: a hold keeps the tags its node had when it was
+        // recorded.
+        let found = check_rules("release * held #retired { require: holder }\n");
+
+        // Assert
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn a_role_named_only_as_a_part_of_the_policy_is_a_role_no_rule_asks_for() {
+        // Arrange, Act
+        let found = check_rules(
+            "role safety { erin }\naccept policy role safety { require: role(chief) }\n",
+        );
+
+        // Assert
+        assert_eq!(found, [warning("no rule asks for role `safety`", "safety")]);
     }
 
     #[test]
