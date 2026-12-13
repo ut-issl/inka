@@ -61,7 +61,6 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
         env.d1(DATABASE)
             .map_err(|_| Error::Internal("open its database"))?,
     );
-    let now = Date::now().as_millis() / 1000;
     let mut random = [0; 32];
     getrandom::fill(&mut random).map_err(|_| Error::Internal("draw a random value"))?;
     let issuer = || {
@@ -104,7 +103,9 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
         store: &store,
         http: &FetchHttp,
         limiter: &limiter,
-        now,
+        // Read each time the time is needed: after the body has come in,
+        // and after GitHub has answered.
+        clock: &|| Date::now().as_millis() / 1000,
         random,
     };
     handle(route, &mut body, issuer, &context).await

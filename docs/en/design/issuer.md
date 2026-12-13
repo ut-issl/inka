@@ -35,7 +35,8 @@ status; a message names what was wrong, and quotes nothing of the request. No an
 | `GET /log/key/<fingerprint>` | `{"rows"}`: the rows of the key of that fingerprint, in order. |
 | `GET /issuer-key` | `{"current", "next"}`: the issuer keys, each `{"slot", "public_key"}`; `next` may be `null`. |
 
-- A challenge is 32 random bytes in lowercase hexadecimal. It can be used once, within 5 minutes.
+- A challenge is 32 random bytes in lowercase hexadecimal. It can be used once, within 5 minutes; the time it is
+  held to is read when the body of `POST /certificate` has come in, not when the request started.
 - The body of `POST /certificate`, at most 16 KiB:
 
   ```json
@@ -86,7 +87,8 @@ An OpenSSH user certificate of the device key (`spec.md`, Identity):
   around it dropped; one given that is not is refused, and a profile name that is not is passed over;
 - its `valid after` is the moment of issue minus 5 minutes, so that a device whose clock is a little behind can use
   it at once, and its `valid before` is the moment of issue plus 30 days. It is so valid for 30 days and 5 minutes,
-  and stops being valid exactly 30 days after it was issued;
+  and stops being valid exactly 30 days after it was issued. The moment of issue is read after GitHub has confirmed
+  the login, and the day of the certificate's row in the log is the UTC day of that same moment;
 - it has no critical option and no other extension, a random nonce and the serial 0;
 - it is signed with the current issuer key.
 
@@ -177,8 +179,17 @@ Its operations are:
 
 - `setup`: the first setup. It makes a key in each slot, makes `ACCOUNT_HMAC_KEY`, and names `a` current, in that
   order. It is refused once the Worker has `ISSUER_KEY_SLOT` or `ACCOUNT_HMAC_KEY`, and when the Worker's secrets
-  cannot be listed. Until `ISSUER_KEY_SLOT` is set nothing is signed, so a setup that stopped before it can run
-  again.
+  cannot be listed. If it stops before `ACCOUNT_HMAC_KEY` is put, run it again. If it stops after that and before
+  `ISSUER_KEY_SLOT` is put, or the run is cancelled there, running it again alone does not recover: it is refused,
+  since `ACCOUNT_HMAC_KEY` exists. Recover by hand, logged in to the Cloudflare account:
+  1. Check that `npx wrangler secret list --name inka-issuer` lists `ACCOUNT_HMAC_KEY` and does not list
+     `ISSUER_KEY_SLOT`, and that `GET /issuer-key` answers 500. No certificate has then been issued, so nothing has
+     been transformed with that `ACCOUNT_HMAC_KEY`.
+  2. Delete it with `npx wrangler secret delete ACCOUNT_HMAC_KEY --name inka-issuer`.
+  3. Run `setup` again.
+
+  Never do this once `ISSUER_KEY_SLOT` is listed: the Worker may have issued certificates, and a new
+  `ACCOUNT_HMAC_KEY` would no longer find their accounts.
 - `make-next`: makes a new next key in the slot that is not current, without touching the current key. It is
   refused when the Worker has a next key already, unless `replace-next-public-key` names that key; the key is then
   replaced, and the summary says so.

@@ -14,16 +14,31 @@ use crate::route::Route;
 use crate::store::Store;
 use crate::{AccountKey, Error, IssuerKey, certificate};
 
+/// The time, in Unix seconds: the Worker's clock, a stand-in in the tests.
+///
+/// It is read when the time is needed, not once per request: a request
+/// can wait on its body and on GitHub, and what it does after must be
+/// held to the time it is done.
+pub trait Clock {
+    /// Now, in Unix seconds.
+    fn now(&self) -> u64;
+}
+
+impl<F: Fn() -> u64> Clock for F {
+    fn now(&self) -> u64 {
+        self()
+    }
+}
+
 /// What a request needs of the Worker beside the route and the body: the
-/// store, HTTP, the rate limiter of the client's address, the time and
+/// store, HTTP, the rate limiter of the client's address, the clock and
 /// [`challenge::BYTES`] bytes from a cryptographic source.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct Context<'a, S, H, L> {
     pub store: &'a S,
     pub http: &'a H,
     pub limiter: &'a L,
-    /// Unix seconds.
-    pub now: u64,
+    pub clock: &'a dyn Clock,
     /// The challenge of `POST /challenge`, or the nonce of the certificate
     /// of `POST /certificate`.
     pub random: [u8; challenge::BYTES],
@@ -194,15 +209,16 @@ impl Issuer {
         }
     }
 
-    /// Answers `POST /certificate` with `body`, at `now` (Unix seconds),
-    /// with `nonce` as the certificate's nonce.
+    /// Answers `POST /certificate` with `body`, already read, with `nonce`
+    /// as the certificate's nonce.
     ///
     /// In order: the body is read; the signature over the challenge is
     /// checked against the device key; the challenge is taken, so that it is
-    /// used once; the provider confirms the login; the account name and the
-    /// display name are checked; the certificate is issued, logged with the
-    /// transformed account number, and returned. A step that fails ends the
-    /// request with no certificate.
+    /// used once, if it has not expired by `clock` now; the provider confirms
+    /// the login; the account name and the display name are checked; the
+    /// certificate is issued at `clock`'s time then, logged under that
+    /// time's UTC day with the transformed account number, and returned. A
+    /// step that fails ends the request with no certificate.
     ///
     /// # Errors
     ///
@@ -212,7 +228,7 @@ impl Issuer {
         store: &impl Store,
         http: &impl Http,
         body: &[u8],
-        now: u64,
+        clock: &dyn Clock,
         nonce: [u8; 32],
     ) -> Result<CertificateResponse, Error> {
         let request = CertificateRequest::parse(body)?;
@@ -220,7 +236,7 @@ impl Issuer {
         let challenge = Challenge::parse(&request.challenge).ok_or(Error::Challenge)?;
         request::check_proof(&device, &challenge, &request.signature)?;
         let taken = store
-            .take_challenge(challenge.as_str(), now)
+            .take_challenge(challenge.as_str(), clock.now())
             .await
             .map_err(|_| Error::Internal("take the challenge"))?;
         if !taken {
@@ -232,17 +248,27 @@ impl Issuer {
         let display_name = request::display_name(request.display_name.as_deref(), &account)?;
         let key_id = account.key_id();
 
+        // The moment of issue: after GitHub answered, so that the validity
+        // and the day in the log are those of the issue itself.
+        let issued_at = clock.now();
         let certificate = self
             .keys
             .current()
-            .issue(&device, &key_id, &account.name, &display_name, now, nonce)
+            .issue(
+                &device,
+                &key_id,
+                &account.name,
+                &display_name,
+                issued_at,
+                nonce,
+            )
             .map_err(|_| Error::Internal("build the certificate"))?;
         let line = certificate::line(&certificate)
             .map_err(|_| Error::Internal("write the certificate"))?;
         let hash = certificate::hash(&line).ok_or(Error::Internal("hash the certificate"))?;
         let fingerprint = device.fingerprint(HashAlg::Sha256).to_string();
         let transformed = self.accounts.transform(&key_id);
-        append(store, &hash, &fingerprint, &transformed, now).await?;
+        append(store, &hash, &fingerprint, &transformed, issued_at).await?;
         Ok(CertificateResponse { certificate: line })
     }
 }
@@ -295,7 +321,7 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
         store,
         http,
         limiter,
-        now,
+        clock,
         random,
     } = *context;
     let limited = match route {
@@ -311,6 +337,7 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
     match route {
         Route::Challenge => {
             let challenge = Challenge::new(random);
+            let now = clock.now();
             let expires_at = now + challenge::LIFETIME_SECONDS;
             // Every challenge expired by now is deleted here.
             store
@@ -325,7 +352,11 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
         Route::Certificate => {
             let body = body::read_limited(body).await?;
             let issuer = issuer()?;
-            json(&issuer.certificate(store, http, &body, now, random).await?)
+            json(
+                &issuer
+                    .certificate(store, http, &body, clock, random)
+                    .await?,
+            )
         }
         Route::IssuerKey => json(&issuer()?.key_response()),
         Route::Log { after, limit } => {

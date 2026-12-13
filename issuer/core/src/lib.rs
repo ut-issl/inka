@@ -31,7 +31,7 @@ pub use error::Error;
 pub use log::LogRow;
 pub use provider::{GitHubApp, Http, HttpRequest, HttpResponse};
 pub use route::Route;
-pub use service::{Context, Issuer, Limited, RateLimiter, Secrets};
+pub use service::{Clock, Context, Issuer, Limited, RateLimiter, Secrets};
 pub use store::Store;
 
 /// The sshsig namespace of the signature a device key makes over a

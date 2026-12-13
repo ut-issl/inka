@@ -35,7 +35,8 @@
 | `GET /log/key/<fingerprint>` | `{"rows"}`: そのフィンガープリントの鍵の行を順に。 |
 | `GET /issuer-key` | `{"current", "next"}`: 発行者の鍵。それぞれ `{"slot", "public_key"}` で、`next` は `null` のこともある。 |
 
-- チャレンジは 32 バイトの乱数を小文字の 16 進で書いたもの。5 分以内に 1 回だけ使える。
+- チャレンジは 32 バイトの乱数を小文字の 16 進で書いたもの。5 分以内に 1 回だけ使える。期限と比べる時刻は、
+  リクエストが始まった時刻ではなく、`POST /certificate` の本文を受け取り終えた時刻である。
 - `POST /certificate` の本文 (16 KiB まで):
 
   ```json
@@ -84,7 +85,8 @@
   ログイン名である。表示名は制御文字を含まない 1 から 100 文字で、前後の空白は落とす。渡されたものがそうでなければ
   断り、プロフィール名がそうでなければ使わない。
 - `valid after` は発行した時刻の 5 分前で、時計が少し遅れているデバイスでもすぐ使える。`valid before` は発行した
-  時刻の 30 日後である。したがって有効期間は 30 日と 5 分で、発行からちょうど 30 日で有効でなくなる。
+  時刻の 30 日後である。したがって有効期間は 30 日と 5 分で、発行からちょうど 30 日で有効でなくなる。発行した
+  時刻は GitHub がログインを確かめた後に読み、ログの行の日付も同じ時刻の日付 (UTC) にする。
 - critical option も、ほかの拡張も持たない。nonce は乱数で、serial は 0。
 - 発行者の現在の鍵で署名する。
 
@@ -173,8 +175,17 @@ Worker は次のシークレットと、設定を 1 つ持つ。
 
 - `setup`: 初回の準備。両方のスロットに鍵を作り、`ACCOUNT_HMAC_KEY` を作り、`a` を現在の鍵とする (この順)。
   Worker が `ISSUER_KEY_SLOT` か `ACCOUNT_HMAC_KEY` をすでに持っているとき、また Worker のシークレットの一覧を
-  得られないときは拒む。`ISSUER_KEY_SLOT` を入れるまでは何も署名されないので、その前で止まった `setup` は
-  やり直せる。
+  得られないときは拒む。`ACCOUNT_HMAC_KEY` を入れる前に止まったときは、もう一度実行すればよい。それを入れた後、
+  `ISSUER_KEY_SLOT` を入れる前に止まったとき (そこで実行を取り消したときも) は、もう一度実行するだけでは戻らない。
+  `ACCOUNT_HMAC_KEY` があるので拒まれるからである。Cloudflare アカウントにログインして、手で次のように戻す。
+  1. `npx wrangler secret list --name inka-issuer` が `ACCOUNT_HMAC_KEY` を示し、`ISSUER_KEY_SLOT` を示さないこと、
+     `GET /issuer-key` が 500 を返すことを確かめる。このとき証明書は 1 枚も出ておらず、その `ACCOUNT_HMAC_KEY` で
+     変換されたものはない。
+  2. `npx wrangler secret delete ACCOUNT_HMAC_KEY --name inka-issuer` で消す。
+  3. `setup` をもう一度実行する。
+
+  `ISSUER_KEY_SLOT` が示されているときは、決してこうしない。Worker が証明書を出したかもしれず、新しい
+  `ACCOUNT_HMAC_KEY` ではそのアカウントを探せなくなる。
 - `make-next`: 現在でない方のスロットに新しい次の鍵を作る。現在の鍵には触れない。Worker がすでに次の鍵を
   持っていれば拒む。`replace-next-public-key` にその鍵を渡したときだけ、それを置き換え、サマリーにそう書く。
 - `promote`: 次の鍵を現在の鍵にする。`next-public-key` に渡した鍵が Worker の次の鍵であり、inka の最新の

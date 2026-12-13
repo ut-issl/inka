@@ -79,7 +79,7 @@ fn call_limited(
         store,
         http: github,
         limiter,
-        now,
+        clock: &move || now,
         random: [random; 32],
     };
     block_on(handle(
@@ -702,7 +702,7 @@ fn a_body_is_read_only_after_the_rate_limit_and_only_up_to_its_limit() {
         store: &store,
         http: &github,
         limiter,
-        now: NOW,
+        clock: &|| NOW,
         random: [1; 32],
     };
 
@@ -750,4 +750,98 @@ fn a_body_is_read_only_after_the_rate_limit_and_only_up_to_its_limit() {
     ))
     .expect("a challenge");
     assert_eq!(body.read.get(), 0);
+}
+
+/// A clock that reads `times` in turn, then the last one again, and counts
+/// its readings.
+struct Steps {
+    times: Vec<u64>,
+    read: std::cell::Cell<usize>,
+}
+
+impl Steps {
+    fn new(times: &[u64]) -> Self {
+        Self {
+            times: times.to_vec(),
+            read: std::cell::Cell::new(0),
+        }
+    }
+}
+
+impl inka_issuer::Clock for Steps {
+    fn now(&self) -> u64 {
+        let read = self.read.get();
+        self.read.set(read + 1);
+        self.times[read.min(self.times.len() - 1)]
+    }
+}
+
+/// Asks for a certificate for `key` with `challenge`, under `clock`.
+fn ask_at(
+    store: &SqliteStore,
+    github: &MockGitHub,
+    key: &PrivateKey,
+    challenge: &str,
+    clock: &Steps,
+) -> Result<Certificate, Error> {
+    let limiter = MockLimiter::allowing();
+    let context = Context {
+        store,
+        http: github,
+        limiter: &limiter,
+        clock,
+        random: [2; 32],
+    };
+    let body = request(key, challenge, None);
+    let answer = block_on(handle(
+        Route::Certificate,
+        &mut Whole::new(body),
+        || Ok(issuer()),
+        &context,
+    ))?;
+    let answer: Value = serde_json::from_str(&answer).expect("JSON");
+    Ok(
+        Certificate::from_openssh(answer["certificate"].as_str().expect("a line"))
+            .expect("a certificate"),
+    )
+}
+
+#[test]
+fn a_challenge_is_held_to_the_time_after_the_body_came_in() {
+    let store = SqliteStore::new();
+    let github = octocat();
+    let challenge = challenge(&store, NOW, 1);
+    let expires_at = NOW + 300;
+
+    // The clock is read when the challenge is taken, after the body: one
+    // second past the expiry, though the request may have started before.
+    let clock = Steps::new(&[expires_at + 1]);
+    let late = ask_at(&store, &github, &device(1), &challenge, &clock);
+    assert_eq!(late, Err(Error::Challenge));
+    assert_eq!(clock.read.get(), 1);
+    assert_eq!(github.requests.borrow().len(), 0);
+}
+
+#[test]
+fn a_certificate_is_issued_and_logged_at_the_time_after_github_answered() {
+    let store = SqliteStore::new();
+    let github = octocat();
+    // The challenge is taken at 23:59:59 UTC; GitHub answers two seconds
+    // later, on the next day.
+    let before_midnight = 1_797_206_399; // 2026-12-13T23:59:59Z
+    let challenge = challenge(&store, before_midnight - 10, 1);
+    let after_github = before_midnight + 2;
+    let clock = Steps::new(&[before_midnight, after_github]);
+    let certificate =
+        ask_at(&store, &github, &device(1), &challenge, &clock).expect("a certificate");
+
+    assert_eq!(
+        clock.read.get(),
+        2,
+        "read after the body, then after GitHub"
+    );
+    assert_eq!(certificate.valid_after(), after_github - BACKDATE_SECONDS);
+    assert_eq!(certificate.valid_before(), after_github + VALIDITY_SECONDS);
+    let log = store.table("log");
+    assert_eq!(log[0][3], "2026-12-14");
 }

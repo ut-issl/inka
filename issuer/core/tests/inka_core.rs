@@ -47,7 +47,7 @@ fn issue(key: &PrivateKey, login: &str, id: u64, name: Option<&str>) -> String {
         store: &store,
         http: &github,
         limiter: &limiter,
-        now: NOW,
+        clock: &|| NOW,
         random: [random; 32],
     };
     let answer = block_on(handle(
