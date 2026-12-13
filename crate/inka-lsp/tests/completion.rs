@@ -390,3 +390,46 @@ fn a_new_name_in_a_policy_is_offered_nothing() {
     assert!(items.is_empty(), "{items:?}");
     client.shutdown();
 }
+
+#[test]
+fn a_policy_tag_still_offers_the_readable_tags_when_an_argument_file_is_broken() {
+    // Arrange: a sibling that does not lex (an unclosed fence) and one that is
+    // not UTF-8, beside the tagged file `policy` writes.
+    let client = Client::start();
+    let (temp, uri) = policy(
+        &client,
+        "hold * held #late { only: signed }\naccept fiat * #",
+    );
+    let argument = temp.path().join("argument");
+    std::fs::write(
+        argument.join("open.inka"),
+        "fiat open #lost {\n    ```\n    never closed\n",
+    )
+    .expect("unlexable file");
+    std::fs::write(argument.join("bytes.inka"), [0xff, 0xfe]).expect("non-UTF-8 file");
+
+    // Act
+    let items = complete(&client, 2, &uri, Position::new(1, 15));
+
+    // Assert: the readable file's tags and the policy's.
+    assert_eq!(labels(&items), ["late", "power", "safety"]);
+    client.shutdown();
+}
+
+#[test]
+fn a_policy_tag_offers_the_policy_tags_when_the_argument_cannot_be_listed() {
+    // Arrange: `argument/` is gone.
+    let client = Client::start();
+    let (temp, uri) = policy(
+        &client,
+        "hold * held #late { only: signed }\naccept fiat * #",
+    );
+    std::fs::remove_dir_all(temp.path().join("argument")).expect("remove argument/");
+
+    // Act
+    let items = complete(&client, 2, &uri, Position::new(1, 15));
+
+    // Assert
+    assert_eq!(labels(&items), ["late"]);
+    client.shutdown();
+}

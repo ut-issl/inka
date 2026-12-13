@@ -61,17 +61,30 @@ pub fn slot(prefix: &str) -> Option<(Slot, usize)> {
         {
             Slot::Phase
         }
-        // `current` starts a declaration; after `accept policy` it names the
-        // part, and what follows it is the body.
-        [.., before_current, current]
-            if word(current, "current") && !word(before_current, "policy") =>
-        {
+        // `current` starts a declaration only where one may start; elsewhere
+        // it is a node id (`accept current`) or the part of `accept policy
+        // current`, and no phase follows it.
+        [earlier @ .., current] if word(current, "current") && at_declaration_start(earlier) => {
             Slot::Phase
         }
-        [current] if word(current, "current") => Slot::Phase,
         _ => return None,
     };
     Some((found, start))
+}
+
+/// Whether a declaration may start after `tokens`, the tokens of a policy
+/// file without its comments: at the start of the file, after the `}` that
+/// ends a declaration, or after a whole `current <phase>`. A `}` inside a rule
+/// closes nothing but the rule, since a rule holds no braces of its own.
+fn at_declaration_start(tokens: &[&TokenKind]) -> bool {
+    match tokens {
+        [] | [.., TokenKind::RightBrace] => true,
+        [earlier @ .., current, TokenKind::Ident(_)] => {
+            matches!(current, TokenKind::Ident(word) if word == "current")
+                && at_declaration_start(earlier)
+        }
+        _ => false,
+    }
 }
 
 /// The names a policy declares or uses, each once, in the order they first
@@ -200,6 +213,10 @@ mod tests {
         assert_eq!(slot_of("phases { a, b }\ncurrent a"), Some(Slot::Phase));
         // `current` as a part of the policy is followed by its body.
         assert_eq!(slot_of("accept policy current "), None);
+        // A node may be named `current`, in a selector or after `except`.
+        assert_eq!(slot_of("phases { design, test }\naccept current "), None);
+        assert_eq!(slot_of("accept * except current "), None);
+        assert_eq!(slot_of("current a\ncurrent "), Some(Slot::Phase));
     }
 
     #[test]
@@ -221,14 +238,20 @@ mod tests {
     #[test]
     fn the_names_of_a_policy_are_read_once_each_in_order() {
         let text = "role chief for #safety { alice }\nrole lead { bob }\nphases { design, test }\n\
-                    accept * #power #safety held #late { require: role(chief) }\n";
+                    accept * #power #safety held #late { require: role(chief) }\n\
+                    accept policy rule * #review #safety { require: any(1) }\n";
         let parse = super::super::parse(scratch_file(), text);
         assert_eq!(
             names(&parse.policy),
             Names {
                 roles: vec!["chief".to_owned(), "lead".to_owned()],
                 phases: vec!["design".to_owned(), "test".to_owned()],
-                tags: vec!["safety".to_owned(), "power".to_owned(), "late".to_owned()],
+                tags: vec![
+                    "safety".to_owned(),
+                    "power".to_owned(),
+                    "late".to_owned(),
+                    "review".to_owned(),
+                ],
             }
         );
     }

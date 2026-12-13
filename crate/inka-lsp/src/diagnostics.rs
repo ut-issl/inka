@@ -242,6 +242,49 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_syntax_error_is_reported_beside_an_argument_that_does_not_load() {
+        // Arrange: an argument file with a syntax error, and a broken policy.
+        let temp = project_with(&[("argument/a.inka", "fiat {\n")]);
+        let policy = temp.path().join("project.inkapolicy");
+        std::fs::write(&policy, "accept * {\n    require: any(\n}\n").expect("policy");
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert: an error on each file.
+        let argument = temp.path().join("argument/a.inka");
+        assert!(
+            found.get(&argument).is_some_and(|found| !found.is_empty()),
+            "{found:?}"
+        );
+        let errors = found.get(&policy).expect("a finding on the policy");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(errors[0].range.start.line, 2);
+    }
+
+    #[test]
+    fn a_policy_that_cannot_be_read_does_not_hide_the_next_one() {
+        // Arrange: `a.inkapolicy` is not UTF-8; `b.inkapolicy` is broken.
+        let temp = project_with(&[(
+            "argument/a.inka",
+            "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n",
+        )]);
+        let unreadable = temp.path().join("a.inkapolicy");
+        std::fs::write(&unreadable, [0xff, 0xfe]).expect("non-UTF-8 policy");
+        let broken = temp.path().join("b.inkapolicy");
+        std::fs::write(&broken, "role chief {\n").expect("broken policy");
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert: the read error on the first, the syntax error on the second.
+        let read = found.get(&unreadable).expect("a finding on a.inkapolicy");
+        assert!(read[0].message.contains("UTF-8"), "{}", read[0].message);
+        assert_eq!(found.get(&broken).map(Vec::len), Some(1), "{found:?}");
+    }
+
+    #[test]
     fn a_clean_project_yields_no_diagnostics() {
         // Arrange
         let temp = project_with(&[(

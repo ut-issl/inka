@@ -37,7 +37,7 @@
     },
     {
       "comment": "The words that start a declaration: `phases`, and the labels of the rules.",
-      "match": "^\\s*(phases|accept|resolved|release|hold)\\b",
+      "match": "^\\s*(phases|accept|resolved|release|hold)(?![A-Za-z0-9_-])",
       "captures": {
         "1": {
           "name": "keyword.control.declaration.inkapolicy"
@@ -46,7 +46,7 @@
     },
     {
       "comment": "`when phase <op> <phase>`.",
-      "match": "\\b(when)\\s+(phase)\\s*(<=|>=|==|<|>)\\s*([A-Za-z_][A-Za-z0-9_-]*)?",
+      "match": "(?<![A-Za-z0-9_-])(when)\\s+(phase)\\s*(<=|>=|==|<|>)\\s*([A-Za-z_][A-Za-z0-9_-]*)?",
       "captures": {
         "1": {
           "name": "keyword.other.inkapolicy"
@@ -64,7 +64,7 @@
     },
     {
       "comment": "`fresh(<phase>)`.",
-      "match": "\\b(fresh)\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_-]*)",
+      "match": "(?<![A-Za-z0-9_-])(fresh)\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_-]*)",
       "captures": {
         "1": {
           "name": "support.function.filter.inkapolicy"
@@ -76,7 +76,7 @@
     },
     {
       "comment": "`role(<role>` inside a requirement.",
-      "match": "\\b(role)\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_-]*)",
+      "match": "(?<![A-Za-z0-9_-])(role)\\s*\\(\\s*([A-Za-z_][A-Za-z0-9_-]*)",
       "captures": {
         "1": {
           "name": "support.function.predicate.inkapolicy"
@@ -88,27 +88,27 @@
     },
     {
       "name": "keyword.other.property.inkapolicy",
-      "match": "\\b(require|only)\\s*(?=:)"
+      "match": "(?<![A-Za-z0-9_-])(require|only)\\s*(?=:)"
     },
     {
       "name": "keyword.other.inkapolicy",
-      "match": "\\b(for|except|held|policy|list|rule)\\b"
+      "match": "(?<![A-Za-z0-9_-])(for|except|held|policy|list|rule)(?![A-Za-z0-9_-])"
     },
     {
       "name": "keyword.control.mode.inkapolicy",
-      "match": "\\b(objective|structure|bind|fiat)\\b"
+      "match": "(?<![A-Za-z0-9_-])(objective|structure|bind|fiat)(?![A-Za-z0-9_-])"
     },
     {
       "name": "keyword.operator.logical.inkapolicy",
-      "match": "\\b(and|or)\\b"
+      "match": "(?<![A-Za-z0-9_-])(and|or)(?![A-Za-z0-9_-])"
     },
     {
       "name": "support.function.predicate.inkapolicy",
-      "match": "\\b(any|role|including|owner|holder|forbidden)\\b"
+      "match": "(?<![A-Za-z0-9_-])(any|role|including|owner|holder|forbidden)(?![A-Za-z0-9_-])"
     },
     {
       "name": "support.function.filter.inkapolicy",
-      "match": "\\b(fresh|signed|frontend|id)\\b"
+      "match": "(?<![A-Za-z0-9_-])(fresh|signed|frontend|id)(?![A-Za-z0-9_-])"
     },
     {
       "name": "entity.name.tag.inkapolicy",
@@ -116,7 +116,7 @@
     },
     {
       "name": "constant.numeric.inkapolicy",
-      "match": "\\b[0-9]+\\b"
+      "match": "(?<![A-Za-z0-9_-])[0-9]+(?![A-Za-z0-9_-])"
     },
     {
       "name": "keyword.operator.wildcard.inkapolicy",
