@@ -295,9 +295,9 @@ the same code. Only the `frontend` field tells them apart, and it is there to do
 - **Not verified is said.** A judgement from an unsigned record is marked as not verified wherever it is shown,
   and every judgement is shown with the front end it was made in, in the words of `inka review`:
   `on hold by ? sato on the command line, placed on fiat:leaf: …`. The page carries who made each judgement as
-  an object, `{"reviewer", "display_name", "frontend"}` (`spec.md`, Identity), and the Web UI words it. A
-  record the policy does not count is listed as such, with the reason. Until a record is signed, every
-  judgement is marked as not verified.
+  an object, `{"reviewer", "display_name", "frontend"}` (`spec.md`, Identity), and the Web UI words it. How many
+  records the rules of the policy leave out is shown, and each is listed with the reason when asked. Until a
+  record is signed, every judgement is marked as not verified.
 - **Loopback only.** An `inka serve` that records listens on a loopback address; asking for recording on any
   other address is refused at startup. Review over a network is what opening directly in a browser is for.
 - **Own pages only.** Under `inka serve`, a decision is accepted only from a page this server served for this
