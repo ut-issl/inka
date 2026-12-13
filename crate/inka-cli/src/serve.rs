@@ -53,7 +53,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -524,15 +524,24 @@ fn routes(app: App, assets: Assets) -> Router {
 ///
 /// The response is never cached: it is a reading of files that may have
 /// changed by the next request.
-async fn page(State(app): State<App>) -> Response {
+///
+/// The request may choose how the queue is narrowed and ordered
+/// ([`PageQuery`]); the core arranges it, and the page says what was chosen.
+/// A choice it cannot read is refused, with why.
+async fn page(State(app): State<App>, Query(query): Query<PageQuery>) -> Response {
+    let choice = match query.choice() {
+        Ok(choice) => choice,
+        Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
+    };
     let read = move || {
         // A server that signs owns the signed records of its certificate's
         // reviewer, as its records are told apart.
         let reviewer = app.recording.as_deref().map(Recording::reviewing);
-        let mut page = wire::page_for(
+        let mut page = wire::page_chosen(
             &app.project_dir,
             reviewer,
             inka_core::identity::Issuers::shipped(),
+            &choice,
         );
         // What the page remembers in the browser is this project's alone.
         if let Page::Argument(snapshot) = &mut page {
@@ -545,6 +554,48 @@ async fn page(State(app): State<App>) -> Response {
         // The load panicked; the core does not, so this is a bug to surface
         // rather than a state to present.
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// How a request for the page chooses its queue: each value a list
+/// separated by commas, as `?state=on-hold,blocked&namespace=power&order=id`.
+/// What is left out is not chosen.
+#[derive(Debug, Default, serde::Deserialize)]
+struct PageQuery {
+    state: Option<String>,
+    tag: Option<String>,
+    namespace: Option<String>,
+    order: Option<String>,
+}
+
+impl PageQuery {
+    /// The choice this query makes, or why it cannot be read.
+    fn choice(&self) -> Result<inka_core::queue::QueueChoice, String> {
+        fn list(value: Option<&String>) -> Vec<String> {
+            value
+                .map(|value| {
+                    value
+                        .split(',')
+                        .filter(|part| !part.is_empty())
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default()
+        }
+        let states = list(self.state.as_ref())
+            .iter()
+            .map(|state| state.parse())
+            .collect::<Result<Vec<_>, _>>()?;
+        let order = match &self.order {
+            Some(order) => order.parse()?,
+            None => inka_core::queue::QueueOrder::default(),
+        };
+        Ok(inka_core::queue::QueueChoice::new(
+            states,
+            &list(self.tag.as_ref()),
+            &list(self.namespace.as_ref()),
+            order,
+        ))
     }
 }
 
@@ -790,6 +841,11 @@ mod tests {
         )
     }
 
+    async fn page_of_at(app: Router, path: &str) -> serde_json::Value {
+        let response = call(app, Method::GET, path).await;
+        serde_json::from_str(&body_of(response).await).expect("the page is JSON")
+    }
+
     async fn page_of(app: Router) -> serde_json::Value {
         let response = call(app, Method::GET, PAGE_PATH).await;
         serde_json::from_str(&body_of(response).await).expect("the page is JSON")
@@ -869,6 +925,30 @@ mod tests {
         assert_eq!(id.len(), 16, "{id}");
         assert_eq!(again["project"], once["project"]);
         assert_ne!(other["project"], once["project"]);
+    }
+
+    #[tokio::test]
+    async fn a_request_chooses_how_the_queue_is_narrowed_and_ordered() {
+        // Arrange
+        let dir = project();
+        let app = read_only(dir.path(), Assets::None);
+
+        // Act
+        let plain = page_of(app.clone()).await;
+        let by_id = page_of_at(app.clone(), &format!("{PAGE_PATH}?order=id")).await;
+        let blocked = page_of_at(app.clone(), &format!("{PAGE_PATH}?state=blocked")).await;
+        let refused = call(app, Method::GET, &format!("{PAGE_PATH}?state=stale")).await;
+
+        // Assert: the default page says nothing of a choice; a chosen one
+        // says what was chosen and how large the whole queue is.
+        assert!(plain.get("listing").is_none(), "{plain}");
+        assert_eq!(by_id["listing"]["order"], "id");
+        assert_eq!(by_id["listing"]["filters"], false);
+        assert_eq!(blocked["listing"]["filters"], true);
+        assert_eq!(blocked["listing"]["whole_targets"], 2);
+        assert_eq!(blocked["queue"]["walk"], serde_json::json!([]));
+        assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+        assert!(body_of(refused).await.contains("not-accepted"));
     }
 
     #[tokio::test]

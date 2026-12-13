@@ -88,6 +88,12 @@ and draws; it derives none of it. Descriptions arrive interpolated; no `{$var}` 
 The page is fetched on load and never cached or embedded in the served HTML: it is a reading of the repository
 at the time of the request.
 
+The request may choose how the queue is narrowed and ordered, each value a list separated by commas:
+`./api/page?state=on-hold,blocked&tag=mass&namespace=power&order=roots-down`. The core arranges `queue` (and,
+under a filter by tag or namespace, `order`) and adds `listing`: what was chosen, whether a filter is active,
+and the size of the whole queue. A choice it cannot read is refused with `400`. The bundle holds the choice
+and nothing else: it filters and orders no target.
+
 ### Recording a decision
 
 `GET ./api/session` says who the server records as: `{ "reviewer": null }` on a read-only server, or the
@@ -137,6 +143,7 @@ src/
     source    fetching the page
     session   who the server records as, and posting a decision
     remembered what the viewer had open, kept in the browser per project
+    queueChoice what the viewer chose for the queue, sent with the request for the page
     wording   how a status and a review state are spelled out
   text/       neutralizing text from the argument before it is shown
   review/     the review surface: the queue, the walk over it, the decision controls
@@ -198,6 +205,9 @@ overlap, a child is below its parent), never pixels.
 | Revealing a node expands a path from a root down to it | `graph/visibility.ts` | `visibility.test.ts` |
 | Parents are navigation, set apart from contract content | `components/LocalView.tsx` | `ReviewSurface.test.tsx` |
 | Sidebar: queue, every node, search by id and description | `components/Sidebar.tsx` | `Sidebar.test.tsx` |
+| Filters and order chosen here, applied by the core | `components/QueueControls.tsx` | `App.test.tsx`, `wire.rs` |
+| A filter says so, with the size of the whole queue | `components/QueueControls.tsx` | `Sidebar.test.tsx` |
+| The CLI and the page list the same for the same choice | `inka-core` `queue.rs` | `tests/wire.rs` |
 | A preview offers no decision | `components/NodeReference.tsx` | `NodeReference.test.tsx` |
 | Each surface leads to the same node on the other | both surfaces | `graph.spec.ts` |
 | Read-only without `--as` | everywhere | `ReviewSurface.test.tsx`, `graph.spec.ts`, `review.spec.ts` |

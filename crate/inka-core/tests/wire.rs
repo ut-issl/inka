@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use inka_core::argument::load_argument;
 use inka_core::eval::evaluate;
 use inka_core::identity::Issuers;
+use inka_core::queue::{QueueChoice, QueueOrder, StateFilter};
 use inka_core::records;
 use inka_core::review::{QueueState, derive_queue};
-use inka_core::wire::{Page, ReviewGroup, Snapshot, Status, page};
+use inka_core::wire::{Page, ReviewGroup, Snapshot, Status, page, page_chosen};
 
 mod common;
 use common::fixture_dir;
@@ -237,6 +238,122 @@ fn the_queue_agrees_with_review() {
             .map(|group| group.targets.len())
             .sum();
         assert_eq!(listed, queue.items.len() + queue.blocked.len());
+    }
+}
+
+/// The choices a reviewer can make that the comparison below runs through:
+/// each order, and each kind of filter.
+fn choices() -> Vec<QueueChoice> {
+    let mut choices: Vec<QueueChoice> = QueueOrder::ALL
+        .into_iter()
+        .map(|order| QueueChoice::new(Vec::new(), &[], &[], order))
+        .collect();
+    choices.push(QueueChoice::new(
+        vec![StateFilter::NotAccepted, StateFilter::Blocked],
+        &[],
+        &[],
+        QueueOrder::RootsDown,
+    ));
+    choices.push(QueueChoice::new(
+        Vec::new(),
+        &["safety".to_owned()],
+        &[],
+        QueueOrder::ById,
+    ));
+    choices.push(QueueChoice::new(
+        Vec::new(),
+        &[],
+        &["::".to_owned()],
+        QueueOrder::ByFile,
+    ));
+    choices
+}
+
+#[test]
+fn a_chosen_queue_is_the_one_the_command_line_lists_for_the_same_choice() {
+    for name in FIXTURES {
+        for choice in choices() {
+            // Arrange: what `inka review` lists and walks for the choice.
+            let dir = fixture_dir(name);
+            let argument = load_argument(&dir).expect("the fixture loads");
+            let format = argument.view.format;
+            let records = records::load(
+                &records::store_dir(&dir, format),
+                format,
+                inka_core::identity::Issuers::shipped(),
+            )
+            .expect("the records load");
+            let whole = derive_queue(
+                &argument.view,
+                &argument.manifest.phases,
+                &records,
+                &argument.evidence,
+                None,
+            )
+            .expect("the fixture's queue derives");
+            let listed = choice.arrange(&argument.view, &whole);
+
+            // Act
+            let snapshot = match page_chosen(&dir, None, Issuers::shipped(), &choice) {
+                Page::Argument(snapshot) => snapshot,
+                Page::Rejected(rejection) => {
+                    panic!("fixture `{name}` should present: {rejection:?}")
+                }
+            };
+
+            // Assert: the same targets in the same order, the walk and every
+            // section; and the size of the whole queue.
+            let walk: Vec<&str> = listed
+                .items
+                .iter()
+                .filter(|item| item.state.takes_decision())
+                .map(|item| item.id.as_str())
+                .collect();
+            assert_eq!(snapshot.queue.walk, walk, "{name} {choice:?}");
+            let sections: Vec<String> = snapshot
+                .queue
+                .groups
+                .iter()
+                .flat_map(|group| group.targets.clone())
+                .collect();
+            let mut expected: Vec<String> = Vec::new();
+            for state in StateFilter::ALL {
+                if state == StateFilter::Blocked {
+                    expected.extend(listed.blocked.iter().map(|item| item.id.clone()));
+                } else {
+                    expected.extend(
+                        listed
+                            .items
+                            .iter()
+                            .filter(|item| StateFilter::of(&item.state) == state)
+                            .map(|item| item.id.clone()),
+                    );
+                }
+            }
+            assert_eq!(sections, expected, "{name} {choice:?}");
+            if choice == QueueChoice::default() {
+                assert_eq!(snapshot.listing, None, "{name}");
+                continue;
+            }
+            let listing = snapshot
+                .listing
+                .expect("a chosen page says what was chosen");
+            assert_eq!(listing.filters, choice.filters());
+            assert_eq!(
+                listing.whole_targets as usize,
+                whole.items.len() + whole.blocked.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn the_default_choice_leaves_the_page_as_it_is() {
+    for name in FIXTURES {
+        let dir = fixture_dir(name);
+        let plain = page(&dir, None, Issuers::shipped());
+        let chosen = page_chosen(&dir, None, Issuers::shipped(), &QueueChoice::default());
+        assert_eq!(plain, chosen, "{name}");
     }
 }
 

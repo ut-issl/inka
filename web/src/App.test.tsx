@@ -1,4 +1,5 @@
 import { render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { edge, node, snapshot, unsigned } from './test/factory'
@@ -22,6 +23,25 @@ describe('App', () => {
 
     await waitFor(() => expect(screen.getByRole('alert')).toBeInTheDocument())
     expect(screen.getByText(/could not reach/i)).toBeInTheDocument()
+  })
+
+  test('asks for the page again with what was chosen for the queue, and remembers it for the project', async () => {
+    const built = snapshot([node('a', { mode: 'objective', root: true }), node('b'), edge('a', 'b')])
+    built.project = 'p'
+    const page = { kind: 'argument', ...built }
+    const fetcher = vi.fn((url: string) =>
+      Promise.resolve(String(url).includes('page') ? Response.json(page) : new Response('', { status: 404 })),
+    )
+    vi.stubGlobal('fetch', fetcher)
+    const user = userEvent.setup()
+    render(<App />)
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Review queue' })).toBeInTheDocument())
+
+    await user.click(screen.getByText('Filter and order'))
+    await user.click(screen.getByRole('checkbox', { name: 'Blocked' }))
+
+    await waitFor(() => expect(fetcher.mock.calls.some(([url]) => String(url).endsWith('page?state=blocked'))).toBe(true))
+    expect(window.localStorage.getItem('inka:p:queue.choice')).toContain('blocked')
   })
 
   test('opens on the review surface, with both surfaces and the count in sight', async () => {

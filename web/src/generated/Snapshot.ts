@@ -2,6 +2,7 @@
 import type { Deadlines } from "./Deadlines";
 import type { FailingHold } from "./FailingHold";
 import type { Finding } from "./Finding";
+import type { Listing } from "./Listing";
 import type { NodeData } from "./NodeData";
 import type { QueueData } from "./QueueData";
 import type { UncoveredPlace } from "./UncoveredPlace";
@@ -75,4 +76,12 @@ deadlines: Deadlines,
  * the page; `None`, and left out of the JSON, for a page made without
  * one, as the pages of the fixtures are.
  */
-project?: string, };
+project?: string,
+/**
+ * How the queue on this page was narrowed and ordered, when the
+ * request chose anything (`queue::QueueChoice`): `queue` and, under a
+ * filter by tag or namespace, `order` are then arranged by it, and
+ * this says what was chosen and how large the whole queue is. `None`,
+ * and left out of the JSON, for the default choice.
+ */
+listing?: Listing, };
