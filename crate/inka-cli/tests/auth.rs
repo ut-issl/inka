@@ -53,6 +53,11 @@ fn day(seconds: u64) -> String {
 struct State {
     /// Each request: its path and its body.
     requests: Vec<(String, String)>,
+    /// When each request came, in the order of `requests`.
+    times: Vec<std::time::Instant>,
+    /// What the polls answer first, in order, before the pending ones and
+    /// the token.
+    polls: std::collections::VecDeque<Value>,
     /// How many polls answer `authorization_pending` before the token.
     pending: usize,
     /// An answer `POST /issuer/renew` gives instead of a certificate.
@@ -165,6 +170,7 @@ fn answer(stream: TcpStream, state: &Mutex<State>) {
 fn route(path: &str, body: &str, state: &Mutex<State>) -> (u16, Value) {
     let mut state = state.lock().expect("the state");
     state.requests.push((path.to_owned(), body.to_owned()));
+    state.times.push(std::time::Instant::now());
     match path {
         "/github/login/device/code" => {
             assert!(body.contains(&format!("client_id={CLIENT_ID}")), "{body}");
@@ -181,6 +187,9 @@ fn route(path: &str, body: &str, state: &Mutex<State>) -> (u16, Value) {
         }
         "/github/login/oauth/access_token" => {
             assert!(body.contains("device_code=the-device-code"), "{body}");
+            if let Some(answer) = state.polls.pop_front() {
+                return (200, answer);
+            }
             if state.pending > 0 {
                 state.pending -= 1;
                 return (200, json!({"error": "authorization_pending"}));
@@ -950,6 +959,79 @@ fn a_display_name_that_cannot_be_remembered_is_warned_of_and_the_login_stands() 
             "warning: the display name could not be remembered in ",
         ));
     assert!(config.path().join("device_ed25519-cert.pub").exists());
+}
+
+#[test]
+fn slow_down_lengthens_the_interval_and_the_login_goes_on() {
+    let stand = Stand::start();
+    {
+        let mut state = stand.state.lock().expect("the state");
+        state.pending = 0;
+        state
+            .polls
+            .push_back(json!({"error": "slow_down", "interval": 1}));
+    }
+    let config = tempfile::tempdir().expect("a temp dir creates");
+
+    on(&stand, config.path()).arg("auth").assert().success();
+
+    assert_eq!(
+        stand.paths(),
+        [
+            "/github/login/device/code",
+            "/github/login/oauth/access_token",
+            "/github/login/oauth/access_token",
+            "/issuer/challenge",
+            "/issuer/certificate",
+        ]
+    );
+    // The first poll at once, at GitHub's interval of 0; the next one
+    // second later, at the interval slow_down gave.
+    let times = stand.state.lock().expect("the state").times.clone();
+    assert!(
+        times[2] - times[1] >= std::time::Duration::from_secs(1),
+        "{:?}",
+        times[2] - times[1]
+    );
+}
+
+#[test]
+fn a_code_that_expires_or_a_login_cancelled_stops_and_asks_the_issuer_nothing() {
+    for (error, message) in [
+        (
+            "expired_token",
+            "error: the code expired before the login; run `inka auth` again\n",
+        ),
+        (
+            "access_denied",
+            "error: the login was cancelled on GitHub\n",
+        ),
+    ] {
+        let stand = Stand::start();
+        {
+            let mut state = stand.state.lock().expect("the state");
+            state.pending = 0;
+            state.polls.push_back(json!({"error": error}));
+        }
+        let config = tempfile::tempdir().expect("a temp dir creates");
+
+        on(&stand, config.path())
+            .arg("auth")
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::ends_with(message));
+
+        assert_eq!(
+            stand.paths(),
+            [
+                "/github/login/device/code",
+                "/github/login/oauth/access_token",
+            ],
+            "{error}"
+        );
+        assert!(!config.path().join("device_ed25519-cert.pub").exists());
+    }
 }
 
 #[test]
