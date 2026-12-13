@@ -1,0 +1,7 @@
+# The issuer's own workspace builds here, apart from the root's target/.
+/target
+# What worker-build writes for wrangler.
+/worker/build
+# wrangler's local state, D1 databases of `--local` included.
+/.wrangler
+/node_modules

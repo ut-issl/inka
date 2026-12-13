@@ -1,0 +1,23 @@
+[package]
+name = "inka-issuer-worker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The Cloudflare Worker of the inka issuer"
+repository.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+# Reading the request body as a stream, a chunk at a time.
+futures-util = { version = "0.3", default-features = false }
+# The challenges and the certificates' nonces, from `crypto.getRandomValues`.
+getrandom = { version = "0.4", features = ["wasm_js"] }
+inka-issuer.workspace = true
+worker = { version = "0.9", features = ["d1"] }
+
+[lints]
+workspace = true

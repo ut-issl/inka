@@ -4,9 +4,9 @@
 
 ## バージョンの付け方
 
-- リポジトリ内のすべてのパッケージは同じバージョンを持ちます。対象は Cargo ワークスペース(全クレート)，Python
-  プロジェクト(`pyproject.toml` と `crate/inka-evidence-py`)，npm パッケージ(`web`，`editors/vscode`，
-  `crate/inka-evidence-wasm`)です。基準は `Cargo.toml` の `[workspace.package]` の version です。
+- リポジトリ内のすべてのパッケージは同じバージョンを持ちます。対象は Cargo ワークスペース(全クレート)，発行者の
+  Cargo ワークスペース(`issuer/`。公開はしません)，Python プロジェクト(`pyproject.toml` と `crate/inka-evidence-py`)，
+  npm パッケージ(`web`，`editors/vscode`，`crate/inka-evidence-wasm`)です。基準は `Cargo.toml` の `[workspace.package]` の version です。
   `[workspace.dependencies]` でワークスペースのメンバーを `path` で指す項目は，同じバージョンを version 要件として
   持ちます。`cargo publish` が path をその要件に置き換えるためです。
 - バージョンは [セマンティックバージョニング](https://semver.org/lang/ja/) に従う `MAJOR.MINOR.PATCH` で，プレリリースや
@@ -80,6 +80,11 @@ GitHub organization から独立させています。Trusted Publisher はリポ
 6. **Open VSX。** [open-vsx.org](https://open-vsx.org) に GitHub でサインインし，namespace `inka-project` を作って
    [publisher agreement](https://github.com/EclipseFdn/open-vsx.org/wiki/Namespace-Access) に従って所有権を申請し，
    アクセストークンを作って `open-vsx` environment の secret `OVSX_PAT` に保存します。
+7. **発行者。** inka をリリースできる人は，デバイスの鍵を証明する発行者 (issuer) も運用します。その初回の準備
+   (Cloudflare アカウントと D1 データベース，API トークン，`issuer` environment，発行者の鍵，デバイスフローを有効にした
+   GitHub の OAuth App) は [発行者の設計](docs/ja/design/issuer.md#準備) にあります。リリースで発行者はデプロイされません。
+   リリースが `crate/inka-core/issuer-keys` に新しい発行者の鍵を含むときは，リリースノートにそう書きます。発行者が
+   その鍵で署名するのは，リリースの後に昇格させてからです ([発行者の鍵を取り替える](docs/ja/design/issuer.md#発行者の鍵を取り替える))。
 
 ## リリースの手順
 
