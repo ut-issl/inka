@@ -478,9 +478,10 @@ A reviewer who reads the argument as a graph judges a node where they read it, w
 - The local view beside the graph offers what the review surface offers for the same node, under it: the same
   steps in the same order (see [The order of one target](#the-order-of-one-target)), drawn by the same
   component, so that the two surfaces cannot drift apart. Every rule of
-  [Recording a decision](#recording-a-decision) holds unchanged: only on a server that records, on the hash on
-  screen, with a reason where one is required, one record per decision. A node that can take no decision
-  offers none, and a read-only server offers nothing.
+  [Recording a decision](#recording-a-decision) holds unchanged: only on a page that records — under
+  `inka serve` started with a reviewer, or opened directly in a browser by an account that logged in — on the
+  hash on screen, with a reason where one is required, one record per decision. A node that can take no decision
+  offers none, and a read-only page offers nothing.
 - The local view there is shown in full as the review surface's is: it scrolls as a whole, with no box scrolled
   inside it, and at its narrowest width it follows the rules of [Narrow screens](#narrow-screens) — a long word
   breaks, whitespace is kept, and nothing moves behind a sideways scroll.
