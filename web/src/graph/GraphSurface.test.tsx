@@ -1,10 +1,10 @@
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Route, Routes } from 'react-router'
+import { MemoryRouter, Route, Routes, useParams } from 'react-router'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import { viewOf } from '../model/view'
-import { edge, node, snapshot } from '../test/factory'
+import { edge, node, snapshot, unsigned } from '../test/factory'
 import { GraphSurface } from './GraphSurface'
 
 // The canvas measures its cards, which only a browser does; `graph.spec.ts`
@@ -69,12 +69,117 @@ describe('GraphSurface', () => {
     expect(within(settled).getByRole('link', { name: 'Open in review' })).toHaveAttribute('href', '/review/leaf')
   })
 
-  test('offers no decision on the selected node', () => {
+  test('offers no decision on a page that records nothing', () => {
     renderAt('/graph/branch')
 
     const panel = screen.getByRole('region', { name: 'Selected node' })
     expect(within(panel).queryByRole('button', { name: /accept|hold|abstain|defeater/i })).toBeNull()
     expect(within(panel).queryByRole('form')).toBeNull()
+  })
+})
+
+describe('Deciding from the graph', () => {
+  const reviewer = { approver: 'iwata', display_name: null, token: 'the-token' }
+
+  afterEach(() => vi.unstubAllGlobals())
+
+  /** A page of format 2 on which `branch` takes a judgement; `onReload` is told when the page is asked for again. */
+  function renderRecording(path: string, change?: (built: ReturnType<typeof page>) => void) {
+    const built = page()
+    for (const each of built.nodes) {
+      each.side = 'pro'
+      each.holds = []
+    }
+    built.nodes.find((candidate) => candidate.id === 'branch')!.situation = 'pro'
+    change?.(built)
+    const onReload = vi.fn()
+    render(
+      <MemoryRouter initialEntries={[path]}>
+        <Routes>
+          <Route
+            path="/graph/:id?"
+            element={
+              <>
+                <GraphSurface snapshot={built} nodes={viewOf(built).nodes} reviewer={reviewer} onReload={onReload} />
+                <Where />
+              </>
+            }
+          />
+        </Routes>
+      </MemoryRouter>,
+    )
+    return onReload
+  }
+
+  function Where() {
+    const { id } = useParams()
+    return <p data-testid="where">{id ?? ''}</p>
+  }
+
+  function answer(body: unknown) {
+    const fetcher = vi.fn().mockImplementation(() => Promise.resolve(Response.json(body)))
+    vi.stubGlobal('fetch', fetcher)
+    return fetcher
+  }
+
+  test('the local view beside the graph takes the judgement, and the node stays selected after it', async () => {
+    const user = userEvent.setup()
+    const fetcher = answer({ outcome: 'recorded', records: ['sha256:hold'] })
+    const onReload = renderRecording('/graph/branch')
+    const panel = screen.getByRole('region', { name: 'Selected node' })
+
+    // The steps come under the whole local view.
+    const steps = within(panel).getByRole('region', { name: 'Judgement' })
+    expect(within(panel).getByRole('article').compareDocumentPosition(steps) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    // Nothing has a size here, so a click on the pane reaches the panel library's divider: focus the field itself.
+    within(steps).getByLabelText('Comment').focus()
+    await user.keyboard('the margin is not shown')
+    await user.click(within(steps).getByRole('button', { name: 'Place hold' }))
+
+    await waitFor(() => expect(fetcher).toHaveBeenCalled())
+    const sent = JSON.parse((fetcher.mock.calls[0] as [string, RequestInit])[1].body as string) as unknown
+    expect(sent).toMatchObject({ target: 'branch', decision: { label: 'hold', comment: 'the margin is not shown' } })
+    expect(await within(panel).findByText('Recorded place hold of structure:branch.')).toBeInTheDocument()
+    expect(onReload).toHaveBeenCalled()
+    // No walk: the same node, its steps offered again.
+    expect(screen.getByTestId('where')).toHaveTextContent('branch')
+    expect(within(panel).getByRole('region', { name: 'Judgement' })).toBeInTheDocument()
+  })
+
+  test('a node that takes no decision offers none', () => {
+    renderRecording('/graph/leaf')
+
+    const panel = screen.getByRole('region', { name: 'Selected node' })
+    expect(within(panel).queryByRole('region', { name: 'Judgement' })).toBeNull()
+    expect(within(panel).queryByRole('button', { name: /accept|hold|abstain/i })).toBeNull()
+  })
+
+  test('a judgement waiting for the holds is dropped when the node is left, and that is said', async () => {
+    const user = userEvent.setup()
+    answer({ outcome: 'recorded', records: [] })
+    renderRecording('/graph/branch', (built) => {
+      built.nodes.find((candidate) => candidate.id === 'branch')!.holds = [
+        {
+          id: 'sha256:aa',
+          by: unsigned('sato'),
+          comment: 'not shown',
+          target: 'structure:branch',
+          text: null,
+          abstained: false,
+          tags: [],
+          without_target: false,
+          same_as_now: false,
+          remaining_holders: [],
+        },
+      ]
+    })
+
+    await user.click(screen.getByRole('button', { name: 'Accept' }))
+    await user.click(screen.getByRole('button', { name: 'select leaf' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The accept of structure:branch was not recorded: the target was left before every hold on it was dealt with.',
+    )
   })
 })
 

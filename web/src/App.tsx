@@ -80,7 +80,18 @@ export function App() {
               }
             />
           ))}
-          <Route path="/graph/:id?" element={<GraphSurface snapshot={state.snapshot} nodes={state.view.nodes} />} />
+          <Route
+            path="/graph/:id?"
+            element={
+              <GraphSurface
+                snapshot={state.snapshot}
+                nodes={state.view.nodes}
+                reviewer={reviewer}
+                onReload={reload}
+                failedReads={failedReads}
+              />
+            }
+          />
           <Route path="*" element={<Navigate to="/review" replace />} />
         </Routes>
       </div>

@@ -2,8 +2,8 @@
 
 The Web UI of an inka argument: a review surface that walks the review queue one local view at a time, and a
 graph of the whole argument. Read-only unless `inka serve` was started with a reviewer; then the review
-surface records decisions and writes the defeaters raised in it, and those are the only things the Web UI can
-change.
+surface, and the local view beside the graph, record decisions and write the defeaters raised in them, and
+those are the only things the Web UI can change.
 This bundle is the single implementation of the Web UI invariants in
 [`docs/design/web-ui.md`](../docs/en/design/web-ui.md) — behaviour described
 there is decided here, and nowhere else.
@@ -188,6 +188,8 @@ overlap, a child is below its parent), never pixels.
 | A card carries mode, id, status and description | `graph/Card.tsx` | `graph.spec.ts` |
 | A collapsed node says what lies below it | `graph/Card.tsx` | `graph.spec.ts` |
 | A card records nothing | `graph/Card.tsx` | `graph.spec.ts` |
+| The local view beside the graph takes the same steps | `graph/GraphSurface.tsx` | `GraphSurface.test.tsx` |
+| After a decision there, the node stays selected | `graph/GraphSurface.tsx` | `recording.spec.ts` |
 | Selecting a card opens its local view beside the graph | `graph/GraphSurface.tsx` | `graph.spec.ts` |
 | Esc and a background tap clear the selection | `graph/GraphSurface.tsx` | `graph.spec.ts` |
 | The panes' widths are dragged, and remembered | `graph/GraphSurface.tsx` | `graph.spec.ts` |

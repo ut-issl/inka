@@ -22,8 +22,11 @@
  * node the page no longer has is dropped from what is remembered; a new one
  * is collapsed, as on a fresh graph.
  *
- * Nothing here records anything; any node can be opened in the review
- * surface, which is where decisions are taken.
+ * On a page that records, the local view beside the graph takes the same
+ * steps as the review surface, under it, drawn by the same component
+ * ({@link Steps}). After a decision the page is read again and the node stays
+ * selected: the graph has no walk, and does not move on. A card records
+ * nothing. Open in review stays, for the walk from that node on.
  */
 
 import { type KeyboardEvent as KeyEvent, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
@@ -34,21 +37,30 @@ import { LocalView } from '../components/LocalView'
 import { NodeReference } from '../components/NodeReference'
 import { Sidebar } from '../components/Sidebar'
 import type { NodeData } from '../generated/NodeData'
+import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Snapshot } from '../generated/Snapshot'
 import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
 import { DISCHARGE_MODES } from '../model/modes'
 import { rememberedExpanded, rememberExpanded } from '../model/remembered'
 import { graphPath, reviewPath } from '../paths'
+import { LeftLine, OutcomeLine, useLeftJudgement, useOutcome, useRecord } from '../review/deciding'
+import { Steps } from '../review/Steps'
 import { CardGraph } from './CardGraph'
 import { allExpanded, graphRoots, revealing, toggled, visibleNodes } from './visibility'
 
 interface Props {
   readonly snapshot: Snapshot
   readonly nodes: ReadonlyMap<string, NodeData>
+  /** Who the page records as; `null` on a page that records nothing. */
+  readonly reviewer?: ReviewerSession | null
+  /** Asks for the page again, after something was decided. */
+  readonly onReload?: (() => void) | undefined
+  /** How many readings of the page have failed, which the steps wait on. */
+  readonly failedReads?: number
 }
 
-export function GraphSurface({ snapshot, nodes }: Props) {
+export function GraphSurface({ snapshot, nodes, reviewer = null, onReload, failedReads = 0 }: Props) {
   const params = useParams()
   const navigate = useNavigate()
   const roots = useMemo(() => graphRoots(snapshot), [snapshot])
@@ -71,6 +83,18 @@ export function GraphSurface({ snapshot, nodes }: Props) {
   const toggle = useCallback((id: string) => setExpanded((current) => toggled(current, id)), [])
   const select = useCallback((id: string) => void navigate(graphPath(id)), [navigate])
   const clear = useCallback(() => void navigate('/graph'), [navigate])
+
+  // Deciding beside the graph: what came of a step, and a judgement dropped
+  // when its node is left, are said as on the review surface.
+  const { outcome, setOutcome, say } = useOutcome()
+  const { left, waiting } = useLeftJudgement(`node:${selectedId ?? ''}`)
+  useEffect(() => setOutcome(null), [selectedId, setOutcome])
+  const record = useRecord(project, reviewer)
+  const reload = useCallback(() => onReload?.(), [onReload])
+  // The steps start again on the page read after a decision: the node stays
+  // selected, and they offer what it takes now.
+  const [visit, setVisit] = useState(0)
+  const again = useCallback(() => setVisit((count) => count + 1), [])
 
   // The widths are kept per arrangement: with and without a local view open.
   const panelIds = selected ? ['sidebar', 'graph', 'local'] : ['sidebar', 'graph']
@@ -185,6 +209,24 @@ export function GraphSurface({ snapshot, nodes }: Props) {
           </>
         }
       />
+      <OutcomeLine outcome={outcome} />
+      {reviewer !== null ? (
+        <Steps
+          key={`${selected.id}:${visit}`}
+          snapshot={snapshot}
+          node={selected}
+          id={selected.id}
+          reviewer={reviewer}
+          record={record}
+          reload={reload}
+          say={say}
+          next={again}
+          waiting={waiting}
+          failedReads={failedReads}
+          // A card chosen keeps the keyboard; the steps started again after a decision take it.
+          focusFirst={visit > 0}
+        />
+      ) : null}
     </section>
   ) : null
 
@@ -203,6 +245,7 @@ export function GraphSurface({ snapshot, nodes }: Props) {
         </div>
         <div className="graph-surface__main" inert={covering}>
           {bar}
+          <LeftLine left={left} />
           {graph}
         </div>
         {local && selected ? (
@@ -238,6 +281,7 @@ export function GraphSurface({ snapshot, nodes }: Props) {
       <Separator className="divider" aria-label="Resize the sidebar" />
       <Panel id="graph" className="graph-surface__main" minSize={280}>
         {bar}
+        <LeftLine left={left} />
         {graph}
       </Panel>
       {local ? (

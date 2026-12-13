@@ -71,6 +71,13 @@ export interface StepsProps {
   readonly released?: (id: string) => void
   /** How many readings of the page have failed: step 5 gives up on one that fails. */
   readonly failedReads?: number
+  /**
+   * Whether the first step takes the keyboard when the steps are shown. The
+   * review surface's do: a target opened is read from its steps. Beside the
+   * graph a card chosen keeps the keyboard where it was, and the steps take
+   * it from their next step on.
+   */
+  readonly focusFirst?: boolean
 }
 
 /** An acceptance that waits for the holds on the node, with the view it was given on. */
@@ -96,6 +103,7 @@ export function Steps({
   released,
   failedReads = 0,
   holding,
+  focusFirst = true,
 }: StepsProps) {
   const narrow = useNarrow()
   const [step, setStep] = useState<Step>('judge')
@@ -182,9 +190,14 @@ export function Steps({
   // A new step, and each hold of step 3, is announced where the keyboard is:
   // the controls of the hold before are gone.
   const shownHold = step === 'holds' ? hold?.id : undefined
+  const shownStep = `${step} ${shownHold ?? ''}`
+  /** The step the keyboard was last brought to; the first one already, where it does not take it. */
+  const focused = useRef(focusFirst ? null : shownStep)
   useEffect(() => {
+    if (focused.current === shownStep) return
+    focused.current = shownStep
     heading.current?.focus()
-  }, [step, shownHold])
+  }, [shownStep])
 
   const toHolds = () => {
     setStep('holds')
