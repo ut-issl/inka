@@ -818,12 +818,14 @@ pub fn renew_if_due(
         Renewal::Failed(why) => {
             // The certificate is used only if it is still valid after the
             // wait; otherwise the session says why, as for any expired one.
+            // The same reading decides whether to warn.
+            let after = clock();
             if let Err(error) =
-                device.with_certificate(device.certificate().clone(), Issuers::shipped(), clock())
+                device.with_certificate(device.certificate().clone(), Issuers::shipped(), after)
             {
                 return Found::Unusable(error.to_string());
             }
-            if left < WARN_WITHIN_SECONDS {
+            if valid_before.saturating_sub(after) < WARN_WITHIN_SECONDS {
                 warnings.push(format!(
                     "warning: the certificate on this device expires at {expires}, and it could \
                      not be renewed: {why}; `inka auth` gets a new one"
@@ -913,6 +915,89 @@ fn strip_comment(line: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A device in a new configuration directory whose certificate, from the
+    /// test issuer, is valid up to `valid_before`, for a login 10 days
+    /// before it.
+    fn device_until(valid_before: u64) -> (tempfile::TempDir, Found) {
+        use inka_core::identity::test_issuer::{self, Grant};
+        let dir = tempfile::tempdir().expect("a temp dir creates");
+        let key = test_issuer::device_key(9);
+        let mut builder = Grant {
+            reviewer: "iwata",
+            provider: inka_core::identity::Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata",
+            valid_after: 0,
+            valid_before,
+        }
+        .builder(key.public_key());
+        builder
+            .extension(
+                inka_core::identity::LOGGED_IN_EXTENSION,
+                instant(valid_before - 10 * 86_400)[..10].to_owned(),
+            )
+            .expect("an extension");
+        let certificate = builder.sign(&test_issuer::current()).expect("signs");
+        let device = Device::new(
+            key,
+            certificate,
+            Issuers::shipped(),
+            valid_before - 3 * 86_400,
+        )
+        .expect("the device signs");
+        (dir, Found::Valid(Box::new(device)))
+    }
+
+    #[test]
+    fn whether_a_failed_renewal_is_warned_of_is_decided_by_the_clock_read_after_it() {
+        // 2033-05-18T03:33:20Z.
+        let valid_before = 2_000_000_000;
+        // Two days and a second are left as it starts, and two days less a
+        // second once the renewal has failed.
+        let readings = [
+            valid_before - WARN_WITHIN_SECONDS - 1,
+            valid_before - WARN_WITHIN_SECONDS + 1,
+        ];
+        let read = std::cell::Cell::new(0);
+        let clock = || {
+            let reading = readings[read.get().min(1)];
+            read.set(read.get() + 1);
+            reading
+        };
+        let (dir, found) = device_until(valid_before);
+        let mut warnings = Vec::new();
+
+        let after = renew_if_due(
+            Some(dir.path()),
+            found,
+            Err("offline".to_owned()),
+            &clock,
+            &mut warnings,
+        );
+
+        assert!(matches!(after, Found::Valid(_)));
+        assert_eq!(
+            warnings,
+            [
+                "warning: the certificate on this device expires at 2033-05-18T03:33:20Z, and it \
+                 could not be renewed: offline; `inka auth` gets a new one"
+            ]
+        );
+
+        // Read so both times, more than two days are left: nothing is said.
+        let (dir, found) = device_until(valid_before);
+        let mut warnings = Vec::new();
+        let early = || valid_before - WARN_WITHIN_SECONDS - 10;
+        renew_if_due(
+            Some(dir.path()),
+            found,
+            Err("offline".to_owned()),
+            &early,
+            &mut warnings,
+        );
+        assert_eq!(warnings, Vec::<String>::new());
+    }
 
     #[test]
     fn a_released_build_asks_only_the_compiled_in_issuer_and_github() {
