@@ -4,6 +4,7 @@
 use serde::Serialize;
 use ssh_key::HashAlg;
 
+use crate::body::{self, Chunks};
 use crate::certificate::{IssuerKeys, Slot};
 use crate::challenge::{self, Challenge, ChallengeResponse};
 use crate::log::LogRow;
@@ -277,14 +278,16 @@ async fn append(
 ///
 /// `issuer` gives the issuer's secrets, read only by the routes that need
 /// them. `POST /challenge` and `POST /certificate` are first held to the
-/// rate limit of the client's address.
+/// rate limit of the client's address, before anything of the body is
+/// read. Only `POST /certificate` reads the body, and stops reading it once
+/// it is past [`crate::MAX_BODY_BYTES`].
 ///
 /// # Errors
 ///
 /// The [`Error`] the route ends in.
 pub async fn handle<S: Store, H: Http, L: RateLimiter>(
     route: Route,
-    body: &[u8],
+    body: &mut impl Chunks,
     issuer: impl FnOnce() -> Result<Issuer, Error>,
     context: &Context<'_, S, H, L>,
 ) -> Result<String, Error> {
@@ -320,8 +323,9 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
             })
         }
         Route::Certificate => {
+            let body = body::read_limited(body).await?;
             let issuer = issuer()?;
-            json(&issuer.certificate(store, http, body, now, random).await?)
+            json(&issuer.certificate(store, http, &body, now, random).await?)
         }
         Route::IssuerKey => json(&issuer()?.key_response()),
         Route::Log { after, limit } => {

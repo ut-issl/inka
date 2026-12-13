@@ -14,6 +14,8 @@ crate-type = ["cdylib"]
 [dependencies]
 # The challenges and the certificates' nonces, from `crypto.getRandomValues`.
 getrandom = { version = "0.4", features = ["wasm_js"] }
+# Reading the request body as a stream, a chunk at a time.
+futures-util = { version = "0.3", default-features = false }
 inka-issuer.workspace = true
 worker = { version = "0.9", features = ["d1"] }
 

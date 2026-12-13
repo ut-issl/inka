@@ -52,8 +52,9 @@ status; a message names what was wrong, and quotes nothing of the request. No an
   challenge, under the namespace `certificate-request@inka-project.org`, as a record's `sig` holds one: the binary
   blob in base64 on one line. `display_name` may be left out.
 - The issuer answers `POST /certificate` in this order, and a step that fails ends the request with no certificate:
-  1. It holds the request to the rate limit of its address (429 `rate_limited`).
-  2. It reads the body, and the device key, which must be ed25519.
+  1. It holds the request to the rate limit of its address (429 `rate_limited`). Nothing of the body is read before.
+  2. It reads the body as a stream, and stops as soon as it is past 16 KiB (413 `too_large`; a larger
+     `Content-Length` is refused before anything); then the device key, which must be ed25519.
   3. It checks the signature over the challenge (400 `signature`). A bad signature leaves the challenge unused.
   4. It takes the challenge, so that it is used once (400 `challenge` when it is unknown, used or expired).
   5. It asks GitHub whether the token was given to inka's OAuth App: `POST /applications/{client_id}/token`, with the

@@ -6,17 +6,19 @@
 //! a request is kept but what [`inka_issuer::Store`] is given. The client's
 //! address is read only as the key of the rate limits, in memory.
 
+use futures_util::StreamExt;
+use inka_issuer::body::BodyError;
 use inka_issuer::provider::HttpError;
 use inka_issuer::service::handle;
 use inka_issuer::store::{StoreError, sql};
 use inka_issuer::{
-    Error, Http, HttpRequest, HttpResponse, Issuer, Limited, LogRow, MAX_BODY_BYTES, RateLimiter,
-    Route, Secrets, Slot, Store,
+    Chunks, Error, Http, HttpRequest, HttpResponse, Issuer, Limited, LogRow, MAX_BODY_BYTES,
+    RateLimiter, Route, Secrets, Slot, Store,
 };
 use worker::wasm_bindgen::JsValue;
 use worker::{
-    Context, D1Database, D1PreparedStatement, Date, Env, Fetch, Headers, Method, Request,
-    RequestInit, Response, event,
+    ByteStream, Context, D1Database, D1PreparedStatement, Date, Env, Fetch, Headers, Method,
+    Request, RequestInit, Response, event,
 };
 
 /// The binding of the D1 database.
@@ -49,11 +51,12 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
         url.path(),
         url.query().unwrap_or(""),
     )?;
-    let body = if route == Route::Certificate {
-        read_body(request).await?
-    } else {
-        Vec::new()
-    };
+    // A body declared too large is refused from its header, before
+    // anything is read. Any other is read by `handle`, as a stream, after
+    // the rate limit, and only up to the limit.
+    if route == Route::Certificate && declared_length(request).is_some_and(|n| n > MAX_BODY_BYTES) {
+        return Err(Error::TooLarge);
+    }
     let store = D1Store(
         env.d1(DATABASE)
             .map_err(|_| Error::Internal("open its database"))?,
@@ -93,6 +96,10 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
             .flatten()
             .unwrap_or_default(),
     };
+    let mut body = RequestChunks {
+        request,
+        stream: None,
+    };
     let context = inka_issuer::Context {
         store: &store,
         http: &FetchHttp,
@@ -100,7 +107,7 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
         now,
         random,
     };
-    handle(route, &body, issuer, &context).await
+    handle(route, &mut body, issuer, &context).await
 }
 
 /// The rate limits of the Workers Rate Limiting bindings, counted per
@@ -130,25 +137,33 @@ impl RateLimiter for AddressLimiter<'_> {
     }
 }
 
-/// The body of `request`, refused when it is larger than [`MAX_BODY_BYTES`].
-async fn read_body(request: &mut Request) -> Result<Vec<u8>, Error> {
-    let declared = request
+/// The `Content-Length` of `request`, when it has one that is a number.
+fn declared_length(request: &Request) -> Option<usize> {
+    request
         .headers()
         .get("Content-Length")
         .ok()
         .flatten()
-        .and_then(|length| length.parse::<usize>().ok());
-    if declared.is_some_and(|length| length > MAX_BODY_BYTES) {
-        return Err(Error::TooLarge);
+        .and_then(|length| length.parse().ok())
+}
+
+/// The body of a request, read from its stream a chunk at a time, and
+/// opened only when the first chunk is asked for.
+struct RequestChunks<'a> {
+    request: &'a mut Request,
+    stream: Option<ByteStream>,
+}
+
+impl Chunks for RequestChunks<'_> {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, BodyError> {
+        if self.stream.is_none() {
+            self.stream = Some(self.request.stream().map_err(|_| BodyError)?);
+        }
+        let Some(stream) = self.stream.as_mut() else {
+            return Err(BodyError);
+        };
+        stream.next().await.transpose().map_err(|_| BodyError)
     }
-    let body = request
-        .bytes()
-        .await
-        .map_err(|_| Error::BadRequest("the body cannot be read".to_owned()))?;
-    if body.len() > MAX_BODY_BYTES {
-        return Err(Error::TooLarge);
-    }
-    Ok(body)
 }
 
 /// The response of `answer`: its JSON with the status 200, or the error's

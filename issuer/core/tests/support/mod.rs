@@ -13,8 +13,9 @@ use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 
+use inka_issuer::body::BodyError;
 use inka_issuer::store::{StoreError, sql};
-use inka_issuer::{Http, HttpRequest, HttpResponse, Limited, LogRow, RateLimiter, Store};
+use inka_issuer::{Chunks, Http, HttpRequest, HttpResponse, Limited, LogRow, RateLimiter, Store};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Runs `future`, which finishes without waiting on anything: every store
@@ -365,5 +366,28 @@ impl RateLimiter for MockLimiter {
     async fn allow(&self, route: Limited) -> bool {
         self.asked.borrow_mut().push(route);
         self.allow.get()
+    }
+}
+
+/// A body with no end, given in chunks of `size` bytes, that counts the
+/// chunks read.
+pub struct Endless {
+    pub size: usize,
+    pub read: Cell<usize>,
+}
+
+impl Endless {
+    pub fn new(size: usize) -> Self {
+        Self {
+            size,
+            read: Cell::new(0),
+        }
+    }
+}
+
+impl Chunks for Endless {
+    async fn next_chunk(&mut self) -> Result<Option<Vec<u8>>, BodyError> {
+        self.read.set(self.read.get() + 1);
+        Ok(Some(vec![b'a'; self.size]))
     }
 }

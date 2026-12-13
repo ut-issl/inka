@@ -12,6 +12,7 @@
 //! are the challenges, the log rows and the transformed account numbers.
 
 pub mod account;
+pub mod body;
 pub mod certificate;
 pub mod challenge;
 pub mod error;
@@ -24,6 +25,7 @@ pub mod service;
 pub mod store;
 
 pub use account::AccountKey;
+pub use body::{Chunks, Whole};
 pub use certificate::{IssuerKey, IssuerKeys, Slot};
 pub use error::Error;
 pub use log::LogRow;

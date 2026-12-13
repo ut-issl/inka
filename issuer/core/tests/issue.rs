@@ -9,7 +9,8 @@ use inka_issuer::log::{GENESIS, chained};
 use inka_issuer::service::handle;
 use inka_issuer::{
     AccountKey, BACKDATE_SECONDS, Context, Error, GitHubApp, Issuer, IssuerKey, IssuerKeys,
-    Limited, LogRow, REQUEST_NAMESPACE, Route, Secrets, Slot, VALIDITY_SECONDS, certificate,
+    Limited, LogRow, MAX_BODY_BYTES, REQUEST_NAMESPACE, Route, Secrets, Slot, VALIDITY_SECONDS,
+    Whole, certificate,
 };
 use serde_json::{Value, json};
 use ssh_key::encoding::Encode;
@@ -17,7 +18,7 @@ use ssh_key::encoding::base64::{Base64, Encoding};
 use ssh_key::private::Ed25519Keypair;
 use ssh_key::{Certificate, HashAlg, PrivateKey};
 use support::{
-    CLIENT_ID, CLIENT_SECRET, MockGitHub, MockLimiter, SqliteStore, block_on, token_check,
+    CLIENT_ID, CLIENT_SECRET, Endless, MockGitHub, MockLimiter, SqliteStore, block_on, token_check,
 };
 
 /// 2026-12-13T09:00:00Z.
@@ -81,8 +82,13 @@ fn call_limited(
         now,
         random: [random; 32],
     };
-    block_on(handle(route, body, || Ok(issuer()), &context))
-        .map(|body| serde_json::from_str(&body).expect("JSON"))
+    block_on(handle(
+        route,
+        &mut Whole::new(body),
+        || Ok(issuer()),
+        &context,
+    ))
+    .map(|body| serde_json::from_str(&body).expect("JSON"))
 }
 
 fn challenge(store: &SqliteStore, now: u64, random: u8) -> String {
@@ -685,4 +691,63 @@ fn secrets_that_cannot_be_read_fail_without_saying_what_is_in_them() {
         assert_eq!(error.status(), 500);
         assert!(!error.body().contains("secret"), "{}", error.body());
     }
+}
+
+#[test]
+fn a_body_is_read_only_after_the_rate_limit_and_only_up_to_its_limit() {
+    let store = SqliteStore::new();
+    let github = octocat();
+    let limiter = MockLimiter::allowing();
+    let context = |limiter| Context {
+        store: &store,
+        http: &github,
+        limiter,
+        now: NOW,
+        random: [1; 32],
+    };
+
+    // Over the rate limit, nothing of the body is read.
+    limiter.allow.set(false);
+    let mut body = Endless::new(4096);
+    let refused = block_on(handle(
+        Route::Certificate,
+        &mut body,
+        || Ok(issuer()),
+        &context(&limiter),
+    ));
+    assert_eq!(refused, Err(Error::RateLimited));
+    assert_eq!(body.read.get(), 0);
+
+    // A body with no end is read only until it is past the limit.
+    limiter.allow.set(true);
+    let mut body = Endless::new(4096);
+    let refused = block_on(handle(
+        Route::Certificate,
+        &mut body,
+        || Ok(issuer()),
+        &context(&limiter),
+    ));
+    assert_eq!(refused, Err(Error::TooLarge));
+    assert_eq!(body.read.get(), MAX_BODY_BYTES / 4096 + 1);
+
+    // A body at the limit is read whole, and then found not to be a request.
+    let mut whole = Whole::new(vec![b' '; MAX_BODY_BYTES]);
+    let refused = block_on(handle(
+        Route::Certificate,
+        &mut whole,
+        || Ok(issuer()),
+        &context(&limiter),
+    ));
+    assert!(matches!(refused, Err(Error::BadRequest(_))), "{refused:?}");
+
+    // Other routes read no body.
+    let mut body = Endless::new(4096);
+    block_on(handle(
+        Route::Challenge,
+        &mut body,
+        || Ok(issuer()),
+        &context(&limiter),
+    ))
+    .expect("a challenge");
+    assert_eq!(body.read.get(), 0);
 }

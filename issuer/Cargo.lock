@@ -656,6 +656,7 @@ dependencies = [
 name = "inka-issuer-worker"
 version = "0.1.0"
 dependencies = [
+ "futures-util",
  "getrandom",
  "inka-issuer",
  "worker",

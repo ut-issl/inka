@@ -14,7 +14,7 @@ use inka_issuer::provider::Account;
 use inka_issuer::service::handle;
 use inka_issuer::{
     AccountKey, Context, GitHubApp, Issuer, IssuerKey, IssuerKeys, REQUEST_NAMESPACE, Route, Slot,
-    request,
+    Whole, request,
 };
 use serde_json::json;
 use ssh_key::encoding::Encode;
@@ -50,7 +50,13 @@ fn issue(key: &PrivateKey, login: &str, id: u64, name: Option<&str>) -> String {
         now: NOW,
         random: [random; 32],
     };
-    let answer = block_on(handle(Route::Challenge, b"", issuer, &context(1))).expect("a challenge");
+    let answer = block_on(handle(
+        Route::Challenge,
+        &mut Whole::empty(),
+        issuer,
+        &context(1),
+    ))
+    .expect("a challenge");
     let answer: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
     let challenge = answer["challenge"].as_str().expect("a challenge");
     let sig = key
@@ -63,8 +69,13 @@ fn issue(key: &PrivateKey, login: &str, id: u64, name: Option<&str>) -> String {
         "login": {"provider": "github", "access_token": "gho_test"},
     });
     let body = serde_json::to_vec(&body).expect("a body");
-    let answer =
-        block_on(handle(Route::Certificate, &body, issuer, &context(2))).expect("a certificate");
+    let answer = block_on(handle(
+        Route::Certificate,
+        &mut Whole::new(body),
+        issuer,
+        &context(2),
+    ))
+    .expect("a certificate");
     let answer: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
     answer["certificate"].as_str().expect("a line").to_owned()
 }
