@@ -141,9 +141,11 @@ describe('Deciding from the graph', () => {
     expect(sent).toMatchObject({ target: 'branch', decision: { label: 'hold', comment: 'the margin is not shown' } })
     expect(await within(panel).findByText('Recorded place hold of structure:branch.')).toBeInTheDocument()
     expect(onReload).toHaveBeenCalled()
-    // No walk: the same node, its steps offered again.
+    // No walk: the same node stays selected, and nothing is offered on the
+    // page in hand until the page read again replaces it.
     expect(screen.getByTestId('where')).toHaveTextContent('branch')
-    expect(within(panel).getByRole('region', { name: 'Judgement' })).toBeInTheDocument()
+    expect(within(panel).getByText('Reading the project again…')).toBeInTheDocument()
+    expect(within(panel).queryByRole('region', { name: 'Judgement' })).toBeNull()
   })
 
   test('a node that takes no decision offers none', () => {

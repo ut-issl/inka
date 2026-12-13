@@ -28,13 +28,13 @@ import type { NodeData } from '../generated/NodeData'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Snapshot } from '../generated/Snapshot'
 import type { UncoveredPlace } from '../generated/UncoveredPlace'
-import { failingHoldName, holdLine, remainingHolds, targetOf } from '../model/format2'
+import { failingHoldName, holdLine, targetOf } from '../model/format2'
 import { useDrawer } from '../hooks/useDrawer'
 import { useNarrow } from '../hooks/useNarrow'
 import { whyAHoldFails } from '../model/wording'
 import { graphPath, holdPath, reviewPath } from '../paths'
 import { neutralize } from '../text/neutralize'
-import { LeftLine, OutcomeLine, useLeftJudgement, useOutcome, useRecord } from './deciding'
+import { LeftLine, OutcomeLine, useLeftJudgement, useOutcome, useRecord, useReleasedNote } from './deciding'
 import { Difference } from './Difference'
 import { FailingHoldScreen } from './FailingHoldScreen'
 import { HoldCard } from './HoldText'
@@ -123,20 +123,7 @@ export function ReviewSurface({
 
   // After a release, the page read after it says how many holds remain on
   // the defeater it was on, as `inka review` says it; kept when the walk moves on.
-  const releasedOn = useRef<{ id: string; before: Snapshot } | null>(null)
-  const released = useCallback((id: string) => {
-    releasedOn.current = { id, before: snapshotNow.current }
-  }, [])
-  const snapshotNow = useRef(snapshot)
-  snapshotNow.current = snapshot
-  useEffect(() => {
-    const on = releasedOn.current
-    if (on === null || on.before === snapshot) return
-    releasedOn.current = null
-    const node = nodes.get(on.id)
-    const remaining = node ? remainingHolds(node) : null
-    if (remaining !== null) setOutcome((last) => (last ? { ...last, note: remaining } : last))
-  }, [snapshot, nodes])
+  const released = useReleasedNote(snapshot, nodes, setOutcome)
 
   // A new target is read from its top.
   const main = useRef<HTMLElement>(null)

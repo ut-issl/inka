@@ -44,7 +44,7 @@ import { useNarrow } from '../hooks/useNarrow'
 import { DISCHARGE_MODES } from '../model/modes'
 import { rememberedExpanded, rememberExpanded } from '../model/remembered'
 import { graphPath, reviewPath } from '../paths'
-import { LeftLine, OutcomeLine, useLeftJudgement, useOutcome, useRecord } from '../review/deciding'
+import { LeftLine, OutcomeLine, useLeftJudgement, useOutcome, useRecord, useReleasedNote } from '../review/deciding'
 import { Steps } from '../review/Steps'
 import { CardGraph } from './CardGraph'
 import { allExpanded, graphRoots, revealing, toggled, visibleNodes } from './visibility'
@@ -85,16 +85,49 @@ export function GraphSurface({ snapshot, nodes, reviewer = null, onReload, faile
   const clear = useCallback(() => void navigate('/graph'), [navigate])
 
   // Deciding beside the graph: what came of a step, and a judgement dropped
-  // when its node is left, are said as on the review surface.
+  // when its node is left, are said as on the review surface. The steps are
+  // drawn in another tree on a narrow screen, so a change of layout leaves
+  // them too, and a judgement waiting there is said to be dropped.
+  const layout = useNarrow() ? 'narrow' : 'wide'
   const { outcome, setOutcome, say } = useOutcome()
-  const { left, waiting } = useLeftJudgement(`node:${selectedId ?? ''}`)
+  const { left, waiting: waitingOn } = useLeftJudgement(`node:${selectedId ?? ''} ${layout}`)
+  const waiting = useCallback(
+    (id: string, target: string, judgement: string | null) => waitingOn(`${id} ${layout}`, target, judgement),
+    [waitingOn, layout],
+  )
   useEffect(() => setOutcome(null), [selectedId, setOutcome])
   const record = useRecord(project, reviewer)
-  const reload = useCallback(() => onReload?.(), [onReload])
-  // The steps start again on the page read after a decision: the node stays
-  // selected, and they offer what it takes now.
-  const [visit, setVisit] = useState(0)
-  const again = useCallback(() => setVisit((count) => count + 1), [])
+  const released = useReleasedNote(snapshot, nodes, setOutcome)
+  // A step that wrote asks for the page again; the steps start again on the
+  // page that replaces it, so they offer what the node takes now, and wait
+  // for it, showing nothing to choose, while it is read.
+  const readAgainFrom = useRef<Snapshot | null>(null)
+  const reload = useCallback(() => {
+    readAgainFrom.current = snapshot
+    onReload?.()
+  }, [onReload, snapshot])
+  const [visit, setVisit] = useState<{ readonly id: string | undefined; readonly count: number }>({
+    id: undefined,
+    count: 0,
+  })
+  const [waitingFor, setWaitingFor] = useState<{ readonly before: Snapshot; readonly failures: number } | null>(
+    null,
+  )
+  const again = useCallback(() => {
+    const before = readAgainFrom.current
+    readAgainFrom.current = null
+    if (before !== null && before === snapshot) setWaitingFor({ before, failures: failedReads })
+    else setVisit((last) => ({ id: selectedId, count: last.id === selectedId ? last.count + 1 : 1 }))
+  }, [snapshot, selectedId, failedReads])
+  useEffect(() => {
+    if (waitingFor === null || waitingFor.before === snapshot) return
+    setWaitingFor(null)
+    setVisit((last) => ({ id: selectedId, count: last.id === selectedId ? last.count + 1 : 1 }))
+  }, [waitingFor, snapshot, selectedId])
+  useEffect(() => setWaitingFor(null), [selectedId])
+  // The steps take the keyboard when they start again on the same node, not
+  // when another card is chosen.
+  const restarted = visit.id === selectedId ? visit.count : 0
 
   // The widths are kept per arrangement: with and without a local view open.
   const panelIds = selected ? ['sidebar', 'graph', 'local'] : ['sidebar', 'graph']
@@ -210,9 +243,18 @@ export function GraphSurface({ snapshot, nodes, reviewer = null, onReload, faile
         }
       />
       <OutcomeLine outcome={outcome} />
-      {reviewer !== null ? (
+      {/* While a dialog covers the graph, a dropped judgement is said in it. */}
+      {narrow ? <LeftLine left={left} /> : null}
+      {reviewer !== null && waitingFor !== null ? (
+        <p className="notice" role="status">
+          {failedReads !== waitingFor.failures
+            ? 'The project could not be read again: it is read again when the window comes back.'
+            : 'Reading the project again…'}
+        </p>
+      ) : null}
+      {reviewer !== null && waitingFor === null ? (
         <Steps
-          key={`${selected.id}:${visit}`}
+          key={`${selected.id}:${restarted}`}
           snapshot={snapshot}
           node={selected}
           id={selected.id}
@@ -222,9 +264,10 @@ export function GraphSurface({ snapshot, nodes, reviewer = null, onReload, faile
           say={say}
           next={again}
           waiting={waiting}
+          released={released}
           failedReads={failedReads}
           // A card chosen keeps the keyboard; the steps started again after a decision take it.
-          focusFirst={visit > 0}
+          focusFirst={restarted > 0}
         />
       ) : null}
     </section>
@@ -244,8 +287,10 @@ export function GraphSurface({ snapshot, nodes, reviewer = null, onReload, faile
           <Sidebar snapshot={snapshot} nodes={nodes} surface="graph" currentId={selectedId} />
         </div>
         <div className="graph-surface__main" inert={covering}>
-          {bar}
-          <LeftLine left={left} />
+          <div className="graph-surface__head">
+            {bar}
+            {covering ? null : <LeftLine left={left} />}
+          </div>
           {graph}
         </div>
         {local && selected ? (
@@ -280,8 +325,11 @@ export function GraphSurface({ snapshot, nodes, reviewer = null, onReload, faile
       </Panel>
       <Separator className="divider" aria-label="Resize the sidebar" />
       <Panel id="graph" className="graph-surface__main" minSize={280}>
-        {bar}
-        <LeftLine left={left} />
+        {/* The bar and a dropped judgement share the first row: the canvas keeps the rest. */}
+        <div className="graph-surface__head">
+          {bar}
+          <LeftLine left={left} />
+        </div>
         {graph}
       </Panel>
       {local ? (

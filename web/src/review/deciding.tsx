@@ -11,13 +11,16 @@
  * The steps themselves are {@link Steps}, the one component both places draw.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type Dispatch, type SetStateAction, useCallback, useEffect, useRef, useState } from 'react'
 
 import { DECISIONS_URL } from '../config'
 import type { DecisionData } from '../generated/DecisionData'
 import type { DecisionResponse } from '../generated/DecisionResponse'
+import type { NodeData } from '../generated/NodeData'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Side } from '../generated/Side'
+import type { Snapshot } from '../generated/Snapshot'
+import { remainingHolds } from '../model/format2'
 import { forgetDraft } from '../model/remembered'
 import { recordAboutHold, recordDecision } from '../model/session'
 import { neutralize } from '../text/neutralize'
@@ -95,6 +98,33 @@ export function useLeftJudgement(shownKey: string) {
     else if (waitingRef.current?.key === key) waitingRef.current = null
   }, [])
   return { left, waiting }
+}
+
+/**
+ * After a release, the page read after it says how many holds remain on the
+ * defeater it was on, as `inka review` says it: `released` is what the steps
+ * are told a release with, and the note joins the outcome of the release.
+ */
+export function useReleasedNote(
+  snapshot: Snapshot,
+  nodes: ReadonlyMap<string, NodeData>,
+  setOutcome: Dispatch<SetStateAction<Outcome | null>>,
+) {
+  const releasedOn = useRef<{ id: string; before: Snapshot } | null>(null)
+  const snapshotNow = useRef(snapshot)
+  snapshotNow.current = snapshot
+  const released = useCallback((id: string) => {
+    releasedOn.current = { id, before: snapshotNow.current }
+  }, [])
+  useEffect(() => {
+    const on = releasedOn.current
+    if (on === null || on.before === snapshot) return
+    releasedOn.current = null
+    const node = nodes.get(on.id)
+    const remaining = node ? remainingHolds(node) : null
+    if (remaining !== null) setOutcome((last) => (last ? { ...last, note: remaining } : last))
+  }, [snapshot, nodes, setOutcome])
+  return released
 }
 
 export function LeftLine({ left }: { left: string | null }) {
