@@ -368,7 +368,16 @@ pub fn format_project(
             .map(|formatted| (formatted != text).then_some(formatted));
         files.push(FormattedFile { path, result });
     }
-    for path in policy_files(project_dir, reader)? {
+    // The policy a project of format 3 names may lie outside the root; it is
+    // formatted with the others, once.
+    let mut policies = policy_files(project_dir, reader)?;
+    if let (Format::V3, Some(section)) = (manifest.project.format, &manifest.policy) {
+        let named = project_dir.join(&section.file);
+        if !policies.contains(&named) {
+            policies.push(named);
+        }
+    }
+    for path in policies {
         let text = read_file(&path, reader)?;
         let file_id = source_map.add_file(path.clone(), text.clone());
         let result = crate::policy::format(file_id, &text)

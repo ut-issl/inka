@@ -590,3 +590,57 @@ fn a_policy_file_that_does_not_parse_is_reported_and_left_alone() {
     assert_eq!(after, broken);
     assert_eq!(read(&dir, "leaf.inka"), FORMATTED);
 }
+
+#[test]
+fn the_policy_a_project_of_format_3_names_is_formatted_where_it_is() {
+    // Arrange: the policy lies under `config/`, where the walk of the root
+    // does not look.
+    let dir = project(&[("done.inka", FORMATTED)]);
+    let manifest = dir.path().join("inka.toml");
+    fs::write(
+        &manifest,
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"config/review.inkapolicy\"\n",
+    )
+    .expect("write the manifest");
+    fs::create_dir(dir.path().join("config")).expect("create config/");
+    fs::write(
+        dir.path().join("config/review.inkapolicy"),
+        POLICY_UNFORMATTED,
+    )
+    .expect("write the policy");
+
+    // Act & Assert: `--check` lists it, and `fmt` lays it out.
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .failure()
+        .stdout(common::with_native_separators(
+            "./config/review.inkapolicy\n",
+        ));
+    inka().arg("fmt").arg(dir.path()).assert().success();
+    let after = fs::read_to_string(dir.path().join("config/review.inkapolicy")).expect("read back");
+    assert_eq!(after, POLICY_FORMATTED);
+}
+
+#[test]
+fn the_policy_a_project_of_format_3_names_in_the_root_is_formatted_once() {
+    // Arrange
+    let dir = project(&[("done.inka", FORMATTED)]);
+    fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write the manifest");
+    fs::write(dir.path().join("project.inkapolicy"), POLICY_UNFORMATTED).expect("write the policy");
+
+    // Act & Assert: listed once.
+    inka()
+        .current_dir(dir.path())
+        .args(["fmt", "--check"])
+        .assert()
+        .failure()
+        .stdout(common::with_native_separators("./project.inkapolicy\n"));
+}

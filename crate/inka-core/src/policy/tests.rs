@@ -882,3 +882,63 @@ accept policy rule heritage_bus #power #eps {
         assert_eq!(print::policy(&parse_clean(&printed).policy, false), printed);
     }
 }
+
+/// The errors [`super::phases`] finds in `input`, as the text each covers
+/// and the message.
+fn phase_errors(input: &str) -> Vec<(String, String)> {
+    let parse = parse_clean(input);
+    let errors = super::phases(&parse.policy).expect_err("the phases are refused");
+    errors
+        .into_iter()
+        .map(|error| {
+            let span = error.span.expect("anchored");
+            (input[span.start..span.end].to_owned(), error.message)
+        })
+        .collect()
+}
+
+#[test]
+fn the_phases_of_a_policy_are_its_phases_and_current() {
+    let parse = parse_clean("phases { design, test }\ncurrent test\n");
+    let phases = super::phases(&parse.policy).expect("the phases are read");
+    assert_eq!(phases.order, ["design", "test"]);
+    assert_eq!(phases.current, "test");
+    let none = super::phases(&parse_clean("role chief { alice }\n").policy).expect("none");
+    assert!(none.is_empty());
+}
+
+#[test]
+fn phases_or_current_declared_twice_is_an_error_at_the_second() {
+    let errors = phase_errors("phases { a }\ncurrent a\nphases { b }\ncurrent a\n");
+    assert_eq!(
+        errors,
+        [
+            (
+                "phases { b }".to_owned(),
+                "`phases` is declared more than once".to_owned()
+            ),
+            (
+                "current a".to_owned(),
+                "`current` is declared more than once".to_owned()
+            ),
+        ]
+    );
+}
+
+#[test]
+fn phases_without_current_and_the_reverse_are_errors() {
+    assert_eq!(
+        phase_errors("phases { a, b }\n"),
+        [(
+            "phases { a, b }".to_owned(),
+            "`phases` is declared without `current`".to_owned()
+        )]
+    );
+    assert_eq!(
+        phase_errors("current a\n"),
+        [(
+            "a".to_owned(),
+            "`current` is declared without `phases`".to_owned()
+        )]
+    );
+}
