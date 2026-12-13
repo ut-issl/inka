@@ -20,6 +20,7 @@ pub mod local;
 pub mod manifest;
 pub mod normalize;
 pub mod parser;
+pub mod policy;
 pub mod project;
 pub mod queue;
 pub mod record;

@@ -27,13 +27,16 @@ review, in a terminal and in the browser (#426, #431); the Web UI of format 2 (#
 that made format 2 the only format (#432). Signed records and `inka auth` (#467), the Web UI computing in the
 browser (#468) and the Web UI opened directly in a browser (#469) are the parts of #406 still to come.
 
-1. **Policy language.** Selectors (mode × id/namespace/`#tag`) and predicates
-   (`any`, `role`, `including`, `not-author`, `fresh`, `forbidden`) parsed from
-   a policy file referenced by `inka.toml`; `policy_hash` recorded in each
-   record; a selector matching no existing tag warns (the tag-typo detector).
-   Replaces the built-in `any(1)`. It also carries who may release a hold and
-   which records count (#419). Not delivered (#34); record v2 already has the
-   `policy_hash` field (#412).
+1. **Policy language.** A `.inkapolicy` file named by `inka.toml`, with roles,
+   phases and rules: selectors (mode × id/namespace/`#tag`), predicates (`any`,
+   `role`, `including`, `owner`, `holder`, `forbidden`) joined by `and` and
+   `or`, and filters (`fresh`, `signed`, `frontend`). The policy is accepted in
+   parts; `policy_hash` in a record on a node names the version it was made
+   under, and in a record on a part the version it replaces (none for a first
+   version or a restart), and the roles of its reviewer are read from it; a
+   selector naming a tag no node carries warns (the tag-typo detector).
+   Replaces the built-in `any(1)`, in format 3
+   ([Policy language](policy-language.md)). Not delivered (#34).
 2. **Review-session upgrades.** Diff against the local view the reviewer last
    accepted; reviewer-side `until:` enforcement; a review session in the
    browser, served by `inka serve`, that presents each target as `inka review`
@@ -59,7 +62,9 @@ browser (#468) and the Web UI opened directly in a browser (#469) are the parts 
 5. **Signatures and integrity.** A record signed over its canonical bytes by
    a key on the device, carrying the certificate of that key, and verified
    offline (`spec.md`, Identity); removed or changed record lines detected;
-   phase transitions as accepted events (an `eval-clean` predicate).
+   phase transitions as accepted events (in format 3, an accepted edit of
+   `current` in the policy; an `eval-clean` predicate that requires a clean
+   evaluation first is planned, and its meaning is open).
    **Delivered:** the check of record lines against the git history, by
    `inka eval` for one step and by `inka eval --since <commit>` for a range
    (#406: #420, #421). Signed records and `inka auth` are not delivered

@@ -26,16 +26,19 @@ invalidation *code*: text in a repository, evaluated by a pure function.
 2. **Acceptances bind to the local view.** The local view of a node is its own
    rendered description + deadline annotations + the comments attached to it
    and to its entries + the descriptions of its direct supporters and of its
-   direct defeaters — nothing deeper. Every record stores a hash of that view,
-   and an acceptance counts for a node when its kind and hash equal the
-   node's. Consequences: editing a description invalidates exactly the node's
-   own acceptances and those of the nodes that list it, nothing else; adding a
-   defeater to a node invalidates that node's acceptances only; renames and
-   reordering invalidate nothing (IDs and tags are not part of the contract),
-   and two nodes with the same local view share their acceptances; the cost of
-   accepting again is proportional to the diff. A comment is a note on the
-   element it is attached to and is shown at review, so it is contract
-   content.
+   direct defeaters — nothing deeper; in format 3 also its tags. Every record
+   stores a hash of that view, and an acceptance counts for a node when its
+   kind and hash equal the node's. Consequences: editing a description
+   invalidates exactly the node's own acceptances and those of the nodes that
+   list it, nothing else; adding a defeater to a node invalidates that node's
+   acceptances only; renames and reordering invalidate nothing (IDs are not
+   part of the contract, and neither are tags before format 3, in which a
+   node's tags enter its hash, since a policy selects nodes by them), and two
+   nodes with the same local view share their acceptances, though in format 3
+   the rules of a policy, which select by id, may count a shared record for one
+   of them and not the other; the cost of accepting again is proportional to
+   the diff. A comment is a note on the element it is attached to and is shown
+   at review, so it is contract content.
 
 3. **Truth and validity are separated.** Whether evidence *passes* is machine
    truth, re-established by re-executing the evidence; eval only reconciles
@@ -95,18 +98,22 @@ invalidation *code*: text in a repository, evaluated by a pure function.
    claim are written as separate defeaters of it, and since nodes are referred
    to by id, the structure they share is written once.
 
-6. **Policy is reviewable text.** Which targets need whose acceptances, and
-   who may release a hold, is written as selectors (mode × id/namespace/`#tag`)
-   and predicates (`any`, `role`, `including`, `not-author`, `fresh`,
-   `forbidden`, `holder`, …). Phases have a declared total order; `fresh`
-   compares recorded phases, never timestamps. Deadline annotations let authors
-   declare debt that expires: `until: <phase>` on any node, its rationale
-   written as a comment on it, plus `promote:` (which only ever accompanies an
-   `until:`) to name the successor mode — `structure` or `bind` on a fiat,
-   `structure` only on the objective. Expiry is hard — past the deadline no
-   acceptance of the node counts, even freshly granted ones — so keeping things
-   as they are requires visibly editing the annotation (a contract change),
-   never a silent new acceptance.
+6. **Policy is reviewable text.** Which targets need whose acceptances, who
+   may release a hold and which holds stop a node is written in a
+   [policy language](policy-language.md): selectors (mode × id/namespace/`#tag`)
+   and predicates (`any`, `role`, `including`, `owner`, `holder`, `forbidden`)
+   joined by `and` and `or`, with filters (`fresh`, `signed`, `frontend`). There
+   is no notion of the author of a node: whoever wrote it reviews it like
+   everyone else. The policy is itself accepted, part by part, and a version
+   becomes formal only under the rules of the version it replaces. Phases have a
+   declared total order, in the policy; `fresh` compares recorded phases, never
+   timestamps. Deadline annotations let authors declare debt that expires:
+   `until: <phase>` on any node, its rationale written as a comment on it, plus
+   `promote:` (which only ever accompanies an `until:`) to name the successor
+   mode — `structure` or `bind` on a fiat, `structure` only on the objective.
+   Expiry is hard — past the deadline no acceptance of the node counts, even
+   freshly granted ones — so keeping things as they are requires visibly
+   editing the annotation (a contract change), never a silent new acceptance.
 
 7. **Values are contracts too.** `{$var}` in descriptions resolves from a TOML
    file; contracts are hashed *after* interpolation, so changing one requirement
@@ -132,8 +139,8 @@ invalidation *code*: text in a repository, evaluated by a pure function.
    does not decide who may be a reviewer: that is left to whoever controls
    what gets into the repository. A record can also be written unsigned, under
    a name that is merely given; it is shown as not verified, and a project's
-   policy can say that such records do not count — as an acceptance, as a
-   hold, or as a release alike. What needs "now" — an expired certificate, a stopped
+   policy can say, node by node, that such records do not count — as an
+   acceptance, as a hold, or as a release alike. What needs "now" — an expired certificate, a stopped
    key — is checked online, before a shared branch, not by eval.
 
 10. **A review is one thing, whichever front end it is held in.** A reviewer

@@ -140,7 +140,7 @@ jobs:
 
       - name: Validate Renovate config
         run: |
-          npx --yes --package renovate@45.25.3 \
+          npx --yes --package renovate@45.27.0 \
             renovate-config-validator .github/renovate.json5
 
   lint-markdown:
@@ -249,9 +249,9 @@ jobs:
           persist-credentials: false
 
       - name: Install Tombi
-        uses: tombi-toml/setup-tombi@8db5783a902890d78c51007afcc16036e02c9f76 # v1.11.4
+        uses: tombi-toml/setup-tombi@8b065414db3c89093b6300c6910167ffe30cd621 # v1.12.0
         with:
-          version: '1.11.4'
+          version: '1.12.0'
 
       - name: Lint TOML
         if: github.event_name != 'pull_request'
