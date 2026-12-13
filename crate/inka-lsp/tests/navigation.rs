@@ -422,6 +422,7 @@ fn evaluation_of(root: &Path, approver: Option<&str>) -> inka_core::eval::Evalua
     inka_core::eval::evaluate(
         &argument.view,
         &argument.manifest.phases,
+        argument.policy.as_ref(),
         &records,
         &argument.evidence,
     )

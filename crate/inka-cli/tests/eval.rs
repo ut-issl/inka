@@ -317,3 +317,59 @@ fn accepted_project() -> tempfile::TempDir {
     accept(dir, &["leaf", "root"]);
     temp
 }
+
+#[test]
+fn a_node_whose_acceptances_do_not_meet_a_rule_of_the_policy_is_blamed_for_the_rule() {
+    // Arrange: a project of format 3 whose policy asks for two reviewers of
+    // every fiat; iwata alone accepts both nodes.
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let dir = temp.path();
+    std::fs::create_dir_all(dir.join("argument")).expect("the fixture should be creatable");
+    std::fs::write(
+        dir.join("inka.toml"),
+        "[project]\nname = \"ruled\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("the manifest should be writable");
+    std::fs::write(
+        dir.join("project.inkapolicy"),
+        "phases { design }\ncurrent design\n\naccept fiat * {\n    require: any(2)\n}\n",
+    )
+    .expect("the policy should be writable");
+    std::fs::write(
+        dir.join("argument").join("main.inka"),
+        "objective root {\n  ```\n  the mission succeeds\n  ```\n  supporters: leaf\n}\n\n\
+         fiat leaf {\n  ```\n  taken as given\n  ```\n}\n",
+    )
+    .expect("the argument should be writable");
+    accept(dir, &["leaf", "root"]);
+
+    // Act
+    let human = inka().arg("eval").arg(dir).assert().failure().code(1);
+    let json = inka()
+        .args(["eval", "--json"])
+        .arg(dir)
+        .assert()
+        .failure()
+        .code(1);
+
+    // Assert: the rule is named by its heading, in the words and in JSON.
+    let human = String::from_utf8(human.get_output().stdout.clone()).expect("UTF-8");
+    assert_eq!(
+        human,
+        "established 0/2\nblame:\n  fiat:leaf: the acceptances do not meet the rule `accept fiat *` \
+         of the policy\n"
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&json.get_output().stdout).expect("a JSON report");
+    let leaf = report["blame"]
+        .as_array()
+        .expect("a blame list")
+        .iter()
+        .find(|blame| blame["node"] == "leaf")
+        .expect("leaf is blamed");
+    assert_eq!(
+        leaf["reasons"],
+        serde_json::json!([{"cause": "rule_not_met", "rule": "accept fiat *"}])
+    );
+}

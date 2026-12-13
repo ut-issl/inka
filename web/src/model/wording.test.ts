@@ -25,6 +25,9 @@ describe('who made a judgement, and where', () => {
     expect(blameReason({ cause: 'on_hold', by: by[2]!, comment: 'not given', target: 'fiat:leaf' })).toBe(
       wording.blame.on_hold,
     )
+    expect(blameReason({ cause: 'rule_not_met', rule: 'accept structure * #power except heritage_bus' })).toBe(
+      wording.blame.rule_not_met,
+    )
   })
 
   test('the review states name them as inka review lists them', () => {

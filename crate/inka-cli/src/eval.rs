@@ -60,6 +60,7 @@ pub fn run(
         manifest,
         evidence,
         view,
+        policy,
         ..
     }) = load_project_view(project_dir, err, color)?
     else {
@@ -84,7 +85,13 @@ pub fn run(
         Ok(records) => records,
         Err(error) => return fail(&error.to_string(), err, color),
     };
-    let evaluation = match evaluate(&view, &manifest.phases, &records, &evidence) {
+    let evaluation = match evaluate(
+        &view,
+        &manifest.phases,
+        policy.as_ref(),
+        &records,
+        &evidence,
+    ) {
         Ok(evaluation) => evaluation,
         Err(error) => return fail(&error.to_string(), err, color),
     };

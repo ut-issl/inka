@@ -33,8 +33,10 @@
 //! never nodes failing solely through what they list. The node that is not
 //! in a good state is the finding; its ancestors are consequences.
 //!
-//! Policy is the built-in default only: every target needs `any(1)`, with
-//! holds on top.
+//! Under a policy, the acceptances that count for a node must meet every
+//! `accept` or `resolved` rule that applies to it
+//! ([`crate::policy::count`]); without one, or with no rule applying, every
+//! target needs `any(1)`. Holds stay on top either way.
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;
@@ -47,6 +49,7 @@ use crate::graph::Side;
 use crate::hash::{LocalView, LocalViewError, ViewHash};
 use crate::judge::Judge;
 use crate::manifest::PhasesSection;
+use crate::policy::ast::Policy;
 use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -59,6 +62,8 @@ use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 pub struct PhaseOrder {
     ordinals: HashMap<String, usize>,
     current: usize,
+    /// The name of the current phase; `None` in a project without phases.
+    current_name: Option<String>,
 }
 
 impl PhaseOrder {
@@ -76,6 +81,7 @@ impl PhaseOrder {
             return Ok(Self {
                 ordinals: HashMap::new(),
                 current: 0,
+                current_name: None,
             });
         }
         let ordinals: HashMap<String, usize> = phases
@@ -90,7 +96,28 @@ impl PhaseOrder {
                 .ok_or_else(|| EvalError::CurrentPhaseNotInOrder {
                     current: phases.current.clone(),
                 })?;
-        Ok(Self { ordinals, current })
+        Ok(Self {
+            ordinals,
+            current,
+            current_name: Some(phases.current.clone()),
+        })
+    }
+
+    /// The position of `phase` in the declared order, or `None` when it is
+    /// not a declared phase.
+    pub(crate) fn ordinal(&self, phase: &str) -> Option<usize> {
+        self.ordinals.get(phase).copied()
+    }
+
+    /// The position of the current phase in the declared order, or `None`
+    /// in a project without phases.
+    pub(crate) fn current_ordinal(&self) -> Option<usize> {
+        self.current_name.as_ref().map(|_| self.current)
+    }
+
+    /// The current phase, or `None` in a project without phases.
+    pub(crate) fn current(&self) -> Option<&str> {
+        self.current_name.as_deref()
     }
 
     /// Whether the current phase is past `until`, or `None` when `until` is
@@ -105,14 +132,18 @@ impl PhaseOrder {
 /// How one node stands under the counting rule ([`Counting`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Standing {
-    /// At least one acceptance counts, and nothing stops the node.
+    /// The acceptances that count meet every rule of the policy that
+    /// applies to the node — with none, at least one counts — and nothing
+    /// stops the node.
     Satisfied {
         /// Whose acceptances count, as judges are listed
         /// ([`crate::judge::judges_of`]).
         approvers: Vec<Judge>,
         /// Who gave each counted acceptance, as a review session is told
         /// apart: by name for an unsigned one, by its certificate for a
-        /// signed one.
+        /// signed one. Under a policy, only those every rule applying to
+        /// the node keeps: one its filters leave out is no acceptance of
+        /// the reviewer's under that rule.
         acceptors: Vec<crate::counting::Acceptor>,
     },
     /// A judgement against the node is in force: a hold.
@@ -128,6 +159,17 @@ pub(crate) enum Standing {
     },
     /// The node's `until:` has expired; no acceptance counts any more.
     Expired { until: String },
+    /// Acceptances count, and nothing stops the node, but rules of the
+    /// policy that apply to it are not met by them.
+    Unmet {
+        /// Whose acceptances count, as judges are listed.
+        approvers: Vec<Judge>,
+        /// Who gave each acceptance that every rule applying to the node
+        /// keeps, as a review session is told apart.
+        acceptors: Vec<crate::counting::Acceptor>,
+        /// The headings of the rules not met, in the order of the file.
+        rules: Vec<String>,
+    },
     /// Acceptances exist, but only for earlier content.
     Stale { approvers: Vec<Judge> },
     /// No acceptance was ever given.
@@ -143,11 +185,12 @@ pub(crate) enum Standing {
 pub(crate) fn rule_of<'a>(
     view: &'a ArgumentView,
     phases: &'a PhaseOrder,
+    policy: Option<&'a Policy>,
     records: &'a Records,
     evidence: &EvidenceSet,
 ) -> Result<Counting<'a>, EvalError> {
     let Records::V2(records) = records;
-    Counting::new(view, records, evidence, phases)
+    Counting::new(view, records, evidence, phases, policy)
 }
 
 /// The node's `until:` phase when it has expired, `None` when it has not or
@@ -194,6 +237,10 @@ pub enum BlameReason {
     },
     /// The node's `until:` has expired; no acceptance counts any more.
     UntilExpired { until: String },
+    /// Acceptances count for the node, but a rule of the policy that applies
+    /// to it is not met by them. `rule` is the rule's heading in canonical
+    /// form, by which a rule is told apart.
+    RuleNotMet { rule: String },
     /// The node is a counterclaim that nothing can defeat as the argument
     /// is written: it lists nothing, and no evidence it rests on fails. It
     /// stands, and stops the node it hangs from, whatever is recorded on it.
@@ -232,6 +279,12 @@ impl fmt::Display for BlameReason {
                 f,
                 "acceptances no longer count: the current phase is past until:{until}"
             ),
+            BlameReason::RuleNotMet { rule } => {
+                write!(
+                    f,
+                    "the acceptances do not meet the rule `{rule}` of the policy"
+                )
+            }
             BlameReason::DefeaterStanding => f.write_str(
                 "the counterclaim stands: it lists nothing that could defeat it, so it stops the \
                  node it hangs from",
@@ -352,6 +405,8 @@ pub enum EvalError {
     CurrentPhaseNotInOrder { current: String },
     #[error("`{id}` names until:{until}, which phases.order does not list")]
     UnknownUntilPhase { id: String, until: String },
+    #[error("a rule of the policy names the phase `{phase}`, which its `phases` does not list")]
+    UnknownPolicyPhase { phase: String },
     #[error(transparent)]
     LocalView(#[from] LocalViewError),
     #[error("the argument graph has a cycle; run `inka check` first")]
@@ -361,6 +416,11 @@ pub enum EvalError {
 /// Evaluates a whole argument against the records of its project, by the
 /// rule of [`crate::counting`], under which an acceptance is matched by kind
 /// and hash and a hold is in force until it is released.
+///
+/// `policy` is the policy of a project of format 3 that names one: the
+/// acceptances that count for a node must then meet every rule of it that
+/// applies to the node. With `None`, or no rule applying, one acceptance
+/// from anyone is enough.
 ///
 /// Nodes are judged leaves first, so every parent reads settled verdicts.
 /// The result carries every node's verdict and the blame list; the caller
@@ -376,11 +436,12 @@ pub enum EvalError {
 pub fn evaluate(
     view: &ArgumentView,
     phases: &PhasesSection,
+    policy: Option<&Policy>,
     records: &Records,
     evidence: &EvidenceSet,
 ) -> Result<Evaluation, EvalError> {
     let order = PhaseOrder::new(phases)?;
-    let rule = rule_of(view, &order, records, evidence)?;
+    let rule = rule_of(view, &order, policy, records, evidence)?;
     evaluate_by(view, &order, evidence, &rule)
 }
 
@@ -727,6 +788,7 @@ fn without_evidence(
             (false, reasons)
         }
         Standing::Expired { until } => (false, vec![BlameReason::UntilExpired { until }]),
+        Standing::Unmet { rules, .. } => (false, not_met(rules)),
         Standing::Stale { .. } | Standing::Missing => (false, Vec::new()),
     };
     // A dismissal that counts sets the evidence aside: the bind is blamed
@@ -790,7 +852,17 @@ fn acceptance_verdict(standing: Standing) -> (bool, Vec<BlameReason>) {
             vec![BlameReason::ChangedSinceAccepted { by: approvers }],
         ),
         Standing::Missing => (false, vec![BlameReason::MissingAcceptance]),
+        Standing::Unmet { rules, .. } => (false, not_met(rules)),
     }
+}
+
+/// What blame says of the rules of the policy a node's acceptances do not
+/// meet: one reason per rule, in the order of the file.
+fn not_met(rules: Vec<String>) -> Vec<BlameReason> {
+    rules
+        .into_iter()
+        .map(|rule| BlameReason::RuleNotMet { rule })
+        .collect()
 }
 
 #[cfg(test)]
@@ -918,7 +990,7 @@ mod tests {
         records: &[Record],
         evidence: &EvidenceSet,
     ) -> Result<Evaluation, EvalError> {
-        super::evaluate(view, phases, &Records::V2(records.to_vec()), evidence)
+        super::evaluate(view, phases, None, &Records::V2(records.to_vec()), evidence)
     }
 
     /// objective root → structure branch → fiat leaf.

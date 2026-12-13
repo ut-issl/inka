@@ -61,6 +61,13 @@ fn who_and_where_are_worded_as_the_front_ends_are_tested_on() {
         .to_string(),
         wording["blame"]["on_hold"]
     );
+    assert_eq!(
+        BlameReason::RuleNotMet {
+            rule: "accept structure * #power except heritage_bus".to_owned(),
+        }
+        .to_string(),
+        wording["blame"]["rule_not_met"]
+    );
     // And a person alone, as a session that records is named.
     assert_eq!(judges[0].person(), wording["recording_as"]["signed"]);
     assert_eq!(judges[2].person(), wording["recording_as"]["unsigned"]);
@@ -135,6 +142,7 @@ fn statuses_agree_with_eval() {
         let evaluation = evaluate(
             &argument.view,
             &argument.manifest.phases,
+            argument.policy.as_ref(),
             &records,
             &argument.evidence,
         )
@@ -192,6 +200,7 @@ fn the_queue_agrees_with_review() {
         let queue = derive_queue(
             &argument.view,
             &argument.manifest.phases,
+            argument.policy.as_ref(),
             &records,
             &argument.evidence,
             reviewer,

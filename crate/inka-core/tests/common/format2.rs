@@ -271,6 +271,7 @@ impl Project {
         evaluate(
             &argument.view,
             &argument.manifest.phases,
+            argument.policy.as_ref(),
             &records,
             &argument.evidence,
         )

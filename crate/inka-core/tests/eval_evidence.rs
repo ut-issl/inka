@@ -133,6 +133,7 @@ fn run(records: &[Record], evidence: &EvidenceSet) -> Evaluation {
     evaluate(
         &bind_view(),
         &phases(),
+        None,
         &Records::V2(records.to_vec()),
         evidence,
     )
@@ -386,6 +387,7 @@ fn a_veriq_bind_stays_unevaluated() {
     let evaluation = evaluate(
         &view,
         &phases(),
+        None,
         &Records::V2(Vec::new()),
         &EvidenceSet::default(),
     )
@@ -413,8 +415,14 @@ fn the_same_body_under_a_different_test_id_stales_the_acceptance() {
     });
     let records = [acceptance_for(BODY_A, &["default"])];
 
-    let evaluation = evaluate(&view, &phases(), &Records::V2(records.to_vec()), &evidence)
-        .expect("evaluation runs");
+    let evaluation = evaluate(
+        &view,
+        &phases(),
+        None,
+        &Records::V2(records.to_vec()),
+        &evidence,
+    )
+    .expect("evaluation runs");
 
     assert!(!bind_established(&evaluation));
     assert_eq!(
