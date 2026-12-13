@@ -184,6 +184,53 @@ fn a_project_of_format_3_checks_with_a_warning_that_it_is_experimental() {
         .stderr(predicate::str::contains("error").not());
 }
 
+#[test]
+fn a_project_of_format_3_reports_its_policy_findings_at_their_places_in_the_policy() {
+    // Arrange: the policy asks for a role it does not declare, and selects
+    // nodes by a tag no node carries.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "role chief { dave }\n\naccept * #powr {\n    require: role(chef)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        two_blocks("supporters"),
+    )
+    .expect("write the argument");
+
+    // Act & Assert: the error fails the check, and each finding names the
+    // policy file, the line and the column.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "unknown role `chef` in `role(chef)`; the policy declares `chief`",
+        ))
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./project.inkapolicy:4:14",
+        )))
+        .stderr(predicate::str::contains("no node carries the tag `#powr`"))
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./project.inkapolicy:3:10",
+        )))
+        .stderr(predicate::str::contains("no rule asks for role `chief`"))
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./project.inkapolicy:1:6",
+        )));
+}
+
 /// A project written to a temporary directory, not checked in: its argument
 /// is one `inka fmt --check` would list or `inka check` would warn about, and
 /// CI formats every tracked project. `format` of `None` leaves the key out.

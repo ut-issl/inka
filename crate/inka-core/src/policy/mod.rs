@@ -7,10 +7,12 @@
 
 pub mod ast;
 pub mod canonical;
+pub mod check;
 pub mod complete;
 mod lexer;
 mod parser;
 pub mod print;
+pub mod select;
 
 pub use parser::{Parse, parse};
 
