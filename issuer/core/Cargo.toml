@@ -21,7 +21,7 @@ thiserror.workspace = true
 # accepts them.
 inka-core.workspace = true
 # The tables and the SQL of D1, run on SQLite.
-rusqlite = { version = "0.44", features = ["bundled"] }
+rusqlite = { version = "=0.44.0", features = ["bundled"] }
 
 [lints]
 workspace = true
