@@ -1010,6 +1010,9 @@ impl<S> State<'_, S> {
     /// first. Appending it would succeed and mean nothing, so it is refused,
     /// whatever its label.
     fn candidate(&self, said: Said) -> Result<Record, DecideError> {
+        if self.reviewer.phase.is_empty() {
+            return Err(DecideError::NoPhase);
+        }
         let fields = RecordFields {
             target: said.target,
             view_hash: said.view_hash,

@@ -14,13 +14,24 @@ use serde::Deserialize;
 
 /// The parsed contents of an `inka.toml` file.
 ///
-/// All three sections are required, matching the spec's project-layout
-/// definition; a manifest missing one is rejected at deserialization time.
+/// `[project]` and `[values]` are required. `[phases]` is required in format
+/// 2 and an error in format 3, whose phases are declared in the policy that
+/// `[policy]` names (`docs/en/design/policy-language.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
     pub project: ProjectSection,
+    /// The phases of the project: `[phases]` in format 2; in format 3 the
+    /// `phases` and `current` of the policy, which the loader puts here, and
+    /// none when the project has no policy or its policy declares none.
+    #[serde(skip)]
     pub phases: PhasesSection,
+    /// `[phases]` as written, which only format 2 may have.
+    #[serde(rename = "phases", default)]
+    declared_phases: Option<PhasesSection>,
+    /// The policy of a project of format 3, when it has one.
+    #[serde(default)]
+    pub policy: Option<PolicySection>,
     pub values: ValuesSection,
     /// Absent when the project imports no test evidence.
     #[serde(default)]
@@ -46,17 +57,30 @@ pub struct ProjectSection {
 
 /// The layout of a project's hashes and records, named by `project.format`.
 ///
-/// There is one, format 2: the hash v2 and the record v2. The type stays so
-/// that a later format has a place to go, and so that the manifest can
-/// refuse format 1 with how to move ([`FORMAT_1_MOVED`]). It is not the
-/// version of inka — the format says how records and hashes are laid out,
-/// not which release computes them.
+/// Format 2 has the hash v2 and the record v2. Format 3 adds the policy
+/// (`docs/en/design/policy-language.md`); it is built a piece at a time and
+/// is experimental until it is complete, and until then it lays out its
+/// hashes and records as format 2 does. The manifest refuses format 1 with
+/// how to move ([`FORMAT_1_MOVED`]). The format is not the version of inka —
+/// it says how records and hashes are laid out, not which release computes
+/// them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(try_from = "i64")]
 pub enum Format {
     /// The hash v2 and the record v2.
     #[default]
     V2,
+    /// The policy, with the hash and the record of format 2 until the hash
+    /// v3 and the record v3 are built. Experimental.
+    V3,
+}
+
+impl Format {
+    /// Whether the format is still being built, so that `check` says so.
+    #[must_use]
+    pub const fn is_experimental(self) -> bool {
+        matches!(self, Self::V3)
+    }
 }
 
 /// What a project that names format 1 is told: how to move to format 2.
@@ -72,8 +96,9 @@ impl TryFrom<i64> for Format {
         match value {
             1 => Err(FORMAT_1_MOVED.to_owned()),
             2 => Ok(Self::V2),
+            3 => Ok(Self::V3),
             other => Err(format!(
-                "unknown project format {other}: this inka knows format 2"
+                "unknown project format {other}: this inka knows formats 2 and 3"
             )),
         }
     }
@@ -163,8 +188,11 @@ fn is_version(text: &str) -> bool {
     numbers_ok && pre_release_ok
 }
 
-/// The `[phases]` section: the total order of phases and the current one.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+/// The phases of a project: their total order and the current one. In
+/// format 2 this is the `[phases]` section. A project of format 3 without a
+/// policy, or whose policy declares no phases, has none: the order is empty
+/// and the current phase is blank.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PhasesSection {
     pub order: Vec<String>,
@@ -172,6 +200,12 @@ pub struct PhasesSection {
 }
 
 impl PhasesSection {
+    /// Whether the project has phases at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
     /// Maps each phase name to its ordinal in `order`, so later passes compare
     /// phases by index without re-scanning the list. Keys borrow from `self`.
     #[must_use]
@@ -182,6 +216,14 @@ impl PhasesSection {
             .map(|(index, name)| (name.as_str(), index))
             .collect()
     }
+}
+
+/// The `[policy]` section of a project of format 3: the policy file, relative
+/// to the manifest's directory.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PolicySection {
+    pub file: PathBuf,
 }
 
 /// The `[values]` section: TOML files resolving `{$var}` in descriptions.
@@ -223,6 +265,17 @@ pub enum ManifestError {
     DuplicatePhase { name: String },
     #[error("phases.current `{name}` is not listed in phases.order")]
     CurrentPhaseNotInOrder { name: String },
+    #[error("[phases] is required in format 2")]
+    MissingPhases,
+    #[error(
+        "[phases] is not read in format 3: declare `phases` and `current` in the policy that \
+         [policy] names, and remove [phases]"
+    )]
+    PhasesInFormat3,
+    #[error(
+        "[policy] is read in format 3 only: write `format = 3` under [project] to use a policy"
+    )]
+    PolicyBeforeFormat3,
 }
 
 /// Parses and validates the text of an `inka.toml` file.
@@ -234,10 +287,17 @@ pub enum ManifestError {
 /// `project.name`, names a `project.inka-version` that is not written as a
 /// version, has an empty `phases.order` or
 /// a blank phase name in it, repeats a phase in `phases.order`, or names a
-/// `phases.current` that `phases.order` does not contain.
+/// `phases.current` that `phases.order` does not contain; or, in format 2,
+/// lacks `[phases]` or has `[policy]`, and, in format 3, has `[phases]`.
+///
+/// In format 3 the phases are those of the policy, which the manifest does
+/// not read: they are empty here until the loader reads the policy.
 pub fn parse_manifest(text: &str) -> Result<Manifest, ManifestError> {
-    let manifest: Manifest = toml::from_str(text)?;
+    let mut manifest: Manifest = toml::from_str(text)?;
     validate(&manifest)?;
+    if let Some(phases) = manifest.declared_phases.take() {
+        manifest.phases = phases;
+    }
     Ok(manifest)
 }
 
@@ -254,7 +314,15 @@ fn validate(manifest: &Manifest) -> Result<(), ManifestError> {
         });
     }
 
-    let phases = &manifest.phases;
+    let phases = match (manifest.project.format, &manifest.declared_phases) {
+        (Format::V2, Some(phases)) => phases,
+        (Format::V2, None) => return Err(ManifestError::MissingPhases),
+        (Format::V3, Some(_)) => return Err(ManifestError::PhasesInFormat3),
+        (Format::V3, None) => return Ok(()),
+    };
+    if manifest.project.format == Format::V2 && manifest.policy.is_some() {
+        return Err(ManifestError::PolicyBeforeFormat3);
+    }
     if phases.order.is_empty() {
         return Err(ManifestError::EmptyPhaseOrder);
     }
@@ -364,7 +432,7 @@ mod tests {
 
     #[test]
     fn rejects_unknown_format_naming_the_value() {
-        for value in ["0", "3", "-1"] {
+        for value in ["0", "4", "-1"] {
             // Arrange
             let project = format!("{PROJECT}\nformat = {value}");
             let text = manifest_text(Some(&project), Some(PHASES), Some(VALUES));
@@ -376,7 +444,7 @@ mod tests {
             assert!(matches!(error, ManifestError::Toml(_)));
             let message = error.to_string();
             assert!(message.contains(&format!("unknown project format {value}")));
-            assert!(message.contains("this inka knows format 2"));
+            assert!(message.contains("this inka knows formats 2 and 3"));
         }
     }
 
@@ -529,9 +597,59 @@ mod tests {
         // Act
         let error = parse_manifest(&text).expect_err("missing [phases] should be rejected");
 
-        // Assert
-        assert!(matches!(error, ManifestError::Toml(_)));
-        assert!(error.to_string().contains("phases"));
+        // Assert: format 2, the default, needs it.
+        assert_eq!(error, ManifestError::MissingPhases);
+        assert!(error.to_string().contains("[phases]"));
+    }
+
+    #[test]
+    fn format_3_reads_no_phases_from_the_manifest_and_names_its_policy() {
+        // Arrange
+        let project = format!("{PROJECT}\nformat = 3");
+        let text = format!(
+            "{}\n[policy]\nfile = \"project.inkapolicy\"\n",
+            manifest_text(Some(&project), None, Some(VALUES))
+        );
+
+        // Act
+        let manifest = parse_manifest(&text).expect("format 3 without [phases] parses");
+
+        // Assert: no phases until the loader reads the policy.
+        assert_eq!(manifest.project.format, Format::V3);
+        assert!(manifest.phases.is_empty());
+        assert_eq!(
+            manifest.policy.map(|policy| policy.file),
+            Some(PathBuf::from("project.inkapolicy"))
+        );
+    }
+
+    #[test]
+    fn format_3_without_a_policy_parses() {
+        let project = format!("{PROJECT}\nformat = 3");
+        let manifest = parse_manifest(&manifest_text(Some(&project), None, Some(VALUES)))
+            .expect("a policy is optional");
+        assert!(manifest.policy.is_none());
+        assert!(manifest.phases.is_empty());
+    }
+
+    #[test]
+    fn format_3_refuses_phases_in_the_manifest() {
+        let project = format!("{PROJECT}\nformat = 3");
+        let error = parse_manifest(&manifest_text(Some(&project), Some(PHASES), Some(VALUES)))
+            .expect_err("[phases] is the policy's in format 3");
+        assert_eq!(error, ManifestError::PhasesInFormat3);
+        assert!(error.to_string().contains("in the policy"));
+    }
+
+    #[test]
+    fn format_2_refuses_a_policy() {
+        let text = format!(
+            "{}\n[policy]\nfile = \"project.inkapolicy\"\n",
+            manifest_text(Some(PROJECT), Some(PHASES), Some(VALUES))
+        );
+        let error = parse_manifest(&text).expect_err("a policy needs format 3");
+        assert_eq!(error, ManifestError::PolicyBeforeFormat3);
+        assert!(error.to_string().contains("format = 3"));
     }
 
     #[test]

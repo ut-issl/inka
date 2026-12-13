@@ -623,6 +623,11 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   view hash is the hash of the part. A record on a part has `side`,
   `ancestors` and `tags` empty (`null`, `[]`, `[]`), and its labels are
   `accept`, `hold`, `abstain` and `release`.
+- `phase`: the `current` of the policy when the record was written, and
+  `null` when the project has no phases — it has no policy, or its policy
+  declares no `phases`. Until the record v3 is built, a project of format 3
+  writes the record v2, whose `phase` cannot be empty, so nothing is recorded
+  in a project of format 3 without phases.
 - `policy_hash`: on a record on a node, the hash of the version of the policy
   in the file when it was written; on a record on a part, the hash of the
   version that is replaced. It is `null` when there is no such version: in a

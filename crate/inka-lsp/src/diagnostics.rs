@@ -110,20 +110,21 @@ fn policy_syntax(
             }
         };
         let mut source_map = SourceMap::new();
-        let file_id = source_map.add_file(path, text);
-        let text = &source_map
-            .file(file_id)
-            .expect("the file was just added")
-            .text;
-        for error in policy::parse(file_id, text).errors {
-            push(
-                found,
-                &source_map,
-                manifest,
-                error.span,
+        let file_id = source_map.add_file(path.clone(), text);
+        let file = source_map.file(file_id).expect("the file was just added");
+        for error in policy::parse(file_id, &file.text).errors {
+            let Some(span) = error.span else { continue };
+            let diagnostic = diagnostic(
+                position::range(file, span),
                 DiagnosticSeverity::ERROR,
                 &error.message,
             );
+            // The policy a project of format 3 names is read when it loads,
+            // and its syntax errors may be among the load's already.
+            let on_file = found.entry(path.clone()).or_default();
+            if !on_file.contains(&diagnostic) {
+                on_file.push(diagnostic);
+            }
         }
     }
 }
@@ -282,6 +283,31 @@ mod tests {
         let read = found.get(&unreadable).expect("a finding on a.inkapolicy");
         assert!(read[0].message.contains("UTF-8"), "{}", read[0].message);
         assert_eq!(found.get(&broken).map(Vec::len), Some(1), "{found:?}");
+    }
+
+    #[test]
+    fn the_policy_a_project_of_format_3_names_is_reported_once() {
+        // Arrange: the load reads the policy and reports its error, which the
+        // pass over the root's policy files finds again.
+        let temp = project_with(&[(
+            "argument/a.inka",
+            "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n",
+        )]);
+        std::fs::write(
+            temp.path().join("inka.toml"),
+            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+             [policy]\nfile = \"project.inkapolicy\"\n",
+        )
+        .expect("manifest");
+        let policy = temp.path().join("project.inkapolicy");
+        std::fs::write(&policy, "phases { design\ncurrent design\n").expect("policy");
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert
+        let errors = found.get(&policy).expect("a finding on the policy");
+        assert_eq!(errors.len(), 1, "{errors:?}");
     }
 
     #[test]

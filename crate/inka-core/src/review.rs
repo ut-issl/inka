@@ -1034,6 +1034,14 @@ pub enum DecideError {
     /// record says which side its target is on.
     #[error("`{id}` is on neither side: no objective reaches it, so nothing can be recorded on it")]
     NoSide { id: String },
+    /// A record names the current phase, and the project has none: one of
+    /// format 3 without a policy, or whose policy declares no `phases`. The
+    /// record v3 is to let such a record say no phase.
+    #[error(
+        "nothing can be recorded yet in a project of format 3 without phases: a record names the \
+         current phase, so declare `phases` and `current` in the policy"
+    )]
+    NoPhase,
     #[error(transparent)]
     Store(#[from] StoreError),
     /// The record could not be signed with the key on the device.
