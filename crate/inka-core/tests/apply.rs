@@ -2232,3 +2232,42 @@ fn a_stored_view_rewritten_after_it_was_validated_stops_the_write() {
     assert_eq!(response, DecisionResponse::Changed);
     assert_eq!(lines(&reading, "bob"), Vec::<String>::new());
 }
+
+#[test]
+fn a_hold_turned_into_a_defeater_in_a_namespace_names_it_by_its_full_id() {
+    // Arrange: the leaf is in `power`, with a hold on it.
+    let storage = project(
+        2,
+        "objective root {\n    ```\n    the claim\n    ```\n    supporters: power::leaf\n}\n",
+    );
+    storage.put(
+        Path::new(PROJECT)
+            .join("argument")
+            .join("power")
+            .join("leaf.inka"),
+        "fiat leaf {\n    ```\n    taken as given\n    ```\n}\n",
+    );
+    let placed = taken(&storage, "bob", hold("power::leaf", "goes too far"), 1).remove(0);
+
+    // Act
+    let (response, after) = send(
+        &storage,
+        "carol",
+        Some("power::leaf"),
+        raise_asked(Some(placed.id().to_string())),
+        2,
+    );
+
+    // Assert: the answer, the hold and the release comment all use the full
+    // id of the new defeater.
+    assert!(
+        matches!(&response, DecisionResponse::Recorded { defeaters: Some(raised), .. } if raised == &["fiat:power::overreach"]),
+        "{response:?}"
+    );
+    let written = records_of(&after, "carol");
+    assert_eq!(written[0].target().to_string(), "fiat:power::overreach");
+    assert_eq!(
+        written[1].comment(),
+        Some("turned into defeater power::overreach")
+    );
+}

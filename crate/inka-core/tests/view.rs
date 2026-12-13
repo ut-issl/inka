@@ -54,8 +54,8 @@ fn assert_well_formed(name: &str, view: &ArgumentView) {
             node.id
         );
         assert!(
-            !node.namespace.is_empty(),
-            "{name}: `{}` should carry a namespace",
+            !node.file.is_empty(),
+            "{name}: `{}` should carry its argument file",
             node.id
         );
         assert_eq!(
