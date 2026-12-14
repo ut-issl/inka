@@ -207,28 +207,50 @@ fn a_project_of_format_3_reports_its_policy_findings_at_their_places_in_the_poli
     )
     .expect("write the argument");
 
-    // Act & Assert: the error fails the check, and each finding names the
-    // policy file, the line and the column.
-    inka()
+    // Act
+    let output = inka()
         .current_dir(dir.path())
         .args(["--color", "never", "check", "."])
         .assert()
         .failure()
         .code(1)
-        .stderr(predicate::str::contains(
-            "unknown role `chef` in `role(chef)`; the policy declares `chief`",
-        ))
-        .stderr(predicate::str::contains(common::with_native_separators(
+        .get_output()
+        .stderr
+        .clone();
+
+    // Assert: the error fails the check, and each finding names the policy
+    // file, the line and the column in its own report.
+    let stderr = String::from_utf8(output).expect("the report is text");
+    for (heading, place) in [
+        (
+            "Error: unknown role `chef` in `role(chef)`; the policy declares `chief`",
             "./project.inkapolicy:4:14",
-        )))
-        .stderr(predicate::str::contains("no node carries the tag `#powr`"))
-        .stderr(predicate::str::contains(common::with_native_separators(
+        ),
+        (
+            "Warning: no node carries the tag `#powr`",
             "./project.inkapolicy:3:10",
-        )))
-        .stderr(predicate::str::contains("no rule asks for role `chief`"))
-        .stderr(predicate::str::contains(common::with_native_separators(
+        ),
+        (
+            "Warning: no rule asks for role `chief`",
             "./project.inkapolicy:1:6",
-        )));
+        ),
+    ] {
+        assert_eq!(
+            place_of(&stderr, heading),
+            Some(common::with_native_separators(place)),
+            "{stderr}"
+        );
+    }
+}
+
+/// The `file:line:column` the report that opens with `heading` points at:
+/// the bracketed place on the line after the heading.
+fn place_of(stderr: &str, heading: &str) -> Option<String> {
+    let mut lines = stderr.lines();
+    lines.find(|line| *line == heading)?;
+    let place = lines.next()?;
+    let inside = place.split_once('[')?.1.rsplit_once(']')?.0.trim();
+    Some(inside.to_owned())
 }
 
 /// A project written to a temporary directory, not checked in: its argument
