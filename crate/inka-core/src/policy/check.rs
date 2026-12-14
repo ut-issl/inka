@@ -18,7 +18,7 @@ use std::collections::{HashMap, HashSet};
 use crate::ast::Block;
 use crate::deadline::listing;
 use crate::manifest::PhasesSection;
-use crate::record::v2::Frontend;
+use crate::record::v2::{Frontend, same_name};
 use crate::source::{Diagnostics, Error, Span, Spanned, Warning};
 
 use super::ast::{
@@ -39,8 +39,17 @@ const FRONTENDS: [Frontend; 4] = [
 
 /// The errors and warnings of `policy` against the argument's `blocks` and
 /// the project's `phases`, each at its place in the policy file.
+///
+/// `single_points` (`inka check --single-points`) adds the warnings of
+/// parts that hang on one person and of rules on nodes and holds that no
+/// set of reviewers can meet (→ Whether the policy can still be changed).
 #[must_use]
-pub fn check<D>(policy: &Policy, blocks: &[Block<D>], phases: &PhasesSection) -> Diagnostics {
+pub fn check<D>(
+    policy: &Policy,
+    blocks: &[Block<D>],
+    phases: &PhasesSection,
+    single_points: bool,
+) -> Diagnostics {
     let mut checker = Checker {
         roles: HashMap::new(),
         blocks,
@@ -80,7 +89,10 @@ pub fn check<D>(policy: &Policy, blocks: &[Block<D>], phases: &PhasesSection) ->
         }
     }
     checker.unasked_roles(policy);
-    checker.parts_no_one_could_replace(policy);
+    checker.parts_no_one_could_replace(policy, single_points);
+    if single_points {
+        checker.requirements_no_one_could_meet(policy);
+    }
     checker.found
 }
 
@@ -474,7 +486,16 @@ impl<'a, D> Checker<'a, D> {
     /// requirement is monotone, the conjunction can be met exactly when each
     /// rule can: the error is on the rule, which names the parts it locks. A
     /// part with no rule applying needs `any(1)`, which anyone can give.
-    fn parts_no_one_could_replace(&mut self, policy: &'a Policy) {
+    ///
+    /// With `single_points`, the same evaluation is made with each named
+    /// member left out in turn, and a rule that could then not be met is a
+    /// warning: the parts it selects hang on that one person.
+    fn parts_no_one_could_replace(&mut self, policy: &'a Policy, single_points: bool) {
+        let named = if single_points {
+            named_members(policy)
+        } else {
+            Vec::new()
+        };
         for declaration in &policy.declarations {
             let DeclarationKind::Rule(rule) = &declaration.kind else {
                 continue;
@@ -485,22 +506,85 @@ impl<'a, D> Checker<'a, D> {
             if !self.applies_now(rule) {
                 continue;
             }
-            let reasons = self.never_met(rule);
-            if reasons.is_empty() {
-                continue;
-            }
             let Some(parts) = parts_selected(policy, part.as_ref()) else {
                 continue;
             };
-            self.error(
-                heading_span(rule),
-                format!(
-                    "the rule `{}` can never be met, so no later version of the policy could \
-                     change {parts}: {}",
-                    canonical::heading(declaration),
-                    reasons.join("; ")
-                ),
-            );
+            let heading = canonical::heading(declaration);
+            let reasons = self.never_met(rule, &Reading::default());
+            if !reasons.is_empty() {
+                self.error(
+                    heading_span(rule),
+                    format!(
+                        "the rule `{heading}` can never be met, so no later version of the \
+                         policy could change {parts}: {}",
+                        reasons.join("; ")
+                    ),
+                );
+                continue;
+            }
+            for member in &named {
+                let without = Reading {
+                    absent: Some(member),
+                    ..Reading::default()
+                };
+                if !self.never_met(rule, &without).is_empty() {
+                    self.warning(
+                        heading_span(rule),
+                        format!(
+                            "the rule `{heading}` could not be met without `{}`, so a later \
+                             version could change {parts} only with them",
+                            print::member(member)
+                        ),
+                    );
+                }
+            }
+        }
+    }
+
+    /// With `single_points`, warns of each rule on nodes or holds that no
+    /// set of reviewers can meet at the `current` phase other than by
+    /// `forbidden`, which says on purpose that a target cannot be accepted.
+    /// A rule whose selector selects no node is warned of as such already,
+    /// and is not read here.
+    fn requirements_no_one_could_meet(&mut self, policy: &'a Policy) {
+        for declaration in &policy.declarations {
+            let DeclarationKind::Rule(rule) = &declaration.kind else {
+                continue;
+            };
+            let Target::Nodes(selector) = &rule.target.value else {
+                continue;
+            };
+            if rule.label.value == Label::Hold || !self.applies_now(rule) {
+                continue;
+            }
+            let selected: Vec<&Block<D>> = self
+                .blocks
+                .iter()
+                .filter(|block| select::selects(selector, block))
+                .collect();
+            if selected.is_empty() {
+                continue;
+            }
+            let node_tags: HashSet<&str> = selected
+                .iter()
+                .flat_map(|block| block.common().tags.iter().map(|tag| tag.value.as_str()))
+                .collect();
+            let reading = Reading {
+                absent: None,
+                forbidden_met: true,
+                node_tags: Some(node_tags),
+            };
+            let reasons = self.never_met(rule, &reading);
+            if !reasons.is_empty() {
+                self.warning(
+                    heading_span(rule),
+                    format!(
+                        "no set of reviewers can meet the rule `{}`: {}",
+                        canonical::heading(declaration),
+                        reasons.join("; ")
+                    ),
+                );
+            }
         }
     }
 
@@ -531,10 +615,13 @@ impl<'a, D> Checker<'a, D> {
     /// nothing when some set can: its filters admit no record, or its
     /// requirement, with each predicate replaced by whether it can be met at
     /// all, is false.
-    fn never_met(&self, rule: &Rule) -> Vec<String> {
+    fn never_met(&self, rule: &Rule, reading: &Reading<'_>) -> Vec<String> {
         let mut reasons = self.filters_admit_none(rule);
         if let Some(require) = &rule.require {
-            reasons.extend(self.expr_never_met(&require.value).unwrap_or_default());
+            reasons.extend(
+                self.expr_never_met(&require.value, reading)
+                    .unwrap_or_default(),
+            );
         }
         reasons
     }
@@ -602,12 +689,12 @@ impl<'a, D> Checker<'a, D> {
     /// meets it. There is no `not`, so the expression can be met exactly when
     /// it is true with each predicate replaced by whether it can be met at
     /// all: one evaluation, with no search over sets of reviewers.
-    fn expr_never_met(&self, expr: &Expr) -> Option<Vec<String>> {
+    fn expr_never_met(&self, expr: &Expr, reading: &Reading<'_>) -> Option<Vec<String>> {
         match expr {
             Expr::And(operands) => {
                 let reasons: Vec<String> = operands
                     .iter()
-                    .filter_map(|operand| self.expr_never_met(operand))
+                    .filter_map(|operand| self.expr_never_met(operand, reading))
                     .flatten()
                     .collect();
                 (!reasons.is_empty()).then_some(reasons)
@@ -615,45 +702,57 @@ impl<'a, D> Checker<'a, D> {
             Expr::Or(operands) => {
                 let mut reasons = Vec::new();
                 for operand in operands {
-                    reasons.extend(self.expr_never_met(operand)?);
+                    reasons.extend(self.expr_never_met(operand, reading)?);
                 }
                 Some(reasons)
             }
-            Expr::Atom(atom) => self.atom_never_met(&atom.value).map(|reason| vec![reason]),
+            Expr::Atom(atom) => self
+                .atom_never_met(&atom.value, reading)
+                .map(|reason| vec![reason]),
         }
     }
 
-    /// Why the predicate `atom` can never be met, or `None` when it can.
+    /// Why the predicate `atom` can never be met under `reading`, or `None`
+    /// when it can.
     ///
-    /// `any(n)`, `including(a)` and `holder` can always be met, since anyone
-    /// may log in and record; `forbidden` never. `role(r, n)` can be met when
-    /// the role can be held by `n` reviewers, told apart as the counting
+    /// `any(n)` and `holder` can always be met, since anyone may log in and
+    /// record, and so can `including(a)` unless `a` is left out; `forbidden`
+    /// never, unless the reading takes it as met. `role(r, n)` can be met
+    /// when the role can be held by `n` reviewers, told apart as the counting
     /// tells them apart: a member named by `id(...)` is one reviewer, and a
     /// member named by name is matched by any record with that name, signed
-    /// by any account or unsigned, so it can be more than one. A predicate
-    /// that is an error where it is written (an unknown role, `owner(...)`
-    /// on the policy) is not read again here.
-    fn atom_never_met(&self, atom: &Atom) -> Option<String> {
+    /// by any account or unsigned, so it can be more than one. `owner(...)`
+    /// is read only for rules on nodes and holds. A predicate that is an
+    /// error or a warning where it is written (an unknown role, `owner(...)`
+    /// on the policy or with no role in charge of a tag) is not read again
+    /// here.
+    fn atom_never_met(&self, atom: &Atom, reading: &Reading<'_>) -> Option<String> {
+        let written = print::atom(atom);
         match atom {
+            Atom::Forbidden if reading.forbidden_met => None,
             Atom::Forbidden => Some("`forbidden` is never met".to_owned()),
+            Atom::Including(member) => reading
+                .is_absent(member)
+                .then(|| format!("`{written}` asks for `{}`", print::member(member))),
             Atom::Role { name, count } => {
                 let role = self.roles.get(name.as_str())?;
                 let wanted = usize::try_from(count.unwrap_or(1)).unwrap_or(usize::MAX);
-                if role
+                let present: Vec<&Member> = role
                     .members
                     .iter()
-                    .any(|member| matches!(member.value, Member::Name(_)))
+                    .map(|member| &member.value)
+                    .filter(|member| !reading.is_absent(member))
+                    .collect();
+                if present
+                    .iter()
+                    .any(|member| matches!(member, Member::Name(_)))
                 {
                     return None;
                 }
                 // Every member is named by `id(...)`, and one account listed
                 // twice is one reviewer.
-                let accounts: HashSet<String> = role
-                    .members
-                    .iter()
-                    .map(|member| print::member(&member.value))
-                    .collect();
-                let written = print::atom(atom);
+                let accounts: HashSet<String> =
+                    present.iter().map(|member| print::member(member)).collect();
                 match accounts.len() {
                     0 => Some(format!(
                         "`{written}` asks for role `{name}`, which has no member"
@@ -670,9 +769,111 @@ impl<'a, D> Checker<'a, D> {
                     _ => None,
                 }
             }
-            Atom::Any(_) | Atom::Including(_) | Atom::Owner(_) | Atom::Holder => None,
+            Atom::Owner(owner) => {
+                let node_tags = reading.node_tags.as_ref()?;
+                if self.roles.values().all(|role| role.tags.is_empty()) {
+                    return None;
+                }
+                let held = |in_charge: &dyn Fn(&Role) -> bool| {
+                    self.roles
+                        .values()
+                        .any(|role| !role.members.is_empty() && in_charge(role))
+                };
+                let (met, what) = match owner {
+                    Owner::Node => (
+                        held(&|role| {
+                            role.tags
+                                .iter()
+                                .any(|tag| node_tags.contains(tag.value.as_str()))
+                        }),
+                        "a tag of a node the rule selects",
+                    ),
+                    // A hold's tags are known only when it is recorded, so
+                    // any tag may be among them.
+                    Owner::Hold => (held(&|role| !role.tags.is_empty()), "a tag"),
+                };
+                (!met).then(|| {
+                    format!(
+                        "`{written}` asks for a member of a role in charge of {what}, and there \
+                         is none"
+                    )
+                })
+            }
+            Atom::Any(_) | Atom::Holder => None,
         }
     }
+}
+
+/// How a requirement is read when `inka check` asks whether it can be met.
+#[derive(Default)]
+struct Reading<'m> {
+    /// The member left out, when asking whether a rule hangs on them.
+    absent: Option<&'m Member>,
+    /// Whether `forbidden` is taken as met: a rule on nodes or holds that
+    /// asks for it cannot be met on purpose, and is asked only whether
+    /// something else stands in the way.
+    forbidden_met: bool,
+    /// The tags of the nodes a rule on nodes selects, which `owner(...)` is
+    /// read against; `None` for a rule on the policy, which cannot ask for
+    /// it.
+    node_tags: Option<HashSet<&'m str>>,
+}
+
+impl Reading<'_> {
+    /// Whether `member` is the member left out, told apart as the counting
+    /// tells reviewers apart: names regardless of ASCII case.
+    fn is_absent(&self, member: &Member) -> bool {
+        self.absent
+            .is_some_and(|absent| same_member(absent, member))
+    }
+}
+
+fn same_member(one: &Member, other: &Member) -> bool {
+    match (one, other) {
+        (Member::Name(one), Member::Name(other)) => same_name(one, other),
+        (one @ Member::Account { .. }, other @ Member::Account { .. }) => one == other,
+        _ => false,
+    }
+}
+
+/// Every member `policy` names, once each and in the order of the file: the
+/// members of its roles and the reviewers `including(...)` names.
+fn named_members(policy: &Policy) -> Vec<Member> {
+    fn including(expr: &Expr, out: &mut Vec<Member>) {
+        match expr {
+            Expr::Or(operands) | Expr::And(operands) => {
+                for operand in operands {
+                    including(operand, out);
+                }
+            }
+            Expr::Atom(atom) => {
+                if let Atom::Including(member) = &atom.value {
+                    out.push(member.clone());
+                }
+            }
+        }
+    }
+    let mut all = Vec::new();
+    for declaration in &policy.declarations {
+        match &declaration.kind {
+            DeclarationKind::Role(role) => {
+                all.extend(role.members.iter().map(|member| member.value.clone()));
+            }
+            DeclarationKind::Rule(rule) => {
+                if let Some(require) = &rule.require {
+                    including(&require.value, &mut all);
+                }
+            }
+            DeclarationKind::Phases(_) | DeclarationKind::Current(_) => {}
+        }
+    }
+    let mut named: Vec<Member> = Vec::new();
+    for member in all {
+        if !named.iter().any(|known| same_member(known, &member)) {
+            named.push(member);
+        }
+    }
+    named
 }
 
 /// The parts of `policy` that `part` selects, said as a message names
@@ -802,6 +1003,12 @@ accept * { require: role(power-lead, 2) }
 
     /// Checks `policy` against `ARGUMENT`.
     fn check_policy(policy: &str) -> Vec<Finding> {
+        check_policy_with(policy, false)
+    }
+
+    /// Checks `policy` against `ARGUMENT`, with `--single-points` when
+    /// `single_points`.
+    fn check_policy_with(policy: &str, single_points: bool) -> Vec<Finding> {
         let mut map = SourceMap::new();
         let argument_id = map.add_file("a.inka".into(), ARGUMENT.to_owned());
         let tokens = Lexer::new(argument_id, ARGUMENT).lex().expect("lexes");
@@ -818,7 +1025,7 @@ accept * { require: role(power-lead, 2) }
         assert!(parse.errors.is_empty(), "{:?}", parse.errors);
         let phases = phases(&parse.policy).expect("the phases are declared well");
 
-        let found = check(&parse.policy, &parsed.blocks, &phases);
+        let found = check(&parse.policy, &parsed.blocks, &phases, single_points);
 
         let at = |span: Option<Span>| {
             let span = span.expect("every finding has a place");
@@ -841,6 +1048,16 @@ accept * { require: role(power-lead, 2) }
     /// Checks `PREAMBLE` and `rules`.
     fn check_rules(rules: &str) -> Vec<Finding> {
         check_policy(&format!("{PREAMBLE}{rules}"))
+    }
+
+    /// Checks `PREAMBLE` and `rules` with `--single-points`; the preamble's
+    /// chief, `dave`, is alone, so the warning on the rule on the policy is
+    /// left out.
+    fn check_rules_with(rules: &str) -> Vec<Finding> {
+        check_policy_with(&format!("{PREAMBLE}{rules}"), true)
+            .into_iter()
+            .filter(|found| found.at != "accept policy")
+            .collect()
     }
 
     fn error(message: &str, at: &str) -> Finding {
@@ -1454,6 +1671,237 @@ accept policy rule { require: forbidden }
 
         // Assert
         assert_eq!(found, []);
+    }
+
+    // ------------------------------------------- with --single-points
+
+    /// The warning of a rule on the policy that hangs on `member`.
+    fn hangs(heading: &str, member: &str, parts: &str) -> Finding {
+        warning(
+            &format!(
+                "the rule `{heading}` could not be met without `{member}`, so a later version \
+                 could change {parts} only with them"
+            ),
+            heading,
+        )
+    }
+
+    /// The warning of a rule on nodes or holds no set of reviewers can meet.
+    fn unmeetable(heading: &str, reasons: &str) -> Finding {
+        warning(
+            &format!("no set of reviewers can meet the rule `{heading}`: {reasons}"),
+            heading,
+        )
+    }
+
+    #[test]
+    fn a_part_that_hangs_on_one_person_is_warned_of_with_the_option_only() {
+        // Arrange
+        let policy = "role chief { dave }\naccept * { require: role(chief) }\n\
+                      accept policy { require: role(chief) }\n";
+
+        // Act
+        let without = check_policy(policy);
+        let with = check_policy_with(policy, true);
+
+        // Assert
+        assert_eq!(without, []);
+        assert_eq!(
+            with,
+            [hangs("accept policy", "dave", "any part of the policy")]
+        );
+    }
+
+    #[test]
+    fn a_part_two_people_can_each_accept_hangs_on_neither() {
+        // Arrange, Act
+        let found = check_policy_with(
+            "role chief { dave, erin }\naccept * { require: role(chief) }\n\
+             accept policy { require: role(chief) }\n",
+            true,
+        );
+
+        // Assert
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn a_role_without_its_name_member_falls_back_to_its_accounts() {
+        // Arrange, Act: without `dave`, one account is left, which is one
+        // reviewer; without the account, `dave` can still be more than one.
+        let found = check_policy_with(
+            "role chief { dave, id(github:1) }\nphases { draft }\ncurrent draft\n\
+             accept * { require: role(chief) }\naccept policy current { require: role(chief, 2) }\n",
+            true,
+        );
+
+        // Assert
+        assert_eq!(found, [hangs("accept policy current", "dave", "`current`")]);
+    }
+
+    #[test]
+    fn a_name_in_including_is_left_out_in_turn_too() {
+        // Arrange, Act: `phases` needs erin; `current` needs erin or a chief.
+        let found = check_policy_with(
+            "\
+role chief { dave, Erin }
+phases { draft }
+current draft
+accept * { require: role(chief) }
+accept policy phases { require: including(erin) }
+accept policy current { require: including(erin) or role(chief) }
+",
+            true,
+        );
+
+        // Assert: `Erin` and `erin` are one person, told apart as the counting
+        // tells names apart.
+        assert_eq!(found, [hangs("accept policy phases", "Erin", "`phases`")]);
+    }
+
+    #[test]
+    fn a_rule_that_is_an_error_is_not_warned_of_again() {
+        // Arrange, Act
+        let found = check_policy_with(
+            "role chief { dave }\naccept * { require: role(chief) }\n\
+             accept policy { require: role(chief) and forbidden }\n",
+            true,
+        );
+
+        // Assert
+        assert_eq!(
+            found,
+            [locks(
+                "accept policy",
+                "any part of the policy",
+                "`forbidden` is never met"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_rule_on_nodes_no_set_of_reviewers_can_meet_is_warned_of_with_the_option_only() {
+        // Arrange
+        let policy = "role board { }\naccept fiat * { require: role(board) }\n";
+
+        // Act
+        let without = check_policy(policy);
+        let with = check_policy_with(policy, true);
+
+        // Assert
+        assert_eq!(without, []);
+        assert_eq!(
+            with,
+            [unmeetable(
+                "accept fiat *",
+                "`role(board)` asks for role `board`, which has no member"
+            )]
+        );
+    }
+
+    #[test]
+    fn forbidden_on_a_rule_on_nodes_is_meant_and_not_warned_of() {
+        // Arrange, Act
+        let found = check_policy_with(
+            "\
+role board { }
+accept fiat * { require: forbidden }
+resolved * { require: forbidden and role(board) }
+",
+            true,
+        );
+
+        // Assert: only what stands in the way besides `forbidden`.
+        assert_eq!(
+            found,
+            [unmeetable(
+                "resolved *",
+                "`role(board)` asks for role `board`, which has no member"
+            )]
+        );
+    }
+
+    #[test]
+    fn the_filters_of_a_rule_on_nodes_are_read_at_current() {
+        // Arrange, Act
+        let found = check_rules_with(
+            "\
+accept fiat * { require: any(1) only: fresh(cdr) }
+accept bind * when phase >= cdr { require: any(1) only: fresh(cdr) }
+",
+        );
+
+        // Assert: the second rule does not apply in `pdr`.
+        assert_eq!(
+            found,
+            [unmeetable(
+                "accept fiat *",
+                "`fresh(cdr)` admits no record before phase `cdr`, and the policy is in `pdr`"
+            )]
+        );
+    }
+
+    #[test]
+    fn owner_node_needs_a_member_of_a_role_in_charge_of_a_tag_of_a_selected_node() {
+        // Arrange, Act: `power-lead` is in charge of `#power` and has members;
+        // `thermal-lead` is in charge of `#thermal` and has none.
+        let found = check_policy_with(
+            "\
+role power-lead for #power { alice }
+role thermal-lead for #thermal { }
+accept * #power { require: owner(node) }
+accept structure * { require: owner(node) }
+",
+            true,
+        );
+
+        // Assert
+        assert_eq!(
+            found,
+            [unmeetable(
+                "accept structure *",
+                "`owner(node)` asks for a member of a role in charge of a tag of a node the rule \
+                 selects, and there is none"
+            )]
+        );
+    }
+
+    #[test]
+    fn owner_hold_needs_a_member_of_any_role_in_charge_of_a_tag() {
+        // Arrange, Act: a hold's tags are known only when it is recorded.
+        let with_member = check_policy_with(
+            "role power-lead for #power { alice }\nrelease * { require: owner(hold) }\n",
+            true,
+        );
+        let without = check_policy_with(
+            "role power-lead for #power { }\nrelease * { require: owner(hold) }\n",
+            true,
+        );
+
+        // Assert
+        assert_eq!(with_member, []);
+        assert_eq!(
+            without,
+            [unmeetable(
+                "release *",
+                "`owner(hold)` asks for a member of a role in charge of a tag, and there is none"
+            )]
+        );
+    }
+
+    #[test]
+    fn a_rule_on_nodes_that_selects_no_node_is_not_read() {
+        // Arrange, Act
+        let found = check_policy_with(
+            "role board { }\naccept * #safety { require: role(board) }\n",
+            true,
+        );
+
+        // Assert: the tag is warned of; the requirement is not.
+        assert_eq!(
+            found,
+            [warning("no node carries the tag `#safety`", "#safety")]
+        );
     }
 
     // ------------------------------------------------------------ warnings

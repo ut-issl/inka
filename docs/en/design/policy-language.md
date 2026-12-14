@@ -388,8 +388,24 @@ before the version becomes formal.
 - A part of the policy whose `accept policy` rules cannot be met is an error: once such a version were formal, no
   later version could be. Every formal version having passed, there is always, by the text, a next version that
   could become formal.
-- With an option, the same evaluation with each named member left out in turn warns of parts that hang on one
-  person, and of node and hold requirements that no set of reviewers can meet other than by `forbidden`.
+  The error is at the heading of the rule, and names the parts it selects:
+  `` the rule `accept policy role chief` can never be met, so no later version of the policy could change role
+  `chief`: `role(chief)` asks for role `chief`, which has no member ``.
+- With `inka check --single-points`, the same evaluation is made with each named member left out in turn: each
+  member of a role, and each reviewer `including(...)` names, names told apart regardless of ASCII case as the
+  counting tells them apart. Without a member named by name, a role falls back to its other members, so it may be
+  left with its members named by `id(...)` alone. A rule on the policy that could then not be met is a warning at
+  its heading: `` the rule `accept policy role chief` could not be met without `dave`, so a later version could
+  change role `chief` only with them ``. A rule that cannot be met at all is the error above, and is not warned
+  of again.
+- With the same option, a rule on nodes or holds that no set of reviewers can meet other than by `forbidden` is a
+  warning: `forbidden` is read as met, since it says on purpose that a target cannot be accepted, and the warning
+  gives what stands in the way besides it, in the words of the error: `` no set of reviewers can meet the rule
+  `accept fiat *`: `role(board)` asks for role `board`, which has no member ``. A `hold` rule asks for no
+  reviewer, and a rule whose selector selects no node is warned of as such, so neither is read. Here
+  `owner(node)` can be met when some role in charge of a tag that a node the rule selects carries has a member,
+  and `owner(hold)` when some role in charge of any tag has a member, since the tags of a hold are known only
+  when it is recorded.
 - What the check cannot know is whether the people named are still there. That case is the restart.
 
 ## Canonical form

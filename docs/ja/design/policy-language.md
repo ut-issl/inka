@@ -379,8 +379,23 @@ hold * #safety {
 - `accept policy` 規則を満たしえないポリシーの部分はエラーである: そのような版がいったん正式になれば、
   それより後の版はどれも正式になれない。正式な版はどれもこの検査を通っているので、文面の上では、
   正式になりうる次の版が常にある。
-- オプションを付けると、名指しされたメンバーを 1 人ずつ除いて同じ評価を行い、1 人に依存している部分と、`forbidden`
-  による場合を除いてどのレビューする人の集合も満たせない、ノードと hold の要件を警告する。
+  エラーは規則の見出しの位置に出て、規則が選ぶ部分を挙げる:
+  `` the rule `accept policy role chief` can never be met, so no later version of the policy could change role
+  `chief`: `role(chief)` asks for role `chief`, which has no member ``。
+- `inka check --single-points` では、名指しされたメンバーを 1 人ずつ除いて同じ評価を行う。除くのは、ロールの
+  各メンバーと、`including(...)` が名指しする各レビューする人であり、名前は数え方と同じく ASCII の大文字と
+  小文字を区別せずに見分ける。名前で書いたメンバーを除くと、ロールは残りのメンバーに頼ることになり、`id(...)`
+  で書いたメンバーだけが残ることもある。そのとき満たせなくなるポリシーの規則は、見出しの位置の警告になる:
+  `` the rule `accept policy role chief` could not be met without `dave`, so a later version could change role
+  `chief` only with them ``。そもそも満たしえない規則は上のエラーであり、重ねて警告しない。
+- 同じオプションで、`forbidden` による場合を除いてどのレビューする人の集合も満たせない、ノードと hold の規則を
+  警告する: `forbidden` は対象を受け入れられないことを意図して述べるので満たされるものとして読み、警告は
+  それ以外に妨げになっているものを、エラーと同じ言葉で挙げる: `` no set of reviewers can meet the rule
+  `accept fiat *`: `role(board)` asks for role `board`, which has no member ``。`hold` 規則はレビューする人を
+  求めず、どのノードも選ばないセレクタはそのこと自体を警告するので、どちらも読まない。ここで `owner(node)` は、
+  規則が選ぶノードが持つタグを担当するロールのどれかにメンバーがいるとき満たしうる。`owner(hold)` は、
+  hold のタグは記録されたときにしかわからないので、いずれかのタグを担当するロールのどれかにメンバーがいるとき
+  満たしうる。
 - 検査が知りえないのは、名指しされた人がまだいるかどうかである。その場合がやり直しである。
 
 ## 正規形

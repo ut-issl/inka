@@ -272,6 +272,50 @@ fn a_policy_part_no_one_could_replace_fails_the_check_at_its_rule() {
         )));
 }
 
+#[test]
+fn single_points_warns_of_a_policy_part_that_hangs_on_one_person() {
+    // Arrange: `dave` is the one chief, and the chief accepts the policy.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "role chief { dave }\n\naccept * {\n    require: role(chief)\n}\n\n\
+         accept policy {\n    require: role(chief)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        two_blocks("supporters"),
+    )
+    .expect("write the argument");
+    let warning = "the rule `accept policy` could not be met without `dave`, so a later version \
+                   could change any part of the policy only with them";
+
+    // Act & Assert: without the option, nothing is said of it.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains("could not be met without").not());
+    // With it, a warning at the heading of the rule, and the check passes.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "--single-points", "."])
+        .assert()
+        .success()
+        .stderr(predicate::str::contains(warning))
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./project.inkapolicy:7:1",
+        )));
+}
+
 /// A project written to a temporary directory, not checked in: its argument
 /// is one `inka fmt --check` would list or `inka check` would warn about, and
 /// CI formats every tracked project. `format` of `None` leaves the key out.

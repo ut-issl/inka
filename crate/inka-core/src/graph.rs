@@ -769,6 +769,14 @@ fn reach(graph: &DiGraph<&Block<RenderedDescription>, EdgeKind>) -> Vec<Reached>
 /// argument is rejected here too.
 #[must_use]
 pub fn check(project: &Project) -> Diagnostics {
+    check_with(project, false)
+}
+
+/// [`check`], and with `single_points` (`inka check --single-points`) the
+/// warnings of policy parts that hang on one person and of rules no set of
+/// reviewers can meet.
+#[must_use]
+pub fn check_with(project: &Project, single_points: bool) -> Diagnostics {
     let Diagnostics {
         mut errors,
         warnings,
@@ -784,7 +792,12 @@ pub fn check(project: &Project) -> Diagnostics {
     // The policy of a project of format 3 is checked against the argument
     // it applies to.
     if let Some(policy) = &project.policy {
-        let found = crate::policy::check::check(policy, &project.blocks, &project.manifest.phases);
+        let found = crate::policy::check::check(
+            policy,
+            &project.blocks,
+            &project.manifest.phases,
+            single_points,
+        );
         errors.extend(found.errors);
         warnings.extend(found.warnings);
     }

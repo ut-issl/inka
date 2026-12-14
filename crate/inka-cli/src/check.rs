@@ -50,17 +50,24 @@ fn uncovered_line(place: &crate::review::Uncovered) -> String {
 /// loaded project fails only when the graph stage found errors, and a load
 /// failure is a failure by construction.
 ///
-/// `color` is forwarded to the renderer to colour anchored snippets; callers
-/// pass `false` when `out` is not a terminal.
+/// `single_points` (`--single-points`) adds the warnings of policy parts that
+/// hang on one person and of rules no set of reviewers can meet. `color` is
+/// forwarded to the renderer to colour anchored snippets; callers pass
+/// `false` when `out` is not a terminal.
 ///
 /// # Errors
 ///
 /// Propagates any I/O error from writing to `out`.
-pub fn run(project_dir: &Path, out: &mut impl Write, color: bool) -> io::Result<Outcome> {
+pub fn run(
+    project_dir: &Path,
+    single_points: bool,
+    out: &mut impl Write,
+    color: bool,
+) -> io::Result<Outcome> {
     let LoadOutcome { warnings, result } = load_project(project_dir);
     match result {
         Ok(project) => {
-            let findings = graph::check(&project);
+            let findings = graph::check_with(&project, single_points);
             // The record store is checked without reading a record: what a
             // project of format 2 keeps beside its records must be intact.
             let store = records::check(project_dir, project.format());
