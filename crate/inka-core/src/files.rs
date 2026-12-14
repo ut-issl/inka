@@ -23,6 +23,8 @@ use crate::counting::Reviewing;
 use crate::identity::{Device, Issuers};
 use crate::queue::QueueChoice;
 use crate::record::Timestamp;
+use crate::record::v2::Frontend;
+use crate::review::{self, StartStep};
 use crate::storage::InMemory;
 use crate::wire::{self, DecisionRequest, DecisionResponse, Page, Preview, PreviewRequest};
 
@@ -125,13 +127,118 @@ pub fn decide(
         issuers,
         device,
     );
-    let writes = storage
+    let writes = written_since(&storage, &before);
+    Ok(Decided { response, writes })
+}
+
+/// A hold the start of a session placed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StartedHold {
+    /// Whether it covers a place a hold does not reach; the registration of
+    /// a defeater of the source otherwise.
+    pub covering: bool,
+    /// The node it is on, as a record names it.
+    pub target: String,
+}
+
+/// Why the start of a session could not finish.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StartFailure {
+    /// The step that failed.
+    pub step: StartStep,
+    /// What is to be said of it.
+    pub message: String,
+}
+
+/// What the start of a session on [`Files`] gave: the holds it placed, in
+/// order, why it stopped when it did, and the files it wrote. What it wrote
+/// before a step failed stays written, and is in `writes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Started {
+    pub holds: Vec<StartedHold>,
+    pub failed: Option<StartFailure>,
+    /// Whether the start stopped after the registrations, which are to be
+    /// signed and written before it is made again for the rest: a session
+    /// under a certificate alone writes records the store reads back only
+    /// once the key has signed them.
+    pub more: bool,
+    /// Every file the start created or changed, by its path relative to the
+    /// project's directory; empty when nothing was written.
+    pub writes: Files,
+}
+
+/// What a session of `approver` does when it starts, on the project made of
+/// `files`, at `timestamp`: the holds [`review::start_session`] places on
+/// the defeaters that are not registered and the places a hold does not
+/// reach, with the files it wrote handed back. With `device`, the records
+/// are those of a session that signs, as [`decide`] writes them; when the
+/// device holds its certificate alone, a start that registered something
+/// stops there, says so in `more`, and is made again once those records are
+/// signed and written.
+///
+/// # Errors
+///
+/// Returns [`OutsidePath`] when a path of `files` does not name a file
+/// inside the project.
+pub fn start(
+    files: &Files,
+    approver: &str,
+    timestamp: &Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
+) -> Result<Started, OutsidePath> {
+    let storage = storage(files)?;
+    let before = storage.all();
+    let held = |written: &[review::StartRecord]| -> Vec<StartedHold> {
+        written
+            .iter()
+            .map(|started| StartedHold {
+                covering: started.covering,
+                target: started.record.target().to_string(),
+            })
+            .collect()
+    };
+    let pause = device.is_some_and(|device| !device.signs());
+    let (holds, failed) = match review::start_session_until(
+        &storage,
+        Path::new(ROOT),
+        approver,
+        device,
+        Frontend::Serve,
+        timestamp,
+        issuers,
+        pause,
+    ) {
+        Ok(written) => (held(&written), None),
+        Err(failed) => (
+            held(&failed.done),
+            Some(StartFailure {
+                step: failed.step,
+                message: failed.message,
+            }),
+        ),
+    };
+    let more = pause && failed.is_none() && holds.iter().any(|hold: &StartedHold| !hold.covering);
+    Ok(Started {
+        holds,
+        failed,
+        more,
+        writes: written_since(&storage, &before),
+    })
+}
+
+/// The files `storage` holds that differ from `before`, by their path
+/// relative to the project's directory.
+fn written_since(
+    storage: &InMemory,
+    before: &std::collections::BTreeMap<PathBuf, Vec<u8>>,
+) -> Files {
+    storage
         .all()
         .into_iter()
         .filter(|(path, content)| before.get(path) != Some(content))
         .filter_map(|(path, content)| Some((relative(&path)?, content)))
-        .collect();
-    Ok(Decided { response, writes })
+        .collect()
 }
 
 /// An [`InMemory`] storage holding `files` under [`ROOT`].

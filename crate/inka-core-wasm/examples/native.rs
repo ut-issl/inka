@@ -24,6 +24,15 @@
 //!   session under [`certificate`], whose records carry the key id and the
 //!   certificate and `-` for `sig`.
 //!
+//! - `<fixture>/start-e2e/started.json` and `writes/<path>`: the start of a
+//!   session of `e2e` at [`TIMESTAMP`], as [`inka_core::files::start`]
+//!   gives it, and `<fixture>/start-signed/…` the start of the session
+//!   under [`certificate`].
+//!
+//! Besides the fixtures of the repository, [`NEW_DEFEATER`] is written
+//! under `<out>/files/` and computed as the others: `format-2` with a
+//! defeater no record registers, so that a start places a hold.
+//!
 //! The Wasm build is handed the same files and the same requests, and must
 //! answer the same bytes. Nothing is checked in: both sides are computed
 //! from the fixtures on each run, so neither can drift from them unseen.
@@ -46,6 +55,10 @@ const FIXTURES: [&str; 5] = [
     "web/e2e/fixtures/format-2",
     "web/e2e/fixtures/hostile",
 ];
+
+/// The fixture made here: `format-2` with a defeater no record registers,
+/// written under `<out>/files/` by this name.
+const NEW_DEFEATER: &str = "format-2-new-defeater";
 
 /// The time every decision is recorded at.
 const TIMESTAMP: &str = "2026-12-15T09:00:00Z";
@@ -172,11 +185,59 @@ fn decide(files: &Files, request: &str, out: &Path, device: Option<&Device>) {
     }
 }
 
+fn start(files: &Files, out: &Path, device: Option<&Device>) {
+    let approver = if device.is_some() { SIGNER } else { REVIEWER };
+    let started = files::start(
+        files,
+        approver,
+        &TIMESTAMP.parse().expect("a timestamp"),
+        Issuers::shipped(),
+        device,
+    )
+    .expect("paths inside the project");
+    let said = json!({"holds": started.holds, "failed": started.failed, "more": started.more});
+    write(&out.join("started.json"), said.to_string().as_bytes());
+    for (path, content) in &started.writes {
+        write(&out.join("writes").join(path), content);
+    }
+}
+
+/// Writes [`NEW_DEFEATER`] under `out`, and returns its path from the root
+/// of the repository.
+fn new_defeater(out: &Path) -> String {
+    let dir = out.join("files").join(NEW_DEFEATER);
+    let mut files = files_of(&repository().join("web/e2e/fixtures/format-2"));
+    let argument = files
+        .get_mut("argument/review.inka")
+        .expect("the argument of format-2");
+    let text = String::from_utf8(argument.clone()).expect("UTF-8");
+    let more = text.replace("defeaters: doubt\n", "defeaters: doubt, worry\n")
+        + "\nfiat worry {\n    ```\n    The ground may not last.\n    ```\n}\n";
+    assert_ne!(more, text, "the root of format-2 has one defeater");
+    *argument = more.into_bytes();
+    for (path, content) in &files {
+        write(&dir.join(path), content);
+    }
+    let repository = fs::canonicalize(repository()).expect("the repository");
+    let dir = fs::canonicalize(&dir).expect("written");
+    dir.strip_prefix(&repository)
+        .expect("written inside the repository")
+        .components()
+        .map(|part| part.as_os_str().to_str().expect("a UTF-8 name"))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 fn main() {
     let out = PathBuf::from(std::env::args().nth(1).expect("the directory to write to"));
-    for fixture in FIXTURES {
-        let files = files_of(&repository().join(fixture));
-        let name = Path::new(fixture)
+    let made = new_defeater(&out);
+    let fixtures = FIXTURES
+        .iter()
+        .map(|fixture| (*fixture).to_owned())
+        .chain([made]);
+    for fixture in fixtures {
+        let files = files_of(&repository().join(&fixture));
+        let name = Path::new(&fixture)
             .file_name()
             .expect("a name")
             .to_str()
@@ -234,6 +295,8 @@ fn main() {
             &fs::read(dir.join("page-e2e.json")).expect("the page was written"),
         )
         .expect("JSON");
+        start(&files, &dir.join("start-e2e"), None);
+        start(&files, &dir.join("start-signed"), Some(&certified));
         if let Some(request) = acceptance_of(&page) {
             decide(
                 &files,

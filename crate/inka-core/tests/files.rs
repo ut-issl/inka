@@ -11,7 +11,9 @@ use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider};
 use inka_core::queue::QueueChoice;
 use inka_core::record::Timestamp;
-use inka_core::record::v2::Record;
+use inka_core::record::v2::{Frontend, Record};
+use inka_core::review;
+use inka_core::storage::WorkingTree;
 use inka_core::wire::{self, DecisionRequest, DecisionResponse};
 use serde_json::{Value, json};
 
@@ -461,4 +463,174 @@ fn a_path_outside_the_project_is_refused() {
 
     assert!(files::page(&files, None, Issuers::shipped(), &QueueChoice::default()).is_err());
     assert!(files::decide(&files, "e2e", request, stamp(), Issuers::shipped(), None).is_err());
+}
+
+/// A copy of the fixture of the Web UI's end-to-end tests `name`, in a
+/// directory of its own.
+fn copy_of_e2e(name: &str) -> tempfile::TempDir {
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../web/e2e/fixtures")
+        .join(name);
+    let dir = tempfile::tempdir().expect("a temp dir");
+    for (path, content) in files_of(&source) {
+        let target = dir.path().join(path);
+        fs::create_dir_all(target.parent().expect("a parent")).expect("the parent is made");
+        fs::write(target, content).expect("the file is written");
+    }
+    dir
+}
+
+/// A copy of the fixture `format-2` of the Web UI's end-to-end tests with a
+/// second defeater on its root, which no record registers.
+fn format_2_with_a_new_defeater() -> tempfile::TempDir {
+    let dir = copy_of_e2e("format-2");
+    let file = dir.path().join("argument/review.inka");
+    let text = fs::read_to_string(&file).expect("the argument reads");
+    let more = text.replace("defeaters: doubt\n", "defeaters: doubt, worry\n")
+        + "\nfiat worry {\n    ```\n    The ground may not last.\n    ```\n}\n";
+    assert_ne!(more, text);
+    fs::write(&file, more).expect("the argument is written");
+    dir
+}
+
+/// Every file of `dir` that differs from `before`, by path, but the lock
+/// file a write on the disk leaves.
+fn changed_on_disk(dir: &Path, before: &Files) -> Files {
+    files_of(dir)
+        .into_iter()
+        .filter(|(path, content)| path != ".inka.lock" && before.get(path) != Some(content))
+        .collect()
+}
+
+#[test]
+fn the_start_of_a_session_on_the_files_writes_what_it_writes_on_the_disk() {
+    let mut placed = 0;
+    for dir in [copy_of("review-loop"), format_2_with_a_new_defeater()] {
+        // Arrange
+        let files = files_of(dir.path());
+
+        // Act
+        let started = files::start(&files, "e2e", &stamp(), Issuers::shipped(), None)
+            .expect("paths inside the project");
+        let on_disk = review::start_session(
+            &WorkingTree::new(dir.path()),
+            dir.path(),
+            "e2e",
+            None,
+            Frontend::Serve,
+            &stamp(),
+            Issuers::shipped(),
+        )
+        .expect("the session starts on the disk");
+
+        // Assert: the same holds, and the same bytes written.
+        assert_eq!(started.failed, None);
+        assert_eq!(started.holds.len(), on_disk.len());
+        for (hold, record) in started.holds.iter().zip(&on_disk) {
+            assert_eq!(hold.covering, record.covering);
+            assert_eq!(hold.target, record.record.target().to_string());
+        }
+        assert_eq!(started.writes, changed_on_disk(dir.path(), &files));
+        placed += started.holds.len();
+
+        // A second start on what was written places nothing.
+        let mut after = files.clone();
+        after.extend(started.writes);
+        let again = files::start(&after, "e2e", &stamp(), Issuers::shipped(), None)
+            .expect("paths inside the project");
+        assert!(
+            again.holds.is_empty() && again.writes.is_empty(),
+            "{again:?}"
+        );
+    }
+    assert!(placed > 0, "a fixture has a defeater to register");
+}
+
+#[test]
+fn a_start_under_a_certificate_alone_signed_by_the_key_is_what_the_device_writes() {
+    // Arrange
+    let device = iwata_s_device();
+    let certified = Device::certified(
+        device.certificate().clone(),
+        Issuers::shipped(),
+        1_797_292_800,
+    )
+    .expect("the certificate holds");
+    let dir = format_2_with_a_new_defeater();
+    let files = files_of(dir.path());
+
+    // Act
+    let started = files::start(
+        &files,
+        "iwata",
+        &stamp(),
+        Issuers::shipped(),
+        Some(&certified),
+    )
+    .expect("paths inside the project");
+    review::start_session(
+        &WorkingTree::new(dir.path()),
+        dir.path(),
+        "iwata",
+        Some(&device),
+        Frontend::Serve,
+        &stamp(),
+        Issuers::shipped(),
+    )
+    .expect("the session starts on the disk");
+
+    // Assert: the start stops after the registrations, whose records the
+    // key has yet to sign; each line, signed by the key, is the line the
+    // device wrote.
+    assert_ne!(started.holds, []);
+    assert_eq!(started.failed, None);
+    assert!(started.more, "the start is to be made again once signed");
+    let on_disk = changed_on_disk(dir.path(), &files);
+    assert_eq!(
+        started.writes.keys().collect::<Vec<_>>(),
+        on_disk.keys().collect::<Vec<_>>()
+    );
+    for (path, written) in &started.writes {
+        if !path.starts_with("records/") || path.starts_with("records/views/") {
+            assert_eq!(written, &on_disk[path], "{path}");
+            continue;
+        }
+        let signed: Vec<String> = std::str::from_utf8(written)
+            .expect("UTF-8")
+            .lines()
+            .map(|line| {
+                let record = Record::from_line(line).expect("a record");
+                if record
+                    .signature()
+                    .is_some_and(|signature| signature.sig == inka_core::identity::UNSIGNED_SIG)
+                {
+                    serde_json::to_string(&device.sign(record.fields()).expect("the key signs"))
+                        .expect("a record serializes")
+                } else {
+                    line.to_owned()
+                }
+            })
+            .collect();
+        let expected: Vec<&str> = std::str::from_utf8(&on_disk[path])
+            .expect("UTF-8")
+            .lines()
+            .collect();
+        assert_eq!(signed, expected, "{path}");
+    }
+
+    // Made again on what was written, signed, the start has nothing left.
+    let mut after = files.clone();
+    after.extend(on_disk);
+    let again = files::start(
+        &after,
+        "iwata",
+        &stamp(),
+        Issuers::shipped(),
+        Some(&certified),
+    )
+    .expect("paths inside the project");
+    assert_eq!(again.failed, None);
+    assert_eq!(again.holds, []);
+    assert!(!again.more);
+    assert_eq!(again.writes, Files::new());
 }

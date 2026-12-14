@@ -7,7 +7,7 @@ published.
 ## API
 
 ```ts
-import init, { page, preview, decide } from "./pkg/inka_core_wasm.js";
+import init, { page, preview, decide, start } from "./pkg/inka_core_wasm.js";
 
 await init(); // or initSync({ module: bytes }) where the bytes are at hand, as in Node
 
@@ -20,6 +20,9 @@ const decided = decide(files, "alice", requestJson, "2026-12-15T09:00:00Z");
 decided.response; // the JSON of the answer
 decided.writes; // Map of the files the decision created or changed, with their whole new content
 decide(files, "iwata", requestJson, "2026-12-15T09:00:00Z", certificateLine); // records for the key to sign
+const started = start(files, "alice", "2026-12-15T09:00:00Z"); // what a session does when it starts
+started.started; // the JSON of the holds placed on unregistered defeaters and uncovered places, and why it stopped
+started.writes; // Map of the files the start created or changed
 ```
 
 - A path is relative to the project's directory and written with `/`. A path that leaves the project is refused.
@@ -49,9 +52,10 @@ The vitest suites (`tests/`):
 
 - `native.test.ts`: before the run, the native build (`examples/native.rs`) writes what it computes from the fixtures
   — the pages for no reviewer, for `e2e`, for a session signing under a test certificate and for `e2e` with a chosen
-  queue; a preview; and a decision that is recorded or refused, the same decision of the signing session, and one on
-  an outdated hash — into `tests/native/`. The Wasm build is handed the same files and requests and must answer the
-  same bytes.
+  queue; a preview; the start of a session, unsigned and signing; and a decision that is recorded or refused, the same
+  decision of the signing session, and one on an outdated hash — into `tests/native/`. Beside the fixtures it makes
+  `format-2-new-defeater`, `format-2` with a defeater no record registers, so that a start places a hold. The Wasm
+  build is handed the same files and requests and must answer the same bytes.
 - `golden.test.ts`: every vector of `tests/golden/hash/v2` and `tests/golden/record/v2` replays under the Wasm build,
   through the replays the native build runs too (`inka_core::golden`).
 - `api.test.ts`: what is refused.

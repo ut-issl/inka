@@ -38,6 +38,17 @@ export interface Decided {
     response: string;
     writes: Map<string, Uint8Array>;
 }
+
+/**
+ * What the start of a session gave: what it placed, as JSON text with
+ * `holds` (each `{covering, target}`), `failed` (`{step, message}` or
+ * `null`) and `more` (whether to start again once what was written is signed
+ * and written), and the files it created or changed, by path.
+ */
+export interface Started {
+    started: string;
+    writes: Map<string, Uint8Array>;
+}
 "#;
 
 #[wasm_bindgen]
@@ -45,6 +56,10 @@ extern "C" {
     /// The `Decided` the TypeScript section declares.
     #[wasm_bindgen(typescript_type = "Decided")]
     pub type DecidedJs;
+
+    /// The `Started` the TypeScript section declares.
+    #[wasm_bindgen(typescript_type = "Started")]
+    pub type StartedJs;
 
     /// A `Map` of a project's files.
     #[wasm_bindgen(typescript_type = "Map<string, Uint8Array>")]
@@ -239,17 +254,77 @@ pub fn decide(
     .map_err(|outside| error(&outside.to_string()))?;
     let response =
         serde_json::to_string(&decided.response).map_err(|failure| error(&failure.to_string()))?;
+    let answer = js_sys::Object::new();
+    js_sys::Reflect::set(&answer, &"response".into(), &response.into())?;
+    js_sys::Reflect::set(&answer, &"writes".into(), &writes_of(decided.writes))?;
+    Ok(answer.unchecked_into())
+}
+
+/// What a session of `approver` does when it starts, on the project made of
+/// `files`, at `timestamp`, an RFC 3339 UTC instant: the hold it places on
+/// each defeater of the source that is not registered and on each place a
+/// hold does not reach. The answer is the JSON text of what was placed —
+/// `holds`, each with `covering` and `target`; `failed`, the step and the
+/// message when the start could not finish; and `more`, set when a session
+/// under `certificate` registered something and is to start again once
+/// those records are signed and written — with the files written.
+/// Records are written as [`decide`] writes them, with or without
+/// `certificate`.
+///
+/// # Errors
+///
+/// Throws a `TypeError` when `files` is not a `Map` of paths to
+/// `Uint8Array`s, and an `Error` when a path does not name a file inside
+/// the project, `timestamp` is not an instant in the stored spelling, or the
+/// certificate does not hold at it.
+#[wasm_bindgen]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen takes an optional string argument as an owned `Option<String>`"
+)]
+pub fn start(
+    files: &FilesJs,
+    approver: &str,
+    timestamp: &str,
+    certificate: Option<String>,
+) -> Result<StartedJs, JsValue> {
+    let files = files_of(files)?;
+    let stamp: Timestamp = timestamp
+        .parse()
+        .map_err(|invalid: inka_core::record::InvalidTimestamp| error(&invalid.to_string()))?;
+    let device = match certificate.as_deref() {
+        None => None,
+        Some(certificate) => Some(device_of(certificate, timestamp)?),
+    };
+    let started = files::start(
+        &files,
+        approver,
+        &stamp,
+        Issuers::shipped(),
+        device.as_ref(),
+    )
+    .map_err(|outside| error(&outside.to_string()))?;
+    let said = serde_json::json!({
+        "holds": started.holds,
+        "failed": started.failed,
+        "more": started.more,
+    });
+    let answer = js_sys::Object::new();
+    js_sys::Reflect::set(&answer, &"started".into(), &said.to_string().into())?;
+    js_sys::Reflect::set(&answer, &"writes".into(), &writes_of(started.writes))?;
+    Ok(answer.unchecked_into())
+}
+
+/// The files written, as a `Map` from path to bytes.
+fn writes_of(written: Files) -> js_sys::Map {
     let writes = js_sys::Map::new();
-    for (path, content) in decided.writes {
+    for (path, content) in written {
         writes.set(
             &JsValue::from_str(&path),
             &js_sys::Uint8Array::from(content.as_slice()),
         );
     }
-    let answer = js_sys::Object::new();
-    js_sys::Reflect::set(&answer, &"response".into(), &response.into())?;
-    js_sys::Reflect::set(&answer, &"writes".into(), &writes)?;
-    Ok(answer.unchecked_into())
+    writes
 }
 
 /// The device holding `certificate` alone, held valid at `timestamp`.
