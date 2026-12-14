@@ -300,6 +300,7 @@ impl Client {
                 .get(url)
                 .header("Accept", "application/json")
                 .call(),
+            MAX_ANSWER_BYTES,
         )
     }
 
