@@ -32,6 +32,7 @@ use crate::identity::{Device, Issuers};
 use crate::judge::Judge;
 use crate::lines::LineDifference;
 use crate::local::LocalContent;
+use crate::queue::QueueChoice;
 use crate::record::Timestamp;
 use crate::record::v2::{Frontend, Label, RecordId};
 use crate::recording::Refusal;
@@ -108,6 +109,37 @@ pub struct Snapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub project: Option<String>,
+    /// How the queue on this page was narrowed and ordered, when the
+    /// request chose anything (`queue::QueueChoice`): `queue` and, under a
+    /// filter by tag or namespace, `order` are then arranged by it, and
+    /// this says what was chosen and how large the whole queue is. `None`,
+    /// and left out of the JSON, for the default choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub listing: Option<Listing>,
+}
+
+/// What a request chose for the queue of its page, and the size of the
+/// whole queue, which a front end says while a filter is active.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
+pub struct Listing {
+    /// The review states chosen, as a request spells them
+    /// (`not-accepted`, `changed`, `accepted-by-others`, `on-hold`,
+    /// `blocked`).
+    pub states: Vec<String>,
+    /// The tags chosen, without `#`.
+    pub tags: Vec<String>,
+    /// The namespaces chosen; `""` is the root.
+    pub namespaces: Vec<String>,
+    /// The order chosen: `leaves-up`, `roots-down`, `file` or `id`.
+    pub order: String,
+    /// Whether any filter is active. The order alone is not one.
+    pub filters: bool,
+    /// How many targets the whole queue lists, the blocked among them.
+    pub whole_targets: u32,
+    /// How many targets a walk of the whole queue visits.
+    pub whole_walk: u32,
 }
 
 /// The phases a new defeater's `until:` may name, as `inka review` offers
@@ -222,8 +254,10 @@ pub struct OwnJudgement {
 pub struct NodeData {
     pub id: String,
     pub mode: Mode,
-    /// Until namespace resolution lands, the stem of the node's argument file.
+    /// The namespace of the node (`power::eps`), or empty at the root.
     pub namespace: String,
+    /// The node's argument file, relative to `argument/` (`power/eps/wheels.inka`).
+    pub file: String,
     /// Tags without their leading `#`, in declaration order.
     pub tags: Vec<String>,
     /// Whether the node is one of [`Snapshot::roots`].
@@ -857,7 +891,7 @@ pub fn decide_with<S: Storage>(
         Operation::Raise(raise) => Some(raise.clone()),
         _ => None,
     };
-    let raised = raising.as_ref().map(|raise| raise.id.clone());
+    let raised = raising.as_ref().map(crate::recording::Raise::raised_id);
     let Ok(argument) = load_argument_with(project_dir, storage) else {
         return refused("the project does not check; nothing can be decided on it".to_owned());
     };
@@ -1064,6 +1098,20 @@ pub fn page(project_dir: &Path, reviewer: Option<&str>, issuers: &Issuers) -> Pa
 /// what it records sees its own signed judgements as its own.
 #[must_use]
 pub fn page_for(project_dir: &Path, reviewer: Option<Reviewing<'_>>, issuers: &Issuers) -> Page {
+    page_chosen(project_dir, reviewer, issuers, &QueueChoice::default())
+}
+
+/// [`page_for`] with the queue narrowed and ordered as `choice` says: the
+/// page of a request that chose filters or an order. The verdict, the
+/// statuses and every count but the queue's are those of the whole
+/// argument, whatever the choice.
+#[must_use]
+pub fn page_chosen(
+    project_dir: &Path,
+    reviewer: Option<Reviewing<'_>>,
+    issuers: &Issuers,
+    choice: &QueueChoice,
+) -> Page {
     let argument = match load_argument(project_dir) {
         Ok(argument) => argument,
         Err(Rejected {
@@ -1078,9 +1126,50 @@ pub fn page_for(project_dir: &Path, reviewer: Option<Reviewing<'_>>, issuers: &I
     };
     let store = records::store_dir(project_dir, argument.view.format);
     match review::page_for(&argument, &store, &DiskText, reviewer, issuers) {
-        Ok(page) => Page::Argument(page.snapshot),
+        Ok(mut page) => {
+            if *choice != QueueChoice::default() {
+                arrange(&mut page.snapshot, &argument.view, &page.queue, choice);
+            }
+            Page::Argument(page.snapshot)
+        }
         Err(error) => rejected(&argument, &error.to_string()),
     }
+}
+
+/// Narrows and orders the queue of `snapshot` as `choice` says, from the
+/// whole `queue` of `view`, and says so in [`Snapshot::listing`]. A filter by
+/// tag or namespace narrows the list of every node too; one by state does
+/// not, since a node that is not queued has no state of the queue.
+pub fn arrange(
+    snapshot: &mut Snapshot,
+    view: &ArgumentView,
+    queue: &ReviewQueue,
+    choice: &QueueChoice,
+) {
+    let whole_walk = queue
+        .items
+        .iter()
+        .filter(|item| item.state.takes_decision())
+        .count();
+    snapshot.queue = queue_data(&choice.arrange(view, queue));
+    if !(choice.tags.is_empty() && choice.namespaces.is_empty()) {
+        snapshot
+            .order
+            .retain(|id| view.node(id).is_some_and(|node| choice.admits_node(node)));
+    }
+    snapshot.listing = Some(Listing {
+        states: choice
+            .states
+            .iter()
+            .map(|state| state.name().to_owned())
+            .collect(),
+        tags: choice.tags.clone(),
+        namespaces: choice.namespaces.clone(),
+        order: choice.order.name().to_owned(),
+        filters: choice.filters(),
+        whole_targets: count(queue.items.len() + queue.blocked.len()),
+        whole_walk: count(whole_walk),
+    });
 }
 
 /// The rejection of a project that loaded but cannot be evaluated: the one
@@ -1166,6 +1255,7 @@ pub(crate) fn snapshot(
                 id: node.id.clone(),
                 mode: node.mode,
                 namespace: node.namespace.clone(),
+                file: node.file.clone(),
                 tags: node.tags.clone(),
                 root: roots.contains(node.id.as_str()),
                 parents: relations.parents[index]
@@ -1225,6 +1315,7 @@ pub(crate) fn snapshot(
         warnings: warning_findings(source_map, warnings),
         deadlines: Deadlines::of(&argument.manifest.phases),
         project: None,
+        listing: None,
     }
 }
 

@@ -4,11 +4,11 @@ This document describes how to cut an inka release ([日本語](RELEASING.ja.md)
 
 ## Versioning
 
-- Every package in the repository carries one version: the Cargo workspace (all crates), the Python projects
-  (`pyproject.toml` and `crate/inka-evidence-py`), and the npm packages (`web`, `editors/vscode`, and
-  `crate/inka-evidence-wasm`). `Cargo.toml`'s `[workspace.package]` version is the reference, and the
-  `[workspace.dependencies]` entries that point at a workspace member by `path` carry it as their version requirement,
-  because `cargo publish` replaces the path with that requirement.
+- Every package in the repository carries one version: the Cargo workspace (all crates), the issuer's Cargo workspace
+  (`issuer/`, which is not published), the Python projects (`pyproject.toml` and `crate/inka-evidence-py`), and the
+  npm packages (`web`, `editors/vscode`, and `crate/inka-evidence-wasm`). `Cargo.toml`'s `[workspace.package]`
+  version is the reference, and the `[workspace.dependencies]` entries that point at a workspace member by `path` carry
+  it as their version requirement, because `cargo publish` replaces the path with that requirement.
 - Versions follow [Semantic Versioning](https://semver.org) as plain `MAJOR.MINOR.PATCH`, without pre-release or build
   suffixes. While the major version is `0`, a release that breaks compatibility bumps the minor version, and any other
   release bumps the patch version.
@@ -80,6 +80,12 @@ while the rest of the release goes through; see [Fixing a release](#fixing-a-rel
 6. **Open VSX.** Sign in to [open-vsx.org](https://open-vsx.org) with GitHub and create the namespace `inka-project`, claiming
    its ownership through the [publisher agreement](https://github.com/EclipseFdn/open-vsx.org/wiki/Namespace-Access).
    Then create an access token and store it as the secret `OVSX_PAT` of the `open-vsx` environment.
+7. **The issuer.** Those who can release inka also run the issuer, which certifies device keys. Its one-time setup —
+   the Cloudflare account and D1 database, the API token, the `issuer` environment, the issuer keys and the GitHub
+   login app with device flow — is in [the issuer's design](docs/en/design/issuer.md#setting-up). A release does not
+   deploy the issuer. When a release ships a new issuer key in `crate/inka-core/issuer-keys`, say so in the release
+   notes: the issuer signs with that key only once it is promoted after the release
+   ([Replacing the issuer key](docs/en/design/issuer.md#replacing-the-issuer-key)).
 
 ## Release procedure
 

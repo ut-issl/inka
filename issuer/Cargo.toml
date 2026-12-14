@@ -1,0 +1,42 @@
+# The issuer (#437): a Cloudflare Worker that issues OpenSSH certificates for
+# device keys. Its own workspace, apart from the one at the repository root:
+# the Worker builds only for wasm32-unknown-unknown and brings workers-rs and
+# its wasm-bindgen with it, and none of it ships in inka. See
+# `docs/en/design/issuer.md`.
+[workspace]
+resolver = "3"
+members = ["core", "worker"]
+
+[workspace.package]
+version = "0.0.12"
+edition = "2024"
+rust-version = "1.96"
+repository = "https://github.com/ut-issl/inka"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+hmac = "0.13"
+# What verifies the certificates the issuer issues, for the tests.
+inka-core = { path = "../crate/inka-core", version = "0.0.12" }
+inka-issuer = { path = "core", version = "0.0.12" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+# The version inka-core verifies with, so what is issued and what is
+# verified cannot drift apart; a test of this workspace verifies an issued
+# certificate with inka-core itself.
+ssh-key = { version = "0.7", default-features = false, features = ["alloc", "ed25519"] }
+thiserror = "2"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1

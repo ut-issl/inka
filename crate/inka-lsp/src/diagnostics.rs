@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use inka_core::evidence::EvidenceError;
 use inka_core::graph;
-use inka_core::project::{LoadError, load_project_with};
+use inka_core::policy;
+use inka_core::project::{LoadError, load_project_with, policy_files};
 use inka_core::source::{DiagnosticRef, SourceMap, Span};
 use inka_core::storage::ReadText;
 use inka_core::values::ValuesError;
@@ -63,7 +64,7 @@ pub fn analyze(root: &Path, reader: &dyn ReadText) -> HashMap<PathBuf, Vec<Diagn
             }
         }
         Err(error) => {
-            let path = anchor_of(&error).unwrap_or(manifest);
+            let path = anchor_of(&error).unwrap_or(manifest.clone());
             found.entry(path).or_default().push(diagnostic(
                 Range::default(),
                 DiagnosticSeverity::ERROR,
@@ -71,7 +72,60 @@ pub fn analyze(root: &Path, reader: &dyn ReadText) -> HashMap<PathBuf, Vec<Diagn
             ));
         }
     }
+    policy_syntax(root, reader, &manifest, &mut found);
     found
+}
+
+/// The syntax errors of each policy file in the project root, at their
+/// positions. No project reads its policy yet, so these are the only findings
+/// on a policy file, and a broken argument does not hide them.
+fn policy_syntax(
+    root: &Path,
+    reader: &dyn ReadText,
+    manifest: &Path,
+    found: &mut HashMap<PathBuf, Vec<Diagnostic>>,
+) {
+    let paths = match policy_files(root, reader) {
+        Ok(paths) => paths,
+        Err(error) => {
+            let path = anchor_of(&error).unwrap_or(manifest.to_path_buf());
+            found.entry(path).or_default().push(diagnostic(
+                Range::default(),
+                DiagnosticSeverity::ERROR,
+                &error.to_string(),
+            ));
+            return;
+        }
+    };
+    for path in paths {
+        let text = match reader.read_text(&path) {
+            Ok(text) => text,
+            Err(error) => {
+                found.entry(path).or_default().push(diagnostic(
+                    Range::default(),
+                    DiagnosticSeverity::ERROR,
+                    &error.to_string(),
+                ));
+                continue;
+            }
+        };
+        let mut source_map = SourceMap::new();
+        let file_id = source_map.add_file(path, text);
+        let text = &source_map
+            .file(file_id)
+            .expect("the file was just added")
+            .text;
+        for error in policy::parse(file_id, text).errors {
+            push(
+                found,
+                &source_map,
+                manifest,
+                error.span,
+                DiagnosticSeverity::ERROR,
+                &error.message,
+            );
+        }
+    }
 }
 
 /// Appends one finding under the file its span resolves to, or under the
@@ -109,6 +163,7 @@ fn diagnostic(range: Range, severity: DiagnosticSeverity, message: &str) -> Diag
 fn anchor_of(error: &LoadError) -> Option<PathBuf> {
     match error {
         LoadError::Read { path, .. }
+        | LoadError::AliasedArgumentFile { path }
         | LoadError::Manifest { path, .. }
         | LoadError::Version { path, .. } => Some(path.clone()),
         LoadError::Values(values) => Some(match values {
@@ -151,6 +206,82 @@ mod tests {
             std::fs::write(temp.path().join(relative), text).expect("argument file");
         }
         temp
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn two_argument_files_that_lead_to_one_file_are_an_error_on_the_second() {
+        // Arrange: `one/a.inka` and `two/a.inka` both lead to `shared.inka`.
+        let temp = project_with(&[("argument/root.inka", "fiat r {\n  ```\n  ok\n  ```\n}\n")]);
+        let shared = temp.path().join("shared.inka");
+        std::fs::write(&shared, "fiat a {\n  ```\n  ok\n  ```\n}\n").expect("shared file");
+        let argument = temp.path().join("argument");
+        for namespace in ["one", "two"] {
+            std::fs::create_dir_all(argument.join(namespace)).expect("a directory");
+            std::os::unix::fs::symlink(&shared, argument.join(namespace).join("a.inka"))
+                .expect("a link");
+        }
+
+        // Act: through the reader the server analyzes with.
+        let found = analyze(temp.path(), &crate::state::Overlays::default());
+
+        // Assert: one error, on the second file in the sorted walk, and none
+        // on the manifest.
+        let second = argument.join("two").join("a.inka");
+        assert_eq!(found.len(), 1, "{found:?}");
+        let diagnostics = found.get(&second).expect("a finding on two/a.inka");
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert!(
+            diagnostics[0]
+                .message
+                .contains("an argument file is reached twice through a link"),
+            "{}",
+            diagnostics[0].message
+        );
+    }
+
+    #[test]
+    fn a_policy_syntax_error_is_reported_beside_an_argument_that_does_not_load() {
+        // Arrange: an argument file with a syntax error, and a broken policy.
+        let temp = project_with(&[("argument/a.inka", "fiat {\n")]);
+        let policy = temp.path().join("project.inkapolicy");
+        std::fs::write(&policy, "accept * {\n    require: any(\n}\n").expect("policy");
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert: an error on each file.
+        let argument = temp.path().join("argument/a.inka");
+        assert!(
+            found.get(&argument).is_some_and(|found| !found.is_empty()),
+            "{found:?}"
+        );
+        let errors = found.get(&policy).expect("a finding on the policy");
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].severity, Some(DiagnosticSeverity::ERROR));
+        assert_eq!(errors[0].range.start.line, 2);
+    }
+
+    #[test]
+    fn a_policy_that_cannot_be_read_does_not_hide_the_next_one() {
+        // Arrange: `a.inkapolicy` is not UTF-8; `b.inkapolicy` is broken.
+        let temp = project_with(&[(
+            "argument/a.inka",
+            "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n",
+        )]);
+        let unreadable = temp.path().join("a.inkapolicy");
+        std::fs::write(&unreadable, [0xff, 0xfe]).expect("non-UTF-8 policy");
+        let broken = temp.path().join("b.inkapolicy");
+        std::fs::write(&broken, "role chief {\n").expect("broken policy");
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert: the read error on the first, the syntax error on the second.
+        let read = found.get(&unreadable).expect("a finding on a.inkapolicy");
+        assert!(read[0].message.contains("UTF-8"), "{}", read[0].message);
+        assert_eq!(found.get(&broken).map(Vec::len), Some(1), "{found:?}");
     }
 
     #[test]

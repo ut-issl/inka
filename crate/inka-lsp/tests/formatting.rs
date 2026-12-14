@@ -220,3 +220,31 @@ fn the_edit_range_counts_lone_cr_and_crlf_as_line_breaks() {
         client.shutdown();
     }
 }
+
+#[test]
+fn a_policy_file_in_the_project_root_is_formatted_as_inka_fmt_lays_it_out() {
+    // Arrange: the file on disk is unformatted in another way than the buffer.
+    let (temp, _argument) = scenario_project();
+    let policy = temp.path().join("project.inkapolicy");
+    std::fs::write(&policy, "role lead {bob}\n").expect("write the policy");
+    let uri = uri_of(&policy);
+    let client = Client::start();
+    client.open(
+        &uri,
+        "role   lead {bob,alice}\naccept * { require: role(lead) }\n",
+    );
+
+    // Act
+    let result = format_request(&client, 2, &uri);
+
+    // Assert
+    assert_eq!(
+        edits(result),
+        [TextEdit {
+            range: Range::new(Position::new(0, 0), Position::new(2, 0)),
+            new_text: "role lead { bob, alice }\n\naccept * {\n    require: role(lead)\n}\n"
+                .to_owned(),
+        }]
+    );
+    client.shutdown();
+}

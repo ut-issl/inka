@@ -3,8 +3,8 @@
 //! The key is `device_ed25519`, an OpenSSH private key without a
 //! passphrase, and its certificate is `device_ed25519-cert.pub`, an OpenSSH
 //! certificate line, both in inka's configuration directory
-//! ([`config_dir`]). `inka auth` puts them there; this module only reads
-//! them.
+//! ([`config_dir`]). `inka auth` puts them there, and renews the
+//! certificate (`crate::auth`); this module only reads them.
 //!
 //! A session that has a valid certificate signs every record it writes, as
 //! the certificate's reviewer. One that has a certificate it cannot use is
@@ -123,7 +123,7 @@ pub fn find(dir: &Path, issuers: &Issuers, now: u64) -> Found {
 /// can read or change it, as ssh refuses such a key; `None` when only its
 /// owner can, or when that cannot be told. Windows is not checked.
 #[cfg(unix)]
-fn exposed(path: &Path) -> Option<String> {
+pub(crate) fn exposed(path: &Path) -> Option<String> {
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(path).ok()?.permissions().mode();
     (mode & 0o077 != 0).then(|| {
@@ -135,7 +135,7 @@ fn exposed(path: &Path) -> Option<String> {
 }
 
 #[cfg(not(unix))]
-fn exposed(_path: &Path) -> Option<String> {
+pub(crate) fn exposed(_path: &Path) -> Option<String> {
     None
 }
 

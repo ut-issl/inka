@@ -177,6 +177,7 @@ mod tests {
             id: id.to_owned(),
             mode,
             namespace: "test".to_owned(),
+            file: String::new(),
             description: format!("{id} holds"),
             tags: Vec::new(),
             evidence: None,
@@ -204,6 +205,7 @@ mod tests {
             edges,
             roots: Vec::new(),
             format: crate::manifest::Format::V2,
+            declared_at: std::collections::BTreeMap::new(),
         }
     }
 

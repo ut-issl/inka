@@ -1,0 +1,330 @@
+# Make the issuer's secrets and put them into its Worker. See
+# docs/en/design/issuer.md, "The keys" and "Replacing the issuer key".
+#
+# Run it with workflow_dispatch from the Actions tab, on main. It runs in the
+# environment `issuer`, which requires a maintainer's approval and holds the
+# Cloudflare API token. A key is made on the runner, in a shell variable,
+# and piped to `wrangler secret put`: no private key or secret is written to
+# a file or to the log. Only public keys are printed, to the job summary.
+#
+# The Worker holds two issuer key slots, ISSUER_KEY_A and ISSUER_KEY_B, and
+# ISSUER_KEY_SLOT names the slot of the current key, which signs. The other
+# slot holds the next key, which signs nothing until it is promoted.
+#
+# * `setup`: the first setup. Makes a key in each slot, names `a` current,
+#   and makes ACCOUNT_HMAC_KEY. Refused once the Worker has
+#   ISSUER_KEY_SLOT or ACCOUNT_HMAC_KEY, or when its secrets cannot be listed.
+# * `make-next`: makes a new next key in the slot that is not current,
+#   without touching the current key, and prints its public key. Refused
+#   when the Worker has a next key already, unless
+#   `replace-next-public-key` names that key: it is then replaced. A key
+#   that was ever current stays in crate/inka-core/issuer-keys.
+# * `promote`: makes the next key current. Only after a release of inka
+#   ships its public key: the run checks that the latest release's
+#   crate/inka-core/issuer-keys has it, and that it is the key given in
+#   `next-public-key`. It first lists the key it replaces in
+#   RENEWABLE_ISSUER_KEYS, so that POST /renew goes on renewing the
+#   certificates issued under it and no one logs in again for the change.
+# * `emergency`: makes a new key in the slot that is not current and makes
+#   it current at once, for when the current key may be known to others.
+#   Until a release ships it, inka does not trust what the issuer gives. It
+#   first lists the key it replaces in UNRENEWABLE_ISSUER_KEYS and takes it
+#   out of RENEWABLE_ISSUER_KEYS, so that no certificate under it is renewed
+#   from then on.
+#
+# The two lists of keys are secrets only so that a run can change them
+# without a deploy; they hold public keys, and GET /issuer-key shows them as
+# `renewable` and `not_renewable`, which is where a run reads them from.
+# * `github-client-secret`: puts the environment secret
+#   INKA_OAUTH_CLIENT_SECRET into the Worker as GITHUB_CLIENT_SECRET.
+
+name: Issuer keys
+
+on:
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: What to do with the issuer's secrets
+        required: true
+        default: make-next
+        type: choice
+        options:
+          - setup
+          - make-next
+          - promote
+          - emergency
+          - github-client-secret
+      next-public-key:
+        description: For `promote`, the public key of the next key, as the release ships it
+        required: false
+        default: ""
+        type: string
+      replace-next-public-key:
+        description: For `make-next`, the public key of the next key it may discard, if there is one
+        required: false
+        default: ""
+        type: string
+
+permissions: {}
+
+concurrency:
+  group: issuer-keys
+  cancel-in-progress: false
+
+jobs:
+
+  keys:
+    name: Change the issuer's secrets
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: issuer
+      url: https://issuer.inka-project.org/issuer-key
+    permissions:
+      contents: read # to read crate/inka-core/issuer-keys of the latest release
+
+    env:
+      OPERATION: ${{ inputs.operation }}
+      ISSUER: https://issuer.inka-project.org
+      # The Worker's name in issuer/wrangler.toml.
+      WORKER: inka-issuer
+      WRANGLER: wrangler@4.173.1
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: "false"
+
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Change the issuer keys
+        if: ${{ inputs.operation != 'github-client-secret' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          NEXT_PUBLIC_KEY: ${{ inputs.next-public-key }}
+          REPLACE_NEXT_PUBLIC_KEY: ${{ inputs.replace-next-public-key }}
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # A command substitution stops at a failure too, as the script does.
+          shopt -s inherit_errexit
+
+          fail() {
+            echo "::error title=Issuer keys::$1"
+            exit 1
+          }
+
+          # Puts standard input into the Worker's secret $1. wrangler's own
+          # output goes to the log; it never holds the value.
+          put() {
+            npx --yes "${WRANGLER}" secret put "$1" --name "${WORKER}" >&2
+          }
+
+          # Makes an issuer key, puts it into the slot $1 (a or b), and prints
+          # its public key. It fails, and prints nothing, unless the key was
+          # made, its public key written, and the key put into the Worker. The
+          # private key lives in a shell variable only: PKCS #8 PEM on
+          # openssl's standard output, which the Worker reads.
+          make_key() {
+            local key blob
+            key="$(openssl genpkey -algorithm ed25519)" || return 1
+            [ -n "${key}" ] || return 1
+            # The OpenSSH public key: the string "ssh-ed25519" and the 32
+            # bytes of the key, each after its length (51 bytes), in base64.
+            blob="$( {
+              printf '\000\000\000\013ssh-ed25519\000\000\000\040'
+              printf '%s\n' "${key}" | openssl pkey -pubout -outform DER | tail -c 32
+            } | base64 -w0)" || return 1
+            [ "${#blob}" -eq 68 ] || return 1
+            printf '%s\n' "${key}" | put "ISSUER_KEY_${1^^}" || return 1
+            unset key
+            printf 'ssh-ed25519 %s\n' "${blob}"
+          }
+
+          # Writes the public key $2 to the job summary under the title $1.
+          show() {
+            {
+              echo "### $1"
+              echo
+              echo '```text'
+              echo "$2"
+              echo '```'
+              echo
+              echo "Fingerprint: \`$(printf '%s\n' "$2" | ssh-keygen -lf - | cut -d' ' -f2)\`"
+              echo
+            } >> "${GITHUB_STEP_SUMMARY}"
+          }
+
+          # The issuer's keys as GET /issuer-key shows them.
+          keys() {
+            curl --fail --silent --show-error --retry 3 "${ISSUER}/issuer-key"
+          }
+
+          # Puts the public keys of the lines on standard input into the
+          # list $1 (RENEWABLE_ISSUER_KEYS or UNRENEWABLE_ISSUER_KEYS), under
+          # a comment line, so that it is never empty.
+          put_list() {
+            { echo "# Set by issuer-keys.yaml. See docs/en/design/issuer.md, Renewal."; cat; } | put "$1"
+          }
+
+          # The slot that is not the current one in the keys $1.
+          other_slot() {
+            case "$(jq -r '.current.slot' <<< "$1")" in
+              a) echo b ;;
+              b) echo a ;;
+            esac
+          }
+
+          echo "## Issuer keys: ${OPERATION}" >> "${GITHUB_STEP_SUMMARY}"
+          echo >> "${GITHUB_STEP_SUMMARY}"
+
+          case "${OPERATION}" in
+            setup)
+              # The listing must succeed: a failed one is not "no secrets".
+              listing="$(npx --yes "${WRANGLER}" secret list --name "${WORKER}" --format json)" \
+                || fail "The Worker's secrets could not be listed; nothing was changed."
+              names="$(jq -r '.[].name' <<< "${listing}")" \
+                || fail "The Worker's secrets could not be read; nothing was changed."
+              # Certificates need ISSUER_KEY_SLOT, so while it is unset, no key
+              # has signed and no account has been transformed: a setup that
+              # stopped before it may run again.
+              if grep -qxE 'ISSUER_KEY_SLOT|ACCOUNT_HMAC_KEY' <<< "${names}"; then
+                fail "The Worker has issuer secrets already; setup is for the first time only."
+              fi
+              current="$(make_key a)" || fail "The key of slot a could not be made; run setup again."
+              next="$(make_key b)" || fail "The key of slot b could not be made; run setup again."
+              openssl rand -base64 32 | put ACCOUNT_HMAC_KEY \
+                || fail "ACCOUNT_HMAC_KEY could not be put; run setup again."
+              printf 'a' | put ISSUER_KEY_SLOT \
+                || fail "ISSUER_KEY_SLOT could not be put. Delete ACCOUNT_HMAC_KEY with wrangler, then run setup again."
+              show "The current key (slot a), which signs from now on" "${current}"
+              show "The next key (slot b)" "${next}"
+              {
+                echo "Add both lines to \`crate/inka-core/issuer-keys\` by a pull request,"
+                echo "and release inka. ACCOUNT_HMAC_KEY is made too, and shown nowhere."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+
+            make-next)
+              state="$(keys)" || fail "GET /issuer-key failed."
+              slot="$(other_slot "${state}")"
+              [ -n "${slot}" ] || fail "GET /issuer-key does not name the current slot."
+              existing="$(jq -r '.next.public_key // empty' <<< "${state}")"
+              if [ -n "${existing}" ]; then
+                given="$(printf '%s' "${REPLACE_NEXT_PUBLIC_KEY}" | awk '{ print $1 " " $2 }')"
+                [ "${given}" = "${existing}" ] \
+                  || fail "There is a next key already: promote it, or name it in replace-next-public-key."
+              fi
+              next="$(make_key "${slot}")" || fail "The next key could not be made; nothing signs differently."
+              if [ -n "${existing}" ]; then
+                show "The replaced next key (slot ${slot})" "${existing}"
+                {
+                  echo "**This key signs nothing from now on.** If it was ever the current key — after"
+                  echo "a \`promote\`, the key it replaced is the next key — keep its line in"
+                  echo "\`crate/inka-core/issuer-keys\`: records certified under it must keep verifying."
+                  echo "Only a next key that was never promoted may be removed from the file; a release"
+                  echo "that ships such a key ships a key that will never be used."
+                  echo
+                } >> "${GITHUB_STEP_SUMMARY}"
+              fi
+              show "The new next key (slot ${slot}), which signs nothing yet" "${next}"
+              {
+                echo "Add the line to \`crate/inka-core/issuer-keys\` by a pull request,"
+                echo "release inka, then run this workflow with \`promote\`."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+
+            promote)
+              [ -n "${NEXT_PUBLIC_KEY}" ] || fail "Give the next key's public key in next-public-key."
+              given="$(printf '%s' "${NEXT_PUBLIC_KEY}" | awk '{ print $1 " " $2 }')"
+              state="$(keys)" || fail "GET /issuer-key failed."
+              slot="$(jq -r '.next.slot // empty' <<< "${state}")"
+              next="$(jq -r '.next.public_key // empty' <<< "${state}")"
+              [ -n "${slot}" ] || fail "The Worker has no next key; make one with make-next."
+              [ "${next}" = "${given}" ] || fail "The Worker's next key is not the key given."
+              tag="$(gh release view --repo "${REPOSITORY}" --json tagName --jq .tagName)" \
+                || fail "The latest release could not be read."
+              shipped="$(gh api "repos/${REPOSITORY}/contents/crate/inka-core/issuer-keys?ref=${tag}" \
+                --jq .content | base64 -d)" || fail "The issuer keys of ${tag} could not be read."
+              grep -qxF "${next}" <<< "$(awk '!/^#/ && NF { print $1 " " $2 }' <<< "${shipped}")" \
+                || fail "The latest release, ${tag}, does not ship the next key yet."
+              # A key an emergency replaced is never made current again.
+              jq -e --arg key "${next}" 'any((.not_renewable // [])[]; . == $key) | not' \
+                <<< "${state}" > /dev/null \
+                || fail "The next key is one an emergency replaced; make a new next key with make-next."
+              # The key replaced goes on being renewed for: listed before the
+              # switch, it is renewable while it is still current, which
+              # changes nothing.
+              old="$(jq -r '.current.public_key' <<< "${state}")"
+              renewable="$(jq -r --arg old "${old}" \
+                '((.renewable // []) + [$old]) - (.not_renewable // []) | unique | .[]' <<< "${state}")" \
+                || fail "The keys renewed for could not be read; nothing was changed."
+              printf '%s\n' "${renewable}" | put_list RENEWABLE_ISSUER_KEYS \
+                || fail "RENEWABLE_ISSUER_KEYS could not be put; nothing signs differently."
+              printf '%s' "${slot}" | put ISSUER_KEY_SLOT \
+                || fail "ISSUER_KEY_SLOT could not be put; the current key still signs, and is listed as renewable, which changes nothing."
+              show "The key now current (slot ${slot}), shipped since ${tag}" "${next}"
+              show "The key replaced, whose certificates POST /renew goes on renewing" "${old}"
+              echo "Make a new next key with \`make-next\` when it is time." >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+
+            emergency)
+              state="$(keys)" || fail "GET /issuer-key failed."
+              slot="$(other_slot "${state}")"
+              [ -n "${slot}" ] || fail "GET /issuer-key does not name the current slot."
+              # First, no certificate under the key replaced is renewed any
+              # more, even while it still signs: the list of keys never
+              # renewed for wins over the current key.
+              old="$(jq -r '.current.public_key' <<< "${state}")"
+              unrenewable="$(jq -r --arg old "${old}" \
+                '((.not_renewable // []) + [$old]) | unique | .[]' <<< "${state}")" \
+                || fail "The keys not renewed for could not be read; nothing was changed."
+              renewable="$(jq -r --arg old "${old}" \
+                '(.renewable // []) - [$old] - (.not_renewable // []) | unique | .[]' <<< "${state}")" \
+                || fail "The keys renewed for could not be read; nothing was changed."
+              printf '%s\n' "${unrenewable}" | put_list UNRENEWABLE_ISSUER_KEYS \
+                || fail "UNRENEWABLE_ISSUER_KEYS could not be put; the current key still signs and renews."
+              printf '%s\n' "${renewable}" | put_list RENEWABLE_ISSUER_KEYS \
+                || fail "RENEWABLE_ISSUER_KEYS could not be put; the current key still signs, and renews nothing."
+              show "The key replaced, whose certificates are renewed no more" "${old}"
+              # The slot is switched only once the new key is in it.
+              current="$(make_key "${slot}")" \
+                || fail "The new key could not be made; the current key still signs."
+              printf '%s' "${slot}" | put ISSUER_KEY_SLOT \
+                || fail "ISSUER_KEY_SLOT could not be put; the current key still signs."
+              show "The new current key (slot ${slot}), made and promoted at once" "${current}"
+              {
+                echo "**Until a release of inka ships this key, inka does not trust the"
+                echo "certificates the issuer gives.** Add the line to"
+                echo "\`crate/inka-core/issuer-keys\` by a pull request and release inka now. Keep the"
+                echo "line of the key it replaced: records certified under it must keep verifying."
+              } >> "${GITHUB_STEP_SUMMARY}"
+              ;;
+
+            *)
+              fail "Unknown operation."
+              ;;
+          esac
+
+      - name: Put the GitHub login app's client secret into the Worker
+        if: ${{ inputs.operation == 'github-client-secret' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLIENT_SECRET: ${{ secrets.INKA_OAUTH_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLIENT_SECRET}" ]; then
+            echo "::error title=Issuer keys::Set the environment secret INKA_OAUTH_CLIENT_SECRET first."
+            exit 1
+          fi
+          printf '%s' "${CLIENT_SECRET}" \
+            | npx --yes "${WRANGLER}" secret put GITHUB_CLIENT_SECRET --name "${WORKER}" >&2
+          {
+            echo "## Issuer keys: github-client-secret"
+            echo
+            echo "GITHUB_CLIENT_SECRET is in the Worker. It is shown nowhere. The environment"
+            echo "secret INKA_OAUTH_CLIENT_SECRET may now be deleted."
+          } >> "${GITHUB_STEP_SUMMARY}"

@@ -58,14 +58,18 @@ itself accepts any layout.
   argue against the block; see [Sides](#sides).
 - Annotations form a group anchored on `until:` — `promote:` may only appear
   together with `until:`. `until: <phase>` may appear on any block; `check`
-  rejects an `until:` phase that `phases.order` does not list. `promote:` names
+  rejects an `until:` phase that the project's phases do not list —
+  `[phases] order` in format 2, the `phases` of the policy in format 3,
+  where a project without a policy has no phases and `check` rejects every
+  `until:`. `promote:` names
   the successor mode and is optional (an `until:` without `promote:` is plain
   expiry): on fiat the target is `structure` or `bind`; on the objective it is
   `structure` only. structure and bind take no `promote:` — announcing a mode
   change there is not supported. The rationale for a deadline is written as a
   [comment](#comments) on `until:`. The `test:` and `veriq:` properties take a
   double-quoted, single-line string value with no escape sequences — the only
-  quoted values in the language. A `test:` / `veriq:` value is the opaque
+  quoted values in the language, beside `name:` and `file:` of the items of
+  format 3 (see [Terms, figures and tables](#terms-figures-and-tables)). A `test:` / `veriq:` value is the opaque
   evidence target, which `check` does not interpret. Descriptions never use
   quotes.
 - `//` line comments are part of the syntax tree; see [Comments](#comments).
@@ -75,12 +79,20 @@ itself accepts any layout.
   separator inside `{$...}` only and is unrelated to the `::` of namespaces.
 - Property order is free; duplicate properties are an error.
 - Tags are free vocabulary; `check` says nothing about them (typo detection
-  belongs to policy selectors: a selector matching no existing tag warns).
+  belongs to policy selectors: a selector naming a tag no node carries warns;
+  see [Policy language](policy-language.md)).
 - Namespaces: `::` separator, assigned by directory under `argument/`
-  (`argument/power/x.inka` → `power::<id>`); root-level files are unnamespaced;
-  same-namespace references may omit the prefix; `::` cannot be written inside
-  an ID; policy selectors use the same notation (`power::*`); `veriq:`
-  references keep Python's dotted `module.function` names.
+  (`argument/power/x.inka` → `power::<id>`, `argument/power/eps/y.inka` →
+  `power::eps::<id>`); root-level files are unnamespaced; the name of a
+  directory under `argument/` must be an identifier; `::` cannot be written
+  inside an ID. A directory or an argument file that is reached twice through
+  links is refused, since a write through one would change the other. A
+  reference without `::` names a block of its own namespace only; a reference
+  with `::` is the full name from the root, and a block at
+  the root is written `::x` from inside a namespace. A finding about a
+  reference names it by its full name. Policy selectors use the same notation
+  (`power::*`); `veriq:` references keep Python's dotted `module.function`
+  names.
 - `test:` / `veriq:` references get a format check only at `check` time;
   existence and pass/fail are eval's job.
 
@@ -120,6 +132,76 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 - **No interpolation.** `{$var}` inside a comment is literal text.
 - **Presentation.** `inka review` and the exported view show each comment with
   its anchor. File comments are not shown: they belong to no node.
+
+## Terms, figures and tables
+
+In format 3, an argument can define *items*: terms, figures and tables that
+descriptions use again and again. An item is defined once, a description links
+to it, and every front end can list the items and the nodes that use each one.
+An item is not cited as part of the argument: no node depends on it, and
+nothing is established by it.
+
+````text
+term rw #aocs {
+    ```
+    A reaction wheel: a flywheel whose speed is changed to exchange angular
+    momentum with the body.
+    ```
+    name: "reaction wheel"
+}
+
+figure wheel_layout {
+    ```
+    The pyramid layout of the four wheels. See {@rw}.
+    ```
+    name: "Figure: wheel layout"
+    file: "figures/wheel-layout.svg"
+}
+
+bind actuator_authority_ok {
+    ```
+    Each {@rw} in {@wheel_layout} carries a margin of at least {$wheel_momentum_margin}
+    ```
+    veriq: "aocs.verify_momentum_budget"
+}
+````
+
+- Blocks: `term`, `figure` and `table`, with an id, optional tags and `{}`,
+  in `*.inka` under `argument/`. Each carries one fenced body: Markdown for a
+  term and a table, the caption for a figure. `name:` is required on all
+  three: the display name, since an id is ASCII only and a term often is not.
+  `file:` is required on a figure and allowed nowhere else: the path of an
+  image file, relative to the project root. Both take a double-quoted,
+  single-line string with no escape sequences.
+- Items are not nodes. They are not in the graph, have no side and no status,
+  and are not evaluated or reviewed as targets. Their ids share the id space of
+  the nodes: namespaces, `::` resolution, comments and the formatter apply to
+  them as to any block, and an id used by both a node and an item is the
+  duplicate-id error.
+- Reference. `{@id}` in a description or in the body of an item, where `id` is
+  an id as a reference writes one, namespace-qualified or not. It expands to
+  the display name of the item, and a front end renders it as a link to the
+  item. Only the places that carry the notation are links: text is never
+  matched against display names. `{@id}` in a comment is literal, as `{$var}`
+  is. Inside the text of a Markdown link, a reference expands to the display
+  name but is not a link of its own: the link written around it wins. The body of an item may use `{@id}` and `{$var}`.
+- Tags on an item are for finding and listing it. They enter no hash and decide
+  nothing, and a policy selector does not select items.
+- An item is contract content of every node whose description refers to it,
+  directly or through the bodies of other items (see
+  [Hashing (v3)](#hashing-v3)): changing its display name, its body or its
+  image makes the acceptances of those nodes stale, as changing a value does. A
+  review presents the items a target refers to together with the target.
+- Images. A figure's file is PNG, JPEG, SVG or WebP, told by its extension and
+  by its first bytes, which must agree, and at most 5 MiB. A front end shows it
+  only as an image element, where the browser runs no script and loads nothing
+  else.
+- `check` reports, as errors: a `{@id}` that names no item, or names a node; a
+  cycle of references between items; a figure whose file is missing, lies
+  outside the project, is of another type or is larger than 5 MiB; an SVG that
+  contains a `script` element, an `on*` attribute, a `foreignObject`, or a
+  reference to anything outside the file; `term`, `figure` or `table` in a
+  project of format 1 or 2. An item that nothing refers to is a warning.
 
 ## Sides
 
@@ -194,18 +276,29 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 ## Project layout
 
 - `inka.toml`: `[project] name`; `[phases] order` (total order) + `current`
-  (validated against order); `[values] files`; and the version of inka the
-  project uses (see [Front ends](#front-ends)). Unknown keys are rejected.
-- `[project] format` names the layout of the project's hashes and records.
-  There is one, 2, the one this document describes, and a project without the
-  key is of it; `inka init` writes `format = 2`. A project that names format 1
-  does not load: the error says how to move it — write `format = 2`, write
-  `supporters:` where the argument says `children:`, and make the records
-  again under `records/` with `inka review`, which reads the manifest and so
-  comes last. Any other value is an error.
+  (validated against order), in format 2; `[policy] file`, the policy of a
+  project of format 3 (see [Policy language](policy-language.md));
+  `[values] files`; and the version of inka the project uses (see
+  [Front ends](#front-ends)). Unknown keys are rejected.
+- `[project] format` names the layout of the project's hashes and records: 2,
+  the hash v2 and the record v2, or 3, the hash v3, the record v3 and the
+  policy. A project without the key is of format 2; `inka init` writes
+  `format = 2`. Format 3 is being built a piece at a time and is experimental
+  until it is complete: `check` says so for a project that names it. A project
+  that names format 1 does not load: the error says how to move it — write
+  `format = 2`, write `supporters:` where the argument says `children:`, and
+  make the records again under `records/` with `inka review`, which reads the
+  manifest and so comes last. Any other value is an error. Format 3 will in
+  turn replace format 2: it reads no record v2, so a project moved to it
+  reviews its whole argument again.
+- In format 3 the phases are declared in the policy (`phases` and `current`),
+  and `[phases]` is an error. Advancing the phase is an edit of the policy,
+  accepted like any part of it.
 - The argument is read by convention: every `*.inka` under `argument/`.
-- Records live under `records/`: one `<name>.jsonl` per reviewer, and the
-  stored local views in `views/` (see [Records](#records-v2)). The repository
+- Records live under `records/`: one `<name>.jsonl` per reviewer, the
+  stored local views in `views/` (see [Records](#records-v2)), and, in format
+  3, the stored versions of the policy in `policies/` (see
+  [Records v3](#records-v3)). The repository
   holds no table of keys: whose key a record was signed with is carried by the
   record itself (see [Identity](#identity)).
 - A write to an existing project in a working tree takes an advisory lock of
@@ -216,9 +309,10 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
   writes no ignore rule into a project, so a project that does not want git to
   show the file adds `.inka.lock` to its `.gitignore`. The one git rule inka
   writes is the `.gitattributes` `inka init` puts in a new project, with
-  `records/*.jsonl -text` and `records/views/** -text`: records are compared
-  with the git history byte for byte, so git must not convert their line
-  endings on checkout. A `.gitattributes` that is there already is left as it
+  `records/*.jsonl -text`, `records/views/** -text` and
+  `records/policies/** -text`: records, stored views and stored versions of
+  the policy are compared with the git history byte for byte, so git must not
+  convert their line endings on checkout. A `.gitattributes` that is there already is left as it
   is, and `inka init` says which lines to add. While a file is being
   written, a staging file named `.inka-….inka-tmp` may appear beside it; it is
   gone when the write ends. What a write guarantees is under
@@ -372,6 +466,69 @@ Limits:
 - The v1 vectors stay in their directory, frozen. No record refers to a v1
   hash.
 
+## Hashing (v3)
+
+Format 3 uses the hash v3. It is the hash v2 with the tags of the node and
+the items it refers to added.
+
+- Rules of a policy select nodes by tag, so the tags of a node decide what it
+  needs. Outside the hash, a tag could be removed while every acceptance stays.
+- Tag canonical form: the tag names without `#`, sorted bytewise, as a list.
+- References. A `{@id}` in a description, or in the body of an item, expands
+  to the display name of the item before normalization, as `{$var}` does, so
+  the hash never sees a reference. References are found in the text as
+  written, and expanded in the same single pass as values: a `{@id}` inside
+  the value of a `{$var}` is literal text, and so is a `{$var}` or a `{@id}`
+  inside a display name.
+- Items. The items of a node are written as a table and the references as
+  positions in it, so that which item stands at which place is part of the
+  hash — two items with the same display name cannot be swapped unseen — and
+  the size grows with the number of items and references, never with the
+  number of paths through them.
+  - The table holds each item the node reaches once: those its own
+    description refers to and, transitively, those the bodies of these items
+    refer to. They are numbered from 0, in the order a walk first meets them: the
+    references of the description in order, each followed, depth first, by
+    the references of the item's body, an item already met being passed over.
+  - Each entry of the table has six fields: the kind (`term`, `figure` or
+    `table`); the display name, NFC-normalized; the body, interpolated and
+    normalized as a description is; the comment on the item, merged as a block
+    comment is (empty when there is none); for a figure, the SHA-256 of the
+    bytes of its file, raw 32 bytes, or an empty field for a term or a table;
+    and the references of the body, as the list of the table positions they
+    name, in their order, each a u64-LE.
+  - The references of the node's own description are the list of the table
+    positions they name, in their order.
+  - `items` in the layout below is the table, written as a list of entries,
+    followed by that list of positions. Ids and tags of items are not in it,
+    so renaming an item changes no hash.
+- Framing as in v2, with the domain tags `inka:objective:v3` /
+  `inka:structure:v3` / `inka:fiat:v3` / `inka:bind:v3`, and the tags and the
+  items after the annotations:
+  - objective = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ supporter
+    entries ‖ defeater entries
+  - structure = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ supporter
+    entries ‖ defeater entries
+  - fiat = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ defeater
+    entries
+  - bind = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ interface ‖
+    assumption list ‖ defeater entries, the interface as in v2
+- The tags enter the node's own hash only. A list entry is still the listed
+  node's description and the comment on the entry, so adding or removing a tag
+  changes the hash of that node and of no other.
+- Two nodes with the same text and different tags have different hashes, and
+  do not share their acceptances.
+- The items enter the hash of the node that refers to them, not the hash of
+  the nodes that list it: a list entry carries the listed node's description,
+  in which a reference is already its display name. Changing the body, the
+  comment or the image of an item changes the hash of every node that refers
+  to it, directly or transitively, and of no other. Changing its display name
+  changes, besides, the description of every node whose own description refers
+  to it, and so the hash of each node that lists such a node, as editing the
+  description would.
+- The vectors live in `tests/golden/hash/v3/`. The v2 vectors stay as they
+  are.
+
 ## Records (v2)
 
 - Labels. Five state a judgement. `accept` and `resolved` agree to the shape
@@ -449,6 +606,37 @@ Limits:
   The directory is add-only, and eval does not read it. The stored text
   contains values after interpolation; removing them from the argument does
   not remove them from the store.
+
+## Records (v3)
+
+Format 3 uses the record v3. It is the record v2, with these differences.
+
+- `v` is 3. A record on a node refers to a hash v3.
+- The field `approver` is named `reviewer`. Record v2 keeps `approver`, which
+  its golden vectors fix. Where this document speaks of the `approver` of a
+  record — the signed bytes, the principal of the certificate, who made a
+  judgement — a record v3 reads `reviewer`.
+- A record can target a *part* of the policy (see
+  [Policy language](policy-language.md), Reviewing the policy): the target is
+  `"policy:<part>"`, where the part is `role:<name>`, `phases`, `current`,
+  `list`, or `rule:<heading>` with the heading in its canonical text, and the
+  view hash is the hash of the part. A record on a part has `side`,
+  `ancestors` and `tags` empty (`null`, `[]`, `[]`), and its labels are
+  `accept`, `hold`, `abstain` and `release`.
+- `policy_hash`: on a record on a node, the hash of the version of the policy
+  in the file when it was written; on a record on a part, the hash of the
+  version that is replaced. It is `null` when there is no such version: in a
+  project without a policy, and on the acceptances of a first version or a
+  restart. The roles of the record's reviewer are read from that version.
+- Stored local views. A stored local view of format 3 also holds the tags and
+  the item table and positions of the node — for a figure, the digest of its
+  image, not the image — so the hash recomputed from the file still equals its
+  name.
+- Stored versions. Writing a record on a part also writes the canonical text of
+  the version it accepts to `records/policies/<hash in hex>.inkapolicy`, so
+  the hash recomputed from a file equals its name. The directory is add-only.
+- A project of format 3 reads no record v2.
+- The vectors live in `tests/golden/record/v3/`.
 
 ## Recording
 
@@ -552,16 +740,18 @@ UI alike.
   about.
 - A hold ends only by a release that refers to it. An accept, a resolved, an
   abstain or a new hold does not end a hold, even from the reviewer who placed
-  it. Who may release is decided by policy; with no policy, anyone may. A
-  policy rule for a release uses the predicates of acceptance rules and `holder`,
-  the reviewer who placed the hold.
+  it. Who may release is decided by the `release` rules of the policy (see
+  [Policy language](policy-language.md), Holds); with no policy, anyone may.
 - A hold that fails the overall result — it is in force on no node, or one of
   its branches was lost (see [Evaluation semantics](#evaluation-semantics)) —
   can be released, reattached, or abstained on; the review offers the three
   before anything else. *Reattaching* places a new hold on a chosen node, quoting the comment
   and the reviewer of the old hold, and releases the old hold with a comment
   naming the new one. It is a hold plus a release, not a record of its own
-  kind. The chosen node must be on the side of the old hold. The new hold
+  kind. Where the `release` rules on the old hold ask for more than one
+  reviewer, that release is one of those they need: the old hold stays in
+  force beside the new one until the others are recorded, and the review says
+  which rule is not met yet. The chosen node must be on the side of the old hold. The new hold
   belongs to the reviewer who reattached it, and because reattaching includes
   a release, only someone who may release the old hold can do it. Which node
   is chosen is the reattacher's call; the tool does not judge the choice.
@@ -604,18 +794,29 @@ the key on the device, sign records with that key.
   variable `INKA_CONFIG_DIR` names.
 - Recording with a certificate. With a valid certificate on the device, the
   reviewer is the certificate's: `--as` may only repeat its name, and another
-  name is refused; `inka review` and `inka serve` started without `--as`
-  record as the certificate's reviewer, so a server started so is not
-  read-only. On Unix a key file that others than its owner can read or change
-  is not used, as ssh does not use one. A certificate that cannot be used —
-  expired, not yet valid, not verifying, not matching the key, a key others
-  can reach, or unreadable — is warned of with the reason, and records are
-  then written unsigned under `--as`, as on a device with no certificate;
-  without `--as`, `inka serve` is then read-only.
+  name is refused, except by `inka review --list`, which records nothing;
+  `inka review` and `inka serve` started without `--as` record as the
+  certificate's reviewer, so a server started so is not read-only. On Unix a
+  key file that others than its owner can read or change is not used, as ssh
+  does not use one. A certificate that cannot be used — expired, not yet
+  valid, not verifying, not matching the key, a key others can reach, or
+  unreadable — is warned of with the reason, and records are then written
+  unsigned under `--as`, as on a device with no certificate; without `--as`,
+  `inka serve` is then read-only.
 - `inka auth` logs in to the provider — by a code shown in the terminal and
   entered on the provider's page, so that the binary carries no application
   secret — receives a certificate from the issuer, and stores it. From then on
-  `inka review` and `inka serve` write signed records as that reviewer.
+  `inka review` and `inka serve` write signed records as that reviewer. The
+  provider's token is used for that one request and kept nowhere. The issuer
+  is compiled into inka. `inka auth --display-name` chooses the display name,
+  which the device remembers in the file `display-name` beside the key
+  (`cli.md`, Logging in).
+- When renewal is tried. At the start of `inka review` and of a recording
+  `inka serve`, once fewer than 7 days of the certificate are left, inka asks
+  the issuer to renew it, with a timeout of a few seconds. Without a network it
+  goes on with the certificate it has and says nothing, and warns once fewer
+  than 2 days are left; when the login is 90 days old, it says to run
+  `inka auth` again (`cli.md`, Renewal).
 - The certificate. The issuer gives one to a device's public key only when it
   has confirmed with the provider that the user logged in. It holds the public
   key, a value that identifies the issuer's key, the provider, the account's
@@ -625,14 +826,27 @@ the key on the device, sign records with that key.
   `approver` is not accepted. While the login lasts, inka renews the
   certificate before it expires without asking the user, and while a valid
   certificate is on the device, signing needs no network.
+- Renewal. A certificate is renewed with the certificate and a signature by
+  its key alone, so inka keeps no token of the provider. The issuer renews only
+  a certificate it issued and logged, under its current key or a key a
+  planned change of key replaced (never one an emergency replaced), that has not
+  expired, of a key that has not been stopped, and only while fewer than 90
+  days have passed since the UTC day of the login the certificate records.
+  The new certificate states the same reviewer, account, display name and day
+  of the login, with a new validity. After the 90 days, or once a certificate
+  has expired, the user logs in again with `inka auth`.
 - The form of a certificate. It is an OpenSSH user certificate of an ed25519
   key. Its principals are the reviewer name alone. Its key id is
   `<provider>:<account number>`: the provider is `github` or `google`, and the
   number is in decimal digits, as in `github:12345`. The extension
-  `display-name@inka-project.org` holds the display name. Its own `valid
-  after` and `valid before` are its validity, and its signature key is the
-  issuer's key. It has no critical option: one that inka does not know, and it
-  knows none, is refused.
+  `display-name@inka-project.org` holds the display name, and the extension
+  `logged-in@inka-project.org` the UTC day the issuer confirmed the login with
+  the provider, as an RFC 3339 `full-date` (`2026-12-13`), which a renewal
+  carries over. Its own `valid after` and `valid before` are its validity, and
+  its signature key is the issuer's key. It has no critical option: one that
+  inka does not know, and it knows none, is refused. Other extensions,
+  `logged-in@inka-project.org` among them, play no part in verification: a
+  certificate verifies with or without them.
 - The display name is a label: the profile name of the account by default, or
   one the user chooses, remembered on the device and not by the issuer. People
   are shown by display name with the reviewer name beside it. It identifies no
@@ -641,7 +855,7 @@ the key on the device, sign records with that key.
   over the record's canonical bytes, under the namespace of a record, with the
   key in `cert`; `key_id` is the fingerprint of that key; `cert` has the form
   above and verifies under an issuer key; its principal is the record's
-  `approver`; and the record's `timestamp` lies within the certificate's
+  reviewer name, `approver` in a record v2 and `reviewer` in a record v3; and the record's `timestamp` lies within the certificate's
   validity, from `valid after` up to, but not including, `valid before`. inka
   ships the issuer's public keys, past ones included, and eval uses only those
   and the records in the repository: it reads no clock, and makes no request.
@@ -663,18 +877,22 @@ the key on the device, sign records with that key.
   author is `{"reviewer", "display_name", "frontend"}`: the record's
   `approver`, the display name of its verified certificate or `null`, and its
   `frontend`.
-- Records that do not count. A policy can say that unsigned records do not
-  count, and it can limit the front ends whose records count. A record such a
-  policy leaves out counts for nothing, whatever its label: not as an
-  acceptance, not as a hold, not as a release, and not as the registration of a
-  defeater. A hold is no exception, since otherwise anyone could stop a
-  project that requires signatures by giving a name. Records left out are
-  listed by eval and by the review, each with the reason; none is dropped
-  silently.
+- Records that do not count. The rules of a policy can leave out unsigned
+  records (`only: signed`) and records of chosen front ends
+  (`only: frontend(...)`), per node and rule. A record a rule leaves out
+  counts for nothing under that rule, whatever its label. A `hold` rule can
+  leave out holds in the same way; a hold it leaves out stops nothing and
+  registers no defeater. Without such a rule every hold counts, so a project
+  that requires signatures and does not want a hold under a mere name to stop
+  it writes a `hold` rule as well (see [Policy language](policy-language.md),
+  Holds). eval and the review show how many records were left out, and with
+  `--verbose` list each with the reason; none is dropped silently.
 - Signing again. `inka review --sign-holds` lets a person take over unsigned
-  holds as signed ones. It offers each unsigned hold that no effective release refers to,
-  where a release is effective when it is signed, counts under the policy, and
-  comes from someone who may release that hold. An unsigned release does not
+  holds as signed ones. It offers each unsigned hold that its effective releases
+  do not end, where a release is effective when it is signed and counts under
+  the policy, and the effective releases end a hold when they meet every
+  `release` rule on it (with none, when there is one). A hold that is released
+  only in part stays in the offer. An unsigned release does not
   settle a hold here even where unsigned records count, since it may have been
   recorded freely; nor does a signed one that the policy leaves out or does not
   allow, since it ends nothing. Each hold is offered with the name it was
@@ -716,7 +934,8 @@ the key on the device, sign records with that key.
   account number transformed with a secret of its own — no number, name,
   address, token or origin of a connection; and only the issuer's function can
   use the private key, changed only by those who can release inka, all with
-  two-factor authentication.
+  two-factor authentication. Its API, its log and its keys are in
+  [issuer.md](issuer.md).
 
 ## Front ends
 
@@ -779,9 +998,10 @@ record can be written.
 
 ## Evaluation semantics
 
-- Only records that count are evaluated: a record the policy leaves out for
-  being unsigned or for its front end (see [Identity](#identity)) is listed and
-  otherwise ignored, whatever its label.
+- Only records that count are evaluated: a record the rules of the policy
+  leave out (see [Identity](#identity)) is counted for nothing under those
+  rules, whatever its label, and a hold a `hold` rule leaves out stops
+  nothing.
 - An acceptance counts for a node iff: its kind and view_hash equal the node's
   (the id in the record is not compared, so a rename loses nothing and two
   nodes with the same local view share their acceptances); its label fits the
@@ -806,8 +1026,10 @@ record can be written.
   resolved, or not, on what its evidence says. A hold placed on the bind while
   its evidence was not there stays in force, as every hold does, until it is
   released.
-- A hold is in force from the record that places it until a release that
-  refers to it, regardless of quorum. The nodes it is in force on are the
+- A hold is in force from the record that places it until the counting
+  releases that refer to it meet every `release` rule on the hold; with no
+  `release` rule on it, any one counting release ends it. The acceptances a
+  node needs play no part in this. The nodes it is in force on are the
   following, taken together:
   1. the *successors* of the held nodes: each held node that exists,
      whatever its text has become, and every node whose kind and hash equal
@@ -852,7 +1074,12 @@ record can be written.
 
   - The judgement on the node itself: a satisfied acceptance of its local view
     (`accept` on the pro side, `resolved` on the con side) and no hold
-    in force on the node.
+    in force on the node. The acceptance is satisfied when the acceptances that
+    count meet every rule of the policy that applies to the node — with no
+    policy, or no rule that applies, one acceptance from anyone. In format 3,
+    while the policy in the file is not formal, eval reports which of its parts
+    lack acceptances, and does not report the argument as established (see
+    [Policy language](policy-language.md)).
   - The condition on what it lists, supporters and defeaters alike: a
     pro-side node needs **every** node it lists to be in a good state (and);
     a con-side node needs **at least one** node it lists to be in a good
@@ -944,7 +1171,9 @@ record can be written.
     that is gone, or has another name, has none of its lines.
   - Stored views. A file under `records/views/` that the earlier of the two
     holds must be there with the same bytes. One that is removed or changed
-    stops the evaluation as a missing line does.
+    stops the evaluation as a missing line does. In format 3 the same holds
+    for the stored versions of the policy under `records/policies/`, since
+    the roles of a record are read from them.
   - What is reported. Everything that is missing, in the order of the files
     and of the lines: the path, the number of the line in the file of the
     commit that has it, and that commit — HEAD for what is missing from the
@@ -963,14 +1192,17 @@ record can be written.
     said with it is only what is safe whatever git is set to. When the line
     endings are all that is reported: that nothing is missing, that
     `inka fmt` of the project gives the files their LF line endings again,
-    and the two attribute lines that keep git from converting them again.
+    and the attribute lines that keep git from converting them again:
+    `records/*.jsonl -text` and `records/views/** -text`, and in format 3
+    `records/policies/** -text` as well.
     When something else is missing too: that it is put back before anything
     is staged, and no command. No command that stages, commits or deletes is
     given. The `.gitattributes` of a new project keeps git from converting
     these files.
-  - Bringing LF back. `inka fmt` of a project of format 2 takes away each
-    carriage return that a line feed immediately follows in the record files
-    and the stored views, and changes nothing else of them: the file has the
+  - Bringing LF back. `inka fmt` of a project of format 2 or 3 takes away
+    each carriage return that a line feed immediately follows in the record
+    files and the stored views, and in format 3 in the stored versions of the
+    policy under `records/policies/` too, and changes nothing else of them: the file has the
     lines HEAD has again, and those added after them. It writes as every
     other write to the working tree does, under the lock and only if nothing
     it read has changed, and rewrites files git does not track or ignores
@@ -1004,7 +1236,9 @@ record can be written.
     its parents, every parent of a merge; the given commit itself is not
     checked. It must be an ancestor of HEAD. Only the commits that change
     something under `records/` are read, since no other can have removed
-    anything; but every commit of the range must have its parents in the
+    anything — and, in format 3, the commits that change the policy file or
+    `inka.toml`, so that a restart of the policy is checked at the step that
+    makes it; but every commit of the range must have its parents in the
     repository, since one that is not there may have.
   - What is reported. Every commit of the range that lacks what a parent of
     it holds, oldest first, with what is missing as the check of one step

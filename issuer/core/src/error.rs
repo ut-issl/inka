@@ -1,0 +1,128 @@
+//! Why the issuer refuses a request, and how it says so.
+//!
+//! A message names what was wrong with the request, never a value from it:
+//! no token, key, login or name is echoed back.
+
+use serde::Serialize;
+
+/// Why a request gets no answer but an error.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    /// The body is not the JSON the route reads, or a field of it is not
+    /// what it must be.
+    #[error("{0}")]
+    BadRequest(String),
+    /// The challenge was never handed out, has been used, or has expired.
+    #[error("the challenge is unknown, used or expired; ask for a new one")]
+    Challenge,
+    /// The signature over the challenge does not verify under the device
+    /// key.
+    #[error("{0}")]
+    Signature(String),
+    /// The certificate given to be renewed is not one the issuer renews: it
+    /// does not read, is not of the form the issuer issues, does not verify
+    /// under the current issuer key, has expired, or is not in the public
+    /// log.
+    #[error("{0}")]
+    Certificate(String),
+    /// The login the certificate was issued after is [`crate::LOGIN_DAYS`]
+    /// days old or more, or the certificate does not say when it was.
+    #[error(
+        "the last login is {} days old or more, or the certificate does not say when it was; \
+         log in again",
+        crate::LOGIN_DAYS
+    )]
+    LoginExpired,
+    /// The certified key was stopped by its owner.
+    #[error("the key was stopped, and is certified no more")]
+    KeyStopped,
+    /// The provider did not confirm a login with the token.
+    #[error("the provider did not confirm a login with the access token")]
+    LoginRefused,
+    /// The provider's account name cannot be a reviewer name in inka.
+    #[error("the account name cannot be a reviewer name in inka: {0}")]
+    ReviewerName(String),
+    /// The provider could not be asked, or answered what the issuer cannot
+    /// read.
+    #[error("the provider could not confirm the login: {0}")]
+    Provider(String),
+    /// The issuer's own storage or settings failed. It names the step that
+    /// failed, never what the step was given.
+    #[error("the issuer failed to {0}; try again later")]
+    Internal(&'static str),
+    /// No such route.
+    #[error("not found")]
+    NotFound,
+    /// The route exists, but not for this method.
+    #[error("method not allowed")]
+    MethodNotAllowed,
+    /// Too many requests came from one address within the period of the
+    /// rate limit.
+    #[error("too many requests from this address; try again in a minute")]
+    RateLimited,
+    /// The body is larger than [`crate::MAX_BODY_BYTES`].
+    #[error("the request body is larger than {} bytes", crate::MAX_BODY_BYTES)]
+    TooLarge,
+}
+
+impl Error {
+    /// The HTTP status of the error.
+    #[must_use]
+    pub fn status(&self) -> u16 {
+        match self {
+            Error::BadRequest(_)
+            | Error::Challenge
+            | Error::Signature(_)
+            | Error::Certificate(_) => 400,
+            Error::LoginRefused => 401,
+            Error::LoginExpired | Error::KeyStopped => 403,
+            Error::NotFound => 404,
+            Error::MethodNotAllowed => 405,
+            Error::TooLarge => 413,
+            Error::ReviewerName(_) => 422,
+            Error::RateLimited => 429,
+            Error::Internal(_) => 500,
+            Error::Provider(_) => 502,
+        }
+    }
+
+    /// A short code a client can match on.
+    #[must_use]
+    pub fn code(&self) -> &'static str {
+        match self {
+            Error::BadRequest(_) => "bad_request",
+            Error::Challenge => "challenge",
+            Error::Signature(_) => "signature",
+            Error::Certificate(_) => "certificate",
+            Error::LoginExpired => "login_expired",
+            Error::KeyStopped => "key_stopped",
+            Error::LoginRefused => "login_refused",
+            Error::ReviewerName(_) => "reviewer_name",
+            Error::Provider(_) => "provider",
+            Error::Internal(_) => "internal",
+            Error::NotFound => "not_found",
+            Error::MethodNotAllowed => "method_not_allowed",
+            Error::TooLarge => "too_large",
+            Error::RateLimited => "rate_limited",
+        }
+    }
+
+    /// The JSON body of the error: `{"error": <code>, "message": <text>}`.
+    ///
+    /// # Panics
+    ///
+    /// Never: two strings always serialize.
+    #[must_use]
+    pub fn body(&self) -> String {
+        #[derive(Serialize)]
+        struct Body<'a> {
+            error: &'a str,
+            message: String,
+        }
+        serde_json::to_string(&Body {
+            error: self.code(),
+            message: self.to_string(),
+        })
+        .expect("an error body serializes")
+    }
+}

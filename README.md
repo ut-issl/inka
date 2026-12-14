@@ -92,9 +92,9 @@ release binary already carries it.
 
 `serve` hosts the Web UI and feeds it the argument. Started like this it is read-only: nothing it serves
 can change the argument, the records, or any other state. (On a device that holds a valid certificate from
-`inka auth`, it instead records as the certificate's reviewer, signed, and says so as it starts. Neither
-`inka auth` nor the issuer that gives the certificate exists yet (#437, #438), so until they do, every record
-is unsigned and a server started like this is read-only.) Every page load reads the project again, so an
+`inka auth`, it instead records as the certificate's reviewer, signed, and says so as it starts. `inka auth`
+logs in with GitHub, by a code shown in the terminal, and stores the certificate on the device; inka renews
+it without asking while the login is less than 90 days old.) Every page load reads the project again, so an
 edit or a new record shows on reload without restarting the server; a project that fails `check` is shown as
 its findings until it is fixed.
 
@@ -287,7 +287,9 @@ reviewers, and its README shows what `inka eval` says of it.
 The other decisions: `--abstain` records that no judgement is made, on a node or, with `--on <hold>`, on a
 hold; `--reattach <hold> --to <node>` places a hold whose node is gone on another node; and `--dismiss` sets
 aside a bind of the con side whose evidence cannot be gathered. `--all` walks every target, those already
-judged among them, and `--tag` narrows the list and the walk to the targets that carry a tag.
+judged among them. `--tag`, `--state` and `--namespace` narrow the list and the walk to the targets that
+carry a tag, are in a review state, or are in a namespace, and `--order` lists and walks them `leaves-up`,
+`roots-down`, by `file` or by `id`.
 
 `eval` also holds the records against the git history: a record line that
 a commit has and that is gone stops it. That covers the last commit. `--since <commit>` makes the

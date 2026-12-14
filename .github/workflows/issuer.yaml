@@ -1,0 +1,213 @@
+name: Issuer
+
+# The issuer (issuer/, docs/en/design/issuer.md) is its own Cargo workspace,
+# so the Rust workflow does not build or test it: this one does. Its logic is
+# tested natively, inka-core included, since a test holds that inka-core
+# accepts what the issuer issues; the Worker is built for wasm32 as it is
+# deployed.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: issuer
+
+jobs:
+
+  determine-changes:
+    name: Determine changed files
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: .
+    outputs:
+      issuer: ${{ steps.changed-files.outputs.issuer_any_changed }}
+
+    steps:
+      - name: Checkout the main repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Determine changed files
+        id: changed-files
+        uses: tj-actions/changed-files@9426d40962ed5378910ee2e21d5f8c6fcbf2dd96 # v47.0.6
+        with:
+          safe_output: false
+          separator: "\n"
+          files_yaml: |
+            issuer:
+              - 'issuer/**'
+              # The tests verify the issued certificates with inka-core.
+              - 'crate/inka-core/**'
+              - 'crate/inka-evidence/**'
+              - Cargo.toml
+              - rust-toolchain.toml
+              - deny.toml
+              - .github/workflows/issuer.yaml
+
+  format:
+    name: Check issuer format
+    needs: determine-changes
+    if: ${{ needs.determine-changes.outputs.issuer == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout the main repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+
+      - name: Run cargo fmt
+        run: cargo fmt --all --check
+
+  clippy:
+    name: Lint issuer code
+    needs: determine-changes
+    if: ${{ needs.determine-changes.outputs.issuer == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout the main repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-workspaces: issuer
+
+      - name: Run cargo clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
+      - name: Run cargo clippy for the Worker's target
+        run: cargo clippy -p inka-issuer-worker --target wasm32-unknown-unknown --locked -- -D warnings
+
+  test:
+    name: Test issuer code
+    needs: determine-changes
+    if: ${{ needs.determine-changes.outputs.issuer == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout the main repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-workspaces: issuer
+
+      - name: Run cargo test
+        run: cargo test -p inka-issuer --locked --no-fail-fast
+
+  build-worker:
+    name: Build the issuer Worker
+    needs: determine-changes
+    if: ${{ needs.determine-changes.outputs.issuer == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout the main repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache-workspaces: issuer
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      - name: Install worker-build
+        # The version wrangler.toml's build command installs.
+        run: cargo install --locked worker-build@0.9.0
+
+      - name: Build the Worker for wasm32
+        run: worker-build --release worker
+
+      - name: Apply the migrations to a local D1 database
+        # The SQL runs on SQLite in the tests; this applies the migrations
+        # as wrangler applies them to D1, triggers included.
+        run: npx --yes wrangler@4.173.1 d1 migrations apply inka-issuer --local
+
+  licenses:
+    name: Check issuer dependency licenses
+    needs: determine-changes
+    if: ${{ needs.determine-changes.outputs.issuer == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout the main repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          cache: false
+
+      - name: Install cargo-deny
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: cargo-deny
+
+      - name: Run cargo deny
+        # The allow list of the repository applies to the issuer too.
+        run: cargo deny --locked --config ../deny.toml check licenses
+
+  collect:
+    name: Collect issuer CI results
+    needs: [determine-changes, format, clippy, test, build-worker, licenses]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: .
+
+    steps:
+      - name: Verify job results
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "Job results: ${RESULTS}"
+          for result in ${RESULTS}; do
+            if [ "${result}" = "failure" ] || [ "${result}" = "cancelled" ]; then
+              echo "::error title=Issuer CI::At least one required job did not succeed."
+              exit 1
+            fi
+          done
+          echo "All required jobs succeeded or were skipped."

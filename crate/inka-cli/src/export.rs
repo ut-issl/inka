@@ -69,6 +69,7 @@ struct NodeData<'v> {
     id: &'v str,
     mode: Mode,
     namespace: &'v str,
+    file: &'v str,
     description: &'v str,
     tags: &'v [String],
     /// True on an objective the argument hangs from.
@@ -143,6 +144,7 @@ fn node_element<'v>(view: &'v ArgumentView, node: &'v ViewNode) -> Element<'v> {
             id: &node.id,
             mode: node.mode,
             namespace: &node.namespace,
+            file: &node.file,
             description: &node.description,
             tags: &node.tags,
             root: view.roots.iter().any(|root| root == &node.id),
@@ -253,6 +255,7 @@ mod tests {
                     id: "root".to_owned(),
                     mode: Mode::Objective,
                     namespace: "objective".to_owned(),
+                    file: String::new(),
                     description: "the root claim".to_owned(),
                     tags: vec!["top".to_owned()],
                     evidence: None,
@@ -276,6 +279,7 @@ mod tests {
                     id: "verified".to_owned(),
                     mode: Mode::Bind,
                     namespace: "safety".to_owned(),
+                    file: String::new(),
                     description: "checked by a solver".to_owned(),
                     tags: Vec::new(),
                     evidence: Some(Evidence {
@@ -292,6 +296,7 @@ mod tests {
                     id: "assumed".to_owned(),
                     mode: Mode::Fiat,
                     namespace: "safety".to_owned(),
+                    file: String::new(),
                     description: "taken as given".to_owned(),
                     tags: Vec::new(),
                     evidence: None,
@@ -319,6 +324,7 @@ mod tests {
             ],
             roots: vec!["root".to_owned()],
             format: inka_core::manifest::Format::V2,
+            declared_at: std::collections::BTreeMap::new(),
         }
     }
 

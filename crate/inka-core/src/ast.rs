@@ -65,6 +65,41 @@ impl<D> Block<D> {
             .map_or(&[], |defeaters| &defeaters.entries)
     }
 
+    /// Puts the block in `namespace` (`power::eps`, or empty at the root):
+    /// its id becomes the full name, and so does every reference it lists.
+    ///
+    /// A reference without `::` names a block of the same namespace. One with
+    /// `::` is already the full name from the root, and a leading `::` (`::x`)
+    /// names a block at the root. Spans are left as they are, so a finding
+    /// still points at the text as written.
+    pub fn qualify(&mut self, namespace: &str) {
+        let full = |name: &str| -> String {
+            if let Some(root) = name.strip_prefix("::") {
+                root.to_owned()
+            } else if name.contains("::") || namespace.is_empty() {
+                name.to_owned()
+            } else {
+                format!("{namespace}::{name}")
+            }
+        };
+        let (common, supporters): (&mut BlockCommon<D>, &mut [ListEntry]) = match self {
+            Block::Objective(b) => (&mut b.common, &mut b.supporters),
+            Block::Structure(b) => (&mut b.common, &mut b.supporters),
+            Block::Bind(b) => (&mut b.common, &mut []),
+            Block::Fiat(b) => (&mut b.common, &mut []),
+        };
+        if !namespace.is_empty() {
+            common.id.value = format!("{namespace}::{}", common.id.value);
+        }
+        let defeaters = common
+            .defeaters
+            .as_mut()
+            .map_or(&mut [][..], |defeaters| &mut defeaters.entries[..]);
+        for entry in supporters.iter_mut().chain(defeaters.iter_mut()) {
+            entry.id.value = full(&entry.id.value);
+        }
+    }
+
     /// Returns every entry the block lists: its supporters, then its
     /// defeaters. This is every place a block names another.
     pub fn references(&self) -> impl Iterator<Item = &ListEntry> {

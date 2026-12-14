@@ -1,6 +1,6 @@
 {
   "name": "@inka-project/inka-evidence",
-  "version": "0.0.11",
+  "version": "0.0.12",
   "description": "Emit inka test evidence v1 JSON from JavaScript test adapters",
   "license": "MIT OR Apache-2.0",
   "repository": {
@@ -47,7 +47,7 @@
     "typecheck": "npm run build && tsc --noEmit"
   },
   "devDependencies": {
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "ajv": "8.20.0",
     "typescript": "7.0.2",
     "vitest": "5.1.2",

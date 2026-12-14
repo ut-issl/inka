@@ -296,6 +296,34 @@ a.reference:hover {
   font-weight: 600;
 }
 
+/* The filters and the order of the queue: what the viewer chose, sent with
+   the request for the page. */
+.queue-controls {
+  margin: 0 4px 10px;
+  font-size: 13px;
+}
+
+.queue-controls > summary {
+  cursor: pointer;
+}
+
+.queue-controls__group {
+  margin: 6px 0;
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+
+.queue-controls__option {
+  display: block;
+  overflow-wrap: anywhere;
+}
+
+.queue__filtered {
+  margin: 0 4px 10px;
+  font-size: 13px;
+}
+
 .queue__heading {
   margin: 12px 4px 4px;
   font-size: 12px;

@@ -815,6 +815,7 @@ mod tests {
             id: id.to_owned(),
             mode,
             namespace: "test".to_owned(),
+            file: String::new(),
             description: description.to_owned(),
             tags: Vec::new(),
             evidence: match mode {
@@ -859,6 +860,7 @@ mod tests {
             edges,
             roots,
             format: crate::manifest::Format::V2,
+            declared_at: std::collections::BTreeMap::new(),
         }
     }
 

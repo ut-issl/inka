@@ -433,7 +433,7 @@ impl ReviewQueue {
 /// view's node order, so nothing is left out. A child the view does not
 /// define is skipped, and a cycle in a hand-built view is cut where the walk
 /// meets a node it has already entered.
-fn leaves_first(view: &ArgumentView) -> Vec<&ViewNode> {
+pub(crate) fn leaves_first(view: &ArgumentView) -> Vec<&ViewNode> {
     let by_id: HashMap<&str, &ViewNode> = view
         .nodes
         .iter()
@@ -1277,6 +1277,7 @@ mod tests {
             id: id.to_owned(),
             mode,
             namespace: "test".to_owned(),
+            file: String::new(),
             description: description.to_owned(),
             tags: Vec::new(),
             evidence: match mode {
@@ -1320,6 +1321,7 @@ mod tests {
             edges,
             roots,
             format: crate::manifest::Format::V2,
+            declared_at: std::collections::BTreeMap::new(),
         }
     }
 

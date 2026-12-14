@@ -231,7 +231,16 @@ fn is_valid_id(name: &str) -> bool {
 /// Every span a rename of `old` must rewrite in the argument files: the
 /// definition id and all references, in no particular order.
 pub fn rename_spans(project: &Project, old: &str) -> Vec<Span> {
-    let mut spans = references(project, old);
+    // A reference is rewritten in its last segment only, so a prefix written
+    // before it (`::shared` from inside a namespace) stays as written. `old`
+    // has no `::` here: a namespaced block is not renamed.
+    let mut spans: Vec<Span> = references(project, old)
+        .into_iter()
+        .map(|span| Span {
+            start: span.end - old.len(),
+            ..span
+        })
+        .collect();
     if let Some(block) = definition(project, old) {
         spans.push(block.common().id.span);
     }
@@ -438,5 +447,33 @@ mod tests {
 
         // Assert: two references plus the definition.
         assert_eq!(spans.len(), 3);
+    }
+
+    #[test]
+    fn a_rename_keeps_the_prefix_a_reference_is_written_with() {
+        // Arrange: a root block named from a namespace as `::shared`.
+        let temp = tempfile::tempdir().expect("temp dir");
+        std::fs::create_dir_all(temp.path().join("argument/power")).expect("argument dir");
+        std::fs::write(temp.path().join("inka.toml"), MANIFEST).expect("manifest");
+        std::fs::write(
+            temp.path().join("argument/a.inka"),
+            "objective root {\n  ```\n  goal\n  ```\n  supporters: power::bus\n}\n\nfiat shared {\n  ```\n  s\n  ```\n}\n",
+        )
+        .expect("a.inka");
+        let bus = "structure bus {\n  ```\n  bus\n  ```\n  supporters: ::shared\n}\n";
+        std::fs::write(temp.path().join("argument/power/bus.inka"), bus).expect("bus.inka");
+        let project = load_project(temp.path()).result.expect("the project loads");
+
+        // Act
+        let spans = rename_spans(&project, "shared");
+
+        // Assert: the reference's edit covers `shared` and not `::`.
+        let at = bus.find("::shared").expect("written") + 2;
+        let edited: Vec<(usize, usize)> = spans
+            .iter()
+            .filter(|span| span.end - span.start == "shared".len())
+            .map(|span| (span.start, span.end))
+            .collect();
+        assert!(edited.contains(&(at, at + "shared".len())), "{edited:?}");
     }
 }

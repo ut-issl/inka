@@ -24,7 +24,8 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   nothing that carries meaning: no hash, no review state, no verdict, no queue order, no ordering or grouping
   of nodes, no rule about what may be recorded. Those come from the core, exactly as `inka review` and
   `inka eval` read them. The TypeScript code decides only where things are drawn and what the viewer has open —
-  layout, expansion, selection, search text.
+  layout, expansion, selection, search text — and holds what the viewer chose for the queue, which it sends to
+  the core and does not apply itself (see [Filters and order](#filters-and-order)).
 - The core runs in the browser. The bundle carries the core built as Wasm from the source the command line is
   built from, and the page computes with it; for the same input it returns what the native core returns
   (`spec.md`, Front ends). There is no second path in which a server computes the page.
@@ -133,6 +134,17 @@ The local view is the unit both surfaces present a node in. It is what an accept
 - Rendering never hides or alters contract content. Raw HTML in a description is shown as text, not
   interpreted. No remote resource is loaded: an image is shown as its alternative text and destination, and a
   link shows where it leads.
+- A reference to a term, a figure or a table (`spec.md`, Terms, figures and tables) is rendered as its display
+  name, linked to the item; pointing at it previews the item. The local view of a target shows the items it refers
+  to, and a page lists every item with the nodes that refer to it. The image of a figure is a file of the project,
+  not a remote resource, and it is fetched by the digest the local view holds: `inka serve` serves the file only
+  while its bytes have that digest, and the Web UI opened directly in a browser reads it from the commit the page
+  was built from. When the digest no longer matches, the page shows that the image has changed instead of an
+  image, and the target cannot be accepted until the page is reloaded. A target that refers to a figure can be
+  accepted only once its image is shown: while the image is being fetched the page says so, and when the fetch
+  fails it says why and the target cannot be accepted until the page is reloaded. So the image a reviewer sees is
+  the one the view they accept holds, and no figure is accepted unseen. It is served with the media type of its
+  kind and shown only as an image element, so an SVG can run no script.
 - The description's source — the interpolated, normalized text the hash is computed from — is one control away
   from its rendering. Rendering is for reading: every word of the description is on screen in it, but Markdown
   folds whitespace and line breaks, and those are contract content too. The source is where they are inspected,
@@ -167,6 +179,27 @@ The local view is the unit both surfaces present a node in. It is what an accept
 - Any queued target can also be opened directly; the queue's order is a recommendation, not a gate. Any node a
   record can be made on can be opened too, and one the reviewer has judged offers Change decision.
 - Progress — the position in the queue and what remains — is always visible.
+
+### Filters and order
+
+The reviewer can narrow the queue and choose its order, with the same result as `inka review` with `--state`,
+`--tag`, `--namespace` and `--order` (`cli.md`, Narrowing by state and namespace, and the order).
+
+- Filters: by review state, by tag (every tag chosen), and by namespace (a namespace and those under it; `::` is
+  the root). The states chosen are joined by "or", and so are the namespaces; the tags chosen are joined by
+  "and"; different kinds are joined by "and". Orders: from the leaves up (the default),
+  from the roots down, by file, and by id.
+- The sidebar offers them. The choice is sent with the request for the page, and the core narrows and orders
+  the queue and says on the page what was chosen and how large the whole queue is. The front end holds only
+  the choice, as it holds the search text; it filters and orders no target itself. The values a control offers
+  are the tags and namespaces the page's nodes carry.
+- The queue in the sidebar keeps its sections by state, and the order applies within each. The walk takes only
+  the narrowed targets, in the chosen order; the progress counts them, and says how many the whole queue holds.
+- The filters by tag and by namespace also narrow the list of every node.
+- The verdict is not narrowed: the count, the statuses and the holds that fail the overall result are those of
+  the whole argument, and while a filter is active the sidebar says so, with the size of the whole queue.
+- A hold in the queue whose node is gone is not listed while a filter by state or namespace is active: it has
+  neither. The holds that fail the overall result are listed whole, as above.
 - A target has one address, and its steps are taken on it. A judgement that waits for the holds on the node is
   kept by the page until it is recorded; leaving the target before then drops it, and the page says so.
 - The page is read again after every write and whenever its window comes back into focus. A reading that fails
@@ -295,9 +328,9 @@ the same code. Only the `frontend` field tells them apart, and it is there to do
 - **Not verified is said.** A judgement from an unsigned record is marked as not verified wherever it is shown,
   and every judgement is shown with the front end it was made in, in the words of `inka review`:
   `on hold by ? sato on the command line, placed on fiat:leaf: …`. The page carries who made each judgement as
-  an object, `{"reviewer", "display_name", "frontend"}` (`spec.md`, Identity), and the Web UI words it. A
-  record the policy does not count is listed as such, with the reason. Until a record is signed, every
-  judgement is marked as not verified.
+  an object, `{"reviewer", "display_name", "frontend"}` (`spec.md`, Identity), and the Web UI words it. How many
+  records the rules of the policy leave out is shown, and each is listed with the reason when asked. Until a
+  record is signed, every judgement is marked as not verified.
 - **Loopback only.** An `inka serve` that records listens on a loopback address; asking for recording on any
   other address is refused at startup. Review over a network is what opening directly in a browser is for.
 - **Own pages only.** Under `inka serve`, a decision is accepted only from a page this server served for this
@@ -334,12 +367,14 @@ decision: the same reviewer, and a current view of the block being written next 
 - The page asks what `inka review` asks: the id of the new block, its text, and the phase of its `until:`,
   chosen among the phases the page carries for it — those from the current one on whose names an `until:` can
   be written with — or none. The block is a `fiat`. The text is shown beside the form as the local view will
-  render it: a text with `{$` in it is read by the core, which puts in the values of the project as it will in
-  the block, and says of a name the project does not define what `inka check` says, with the text as it is
-  typed under it; any other text is shown as it is typed, as is a text with `{$` until the core has answered.
-- Turn into defeater starts from the comment of the hold as the text, unless the comment has `{$` in it: the
-  page then says so and the text is typed. The check is conservative: the text of a block reads `{$name}` as
-  the name of a value, and other text with `{$`, such as `{$}`, as it is, but any comment with `{$` is left out.
+  render it: a text with `{$` or `{@` in it is read by the core, which puts in the values of the project and the
+  display names of its items as it will in the block, and says of a name the project does not define what
+  `inka check` says, with the text as it is typed under it; any other text is shown as it is typed, as is a text
+  with `{$` or `{@` until the core has answered.
+- Turn into defeater starts from the comment of the hold as the text, unless the comment has `{$` or `{@` in it:
+  the page then says so and the text is typed. The check is conservative: the text of a block reads `{$name}` as
+  the name of a value and `{@id}` as a reference to an item, and other text with `{$` or `{@`, such as `{$}`, as
+  it is, but any comment with `{$` or `{@` is left out.
   Which comment can be the text, and why one cannot, is the core's to say, for the terminal and the page alike.
 - A defeater the rules refuse — an id that is taken, say — writes nothing; the page says why, keeps what was
   typed, and reads the project again, saying so when the block now reads differently. The text may have blank
@@ -506,13 +541,16 @@ the local view's contract content.
 
 - **Sidebar.** On both surfaces a sidebar lists the review queue and every node of the argument, and finds
   nodes by id and by description text. An entry shows the node's mode and status; choosing one opens the node.
-  The search is one, shared by the two surfaces.
+  The search is one, shared by the two surfaces. The sidebar also offers the filters and the order of the queue
+  (see [Filters and order](#filters-and-order)).
 - **Hover.** Hovering a reference to a node — a listed node in a local view, a parent, a sidebar entry, a
   clipped card — previews that node's mode, id, status and description. A preview never offers a decision, and
   nothing is reachable only through one.
 - **Holds by tag.** The holds in force can be listed by the tags their nodes carried when they were placed.
-- **Namespace.** A node's namespace is shown with its id wherever the node is named. Until namespace resolution
-  lands, a node's namespace is its argument-file stem.
+- **Namespace.** A node's namespace is shown with its id wherever the node is named: the namespace of the
+  specification (`spec.md`, DSL syntax), from the directories of its argument file under `argument/`, and none for
+  a node at the root. The argument file itself is carried separately, as `file`, for a grouping or a filter by
+  file.
 - **Links between surfaces.** A local view on the review surface can be located in the graph, and a queued
   node selected in the graph can be opened in the review surface.
 
@@ -522,9 +560,11 @@ What the viewer has open survives leaving the surface, opening another target, r
 `inka serve` and closing the browser. It is kept in the browser's `localStorage`, and only there.
 
 - **What.** The nodes expanded on the graph surface; the pan and zoom of the graph's canvas; the widths of the
-  graph surface's panes; the sidebar's search text; and the comment of a decision being written, per target and
-  per view hash.
-- **View state only.** Nothing remembered is sent to the server, and nothing the server answers depends on it.
+  graph surface's panes; the sidebar's search text; what was chosen for the queue; and the comment of a decision
+  being written, per target and per view hash.
+- **View state only.** Nothing remembered is sent to the server, and nothing the server answers depends on it,
+  except the choice for the queue, which is sent with the request for the page and decides only which targets
+  the page lists and in what order. A tag or a namespace the page no longer offers is dropped from it.
   The page is still read on every load and never cached. It decides no ordering, grouping, verdict or anything
   else the Foundation leaves to the core.
 - **Scoped by project.** The page names its project by an identifier the server gives it: the same for the same

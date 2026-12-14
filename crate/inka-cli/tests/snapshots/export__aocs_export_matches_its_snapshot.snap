@@ -7,7 +7,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "actuator_authority_ok",
       "mode": "bind",
-      "namespace": "pointing",
+      "namespace": "",
+      "file": "pointing.inka",
       "description": "Reaction-wheel torque and momentum capacity carry a margin of at least 30 % against sustained worst-case disturbance torque",
       "tags": [],
       "root": false,
@@ -24,7 +25,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "aocs_ok",
       "mode": "objective",
-      "namespace": "objective",
+      "namespace": "",
+      "file": "objective.inka",
       "description": "Throughout the mission, the attitude control subsystem maintains the pointing performance required for observation operations and the safety of the vehicle, including under anomalies",
       "tags": [],
       "root": true
@@ -34,7 +36,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "attitude_knowledge_ok",
       "mode": "bind",
-      "namespace": "pointing",
+      "namespace": "",
+      "file": "pointing.inka",
       "description": "The attitude determination error in steady-state observation mode is at most 0.01 deg (3σ)",
       "tags": [],
       "root": false,
@@ -48,7 +51,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "control_law_ok",
       "mode": "bind",
-      "namespace": "pointing",
+      "namespace": "",
+      "file": "pointing.inka",
       "description": "The observation-mode control law achieves a pointing control error of at most 0.05 deg (3σ) in the presence of attitude determination error 0.01 deg (3σ) and disturbance torques",
       "tags": [],
       "root": false,
@@ -62,7 +66,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "detumble_convergence_ok",
       "mode": "bind",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "description": "Starting from the maximum tip-off rate 10 deg/s, B-dot control damps the body rate to a safe-mode-transition level within 2 orbits",
       "tags": [],
       "root": false,
@@ -76,7 +81,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "detumble_ok",
       "mode": "structure",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "description": "From both post-separation and FDIR re-entry conditions, the satellite completes detumbling and reaches safe mode without external intervention",
       "tags": [
         "safety"
@@ -88,7 +94,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "disturbance_model_valid",
       "mode": "fiat",
-      "namespace": "assumptions",
+      "namespace": "",
+      "file": "assumptions.inka",
       "description": "The disturbance torque model (gravity gradient, aerodynamic, solar radiation pressure, residual magnetic moment) envelopes the disturbances actually acting in the target orbit (500-600 km altitude)",
       "tags": [],
       "root": false
@@ -98,7 +105,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "fdir_transition_ok",
       "mode": "fiat",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "description": "The detection conditions and transition sequence for attitude anomalies (rate exceedance, loss of attitude determination, wheel failure) guarantee safe-mode arrival within 10 min of detection",
       "tags": [],
       "root": false,
@@ -112,7 +120,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "mass_properties_valid",
       "mode": "fiat",
-      "namespace": "assumptions",
+      "namespace": "",
+      "file": "assumptions.inka",
       "description": "The inertia tensor and mass properties used for control design deviate from the real vehicle within the control system's stability margins",
       "tags": [],
       "root": false,
@@ -129,7 +138,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "momentum_ok",
       "mode": "structure",
-      "namespace": "momentum",
+      "namespace": "",
+      "file": "momentum.inka",
       "description": "Throughout the mission, accumulated reaction-wheel momentum never reaches saturation, and interruptions to observation operations stay within the planned unloading schedule",
       "tags": [],
       "root": false
@@ -139,7 +149,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "mtq_authority_ok",
       "mode": "fiat",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "description": "The magnetorquer dipole moment provides sufficient control torque for B-dot control across the geomagnetic field strengths of the target orbit (500-600 km altitude)",
       "tags": [],
       "root": false,
@@ -153,7 +164,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "pointing_ok",
       "mode": "structure",
-      "namespace": "pointing",
+      "namespace": "",
+      "file": "pointing.inka",
       "description": "In steady-state observation mode, the pointing control error is at most 0.05 deg (3σ)",
       "tags": [
         "mission"
@@ -165,7 +177,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "rate_sensor_available",
       "mode": "fiat",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "description": "The rate information required for detumbling remains available under gyro failure, from redundant sensing including estimation with coarse sun sensors and magnetometers",
       "tags": [],
       "root": false
@@ -175,7 +188,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "safe_mode_ok",
       "mode": "structure",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "description": "In safe mode, the satellite maintains, without external intervention, a state satisfying all of the following:\n\n- The angle between the solar-array normal and the sun direction stays within 30 deg (positive power balance)\n- Mode transition completes within 10 min of anomaly detection\n- All mission equipment is off and every unit stays within its thermal safety range",
       "tags": [
         "safety"
@@ -187,7 +201,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "safemode_power_positive",
       "mode": "fiat",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "description": "In the safe-mode configuration (all mission equipment off, sun angle within 30 deg), generated power exceeds the configuration's consumption under all orbit conditions including eclipse",
       "tags": [],
       "root": false,
@@ -200,7 +215,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "sun_pointing_stable",
       "mode": "bind",
-      "namespace": "safety",
+      "namespace": "",
+      "file": "safety.inka",
       "description": "Safe-mode sun pointing acquires the sun starting from the residual rates left after detumbling, and thereafter keeps the sun angle within 30 deg",
       "tags": [],
       "root": false,
@@ -214,7 +230,8 @@ expression: "export(\"aocs\")"
     "data": {
       "id": "unloading_plan_ok",
       "mode": "fiat",
-      "namespace": "momentum",
+      "namespace": "",
+      "file": "momentum.inka",
       "description": "Periodic magnetorquer unloading has an unloading capacity exceeding the disturbance momentum accumulation rate, and is compatible with the observation schedule",
       "tags": [],
       "root": false,

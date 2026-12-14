@@ -1,5 +1,6 @@
 //! Command-line interface for inka.
 
+mod auth;
 mod check;
 mod cli;
 mod device;
@@ -8,6 +9,7 @@ mod export;
 mod fmt;
 mod init;
 mod load;
+mod policy;
 mod render;
 mod review;
 mod serve;
@@ -18,8 +20,10 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
+use inka_core::record::v2::same_name;
+
 use crate::check::Outcome;
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, PolicyCommand};
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
@@ -44,6 +48,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             run_init(&path, &init::Options { name, phases }, color)
         }
+        Command::Auth { display_name } => run_auth(display_name.as_deref()),
         Command::Check { path } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             // ariadne emits a report as many small writes and stderr is
@@ -91,18 +96,21 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             all,
             sign_holds,
             tags,
+            states,
+            namespaces,
+            order,
             decision,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let action = review_action(decision, list, all, sign_holds);
-            let identity = match review_identity(approver.as_deref(), sign_holds)? {
+            let identity = match review_identity(approver.as_deref(), &action)? {
                 Ok(identity) => identity,
                 Err(outcome) => return Ok(outcome),
             };
             let request = review::Request {
                 approver: identity.approver,
                 device: identity.device,
-                tags,
+                choice: inka_core::queue::QueueChoice::new(states, &tags, &namespaces, order),
                 action,
             };
             run_review(
@@ -121,6 +129,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             out.flush()?;
             Ok(outcome)
         }
+        Command::Policy { command } => run_policy(command, color_choice, no_color),
         Command::Export { path } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let mut out = io::BufWriter::new(io::stdout().lock());
@@ -171,6 +180,44 @@ fn run_serve(
     serve::run(path, &options, &mut err, color)
 }
 
+/// Runs `inka auth`: the code to enter and what is made go to standard
+/// error, unbuffered, so the user sees the code while inka waits; who the
+/// device records as goes to standard output.
+fn run_auth(display_name: Option<&str>) -> io::Result<Outcome> {
+    let mut err = io::stderr().lock();
+    let endpoints = match auth::Endpoints::of_this_build() {
+        Ok(endpoints) => endpoints,
+        Err(message) => {
+            writeln!(err, "error: {message}")?;
+            return Ok(Outcome::Failed);
+        }
+    };
+    let mut out = io::stdout().lock();
+    let request = auth::Request {
+        display_name,
+        endpoints: &endpoints,
+    };
+    auth::run(
+        device::config_dir().as_deref(),
+        &request,
+        &mut out,
+        &mut err,
+    )
+}
+
+/// What this device has to sign with as a session that records starts: the
+/// certificate is renewed first when it is due (`auth::renew_if_due`), and
+/// what is warned of goes to `warnings`.
+fn device_at_start(warnings: &mut Vec<String>) -> device::Found {
+    auth::renew_if_due(
+        device::config_dir().as_deref(),
+        device::on_this_device(),
+        auth::Endpoints::of_this_build(),
+        &auth::now,
+        warnings,
+    )
+}
+
 /// Who a session given `given` with `--as` records as, by the certificate
 /// on this device: a warning for a certificate that cannot be used is
 /// written to `err`, saying `without_as` of what follows when there is no
@@ -183,7 +230,20 @@ fn recording_identity(
     err: &mut impl Write,
 ) -> io::Result<Result<Option<device::Identity>, Outcome>> {
     let mut warnings = Vec::new();
-    let identity = device::identity(given, device::on_this_device(), without_as, &mut warnings);
+    let found = device_at_start(&mut warnings);
+    report_identity(given, found, without_as, warnings, err)
+}
+
+/// [`recording_identity`] once the device is read: `found` on it, and the
+/// `warnings` reading it gave.
+fn report_identity(
+    given: Option<&str>,
+    found: device::Found,
+    without_as: &str,
+    mut warnings: Vec<String>,
+    err: &mut impl Write,
+) -> io::Result<Result<Option<device::Identity>, Outcome>> {
+    let identity = device::identity(given, found, without_as, &mut warnings);
     for warning in warnings {
         writeln!(err, "{warning}")?;
     }
@@ -212,14 +272,43 @@ fn review_action(
 }
 
 /// Who `inka review` given `given` with `--as` records as, and signs as
-/// with `sign_holds`; the outcome the command ends with when there is no
-/// one, or `--as` is refused.
+/// when it signs holds again, or whose queue it shows when it lists; the
+/// outcome the command ends with when there is no one, or `--as` is refused.
 fn review_identity(
     given: Option<&str>,
-    sign_holds: bool,
+    action: &review::Action,
 ) -> io::Result<Result<device::Identity, Outcome>> {
-    if sign_holds {
-        return signing_identity(given, device::on_this_device());
+    if let (review::Action::List, Some(given)) = (action, given) {
+        // The queue records nothing, so `--as` may name another reviewer
+        // than the certificate: the queue is then that reviewer's, unsigned.
+        let mut warnings = Vec::new();
+        let found = match device_at_start(&mut warnings) {
+            device::Found::Valid(device) if !same_name(given, device.signer().reviewer()) => {
+                device::Found::Nothing
+            }
+            found => found,
+        };
+        return Ok(
+            match report_identity(
+                Some(given),
+                found,
+                "records are written unsigned, under --as",
+                warnings,
+                &mut io::stderr(),
+            )? {
+                Ok(Some(identity)) => Ok(identity),
+                Ok(None) => unreachable!("`--as` gives a reviewer"),
+                Err(outcome) => Err(outcome),
+            },
+        );
+    }
+    if let review::Action::SignHolds = action {
+        let mut warnings = Vec::new();
+        let found = device_at_start(&mut warnings);
+        for warning in warnings {
+            writeln!(io::stderr(), "{warning}")?;
+        }
+        return signing_identity(given, found);
     }
     Ok(
         match recording_identity(
@@ -347,4 +436,23 @@ fn run_init(path: &std::path::Path, options: &init::Options, color: bool) -> io:
     err.flush()?;
     out.flush()?;
     Ok(outcome)
+}
+
+/// Runs an `inka policy` subcommand.
+fn run_policy(
+    command: PolicyCommand,
+    color_choice: cli::ColorChoice,
+    no_color: bool,
+) -> io::Result<Outcome> {
+    let color = color_choice.resolve(no_color, io::stderr().is_terminal());
+    match command {
+        PolicyCommand::Canon { file, hashes } => {
+            let mut out = io::BufWriter::new(io::stdout().lock());
+            let mut err = io::BufWriter::new(io::stderr().lock());
+            let outcome = policy::canon(&file, hashes, &mut out, &mut err, color)?;
+            err.flush()?;
+            out.flush()?;
+            Ok(outcome)
+        }
+    }
 }
