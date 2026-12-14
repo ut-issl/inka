@@ -63,6 +63,7 @@ function hold(id: string, approver: string, comment: string, overrides: Partial<
     target: 'fiat:leaf',
     text: stored('the leaf as it was'),
     abstained: false,
+    released: false,
     tags: [],
     without_target: false,
     same_as_now: false,

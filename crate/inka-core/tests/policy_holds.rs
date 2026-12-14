@@ -376,10 +376,8 @@ fn a_defeater_whose_only_holds_are_left_out_is_not_registered() {
         review::unregistered(&ruling, &records)
     };
 
-    // Act: erin registers it unsigned, then iwata signed.
-    project
-        .apply("erin", Operation::Register)
-        .expect("the registration is written");
+    // Act: erin holds it unsigned, then iwata registers it signed.
+    project.hold("erin", "doubt", "too strong");
     let unsigned = unregistered(&project);
     let written = project
         .apply_signed(
@@ -395,6 +393,79 @@ fn a_defeater_whose_only_holds_are_left_out_is_not_registered() {
     assert_eq!(unsigned, ["doubt"]);
     assert_eq!(written.len(), 1);
     assert_eq!(signed, Vec::<String>::new());
+}
+
+#[test]
+fn a_session_does_not_write_a_registration_its_hold_rules_leave_out_and_says_why() {
+    // Arrange
+    let mut project = project(ARGUED, "hold doubt {\n    only: signed\n}\n");
+
+    // Act: erin, unsigned, starts a session.
+    let written = project
+        .apply("erin", Operation::Register)
+        .expect("the start is recorded");
+    let skipped = project.unregistrable("erin");
+
+    // Assert: nothing is written, and the rule is named with the filter
+    // the hold would not pass.
+    assert_eq!(written, Vec::<Record>::new());
+    assert_eq!(project.records(), Vec::<Record>::new());
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(
+        skipped[0].to_string(),
+        "did not register fiat:doubt from source: a hold of this session would be left out by \
+         the rule `hold doubt` (only: signed) of the policy, and would register nothing; a \
+         session whose hold the rule keeps registers it"
+    );
+}
+
+#[test]
+fn blame_names_the_release_rules_the_releases_of_a_hold_do_not_meet() {
+    // Arrange
+    let mut project = accepted("release * {\n    require: holder\n}\n");
+    let hold = project.hold("sato", "cell", "not shown");
+    let before = project.evaluate();
+
+    // Act
+    project.release("dave", &hold);
+    let after = project.evaluate();
+
+    // Assert: nothing is named while no release refers to the hold.
+    let unmet = |evaluation: &Evaluation| -> Vec<Vec<String>> {
+        common::format2::reasons(evaluation, "cell")
+            .into_iter()
+            .filter_map(|reason| match reason {
+                inka_core::eval::BlameReason::OnHold { unmet, .. } => Some(unmet),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(unmet(&before), [Vec::<String>::new()]);
+    assert_eq!(unmet(&after), [vec!["release *".to_owned()]]);
+    assert_eq!(after.holds[0].unmet, ["release *"]);
+}
+
+#[test]
+fn a_hold_left_out_is_listed_with_the_nodes_and_rules_that_leave_it_out() {
+    // Arrange
+    let mut project = accepted("hold * #power {\n    only: signed\n}\n");
+
+    // Act
+    project.hold("sato", "cell", "not shown");
+    let evaluation = project.evaluate();
+
+    // Assert: listed, in force on `cell`, left out there; not failing.
+    let standing = common::format2::the_hold(&evaluation);
+    assert_eq!(standing.in_force_on, ["cell"]);
+    assert_eq!(
+        standing.left_out_on,
+        [inka_core::eval::LeftOutOn {
+            node: "cell".to_owned(),
+            rules: vec!["hold * #power".to_owned()],
+        }]
+    );
+    assert!(!standing.fails);
+    assert!(evaluation.is_clean(), "{:?}", evaluation.blame);
 }
 
 /// The holds of `project` offered to `signer`'s device to be signed again.

@@ -49,6 +49,12 @@ text: StoredView | null,
  */
 abstained: boolean,
 /**
+ * The `release` rules on it that the releases referring to it do not
+ * meet, by their headings in canonical form: what keeps it in force
+ * after a release. Left out when no release refers to it.
+ */
+unmet?: Array<string>,
+/**
  * The tags the node it was placed on carried when it was recorded.
  */
 tags: Array<string>,

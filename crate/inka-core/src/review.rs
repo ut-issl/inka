@@ -724,6 +724,9 @@ pub(crate) struct Reviewed {
     pub targets: HashSet<String>,
     /// The unreleased holds the reviewer has abstained on, by identifier.
     pub abstained: HashSet<String>,
+    /// The unreleased holds the reviewer has released, by identifier: their
+    /// releases did not meet the `release` rules on the hold.
+    pub released: HashSet<String>,
     /// Who holds each node a hold is in force on, by its id, as judges are
     /// listed ([`crate::judge::judges_of`]).
     pub holders: HashMap<String, Vec<Judge>>,
@@ -881,8 +884,11 @@ fn reviewed(
         let Some(record) = held.get(&hold.id) else {
             continue;
         };
+        // A hold the `hold` rules of a node leave out holds nothing there.
         for node in &hold.in_force_on {
-            on.entry(node.as_str()).or_default().push(record);
+            if !hold.left_out_on.iter().any(|left| &left.node == node) {
+                on.entry(node.as_str()).or_default().push(record);
+            }
         }
     }
     for (node, holds) in &on {
@@ -912,6 +918,9 @@ fn reviewed(
         }
         if reviewer.is_some_and(|reviewer| counting::abstained_on(records, record.id(), reviewer)) {
             found.abstained.insert(hold.id.clone());
+        }
+        if reviewer.is_some_and(|reviewer| counting::released_by(records, record.id(), reviewer)) {
+            found.released.insert(hold.id.clone());
         }
     }
     let Some(reviewer) = reviewer else {

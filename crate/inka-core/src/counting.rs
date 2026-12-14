@@ -32,7 +32,9 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use crate::argument::Argument;
-use crate::eval::{BlameReason, EvalError, HoldStanding, PhaseOrder, Standing, expired_deadline};
+use crate::eval::{
+    BlameReason, EvalError, HoldStanding, LeftOutOn, PhaseOrder, Standing, expired_deadline,
+};
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
 use crate::hash::{LocalView, ViewHash};
@@ -40,6 +42,7 @@ use crate::identity::Signer;
 use crate::judge::{Judge, judges_of};
 use crate::manifest::PhasesSection;
 use crate::policy::ast::Policy;
+pub use crate::policy::count::LeftOut;
 use crate::policy::count::{HoldRules, NodeRules};
 use crate::record::v2::{Label, Record, RecordId, same_name};
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
@@ -450,23 +453,29 @@ impl<'a> HoldRuling<'a> {
     /// Whether `releases`, releases that refer to `hold`, end it.
     #[must_use]
     pub fn ends(&self, hold: &Record, releases: &[&Record]) -> bool {
-        self.ending(hold, &self.place(hold), releases)
+        self.unmet(hold, &self.place(hold), releases).is_none()
     }
 
-    /// Whether `releases`, releases that refer to `hold`, end it, the hold
-    /// being placed at `placement`.
+    /// What keeps `hold`, placed at `placement`, in force after `releases`,
+    /// the releases that refer to it: `None` when they end it, and
+    /// otherwise the headings of the `release` rules on it they do not
+    /// meet, in the order of the file — none when no release refers to it.
     ///
     /// No release, no end. With one or more, the hold ends when they meet
     /// every `release` rule on it; with none on it, any one ends it.
-    fn ending(&self, hold: &Record, placement: &Placement, releases: &[&Record]) -> bool {
+    fn unmet(
+        &self,
+        hold: &Record,
+        placement: &Placement,
+        releases: &[&Record],
+    ) -> Option<Vec<String>> {
         if releases.is_empty() {
-            return false;
+            return Some(Vec::new());
         }
-        let Some(rules) = &self.rules else {
-            return true;
-        };
+        let rules = self.rules.as_ref()?;
         let nodes = self.nodes(placement);
-        rules.release(hold, &nodes, releases).is_empty()
+        let unmet = rules.release(hold, &nodes, releases);
+        (!unmet.is_empty()).then_some(unmet)
     }
 
     /// The nodes of the view `placement` puts a hold on.
@@ -482,15 +491,26 @@ impl<'a> HoldRuling<'a> {
     /// every `hold` rule on the node. With none, or no policy, it does.
     #[must_use]
     pub fn stops(&self, hold: &Record, node: &ViewNode) -> bool {
-        self.rules
-            .as_ref()
-            .is_none_or(|rules| rules.stops(hold, node))
+        self.left_out_by(hold, node).is_empty()
     }
 
-    /// Whether `hold` stops the node `id`; a node the view does not have is
-    /// stopped by every hold.
-    fn stops_id(&self, hold: &Record, id: &str) -> bool {
-        self.view.node(id).is_none_or(|node| self.stops(hold, node))
+    /// The `hold` rules on `node` that leave `hold` out, in the order of
+    /// the file: none when it stops the node.
+    #[must_use]
+    pub fn left_out_by(&self, hold: &Record, node: &ViewNode) -> Vec<LeftOut> {
+        self.rules
+            .as_ref()
+            .map(|rules| rules.left_out_by(hold, node))
+            .unwrap_or_default()
+    }
+
+    /// [`HoldRuling::left_out_by`] for the node `id`; a node the view does
+    /// not have leaves out no hold.
+    fn left_out_by_id(&self, hold: &Record, id: &str) -> Vec<LeftOut> {
+        self.view
+            .node(id)
+            .map(|node| self.left_out_by(hold, node))
+            .unwrap_or_default()
     }
 }
 
@@ -685,6 +705,12 @@ fn is_judgement(record: &Record) -> bool {
 struct InForce<'a> {
     record: &'a Record,
     placement: Placement,
+    /// The `release` rules on it that the releases that refer to it do not
+    /// meet: none when no release does.
+    unmet: Vec<String>,
+    /// The nodes it is in force on and stops nothing on, each with the
+    /// `hold` rules that leave it out there, in the order of `in_force_on`.
+    left_out: Vec<(String, Vec<LeftOut>)>,
 }
 
 /// The counting rule of format 2 over one argument and one set of records.
@@ -742,22 +768,29 @@ impl<'a> Counting<'a> {
         let holds: Vec<InForce<'a>> = records
             .iter()
             .filter(|record| record.label() == Label::Hold)
-            .map(|record| InForce {
-                record,
-                placement: ruling.place(record),
-            })
-            .filter(|hold| {
-                let of_it = releases
-                    .get(&hold.record.id())
-                    .map_or(&[][..], Vec::as_slice);
-                !ruling.ending(hold.record, &hold.placement, of_it)
+            .filter_map(|record| {
+                let placement = ruling.place(record);
+                let of_it = releases.get(&record.id()).map_or(&[][..], Vec::as_slice);
+                let unmet = ruling.unmet(record, &placement, of_it)?;
+                let left_out = placement
+                    .in_force_on
+                    .iter()
+                    .map(|id| (id.clone(), ruling.left_out_by_id(record, id)))
+                    .filter(|(_, rules)| !rules.is_empty())
+                    .collect();
+                Some(InForce {
+                    record,
+                    placement,
+                    unmet,
+                    left_out,
+                })
             })
             .collect();
         // It stops each node it is in force on whose `hold` rules it passes.
         let mut on: HashMap<String, Vec<usize>> = HashMap::new();
         for (index, hold) in holds.iter().enumerate() {
             for id in &hold.placement.in_force_on {
-                if ruling.stops_id(hold.record, id) {
+                if !hold.left_out.iter().any(|(node, _)| node == id) {
                     on.entry(id.clone()).or_default().push(index);
                 }
             }
@@ -780,11 +813,17 @@ impl<'a> Counting<'a> {
 
     /// The holds that stop `node`, in record order.
     fn holds_on(&self, node: &ViewNode) -> impl Iterator<Item = &Record> {
+        self.stopping(node).map(|hold| hold.record)
+    }
+
+    /// The holds that stop `node`, in record order, with what keeps each
+    /// in force.
+    fn stopping(&self, node: &ViewNode) -> impl Iterator<Item = &InForce<'a>> {
         self.on
             .get(&node.id)
             .into_iter()
             .flatten()
-            .map(|&index| self.holds[index].record)
+            .map(|&index| &self.holds[index])
     }
 
     /// Each approver's last judgement on the target `node` is at `hash`: of
@@ -822,14 +861,16 @@ fn acceptors(acceptances: &[&Record]) -> Vec<Acceptor> {
         .collect()
 }
 
-fn on_hold(hold: &Record) -> BlameReason {
+fn on_hold(hold: &InForce<'_>) -> BlameReason {
     BlameReason::OnHold {
-        by: Judge::of(hold),
+        by: Judge::of(hold.record),
         comment: hold
+            .record
             .comment()
             .expect("a hold record carries a comment")
             .to_owned(),
-        target: hold.target().to_string(),
+        target: hold.record.target().to_string(),
+        unmet: hold.unmet.clone(),
     }
 }
 
@@ -838,10 +879,10 @@ impl Counting<'_> {
     pub(crate) fn standing(&self, node: &ViewNode, hash: ViewHash) -> Result<Standing, EvalError> {
         // A hold makes the judgement on its node fail, whatever else is
         // recorded on it: no acceptance lifts it.
-        let holds: Vec<&Record> = self.holds_on(node).collect();
+        let holds: Vec<&InForce<'_>> = self.stopping(node).collect();
         if !holds.is_empty() {
             return Ok(Standing::Stopped {
-                by: judges_of(holds.iter().copied()),
+                by: judges_of(holds.iter().map(|hold| hold.record)),
                 reasons: holds.into_iter().map(on_hold).collect(),
                 expired: expired_deadline(node, self.phases)?,
             });
@@ -915,7 +956,7 @@ impl Counting<'_> {
     /// What stops `node` whatever its hash is, for a node that has none: a
     /// bind without its evidence cannot be hashed, and can still be on hold.
     pub(crate) fn without_hash(&self, node: &ViewNode) -> Vec<BlameReason> {
-        self.holds_on(node).map(on_hold).collect()
+        self.stopping(node).map(on_hold).collect()
     }
 
     /// Who holds `node`, as judges are listed ([`judges_of`]), whether or
@@ -954,6 +995,18 @@ impl Counting<'_> {
                     .collect(),
                 lost_at: hold.placement.lost_at.clone(),
                 fails: hold.placement.fails(),
+                left_out_on: self
+                    .order
+                    .iter()
+                    .filter_map(|id| {
+                        let (_, rules) = hold.left_out.iter().find(|(node, _)| node == id)?;
+                        Some(LeftOutOn {
+                            node: id.clone(),
+                            rules: rules.iter().map(|left| left.rule.clone()).collect(),
+                        })
+                    })
+                    .collect(),
+                unmet: hold.unmet.clone(),
             })
             .collect()
     }

@@ -232,10 +232,16 @@ pub enum BlameReason {
     /// A hold that has not been released is in force on the node. `target`
     /// is where the hold was addressed, `<kind>:<id>`, which is another node
     /// when the hold reached this one through what it was placed on.
+    /// `unmet` names, by their headings in canonical form, the `release`
+    /// rules of the policy that the releases referring to the hold do not
+    /// meet; it is left out when no release refers to it.
     OnHold {
         by: Judge,
         comment: String,
         target: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+        unmet: Vec<String>,
     },
     /// The node's `until:` has expired; no acceptance counts any more.
     UntilExpired { until: String },
@@ -276,7 +282,14 @@ impl fmt::Display for BlameReason {
                 by,
                 comment,
                 target,
-            } => write!(f, "on hold by {by}, placed on {target}: {comment}"),
+                unmet,
+            } => {
+                write!(f, "on hold by {by}, placed on {target}: {comment}")?;
+                for rule in unmet {
+                    write!(f, "; {}", release_not_met(rule))?;
+                }
+                Ok(())
+            }
             BlameReason::UntilExpired { until } => write!(
                 f,
                 "acceptances no longer count: the current phase is past until:{until}"
@@ -361,6 +374,41 @@ pub struct HoldStanding {
     /// Whether the hold fails the overall result: it is in force on no node,
     /// or a branch was lost.
     pub fails: bool,
+    /// The nodes of `in_force_on` that it stops nothing on, since the
+    /// `hold` rules of the policy on them leave it out, in the view's
+    /// order. Left out when there is none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out_on: Vec<LeftOutOn>,
+    /// The `release` rules on it that the releases referring to it do not
+    /// meet, by their headings in canonical form. Left out when no release
+    /// refers to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unmet: Vec<String>,
+}
+
+/// A node a hold is in force on and stops nothing on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftOutOn {
+    /// The id of the node.
+    pub node: String,
+    /// The `hold` rules on it that leave the hold out, by their headings in
+    /// canonical form, in the order of the file.
+    pub rules: Vec<String>,
+}
+
+/// What is said of a `release` rule that the releases of a hold do not
+/// meet, by its heading: the words `inka eval`, `inka review` and the page
+/// share.
+#[must_use]
+pub fn release_not_met(rule: &str) -> String {
+    format!("the releases do not meet the rule `{rule}` of the policy")
+}
+
+/// What is said of a `hold` rule that leaves a hold out on a node, by its
+/// heading.
+#[must_use]
+pub fn left_out_by(rule: &str) -> String {
+    format!("left out by the rule `{rule}` of the policy: it stops nothing here")
 }
 
 /// The whole argument, evaluated.

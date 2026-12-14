@@ -37,7 +37,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::argument::Argument;
-use crate::counting::{HoldRuling, held_nodes, same_approver};
+use crate::counting::{HoldRuling, LeftOut, held_nodes, same_approver};
 use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
@@ -519,6 +519,70 @@ pub fn unregistered(ruling: &HoldRuling<'_>, records: &[Record]) -> Vec<String> 
         })
         .map(|node| node.id.clone())
         .collect()
+}
+
+/// A defeater a session does not register: the hold it would place on it
+/// is left out by the `hold` rules of the defeater, and so would register
+/// nothing (`policy-language.md` → Holds).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unregistrable {
+    /// The defeater, `<kind>:<id>`.
+    pub target: String,
+    /// The `hold` rules that leave the session's hold out, with the filters
+    /// it does not pass.
+    pub left_out: Vec<LeftOut>,
+}
+
+impl std::fmt::Display for Unregistrable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let rules: Vec<String> = self
+            .left_out
+            .iter()
+            .map(|left| format!("`{}` (only: {})", left.rule, left.filters.join(", ")))
+            .collect();
+        write!(
+            f,
+            "did not register {} from source: a hold of this session would be left out by the \
+             {} {} of the policy, and would register nothing; a session whose hold {} keeps \
+             registers it",
+            self.target,
+            if rules.len() == 1 { "rule" } else { "rules" },
+            rules.join(", "),
+            if rules.len() == 1 {
+                "the rule"
+            } else {
+                "the rules"
+            },
+        )
+    }
+}
+
+/// The defeaters a session of `reviewer` does not register when it starts
+/// at `timestamp`, in the order of the view: those whose `hold` rules
+/// would leave its registration hold out ([`Unregistrable`]).
+///
+/// # Errors
+///
+/// As [`apply_to`].
+pub fn unregistrable<S: Storage>(
+    reviewer: &Reviewer<'_, S>,
+    argument: &Argument,
+    timestamp: Timestamp,
+) -> Result<Vec<Unregistrable>, DecideError> {
+    let ruling = HoldRuling::of(argument).map_err(decide_error)?;
+    let state = State {
+        reviewer,
+        view: &argument.view,
+        evidence: &argument.evidence,
+        existing: records::load_dir_to_record_with(
+            reviewer.records_dir,
+            reviewer.storage,
+            reviewer.issuers,
+        )?,
+        ruling,
+        timestamp,
+    };
+    Ok(state.registration_plan()?.2)
 }
 
 /// A node whose text an unreleased hold has, listed by nodes that no
@@ -1242,8 +1306,28 @@ impl<S> State<'_, S> {
     fn registrations(
         &self,
     ) -> Result<(Vec<(ViewHash, crate::hash::StoredView)>, Vec<Record>), DecideError> {
+        let (views, written, _) = self.registration_plan()?;
+        Ok((views, written))
+    }
+
+    /// [`State::registrations`], and the defeaters left unregistered since
+    /// the hold this session would place on one is left out by its `hold`
+    /// rules: such a hold registers nothing, and a hold written at each
+    /// start would pile up.
+    #[allow(clippy::type_complexity)]
+    fn registration_plan(
+        &self,
+    ) -> Result<
+        (
+            Vec<(ViewHash, crate::hash::StoredView)>,
+            Vec<Record>,
+            Vec<Unregistrable>,
+        ),
+        DecideError,
+    > {
         let mut views = Vec::new();
         let mut written: Vec<Record> = Vec::new();
+        let mut skipped = Vec::new();
         for id in unregistered(&self.ruling, &self.existing) {
             let (record, stored) = self.judgement(
                 &id,
@@ -1251,6 +1335,15 @@ impl<S> State<'_, S> {
                 Some(REGISTERED_FROM_SOURCE.to_owned()),
                 Expected::default(),
             )?;
+            let node = self.node(&id)?;
+            let left_out = self.ruling.left_out_by(&record, node);
+            if !left_out.is_empty() {
+                skipped.push(Unregistrable {
+                    target: record.target().to_string(),
+                    left_out,
+                });
+                continue;
+            }
             // A hold for each: two defeaters of one kind and text are under
             // their own listers, and each hold records its own. The view
             // they share is stored once.
@@ -1259,7 +1352,7 @@ impl<S> State<'_, S> {
             }
             written.push(record);
         }
-        Ok((views, written))
+        Ok((views, written, skipped))
     }
 
     /// Whether `node`, on `side`, takes `label` as its evidence stands: a

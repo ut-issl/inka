@@ -36,7 +36,7 @@ use inka_core::storage::WorkingTree;
 use inka_core::view::Mode;
 use inka_core::wire::{Deadlines, FailingHold, HoldData, NodeData, Status, ViewDifference};
 
-use super::single::{covering_on, line_v2, places_line, remaining_on};
+use super::single::{covering_on, line_v2, places_line, remaining_on, stays_in_force};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, every_hold, fail,
     frame, has_changed, holds_in_force as holds_of_the_page, listed, narrowed, prompt_comment,
@@ -374,6 +374,7 @@ pub fn register(
     );
     started(|operation| {
         let covering = matches!(operation, Operation::Cover);
+        let registering = matches!(operation, Operation::Register);
         let written = core_review::apply(
             &reviewer,
             project_dir,
@@ -405,6 +406,18 @@ pub fn register(
                     }
                 }
             })
+            .chain(
+                // A defeater whose `hold` rules would leave this session's
+                // hold out is not registered by it, and that is said.
+                if registering {
+                    inka_core::recording::unregistrable(&reviewer, &argument, timestamp.clone())
+                        .map_err(|error| error.to_string())?
+                } else {
+                    Vec::new()
+                }
+                .iter()
+                .map(|skipped| sanitize(&skipped.to_string())),
+            )
             .collect())
     })
 }
@@ -522,6 +535,21 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
         }
         Err(error) => Err(error.to_string()),
     }
+}
+
+/// What is said under a hold asked about on a node: each `release` rule
+/// its releases do not meet, and each `hold` rule of the node that leaves
+/// it out.
+fn hold_notes_here(hold: &HoldData) -> Vec<String> {
+    hold.unmet
+        .iter()
+        .map(|rule| inka_core::eval::release_not_met(rule))
+        .chain(
+            hold.left_out_by
+                .iter()
+                .map(|rule| inka_core::eval::left_out_by(rule)),
+        )
+        .collect()
 }
 
 /// What is said when a session of a project of format 2 finds the project
@@ -920,7 +948,11 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                         writeln!(self.out, "{line}")?;
                     }
                     if let Some(released) = &released {
-                        for line in covering_on(&self.reading.page.snapshot, released) {
+                        let snapshot = &self.reading.page.snapshot;
+                        for line in stays_in_force(snapshot, released)
+                            .into_iter()
+                            .chain(covering_on(snapshot, released))
+                        {
                             writeln!(self.out, "{line}")?;
                         }
                     }
@@ -1666,6 +1698,7 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 .skip(from)
                 .find(|(_, hold)| {
                     !hold.abstained
+                        && !hold.released
                         && Some(&hold.id) != placed.as_ref()
                         && !self.placed.contains(&hold.id)
                         && !self.asked_at_start.contains(&hold.id)
@@ -1693,6 +1726,9 @@ impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
                 sanitize(&hold.target),
                 sanitize(&hold.comment)
             )?;
+            for note in hold_notes_here(&hold) {
+                writeln!(self.out, "    {}", sanitize(&note))?;
+            }
             self.text_as_it_was(hold.text.as_ref())?;
             let offers = [RELEASE_HOLD, ABSTAIN, TURN_INTO_DEFEATER, SKIP, QUIT];
             let operation = match self.choose(&offers)? {

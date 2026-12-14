@@ -380,9 +380,39 @@ fn remaining_holds(
     ) else {
         return Vec::new();
     };
-    let mut lines = remaining_on(&page.snapshot.nodes, released_on);
+    let mut lines = stays_in_force(&page.snapshot, released);
+    lines.extend(remaining_on(&page.snapshot.nodes, released_on));
     lines.extend(covering_on(&page.snapshot, released));
     lines
+}
+
+/// What is said after the hold `released` is released when the releases
+/// that refer to it do not end it: that it stays in force, and which
+/// `release` rules of the policy they do not meet. Nothing when the hold
+/// is ended.
+pub(super) fn stays_in_force(page: &Snapshot, released: &str) -> Vec<String> {
+    let on_nodes = page
+        .nodes
+        .iter()
+        .flat_map(|node| node.holds.iter())
+        .map(|hold| (&hold.id, &hold.unmet));
+    let failing = page
+        .failing_holds
+        .iter()
+        .map(|hold| (&hold.id, &hold.unmet));
+    let Some((_, unmet)) = on_nodes.chain(failing).find(|(id, _)| *id == released) else {
+        return Vec::new();
+    };
+    let why: Vec<String> = unmet
+        .iter()
+        .map(|rule| inka_core::eval::release_not_met(rule))
+        .collect();
+    let line = if why.is_empty() {
+        format!("hold {released} stays in force")
+    } else {
+        format!("hold {released} stays in force: {}", why.join("; "))
+    };
+    vec![sanitize(&line)]
 }
 
 /// What is said after the hold `released` is released about each hold that
@@ -436,9 +466,15 @@ pub(super) fn remaining_on(nodes: &[NodeData], released_on: &[String]) -> Vec<St
         .map(|node| {
             let target = format!("{}:{}", node.mode.name(), node.id);
             // Who holds it, as the page groups them: the core tells people
-            // apart, not this front end.
+            // apart, not this front end. A hold the `hold` rules of the
+            // node leave out holds nothing there.
             let by = judge::list(&node.holders);
-            match node.holds.len() {
+            let holding = node
+                .holds
+                .iter()
+                .filter(|hold| hold.left_out_by.is_empty())
+                .count();
+            match holding {
                 0 => format!("no hold remains on {target}: it can be removed"),
                 1 => format!("1 hold remains on {target}: by {}", sanitize(&by)),
                 count => format!("{count} holds remain on {target}: by {}", sanitize(&by)),

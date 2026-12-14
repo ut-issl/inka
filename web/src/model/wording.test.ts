@@ -9,7 +9,7 @@ import { describe, expect, test } from 'vitest'
 import wording from '../../fixtures/wording.json'
 import type { Judge } from '../generated/Judge'
 import { signed, unsigned } from '../test/factory'
-import { blameReason, judge, judges, person, reviewDetailLines } from './wording'
+import { blameReason, judge, judges, leftOutBy, person, reviewDetailLines } from './wording'
 
 /** The judges of the table, typed; JSON modules lose the literal types. */
 const by = wording.judges.map((each) => each.judge as Judge)
@@ -25,6 +25,16 @@ describe('who made a judgement, and where', () => {
     expect(blameReason({ cause: 'on_hold', by: by[2]!, comment: 'not given', target: 'fiat:leaf' })).toBe(
       wording.blame.on_hold,
     )
+    expect(
+      blameReason({
+        cause: 'on_hold',
+        by: by[2]!,
+        comment: 'not given',
+        target: 'fiat:leaf',
+        unmet: ['release * held #power'],
+      }),
+    ).toBe(wording.blame.on_hold_unmet)
+    expect(leftOutBy('hold * #power')).toBe(wording.hold.left_out)
     expect(blameReason({ cause: 'rule_not_met', rule: 'accept structure * #power except heritage_bus' })).toBe(
       wording.blame.rule_not_met,
     )

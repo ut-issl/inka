@@ -99,6 +99,9 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   When none remains it says so, and that the node can be removed:
   `no hold remains on fiat:doubt: it can be removed`. Such a node can be taken out of the argument without
   leaving a hold without a target only once every hold on it is released.
+- After a release that does not end the hold, since the releases that refer to it do not meet a `release` rule
+  of the policy on it, one more line says that it stays in force and why:
+  `` hold sha256:… stays in force: the releases do not meet the rule `release *` of the policy ``.
 - After the release of a hold that a session covered (`spec.md`, Recording), one more line for each hold that
   covers it says that it remains, since it is a hold of its own:
   `hold sha256:… by ? carol in inka review remains on fiat:twin: it was placed to cover the released hold on
@@ -162,6 +165,10 @@ has the `frontend` value `review`.
   (`spec.md`, Sides), under the reviewer of the session, with the comment `registered from source`, and prints
   a line for each: `registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl`. All of
   them are written together or not at all. A session started again writes nothing more.
+- A defeater whose `hold` rules would leave the session's hold out gets none (`policy-language.md`, Holds), and
+  a line says why: `` did not register fiat:doubt from source: a hold of this session would be left out by the
+  rule `hold doubt` (only: signed) of the policy, and would register nothing; a session whose hold the rule keeps
+  registers it ``.
 - Each defeater that is not registered gets a hold of its own, also when two of them have the same kind and
   view hash: two holds are written and two lines printed. While both exist, each of the two holds is in
   force on both, so the walk shows two holds on either node, and each takes its own release or abstain.
@@ -224,7 +231,10 @@ has the `frontend` value `review`.
    it, and the judgement is asked again.
 2. A hold or an abstain is recorded at once.
 3. Each hold already in force on the node is shown, one at a time, with who placed it, on what, why, and the
-   text it was placed on. It takes `re[l]ease hold`, `a[b]stain` or `[t]urn into defeater`.
+   text it was placed on. Under its line, each `release` rule its releases do not meet and each `hold` rule of
+   the node that leaves it out is said as `inka eval` says it (Holds in force). It takes `re[l]ease hold`,
+   `a[b]stain` or `[t]urn into defeater`. A hold the reviewer has released, and that stays in force, is not
+   asked about again.
 4. What is chosen for a hold is recorded before the next is shown.
 5. An accept or a resolved is recorded when no hold is left in force on the node. Otherwise nothing is
    recorded for it, which is said — `no accept recorded: 1 hold remains on fiat:leaf` — and is not a failure:
@@ -453,8 +463,11 @@ value `review`.
   decision are a usage error with it.
 - It asks on a terminal only, as the walk does: from a pipe it is refused and writes nothing. It registers and
   covers nothing when it starts: it writes the holds that are chosen and nothing else.
-- It offers each unsigned hold that no effective release refers to. With no policy, a release is effective when
-  it is signed: an unsigned release does not settle a hold here, even though unsigned records count. A hold
+- It offers each unsigned hold that its effective releases do not end. A release is effective when it is signed:
+  an unsigned release does not settle a hold here, even though unsigned records count. The effective releases end
+  a hold when they meet every `release` rule of the policy on it, through the filters of each, and with none on
+  it when there is one: a hold whose only signed release comes from a reviewer the rules do not allow, or was
+  made in a front end they leave out, is offered. A hold
   the signer has signed again already — a signed hold of the same reviewer, the same reviewer name, provider
   and account, with the same six fields below — is not offered to them again; to another reviewer it is.
   Accepts, resolveds, dismissals, releases and abstains are never offered. The holds come in the order of the
@@ -510,8 +523,11 @@ A hold stays until it is released, whatever happens to the node it was placed on
 holds list every one that is in force.
 
 - `inka eval` lists the holds in force under `holds:`, one to a line: the identifier, who placed it, on what,
-  why, and in brackets the nodes it is in force on. The holds that fail the overall result are listed again
-  under `holds that fail the overall result:`, each with why it fails.
+  why, and in brackets the nodes it is in force on. Under it, indented, a line for each `release` rule its
+  releases do not meet — `` the releases do not meet the rule `release *` of the policy `` — and for each node it
+  is left out on — `` on leaf: left out by the rule `hold * #power` of the policy: it stops nothing here ``. The
+  holds that fail the overall result are listed again under `holds that fail the overall result:`, each with
+  why it fails.
 - `inka review --list` lists them after the queue, under `Holds in force (N)`, in the same form. The holds
   that fail the overall result are in a section of their own, `Holds that fail the overall result (N)`, and
   not in the first one; the summary line counts them.
@@ -537,6 +553,8 @@ names them all.
 | `in_force_on` | The ids of the nodes it is in force on now, in the order of the argument; empty when there is none |
 | `lost_at` | The ids of the recorded nodes at which a path of its climb was lost |
 | `fails` | Whether it fails the overall result |
+| `left_out_on` | Each node of `in_force_on` it stops nothing on, `{"node", "rules"}`; left out when none |
+| `unmet` | The headings of the `release` rules its releases do not meet; left out when no release refers to it |
 | `without_target` | Whether the node it was placed on is gone from the argument |
 | `text` | The local view as it was when the hold was placed, as it is stored; `null` when it is not stored |
 

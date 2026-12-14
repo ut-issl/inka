@@ -57,9 +57,25 @@ fn who_and_where_are_worded_as_the_front_ends_are_tested_on() {
             by: judges[2].clone(),
             comment: "not given".to_owned(),
             target: "fiat:leaf".to_owned(),
+            unmet: Vec::new(),
         }
         .to_string(),
         wording["blame"]["on_hold"]
+    );
+    assert_eq!(
+        BlameReason::OnHold {
+            by: judges[2].clone(),
+            comment: "not given".to_owned(),
+            target: "fiat:leaf".to_owned(),
+            unmet: vec!["release * held #power".to_owned()],
+        }
+        .to_string(),
+        wording["blame"]["on_hold_unmet"]
+    );
+    // What a hold a `hold` rule leaves out on a node is marked with.
+    assert_eq!(
+        inka_core::eval::left_out_by("hold * #power"),
+        wording["hold"]["left_out"]
     );
     assert_eq!(
         BlameReason::RuleNotMet {

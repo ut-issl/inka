@@ -194,6 +194,12 @@ pub struct FailingHold {
     /// Whether the page's reviewer has abstained on it: they are not asked
     /// about it again. `false` on a page read for no reviewer.
     pub abstained: bool,
+    /// The `release` rules on it that the releases referring to it do not
+    /// meet, by their headings in canonical form: what keeps it in force
+    /// after a release. Left out when no release refers to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub unmet: Vec<String>,
     /// The tags the node it was placed on carried when it was recorded.
     pub tags: Vec<String>,
     /// Whether the node it was placed on is gone from the argument: a hold
@@ -415,6 +421,9 @@ pub struct ListedNow {
 }
 
 /// One hold in force on a node.
+// Each flag is a fact of its own the page reads apart from the others; no
+// two of them are states of one thing.
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[cfg_attr(test, derive(ts_rs::TS))]
 pub struct HoldData {
@@ -434,6 +443,22 @@ pub struct HoldData {
     /// Whether the page's reviewer has abstained on it: they are not asked
     /// about it again. `false` on a page read for no reviewer.
     pub abstained: bool,
+    /// Whether the page's reviewer has released it, and the releases did
+    /// not end it: they are not asked about it again. `false` on a page
+    /// read for no reviewer.
+    pub released: bool,
+    /// The `release` rules on it that the releases referring to it do not
+    /// meet, by their headings in canonical form: what keeps it in force
+    /// after a release. Left out when no release refers to it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub unmet: Vec<String>,
+    /// The `hold` rules on the node it is listed under that leave it out,
+    /// by their headings in canonical form: it is in force there and stops
+    /// nothing. Left out when it stops the node.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(test, ts(as = "Option<Vec<String>>", optional))]
+    pub left_out_by: Vec<String>,
     /// The tags the node it was placed on carried when it was recorded:
     /// what holds are found by. They decide nothing about where it is in
     /// force.
@@ -1280,6 +1305,7 @@ fn failing_holds(
             side,
             text: reviewed.texts.get(&hold.id).cloned(),
             abstained: reviewed.abstained.contains(&hold.id),
+            unmet: hold.unmet.clone(),
             tags: hold.tags.clone(),
             without_target: !reviewed.targets.contains(&hold.target),
             destinations: targets
@@ -1341,6 +1367,14 @@ fn holds_on(
             target: hold.target.clone(),
             text: reviewed.texts.get(&hold.id).cloned(),
             abstained: reviewed.abstained.contains(&hold.id),
+            released: reviewed.released.contains(&hold.id),
+            unmet: hold.unmet.clone(),
+            left_out_by: hold
+                .left_out_on
+                .iter()
+                .find(|left| &left.node == id)
+                .map(|left| left.rules.clone())
+                .unwrap_or_default(),
             tags: hold.tags.clone(),
             without_target: !reviewed.targets.contains(&hold.target),
             same_as_now: now.is_some() && reviewed.hashes.get(&hold.id).copied() == now,

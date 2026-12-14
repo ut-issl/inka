@@ -21,6 +21,7 @@
   "blame": {
     "changed_since_accepted": "changed since accepted: ✓ Iwata Taro <iwata> in inka serve, ✓ Iwata Taro <iwata2> in inka review, ? sato on the command line, ? abe in the browser accepted an earlier version",
     "on_hold": "on hold by ? sato on the command line, placed on fiat:leaf: not given",
+    "on_hold_unmet": "on hold by ? sato on the command line, placed on fiat:leaf: not given; the releases do not meet the rule `release * held #power` of the policy",
     "rule_not_met": "the acceptances do not meet the rule `accept structure * #power except heritage_bus` of the policy"
   },
   "review": {
@@ -28,6 +29,9 @@
     "accepted_by_others": "by ✓ Iwata Taro <iwata> in inka serve, ✓ Iwata Taro <iwata2> in inka review, ? sato on the command line, ? abe in the browser",
     "on_hold": "by ✓ Iwata Taro <iwata> in inka serve, ✓ Iwata Taro <iwata2> in inka review, ? sato on the command line, ? abe in the browser (until a release of the hold; neither an acceptance nor an edit ends it)",
     "held_by": "on hold by ✓ Iwata Taro <iwata> in inka serve, ✓ Iwata Taro <iwata2> in inka review, ? sato on the command line, ? abe in the browser until a release of the hold"
+  },
+  "hold": {
+    "left_out": "left out by the rule `hold * #power` of the policy: it stops nothing here"
   },
   "recording_as": {
     "signed": "✓ Iwata Taro <iwata>",

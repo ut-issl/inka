@@ -111,7 +111,10 @@ export function blameReason(reason: BlameReason): string {
     case 'changed_since_accepted':
       return `changed since accepted: ${judges(reason.by)} accepted an earlier version`
     case 'on_hold':
-      return `on hold by ${judge(reason.by)}, placed on ${reason.target}: ${reason.comment}`
+      return [
+        `on hold by ${judge(reason.by)}, placed on ${reason.target}: ${reason.comment}`,
+        ...(reason.unmet ?? []).map(releaseNotMet),
+      ].join('; ')
     case 'until_expired':
       return `acceptances no longer count: the current phase is past until:${reason.until}`
     case 'rule_not_met':
@@ -129,6 +132,16 @@ export function blameReason(reason: BlameReason): string {
     case 'defeater_standing':
       return 'the counterclaim stands: it lists nothing that could defeat it, so it stops the node it hangs from'
   }
+}
+
+/** What is said of a `release` rule the releases of a hold do not meet, as `inka eval` words it. */
+export function releaseNotMet(rule: string): string {
+  return `the releases do not meet the rule \`${rule}\` of the policy`
+}
+
+/** What a hold is marked with where a `hold` rule of the node leaves it out, as `inka review` words it. */
+export function leftOutBy(rule: string): string {
+  return `left out by the rule \`${rule}\` of the policy: it stops nothing here`
 }
 
 /**

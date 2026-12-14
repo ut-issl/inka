@@ -34,7 +34,7 @@ use super::ast::{
     Atom, Compare, Declaration, DeclarationKind, Entry, Expr, Filter, Label, Member, Owner, Policy,
     Role, Rule, Selector, Target,
 };
-use super::{canonical, select};
+use super::{canonical, print, select};
 
 /// The rules of a policy that ask for acceptances of nodes, as they apply
 /// in the current phase.
@@ -259,15 +259,38 @@ impl<'a> HoldRules<'a> {
         unmet
     }
 
-    /// Whether `hold` stops `node`, a node it is in force on: it passes the
-    /// filters of every `hold` rule that selects the node. With no `hold`
-    /// rule on the node, every hold does.
-    pub(crate) fn stops(&self, hold: &Record, node: &ViewNode) -> bool {
+    /// The `hold` rules on `node` whose filters leave `hold` out, in the
+    /// order of the file: `hold` stops `node`, a node it is in force on,
+    /// only when there is none. With no `hold` rule on the node, every hold
+    /// does.
+    pub(crate) fn left_out_by(&self, hold: &Record, node: &ViewNode) -> Vec<LeftOut> {
         self.hold
             .iter()
             .filter(|rule| select::selects_node(rule.selector, node))
-            .all(|rule| keeps(rule.rule, hold, &self.phases))
+            .filter_map(|rule| {
+                let only = rule.rule.only.as_ref()?;
+                let filters: Vec<String> = only
+                    .value
+                    .iter()
+                    .filter(|filter| !filter_keeps(&filter.value, hold, &self.phases))
+                    .map(|filter| print::filter(&filter.value))
+                    .collect();
+                (!filters.is_empty()).then(|| LeftOut {
+                    rule: rule.heading.clone(),
+                    filters,
+                })
+            })
+            .collect()
     }
+}
+
+/// A `hold` rule that leaves a hold out of the holds that stop a node.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftOut {
+    /// The heading of the rule in canonical form.
+    pub rule: String,
+    /// The filters of its `only:` the hold does not pass, as written.
+    pub filters: Vec<String>,
 }
 
 /// Whether `selector` selects a node `hold` stands at: one of

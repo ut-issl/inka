@@ -86,7 +86,9 @@ The local view is the unit both surfaces present a node in. It is what an accept
 - The holds in force on the node itself are shown with the local view and apart from it: who placed each one,
   its comment, and the text as it was when the hold was placed — for a bind whose evidence was not there then,
   with the reference it was hashed with, said to be without its evidence. A hold whose own node is gone, and
-  that is now in force here, says which node it was placed on. Holds are not contract content.
+  that is now in force here, says which node it was placed on. A hold the `hold` rules of the node leave out is
+  shown too, marked as `inka eval` marks it, and is not counted among the holds that keep a judgement waiting;
+  a hold whose releases do not meet a `release` rule says which rule. Holds are not contract content.
 - A node the reviewer accepted in an earlier version shows what has changed since the text they accepted.
 - Everything that enters the view hash is on screen without a hover, a click or a scroll inside a nested box:
   no contract content is reachable only through an interaction. The one exception is the exact spacing of a
@@ -233,7 +235,7 @@ separate, recorded steps.
    that stands is the one made on the view as it was last shown, and that view's hash is the one it names.
 2. The defeaters that were added are recorded. The judgement is recorded if it was a hold or an abstain.
 3. Each hold already in force on the node is shown, one at a time, with Release hold, Abstain, and Turn into
-   defeater.
+   defeater. A hold the reviewer has released, and that stays in force, is not shown again.
 4. The choice for each hold is recorded.
 5. If the judgement in step 1 was Accept or Mark resolved, it is recorded when every hold has been released;
    otherwise nothing is recorded for it, and the page says so. When step 3 turned a hold into a defeater, the

@@ -98,6 +98,9 @@
   `2 holds remain on fiat:doubt: by ? bob on the command line, ? carol in inka review` である。1 つも残っていなければ、そのことと、ノードを消せることを示す。
   `no hold remains on fiat:doubt: it can be removed` である。そのようなノードを、宛先を失った hold を
   残さずに論証から消せるのは、そのノードの hold がすべて解除されてからである。
+- hold を指す release がその hold へのポリシーの `release` 規則を満たさず、解除しても hold が終わらない
+  ときは、もう 1 行で、hold が適用されたままであることと、その理由を示す。
+  `` hold sha256:… stays in force: the releases do not meet the rule `release *` of the policy `` である。
 - セッションが覆った hold(`spec.md` の「記録」)を解除したあとは、それを覆っている hold ごとにもう 1 行で、
   その hold が残ることを示す。独立した hold だからである。
   `hold sha256:… by ? carol in inka review remains on fiat:twin: it was placed to cover the released hold on
@@ -161,6 +164,10 @@
   1 つにつき 1 行を出力する。
   `registered fiat:doubt from source: recorded a hold on it in records/alice.jsonl` である。すべてを 1 回の
   書き込みで書くか、どれも書かない。もう一度セッションを始めても、何も書き足さない。
+- セッションの hold を、その defeater への `hold` 規則が除外する場合は、hold を書かない
+  (`policy-language.md` の「hold」)。理由を 1 行で示す。`` did not register fiat:doubt from source: a hold of
+  this session would be left out by the rule `hold doubt` (only: signed) of the policy, and would register
+  nothing; a session whose hold the rule keeps registers it `` である。
 - 登録されていない defeater には、それぞれ自分の hold を書く。kind とビューハッシュが同じ 2 つの
   defeater でも同じで、hold を 2 つ書き、2 行を出力する。両方があるあいだは、2 つの hold のどちらも
   両方のノードに適用される。そのため、対話的なレビューはどちらのノードでも hold を 2 つ表示し、
@@ -228,7 +235,10 @@
    局所ビューが変わるので、新しい defeater を含めてもう一度出力し、判断をもう一度尋ねる。
 2. hold と abstain は、その場で記録する。
 3. ノードにすでに適用されている hold を 1 つずつ、誰がどこに置いたか、理由、置かれたときのテキストと
-   ともに表示する。選べるのは `re[l]ease hold`、`a[b]stain`、`[t]urn into defeater` である。
+   ともに表示する。その行の下に、release が満たしていない `release` 規則と、その hold を除外するノードの
+   `hold` 規則を、`inka eval` と同じ言葉で示す(「適用されている hold」)。選べるのは `re[l]ease hold`、
+   `a[b]stain`、`[t]urn into defeater` である。レビューする人が解除したのに適用されたままの hold は、
+   もう尋ねない。
 4. hold について選んだ内容は、次の hold を表示する前に記録する。
 5. accept と resolved は、ノードに適用されている hold が残っていないときに記録する。残っていれば何も
    記録せず、そのことを示す。`no accept recorded: 1 hold remains on fiat:leaf` である。これは失敗では
@@ -454,9 +464,12 @@
   `--tag`、判断のフラグを一緒に指定すると、使い方のエラーになる。
 - 対話的なレビューと同じく、端末からしか尋ねない。パイプからの入力は拒否し、何も書かない。開始時の登録も
   被覆もしない。書くのは、選ばれた hold だけである。
-- 示すのは、有効な release が 1 つも参照していない、署名のない hold である。ポリシーがなければ、release は
-  署名があるときに有効である。署名のない release は、署名のないレコードを数える場合でも、ここでは hold を
-  解除したものとして扱わない。署名した人がすでに署名し直した hold、つまり同じレビューする人(レビューする人の
+- 示すのは、有効な release で終わらない、署名のない hold である。release は署名があるときに有効である。
+  署名のない release は、署名のないレコードを数える場合でも、ここでは hold を解除したものとして扱わない。
+  有効な release が hold を終わらせるのは、その hold へのポリシーの `release` 規則を、それぞれのフィルタを
+  通したうえですべて満たすときであり、規則がなければ 1 つあるときである。そのため、署名のある release が、
+  規則が認めないレビューする人のものだけの hold や、規則が除外するフロントエンドで作成されたものだけの hold
+  は示す。署名した人がすでに署名し直した hold、つまり同じレビューする人(レビューする人の
   名前、プロバイダー、アカウントが同じ)の、下の 6 つのフィールドが同じ署名のある hold があるものは、その人には
   もう示さない。ほかのレビューする人には示す。accept、resolved、dismiss、release、abstain は決して示さない。
   hold を示す順は、レコードの保存先の順である。ファイルごとに、各ファイルの行の順に示す。
@@ -508,7 +521,10 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 いる hold をすべて一覧する。
 
 - `inka eval` は、適用されている hold を `holds:` の下に 1 行ずつ出力する。識別子、誰がどこに置いたか、
-  理由、括弧の中に適用されているノードである。全体の結果を不合格にしている hold は、
+  理由、括弧の中に適用されているノードである。その下に字下げして、release が満たしていない `release`
+  規則ごとに `` the releases do not meet the rule `release *` of the policy `` を、除外されたノードごとに
+  `` on leaf: left out by the rule `hold * #power` of the policy: it stops nothing here `` を 1 行ずつ
+  出力する。全体の結果を不合格にしている hold は、
   `holds that fail the overall result:` の下に、不合格にしている理由とともにもう一度出力する。
 - `inka review --list` は、キューのあとの `Holds in force (N)` の下に、同じ形で出力する。全体の結果を
   不合格にしている hold は、別の節 `Holds that fail the overall result (N)` に出力し、最初の節には
@@ -535,6 +551,8 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 | `in_force_on` | いま適用されているノードの id。論証の順に並ぶ。1 つもなければ空である |
 | `lost_at` | 経路の 1 つを失った、記録上のノードの id |
 | `fails` | 全体の結果を不合格にしているか |
+| `left_out_on` | `in_force_on` のうち何も止めていないノードごとに、除外した `hold` 規則の見出しとともに `{"node", "rules"}`。なければ省く |
+| `unmet` | release が満たしていない `release` 規則の見出し。hold を指す release がなければ省く |
 | `without_target` | 置かれたノードが論証からなくなっているか |
 | `text` | hold を置いたときの局所ビュー。レコードの隣に保存したビューを、保存した形のまま出力する。保存されていなければ `null` |
 
