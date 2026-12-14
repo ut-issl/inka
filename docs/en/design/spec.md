@@ -634,7 +634,9 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   any other, with `phase` `null`.
 - `policy_hash`: on a record on a node, the hash of the version of the policy
   in the file when it was written; on a record on a part, the hash of the
-  version that is replaced. It is `null` when there is no such version: in a
+  version that is replaced when it is written — on a release or an abstain
+  of a hold on a part too, as on any record on a part, and not the version
+  the hold names. It is `null` when there is no such version: in a
   project without a policy, and on the acceptances of a first version or a
   restart. The roles of the record's reviewer are read from that version.
 - Stored local views. A stored local view of format 3 also holds the tags and
@@ -645,8 +647,9 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   hash v3, as `[]` when the node has no tags, and on no stored view of the
   hash v2: its presence is what says the view is of the layout v3. The keys of
   the item table and positions sit beside it.
-- Stored versions. Writing a record on a part also writes the canonical text of
-  the version it accepts to `records/policies/<hash in hex>.inkapolicy`, so
+- Stored versions. Writing a record on a part, whatever its label, also writes
+  the canonical text of the version of the policy in the file to
+  `records/policies/<hash in hex>.inkapolicy`, unless it is stored already, so
   the hash recomputed from a file equals its name. The directory is add-only.
 - A project of format 3 reads no record v2.
 - The vectors live in `tests/golden/record/v3/`.
