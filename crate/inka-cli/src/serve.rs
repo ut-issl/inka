@@ -952,6 +952,35 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_query_lists_each_kind_separated_by_commas_and_names_the_root_with_colons() {
+        // Arrange
+        let dir = project();
+        let app = read_only(dir.path(), Assets::None);
+        let listing = |page: serde_json::Value| page["listing"].clone();
+
+        // Act
+        let several = listing(
+            page_of_at(
+                app.clone(),
+                &format!("{PAGE_PATH}?state=,on-hold,,blocked,"),
+            )
+            .await,
+        );
+        let root = listing(page_of_at(app.clone(), &format!("{PAGE_PATH}?namespace=::")).await);
+        let tags =
+            listing(page_of_at(app.clone(), &format!("{PAGE_PATH}?tag=%23mass,power")).await);
+        let order = call(app, Method::GET, &format!("{PAGE_PATH}?order=top-down")).await;
+
+        // Assert: empty entries are left out, `::` is the root, a tag loses
+        // its `#`, and an order that does not exist is refused.
+        assert_eq!(several["states"], serde_json::json!(["on-hold", "blocked"]));
+        assert_eq!(root["namespaces"], serde_json::json!([""]));
+        assert_eq!(tags["tags"], serde_json::json!(["mass", "power"]));
+        assert_eq!(order.status(), StatusCode::BAD_REQUEST);
+        assert!(body_of(order).await.contains("roots-down"));
+    }
+
+    #[tokio::test]
     async fn an_edit_shows_on_the_next_request_without_a_restart() {
         // Arrange: one router, kept across the edit.
         let dir = project();

@@ -348,6 +348,101 @@ fn a_chosen_queue_is_the_one_the_command_line_lists_for_the_same_choice() {
 }
 
 #[test]
+fn a_filter_by_tag_or_namespace_narrows_every_node_and_one_by_state_does_not() {
+    for name in FIXTURES {
+        let dir = fixture_dir(name);
+        let argument = load_argument(&dir).expect("the fixture loads");
+        let whole = match page(&dir, None, Issuers::shipped()) {
+            Page::Argument(snapshot) => snapshot,
+            Page::Rejected(rejection) => panic!("fixture `{name}` should present: {rejection:?}"),
+        };
+        let chosen =
+            |choice: &QueueChoice| match page_chosen(&dir, None, Issuers::shipped(), choice) {
+                Page::Argument(snapshot) => snapshot,
+                Page::Rejected(rejection) => {
+                    panic!("fixture `{name}` should present: {rejection:?}")
+                }
+            };
+
+        // A tag: every node listed carries it, in the order of the whole list.
+        let tag = argument
+            .view
+            .nodes
+            .iter()
+            .flat_map(|node| node.tags.clone())
+            .next();
+        if let Some(tag) = tag {
+            let tagged = chosen(&QueueChoice::new(
+                Vec::new(),
+                std::slice::from_ref(&tag),
+                &[],
+                QueueOrder::default(),
+            ));
+            let expected: Vec<String> = whole
+                .order
+                .iter()
+                .filter(|id| {
+                    argument
+                        .view
+                        .node(id)
+                        .is_some_and(|node| node.tags.contains(&tag))
+                })
+                .cloned()
+                .collect();
+            assert_eq!(tagged.order, expected, "{name} #{tag}");
+            let listing = tagged.listing.expect("a chosen page says what was chosen");
+            assert_eq!(listing.tags, std::slice::from_ref(&tag));
+            assert!(listing.filters);
+        }
+
+        // The root namespace: the nodes at the root.
+        let root = chosen(&QueueChoice::new(
+            Vec::new(),
+            &[],
+            &["::".to_owned()],
+            QueueOrder::default(),
+        ));
+        let at_root: Vec<String> = whole
+            .order
+            .iter()
+            .filter(|id| {
+                argument
+                    .view
+                    .node(id)
+                    .is_some_and(|node| node.namespace.is_empty())
+            })
+            .cloned()
+            .collect();
+        assert_eq!(root.order, at_root, "{name}");
+        assert_eq!(root.listing.expect("listed").namespaces, [String::new()]);
+
+        // A state narrows the queue only: every node is still listed, and the
+        // whole queue is counted as it is.
+        let blocked = chosen(&QueueChoice::new(
+            vec![StateFilter::Blocked],
+            &[],
+            &[],
+            QueueOrder::default(),
+        ));
+        assert_eq!(blocked.order, whole.order, "{name}");
+        let listing = blocked.listing.expect("listed");
+        assert_eq!(listing.states, ["blocked"]);
+        let groups: usize = whole
+            .queue
+            .groups
+            .iter()
+            .map(|group| group.targets.len())
+            .sum();
+        assert_eq!(listing.whole_targets as usize, groups, "{name}");
+        assert_eq!(
+            listing.whole_walk as usize,
+            whole.queue.walk.len(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn the_default_choice_leaves_the_page_as_it_is() {
     for name in FIXTURES {
         let dir = fixture_dir(name);

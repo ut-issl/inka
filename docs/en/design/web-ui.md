@@ -175,7 +175,8 @@ The reviewer can narrow the queue and choose its order, with the same result as 
 `--tag`, `--namespace` and `--order` (`cli.md`, Narrowing by state and namespace, and the order).
 
 - Filters: by review state, by tag (every tag chosen), and by namespace (a namespace and those under it; `::` is
-  the root). One kind is joined by "or", different kinds by "and". Orders: from the leaves up (the default),
+  the root). The states chosen are joined by "or", and so are the namespaces; the tags chosen are joined by
+  "and"; different kinds are joined by "and". Orders: from the leaves up (the default),
   from the roots down, by file, and by id.
 - The sidebar offers them. The choice is sent with the request for the page, and the core narrows and orders
   the queue and says on the page what was chosen and how large the whole queue is. The front end holds only
@@ -186,7 +187,8 @@ The reviewer can narrow the queue and choose its order, with the same result as 
 - The filters by tag and by namespace also narrow the list of every node.
 - The verdict is not narrowed: the count, the statuses and the holds that fail the overall result are those of
   the whole argument, and while a filter is active the sidebar says so, with the size of the whole queue.
-- A hold whose node is gone is not listed while a filter by state or namespace is active: it has neither.
+- A hold in the queue whose node is gone is not listed while a filter by state or namespace is active: it has
+  neither. The holds that fail the overall result are listed whole, as above.
 - A target has one address, and its steps are taken on it. A judgement that waits for the holds on the node is
   kept by the page until it is recorded; leaving the target before then drops it, and the page says so.
 - The page is read again after every write and whenever its window comes back into focus. A reading that fails

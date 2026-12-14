@@ -29,8 +29,10 @@ export function useChoiceState(snapshot: Snapshot | undefined): Choosing {
   useEffect(() => {
     if (snapshot === undefined || project === undefined || restoredFor.current === project) return
     restoredFor.current = project
-    const kept = rememberedChoice(project, offered(snapshot))
-    if (kept !== undefined) setChoice((current) => (sameChoice(current, kept) ? current : kept))
+    // Another project starts from its own choice, or from none: never from
+    // the one of the project before it.
+    const next = rememberedChoice(project, offered(snapshot)) ?? DEFAULT_CHOICE
+    setChoice((current) => (sameChoice(current, next) ? current : next))
   }, [snapshot, project])
   const choose = useCallback(
     (next: QueueChoice) => {
