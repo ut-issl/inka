@@ -122,7 +122,13 @@ export function useReleasedNote(
     releasedOn.current = null
     const node = nodes.get(on.id)
     const remaining = node ? remainingHolds(node) : null
-    if (remaining !== null) setOutcome((last) => (last ? { ...last, note: remaining } : last))
+    // The note belongs to the release: an outcome that replaced it since
+    // says nothing about the holds left.
+    if (remaining !== null) {
+      setOutcome((last) =>
+        last?.kind === 'recorded' && last.message.startsWith('Recorded release of ') ? { ...last, note: remaining } : last,
+      )
+    }
   }, [snapshot, nodes, setOutcome])
   return released
 }

@@ -101,11 +101,18 @@ export function GraphSurface({ snapshot, nodes, reviewer = null, onReload, faile
   // A step that wrote asks for the page again; the steps start again on the
   // page that replaces it, so they offer what the node takes now, and wait
   // for it, showing nothing to choose, while it is read.
-  const readAgainFrom = useRef<Snapshot | null>(null)
+  // What is read when a reading is asked for is the page in hand then, and
+  // the count of readings that failed: a callback made on an earlier page
+  // still names the page on screen.
+  const snapshotNow = useRef(snapshot)
+  snapshotNow.current = snapshot
+  const failedNow = useRef(failedReads)
+  failedNow.current = failedReads
+  const readAgainFrom = useRef<{ readonly before: Snapshot; readonly failures: number } | null>(null)
   const reload = useCallback(() => {
-    readAgainFrom.current = snapshot
+    readAgainFrom.current = { before: snapshotNow.current, failures: failedNow.current }
     onReload?.()
-  }, [onReload, snapshot])
+  }, [onReload])
   const [visit, setVisit] = useState<{ readonly id: string | undefined; readonly count: number }>({
     id: undefined,
     count: 0,
@@ -114,11 +121,16 @@ export function GraphSurface({ snapshot, nodes, reviewer = null, onReload, faile
     null,
   )
   const again = useCallback(() => {
-    const before = readAgainFrom.current
+    const asked = readAgainFrom.current
     readAgainFrom.current = null
-    if (before !== null && before === snapshot) setWaitingFor({ before, failures: failedReads })
+    // Only a reading still to come is waited for: one asked on the page in
+    // hand, with no reading failed since. A step that asked for none, or
+    // whose reading has already been answered either way, starts again now.
+    const pending =
+      asked !== null && asked.before === snapshotNow.current && asked.failures === failedNow.current
+    if (pending) setWaitingFor(asked)
     else setVisit((last) => ({ id: selectedId, count: last.id === selectedId ? last.count + 1 : 1 }))
-  }, [snapshot, selectedId, failedReads])
+  }, [selectedId])
   useEffect(() => {
     if (waitingFor === null || waitingFor.before === snapshot) return
     setWaitingFor(null)
