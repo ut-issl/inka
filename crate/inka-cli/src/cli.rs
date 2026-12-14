@@ -37,6 +37,16 @@ pub enum Command {
         #[arg(long, value_delimiter = ',', num_args = 1.., default_value = "M0")]
         phases: Vec<String>,
     },
+    /// Log in with GitHub and receive a certificate for this device's key,
+    /// so that `inka review` and `inka serve` write signed records. The key
+    /// is made when the device has none.
+    Auth {
+        /// The name shown beside the reviewer name in what this device
+        /// signs; remembered on this device. Without it, the one remembered
+        /// is used, or else the profile name of the GitHub account.
+        #[arg(long, value_name = "NAME")]
+        display_name: Option<String>,
+    },
     /// Load a project and report every structural problem in its argument.
     Check {
         /// Project directory holding `inka.toml`; defaults to the current
@@ -134,6 +144,11 @@ pub enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Tools for a policy file (`.inkapolicy`) on its own.
+    Policy {
+        #[command(subcommand)]
+        command: PolicyCommand,
+    },
     /// Write the argument to standard output as cytoscape `elements` JSON.
     Export {
         /// Project directory holding `inka.toml`; defaults to the current
@@ -168,6 +183,20 @@ pub enum Command {
         /// read-only.
         #[arg(long = "as", value_name = "REVIEWER", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         approver: Option<String>,
+    },
+}
+
+/// The subcommands of `inka policy`.
+#[derive(Debug, Subcommand)]
+pub enum PolicyCommand {
+    /// Print the canonical form of a policy file: comments kept, the order of
+    /// lists without meaning sorted, defaults written out.
+    Canon {
+        /// The policy file.
+        file: PathBuf,
+        /// Print the hash of the version and of each part instead.
+        #[arg(long)]
+        hashes: bool,
     },
 }
 

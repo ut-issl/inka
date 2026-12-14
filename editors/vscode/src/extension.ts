@@ -23,12 +23,14 @@ import {
 let client: LanguageClient | undefined;
 
 export function activate(context: ExtensionContext): void {
-  // The inputs a project reads besides .inka sources: the manifest and
-  // values (*.toml), records (*.jsonl), and delivered evidence. Evidence
-  // JSON is only watched under an evidence/ directory — a bare **/*.json
-  // would forward every build artifact under target/ to the server.
+  // The inputs a project reads besides .inka sources: its policy files
+  // (*.inkapolicy), the manifest and values (*.toml), records (*.jsonl), and
+  // delivered evidence. Evidence JSON is only watched under an evidence/
+  // directory — a bare **/*.json would forward every build artifact under
+  // target/ to the server.
   const watchers = [
     workspace.createFileSystemWatcher("**/*.inka"),
+    workspace.createFileSystemWatcher("**/*.inkapolicy"),
     workspace.createFileSystemWatcher("**/*.toml"),
     workspace.createFileSystemWatcher("**/*.jsonl"),
     workspace.createFileSystemWatcher("**/evidence/**/*.json"),
@@ -37,7 +39,7 @@ export function activate(context: ExtensionContext): void {
     context.subscriptions.push(watcher);
   }
   const clientOptions: LanguageClientOptions = {
-    documentSelector: [{ language: "inka" }],
+    documentSelector: [{ language: "inka" }, { language: "inka-policy" }],
     synchronize: { fileEvents: watchers },
   };
 

@@ -309,7 +309,7 @@ pub struct ProjectFormat {
 #[derive(Debug)]
 pub struct FormattedFile {
     /// The file's path: the project directory joined with `argument/` and
-    /// the file name.
+    /// the file name, or, for a policy file, with the file name alone.
     pub path: PathBuf,
     /// The canonical text when it differs from the file, `None` when the
     /// file is already formatted, or the errors that keep it from being
@@ -317,8 +317,8 @@ pub struct FormattedFile {
     pub result: Result<Option<String>, Vec<Error>>,
 }
 
-/// Formats every `*.inka` file of the project rooted at `project_dir`
-/// without writing anything.
+/// Formats every `*.inka` file of the project rooted at `project_dir`, and
+/// every policy file in its root, without writing anything.
 ///
 /// The manifest and values are loaded because whether a fence may be
 /// re-indented depends on the values interpolated into it. A file that does
@@ -346,6 +346,13 @@ pub fn format_project(
             .map(|formatted| (formatted != text).then_some(formatted));
         files.push(FormattedFile { path, result });
     }
+    for path in policy_files(project_dir, reader)? {
+        let text = read_file(&path, reader)?;
+        let file_id = source_map.add_file(path.clone(), text.clone());
+        let result = crate::policy::format(file_id, &text)
+            .map(|formatted| (formatted != text).then_some(formatted));
+        files.push(FormattedFile { path, result });
+    }
     Ok(ProjectFormat {
         format: manifest.project.format,
         source_map,
@@ -353,10 +360,54 @@ pub fn format_project(
     })
 }
 
+/// Every policy file (`*.inkapolicy`) directly in the project root, sorted
+/// by path. No project reads a policy yet, so every such file is formatted
+/// and checked by the language server, whatever `inka.toml` says.
+///
+/// # Errors
+///
+/// Returns [`LoadError::Read`] when the root cannot be listed, or when the
+/// kind of a `*.inkapolicy` entry cannot be found out.
+pub fn policy_files(project_dir: &Path, reader: &dyn ReadText) -> Result<Vec<PathBuf>, LoadError> {
+    let mut entries = reader.list(project_dir).map_err(|source| LoadError::Read {
+        path: project_dir.to_path_buf(),
+        source,
+    })?;
+    entries.sort();
+    let mut files = Vec::new();
+    for Entry { path, kind } in entries {
+        if path.extension().is_none_or(|ext| ext != "inkapolicy") {
+            continue;
+        }
+        match kind {
+            EntryKind::File => files.push(path),
+            // A policy file whose kind cannot be found out is not passed
+            // over: the storage contract says a caller that would have read
+            // the entry fails.
+            EntryKind::Uninspected(kind) => {
+                return Err(LoadError::Read {
+                    path,
+                    source: std::io::Error::from(kind),
+                });
+            }
+            EntryKind::Directory | EntryKind::Other => {}
+        }
+    }
+    Ok(files)
+}
+
 /// Every `*.inka` under `argument/`, in its subdirectories too, sorted by
 /// path. A subdirectory is a namespace (`argument/power/x.inka` is in
 /// `power`), so its name must be an identifier.
-fn argument_files(argument_dir: &Path, reader: &dyn ReadText) -> Result<Vec<PathBuf>, LoadError> {
+///
+/// # Errors
+///
+/// Returns a [`LoadError`] when `argument_dir` or one of its directories
+/// cannot be listed, or holds a directory or file that the project refuses.
+pub fn argument_files(
+    argument_dir: &Path,
+    reader: &dyn ReadText,
+) -> Result<Vec<PathBuf>, LoadError> {
     let mut files = Vec::new();
     collect_argument_files(argument_dir, argument_dir, reader, &mut files)?;
     files.sort();

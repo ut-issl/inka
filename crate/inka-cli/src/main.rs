@@ -1,5 +1,6 @@
 //! Command-line interface for inka.
 
+mod auth;
 mod check;
 mod cli;
 mod device;
@@ -8,6 +9,7 @@ mod export;
 mod fmt;
 mod init;
 mod load;
+mod policy;
 mod render;
 mod review;
 mod serve;
@@ -19,7 +21,7 @@ use std::process::ExitCode;
 use clap::Parser;
 
 use crate::check::Outcome;
-use crate::cli::{Cli, Command};
+use crate::cli::{Cli, Command, PolicyCommand};
 
 fn main() -> ExitCode {
     match run(Cli::parse()) {
@@ -44,6 +46,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             run_init(&path, &init::Options { name, phases }, color)
         }
+        Command::Auth { display_name } => run_auth(display_name.as_deref()),
         Command::Check { path } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             // ariadne emits a report as many small writes and stderr is
@@ -124,6 +127,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             out.flush()?;
             Ok(outcome)
         }
+        Command::Policy { command } => run_policy(command, color_choice, no_color),
         Command::Export { path } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let mut out = io::BufWriter::new(io::stdout().lock());
@@ -174,6 +178,44 @@ fn run_serve(
     serve::run(path, &options, &mut err, color)
 }
 
+/// Runs `inka auth`: the code to enter and what is made go to standard
+/// error, unbuffered, so the user sees the code while inka waits; who the
+/// device records as goes to standard output.
+fn run_auth(display_name: Option<&str>) -> io::Result<Outcome> {
+    let mut err = io::stderr().lock();
+    let endpoints = match auth::Endpoints::of_this_build() {
+        Ok(endpoints) => endpoints,
+        Err(message) => {
+            writeln!(err, "error: {message}")?;
+            return Ok(Outcome::Failed);
+        }
+    };
+    let mut out = io::stdout().lock();
+    let request = auth::Request {
+        display_name,
+        endpoints: &endpoints,
+    };
+    auth::run(
+        device::config_dir().as_deref(),
+        &request,
+        &mut out,
+        &mut err,
+    )
+}
+
+/// What this device has to sign with as a session that records starts: the
+/// certificate is renewed first when it is due (`auth::renew_if_due`), and
+/// what is warned of goes to `warnings`.
+fn device_at_start(warnings: &mut Vec<String>) -> device::Found {
+    auth::renew_if_due(
+        device::config_dir().as_deref(),
+        device::on_this_device(),
+        auth::Endpoints::of_this_build(),
+        &auth::now,
+        warnings,
+    )
+}
+
 /// Who a session given `given` with `--as` records as, by the certificate
 /// on this device: a warning for a certificate that cannot be used is
 /// written to `err`, saying `without_as` of what follows when there is no
@@ -186,7 +228,8 @@ fn recording_identity(
     err: &mut impl Write,
 ) -> io::Result<Result<Option<device::Identity>, Outcome>> {
     let mut warnings = Vec::new();
-    let identity = device::identity(given, device::on_this_device(), without_as, &mut warnings);
+    let found = device_at_start(&mut warnings);
+    let identity = device::identity(given, found, without_as, &mut warnings);
     for warning in warnings {
         writeln!(err, "{warning}")?;
     }
@@ -222,7 +265,12 @@ fn review_identity(
     sign_holds: bool,
 ) -> io::Result<Result<device::Identity, Outcome>> {
     if sign_holds {
-        return signing_identity(given, device::on_this_device());
+        let mut warnings = Vec::new();
+        let found = device_at_start(&mut warnings);
+        for warning in warnings {
+            writeln!(io::stderr(), "{warning}")?;
+        }
+        return signing_identity(given, found);
     }
     Ok(
         match recording_identity(
@@ -350,4 +398,23 @@ fn run_init(path: &std::path::Path, options: &init::Options, color: bool) -> io:
     err.flush()?;
     out.flush()?;
     Ok(outcome)
+}
+
+/// Runs an `inka policy` subcommand.
+fn run_policy(
+    command: PolicyCommand,
+    color_choice: cli::ColorChoice,
+    no_color: bool,
+) -> io::Result<Outcome> {
+    let color = color_choice.resolve(no_color, io::stderr().is_terminal());
+    match command {
+        PolicyCommand::Canon { file, hashes } => {
+            let mut out = io::BufWriter::new(io::stdout().lock());
+            let mut err = io::BufWriter::new(io::stderr().lock());
+            let outcome = policy::canon(&file, hashes, &mut out, &mut err, color)?;
+            err.flush()?;
+            out.flush()?;
+            Ok(outcome)
+        }
+    }
 }

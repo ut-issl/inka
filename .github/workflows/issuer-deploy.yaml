@@ -66,7 +66,7 @@ jobs:
             exit 1
           fi
           if grep -q '^GITHUB_CLIENT_ID = "PLACEHOLDER"' wrangler.toml; then
-            echo "::error title=Issuer deploy::Set the GitHub OAuth App's client id in issuer/wrangler.toml first."
+            echo "::error title=Issuer deploy::Set the GitHub login app's client id in issuer/wrangler.toml first."
             exit 1
           fi
 

@@ -53,6 +53,17 @@ pub trait Store {
 
     /// The rows of the key of the fingerprint `fingerprint`, in order.
     async fn rows_of_key(&self, fingerprint: &str) -> Result<Vec<LogRow>, StoreError>;
+
+    /// Whether the owner of the key of the fingerprint `fingerprint` stopped
+    /// it, so that the issuer certifies it no more.
+    ///
+    /// Keys cannot be stopped yet (#441): until they can, no key is stopped.
+    /// It is a method of the store so that stopping a key, when it comes,
+    /// is a table and its statement here, and `POST /renew` already asks.
+    async fn key_stopped(&self, fingerprint: &str) -> Result<bool, StoreError> {
+        let _ = fingerprint;
+        Ok(false)
+    }
 }
 
 /// The SQL of each [`Store`] step, for SQLite (D1). Parameters are numbered

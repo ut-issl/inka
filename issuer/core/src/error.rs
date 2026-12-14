@@ -19,6 +19,23 @@ pub enum Error {
     /// key.
     #[error("{0}")]
     Signature(String),
+    /// The certificate given to be renewed is not one the issuer renews: it
+    /// does not read, is not of the form the issuer issues, does not verify
+    /// under the current issuer key, has expired, or is not in the public
+    /// log.
+    #[error("{0}")]
+    Certificate(String),
+    /// The login the certificate was issued after is [`crate::LOGIN_DAYS`]
+    /// days old or more, or the certificate does not say when it was.
+    #[error(
+        "the last login is {} days old or more, or the certificate does not say when it was; \
+         log in again",
+        crate::LOGIN_DAYS
+    )]
+    LoginExpired,
+    /// The certified key was stopped by its owner.
+    #[error("the key was stopped, and is certified no more")]
+    KeyStopped,
     /// The provider did not confirm a login with the token.
     #[error("the provider did not confirm a login with the access token")]
     LoginRefused,
@@ -53,8 +70,12 @@ impl Error {
     #[must_use]
     pub fn status(&self) -> u16 {
         match self {
-            Error::BadRequest(_) | Error::Challenge | Error::Signature(_) => 400,
+            Error::BadRequest(_)
+            | Error::Challenge
+            | Error::Signature(_)
+            | Error::Certificate(_) => 400,
             Error::LoginRefused => 401,
+            Error::LoginExpired | Error::KeyStopped => 403,
             Error::NotFound => 404,
             Error::MethodNotAllowed => 405,
             Error::TooLarge => 413,
@@ -72,6 +93,9 @@ impl Error {
             Error::BadRequest(_) => "bad_request",
             Error::Challenge => "challenge",
             Error::Signature(_) => "signature",
+            Error::Certificate(_) => "certificate",
+            Error::LoginExpired => "login_expired",
+            Error::KeyStopped => "key_stopped",
             Error::LoginRefused => "login_refused",
             Error::ReviewerName(_) => "reviewer_name",
             Error::Provider(_) => "provider",

@@ -2,7 +2,7 @@
   "name": "inka-vscode",
   "displayName": "inka",
   "description": "Language support for the inka argumentation DSL",
-  "version": "0.0.11",
+  "version": "0.0.12",
   "license": "MIT OR Apache-2.0",
   "publisher": "inka-project",
   "repository": {
@@ -20,7 +20,7 @@
     "lsp"
   ],
   "engines": {
-    "vscode": "^1.146.0"
+    "vscode": "^1.150.0"
   },
   "categories": [
     "Programming Languages"
@@ -46,6 +46,16 @@
           ".inka"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "inka-policy",
+        "aliases": [
+          "inka policy"
+        ],
+        "extensions": [
+          ".inkapolicy"
+        ],
+        "configuration": "./language-configuration-policy.json"
       }
     ],
     "grammars": [
@@ -53,6 +63,11 @@
         "language": "inka",
         "scopeName": "source.inka",
         "path": "./syntaxes/inka.tmLanguage.json"
+      },
+      {
+        "language": "inka-policy",
+        "scopeName": "source.inkapolicy",
+        "path": "./syntaxes/inkapolicy.tmLanguage.json"
       }
     ],
     "configurationDefaults": {
@@ -127,7 +142,7 @@
   },
   "devDependencies": {
     "@types/node": "26.6.12",
-    "@types/vscode": "1.146.0",
+    "@types/vscode": "1.150.0",
     "@vscode/vsce": "4.1.1",
     "ovsx": "1.5.0",
     "typescript": "7.0.2"

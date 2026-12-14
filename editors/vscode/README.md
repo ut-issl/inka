@@ -37,6 +37,20 @@ language server. The server provides:
   and the value keys after `{$` in a description. It works from the text
   around the cursor, so it keeps working while the file does not parse.
 
+Policy files (`.inkapolicy`, see the
+[policy language](https://github.com/ut-issl/inka/blob/main/docs/en/design/policy-language.md))
+are a language of their own, `inka policy`, chosen by the extension alone. They get:
+
+- a grammar of their own, which colors the declarations, the labels of rules,
+  predicates and filters, roles, phases and tags;
+- their syntax errors as diagnostics, at their positions, for each policy file
+  in the root of a project;
+- completion of the roles the file declares inside `role(` and after
+  `accept policy role`, of its phases in order inside `fresh(`, after
+  `when phase <op>` and after `current`, and of the tags of the argument and
+  of the policy after `#`;
+- document formatting with exactly the output of `inka fmt`.
+
 The grammar stays flat on purpose — rich highlighting inside fenced
 descriptions is the server's job via semantic tokens, which supersede these
 scopes once the server provides them. Beyond keywords and ids it only colors

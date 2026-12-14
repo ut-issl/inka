@@ -68,7 +68,8 @@ itself accepts any layout.
   change there is not supported. The rationale for a deadline is written as a
   [comment](#comments) on `until:`. The `test:` and `veriq:` properties take a
   double-quoted, single-line string value with no escape sequences — the only
-  quoted values in the language. A `test:` / `veriq:` value is the opaque
+  quoted values in the language, beside `name:` and `file:` of the items of
+  format 3 (see [Terms, figures and tables](#terms-figures-and-tables)). A `test:` / `veriq:` value is the opaque
   evidence target, which `check` does not interpret. Descriptions never use
   quotes.
 - `//` line comments are part of the syntax tree; see [Comments](#comments).
@@ -131,6 +132,76 @@ a syntax error: every `//` outside a fence attaches to exactly one place.
 - **No interpolation.** `{$var}` inside a comment is literal text.
 - **Presentation.** `inka review` and the exported view show each comment with
   its anchor. File comments are not shown: they belong to no node.
+
+## Terms, figures and tables
+
+In format 3, an argument can define *items*: terms, figures and tables that
+descriptions use again and again. An item is defined once, a description links
+to it, and every front end can list the items and the nodes that use each one.
+An item is not cited as part of the argument: no node depends on it, and
+nothing is established by it.
+
+````text
+term rw #aocs {
+    ```
+    A reaction wheel: a flywheel whose speed is changed to exchange angular
+    momentum with the body.
+    ```
+    name: "reaction wheel"
+}
+
+figure wheel_layout {
+    ```
+    The pyramid layout of the four wheels. See {@rw}.
+    ```
+    name: "Figure: wheel layout"
+    file: "figures/wheel-layout.svg"
+}
+
+bind actuator_authority_ok {
+    ```
+    Each {@rw} in {@wheel_layout} carries a margin of at least {$wheel_momentum_margin}
+    ```
+    veriq: "aocs.verify_momentum_budget"
+}
+````
+
+- Blocks: `term`, `figure` and `table`, with an id, optional tags and `{}`,
+  in `*.inka` under `argument/`. Each carries one fenced body: Markdown for a
+  term and a table, the caption for a figure. `name:` is required on all
+  three: the display name, since an id is ASCII only and a term often is not.
+  `file:` is required on a figure and allowed nowhere else: the path of an
+  image file, relative to the project root. Both take a double-quoted,
+  single-line string with no escape sequences.
+- Items are not nodes. They are not in the graph, have no side and no status,
+  and are not evaluated or reviewed as targets. Their ids share the id space of
+  the nodes: namespaces, `::` resolution, comments and the formatter apply to
+  them as to any block, and an id used by both a node and an item is the
+  duplicate-id error.
+- Reference. `{@id}` in a description or in the body of an item, where `id` is
+  an id as a reference writes one, namespace-qualified or not. It expands to
+  the display name of the item, and a front end renders it as a link to the
+  item. Only the places that carry the notation are links: text is never
+  matched against display names. `{@id}` in a comment is literal, as `{$var}`
+  is. Inside the text of a Markdown link, a reference expands to the display
+  name but is not a link of its own: the link written around it wins. The body of an item may use `{@id}` and `{$var}`.
+- Tags on an item are for finding and listing it. They enter no hash and decide
+  nothing, and a policy selector does not select items.
+- An item is contract content of every node whose description refers to it,
+  directly or through the bodies of other items (see
+  [Hashing (v3)](#hashing-v3)): changing its display name, its body or its
+  image makes the acceptances of those nodes stale, as changing a value does. A
+  review presents the items a target refers to together with the target.
+- Images. A figure's file is PNG, JPEG, SVG or WebP, told by its extension and
+  by its first bytes, which must agree, and at most 5 MiB. A front end shows it
+  only as an image element, where the browser runs no script and loads nothing
+  else.
+- `check` reports, as errors: a `{@id}` that names no item, or names a node; a
+  cycle of references between items; a figure whose file is missing, lies
+  outside the project, is of another type or is larger than 5 MiB; an SVG that
+  contains a `script` element, an `on*` attribute, a `foreignObject`, or a
+  reference to anything outside the file; `term`, `figure` or `table` in a
+  project of format 1 or 2. An item that nothing refers to is a warning.
 
 ## Sides
 
@@ -397,26 +468,64 @@ Limits:
 
 ## Hashing (v3)
 
-Format 3 uses the hash v3. It is the hash v2 with the tags of the node added.
+Format 3 uses the hash v3. It is the hash v2 with the tags of the node and
+the items it refers to added.
 
 - Rules of a policy select nodes by tag, so the tags of a node decide what it
   needs. Outside the hash, a tag could be removed while every acceptance stays.
 - Tag canonical form: the tag names without `#`, sorted bytewise, as a list.
+- References. A `{@id}` in a description, or in the body of an item, expands
+  to the display name of the item before normalization, as `{$var}` does, so
+  the hash never sees a reference. References are found in the text as
+  written, and expanded in the same single pass as values: a `{@id}` inside
+  the value of a `{$var}` is literal text, and so is a `{$var}` or a `{@id}`
+  inside a display name.
+- Items. The items of a node are written as a table and the references as
+  positions in it, so that which item stands at which place is part of the
+  hash — two items with the same display name cannot be swapped unseen — and
+  the size grows with the number of items and references, never with the
+  number of paths through them.
+  - The table holds each item the node reaches once: those its own
+    description refers to and, transitively, those the bodies of these items
+    refer to. They are numbered from 0, in the order a walk first meets them: the
+    references of the description in order, each followed, depth first, by
+    the references of the item's body, an item already met being passed over.
+  - Each entry of the table has six fields: the kind (`term`, `figure` or
+    `table`); the display name, NFC-normalized; the body, interpolated and
+    normalized as a description is; the comment on the item, merged as a block
+    comment is (empty when there is none); for a figure, the SHA-256 of the
+    bytes of its file, raw 32 bytes, or an empty field for a term or a table;
+    and the references of the body, as the list of the table positions they
+    name, in their order, each a u64-LE.
+  - The references of the node's own description are the list of the table
+    positions they name, in their order.
+  - `items` in the layout below is the table, written as a list of entries,
+    followed by that list of positions. Ids and tags of items are not in it,
+    so renaming an item changes no hash.
 - Framing as in v2, with the domain tags `inka:objective:v3` /
-  `inka:structure:v3` / `inka:fiat:v3` / `inka:bind:v3`, and the tags after
-  the annotations:
-  - objective = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ supporter
+  `inka:structure:v3` / `inka:fiat:v3` / `inka:bind:v3`, and the tags and the
+  items after the annotations:
+  - objective = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ supporter
     entries ‖ defeater entries
-  - structure = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ supporter
+  - structure = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ supporter
     entries ‖ defeater entries
-  - fiat = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ defeater entries
-  - bind = tag ‖ desc ‖ annotations ‖ tags ‖ comments ‖ interface ‖
+  - fiat = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ defeater
+    entries
+  - bind = tag ‖ desc ‖ annotations ‖ tags ‖ items ‖ comments ‖ interface ‖
     assumption list ‖ defeater entries, the interface as in v2
 - The tags enter the node's own hash only. A list entry is still the listed
   node's description and the comment on the entry, so adding or removing a tag
   changes the hash of that node and of no other.
 - Two nodes with the same text and different tags have different hashes, and
   do not share their acceptances.
+- The items enter the hash of the node that refers to them, not the hash of
+  the nodes that list it: a list entry carries the listed node's description,
+  in which a reference is already its display name. Changing the body, the
+  comment or the image of an item changes the hash of every node that refers
+  to it, directly or transitively, and of no other. Changing its display name
+  changes, besides, the description of every node whose own description refers
+  to it, and so the hash of each node that lists such a node, as editing the
+  description would.
 - The vectors live in `tests/golden/hash/v3/`. The v2 vectors stay as they
   are.
 
@@ -519,8 +628,10 @@ Format 3 uses the record v3. It is the record v2, with these differences.
   version that is replaced. It is `null` when there is no such version: in a
   project without a policy, and on the acceptances of a first version or a
   restart. The roles of the record's reviewer are read from that version.
-- Stored local views. A stored local view of format 3 also holds the tags of
-  the node, so the hash recomputed from the file still equals its name.
+- Stored local views. A stored local view of format 3 also holds the tags and
+  the item table and positions of the node — for a figure, the digest of its
+  image, not the image — so the hash recomputed from the file still equals its
+  name.
 - Stored versions. Writing a record on a part also writes the canonical text of
   the version it accepts to `records/policies/<hash in hex>.inkapolicy`, so
   the hash recomputed from a file equals its name. The directory is add-only.
@@ -694,7 +805,17 @@ the key on the device, sign records with that key.
 - `inka auth` logs in to the provider — by a code shown in the terminal and
   entered on the provider's page, so that the binary carries no application
   secret — receives a certificate from the issuer, and stores it. From then on
-  `inka review` and `inka serve` write signed records as that reviewer.
+  `inka review` and `inka serve` write signed records as that reviewer. The
+  provider's token is used for that one request and kept nowhere. The issuer
+  is compiled into inka. `inka auth --display-name` chooses the display name,
+  which the device remembers in the file `display-name` beside the key
+  (`cli.md`, Logging in).
+- When renewal is tried. At the start of `inka review` and of a recording
+  `inka serve`, once fewer than 7 days of the certificate are left, inka asks
+  the issuer to renew it, with a timeout of a few seconds. Without a network it
+  goes on with the certificate it has and says nothing, and warns once fewer
+  than 2 days are left; when the login is 90 days old, it says to run
+  `inka auth` again (`cli.md`, Renewal).
 - The certificate. The issuer gives one to a device's public key only when it
   has confirmed with the provider that the user logged in. It holds the public
   key, a value that identifies the issuer's key, the provider, the account's
@@ -704,14 +825,27 @@ the key on the device, sign records with that key.
   `approver` is not accepted. While the login lasts, inka renews the
   certificate before it expires without asking the user, and while a valid
   certificate is on the device, signing needs no network.
+- Renewal. A certificate is renewed with the certificate and a signature by
+  its key alone, so inka keeps no token of the provider. The issuer renews only
+  a certificate it issued and logged, under its current key or a key a
+  planned change of key replaced (never one an emergency replaced), that has not
+  expired, of a key that has not been stopped, and only while fewer than 90
+  days have passed since the UTC day of the login the certificate records.
+  The new certificate states the same reviewer, account, display name and day
+  of the login, with a new validity. After the 90 days, or once a certificate
+  has expired, the user logs in again with `inka auth`.
 - The form of a certificate. It is an OpenSSH user certificate of an ed25519
   key. Its principals are the reviewer name alone. Its key id is
   `<provider>:<account number>`: the provider is `github` or `google`, and the
   number is in decimal digits, as in `github:12345`. The extension
-  `display-name@inka-project.org` holds the display name. Its own `valid
-  after` and `valid before` are its validity, and its signature key is the
-  issuer's key. It has no critical option: one that inka does not know, and it
-  knows none, is refused.
+  `display-name@inka-project.org` holds the display name, and the extension
+  `logged-in@inka-project.org` the UTC day the issuer confirmed the login with
+  the provider, as an RFC 3339 `full-date` (`2026-12-13`), which a renewal
+  carries over. Its own `valid after` and `valid before` are its validity, and
+  its signature key is the issuer's key. It has no critical option: one that
+  inka does not know, and it knows none, is refused. Other extensions,
+  `logged-in@inka-project.org` among them, play no part in verification: a
+  certificate verifies with or without them.
 - The display name is a label: the profile name of the account by default, or
   one the user chooses, remembered on the device and not by the issuer. People
   are shown by display name with the reviewer name beside it. It identifies no

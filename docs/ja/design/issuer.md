@@ -9,7 +9,7 @@
 ## コード
 
 - `issuer/core` (クレート `inka-issuer`) にロジックのすべてを置く。リクエストの読み取り、チャレンジへの署名の確認、
-  GitHub でのログインの確認、証明書の組み立て、ログの行、変換したアカウント番号、レート制限、ルートとその応答、
+  GitHub でのログインの確認、証明書の組み立てと更新、ログの行、変換したアカウント番号、レート制限、ルートとその応答、
   SQL である。ネイティブでビルドし、テストする。
 - `issuer/worker` (クレート `inka-issuer-worker`) は、それを Cloudflare につなぐ。D1 データベース、`fetch`、
   レート制限、シークレット、時計である。`worker-build` で `wasm32-unknown-unknown` 向けにビルドする。
@@ -30,13 +30,14 @@
 | --- | --- |
 | `POST /challenge` | `{"challenge", "expires_at"}`: 1 回限りの値と、その期限 (Unix 秒)。 |
 | `POST /certificate` | `{"certificate"}`: 証明書。コメントのない OpenSSH の 1 行。 |
+| `POST /renew` | `{"certificate"}`: 渡した証明書に代わる新しい証明書。形は `POST /certificate` の応答と同じ。 |
 | `GET /log?after=<seq>&limit=<n>` | `{"rows", "next_after"}`: `after` より後の行を順に `limit` 行まで。 |
 | `GET /log/certificate/<hash>` | そのハッシュの証明書の行。なければ 404。 |
 | `GET /log/key/<fingerprint>` | `{"rows"}`: そのフィンガープリントの鍵の行を順に。 |
-| `GET /issuer-key` | `{"current", "next"}`: 発行者の鍵。それぞれ `{"slot", "public_key"}` で、`next` は `null` のこともある。 |
+| `GET /issuer-key` | `{"current", "next", "renewable", "not_renewable"}`: 発行者の鍵 ([鍵](#鍵))。 |
 
 - チャレンジは 32 バイトの乱数を小文字の 16 進で書いたもの。5 分以内に 1 回だけ使える。期限と比べる時刻は、
-  リクエストが始まった時刻ではなく、`POST /certificate` の本文を受け取り終えた時刻である。
+  リクエストが始まった時刻ではなく、`POST /certificate` や `POST /renew` の本文を受け取り終えた時刻である。
 - `POST /certificate` の本文 (16 KiB まで):
 
   ```json
@@ -44,7 +45,7 @@
     "public_key": "ssh-ed25519 AAAA…",
     "challenge": "<POST /challenge の値>",
     "signature": "<sshsig の blob を base64 で>",
-    "login": {"provider": "github", "access_token": "<inka の GitHub OAuth App のデバイスフローで得たもの>"},
+    "login": {"provider": "github", "access_token": "<inka の GitHub のログイン用アプリ のデバイスフローで得たもの>"},
     "display_name": "Iwata Taro"
   }
   ```
@@ -58,7 +59,7 @@
      `Content-Length` は何も読む前に断る)。続けてデバイスの鍵を読む。鍵は ed25519 でなければならない。
   3. チャレンジへの署名を確かめる (400 `signature`)。署名が誤っていても、チャレンジは使われずに残る。
   4. チャレンジを取り出し、1 回しか使えないようにする (知らない、使用済み、期限切れのときは 400 `challenge`)。
-  5. トークンが inka の OAuth App に与えられたものかを、app の client id と client secret を使って GitHub の
+  5. トークンが inka のログイン用アプリ に与えられたものかを、app の client id と client secret を使って GitHub の
      `POST /applications/{client_id}/token` に尋ねる。ほかの app のトークンや、GitHub が知らないトークンは 401
      `login_refused` になり、GitHub にそれ以上は尋ねない。
   6. トークンで GitHub の `GET /user` を呼び、ログイン名、アカウント番号、プロフィール名を得る。手順 5 で示された
@@ -67,12 +68,45 @@
   7. ログイン名が inka のレビュアー名になれるかを確かめる (422 `reviewer_name`)。`con` のような Windows の
      デバイス名はなれない。
   8. 証明書を出し、その行をログに追記し、鍵ごとに変換したアカウント番号を保存して、証明書を返す。
+- `POST /renew` の本文 (16 KiB まで):
+
+  ```json
+  {
+    "certificate": "ssh-ed25519-cert-v01@openssh.com AAAA…",
+    "challenge": "<POST /challenge の値>",
+    "signature": "<sshsig の blob を base64 で>"
+  }
+  ```
+
+  `certificate` はデバイスが持つ証明書で、発行者が出したままのもの。`signature` は証明された鍵がチャレンジの
+  文字列に、名前空間 `certificate-renewal@inka-project.org` で作った sshsig で、形は `POST /certificate` と同じ。
+  名前空間を申請のものと分けるのは、一方のルートのために作った証明がほかのルートに使えないようにするためである。
+- 更新ではプロバイダに何も尋ねない。デバイスは証明された鍵を持つことを示し、誰の証明書で、ログインがいつだったかは
+  証明書そのものが示す ([更新](#更新))。発行者は `POST /renew` に次の順で答える。時刻はすべて本文を受け取り終えた
+  ときに読んだもので、どこかで失敗すると、証明書を出さずに終わる。
+  1. リクエストを、その接続元アドレスのレート制限にかける (429 `rate_limited`)。本文はそれより前には読まない。
+  2. 本文を `POST /certificate` と同じくストリームとして読む (413 `too_large`)。
+  3. 証明書を確かめる (400 `certificate`)。critical option のない ed25519 鍵の OpenSSH ユーザー証明書で、発行者の
+     現在の鍵か `RENEWABLE_ISSUER_KEYS` の鍵で署名され、`UNRENEWABLE_ISSUER_KEYS` の鍵で署名されておらず、
+     期限が切れておらず、いま有効で、プリンシパルが 1 つで、表示名を持つこと。
+  4. 証明書の `logged-in` の日の始まりから 90 日経っていないことを確かめる (403 `login_expired`)。この拡張が
+     ない証明書や、日付でない値を持つ証明書も同じく断る。
+  5. チャレンジへの署名を確かめる (400 `signature`)。署名が誤っていても、チャレンジは使われずに残る。
+  6. 証明書が公開ログにあることを確かめる (400 `certificate`)。発行者が記録していないものは発行者が出したものでは
+     なく、更新しない。
+  7. 鍵が止められていないことを確かめる (403 `key_stopped`)。鍵はまだ止められない (#441)。保存先にはこの手順が
+     すでにあり、止められた鍵はないと答える。
+  8. チャレンジを取り出し、1 回しか使えないようにする (400 `challenge`)。
+  9. 新しい証明書を出し、その行をログに追記して、返す。`POST /certificate` の手順 8 と同じである。変換した
+     アカウント番号はすでに保存してあるので、新しく保存するものはない。
 - `GET /log` は `limit` を省くと 100 行、最大 500 行を返す。ページが埋まったときは `next_after` が次のページの
   `after` で、そうでなければ `null` である。`GET /log/key/` は最大 1000 行を返す。`/log/certificate/` の
   ハッシュはログが持つ形のもの。`/log/key/` のフィンガープリントは OpenSSH が表示する `SHA256:…` で、その `/` と
   `+` はパーセントエンコードしてもしなくてもよい。
-- `GET /issuer-key` は、署名に使う現在の鍵と、昇格するまで何にも署名しない次の鍵を示す ([鍵](#鍵) を参照)。
-  誰でも `crate/inka-core/issuer-keys` と見比べられる。
+- `GET /issuer-key` は、署名に使う現在の鍵と、昇格するまで何にも署名しない次の鍵を、それぞれ
+  `{"slot", "public_key"}` で示す (`next` は `null` のこともある)。[更新](#更新) のリスト `renewable` と
+  `not_renewable` も、OpenSSH の行の公開鍵で示す ([鍵](#鍵) を参照)。誰でも `crate/inka-core/issuer-keys` と
+  見比べられる。
 - Google でのログイン (#470) は `login.provider` の別の値になる。手順 6 より後は同じである。
 
 ## 証明書
@@ -84,11 +118,44 @@
 - 拡張 `display-name@inka-project.org` に表示名を入れる。渡されたもの、なければ GitHub のプロフィール名、それもなければ
   ログイン名である。表示名は制御文字を含まない 1 から 100 文字で、前後の空白は落とす。渡されたものがそうでなければ
   断り、プロフィール名がそうでなければ使わない。
+- 拡張 `logged-in@inka-project.org` に、発行者が GitHub でログインを確かめた日 (UTC) を RFC 3339 の
+  `full-date` (`YYYY-MM-DD`) で入れる。発行した時刻の日付である。更新ではそのまま引き継ぐので、証明書はいつも
+  持ち主が最後にログインした日を示し、発行者はそれを知るために何も保存しなくてよい。
 - `valid after` は発行した時刻の 5 分前で、時計が少し遅れているデバイスでもすぐ使える。`valid before` は発行した
   時刻の 30 日後である。したがって有効期間は 30 日と 5 分で、発行からちょうど 30 日で有効でなくなる。発行した
   時刻は GitHub がログインを確かめた後に読み、ログの行の日付も同じ時刻の日付 (UTC) にする。
 - critical option も、ほかの拡張も持たない。nonce は乱数で、serial は 0。
 - 発行者の現在の鍵で署名する。
+
+inka は `logged-in` 拡張があってもなくても証明書を検証する。拡張を書く前に発行者が出した証明書も検証でき、記録の
+検証はこの拡張を読まない。
+
+## 更新
+
+証明書は `POST /renew` で、証明書とその鍵による署名だけで更新する。inka は GitHub のトークンを持たないので、
+発行者は GitHub に改めて尋ねられない。新しい証明書は同じ鍵のもので、プリンシパル、key id、表示名、`logged-in` の
+日も同じである。有効期間は新しく、発行のときと同じく更新した時刻の 5 分前から 30 日後まで。ログには発行した
+証明書と同じく記録する。
+
+- **ログインから 90 日。** `logged-in` の日の始まりから 90 日経たないうちだけ更新する。日付が `D` の証明書は
+  UTC の `D + 89` 日の終わりまで更新し、`D + 90` 日の始まりからは 403 `login_expired` で断る。利用者はそこで
+  `inka auth` でログインし直す。最後の日に更新すると、さらに 30 日有効な証明書が出るので、デバイスはログインから
+  最大でおよそ 120 日署名できる。
+- **期限が切れたら更新しない。** 期限が切れた証明書は、わずかに過ぎただけでも更新しない。デバイスはログインし直す。
+  inka は証明書に日数が残っているうちに更新する (`cli.md` の `inka auth`)。
+- **現在の鍵と、計画した取り替えで置き換えた鍵。** 発行者は、現在の鍵かシークレット `RENEWABLE_ISSUER_KEYS` の
+  鍵で署名された証明書を更新し、シークレット `UNRENEWABLE_ISSUER_KEYS` の鍵で署名されたものは決して更新しない。
+  後者は前の 2 つより優先し、現在の鍵にも及ぶ。更新した証明書には現在の鍵で署名する。`promote` は置き換える鍵を
+  `RENEWABLE_ISSUER_KEYS` に加えるので、計画した鍵の取り替えで誰もログインし直さなくてよい。`emergency` は
+  置き換える鍵を `UNRENEWABLE_ISSUER_KEYS` に加え、`RENEWABLE_ISSUER_KEYS` から除くので、他人に知られたかもしれない
+  鍵で署名されたものは何も更新せず、そのデバイスはログインし直す。どちらのリストも 1 行に 1 つの OpenSSH の
+  ed25519 公開鍵で、`#` の行と空行は読み飛ばす。読めないリストは、ほかのシークレットと同じく、発行者のシークレットを
+  要るリクエストをすべて失敗させる。鍵は Worker のシークレットからだけ読み、リクエストからは決して読まない。次の鍵は
+  リストになければ対象にしない。`RENEWABLE_ISSUER_KEYS` の鍵はずっと残してよい。最後に署名してから 30 日経てば、
+  その鍵の下で更新できる有効な証明書はない。
+- **記録したものだけ。** 証明書は公開ログになければならない。盗まれた発行者の鍵で作った証明書を、現在の鍵の
+  証明書に洗い替えさせない。
+- **止められた鍵は更新しない** (#441)。
 
 ## 公開ログ
 
@@ -140,14 +207,17 @@
 | 対象 | 上限 |
 | --- | --- |
 | チャレンジ | 5 分以内に 1 回だけ使える |
-| `POST /certificate` の本文 | 16 KiB |
+| `POST /certificate` と `POST /renew` の本文 | 16 KiB |
 | 表示名 | 制御文字を含まない 1 から 100 文字 |
 | `GET /log` | 既定 100 行、最大 500 行 |
 | `GET /log/key/` | 最大 1000 行 |
 | `POST /challenge` | 1 アドレスにつき 1 分に 20 回 |
 | `POST /certificate` | 1 アドレスにつき 1 分に 10 回 |
+| `POST /renew` | 1 アドレスにつき 1 分に 10 回 |
+| 証明書の更新 | `logged-in` の日の始まりから 90 日経たないうち |
 
-レート制限は `wrangler.toml` の Workers Rate Limiting のバインディング `CHALLENGE_LIMIT` と `CERTIFICATE_LIMIT` で、
+レート制限は `wrangler.toml` の Workers Rate Limiting のバインディング `CHALLENGE_LIMIT`、`CERTIFICATE_LIMIT`、
+`RENEWAL_LIMIT` で、
 接続元アドレスごとに 60 秒の間の回数を数える。1 つのアドレスの後ろにいる 1 部屋の人が一斉にログインしても足りる
 大きさにしてある。上限を超えたリクエストは `Retry-After: 60` 付きの 429 `rate_limited` になり、何も変えない。
 チャレンジは保存も使用もされず、GitHub にも尋ねない。レート制限そのものが失敗したときはリクエストを通す。
@@ -162,8 +232,12 @@ Worker は次のシークレットと、設定を 1 つ持つ。
 - `ISSUER_KEY_SLOT`: `a` か `b` で、署名に使う *現在の* 鍵のスロットを示す。もう一方のスロットには *次の* 鍵が
   あればそれが入る。次の鍵は昇格するまで何にも署名しないので、inka のリリースが先にそれを信頼できる。
 - `ACCOUNT_HMAC_KEY`: 32 バイトの乱数の base64。`openssl rand -base64 32` が書くもの。
-- `GITHUB_CLIENT_SECRET`: inka の GitHub OAuth App の client secret。
+- `GITHUB_CLIENT_SECRET`: inka の GitHub のログイン用アプリ の client secret。
 - `GITHUB_CLIENT_ID`: シークレットではなく `wrangler.toml` の変数。app の client id で、公開してよい。
+- `RENEWABLE_ISSUER_KEYS` と `UNRENEWABLE_ISSUER_KEYS` (省いてよい): `POST /renew` が証明書を更新する以前の発行者の
+  鍵と、決して更新しない鍵 ([更新](#更新))。中身は公開鍵で、`GET /issuer-key` が示す。シークレットにしているのは、
+  `issuer-keys.yaml` がデプロイなしで変えられるようにするためで、ワークフローは `GET /issuer-key` から読み戻す。
+  ないときはそれぞれ空である。
 
 これらは、`main` で手で起動するワークフロー `issuer-keys.yaml` が環境 `issuer` で変える。
 
@@ -189,8 +263,12 @@ Worker は次のシークレットと、設定を 1 つ持つ。
 - `make-next`: 現在でない方のスロットに新しい次の鍵を作る。現在の鍵には触れない。Worker がすでに次の鍵を
   持っていれば拒む。`replace-next-public-key` にその鍵を渡したときだけ、それを置き換え、サマリーにそう書く。
 - `promote`: 次の鍵を現在の鍵にする。`next-public-key` に渡した鍵が Worker の次の鍵であり、inka の最新の
-  リリースがそれを `crate/inka-core/issuer-keys` に含めていなければ拒む。
-- `emergency`: 現在でない方のスロットに新しい鍵を作り、すぐに現在の鍵にする。
+  リリースがそれを `crate/inka-core/issuer-keys` に含めていなければ拒む。その鍵が `UNRENEWABLE_ISSUER_KEYS` に
+  あるときも拒む。スロットを切り替える前に、その時点の現在の鍵を、すでにある鍵とともに (`UNRENEWABLE_ISSUER_KEYS`
+  の鍵を除いて) `RENEWABLE_ISSUER_KEYS` に入れる。
+- `emergency`: まず、その時点の現在の鍵を `UNRENEWABLE_ISSUER_KEYS` に入れ、それを除いた `RENEWABLE_ISSUER_KEYS`
+  を入れる。そのときから、その鍵がまだ署名しているあいだも、その鍵の下の証明書は更新しない。続けて、現在でない方の
+  スロットに新しい鍵を作り、すぐに現在の鍵にする。
 - `github-client-secret`: 環境のシークレット `INKA_OAUTH_CLIENT_SECRET` を Worker の `GITHUB_CLIENT_SECRET` に入れる。
 
 `ACCOUNT_HMAC_KEY` は `setup` で 1 度だけ作る。新しくすると、すでに証明した鍵のアカウントを探せなくなる。
@@ -208,9 +286,10 @@ Worker は次のシークレットと、設定を 1 つ持つ。
    鍵を信頼することをリリースノートに書く。
 4. 利用者が更新する時間を置く。そのリリースより古い inka は、新しい鍵が署名したものを信頼しない。
 5. `issuer-keys.yaml` を `promote` で実行し、`next-public-key` にその公開鍵を渡す。Worker の次の鍵がその鍵であり、
-   最新のリリースがそれを含むことを確かめてから、現在の鍵にする。
-6. `GET /issuer-key` がそれを `current` として示すことを確かめる。古い鍵はもう一方のスロットに `next` として
-   残り、何にも署名しない。新しい次の鍵を作るときは、`GET /issuer-key` が示すその古い鍵を
+   最新のリリースがそれを含むことを確かめ、古い鍵を `RENEWABLE_ISSUER_KEYS` に入れてから、新しい鍵を現在の鍵にする。
+6. `GET /issuer-key` がそれを `current` として示し、古い鍵を `renewable` に示すことを確かめる。古い鍵はもう一方の
+   スロットに `next` として残り、何にも署名しない。古い鍵が署名した証明書は新しい鍵の下で更新されるので、取り替えの
+   ために誰もログインし直さなくてよい。新しい次の鍵を作るときは、`GET /issuer-key` が示すその古い鍵を
    `replace-next-public-key` に渡して `make-next` を実行する。名前を挙げていない次の鍵を `make-next` は上書きしない。
 
 一度でも現在の鍵だった鍵は、`crate/inka-core/issuer-keys` にずっと残す。その下で証明された記録は検証できなければ
@@ -218,16 +297,33 @@ Worker は次のシークレットと、設定を 1 つ持つ。
 ファイルから消してよいのは、一度も昇格しないまま `make-next` に置き換えられた次の鍵だけである。その鍵は何にも署名して
 おらず、それを含めたリリースは、使われることのない鍵を含めたことになる。
 
-鍵を作る操作はどれも、鍵を作り、その公開鍵を書き出し、Worker に入れることを先に済ませる。どれかが失敗すると実行は
-失敗し、ほかには何も変わらない。`promote` と `emergency` が `ISSUER_KEY_SLOT` を変えるのは、それらがすべて成功した
-後だけである。
+鍵を作る操作はどれも、`ISSUER_KEY_SLOT` を変える前に、鍵を作り、その公開鍵を書き出し、Worker に入れることを
+済ませる。失敗した実行は、それ以上スロットを変えない。`promote` と `emergency` が `ISSUER_KEY_SLOT` を変えるのは、
+それらと [更新](#更新) のリストをすべて入れた後だけである。リストは最初に入れ、後の手順が失敗しても元に戻さない。
+
+- `RENEWABLE_ISSUER_KEYS` を入れた後で `promote` が失敗すると、まだ現在の鍵が更新の対象として残る。現在の鍵は
+  もともと更新の対象なので、何も変わらない。`promote` をもう一度実行する。
+- `UNRENEWABLE_ISSUER_KEYS` を入れた後で `emergency` が失敗すると、古い鍵は現在の鍵のまま署名を続けるが、その下の
+  証明書は、新しく出したものも含めて更新されない。デバイスは証明書の期限まで署名し、その後ログインし直す。これは
+  緊急時に求めることなので、[現在の鍵が他人に知られたおそれがあるとき](#現在の鍵が他人に知られたおそれがあるとき)
+  のとおり、緊急の取り替えをやり遂げて回復する。
 
 初回の `setup` は両方のスロットを一度に作る。両方の公開鍵を `issuer-keys` に加え、証明書に頼る前に inka を
 リリースする。そのリリースは次の鍵も含むので、最初の取り替えは手順 4 から始められる。
 
 ### 現在の鍵が他人に知られたおそれがあるとき
 
-1. `issuer-keys.yaml` を `emergency` で実行する。発行者はすぐに新しい鍵で署名し、古い鍵はもう何にも署名しない。
+1. `issuer-keys.yaml` を `emergency` で実行する。まず古い鍵を `UNRENEWABLE_ISSUER_KEYS` に入れるので、その鍵の
+   下の証明書は更新されない。続けて発行者はすぐに新しい鍵で署名し、古い鍵はもう何にも署名しない。
+   `GET /issuer-key` が古い鍵を `not_renewable` に示し、`renewable` に示さないことを確かめる。そのデバイスは
+   `inka auth` でログインし直す。
+
+   実行が失敗したときは、ジョブのサマリーと `GET /issuer-key` を読む。`not_renewable` が古い鍵を示すのに `current`
+   がまだ古い鍵なら、リストは変わったが、新しい鍵は作られていないか、切り替わっていない。リストは変わったまま
+   である。`emergency` をもう一度実行する。古い鍵をもう一度リストに入れても何も変わらず、もう一方のスロットに新しい
+   鍵を作り (失敗した実行が残したものは置き換える)、それに切り替える。`not_renewable` がまだ古い鍵を示さないなら、
+   何も変わっていない。どちらの場合も、`current` が新しい鍵であること、`not_renewable` が古い鍵を示し、`renewable`
+   が示さないことを改めて確かめる。
 2. 新しい公開鍵をプルリクエストで `crate/inka-core/issuer-keys` に加え、すぐに inka をリリースする。利用者が
    更新するまで、その inka は発行者が出す証明書を信頼しない。
 3. 古い鍵は `issuer-keys` に残し、その下で証明された記録が検証できたままにする。その鍵の下の証明書をどう扱うかを
@@ -249,7 +345,7 @@ Worker のデプロイは、同じく `main` で手で起動し、環境 `issuer
 - 鍵とデプロイは `issuer-keys.yaml` と `issuer-deploy.yaml` を通り、これらは環境 `issuer` でしか動かない。その環境の
   必須レビュアーは inka をリリースできる人で、Cloudflare の API トークンを持つのはその環境だけである。
 - Worker を動かす Cloudflare アカウントのメンバーは、inka をリリースできる人だけである。
-- GitHub の OAuth App は組織のもので、組織のオーナーが管理する。
+- GitHub のログイン用アプリは組織 inka-project のもので、組織のオーナーが管理する。
 
 その全員が、GitHub (組織の設定で必須にする) でも Cloudflare (アカウントで必須にする) でも 2段階認証を使う。
 
@@ -261,11 +357,15 @@ inka をリリースできるメンテナが、次の順で 1 度だけ行う。
    アカウントの設定で 2段階認証を必須にする。ゾーン `inka-project.org` がなければアカウントに加える。
 2. **D1 データベース。** そのアカウントにログインして `npx wrangler d1 create inka-issuer` を実行し、表示された
    `database_id` を `issuer/wrangler.toml` のプレースホルダーと置き換える。
-3. **GitHub の OAuth App。** 組織の Settings → Developer settings → OAuth Apps で、ホームページ
-   `https://github.com/ut-issl/inka` の app *inka* を作る。コールバック URL は何でもよい (デバイスフローは使わない)。
-   *Enable Device Flow* を有効にする。app はスコープを求めない。`GET /user` にスコープは要らない。その client id を
-   `issuer/wrangler.toml` の `GITHUB_CLIENT_ID` のプレースホルダーと置き換える。client id は公開してよく、inka に
-   組み込む (#438)。client secret を作り、手順 5 のためだけに控えておく。
+3. **GitHub のログイン用アプリ。** 組織 inka-project の設定の Developer settings → GitHub Apps で、GitHub App を作る
+   (inka のものは *inka-login*)。ホームページは `https://github.com/ut-issl/inka`、コールバック URL はなし、
+   *Expire user authorization tokens* と *Enable Device Flow* は有効、webhook は無効、権限は何も与えず、どのアカウントにも
+   インストールできるようにする。リポジトリを自動で操作するアプリとは分ける。ログインで知るのは利用者が誰かだけなので、
+   レビューする人の端末に渡るトークンはほかに何もできず、8 時間以内に切れる。デバイスフローは、client secret なしでトークンを
+   更新できる 6 か月有効のリフレッシュトークンも返すが、`inka auth` (#438) はアクセストークンを発行者への 1 回の依頼にだけ使い、
+   どちらも保存しない。その client id を `issuer/wrangler.toml` の
+   `GITHUB_CLIENT_ID` のプレースホルダーと置き換える。client id は公開してよく、inka に組み込む (#438)。client secret を
+   作り、手順 5 のためだけに控えておく。秘密鍵は要らない。
 4. **プルリクエスト。** 手順 2 と 3 のプレースホルダーの置き換えをプルリクエストでマージする。デプロイの
    ワークフローはプレースホルダーのままでは動かない。
 5. **API トークンと GitHub の環境。** Cloudflare のダッシュボードの My Profile → API Tokens で、そのアカウント

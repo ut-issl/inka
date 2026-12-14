@@ -103,9 +103,64 @@ pub fn utc_day(seconds: u64) -> String {
     format!("{year:04}-{month:02}-{day:02}")
 }
 
+/// The Unix time of the start of the UTC day `text`, an RFC 3339
+/// `full-date` (`YYYY-MM-DD`) from 1970-01-01 on, as [`utc_day`] writes it.
+/// `None` when `text` is not such a day.
+#[must_use]
+pub fn day_start(text: &str) -> Option<u64> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let digits = |range: std::ops::Range<usize>| -> Option<u64> {
+        let part = &bytes[range];
+        if !part.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(part).ok()?.parse().ok()
+    };
+    let (year, month, day) = (digits(0..4)?, digits(5..7)?, digits(8..10)?);
+    if year < 1970 || !(1..=12).contains(&month) || day == 0 {
+        return None;
+    }
+    // Howard Hinnant's `days_from_civil`, for days from 1970-01-01 on.
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = y / 400;
+    let yoe = y - era * 400;
+    let mp = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = (era * 146_097 + doe).checked_sub(719_468)?;
+    let seconds = days * 86_400;
+    // A day past the end of its month, such as 02-30, reads as another day.
+    (utc_day(seconds) == text).then_some(seconds)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{GENESIS, LogRow, chained, utc_day};
+    use super::{GENESIS, LogRow, chained, day_start, utc_day};
+
+    #[test]
+    fn a_day_reads_back_to_its_start() {
+        for seconds in [0, 86_400, 951_782_400, 1_798_761_600, 1_797_120_000] {
+            assert_eq!(day_start(&utc_day(seconds)), Some(seconds));
+        }
+        assert_eq!(day_start("2026-12-13"), Some(1_797_120_000));
+        for text in [
+            "",
+            "2026-12-1",
+            "2026-12-13T00:00:00Z",
+            "2026/12/13",
+            "2026-13-01",
+            "2026-00-10",
+            "2026-02-29",
+            "2026-02-00",
+            "1969-12-31",
+            "+026-12-13",
+        ] {
+            assert_eq!(day_start(text), None, "{text}");
+        }
+    }
 
     fn row(previous: Option<&LogRow>, n: u8) -> LogRow {
         LogRow::next(

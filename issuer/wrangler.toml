@@ -23,16 +23,16 @@ enabled = false
 [[d1_databases]]
 binding = "DB"
 database_name = "inka-issuer"
-# PLACEHOLDER: replace with the id `wrangler d1 create inka-issuer` prints
-# (docs/en/design/issuer.md, "Setting up"). Nothing deploys until it is set.
-database_id = "00000000-0000-0000-0000-000000000000"
+# The id `wrangler d1 create inka-issuer` printed (docs/en/design/issuer.md,
+# "Setting up").
+database_id = "34f6d8da-7c95-472a-befa-c5b893e532b1"
 migrations_dir = "migrations"
 
 [vars]
-# The client id of inka's GitHub OAuth App, which is public.
-# PLACEHOLDER: replace with the client id of the app once it is made
-# (docs/en/design/issuer.md, "Setting up"). Nothing deploys until it is set.
-GITHUB_CLIENT_ID = "PLACEHOLDER"
+# The client id of inka's login app, a GitHub App of the organization
+# inka-project with no permissions (docs/en/design/issuer.md, "Setting up").
+# It is public.
+GITHUB_CLIENT_ID = "Iv23lirQJG9e0Es6oCQU"
 
 # The rate limits per client address, over 60 seconds. The address is the
 # key of the count, held in memory by Cloudflare's rate limiter for the
@@ -48,6 +48,11 @@ name = "CERTIFICATE_LIMIT"
 namespace_id = "4372"
 simple = { limit = 10, period = 60 }
 
+[[ratelimits]]
+name = "RENEWAL_LIMIT"
+namespace_id = "4373"
+simple = { limit = 10, period = 60 }
+
 # Secrets, set by .github/workflows/issuer-keys.yaml and never written here:
 # - ISSUER_KEY_A, ISSUER_KEY_B: the two slots of ed25519 private keys
 #   certificates are signed with.
@@ -55,3 +60,6 @@ simple = { limit = 10, period = 60 }
 #   holds the next key, if any.
 # - ACCOUNT_HMAC_KEY: the key account numbers are transformed with.
 # - GITHUB_CLIENT_SECRET: the client secret of inka's GitHub OAuth App.
+# - RENEWABLE_ISSUER_KEYS, UNRENEWABLE_ISSUER_KEYS: the earlier issuer keys
+#   whose certificates POST /renew renews, set by `promote`, and those it
+#   never renews, set by `emergency`. Public keys, optional.

@@ -24,6 +24,12 @@
 //! Anything else — a new block id, a tag, a `test:` string, a comment, plain
 //! description text — answers nothing, so the editor's own word suggestions
 //! stay out of the way of free text only.
+//!
+//! In a policy file (`*.inkapolicy`) the slot is read by
+//! `inka_core::policy::complete`: the roles the file declares inside `role(`
+//! and after `accept policy role`, its phases in order inside `fresh(`, after
+//! `when phase <op>` and after `current`, and after `#` the tags of the
+//! argument and of the policy.
 
 use std::path::Path;
 
@@ -35,6 +41,8 @@ use lsp_types::{
 use inka_core::lexer::{Lexer, Token, TokenKind};
 use inka_core::manifest::{Manifest, parse_manifest, require_running_version};
 use inka_core::normalize;
+use inka_core::policy::{self, complete as policy_complete, complete::Slot};
+use inka_core::project::argument_files;
 use inka_core::source::{FileId, SourceFile, SourceMap};
 use inka_core::storage::ReadText;
 use inka_core::values::load_values;
@@ -42,8 +50,9 @@ use inka_core::values::load_values;
 use crate::position;
 
 /// The characters that open a completion by themselves: the colon ending a
-/// property name, the comma between list entries, and the `$` of `{$`.
-pub const TRIGGER_CHARACTERS: [&str; 3] = [":", ",", "$"];
+/// property name, the comma between list entries, and the `$` of `{$`; in a
+/// policy file also the `(` of `role(` and `fresh(`, and the `#` of a tag.
+pub const TRIGGER_CHARACTERS: [&str; 5] = [":", ",", "$", "(", "#"];
 
 /// The lexer's message for a fence the text has not closed — before the
 /// cursor, the sign that the cursor sits inside a description.
@@ -62,6 +71,9 @@ pub fn complete(
     let Some(prefix) = text.get(..offset) else {
         return Vec::new();
     };
+    if path.extension().is_some_and(|ext| ext == "inkapolicy") {
+        return complete_policy(root, path, text, prefix, reader);
+    }
     let Some((context, start)) = context(prefix) else {
         return Vec::new();
     };
@@ -95,6 +107,87 @@ pub fn complete(
         .into_iter()
         .map(|candidate| candidate.into_item(range))
         .collect()
+}
+
+/// The completions in a policy file: the roles and phases it declares, and
+/// the tags of the argument and of the policy, where a name of that kind is
+/// written (`inka_core::policy::complete`).
+fn complete_policy(
+    root: &Path,
+    path: &Path,
+    text: &str,
+    prefix: &str,
+    reader: &dyn ReadText,
+) -> Vec<CompletionItem> {
+    let Some((slot, start)) = policy_complete::slot(prefix) else {
+        return Vec::new();
+    };
+    let mut map = SourceMap::new();
+    let file_id = map.add_file(path.to_path_buf(), text.to_owned());
+    let file = map.file(file_id).expect("the file was just added");
+    let range = Range::new(
+        position::position(file, start),
+        position::position(file, prefix.len()),
+    );
+    let names = policy_complete::names(&policy::parse(file_id, text).policy);
+    let candidates: Vec<Candidate> = match slot {
+        Slot::Role => names
+            .roles
+            .iter()
+            .map(|role| Candidate {
+                detail: Some("role".to_owned()),
+                ..Candidate::new(role, CompletionItemKind::CLASS)
+            })
+            .collect(),
+        Slot::Phase => names
+            .phases
+            .iter()
+            .enumerate()
+            .map(|(index, phase)| Candidate {
+                detail: Some("phase".to_owned()),
+                sort: Some(format!("{index:04}")),
+                ..Candidate::new(phase, CompletionItemKind::ENUM_MEMBER)
+            })
+            .collect(),
+        Slot::Tag => {
+            let mut tags = argument_tags(root, reader);
+            tags.extend(names.tags);
+            tags.sort();
+            tags.dedup();
+            tags.iter()
+                .map(|tag| Candidate {
+                    detail: Some("tag".to_owned()),
+                    ..Candidate::new(tag, CompletionItemKind::CONSTANT)
+                })
+                .collect()
+        }
+    };
+    candidates
+        .into_iter()
+        .map(|candidate| candidate.into_item(range))
+        .collect()
+}
+
+/// The tags written in the argument files of the project at `root`. A file
+/// that cannot be read or lexed adds none.
+fn argument_tags(root: &Path, reader: &dyn ReadText) -> Vec<String> {
+    let Ok(paths) = argument_files(&root.join("argument"), reader) else {
+        return Vec::new();
+    };
+    let mut tags = Vec::new();
+    for path in paths {
+        let Ok(text) = reader.read_text(&path) else {
+            continue;
+        };
+        let Ok(tokens) = Lexer::new(scratch_file(), &text).lex() else {
+            continue;
+        };
+        tags.extend(tokens.into_iter().filter_map(|token| match token.value {
+            TokenKind::Tag(tag) => Some(tag),
+            _ => None,
+        }));
+    }
+    tags
 }
 
 /// One completion before it is placed in the text.

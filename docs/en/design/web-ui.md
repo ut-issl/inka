@@ -134,6 +134,17 @@ The local view is the unit both surfaces present a node in. It is what an accept
 - Rendering never hides or alters contract content. Raw HTML in a description is shown as text, not
   interpreted. No remote resource is loaded: an image is shown as its alternative text and destination, and a
   link shows where it leads.
+- A reference to a term, a figure or a table (`spec.md`, Terms, figures and tables) is rendered as its display
+  name, linked to the item; pointing at it previews the item. The local view of a target shows the items it refers
+  to, and a page lists every item with the nodes that refer to it. The image of a figure is a file of the project,
+  not a remote resource, and it is fetched by the digest the local view holds: `inka serve` serves the file only
+  while its bytes have that digest, and the Web UI opened directly in a browser reads it from the commit the page
+  was built from. When the digest no longer matches, the page shows that the image has changed instead of an
+  image, and the target cannot be accepted until the page is reloaded. A target that refers to a figure can be
+  accepted only once its image is shown: while the image is being fetched the page says so, and when the fetch
+  fails it says why and the target cannot be accepted until the page is reloaded. So the image a reviewer sees is
+  the one the view they accept holds, and no figure is accepted unseen. It is served with the media type of its
+  kind and shown only as an image element, so an SVG can run no script.
 - The description's source — the interpolated, normalized text the hash is computed from — is one control away
   from its rendering. Rendering is for reading: every word of the description is on screen in it, but Markdown
   folds whitespace and line breaks, and those are contract content too. The source is where they are inspected,
@@ -356,12 +367,14 @@ decision: the same reviewer, and a current view of the block being written next 
 - The page asks what `inka review` asks: the id of the new block, its text, and the phase of its `until:`,
   chosen among the phases the page carries for it — those from the current one on whose names an `until:` can
   be written with — or none. The block is a `fiat`. The text is shown beside the form as the local view will
-  render it: a text with `{$` in it is read by the core, which puts in the values of the project as it will in
-  the block, and says of a name the project does not define what `inka check` says, with the text as it is
-  typed under it; any other text is shown as it is typed, as is a text with `{$` until the core has answered.
-- Turn into defeater starts from the comment of the hold as the text, unless the comment has `{$` in it: the
-  page then says so and the text is typed. The check is conservative: the text of a block reads `{$name}` as
-  the name of a value, and other text with `{$`, such as `{$}`, as it is, but any comment with `{$` is left out.
+  render it: a text with `{$` or `{@` in it is read by the core, which puts in the values of the project and the
+  display names of its items as it will in the block, and says of a name the project does not define what
+  `inka check` says, with the text as it is typed under it; any other text is shown as it is typed, as is a text
+  with `{$` or `{@` until the core has answered.
+- Turn into defeater starts from the comment of the hold as the text, unless the comment has `{$` or `{@` in it:
+  the page then says so and the text is typed. The check is conservative: the text of a block reads `{$name}` as
+  the name of a value and `{@id}` as a reference to an item, and other text with `{$` or `{@`, such as `{$}`, as
+  it is, but any comment with `{$` or `{@` is left out.
   Which comment can be the text, and why one cannot, is the core's to say, for the terminal and the page alike.
 - A defeater the rules refuse — an id that is taken, say — writes nothing; the page says why, keeps what was
   typed, and reads the project again, saying so when the block now reads differently. The text may have blank
