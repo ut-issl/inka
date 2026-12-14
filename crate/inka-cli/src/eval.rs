@@ -611,6 +611,7 @@ mod tests {
                 reasons: vec![BlameReason::MissingAcceptance],
             }],
             holds: Vec::new(),
+            left_out: Vec::new(),
         }
     }
 
@@ -642,6 +643,7 @@ mod tests {
             }],
             blame: Vec::new(),
             holds: Vec::new(),
+            left_out: Vec::new(),
         };
         let mut out = Vec::new();
 

@@ -45,13 +45,14 @@ use std::fmt;
 
 use serde::Serialize;
 
-use crate::counting::Counting;
+use crate::counting::{Counting, LeftOut};
 use crate::evidence::{EvidenceSet, Outcome, TestEvidence};
 use crate::graph::Side;
 use crate::hash::{LocalView, LocalViewError, ViewHash};
 use crate::judge::Judge;
 use crate::manifest::PhasesSection;
 use crate::policy::ast::Policy;
+use crate::record::v2::Label;
 use crate::records::Records;
 use crate::view::{ArgumentView, EvidenceKind, Mode, ViewNode};
 
@@ -396,6 +397,36 @@ pub struct LeftOutOn {
     pub rules: Vec<String>,
 }
 
+/// A record the filters of a rule of the policy leave out of what counts
+/// under that rule (`policy-language.md` → Filters): an acceptance on a
+/// node, a release of a hold in force, or a hold on a node it is in force
+/// on. It is listed so that none is dropped silently.
+///
+/// A record is listed once for each node, or hold, it is left out on, with
+/// every rule there that leaves it out. Another rule there may keep it, and
+/// it counts under that one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LeftOutRecord {
+    /// The identifier of the record.
+    pub id: String,
+    /// What it states: an acceptance (`accept`, `resolved`, `dismiss`), a
+    /// `release` or a `hold`.
+    pub label: Label,
+    /// Who recorded it, and where.
+    pub by: Judge,
+    /// Where it was addressed when it was recorded, `<kind>:<id>`.
+    pub target: String,
+    /// The node it is left out on, for an acceptance or a hold.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub node: Option<String>,
+    /// The identifier of the hold it refers to, for a release.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hold: Option<String>,
+    /// The rules there that leave it out, in the order of the file, each
+    /// with the filters it does not pass.
+    pub rules: Vec<LeftOut>,
+}
+
 /// What is said of a `release` rule that the releases of a hold do not
 /// meet, by its heading: the words `inka eval`, `inka review` and the page
 /// share.
@@ -421,6 +452,12 @@ pub struct Evaluation {
     /// Every hold that has not been released, in record order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub holds: Vec<HoldStanding>,
+    /// Every record the filters of the policy leave out somewhere: the
+    /// acceptances and the holds on each node, in the view's order, then
+    /// the releases of the holds in force, in record order. Empty without
+    /// a policy.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub left_out: Vec<LeftOutRecord>,
 }
 
 impl Evaluation {
@@ -519,9 +556,14 @@ fn evaluate_by(
 
     let mut established: Vec<Option<bool>> = vec![None; view.nodes.len()];
     let mut reasons: Vec<Vec<BlameReason>> = vec![Vec::new(); view.nodes.len()];
+    let mut left_out: Vec<Vec<LeftOutRecord>> = vec![Vec::new(); view.nodes.len()];
     while let Some(index) = queue.pop_front() {
         let node = &view.nodes[index];
         let own = judge(view, node, rule, order, evidence)?;
+        if let Some(hash) = own.hash {
+            left_out[index] = rule.acceptances_left_out(node, hash);
+        }
+        left_out[index].extend(rule.holds_left_out(node));
         let listed: Vec<bool> = listed(node)
             .map(|id| {
                 index_of
@@ -542,7 +584,11 @@ fn evaluate_by(
     if established.iter().any(Option::is_none) {
         return Err(EvalError::Cycle);
     }
-    Ok(assemble(view, &established, reasons, rule.holds()))
+    let mut left_out: Vec<LeftOutRecord> = left_out.into_iter().flatten().collect();
+    left_out.extend(rule.releases_left_out());
+    let mut evaluation = assemble(view, &established, reasons, rule.holds());
+    evaluation.left_out = left_out;
+    Ok(evaluation)
 }
 
 /// What a node says of itself, before what it lists is asked.
@@ -554,6 +600,9 @@ struct Own {
     reasons: Vec<BlameReason>,
     /// The evidence the node rests on; `None` for a node that is not a bind.
     evidence: Option<EvidenceVerdict>,
+    /// The view hash the judgement was made on; `None` when the node has
+    /// none, and no acceptance is matched.
+    hash: Option<ViewHash>,
 }
 
 /// The evidence of a bind, as the one more thing the bind lists.
@@ -686,6 +735,7 @@ fn assemble(
         nodes,
         blame,
         holds,
+        left_out: Vec::new(),
     }
 }
 
@@ -711,6 +761,7 @@ fn judge(
         judgement,
         reasons,
         evidence: None,
+        hash: Some(current_hash),
     })
 }
 
@@ -748,6 +799,7 @@ fn judge_bind(
             reasons: Vec::new(),
             not_there: true,
         }),
+        hash: None,
     };
     let Some(reference) = node.evidence.as_ref() else {
         // Projection always carries a bind's evidence reference; a hand-built
@@ -794,6 +846,7 @@ fn judge_bind(
                     reasons: evidence_blame,
                     not_there: false,
                 }),
+                hash: Some(current_hash),
             })
         }
     }
@@ -861,6 +914,7 @@ fn without_evidence(
             reasons: Vec::new(),
             not_there: true,
         }),
+        hash: Some(hash),
     })
 }
 
