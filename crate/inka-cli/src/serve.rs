@@ -169,12 +169,16 @@ pub struct Options {
     pub reviewer: Option<ReviewerOptions>,
 }
 
-/// What a server says of the defeaters of the source when it starts. One
-/// that records places the hold a session places on each that is not
-/// registered, and says so; a read-only one writes nothing and warns of
-/// them.
+/// What a server says of the defeaters of the source when it starts. A
+/// read-only one writes nothing and warns of those that are not registered
+/// and of the places a hold does not reach. One that records says nothing:
+/// the page starts the session itself, with the core in the browser, and
+/// has the server sign and write what the start wrote.
 fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) -> Vec<String> {
-    let Some(reviewer) = reviewer else {
+    if reviewer.is_some() {
+        return Vec::new();
+    }
+    {
         let missing = match crate::review::unregistered(project_dir) {
             Ok(missing) => missing,
             Err(message) => {
@@ -219,43 +223,8 @@ fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) ->
                 });
             }
         }
-        return warnings;
-    };
-    match crate::review::register(
-        project_dir,
-        &reviewer.approver,
-        reviewer.device.as_ref(),
-        inka_core::record::v2::Frontend::Serve,
-        &crate::review::now(),
-    ) {
-        Ok(lines) => lines
-            .into_iter()
-            .map(|line| format!("inka serve: {line}"))
-            .collect(),
-        Err(failed) => started_in_part(&failed),
+        warnings
     }
-}
-
-/// What a recording server says when its start could not finish: what was
-/// written before the step that failed, which stays written, and a warning
-/// for the step.
-fn started_in_part(failed: &crate::review::StartFailed) -> Vec<String> {
-    let warning = match failed.step {
-        crate::review::StartStep::Registering => format!(
-            "warning: the defeaters of the source are not registered: {}",
-            failed.message
-        ),
-        crate::review::StartStep::Covering => format!(
-            "warning: the places a hold does not reach are not covered: {}",
-            failed.message
-        ),
-    };
-    failed
-        .done
-        .iter()
-        .map(|line| format!("inka serve: {line}"))
-        .chain([warning])
-        .collect()
 }
 
 /// The identity a recording server records under: the reviewer `--as`
@@ -953,6 +922,108 @@ mod tests {
                 })
             }
         }
+    }
+
+    /// What a page does when it opens on a recording server: it reads the
+    /// session and the snapshot, starts the session with the core on the
+    /// snapshot, has the server sign what the start wrote when the server
+    /// signs, and writes it on the snapshot's state. The start, with what
+    /// the server answered to the write; `None` when nothing was written.
+    async fn start_through_the_page(
+        app: &Router,
+    ) -> (inka_core::files::Started, Option<StatusCode>) {
+        let headers = OWN_PAGE;
+        let json = |response: axum::response::Response| async move {
+            serde_json::from_slice::<serde_json::Value>(
+                &to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .expect("the body reads"),
+            )
+            .expect("JSON")
+        };
+        let session = json(raw(app.clone(), Method::GET, SESSION_PATH, &headers, None).await).await;
+        let approver = session["reviewer"]["approver"]
+            .as_str()
+            .expect("a recording server")
+            .to_owned();
+        let certificate = session["reviewer"]["certificate"]
+            .as_str()
+            .map(str::to_owned);
+        let snapshot = json(raw(app.clone(), Method::GET, FILES_PATH, &headers, None).await).await;
+        let files: inka_core::files::Files = snapshot["files"]
+            .as_object()
+            .expect("the files of a snapshot")
+            .iter()
+            .map(|(path, content)| {
+                (
+                    path.clone(),
+                    Base64::decode_vec(content.as_str().expect("base64")).expect("base64"),
+                )
+            })
+            .collect();
+        let issuers = inka_core::identity::Issuers::shipped();
+        let device = certificate.as_deref().map(|certificate| {
+            Device::certified(
+                inka_core::identity::certificate_of(certificate, issuers)
+                    .expect("the certificate holds"),
+                issuers,
+                u64::try_from(jiff::Timestamp::now().as_second()).expect("after 1970"),
+            )
+            .expect("the certificate is valid now")
+        });
+        let started = inka_core::files::start(
+            &files,
+            &approver,
+            &crate::review::now(),
+            issuers,
+            device.as_ref(),
+        )
+        .expect("inside");
+        if started.writes.is_empty() {
+            return (started, None);
+        }
+        let mut writes = started.writes.clone();
+        if device.is_some() {
+            for (path, content) in &started.writes {
+                if !path.starts_with("records/") || path.starts_with("records/views/") {
+                    continue;
+                }
+                let before = files.get(path).cloned().unwrap_or_default();
+                let appended: Vec<&str> = std::str::from_utf8(&content[before.len()..])
+                    .expect("UTF-8")
+                    .lines()
+                    .collect();
+                let signed = raw(
+                    app.clone(),
+                    Method::POST,
+                    SIGN_PATH,
+                    &headers,
+                    Some(&serde_json::json!({ "records": appended }).to_string()),
+                )
+                .await;
+                assert_eq!(signed.status(), StatusCode::OK, "the server signs");
+                let signed = json(signed).await;
+                let mut content = before;
+                for line in signed["records"].as_array().expect("records") {
+                    content.extend_from_slice(line.as_str().expect("a line").as_bytes());
+                    content.push(b'\n');
+                }
+                writes.insert(path.clone(), content);
+            }
+        }
+        let encoded: serde_json::Map<String, serde_json::Value> = writes
+            .iter()
+            .map(|(path, content)| (path.clone(), Base64::encode_string(content).into()))
+            .collect();
+        let written = raw(
+            app.clone(),
+            Method::POST,
+            WRITE_PATH,
+            &headers,
+            Some(&serde_json::json!({"state": snapshot["state"], "files": encoded}).to_string()),
+        )
+        .await;
+        (started, Some(written.status()))
     }
 
     /// The queue choice of a page's query, as `inka review` names its parts:
@@ -1853,8 +1924,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_recording_server_covers_a_held_node_edited_and_moved_under_another_lister() {
+    #[tokio::test]
+    async fn a_recording_server_covers_a_held_node_edited_and_moved_under_another_lister() {
         // Arrange: bob holds the leaf under `left`; the leaf is then edited
         // and moved under `right`.
         let dir = tempfile::tempdir().expect("a temp dir creates");
@@ -1932,10 +2003,21 @@ mod tests {
                     device: None,
                 }),
             ),
-            [format!(
-                "inka serve: covered fiat:leaf under structure:right for hold {hold}: recorded a \
-                 hold on it in records/iwata.jsonl"
-            )]
+            [] as [String; 0],
+            "a recording server leaves the start to the page"
+        );
+        let (started, written) = start_through_the_page(&recording(dir.path())).await;
+        assert_eq!(written, Some(StatusCode::OK));
+        assert_eq!(
+            started.holds,
+            [inka_core::files::StartedHold {
+                covering: true,
+                target: "fiat:leaf".to_owned(),
+            }]
+        );
+        assert_eq!(
+            records_of(dir.path(), "iwata")[0]["comment"],
+            format!("covers {hold} on structure:right")
         );
         assert_eq!(defeaters_at_start(dir.path(), None), [] as [String; 0]);
     }
@@ -2012,8 +2094,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_recording_server_covers_a_twin_a_hold_does_not_reach_and_a_read_only_one_warns() {
+    #[tokio::test]
+    async fn a_recording_server_covers_a_twin_a_hold_does_not_reach_and_a_read_only_one_warns() {
         // Arrange: a project of format 2 whose root rests on `left` and
         // `right`; bob holds the leaf under `left`, and then a twin of the
         // leaf is written under `right`.
@@ -2087,7 +2169,7 @@ mod tests {
             [] as [serde_json::Value; 0]
         );
 
-        // Act: a server that records starts.
+        // Act: a server that records starts, and its page opens.
         let said = defeaters_at_start(
             dir.path(),
             Some(&ReviewerOptions {
@@ -2095,14 +2177,18 @@ mod tests {
                 device: None,
             }),
         );
+        let (started, written) = start_through_the_page(&recording(dir.path())).await;
 
-        // Assert: the place is covered with a hold of the server's reviewer.
+        // Assert: the server says nothing; the page covers the place with a
+        // hold of the server's reviewer.
+        assert_eq!(said, [] as [String; 0]);
+        assert_eq!(written, Some(StatusCode::OK));
         assert_eq!(
-            said,
-            [format!(
-                "inka serve: covered fiat:twin under structure:right for hold {hold}: recorded a \
-                 hold on it in records/iwata.jsonl"
-            )]
+            started.holds,
+            [inka_core::files::StartedHold {
+                covering: true,
+                target: "fiat:twin".to_owned(),
+            }]
         );
         let written = records_of(dir.path(), "iwata");
         assert_eq!(written.len(), 1);
@@ -2114,29 +2200,8 @@ mod tests {
         assert_eq!(defeaters_at_start(dir.path(), None), [] as [String; 0]);
     }
 
-    #[test]
-    fn a_server_whose_covering_fails_at_start_still_says_what_it_registered() {
-        let said = started_in_part(&crate::review::StartFailed {
-            done: vec![
-                "registered fiat:doubt from source: recorded a hold on it in \
-                        records/iwata.jsonl"
-                    .to_owned(),
-            ],
-            step: crate::review::StartStep::Covering,
-            message: "the store changed".to_owned(),
-        });
-        assert_eq!(
-            said,
-            [
-                "inka serve: registered fiat:doubt from source: recorded a hold on it in \
-                 records/iwata.jsonl",
-                "warning: the places a hold does not reach are not covered: the store changed",
-            ]
-        );
-    }
-
-    #[test]
-    fn a_recording_server_registers_the_defeaters_at_start_and_a_read_only_one_warns() {
+    #[tokio::test]
+    async fn a_recording_server_registers_the_defeaters_at_start_and_a_read_only_one_warns() {
         // Arrange: two defeaters in the source, and no record.
         let dir = project_of_format_2();
 
@@ -2152,20 +2217,25 @@ mod tests {
         );
         assert!(!dir.path().join("records").exists());
 
-        // Act: a server that records starts.
+        // Act: a server that records starts, and its page opens.
         let reviewer = ReviewerOptions {
             approver: "iwata".to_owned(),
             device: None,
         };
         let said = defeaters_at_start(dir.path(), Some(&reviewer));
+        let app = recording(dir.path());
+        let (started, status) = start_through_the_page(&app).await;
 
-        // Assert: one hold on each, with the fixed comment, as the server.
+        // Assert: the server says nothing; the page places one hold on each,
+        // with the fixed comment, as the server's reviewer.
+        assert_eq!(said, [] as [String; 0]);
+        assert_eq!(status, Some(StatusCode::OK));
         assert_eq!(
-            said,
-            ["answer", "doubt"].map(|id| format!(
-                "inka serve: registered fiat:{id} from source: recorded a hold on it in \
-                 records/iwata.jsonl"
-            ))
+            started.holds,
+            ["answer", "doubt"].map(|id| inka_core::files::StartedHold {
+                covering: false,
+                target: format!("fiat:{id}"),
+            })
         );
         let written = records_of(dir.path(), "iwata");
         assert_eq!(written.len(), 2);
@@ -2175,9 +2245,11 @@ mod tests {
             assert_eq!(record["frontend"], "serve");
         }
 
-        // Started again, with or without a reviewer, it has nothing to
-        // write and nothing to say.
-        assert_eq!(defeaters_at_start(dir.path(), Some(&reviewer)), [""; 0]);
+        // Opened again, the page has nothing to write, and a read-only
+        // server nothing to say.
+        let (again, status) = start_through_the_page(&app).await;
+        assert_eq!(again.holds, []);
+        assert_eq!(status, None);
         assert_eq!(defeaters_at_start(dir.path(), None), [""; 0]);
         assert_eq!(records_of(dir.path(), "iwata"), written);
     }

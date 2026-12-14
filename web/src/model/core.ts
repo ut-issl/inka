@@ -2,9 +2,10 @@
  * The inka core, built as Wasm from the source the command line is built
  * from (`crate/inka-core-wasm`), loaded once and shared.
  *
- * The page, the decision and the preview are computed by it alone: this code
- * hands it the project's files and reads back JSON whose shape is defined in
- * Rust and whose TypeScript types are generated (`src/generated/`).
+ * The page, the decision, the preview and the start of a session are
+ * computed by it alone: this code hands it the project's files and reads back
+ * JSON whose shape is defined in Rust and whose TypeScript types are generated
+ * (`src/generated/`).
  */
 
 import init, * as wasm from '../../../crate/inka-core-wasm/pkg/inka_core_wasm.js'
@@ -20,6 +21,12 @@ export interface Core {
     certificate?: string,
   ): { response: string; writes: Map<string, Uint8Array> }
   preview(files: Map<string, Uint8Array>, text: string): string
+  start(
+    files: Map<string, Uint8Array>,
+    approver: string,
+    timestamp: string,
+    certificate?: string,
+  ): { started: string; writes: Map<string, Uint8Array> }
 }
 
 let loaded: Promise<Core> | null = null

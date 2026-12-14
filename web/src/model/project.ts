@@ -15,6 +15,11 @@
  *
  * The last snapshot read is the one a decision is made on: the page on
  * screen was computed from it.
+ *
+ * A session that records starts once, before its first page: the core places
+ * the hold a session places on each defeater of the source that is not
+ * registered and on each place a hold does not reach ({@link startSession}),
+ * and what that wrote is signed and written as a decision's records are.
  */
 
 import { FILES_URL, SESSION_URL, SIGN_URL, WRITE_URL } from '../config'
@@ -43,6 +48,7 @@ export class ReadError extends Error {
 
 let lastRead: ProjectRead | null = null
 let session: Promise<Session> | null = null
+let started: Promise<string | null> | null = null
 
 /** The snapshot the page on screen was computed from, if one was read. */
 export function currentRead(): ProjectRead | null {
@@ -71,6 +77,56 @@ export function sessionOf(url: string = SESSION_URL): Promise<Session> {
 export function forgetProject(): void {
   lastRead = null
   session = null
+  started = null
+}
+
+/** What a start that wrote nothing, or wrote all it placed, says: nothing. */
+const STARTED = null
+
+/**
+ * Starts the session of `reviewer` once: the core places the holds a session
+ * places when it starts, on a fresh snapshot, and what that wrote is signed
+ * when the server signs and written on the snapshot's state. A session that
+ * signs registers first and covers on a second start, once the registrations
+ * are signed and written (`more`). A project that changed between the
+ * reading and the write is read and started again, a few times. Never
+ * throws: `null` when the session started, and otherwise why not, which
+ * leaves the page as it is.
+ */
+export function startSession(reviewer: ReviewerSession): Promise<string | null> {
+  started ??= (async () => {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      let read: ProjectRead
+      let answer: { started: string; writes: Map<string, Uint8Array> }
+      try {
+        read = await readProject()
+        answer = (await core()).start(
+          read.files,
+          reviewer.approver,
+          now(),
+          reviewer.certificate ?? undefined,
+        )
+      } catch (error) {
+        return message(error)
+      }
+      const said = JSON.parse(answer.started) as { failed: { message: string } | null; more: boolean }
+      let writes = answer.writes
+      if (writes.size > 0) {
+        if (reviewer.certificate !== null) {
+          const signed = await signRecords(reviewer, read, writes)
+          if (!(signed instanceof Map)) return describe(signed)
+          writes = signed
+        }
+        const written = await write(reviewer, read.state, writes)
+        if (written !== null && written.outcome === 'changed') continue
+        if (written !== null) return describe(written)
+      }
+      if (said.more) continue
+      return said.failed === null ? STARTED : said.failed.message
+    }
+    return 'the project kept changing while the session started'
+  })()
+  return started
 }
 
 /**
@@ -115,7 +171,12 @@ export async function readProject(signal?: AbortSignal): Promise<ProjectRead> {
  * when it cannot compute.
  */
 export async function computePage(choice: string | undefined, signal?: AbortSignal): Promise<Page> {
-  const [read, who, computing] = await Promise.all([readProject(signal), sessionOf(), core()])
+  const who = await sessionOf()
+  if (who.reviewer !== null) {
+    const failure = await startSession(who.reviewer)
+    if (failure !== null) console.warn(`the session did not start: ${failure}`)
+  }
+  const [read, computing] = await Promise.all([readProject(signal), core()])
   const reviewer = who.reviewer
   const text = computing.page(
     read.files,
@@ -263,6 +324,11 @@ async function write(
 /** The instant of a decision, in whole seconds, as a record spells it. */
 function now(): string {
   return new Date().toISOString().replace(/\.\d+Z$/, 'Z')
+}
+
+/** What an outcome that is not a recorded one says. */
+function describe(outcome: DecisionResponse): string {
+  return outcome.outcome === 'failed' ? outcome.message : `the write answered ${outcome.outcome}`
 }
 
 function failed(why: string): { outcome: 'failed'; message: string } {

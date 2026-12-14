@@ -120,6 +120,239 @@ impl Drop for Server {
     }
 }
 
+impl Server {
+    /// Sends one request as a page of this server sends it — addressed to
+    /// the server, from its own origin, with `token` when given — and
+    /// returns the status code and the body.
+    fn send(
+        &self,
+        method: &str,
+        path: &str,
+        token: Option<&str>,
+        body: Option<&str>,
+    ) -> (u16, String) {
+        let mut stream = TcpStream::connect(&self.address).expect("the server should accept");
+        let body = body.unwrap_or_default();
+        let token = token.map_or(String::new(), |token| {
+            format!("X-Inka-Session: {token}\r\n")
+        });
+        write!(
+            stream,
+            "{method} {path} HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\n{token}\
+             Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len(),
+            address = self.address,
+        )
+        .expect("the request should send");
+        let mut response = String::new();
+        stream
+            .read_to_string(&mut response)
+            .expect("the response should read");
+        let (head, body) = response
+            .split_once("\r\n\r\n")
+            .expect("a response has a header section");
+        let code = head
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse().ok())
+            .expect("a status code");
+        (code, body.to_owned())
+    }
+}
+
+/// What a page of a recording server does, with the native core in the
+/// place of the core built as Wasm, which answers the same bytes: it reads
+/// the session and the snapshot, computes, has the server sign what it wrote
+/// when the server signs, and has it written on the snapshot's state.
+struct PageOf<'a> {
+    server: &'a Server,
+    approver: String,
+    token: String,
+    certificate: Option<String>,
+}
+
+impl<'a> PageOf<'a> {
+    fn open(server: &'a Server) -> Self {
+        let (code, body) = server.send("GET", "/api/session", None, None);
+        assert_eq!(code, 200, "{body}");
+        let session: Value = serde_json::from_str(&body).expect("the session should be JSON");
+        let reviewer = &session["reviewer"];
+        Self {
+            server,
+            approver: reviewer["approver"]
+                .as_str()
+                .expect("a recording server")
+                .to_owned(),
+            token: reviewer["token"].as_str().expect("a token").to_owned(),
+            certificate: reviewer["certificate"].as_str().map(str::to_owned),
+        }
+    }
+
+    /// The files of the project and the state they were read in.
+    fn snapshot(&self) -> (inka_core::files::Files, Value) {
+        use ssh_key::encoding::base64::{Base64, Encoding as _};
+        let (code, body) = self.server.send("GET", "/api/files", None, None);
+        assert_eq!(code, 200, "{body}");
+        let snapshot: Value = serde_json::from_str(&body).expect("the snapshot should be JSON");
+        let files = snapshot["files"]
+            .as_object()
+            .expect("a snapshot holds the files")
+            .iter()
+            .map(|(path, content)| {
+                (
+                    path.clone(),
+                    Base64::decode_vec(content.as_str().expect("base64")).expect("base64"),
+                )
+            })
+            .collect();
+        (files, snapshot["state"].clone())
+    }
+
+    /// The device of a session that signs, holding its certificate alone.
+    fn device(&self) -> Option<inka_core::identity::Device> {
+        self.certificate.as_deref().map(|certificate| {
+            let issuers = inka_core::identity::Issuers::shipped();
+            inka_core::identity::Device::certified(
+                inka_core::identity::certificate_of(certificate, issuers)
+                    .expect("the certificate holds"),
+                issuers,
+                u64::try_from(jiff::Timestamp::now().as_second()).expect("after 1970"),
+            )
+            .expect("the certificate is valid now")
+        })
+    }
+
+    /// Signs what was appended to each record file of `writes` when the
+    /// session signs, writes `writes` on `state`, and returns the status.
+    fn write(
+        &self,
+        files: &inka_core::files::Files,
+        state: &Value,
+        writes: &inka_core::files::Files,
+    ) -> u16 {
+        use ssh_key::encoding::base64::{Base64, Encoding as _};
+        let mut writes = writes.clone();
+        if self.certificate.is_some() {
+            for (path, content) in writes.clone() {
+                if !path.starts_with("records/") || path.starts_with("records/views/") {
+                    continue;
+                }
+                let before = files.get(&path).cloned().unwrap_or_default();
+                let appended: Vec<&str> = std::str::from_utf8(&content[before.len()..])
+                    .expect("UTF-8")
+                    .lines()
+                    .collect();
+                let (code, body) = self.server.send(
+                    "POST",
+                    "/api/sign",
+                    Some(&self.token),
+                    Some(&serde_json::json!({ "records": appended }).to_string()),
+                );
+                assert_eq!(code, 200, "{body}");
+                let signed: Value = serde_json::from_str(&body).expect("JSON");
+                let mut content = before;
+                for line in signed["records"].as_array().expect("records") {
+                    content.extend_from_slice(line.as_str().expect("a line").as_bytes());
+                    content.push(b'\n');
+                }
+                writes.insert(path, content);
+            }
+        }
+        let encoded: serde_json::Map<String, Value> = writes
+            .iter()
+            .map(|(path, content)| (path.clone(), Base64::encode_string(content).into()))
+            .collect();
+        let (code, _) = self.server.send(
+            "POST",
+            "/api/write",
+            Some(&self.token),
+            Some(&serde_json::json!({"state": state, "files": encoded}).to_string()),
+        );
+        code
+    }
+
+    /// Starts the session, as the page does before its first page: again
+    /// while the start says there is more, once what it wrote is written.
+    /// The holds it placed.
+    fn start(&self) -> Vec<inka_core::files::StartedHold> {
+        let mut holds = Vec::new();
+        loop {
+            let (files, state) = self.snapshot();
+            let started = inka_core::files::start(
+                &files,
+                &self.approver,
+                &now(),
+                inka_core::identity::Issuers::shipped(),
+                self.device().as_ref(),
+            )
+            .expect("the files are inside the project");
+            assert_eq!(started.failed, None);
+            if !started.writes.is_empty() {
+                assert_eq!(self.write(&files, &state, &started.writes), 200);
+            }
+            holds.extend(started.holds);
+            if !started.more {
+                return holds;
+            }
+        }
+    }
+
+    /// Makes the decision `request` asks for and has what it wrote written;
+    /// the response.
+    fn decide(&self, request: &str) -> Value {
+        let (files, state) = self.snapshot();
+        let decided = inka_core::files::decide(
+            &files,
+            &self.approver,
+            serde_json::from_str(request).expect("a request"),
+            now(),
+            inka_core::identity::Issuers::shipped(),
+            self.device().as_ref(),
+        )
+        .expect("the files are inside the project");
+        let response = serde_json::to_value(&decided.response).expect("JSON");
+        if !decided.writes.is_empty() {
+            assert_eq!(self.write(&files, &state, &decided.writes), 200);
+        }
+        response
+    }
+
+    /// The page of the session.
+    fn page(&self) -> Value {
+        let (files, _) = self.snapshot();
+        let signer = self.certificate.as_deref().map(|certificate| {
+            inka_core::identity::certified_signer(
+                certificate,
+                inka_core::identity::Issuers::shipped(),
+            )
+            .expect("the certificate holds")
+        });
+        let reviewing = match &signer {
+            Some(signer) => inka_core::counting::Reviewing::signed(signer),
+            None => inka_core::counting::Reviewing::unsigned(&self.approver),
+        };
+        serde_json::to_value(
+            inka_core::files::page(
+                &files,
+                Some(reviewing),
+                inka_core::identity::Issuers::shipped(),
+                &inka_core::queue::QueueChoice::default(),
+            )
+            .expect("the files are inside the project"),
+        )
+        .expect("a page is JSON")
+    }
+}
+
+/// The instant of a decision, as a page stamps it.
+fn now() -> inka_core::record::Timestamp {
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%dT%H:%M:%SZ")
+        .to_string()
+        .parse()
+        .expect("a timestamp")
+}
+
 /// The page a browser computes from the files a server hands over, with the
 /// core, as the bundle does with the core built as Wasm.
 fn page(server: &Server) -> Value {
@@ -337,14 +570,16 @@ fn a_recording_server_that_cannot_listen_registers_no_defeater() {
     assert!(!dir.path().join("records").exists(), "{stderr}");
     drop(occupied);
 
-    // The same server on a free port registers it.
+    // The same server on a free port starts, and its page registers it.
     let server = Server::start_with(dir.path(), &["--as", "alice"]);
-    assert!(
-        server
-            .startup
-            .contains("inka serve: registered fiat:doubt from source"),
-        "{}",
-        server.startup
+    assert!(!server.startup.contains("registered"), "{}", server.startup);
+    let holds = PageOf::open(&server).start();
+    assert_eq!(
+        holds,
+        [inka_core::files::StartedHold {
+            covering: false,
+            target: "fiat:doubt".to_owned(),
+        }]
     );
     assert!(dir.path().join("records/alice.jsonl").is_file());
 }
@@ -466,17 +701,13 @@ fn a_recording_server_on_a_device_with_a_certificate_signs_what_it_records() {
     let dir = with_a_defeater();
     let config = valid_device("iwata");
 
-    // Act: started under the certificate's name, it registers the defeater.
+    // Act: started under the certificate's name, its page registers the
+    // defeater, which the server signs.
     let server = Server::start_configured(dir.path(), config.path(), &["--as", "iwata"]);
+    let holds = PageOf::open(&server).start();
 
-    // Assert: the hold it wrote is signed by the device, and verifies.
-    assert!(
-        server
-            .startup
-            .contains("inka serve: registered fiat:doubt from source"),
-        "{}",
-        server.startup
-    );
+    // Assert: the hold written is signed by the device, and verifies.
+    assert_eq!(holds.len(), 1, "{holds:?}");
     assert!(
         server.startup.contains(
             "inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the \
@@ -529,8 +760,8 @@ fn a_server_started_without_as_records_as_the_reviewer_of_a_valid_certificate() 
     // Act
     let server = Server::start_configured(dir.path(), config.path(), &[]);
 
-    // Assert: it says it records, as whom, and that it signs; and it
-    // registers the defeater under a signed hold.
+    // Assert: it says it records, as whom, and that it signs; and its page
+    // registers the defeater under a hold the server signs.
     assert!(
         server.startup.contains(
             "inka serve: recording decisions as `iwata` in records/iwata.jsonl, signed with the \
@@ -539,6 +770,7 @@ fn a_server_started_without_as_records_as_the_reviewer_of_a_valid_certificate() 
         "{}",
         server.startup
     );
+    PageOf::open(&server).start();
     let text = std::fs::read_to_string(dir.path().join("records/iwata.jsonl"))
         .expect("the hold is written");
     let record = inka_core::record::v2::Record::from_line(text.trim_end())
@@ -590,7 +822,10 @@ fn a_server_beyond_loopback_without_as_stays_read_only_whatever_the_device_holds
         server.startup
     );
     drop(server);
-    std::fs::remove_dir_all(dir.path().join("records")).expect("the records are removed");
+    assert!(
+        !dir.path().join("records").exists(),
+        "a recording server leaves the start of a session to its page"
+    );
 
     let server = Server::start_configured(dir.path(), config.path(), &["--host", "0.0.0.0"]);
     assert!(
@@ -631,4 +866,133 @@ fn a_server_beyond_loopback_without_a_certificate_file_says_nothing_of_one() {
         "{}",
         server.startup
     );
+}
+
+/// The records of `approver` in `dir`, but for what differs between two
+/// sessions that made the same decisions at other instants in other front
+/// ends: the instant, the front end, and the identifiers of holds, which
+/// follow from the instant.
+fn records_apart_from_instants(dir: &Path, approver: &str) -> Vec<Value> {
+    std::fs::read_to_string(dir.join(format!("records/{approver}.jsonl")))
+        .expect("the records read")
+        .lines()
+        .map(|line| {
+            let mut record: Value = serde_json::from_str(line).expect("a record");
+            record["timestamp"] = Value::Null;
+            record["frontend"] = Value::Null;
+            record["re"] = Value::Null;
+            record
+        })
+        .collect()
+}
+
+/// The identifier of the record a decision recorded, from its response.
+fn recorded(response: &Value) -> String {
+    assert_eq!(response["outcome"], "recorded", "{response}");
+    response["records"][0]
+        .as_str()
+        .expect("an identifier")
+        .to_owned()
+}
+
+#[test]
+fn a_session_in_the_terminal_and_under_serve_writes_the_same_records() {
+    // Arrange: two copies of one project. On one, each operation of a review
+    // that `inka review` takes on the command line is made by the binary; on
+    // the other, by a page of `inka serve`, which computes with the core and
+    // has the server write.
+    let terminal = with_a_defeater();
+    let served = with_a_defeater();
+    let review = |arguments: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_inka"))
+            .env(
+                "INKA_CONFIG_DIR",
+                concat!(env!("CARGO_MANIFEST_DIR"), "/tests/no-device"),
+            )
+            .arg("review")
+            .arg("--path")
+            .arg(terminal.path())
+            .args(["--as", "iwata"])
+            .args(arguments)
+            .output()
+            .expect("the inka binary runs");
+        assert!(
+            output.status.success(),
+            "{arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    let serving = Server::start_with(served.path(), &["--as", "iwata"]);
+    let page = PageOf::open(&serving);
+    let hash = |name: &str| {
+        let page = page.page();
+        page["nodes"]
+            .as_array()
+            .expect("the nodes")
+            .iter()
+            .find(|node| node["id"] == name)
+            .and_then(|node| node["view_hash"].as_str())
+            .expect("a node with a hash")
+            .to_owned()
+    };
+
+    // Act: the start of a session, an acceptance, a hold, an abstention on
+    // the hold and its release, in both.
+    page.start();
+    let leaf = hash("leaf");
+    recorded(&page.decide(&format!(
+        r#"{{"target":"leaf","view_hash":"{leaf}","side":"pro","decision":{{"label":"accept","comment":"given"}}}}"#
+    )));
+    let root = hash("root");
+    let held = recorded(&page.decide(&format!(
+        r#"{{"target":"root","view_hash":"{root}","side":"pro","decision":{{"label":"hold","comment":"not yet"}}}}"#
+    )));
+    recorded(&page.decide(&format!(
+        r#"{{"target":null,"view_hash":null,"decision":{{"label":"abstain","comment":"not mine","hold":"{held}"}}}}"#
+    )));
+    recorded(&page.decide(&format!(
+        r#"{{"target":null,"view_hash":null,"decision":{{"label":"release","comment":"now it is","hold":"{held}"}}}}"#
+    )));
+
+    review(&["leaf", "--accept", "--comment", "given"]);
+    review(&["root", "--hold", "--comment", "not yet"]);
+    let hold_id = {
+        let text = std::fs::read_to_string(terminal.path().join("records/iwata.jsonl"))
+            .expect("the records read");
+        let line = text.lines().last().expect("the hold");
+        inka_core::record::v2::Record::from_line(line)
+            .expect("a record")
+            .id()
+            .to_string()
+    };
+    assert_eq!(
+        records_apart_from_instants(terminal.path(), "iwata")
+            .last()
+            .expect("the hold")["label"],
+        "hold"
+    );
+    review(&["--abstain", "--on", &hold_id, "--comment", "not mine"]);
+    review(&["--release", &hold_id, "--comment", "now it is"]);
+
+    // Assert: the same records, but for the instants, the front ends and the
+    // identifiers that follow from the instants. The page also started the
+    // session, which a decision given on the command line does not: its
+    // registration of the defeater is left out of the comparison.
+    let through_serve: Vec<Value> = records_apart_from_instants(served.path(), "iwata")
+        .into_iter()
+        .filter(|record| record["comment"] != "registered from source")
+        .collect();
+    let through_terminal = records_apart_from_instants(terminal.path(), "iwata");
+    let labels = |records: &[Value]| {
+        records
+            .iter()
+            .map(|record| record["label"].as_str().unwrap_or_default().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        labels(&through_serve),
+        labels(&through_terminal),
+        "{through_serve:#?}\n{through_terminal:#?}"
+    );
+    assert_eq!(through_serve, through_terminal);
 }

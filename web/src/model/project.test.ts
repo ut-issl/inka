@@ -16,7 +16,7 @@ import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import { provideCore } from './core'
-import { choiceOf, computePage, decide, forgetProject, preview } from './project'
+import { choiceOf, computePage, decide, forgetProject, preview, startSession } from './project'
 
 /** The root of the repository: the directory above the tests' that holds the core's crate. */
 function repositoryRoot(): string {
@@ -153,6 +153,77 @@ describe('the page', () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('nope', { status: 503 })))
 
     await expect(computePage(undefined)).rejects.toThrow(/503/)
+  })
+})
+
+/** `format-2` of the end-to-end tests with a defeater on its root that no record registers. */
+function withNewDefeater(): Map<string, Uint8Array> {
+  const files = filesOf(join(repository, 'web/e2e/fixtures/format-2'))
+  const argument = Buffer.from(files.get('argument/review.inka') ?? new Uint8Array()).toString('utf8')
+  const more =
+    argument.replace('defeaters: doubt\n', 'defeaters: doubt, worry\n') +
+    '\nfiat worry {\n    ```\n    The ground may not last.\n    ```\n}\n'
+  files.set('argument/review.inka', new TextEncoder().encode(more))
+  return files
+}
+
+const writesOf = (fetcher: ReturnType<typeof server>) =>
+  fetcher.mock.calls
+    .filter(([called]) => String(called).endsWith('/api/write'))
+    .map(([, init]) => JSON.parse((init as RequestInit).body as string) as { state: unknown; files: Record<string, string> })
+
+describe('a session', () => {
+  test('starts once, before its first page, writing the hold on a defeater no record registers', async () => {
+    const fetcher = server(withNewDefeater(), unsigned)
+
+    await computePage(undefined)
+    await computePage(undefined)
+
+    const writes = writesOf(fetcher)
+    expect(writes).toHaveLength(1)
+    expect(writes[0]?.state).toEqual(STATE)
+    const written = Buffer.from(writes[0]?.files['records/e2e.jsonl'] ?? '', 'base64').toString('utf8')
+    expect(JSON.parse(written.trim())).toMatchObject({
+      target: 'fiat:worry',
+      label: 'hold',
+      comment: 'registered from source',
+      approver: 'e2e',
+      frontend: 'serve',
+    })
+  })
+
+  test('that signs has what its start wrote signed by the server', async () => {
+    const fetcher = server(withNewDefeater(), signing)
+
+    // The stand-in neither keeps what is written nor signs for real, so the
+    // second start, which covers once the registrations are read back, is
+    // not followed here: the first is.
+    await startSession(signing)
+
+    const signCall = fetcher.mock.calls.find(([called]) => String(called).endsWith('/api/sign'))
+    const asked = JSON.parse((signCall?.[1] as RequestInit).body as string) as { records: string[] }
+    expect(asked.records.map((line) => JSON.parse(line) as Record<string, unknown>)).toEqual([
+      expect.objectContaining({ target: 'fiat:worry', approver: 'iwata', sig: '-' }),
+    ])
+    const written = Buffer.from(writesOf(fetcher)[0]?.files['records/iwata.jsonl'] ?? '', 'base64').toString('utf8')
+    expect(JSON.parse(written.trim())).toMatchObject({ target: 'fiat:worry', sig: 'U0lHTkVE' })
+  })
+
+  test('on a project that keeps changing is read again, and given up on without stopping the page', async () => {
+    const fetcher = server(withNewDefeater(), unsigned, 409)
+
+    const page = await computePage(undefined)
+
+    expect(page.kind).toBe('argument')
+    expect(writesOf(fetcher)).toHaveLength(4)
+  })
+
+  test('that has nothing to place writes nothing', async () => {
+    const fetcher = server(aocs(), unsigned)
+
+    await expect(startSession(unsigned)).resolves.toBeNull()
+
+    expect(writesOf(fetcher)).toHaveLength(0)
   })
 })
 

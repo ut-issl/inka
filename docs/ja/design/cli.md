@@ -302,8 +302,10 @@
   場合は、hold を書く。
 - 登録するのはセッションだけである。`inka review --list` と、コマンドラインで指定した判断は、この hold を
   書かない。記録する `inka serve`(`--as` を付けて起動したもの、または有効な証明書のある端末で `--as` なしで
-  起動したもの。「署名」を参照)はセッションであり、起動時に、アドレスを確保してから
-  登録する。待ち受けられなかったサーバーは何も登録しない。read-only で起動した `inka serve` は何も書かず、
+  起動したもの。「署名」を参照)では、ページがセッションである。ページを開くと、ブラウザの中のコアが登録し、
+  サーバーは、署名するときはそれに署名して、書く(`POST /api/sign`、`POST /api/write`)。サーバー自身は起動時に
+  何も書かないので、待ち受けられなかったサーバーは何も登録しない。署名するセッションは、まず登録し、
+  その登録が署名されて書かれたあとの 2 回目の開始で覆う。read-only で起動した `inka serve` は何も書かず、
   登録されていない defeater を警告する。
 - セッションは、登録のあとで、hold が文面によって(あるいは編集のあとに id によって)適用されていながら
   届いていない場所を覆う(`spec.md` の
@@ -311,7 +313,7 @@
   それぞれについて 1 行を出力する。
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`
   である。すべてを一緒に書くか、何も書かないかのどちらかである。もう一度始めたセッションは何も書かない。
-  記録する `inka serve` は、登録と同じく覆う。read-only で起動したときは何も書かず、場所ごとに
+  記録する `inka serve` では、ページが登録と同じく覆う。read-only で起動したときは何も書かず、場所ごとに
   警告する。`` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
   writes nothing: start `inka review`, or `inka serve` with --as, to cover it `` である。
 - `inka check` は、そのような場所ごとにエラーにし、それを示す。

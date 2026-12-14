@@ -104,7 +104,7 @@ export default defineConfig({
     {
       command: 'cargo run --locked -p inka-cli -- serve ../tests/fixtures/aocs --port 8787',
       env: NO_DEVICE,
-      url: `${READ_ONLY.serve}/api/page`,
+      url: `${READ_ONLY.serve}/api/files`,
       reuseExistingServer: false,
       // A cold build of `inka` comes first.
       timeout: 600_000,
@@ -113,7 +113,7 @@ export default defineConfig({
     {
       command: 'node e2e/recording-server.mjs 8788 e2e',
       env: NO_DEVICE,
-      url: `${RECORDING.serve}/api/page`,
+      url: `${RECORDING.serve}/api/files`,
       reuseExistingServer: false,
       timeout: 600_000,
       stdout: 'ignore',
@@ -121,7 +121,7 @@ export default defineConfig({
     {
       command: 'node e2e/hostile-server.mjs 8789 e2e',
       env: NO_DEVICE,
-      url: `${HOSTILE.serve}/api/page`,
+      url: `${HOSTILE.serve}/api/files`,
       reuseExistingServer: false,
       // The bundle is built first, then `inka`.
       timeout: 600_000,
@@ -130,7 +130,7 @@ export default defineConfig({
     {
       command: 'node e2e/format-2-server.mjs 8790 e2e',
       env: NO_DEVICE,
-      url: `${FORMAT_2.serve}/api/page`,
+      url: `${FORMAT_2.serve}/api/files`,
       reuseExistingServer: false,
       timeout: 600_000,
       stdout: 'ignore',
