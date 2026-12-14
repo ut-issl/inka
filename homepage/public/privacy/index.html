@@ -22,7 +22,9 @@
         <code>issuer.inka-project.org</code>, which certifies the key of a device after its owner logs in with
         GitHub or Google through <code>inka auth</code>, and this site, <code>inka-project.org</code>. The inka
         program itself runs on your computer, and sends nothing to anyone unless you run <code>inka auth</code>,
-        or a command that renews a certificate or checks one online.
+        or a command that renews a certificate or checks one online. Login with Google is being added
+        (<a href="https://github.com/ut-issl/inka/issues/470">#470</a>); what this policy says of Google applies
+        once it is available.
       </p>
 
       <h2>What the issuer receives</h2>
@@ -68,7 +70,8 @@
           and stop one. It is not public.
         </li>
         <li>
-          Short-lived challenges, deleted when used or when they expire.
+          Short-lived challenges. One is deleted when it is used; one that expires unused can no longer be used,
+          and is deleted the next time the issuer hands out a challenge.
         </li>
       </ul>
       <p>
@@ -98,13 +101,16 @@
       <h2>Your choices</h2>
       <ul>
         <li>
-          You can stop a key of your account at any time with <code>inka auth --stop</code>; the stop is added to
-          the public log.
+          Stopping a key of your account with <code>inka auth --stop</code> is being added to inka and the issuer
+          (<a href="https://github.com/ut-issl/inka/issues/441">#441</a>). Once it is available, you can stop a
+          key at any time, and the stop is added to the public log.
         </li>
         <li>
           You can ask the inka project to delete the transformed account values of your account. After that, the
           keys certified for it can no longer be listed or stopped. The rows of the public log are not removed:
-          they hold no name, account number or email address.
+          they hold no name, account number or email address. A certificate of the account that is still valid
+          can be renewed without a new login, and a renewal records the association again; so ask once the
+          certificates of your devices have expired, or once their keys are stopped.
         </li>
         <li>
           You can revoke inka's access in the settings of your GitHub or Google account at any time. The issuer

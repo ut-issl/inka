@@ -350,7 +350,9 @@ Worker built from that commit. A release of inka does not deploy the issuer.
 The privacy policy that covers the issuer is on the site `https://inka-project.org/privacy/` (and `/ja/privacy/`),
 whose pages are in `homepage/public`. The site is a Worker of its own, `inka-site`, that serves those files and
 nothing else, deployed by the workflow `site-deploy.yaml` in the same way: by hand, on `main`, in the environment
-`issuer`. A change to what the issuer receives or stores changes the policy in the same pull request.
+`issuer`. A change to what the issuer receives or stores changes the policy in the same pull request, and once it
+is merged, `site-deploy.yaml` is run as well as `issuer-deploy.yaml`, so that the published policy is that of the
+issuer deployed.
 
 ## Who can change the issuer
 
