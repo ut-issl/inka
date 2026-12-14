@@ -7,6 +7,7 @@ pub mod deadline;
 pub mod defeater_notes;
 pub mod eval;
 pub mod evidence;
+pub mod files;
 pub mod format;
 pub mod graph;
 pub mod hash;

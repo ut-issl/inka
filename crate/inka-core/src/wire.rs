@@ -23,7 +23,7 @@ use std::path::Path;
 
 use serde::{Deserialize, Serialize};
 
-use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
+use crate::argument::{Argument, Rejected, load_argument_with};
 use crate::counting::Reviewing;
 use crate::eval::{BlameReason, Evaluation};
 use crate::graph::Side;
@@ -43,7 +43,7 @@ use crate::review::{
     Reviewer, current_hash,
 };
 use crate::source::{DiagnosticRef, Diagnostics, Error, SourceMap, Warning};
-use crate::storage::{DiskText, Pinned, Storage, WorkingTree};
+use crate::storage::{DiskText, Pinned, ReadText, Storage, WorkingTree};
 use crate::view::{ArgumentView, Mode};
 
 /// What one request for a project answers with.
@@ -1112,7 +1112,23 @@ pub fn page_chosen(
     issuers: &Issuers,
     choice: &QueueChoice,
 ) -> Page {
-    let argument = match load_argument(project_dir) {
+    page_with(&DiskText, project_dir, reviewer, issuers, choice)
+}
+
+/// [`page_chosen`] on a project read through `reader` instead of the disk:
+/// the manifest, the values and evidence files, the argument files and the
+/// record store are all read through it, and nothing else is. A project
+/// held in memory — the files a browser hands over — is presented by the
+/// same code as one on the disk.
+#[must_use]
+pub fn page_with(
+    reader: &dyn ReadText,
+    project_dir: &Path,
+    reviewer: Option<Reviewing<'_>>,
+    issuers: &Issuers,
+    choice: &QueueChoice,
+) -> Page {
+    let argument = match load_argument_with(project_dir, reader) {
         Ok(argument) => argument,
         Err(Rejected {
             source_map,
@@ -1125,7 +1141,7 @@ pub fn page_chosen(
         }
     };
     let store = records::store_dir(project_dir, argument.view.format);
-    match review::page_for(&argument, &store, &DiskText, reviewer, issuers) {
+    match review::page_for(&argument, &store, reader, reviewer, issuers) {
         Ok(mut page) => {
             if *choice != QueueChoice::default() {
                 arrange(&mut page.snapshot, &argument.view, &page.queue, choice);
@@ -1645,6 +1661,7 @@ fn findings(source_map: &SourceMap, diagnostics: &Diagnostics) -> Vec<Finding> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::argument::load_argument;
 
     /// An unsigned judge, as the records of these tests are made.
     fn unsigned(reviewer: &str) -> crate::judge::Judge {

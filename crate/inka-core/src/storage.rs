@@ -1917,6 +1917,14 @@ impl InMemory {
         self.files().0.get(path).cloned()
     }
 
+    /// Every file held right now, with its content, by path, read without
+    /// becoming part of the state: what a caller that keeps the project
+    /// itself reads back after an operation wrote through this storage.
+    #[must_use]
+    pub fn all(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        self.files().0.clone()
+    }
+
     /// Gives the project a history: what [`ReadText::committed`] answers
     /// from then on, for every directory, or the reason it cannot be read.
     /// Until one is given, the storage keeps no history
