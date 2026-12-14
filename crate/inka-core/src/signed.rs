@@ -82,14 +82,21 @@ pub fn signed_by(
 }
 
 /// The signed records of the project of format 2 at `project_dir`, read
-/// through `reader` and verified under `issuers`, whose lines were added
-/// after the commit a range starts from: by one of `commits`, the commits
-/// of the range that change the records ([`crate::history::Checked`]), or
-/// by no commit, being in the working tree alone.
+/// through `reader` and verified under `issuers`, that the record store did
+/// not hold at the commit `since`: each line of the store in the working
+/// tree that the store at `since` did not have, wherever it came from — a
+/// commit of the range, a file moved or renamed into the store, or the
+/// working tree alone.
 ///
-/// The records are in the order of their files and of their lines. When
-/// the history cannot be read, no record is listed, and `unread` says why:
-/// which lines were added cannot be told then.
+/// The lines are compared across the whole store, each as many times as it
+/// occurs: a line the store had at `since` in one file and has now in
+/// another is not added. A carriage return at the end of a line is not part
+/// of it.
+///
+/// The records are in the order of their files and of their lines, each
+/// with [`Commit::Unknown`]: the commit that added a line is not read. When
+/// the store at `since` cannot be read, no record is listed, and `unread`
+/// says why. When the store has no signed record, the history is not read.
 ///
 /// # Errors
 ///
@@ -98,24 +105,60 @@ pub fn added_since(
     project_dir: &Path,
     reader: &dyn ReadText,
     issuers: &Issuers,
-    commits: &BTreeSet<String>,
+    since: &str,
 ) -> Result<SignedBy, StoreError> {
-    let mut signed = with_commits(project_dir, reader, issuers, &|record| {
-        record.signature().is_some()
-    })?;
-    if signed.unread.is_some() {
-        signed.records.clear();
-        return Ok(signed);
+    let records_dir = project_dir.join(RECORDS_DIR);
+    let mut placed: Vec<_> = load_placed_with(&records_dir, reader, issuers)?
+        .into_iter()
+        .filter(|placed| placed.record.signature().is_some())
+        .collect();
+    if placed.is_empty() {
+        return Ok(SignedBy {
+            records: Vec::new(),
+            unread: None,
+        });
     }
-    signed.records.retain(|signed| match &signed.commit {
-        Commit::Added(commit) => commits.contains(commit),
-        Commit::NotCommitted => true,
-        Commit::Unknown => false,
-    });
-    signed
-        .records
-        .sort_by(|left, right| (&left.path, left.line).cmp(&(&right.path, right.line)));
-    Ok(signed)
+    let before = match reader.files_at(project_dir, Path::new(RECORDS_DIR), since) {
+        Ok(before) => before,
+        Err(reason) => {
+            return Ok(SignedBy {
+                records: Vec::new(),
+                unread: Some(reason),
+            });
+        }
+    };
+    let mut held: HashMap<&[u8], usize> = HashMap::new();
+    for content in before.values() {
+        for line in content.split(|&byte| byte == b'\n') {
+            let line = without_carriage_return(line);
+            if !line.is_empty() {
+                *held.entry(line).or_default() += 1;
+            }
+        }
+    }
+    placed.sort_by(|left, right| (&left.path, left.line).cmp(&(&right.path, right.line)));
+    let records = placed
+        .into_iter()
+        .filter(
+            |placed| match held.get_mut(without_carriage_return(&placed.source)) {
+                Some(count) if *count > 0 => {
+                    *count -= 1;
+                    false
+                }
+                _ => true,
+            },
+        )
+        .map(|placed| Signed {
+            record: placed.record,
+            path: placed.path,
+            line: placed.line,
+            commit: Commit::Unknown,
+        })
+        .collect();
+    Ok(SignedBy {
+        records,
+        unread: None,
+    })
 }
 
 /// The records of the project at `project_dir` that `keep` keeps, each with
@@ -475,25 +518,22 @@ mod tests {
             ("iwata", &[&before, &in_range, &unsigned, &uncommitted]),
             ("aoki", &[&other]),
         ]);
-        storage.set_added_lines(Ok(BTreeMap::from([
-            (
-                file("iwata"),
-                added(&[
-                    (&before, "0a0a0a0"),
-                    (&in_range, "1b1b1b1"),
-                    (&unsigned, "1b1b1b1"),
-                ]),
-            ),
-            (file("aoki"), added(&[(&other, "2c2c2c2")])),
-        ])));
-        let commits = BTreeSet::from(["1b1b1b1".to_owned(), "2c2c2c2".to_owned()]);
+        // At `since` the store held `before` alone, in a file of another
+        // name: a line that moved inside the store is not added.
+        storage.set_files_at(Ok(BTreeMap::from([(
+            "main".to_owned(),
+            BTreeMap::from([(
+                Path::new(PROJECT).join("records/old.jsonl"),
+                format!("{}\r\n", line_of(&before)).into_bytes(),
+            )]),
+        )])));
 
         // Act
         let listed = added_since(
             Path::new(PROJECT),
             &storage,
             &test_issuer::issuers(),
-            &commits,
+            "main",
         )
         .expect("the records load");
 
@@ -505,31 +545,95 @@ mod tests {
                 .map(|(target, _, line, commit)| (target, line, commit))
                 .collect::<Vec<_>>(),
             vec![
-                (
-                    "fiat:other".to_owned(),
-                    1,
-                    Commit::Added("2c2c2c2".to_owned())
-                ),
-                (
-                    "fiat:range".to_owned(),
-                    2,
-                    Commit::Added("1b1b1b1".to_owned())
-                ),
-                ("fiat:tree".to_owned(), 4, Commit::NotCommitted),
+                ("fiat:other".to_owned(), 1, Commit::Unknown),
+                ("fiat:range".to_owned(), 2, Commit::Unknown),
+                ("fiat:tree".to_owned(), 4, Commit::Unknown),
             ]
         );
 
-        // When the history cannot be read, nothing is listed and that is said.
-        storage.set_added_lines(Err(Unread::Earlier));
+        // When the store at `since` cannot be read, nothing is listed and
+        // that is said.
+        storage.set_files_at(Err(Unread::Earlier));
         let unread = added_since(
             Path::new(PROJECT),
             &storage,
             &test_issuer::issuers(),
-            &commits,
+            "main",
         )
         .expect("the records load");
         assert_eq!(unread.unread, Some(Unread::Earlier));
         assert_eq!(unread.records, Vec::new());
+    }
+
+    #[test]
+    fn a_line_brought_into_the_store_from_outside_it_is_added() {
+        // Arrange: at `since` the store held `kept` and nothing else;
+        // `moved` was outside it, in a file renamed into it since.
+        let kept = signed(
+            "iwata",
+            "fiat:kept",
+            Label::Accept,
+            "2026-12-07T00:00:00Z",
+            1,
+        );
+        let moved = signed(
+            "iwata",
+            "fiat:moved",
+            Label::Accept,
+            "2026-12-07T00:00:00Z",
+            1,
+        );
+        let storage = store(&[("iwata", &[&kept, &moved])]);
+        storage.set_files_at(Ok(BTreeMap::from([(
+            "main".to_owned(),
+            BTreeMap::from([
+                (
+                    Path::new(PROJECT).join("records/iwata.jsonl"),
+                    format!("{}\n", line_of(&kept)).into_bytes(),
+                ),
+                // Outside the store: what `files_at` gives for it is not
+                // under `records/`, and is not counted.
+                (
+                    Path::new(PROJECT).join("elsewhere/iwata.jsonl"),
+                    format!("{}\n", line_of(&moved)).into_bytes(),
+                ),
+            ]),
+        )])));
+
+        // Act
+        let listed = added_since(
+            Path::new(PROJECT),
+            &storage,
+            &test_issuer::issuers(),
+            "main",
+        )
+        .expect("the records load");
+
+        // Assert
+        assert_eq!(
+            summary(&listed)
+                .into_iter()
+                .map(|(target, _, line, _)| (target, line))
+                .collect::<Vec<_>>(),
+            vec![("fiat:moved".to_owned(), 2)]
+        );
+    }
+
+    #[test]
+    fn with_no_signed_record_the_history_is_not_read() {
+        let storage = InMemory::new();
+        storage.set_files_at(Err(Unread::NoGit));
+
+        let listed = added_since(
+            Path::new(PROJECT),
+            &storage,
+            &test_issuer::issuers(),
+            "main",
+        )
+        .expect("the records load");
+
+        assert_eq!(listed.unread, None);
+        assert_eq!(listed.records, Vec::new());
     }
 
     #[test]

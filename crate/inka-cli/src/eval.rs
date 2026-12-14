@@ -82,10 +82,11 @@ pub fn run(
         Ok(history) => history,
         Err(outcome) => return Ok(outcome),
     };
-    // After the history: what is checked online is what the history says
-    // was added.
-    if let (true, Some(since), Some(range)) = (online, since, &range)
-        && let Err(outcome) = online::check(project_dir, since, &range.commits, err, color)?
+    // After the history: what is checked online is what the record store
+    // holds that it did not hold at `since`, once the range is known to be
+    // whole.
+    if let (true, Some(since), Some(_)) = (online, since, &range)
+        && let Err(outcome) = online::check(project_dir, since, err, color)?
     {
         return Ok(outcome);
     }

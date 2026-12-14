@@ -485,8 +485,10 @@ fn an_expired_certificate_with_a_past_timestamp_fails_though_eval_accepts_it() {
     sandbox
         .evaluated(&issuer.url, &base, &["--online"])
         .stopped_on(&[format!(
-            "records/alice.jsonl:1: the certificate expired at {}; record the judgement again \
-             under a current certificate",
+            "records/alice.jsonl:1: the certificate expired at {}; the change adds a record \
+             under a certificate that has expired: rewrite the unmerged branch so that it no \
+             longer adds this record, then record the judgement again under a current \
+             certificate",
             instant(ended)
         )]);
 }
@@ -545,6 +547,46 @@ fn only_what_was_added_since_the_commit_is_checked_and_without_it_nothing_is_ask
     let online = sandbox.evaluated(nowhere, &base, &["--online"]);
     assert_eq!(online, sandbox.evaluated(nowhere, &base, &[]));
     assert!(online.completed(), "{online:?}");
+}
+
+#[test]
+fn a_record_file_renamed_into_the_store_is_checked() {
+    // Arrange: before the range, a record signed under a certificate that
+    // has expired sits outside the store; the range renames its file into
+    // the store whole, so no commit of the range wrote its line.
+    let issuer = Issuer::start();
+    let (sandbox, _) = based();
+    let ended = now() - 10 * DAY;
+    let signed = sandbox.signed_accept(
+        "alice",
+        "leaf",
+        1,
+        now() - 20 * DAY,
+        (now() - 40 * DAY, ended),
+    );
+    issuer.log_certificate(&signed);
+    let project = sandbox.project();
+    fs::create_dir_all(project.join("kept")).expect("the directory is made");
+    fs::rename(sandbox.records("alice"), project.join("kept/alice.jsonl"))
+        .expect("the file moves out");
+    let base = sandbox.commit("a record outside the store");
+    sandbox.git(&[
+        "mv",
+        "argued/kept/alice.jsonl",
+        "argued/records/alice.jsonl",
+    ]);
+    sandbox.commit("the record moved into the store");
+
+    // Act / Assert
+    sandbox
+        .evaluated(&issuer.url, &base, &["--online"])
+        .stopped_on(&[format!(
+            "records/alice.jsonl:1: the certificate expired at {}; the change adds a record \
+             under a certificate that has expired: rewrite the unmerged branch so that it no \
+             longer adds this record, then record the judgement again under a current \
+             certificate",
+            instant(ended)
+        )]);
 }
 
 #[test]

@@ -1759,12 +1759,24 @@ mod tests {
     fn serve(
         answers: Vec<(&'static str, String)>,
     ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        serve_with_status(
+            answers
+                .into_iter()
+                .map(|(path, answer)| (path, 200, answer))
+                .collect(),
+        )
+    }
+
+    /// As [`serve`], each answer with its HTTP status.
+    fn serve_with_status(
+        answers: Vec<(&'static str, u16, String)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
         use std::io::{BufRead, BufReader, Read};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let url = format!("http://{}", listener.local_addr().expect("an address"));
         let handle = std::thread::spawn(move || {
             let mut asked = Vec::new();
-            for (path, answer) in answers {
+            for (path, status, answer) in answers {
                 let (stream, _) = listener.accept().expect("a request");
                 let mut reader = BufReader::new(stream);
                 let mut line = String::new();
@@ -1794,8 +1806,8 @@ mod tests {
                 let mut stream = reader.into_inner();
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                     Connection: close\r\n\r\n{answer}",
+                    "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
                     answer.len()
                 )
                 .expect("the answer");
@@ -1803,6 +1815,39 @@ mod tests {
             asked
         });
         (url, handle)
+    }
+
+    #[test]
+    fn a_public_log_that_cannot_be_read_whole_is_an_error() {
+        let first = "/issuer/log?after=0&limit=100";
+        let cases = [
+            (
+                vec![(first, 503, "{}".to_owned())],
+                "the issuer answered /log with the status 503",
+            ),
+            (
+                vec![(first, 200, r#"{"rows": 3}"#.to_owned())],
+                "the issuer's answer to /log cannot be read",
+            ),
+            // A page that does not move on is not asked for again: the
+            // stand-in answers one request only.
+            (
+                vec![(first, 200, r#"{"rows":[],"next_after":0}"#.to_owned())],
+                "the issuer's pages of /log do not move on",
+            ),
+        ];
+        for (answers, said) in cases {
+            let (url, server) = serve_with_status(answers);
+            let endpoints = Endpoints {
+                issuer: format!("{url}/issuer"),
+                github: format!("{url}/github"),
+            };
+
+            let read = public_log(&endpoints);
+
+            assert_eq!(read.err().as_deref(), Some(said));
+            assert_eq!(server.join().expect("the server").len(), 1);
+        }
     }
 
     #[test]

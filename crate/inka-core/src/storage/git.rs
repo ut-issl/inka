@@ -70,6 +70,46 @@ pub(super) fn committed(project: &Path, dir: &Path) -> Result<Committed, Unread>
     }
 }
 
+/// The files `commit` holds under `dir`, a directory inside the project at
+/// `project`: what [`super::ReadText::files_at`] returns for a working tree.
+pub(super) fn files_at(
+    project: &Path,
+    dir: &Path,
+    commit: &str,
+) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+    let place = Place::of(project, dir)?;
+    // What follows `--end-of-options` is a revision, whatever it starts
+    // with.
+    let named = format!("{commit}^{{commit}}");
+    let resolved = place.git(&[
+        OsStr::new("rev-parse"),
+        OsStr::new("--verify"),
+        OsStr::new("--quiet"),
+        OsStr::new("--end-of-options"),
+        OsStr::new(&named),
+    ])?;
+    if !resolved.status.success() {
+        return Err(Unread::Earlier);
+    }
+    let commit = text(&resolved.stdout);
+    let listed = place.listed(&commit).map_err(|error| match error {
+        Unread::Parent => Unread::Earlier,
+        other => other,
+    })?;
+    let blobs: BTreeSet<&str> = listed.files.values().map(String::as_str).collect();
+    let contents = place.contents(&blobs)?;
+    let mut files = BTreeMap::new();
+    for (path, blob) in &listed.files {
+        match contents.get(blob.as_str()) {
+            Some(Some(content)) => {
+                files.insert(path.clone(), content.clone());
+            }
+            _ => return Err(Unread::Earlier),
+        }
+    }
+    Ok(files)
+}
+
 /// The commits after `since` up to `HEAD` that change something under
 /// `dir`, a directory inside the project at `project`, oldest first, each
 /// with its parents: what [`super::ReadText::committed_since`] returns for a

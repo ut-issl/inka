@@ -770,10 +770,11 @@ hold は、置かれたノードがどうなっても、解除されるまで残
 それを問い合わせる。共有ブランチに取り込む前の検査である。`--online` は `--since` とだけ併用でき、
 `--since` がなければ使い方の誤りとして終了コード 2 で終わる。
 
-- 確かめるのは、`<コミット>` のあとに行が追加された、署名のあるレコードである。範囲のコミットが
-  追加したものと、作業ツリーにだけあるものを含む。署名のないレコードと、`<コミット>` がすでに
-  持っていた行は確かめない。署名のあるレコードが追加されていなければ、何も問い合わせず、
-  ネットワークも使わない。
+- 確かめるのは、作業ツリーのレコードの置き場にあって、`<コミット>` の置き場になかった行の、署名の
+  あるレコードである。範囲のコミットが追加したもの、置き場の外から移したり名前を変えて置き場に
+  入れたファイルのもの、作業ツリーにだけあるもの、どれも含む。行は置き場全体で比べるので、置き場の
+  中で別のファイルに移っただけの行は確かめ直さない。署名のないレコードは確かめない。署名のある
+  レコードが追加されていなければ、何も問い合わせず、ネットワークも使わない。
 - 発行者の公開の記録を `GET /log` でページごとに全部読み、最初の行から、発行者と同じ形でハッシュの
   鎖を確かめる(`issuer.md` の「公開ログ」)。そのうえで、レコードごとに次の 3 つを確かめる。
   1. レコードが持つ証明書が記録にあること。漏れた発行者の鍵で作った証明書はここで拒否される。
@@ -786,8 +787,9 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   何も出力せず、終了コードは 1 である。
   - `error: records/alice.jsonl:3: the certificate is not in the public log of the issuer`
   - `error: records/alice.jsonl:3: the key SHA256:nThbg6… was stopped on 2026-12-20`
-  - `error: records/alice.jsonl:3: the certificate expired at 2026-12-08T00:00:00Z; record the judgement
-    again under a current certificate`
+  - `error: records/alice.jsonl:3: the certificate expired at 2026-12-08T00:00:00Z; the change adds a record
+    under a certificate that has expired: rewrite the unmerged branch so that it no longer adds this record,
+    then record the judgement again under a current certificate`
 - 確かめられないときも失敗とし、`error:` の 1 行を出力して終了コード 1 で終わる。確かめていない
   ものを共有ブランチに入れないためである。ネットワークが応答しなかったときは、もう一度実行すれば
   よい。
@@ -795,12 +797,14 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     be read: it could not be reached: …``
   - ``error: the records added since `main` cannot be checked online: the public log of the issuer is not
     one chain: row 7 does not follow the row before it``
-  - ``error: the records added since `main` cannot be checked online: which lines were added cannot be read
-    from the history: …``
+  - ``error: the records added since `main` cannot be checked online: what the record store held at `main`
+    cannot be read from the history: …``
 - すべてのレコードが通れば、出力と終了コードは `inka eval --since <コミット>` と同じである。`--json` と
   `--tag` もそこでの扱いと同じである。
-- 証明書の 30 日を過ぎても開いたままのプルリクエストは、検査をもう一度実行すると失敗する。その時点で
-  端末が持つ証明書で、判断を記録し直す。
+- 証明書の 30 日を過ぎても開いたままのプルリクエストは、検査をもう一度実行すると失敗する。レコードは
+  追記するだけなので、判断を記録し直しても期限切れのレコードは範囲から消えない。まだマージしていない
+  ブランチを、そのレコードを追加しないように書き直し、そのうえでその時点で端末が持つ証明書で判断を
+  記録し直す。共有ブランチがすでに持っているものは書き直さない。
 
 CI では、範囲を読めるように完全なクローンの上で、プルリクエストが追加したレコードに対して実行する。
 

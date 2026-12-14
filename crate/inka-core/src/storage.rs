@@ -191,6 +191,28 @@ pub trait ReadText {
         let _ = (project, file);
         Err(Unread::NotKept)
     }
+
+    /// The files the commit `commit` holds under `dir`, a directory named by
+    /// its path inside the project at `project`: each by the path the core
+    /// forms for it, with its content. `commit` is named as git names a
+    /// commit. A commit that holds nothing under the directory holds no
+    /// file, which is not an error; a symbolic link is not a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the files cannot be read ([`Unread`]):
+    /// [`Unread::Earlier`] when `commit` names no commit that can be read.
+    /// An implementation that keeps no history returns [`Unread::NotKept`],
+    /// which is what this default does.
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        let _ = (project, dir, commit);
+        Err(Unread::NotKept)
+    }
 }
 
 /// One line of a file as `HEAD` holds it, with the commit that added it
@@ -504,6 +526,15 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
 
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
         self.storage.added_lines(project, file)
+    }
+
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        self.storage.files_at(project, dir, commit)
     }
 }
 
@@ -895,6 +926,15 @@ impl ReadText for DiskText {
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
         git::added_lines(project, file)
     }
+
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        git::files_at(project, dir, commit)
+    }
 }
 
 /// The name of the lock file a [`WorkingTree`] keeps in its root.
@@ -1092,6 +1132,15 @@ impl ReadText for WorkingTree {
 
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
         git::added_lines(project, file)
+    }
+
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        git::files_at(project, dir, commit)
     }
 }
 
@@ -1813,12 +1862,20 @@ pub struct InMemory {
     /// The lines of each file with the commit that added them, as a test
     /// gave them, or the reason they cannot be read.
     added: Mutex<Option<Result<AddedLines, Unread>>>,
+    /// The files of each commit a test named, or the reason they cannot be
+    /// read.
+    at: Mutex<Option<Result<FilesAt, Unread>>>,
 }
 
 /// The lines of each file of `HEAD` with the commit that added them, a file
 /// by the path the core forms for it, as a test gives them to an
 /// [`InMemory`].
 pub type AddedLines = BTreeMap<PathBuf, Vec<AddedLine>>;
+
+/// The files of each commit, by the name a test gives the commit, each file
+/// by the path the core forms for it, as a test gives them to an
+/// [`InMemory`].
+pub type FilesAt = BTreeMap<String, BTreeMap<PathBuf, Vec<u8>>>;
 
 #[derive(Debug, Default)]
 struct Files(BTreeMap<PathBuf, Vec<u8>>);
@@ -1869,6 +1926,14 @@ impl InMemory {
     /// A file the map does not name has no lines.
     pub fn set_added_lines(&self, added: Result<AddedLines, Unread>) {
         *self.added.lock().unwrap_or_else(PoisonError::into_inner) = Some(added);
+    }
+
+    /// Gives commits their files: what [`ReadText::files_at`] answers from
+    /// then on, by the name of the commit, each file by the path the core
+    /// forms for it, or the reason they cannot be read. A commit the map
+    /// does not name cannot be read ([`Unread::Earlier`]).
+    pub fn set_files_at(&self, at: Result<FilesAt, Unread>) {
+        *self.at.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
     }
 
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -1973,6 +2038,28 @@ impl ReadText for InMemory {
             .clone()
             .unwrap_or(Err(Unread::NotKept))?;
         Ok(added.get(&project.join(file)).cloned().unwrap_or_default())
+    }
+
+    /// The files given for `commit` that are under `dir` in `project`.
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        let dir = &project.join(dir);
+        let at = self
+            .at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or(Err(Unread::NotKept))?;
+        let files = at.get(commit).ok_or(Unread::Earlier)?;
+        Ok(files
+            .iter()
+            .filter(|(path, _)| path.starts_with(dir))
+            .map(|(path, content)| (path.clone(), content.clone()))
+            .collect())
     }
 }
 
