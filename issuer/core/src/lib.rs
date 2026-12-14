@@ -30,6 +30,7 @@ pub use account::AccountKey;
 pub use body::{Chunks, Whole};
 pub use certificate::{Holder, IssuerKey, IssuerKeys, Slot};
 pub use error::Error;
+pub use keys::{CertifiedKey, MAX_KEYS_LISTED};
 pub use log::{Kind, LogRow};
 pub use provider::{GitHubApp, Http, HttpRequest, HttpResponse};
 pub use renewal::RenewalKeys;

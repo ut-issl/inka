@@ -16,7 +16,8 @@ use std::task::{Context, Poll, Waker};
 use inka_issuer::body::BodyError;
 use inka_issuer::store::{StoreError, sql};
 use inka_issuer::{
-    Chunks, Http, HttpRequest, HttpResponse, Kind, Limited, LogRow, RateLimiter, Store,
+    CertifiedKey, Chunks, Http, HttpRequest, HttpResponse, Kind, Limited, LogRow, MAX_KEYS_LISTED,
+    RateLimiter, Store,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -38,6 +39,9 @@ pub struct SqliteStore {
     /// When set, the next append finds another row came in first, as when
     /// two certificates are issued at once.
     pub lose_next_append: Cell<bool>,
+    /// When set, a stop of this key fingerprint comes in just before the
+    /// next append, as when its owner stops it meanwhile.
+    pub stop_before_next_append: RefCell<Option<String>>,
 }
 
 impl SqliteStore {
@@ -60,6 +64,7 @@ impl SqliteStore {
         Self {
             connection: RefCell::new(connection),
             lose_next_append: Cell::new(false),
+            stop_before_next_append: RefCell::new(None),
         }
     }
 
@@ -137,6 +142,28 @@ fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogRow> {
     })
 }
 
+impl SqliteStore {
+    /// Appends the stop [`Self::stop_before_next_append`] names, when it
+    /// names one, after the last row.
+    fn stop_meanwhile(&self) -> Result<(), StoreError> {
+        let Some(key) = self.stop_before_next_append.take() else {
+            return Ok(());
+        };
+        let connection = self.connection.borrow();
+        let last = connection
+            .query_row(sql::LAST_ROW, [], row)
+            .optional()
+            .map_err(|_| StoreError)?;
+        let stop = LogRow::stop(last.as_ref(), key, 1_797_152_400);
+        assert_eq!(
+            append_row(&connection, &stop)?,
+            1,
+            "the stop meanwhile appends"
+        );
+        Ok(())
+    }
+}
+
 /// Runs [`sql::APPEND_ROW`] for `log_row` on `connection`: the rows it
 /// changed.
 fn append_row(connection: &Connection, log_row: &LogRow) -> Result<usize, StoreError> {
@@ -197,6 +224,7 @@ impl Store for SqliteStore {
         if self.lose_next_append.replace(false) {
             return Ok(false);
         }
+        self.stop_meanwhile()?;
         let mut connection = self.connection.borrow_mut();
         let transaction = connection.transaction().map_err(|_| StoreError)?;
         let appended = append_row(&transaction, log_row)?;
@@ -219,6 +247,7 @@ impl Store for SqliteStore {
         if self.lose_next_append.replace(false) {
             return Ok(false);
         }
+        self.stop_meanwhile()?;
         Ok(append_row(&self.connection.borrow(), log_row)? == 1)
     }
 
@@ -254,13 +283,39 @@ impl Store for SqliteStore {
             .map_err(|_| StoreError)
     }
 
-    async fn keys_of_account(&self, account: &str) -> Result<Vec<String>, StoreError> {
+    async fn stop_of_key(&self, fingerprint: &str) -> Result<Option<LogRow>, StoreError> {
+        self.connection
+            .borrow()
+            .query_row(sql::STOP_OF_KEY, params![fingerprint], row)
+            .optional()
+            .map_err(|_| StoreError)
+    }
+
+    async fn key_of_account(&self, account: &str, fingerprint: &str) -> Result<bool, StoreError> {
+        self.connection
+            .borrow()
+            .query_row(sql::KEY_OF_ACCOUNT, params![account, fingerprint], |_| {
+                Ok(())
+            })
+            .optional()
+            .map(|row| row.is_some())
+            .map_err(|_| StoreError)
+    }
+
+    async fn keys_of_account(&self, account: &str) -> Result<Vec<CertifiedKey>, StoreError> {
         let connection = self.connection.borrow();
         let mut statement = connection
             .prepare(sql::KEYS_OF_ACCOUNT)
             .map_err(|_| StoreError)?;
         statement
-            .query_map(params![account], |row| row.get(0))
+            .query_map(params![account, MAX_KEYS_LISTED], |row| {
+                Ok(CertifiedKey {
+                    key_fingerprint: row.get(0)?,
+                    first_certified: row.get(1)?,
+                    last_certified: row.get(2)?,
+                    stopped: row.get(3)?,
+                })
+            })
             .map_err(|_| StoreError)?
             .collect::<Result<_, _>>()
             .map_err(|_| StoreError)

@@ -7,8 +7,8 @@ use ssh_key::HashAlg;
 use crate::body::{self, Chunks};
 use crate::certificate::{IssuerKeys, Slot};
 use crate::challenge::{self, Challenge, ChallengeResponse};
-use crate::keys::{CertifiedKey, KeysRequest, KeysResponse, StopRequest, StopResponse};
-use crate::log::{Kind, LogRow, utc_day};
+use crate::keys::{KeysRequest, KeysResponse, StopRequest, StopResponse};
+use crate::log::{LogRow, utc_day};
 use crate::provider::{self, GitHubApp, Http};
 use crate::renewal::{self, RenewalKeys, RenewalRequest};
 use crate::request::{self, CertificateRequest};
@@ -387,21 +387,10 @@ impl Issuer {
         let request = KeysRequest::parse(body)?;
         let account = provider::confirm(http, &request.login, &self.app).await?;
         let transformed = self.accounts.transform(&account.key_id());
-        let fingerprints = store
+        let keys = store
             .keys_of_account(&transformed)
             .await
             .map_err(|_| Error::Internal("read the keys of the account"))?;
-        let mut keys = Vec::with_capacity(fingerprints.len());
-        for fingerprint in fingerprints {
-            let rows = store
-                .rows_of_key(&fingerprint)
-                .await
-                .map_err(|_| Error::Internal("read the log"))?;
-            keys.extend(CertifiedKey::from_rows(&fingerprint, &rows));
-        }
-        keys.sort_by(|a, b| {
-            (&a.first_certified, &a.key_fingerprint).cmp(&(&b.first_certified, &b.key_fingerprint))
-        });
         Ok(KeysResponse { keys })
     }
 
@@ -427,20 +416,21 @@ impl Issuer {
         let request = StopRequest::parse(body)?;
         let account = provider::confirm(http, &request.login, &self.app).await?;
         let transformed = self.accounts.transform(&account.key_id());
-        let fingerprints = store
-            .keys_of_account(&transformed)
+        if !store
+            .key_of_account(&transformed, &request.key_fingerprint)
             .await
-            .map_err(|_| Error::Internal("read the keys of the account"))?;
-        if !fingerprints.contains(&request.key_fingerprint) {
+            .map_err(|_| Error::Internal("read the keys of the account"))?
+        {
             return Err(Error::UnknownKey);
         }
         for _ in 0..APPEND_ATTEMPTS {
-            let rows = store
-                .rows_of_key(&request.key_fingerprint)
+            // Stopped once is stopped: a second stop appends nothing, also
+            // when another request appended it since this one last looked.
+            if let Some(row) = store
+                .stop_of_key(&request.key_fingerprint)
                 .await
-                .map_err(|_| Error::Internal("read the log"))?;
-            // Stopped once is stopped: a second stop appends nothing.
-            if let Some(row) = rows.into_iter().find(|row| row.kind == Kind::Stop) {
+                .map_err(|_| Error::Internal("read the log"))?
+            {
                 return Ok(StopResponse { row });
             }
             let last = store
@@ -499,7 +489,9 @@ async fn not_stopped(store: &impl Store, device: &ssh_key::PublicKey) -> Result<
 }
 
 /// Appends the row of a certificate to the log, with the transformed
-/// account for its key, trying again when another row came in first.
+/// account for its key, trying again when another row came in first. A stop
+/// of the key that came in first, after the early check, refuses the key:
+/// the append itself never follows a stop.
 async fn append(
     store: &impl Store,
     hash: &str,
@@ -519,6 +511,13 @@ async fn append(
             .map_err(|_| Error::Internal("append to the log"))?
         {
             return Ok(());
+        }
+        if store
+            .key_stopped(fingerprint)
+            .await
+            .map_err(|_| Error::Internal("read the stopped keys"))?
+        {
+            return Err(Error::KeyStopped);
         }
     }
     Err(Error::Internal("append to the log"))

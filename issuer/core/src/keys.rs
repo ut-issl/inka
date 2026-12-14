@@ -9,10 +9,16 @@
 use serde::{Deserialize, Serialize};
 
 use crate::Error;
-use crate::log::{Kind, LogRow};
+use crate::log::LogRow;
 use crate::provider::Login;
 use crate::request::parse_json;
 use crate::route::is_fingerprint;
+
+/// The most keys `POST /keys` lists: those of the first certificates. An
+/// entry of the answer is under 200 bytes, so the answer stays under the
+/// 256 KiB inka reads of it (`MAX_KEYS_ANSWER_BYTES` in
+/// `crate/inka-cli/src/auth.rs`); the two change together.
+pub const MAX_KEYS_LISTED: u32 = 1000;
 
 /// The body of `POST /keys`.
 ///
@@ -87,26 +93,6 @@ pub struct CertifiedKey {
     pub stopped: Option<String>,
 }
 
-impl CertifiedKey {
-    /// The key of the fingerprint `fingerprint`, from its `rows` in the log,
-    /// in order. `None` when they hold no certificate.
-    #[must_use]
-    pub fn from_rows(fingerprint: &str, rows: &[LogRow]) -> Option<Self> {
-        let mut certified = rows.iter().filter(|row| row.kind == Kind::Certificate);
-        let first = certified.next()?;
-        let last = certified.next_back().unwrap_or(first);
-        Some(Self {
-            key_fingerprint: fingerprint.to_owned(),
-            first_certified: first.date.clone(),
-            last_certified: last.date.clone(),
-            stopped: rows
-                .iter()
-                .find(|row| row.kind == Kind::Stop)
-                .map(|row| row.date.clone()),
-        })
-    }
-}
-
 /// The answer to `POST /keys`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeysResponse {
@@ -125,33 +111,10 @@ pub struct StopResponse {
 
 #[cfg(test)]
 mod tests {
-    use super::{CertifiedKey, StopRequest};
+    use super::StopRequest;
     use crate::Error;
-    use crate::log::LogRow;
 
     const FINGERPRINT: &str = "SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s";
-
-    #[test]
-    fn a_key_is_read_from_its_rows() {
-        let day = 86_400;
-        let first = LogRow::next(None, "a".repeat(64), FINGERPRINT.to_owned(), 0);
-        let second = LogRow::next(Some(&first), "b".repeat(64), FINGERPRINT.to_owned(), day);
-        let stop = LogRow::stop(Some(&second), FINGERPRINT.to_owned(), 3 * day);
-        assert_eq!(
-            CertifiedKey::from_rows(FINGERPRINT, &[first.clone(), second.clone(), stop]),
-            Some(CertifiedKey {
-                key_fingerprint: FINGERPRINT.to_owned(),
-                first_certified: "1970-01-01".to_owned(),
-                last_certified: "1970-01-02".to_owned(),
-                stopped: Some("1970-01-04".to_owned()),
-            })
-        );
-        assert_eq!(
-            CertifiedKey::from_rows(FINGERPRINT, &[first]).map(|key| key.last_certified),
-            Some("1970-01-01".to_owned())
-        );
-        assert_eq!(CertifiedKey::from_rows(FINGERPRINT, &[]), None);
-    }
 
     #[test]
     fn a_stop_names_a_fingerprint() {

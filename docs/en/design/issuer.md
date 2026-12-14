@@ -189,13 +189,17 @@ own.
   for the table `accounts`, and the keys certified for it are those the table holds for that value.
 - `POST /keys` answers `{"keys": [{"key_fingerprint", "first_certified", "last_certified", "stopped"}, …]}`, in the
   order of their first certificate: per key, the UTC days of its first and last certificates in the public log, and
-  the day it was stopped, or `null`. The keys of another account are never listed.
+  the day it was stopped, or `null`, over the whole log. The keys of another account are never listed. At most
+  1000 keys are listed, those of the first certificates, so that the answer stays within what inka reads of it.
 - `POST /stop` stops the key when it was certified for the account: it appends a row of the kind `stop` to the
   public log, and answers `{"row": <that row>}`. A key stopped already appends nothing, and the answer is its first
   stop. A key certified for another account, or for none, gets 404 `unknown_key`, the same answer either way, so
-  nothing is learnt of the keys of others.
+  nothing is learnt of the keys of others. Whether the key is the account's is looked up for that key alone, not in
+  the list.
 - A stopped key is certified no more: `POST /certificate` and `POST /renew` answer 403 `key_stopped`. Nothing undoes
-  a stop.
+  a stop. The append of a row itself requires that the log has no stop of its key, so a certificate whose request
+  was checked before a stop came in is not logged after it (403 `key_stopped`), and two stops of a key that come in
+  together append one row; a unique index on the stops of a key holds the same.
 - Records the key signed before are not invalidated: their certificates still verify offline. The check before a
   shared branch (#442) turns them away by the public log; people decide on the others with `inka eval --signed-by`
   (`cli.md`).
@@ -261,6 +265,7 @@ finds only these values.
 | A display name | 1 to 100 characters, no control character |
 | `GET /log` | 100 rows by default, 500 at most |
 | `GET /log/key/` | 1000 rows at most |
+| `POST /keys` | 1000 keys at most |
 | `POST /challenge` | 20 per minute per address |
 | `POST /certificate` | 10 per minute per address |
 | `POST /renew` | 10 per minute per address |

@@ -364,3 +364,97 @@ fn the_migrated_log_keeps_the_rows_and_hashes_it_had() {
             .is_err()
     );
 }
+
+#[test]
+fn the_worker_deployed_before_the_migration_still_appends_its_certificates() {
+    // The deploy applies the migration first: until the new Worker replaces
+    // it, the old one appends with its own SQL, which names no kind.
+    let store = SqliteStore::new();
+    let three = LogRow::next(None, "c".repeat(64), fingerprint(&device(3)), NOW);
+    let appended = store
+        .connection
+        .borrow()
+        .execute(
+            "INSERT INTO log (seq, certificate_hash, key_fingerprint, date, previous_hash) \
+             SELECT ?1, ?2, ?3, ?4, ?5 \
+             WHERE (SELECT COALESCE(MAX(seq), 0) FROM log) = ?1 - 1",
+            rusqlite::params![
+                i64::try_from(three.seq).unwrap(),
+                three.certificate_hash,
+                three.key_fingerprint,
+                three.date,
+                three.previous_hash
+            ],
+        )
+        .expect("the old append runs");
+    assert_eq!(appended, 1);
+    assert_eq!(log(&store), [three]);
+}
+
+#[test]
+fn a_certificate_whose_key_is_stopped_after_the_first_check_is_not_logged() {
+    // The stop comes in between the check of the request and the append of
+    // its certificate: the append itself refuses the key.
+    let store = SqliteStore::new();
+    let github = account(1);
+    certify(&store, &github, &device(1), NOW).expect("a certificate");
+    let key = fingerprint(&device(1));
+    store.stop_before_next_append.replace(Some(key.clone()));
+    assert_eq!(
+        certify(&store, &github, &device(1), NOW + DAY),
+        Err(Error::KeyStopped)
+    );
+    let rows = log(&store);
+    assert_eq!(
+        rows.iter().map(|row| row.kind).collect::<Vec<_>>(),
+        [Kind::Certificate, Kind::Stop]
+    );
+    assert!(chained(None, &rows));
+}
+
+#[test]
+fn a_stop_that_another_stop_beat_answers_that_one_and_logs_nothing() {
+    // Another request stops the key between this one's look and its append.
+    let store = SqliteStore::new();
+    let github = account(1);
+    certify(&store, &github, &device(1), NOW).expect("a certificate");
+    let key = fingerprint(&device(1));
+    store.stop_before_next_append.replace(Some(key.clone()));
+    let answer = stop(&store, &github, &key, NOW + DAY).expect("stopped");
+    let rows = log(&store);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(answer["row"]["seq"], 2);
+    // Nor can a second stop of a key be written by any other way.
+    let again = LogRow::stop(rows.last(), key, NOW + 2 * DAY);
+    assert!(!block_on(inka_issuer::Store::append_stop(&store, &again)).expect("it runs"));
+    assert_eq!(log(&store).len(), 2);
+}
+
+#[test]
+fn the_keys_are_summed_up_over_the_whole_log() {
+    // More rows of a key than a page of the log: the days and the stop are
+    // still those of all its rows.
+    let store = SqliteStore::new();
+    let github = account(1);
+    certify(&store, &github, &device(1), NOW).expect("a certificate");
+    let key = fingerprint(&device(1));
+    let account_value = store.table("accounts")[0][1].clone();
+    let mut last = log(&store).pop();
+    for day in 1..1005 {
+        let hash = format!("{day:064x}");
+        let row = LogRow::next(last.as_ref(), hash, key.clone(), NOW + day * DAY);
+        assert!(
+            block_on(inka_issuer::Store::append(&store, &row, &account_value)).expect("it runs")
+        );
+        last = Some(row);
+    }
+    stop(&store, &github, &key, NOW + 1005 * DAY).expect("stopped");
+    let listed = keys(&store, &github, NOW + 1006 * DAY).expect("the keys");
+    let key_entry = &listed["keys"][0];
+    assert_eq!(key_entry["first_certified"], "2026-12-13");
+    assert_eq!(key_entry["last_certified"], "2029-09-12");
+    assert_eq!(key_entry["stopped"], "2029-09-13");
+    // Stopping it again answers that stop, and logs nothing.
+    let again = stop(&store, &github, &key, NOW + 1007 * DAY).expect("stopped");
+    assert_eq!(again["row"]["seq"], 1006);
+}

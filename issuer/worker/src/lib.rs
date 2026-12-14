@@ -12,8 +12,8 @@ use inka_issuer::provider::HttpError;
 use inka_issuer::service::handle;
 use inka_issuer::store::{StoreError, sql};
 use inka_issuer::{
-    Chunks, Error, Http, HttpRequest, HttpResponse, Issuer, Kind, Limited, LogRow, MAX_BODY_BYTES,
-    RateLimiter, Route, Secrets, Slot, Store,
+    CertifiedKey, Chunks, Error, Http, HttpRequest, HttpResponse, Issuer, Kind, Limited, LogRow,
+    MAX_BODY_BYTES, MAX_KEYS_LISTED, RateLimiter, Route, Secrets, Slot, Store,
 };
 use worker::wasm_bindgen::JsValue;
 use worker::{
@@ -349,18 +349,33 @@ impl Store for D1Store {
         self.rows(sql::ROWS_OF_KEY, &[fingerprint.into()]).await
     }
 
-    async fn keys_of_account(&self, account: &str) -> Result<Vec<String>, StoreError> {
+    async fn stop_of_key(&self, fingerprint: &str) -> Result<Option<LogRow>, StoreError> {
+        self.row(sql::STOP_OF_KEY, &[fingerprint.into()]).await
+    }
+
+    async fn key_of_account(&self, account: &str, fingerprint: &str) -> Result<bool, StoreError> {
         #[derive(serde::Deserialize)]
-        struct Key {
-            key_fingerprint: String,
+        struct Owned {
+            #[allow(dead_code)]
+            owned: u8,
         }
-        let keys: Vec<Key> = self
-            .statement(sql::KEYS_OF_ACCOUNT, &[account.into()])?
-            .all()
+        let row: Option<Owned> = self
+            .statement(sql::KEY_OF_ACCOUNT, &[account.into(), fingerprint.into()])?
+            .first(None)
             .await
-            .and_then(|result| result.results())
             .map_err(|_| StoreError)?;
-        Ok(keys.into_iter().map(|key| key.key_fingerprint).collect())
+        Ok(row.is_some())
+    }
+
+    async fn keys_of_account(&self, account: &str) -> Result<Vec<CertifiedKey>, StoreError> {
+        self.statement(
+            sql::KEYS_OF_ACCOUNT,
+            &[account.into(), number(u64::from(MAX_KEYS_LISTED))],
+        )?
+        .all()
+        .await
+        .and_then(|result| result.results())
+        .map_err(|_| StoreError)
     }
 
     async fn key_stopped(&self, fingerprint: &str) -> Result<bool, StoreError> {
