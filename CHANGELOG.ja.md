@@ -23,6 +23,7 @@ inka は，`issuer.inka-project.org` の issuer が発行した証明書で署�
 - ビュー，ページ，`inka export` の `namespace` は，論証ファイルの stem ではなく，`argument/` の下のディレクトリによる名前空間になりました。ルートのノードでは空です。
   論証ファイルは新しいフィールド `file` にあります。
 - 検証できない署名付きのレコードがあるストアは読み込まれません。`inka eval`，`inka review`，`inka serve`，言語サーバーが，ファイルと行を示します。
+- VS Code 拡張には VS Code 1.150 以降が必要です。
 - `inka-core`: 読み込みの関数，`review::page`，`review::check_store`，`wire::page`，`wire::decide` は `&Issuers` を取ります。
   `Reviewer` はフィールド `issuers` と `device` を持ち，`Record::signature` は `Option<&Signature>` を返します。
   `recording::Operation` に `SignAgain` が，`Refusal` に 2 つのバリアントが加わりました。
