@@ -120,11 +120,34 @@ impl Drop for Server {
     }
 }
 
-/// The page a server answers with.
+/// The page a browser computes from the files a server hands over, with the
+/// core, as the bundle does with the core built as Wasm.
 fn page(server: &Server) -> Value {
-    let (status, body) = server.get("/api/page");
+    let (status, body) = server.get("/api/files");
     assert!(status.contains("200 OK"), "{status}");
-    serde_json::from_str(&body).expect("the page should be JSON")
+    let snapshot: Value = serde_json::from_str(&body).expect("the snapshot should be JSON");
+    let files = snapshot["files"]
+        .as_object()
+        .expect("a snapshot holds the files")
+        .iter()
+        .map(|(path, content)| {
+            use ssh_key::encoding::base64::{Base64, Encoding as _};
+            (
+                path.clone(),
+                Base64::decode_vec(content.as_str().expect("base64")).expect("base64"),
+            )
+        })
+        .collect();
+    serde_json::to_value(
+        inka_core::files::page(
+            &files,
+            None,
+            inka_core::identity::Issuers::shipped(),
+            &inka_core::queue::QueueChoice::default(),
+        )
+        .expect("the files are inside the project"),
+    )
+    .expect("a page is JSON")
 }
 
 fn node_ids(page: &Value) -> Vec<&str> {
@@ -163,10 +186,10 @@ fn serves_the_dogfood_argument_to_a_browser() {
 }
 
 #[test]
-fn declares_the_page_as_json() {
+fn declares_the_files_as_json() {
     let server = Server::start("aocs");
 
-    let response = server.request("GET", "/api/page");
+    let response = server.request("GET", "/api/files");
 
     assert!(response.contains("content-type: application/json"));
 }
@@ -177,7 +200,7 @@ fn refuses_a_request_that_would_write() {
     // server accepts a method that could change anything.
     let server = Server::start("aocs");
 
-    let response = server.request("POST", "/api/page");
+    let response = server.request("POST", "/api/files");
 
     assert!(response.contains("405 Method Not Allowed"), "{response}");
 }
@@ -204,11 +227,9 @@ fn a_project_that_fails_the_check_is_served_as_its_findings() {
     // Arrange & Act: a fixture `inka check` rejects. The server comes up and
     // says so on the page, because the page is where the fix will be seen.
     let server = Server::start_in(&local_fixture("no-objective"));
-    let (status, body) = server.get("/api/page");
+    let page = page(&server);
 
     // Assert
-    assert!(status.contains("200 OK"), "{status}");
-    let page: Value = serde_json::from_str(&body).expect("the page should be JSON");
     assert_eq!(page["kind"], "rejected");
     assert!(
         page["findings"][0]["message"]

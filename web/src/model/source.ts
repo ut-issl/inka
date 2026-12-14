@@ -1,14 +1,15 @@
 /**
- * Where the page comes from: one `GET` to `inka serve`.
+ * Where the page comes from: computed in the browser by the core, from the
+ * project's files as `inka serve` reads them at the moment of the request.
  *
- * The answer is a reading of the repository at the moment of the request, so
- * it is fetched, never cached and never embedded in the served HTML. Its shape
- * is defined in Rust and its TypeScript type is generated from that definition
- * (`src/generated/`); the bundle is embedded in the `inka` that answers, so
- * the two always match and nothing here re-states or re-checks the shape.
+ * The page is never cached and never embedded in the served HTML. Its shape
+ * is defined in Rust and its TypeScript type is generated from that
+ * definition (`src/generated/`); the core that computes it is built from the
+ * same source as the `inka` that serves the files.
  */
 
 import type { Page } from '../generated/Page'
+import { choiceOf, computePage } from './project'
 
 /** Raised when the page could not be obtained at all. */
 export class SourceError extends Error {
@@ -16,28 +17,16 @@ export class SourceError extends Error {
 }
 
 /**
- * Fetches the page from `inka serve`.
+ * The page named by `url` — `page`, with the queue choice as its query —
+ * computed from the project as the server reads it now.
  *
- * @throws {SourceError} when the server cannot be reached or does not answer
- * with a page.
+ * @throws {SourceError} when the project cannot be read or the page cannot
+ * be computed.
  */
 export async function loadPage(url: string, signal?: AbortSignal): Promise<Page> {
-  let response: Response
   try {
-    response = await fetch(url, { signal: signal ?? null, headers: { Accept: 'application/json' } })
+    return await computePage(choiceOf(url), signal)
   } catch (error) {
-    throw new SourceError(`could not reach \`${url}\`: ${message(error)}`)
+    throw new SourceError(error instanceof Error ? error.message : String(error))
   }
-  if (!response.ok) {
-    throw new SourceError(`\`${url}\` answered ${response.status} ${response.statusText}`)
-  }
-  try {
-    return (await response.json()) as Page
-  } catch (error) {
-    throw new SourceError(`\`${url}\` did not answer JSON: ${message(error)}`)
-  }
-}
-
-function message(error: unknown): string {
-  return error instanceof Error ? error.message : String(error)
 }

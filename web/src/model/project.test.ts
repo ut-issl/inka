@@ -1,0 +1,220 @@
+// The data layer with the real core: the page and the decision computed in
+// the browser from the files `inka serve` hands over, a decision's records
+// signed and its files written through the server, and nothing written when
+// the server says the project changed.
+//
+// The core is the test build of `crate/inka-core-wasm` (`npm run build:test`
+// there), which trusts the test issuer keys, so a session signing under a
+// test certificate is presented. That the core answers what the native core
+// answers is tested there; here, that the bundle hands it the project as the
+// server read it and does what it says.
+
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { dirname, join, relative, sep } from 'node:path'
+
+import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
+
+import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
+import { provideCore } from './core'
+import { choiceOf, computePage, decide, forgetProject, preview } from './project'
+
+/** The root of the repository: the directory above the tests' that holds the core's crate. */
+function repositoryRoot(): string {
+  let dir = process.cwd()
+  while (!existsSync(join(dir, 'crate/inka-core-wasm'))) {
+    const above = dirname(dir)
+    if (above === dir) throw new Error('the tests run inside the repository')
+    dir = above
+  }
+  return dir
+}
+
+const repository = repositoryRoot()
+const certificate = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
+const STATE = { files: { 'inka.toml': null }, directories: {} }
+
+beforeAll(() => {
+  wasm.initSync({
+    module: readFileSync(join(repository, 'crate/inka-core-wasm/pkg-test/inka_core_wasm_bg.wasm')),
+  })
+  provideCore(wasm)
+})
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+  forgetProject()
+})
+
+/** Every file under `dir`, by its path relative to `dir` written with `/`. */
+function filesOf(dir: string): Map<string, Uint8Array> {
+  const files = new Map<string, Uint8Array>()
+  const walk = (current: string) => {
+    for (const name of readdirSync(current).sort()) {
+      const path = join(current, name)
+      if (statSync(path).isDirectory()) walk(path)
+      else files.set(relative(dir, path).split(sep).join('/'), new Uint8Array(readFileSync(path)))
+    }
+  }
+  walk(dir)
+  return files
+}
+
+const aocs = () => filesOf(join(repository, 'tests/fixtures/aocs'))
+
+/** The snapshot `GET /api/files` answers with for `files`. */
+function snapshotOf(files: Map<string, Uint8Array>) {
+  const encoded: Record<string, string> = {}
+  for (const [path, content] of files) encoded[path] = Buffer.from(content).toString('base64')
+  return { project: 'the-project', files: encoded, state: STATE }
+}
+
+type Reviewer = { approver: string; display_name: string | null; token: string; certificate: string | null }
+
+/** A server holding `files`, recording as `reviewer`, answering a write with `writeStatus`. */
+function server(files: Map<string, Uint8Array>, reviewer: Reviewer | null, writeStatus = 200) {
+  const fetcher = vi.fn((url: string, init?: RequestInit) => {
+    if (url.endsWith('/api/session')) return Promise.resolve(Response.json({ reviewer }))
+    if (url.endsWith('/api/files')) return Promise.resolve(Response.json(snapshotOf(files)))
+    if (url.endsWith('/api/sign')) {
+      const { records } = JSON.parse(init?.body as string) as { records: string[] }
+      const signed = records.map((line) => {
+        const record = JSON.parse(line) as Record<string, unknown>
+        return JSON.stringify({ ...record, sig: 'U0lHTkVE' })
+      })
+      return Promise.resolve(Response.json({ records: signed }))
+    }
+    if (url.endsWith('/api/write')) {
+      return Promise.resolve(
+        writeStatus === 200
+          ? Response.json({ outcome: 'written' })
+          : Response.json({ outcome: 'changed', message: 'changed' }, { status: writeStatus }),
+      )
+    }
+    return Promise.resolve(new Response('not found', { status: 404 }))
+  })
+  vi.stubGlobal('fetch', fetcher)
+  return fetcher
+}
+
+const unsigned: Reviewer = { approver: 'e2e', display_name: null, token: 'the-token', certificate: null }
+const signing: Reviewer = { approver: 'iwata', display_name: 'Iwata Satoru', token: 'the-token', certificate }
+
+/** The first target of the walk that takes an acceptance, as a page asks for one. */
+function acceptanceOf(page: { nodes: Array<Record<string, unknown>>; queue: { walk: string[] } }) {
+  const node = page.queue.walk
+    .map((id) => page.nodes.find((each) => each.id === id))
+    .find(
+      (each) =>
+        typeof each?.view_hash === 'string' &&
+        typeof each.side === 'string' &&
+        'situation' in each &&
+        !('without_evidence' in each),
+    )
+  if (node === undefined) throw new Error('no target takes an acceptance')
+  return {
+    target: node.id as string,
+    view_hash: node.view_hash as string,
+    side: node.side as 'pro' | 'con',
+    decision: { label: node.side === 'con' ? 'resolved' : 'accept', comment: 'made in the browser' } as const,
+  }
+}
+
+describe('the page', () => {
+  test('is the core’s page of the files the server handed over, for whoever it records as, in its project', async () => {
+    server(aocs(), unsigned)
+
+    const page = await computePage(undefined)
+
+    const expected = JSON.parse(wasm.page(aocs(), 'e2e')) as Record<string, unknown>
+    expect(page).toEqual({ ...expected, project: 'the-project' })
+  })
+
+  test('of a session that signs is presented under its certificate', async () => {
+    server(aocs(), signing)
+
+    const page = await computePage(undefined)
+
+    const expected = JSON.parse(wasm.page(aocs(), undefined, certificate)) as Record<string, unknown>
+    expect(page).toEqual({ ...expected, project: 'the-project' })
+  })
+
+  test('arranges the queue as the query of its name chooses', async () => {
+    server(aocs(), unsigned)
+    const choice = choiceOf('./page?state=not-accepted,on-hold&order=id')
+    expect(JSON.parse(choice ?? '')).toEqual({ state: ['not-accepted', 'on-hold'], tag: [], namespace: [], order: 'id' })
+    expect(choiceOf('./page')).toBeUndefined()
+
+    const page = await computePage(choice)
+
+    expect(page).toEqual({ ...JSON.parse(wasm.page(aocs(), 'e2e', undefined, choice)), project: 'the-project' })
+  })
+
+  test('says why a server that cannot be read was not', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('nope', { status: 503 })))
+
+    await expect(computePage(undefined)).rejects.toThrow(/503/)
+  })
+})
+
+describe('a decision', () => {
+  test('writes what the core wrote, on the state of the snapshot, under the session token', async () => {
+    const fetcher = server(aocs(), unsigned)
+    const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
+
+    const response = await decide(unsigned, acceptanceOf(page))
+
+    expect(response.outcome).toBe('recorded')
+    const [url, init] = fetcher.mock.calls.at(-1) as [string, RequestInit]
+    expect(url).toBe('./api/write')
+    expect(init.headers).toMatchObject({ 'X-Inka-Session': 'the-token' })
+    const body = JSON.parse(init.body as string) as { state: unknown; files: Record<string, string> }
+    expect(body.state).toEqual(STATE)
+    const written = Buffer.from(body.files['records/e2e.jsonl'] ?? '', 'base64').toString('utf8')
+    expect(JSON.parse(written.trim())).toMatchObject({ approver: 'e2e', frontend: 'serve', sig: null })
+    expect(fetcher.mock.calls.some(([called]) => String(called).endsWith('/api/sign'))).toBe(false)
+  })
+
+  test('of a session that signs has its records signed by the server before they are written', async () => {
+    const fetcher = server(aocs(), signing)
+    const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
+
+    const response = await decide(signing, acceptanceOf(page))
+
+    expect(response.outcome).toBe('recorded')
+    const signCall = fetcher.mock.calls.find(([called]) => String(called).endsWith('/api/sign'))
+    const asked = JSON.parse((signCall?.[1] as RequestInit).body as string) as { records: string[] }
+    expect(asked.records).toHaveLength(1)
+    expect(JSON.parse(asked.records[0] ?? '')).toMatchObject({ approver: 'iwata', sig: '-' })
+    const [, init] = fetcher.mock.calls.at(-1) as [string, RequestInit]
+    const body = JSON.parse(init.body as string) as { files: Record<string, string> }
+    const written = Buffer.from(body.files['records/iwata.jsonl'] ?? '', 'base64').toString('utf8')
+    expect(JSON.parse(written.trim())).toMatchObject({ approver: 'iwata', sig: 'U0lHTkVE' })
+  })
+
+  test('on a project that changed since it was read is answered as such', async () => {
+    server(aocs(), unsigned, 409)
+    const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
+
+    await expect(decide(unsigned, acceptanceOf(page))).resolves.toEqual({ outcome: 'changed' })
+  })
+
+  test('the core refuses writes nothing', async () => {
+    const fetcher = server(aocs(), unsigned)
+    const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
+    const outdated = { ...acceptanceOf(page), view_hash: `sha256:${'0'.repeat(64)}` }
+
+    const response = await decide(unsigned, outdated)
+
+    expect(response.outcome).toBe('changed')
+    expect(fetcher.mock.calls.some(([called]) => String(called).endsWith('/api/write'))).toBe(false)
+  })
+})
+
+test('a text is previewed as the core shows it in the project', async () => {
+  server(aocs(), unsigned)
+  await computePage(undefined)
+
+  await expect(preview('A text of {$no_such_value}')).resolves.toEqual(
+    JSON.parse(wasm.preview(aocs(), 'A text of {$no_such_value}')),
+  )
+})

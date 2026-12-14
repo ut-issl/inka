@@ -29,9 +29,6 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - The core runs in the browser. The bundle carries the core built as Wasm from the source the command line is
   built from, and the page computes with it; for the same input it returns what the native core returns
   (`spec.md`, Front ends). There is no second path in which a server computes the page.
-- Until the core is built into the bundle, the `inka serve` server computes the page and records the decisions
-  through the core's pair of functions (`spec.md`, Front ends): the same page and the same records, computed on
-  the device that serves them. The TypeScript code computes nothing either way.
 - One application, two places it is opened from. The bundle that `inka serve` serves and the one opened
   directly in a browser are the same. They differ in what the core reads and writes: the working tree, through
   the server, or a branch on GitHub, through its API (see [Opened directly in a browser](#opened-directly-in-a-browser)).

@@ -23,7 +23,6 @@ import { Link, useNavigate, useParams } from 'react-router'
 import { LocalView } from '../components/LocalView'
 import { NodeReference } from '../components/NodeReference'
 import { Sidebar } from '../components/Sidebar'
-import { DECISIONS_URL } from '../config'
 import type { DecisionData } from '../generated/DecisionData'
 import type { FailingHold } from '../generated/FailingHold'
 import type { NodeData } from '../generated/NodeData'
@@ -134,8 +133,8 @@ export function ReviewSurface({
 
   const record = async (on: { id: string; hash: string; side: Side } | null, decision: DecisionData) => {
     if (!reviewer) return { outcome: 'refused' as const, message: 'this server records nothing' }
-    if (on === null) return recordAboutHold(DECISIONS_URL, reviewer, decision)
-    const response = await recordDecision(DECISIONS_URL, reviewer, on.id, on.hash, decision, on.side)
+    if (on === null) return recordAboutHold(reviewer, decision)
+    const response = await recordDecision(reviewer, on.id, on.hash, decision, on.side)
     // The draft of a comment on this content has become a record.
     if (response.outcome === 'recorded') forgetDraft(snapshot.project, on.id, on.hash)
     return response
