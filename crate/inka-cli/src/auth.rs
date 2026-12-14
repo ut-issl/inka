@@ -904,7 +904,10 @@ fn google_login(
     loop {
         std::thread::sleep(Duration::from_secs(interval));
         if Instant::now() >= deadline {
-            return Err("the code expired before the login; run `inka auth` again".to_owned());
+            return Err(
+                "the code expired before the login; run `inka auth --provider google` again"
+                    .to_owned(),
+            );
         }
         let body = serde_json::json!({"device_code": code.device_code.as_str()});
         match client.issuer::<GoogleToken>(endpoints, "/google/token", &body) {
@@ -913,9 +916,9 @@ fn google_login(
                 "authorization_pending" => {}
                 "slow_down" => interval += 5,
                 "expired_token" => {
-                    return Err(
-                        "the code expired before the login; run `inka auth` again".to_owned()
-                    );
+                    return Err("the code expired before the login; run \
+                                `inka auth --provider google` again"
+                        .to_owned());
                 }
                 "access_denied" => return Err("the login was cancelled on Google".to_owned()),
                 _ => return Err(issuer(Failure::Refused { code, message })),

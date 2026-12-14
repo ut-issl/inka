@@ -143,9 +143,11 @@ issuer alone.
    with 401 `login_refused`, as is a token Google does not take. Its `sub` is the account id, which must be decimal
    digits; its `email` must be one Google verified (`email_verified`), or the login is refused with 403
    `email_not_verified`. Nothing else of the account is read: the scopes give no profile name.
-4. In place of step 8, the address must be a reviewer name in inka (422 `reviewer_name`): one `@`, up to 254
+4. In place of step 8, the address must be a reviewer name in inka (422 `reviewer_name`): one `@`, up to 249
    characters of ASCII letters, digits, `.`, `_`, `-`, `+` and `@`, not starting or ending with `.`, and with no
-   device name of Windows before its first `.`. An address with another character is refused, not changed.
+   device name of Windows before its first `.`. An address with another character is refused, not changed. The
+   bound of 249 leaves room for `.jsonl` in the name of the file of the reviewer's records, which a file system
+   takes up to 255 bytes; an address may be up to 254.
 
 The certificate of a Google login has the address as its principal, which is the reviewer name, and
 `google:<sub>` as its key id; the display name is the one given, or else the address. A GitHub login cannot contain

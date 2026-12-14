@@ -471,10 +471,34 @@ fn certificate(
     valid_after: u64,
     valid_before: u64,
 ) -> Certificate {
+    certificate_of(
+        Provider::GitHub,
+        key,
+        display_name,
+        logged_in,
+        valid_after,
+        valid_before,
+    )
+}
+
+/// [`certificate`] for an account of `provider`: the GitHub account of
+/// [`LOGIN`], or the Google account of [`GOOGLE_EMAIL`].
+fn certificate_of(
+    provider: Provider,
+    key: &PublicKey,
+    display_name: &str,
+    logged_in: Option<&str>,
+    valid_after: u64,
+    valid_before: u64,
+) -> Certificate {
+    let (reviewer, account) = match provider {
+        Provider::GitHub => (LOGIN, ACCOUNT),
+        Provider::Google => (GOOGLE_EMAIL, GOOGLE_ACCOUNT),
+    };
     let mut builder = Grant {
-        reviewer: LOGIN,
-        provider: Provider::GitHub,
-        account: ACCOUNT,
+        reviewer,
+        provider,
+        account,
         display_name,
         valid_after,
         valid_before,
@@ -491,6 +515,11 @@ fn certificate(
 /// A device in a new configuration directory: the test device key, and its
 /// certificate valid until `valid_before`, for a login on `logged_in`.
 fn device(valid_before: u64, logged_in: Option<&str>) -> tempfile::TempDir {
+    device_of(Provider::GitHub, valid_before, logged_in)
+}
+
+/// [`device`] with a certificate for an account of `provider`.
+fn device_of(provider: Provider, valid_before: u64, logged_in: Option<&str>) -> tempfile::TempDir {
     let dir = tempfile::tempdir().expect("a temp dir creates");
     let key = test_issuer::device_key(7);
     let key_file = dir.path().join("device_ed25519");
@@ -502,7 +531,8 @@ fn device(valid_before: u64, logged_in: Option<&str>) -> tempfile::TempDir {
     )
     .expect("the key file writes");
     owner_only(&key_file);
-    let certificate = certificate(
+    let certificate = certificate_of(
+        provider,
         key.public_key(),
         PROFILE_NAME,
         logged_in,
@@ -1031,6 +1061,42 @@ fn when_the_issuer_says_the_login_is_too_old_auth_is_asked_for() {
 }
 
 #[test]
+fn the_warnings_of_a_google_certificate_name_the_google_login() {
+    let project = project();
+    let again = "`inka auth --provider google`";
+    // Logged in 95 days ago, and with no day of login: not renewed.
+    for logged_in in [Some(day(now() - 95 * DAY)), None] {
+        let stand = Stand::start();
+        let config = device_of(Provider::Google, now() + 3 * DAY, logged_in.as_deref());
+        let review = on(&stand, config.path())
+            .args(["review", "--path"])
+            .arg(project.path())
+            .args(["leaf", "--accept"])
+            .assert()
+            .success();
+        let stderr = String::from_utf8(review.get_output().stderr.clone()).expect("UTF-8");
+        assert!(
+            stderr.ends_with(&format!("; run {again} to log in again\n")),
+            "{stderr}"
+        );
+        assert_eq!(stand.paths(), Vec::<String>::new());
+        std::fs::remove_dir_all(project.path().join("records")).expect("the records go");
+    }
+    // A renewal that fails with less than two days left.
+    let away = offline();
+    let config = device_of(Provider::Google, now() + DAY, Some(&day(now() - DAY)));
+    inka(config.path(), &away, &away)
+        .args(["review", "--path"])
+        .arg(project.path())
+        .args(["leaf", "--accept"])
+        .assert()
+        .success()
+        .stderr(predicate::str::ends_with(format!(
+            "; {again} gets a new one\n"
+        )));
+}
+
+#[test]
 fn a_certificate_near_its_expiry_is_renewed_when_signing_holds_again_starts() {
     let stand = Stand::start();
     let project = project();
@@ -1515,7 +1581,7 @@ fn a_google_login_the_issuer_cannot_offer_or_that_is_cancelled_stops_with_the_re
         ),
         (
             Some((400, json!({"error": "expired_token", "message": "expired"}))),
-            "error: the code expired before the login; run `inka auth` again\n",
+            "error: the code expired before the login; run `inka auth --provider google` again\n",
         ),
     ] {
         let stand = Stand::start();

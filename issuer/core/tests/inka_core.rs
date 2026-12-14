@@ -320,6 +320,25 @@ fn a_google_address_the_issuer_takes_is_a_name_inka_takes() {
 }
 
 #[test]
+fn a_google_address_is_short_enough_to_name_the_file_of_its_records() {
+    let address = |length: usize| {
+        let domain = "@example.com";
+        format!("{}{domain}", "a".repeat(length - domain.len()))
+    };
+    let account = |name: String| Account {
+        provider: inka_issuer::provider::Provider::Google,
+        id: "1".to_owned(),
+        name,
+        profile_name: None,
+    };
+    let longest = address(request::MAX_EMAIL_BYTES);
+    assert_eq!(format!("{longest}.jsonl").len(), 255);
+    assert!(request::reviewer_name(&account(longest)).is_ok());
+    assert!(request::reviewer_name(&account(address(request::MAX_EMAIL_BYTES + 1))).is_err());
+    assert!(request::reviewer_name(&account(address(254))).is_err());
+}
+
+#[test]
 fn the_issuer_writes_the_extensions_inka_core_names() {
     assert_eq!(
         inka_issuer::DISPLAY_NAME_EXTENSION,

@@ -155,7 +155,7 @@ pub fn check_signature(
 /// - A GitHub login: ASCII letters, digits and `-`, up to 39, that is not a
 ///   device name of Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`,
 ///   `LPT0`–`LPT9`, in any case), which inka refuses as a reviewer name.
-/// - A Google email address: one `@`, up to 254 characters, of what inka
+/// - A Google email address: one `@`, up to [`MAX_EMAIL_BYTES`] characters, of what inka
 ///   takes in a reviewer name — ASCII letters, digits, `.`, `_`, `-`, `+` and
 ///   `@` — not starting or ending with `.`, and whose part before the first
 ///   `.` is not a device name of Windows. An address with any other
@@ -180,10 +180,20 @@ fn is_windows_device(name: &str) -> bool {
             && stem.as_bytes()[3].is_ascii_digit())
 }
 
+/// The longest Google email address the issuer certifies, in bytes. The
+/// reviewer's records are kept in `records/<name>.jsonl`, and a file name is
+/// at most 255 bytes on the file systems inka runs on; the staging files
+/// inka writes beside it have short names of their own. An address may be
+/// up to 254 bytes, so the few longer than this are refused.
+pub const MAX_EMAIL_BYTES: usize = 255 - ".jsonl".len();
+
 fn email_address(name: &str) -> Result<(), Error> {
     let refuse = |why: &str| Err(Error::ReviewerName(why.to_owned()));
-    if name.is_empty() || name.len() > 254 {
-        return refuse("the email address is not 1 to 254 characters long");
+    if name.is_empty() || name.len() > MAX_EMAIL_BYTES {
+        return refuse(&format!(
+            "the email address is not 1 to {MAX_EMAIL_BYTES} characters long, so that the file \
+             of its records, `<address>.jsonl`, has a name a file system takes"
+        ));
     }
     if !name.bytes().all(|byte| {
         byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+' | b'@')
