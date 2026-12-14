@@ -12,6 +12,10 @@ publish = false
 [features]
 # The replays of the golden vectors, exported for the vitest suites only.
 golden = ["inka-core/golden"]
+# The test issuer keys trusted beside the shipped ones, for the vitest
+# suites only: a session that signs is compared with the native build under
+# a certificate one of them gave.
+test-issuer = ["inka-core/test-issuer"]
 
 [lib]
 crate-type = ["cdylib"]
@@ -22,9 +26,16 @@ test = false
 
 [dependencies]
 inka-core.workspace = true
+jiff.workspace = true
 js-sys.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 wasm-bindgen.workspace = true
+
+[dev-dependencies]
+# The native side of the comparison (`examples/native.rs`) signs under a
+# certificate a test issuer key gave, which the test build trusts too.
+inka-core = { workspace = true, features = ["test-issuer"] }
 
 [lints]
 workspace = true

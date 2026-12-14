@@ -30,16 +30,37 @@ describe.each(fixtures)("%s", (fixture) => {
     expect(core.page(files, "e2e")).toBe(text(join(dir, "page-e2e.json")));
   });
 
-  for (const decision of ["decide-accepted", "decide-outdated"]) {
+  test("the page of a session that signs is the native one, byte for byte", () => {
+    const certificate = text(join(dir, "certificate"));
+    expect(core.page(files, undefined, certificate)).toBe(
+      text(join(dir, "page-iwata-signed.json")),
+    );
+  });
+
+  test("the page with a chosen queue is the native one, byte for byte", () => {
+    expect(core.page(files, "e2e", undefined, text(join(dir, "choice.json")))).toBe(
+      text(join(dir, "page-chosen.json")),
+    );
+  });
+
+  test("the preview of a text is the native one, byte for byte", () => {
+    expect(core.preview(files, text(join(dir, "preview.txt")))).toBe(
+      text(join(dir, "preview.json")),
+    );
+  });
+
+  for (const decision of ["decide-accepted", "decide-signed", "decide-outdated"]) {
     const decided = join(dir, decision);
+    const signed = decision === "decide-signed";
     test.runIf(existsSync(decided))(
       `${decision}: the response and the files written are the native ones`,
       () => {
         const answer = core.decide(
           files,
-          "e2e",
+          signed ? "iwata" : "e2e",
           text(join(decided, "request.json")),
           "2026-12-15T09:00:00Z",
+          signed ? text(join(dir, "certificate")) : undefined,
         );
         expect(answer.response).toBe(text(join(decided, "response.json")));
         const written = existsSync(join(decided, "writes"))

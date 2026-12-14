@@ -5,6 +5,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use inka_core::counting::Reviewing;
 use inka_core::files::{self, Files};
 use inka_core::identity::test_issuer::{self, Grant};
 use inka_core::identity::{Device, Issuers, Provider};
@@ -105,7 +106,7 @@ fn the_page_of_the_files_is_the_page_of_the_project_on_the_disk() {
             );
             let of_files = files::page(
                 &files_of(&fixture(name)),
-                reviewer,
+                reviewer.map(Reviewing::unsigned),
                 Issuers::shipped(),
                 &QueueChoice::default(),
             )
@@ -215,7 +216,7 @@ fn a_decision_on_the_files_writes_what_it_writes_on_the_disk() {
     let page = json_of(
         &files::page(
             &files,
-            Some("e2e"),
+            Some(Reviewing::unsigned("e2e")),
             Issuers::shipped(),
             &QueueChoice::default(),
         )
@@ -223,8 +224,15 @@ fn a_decision_on_the_files_writes_what_it_writes_on_the_disk() {
     );
     let request = acceptance_of(&page);
 
-    let decided =
-        files::decide(&files, "e2e", request.clone(), stamp(), Issuers::shipped()).expect("inside");
+    let decided = files::decide(
+        &files,
+        "e2e",
+        request.clone(),
+        stamp(),
+        Issuers::shipped(),
+        None,
+    )
+    .expect("inside");
     let on_disk = wire::decide(
         dir.path(),
         "e2e",
@@ -255,7 +263,7 @@ fn a_refused_decision_on_the_files_writes_nothing() {
     let page = json_of(
         &files::page(
             &files,
-            Some("e2e"),
+            Some(Reviewing::unsigned("e2e")),
             Issuers::shipped(),
             &QueueChoice::default(),
         )
@@ -265,7 +273,7 @@ fn a_refused_decision_on_the_files_writes_nothing() {
     request.view_hash = Some(format!("sha256:{}", "0".repeat(64)));
 
     let decided =
-        files::decide(&files, "e2e", request, stamp(), Issuers::shipped()).expect("inside");
+        files::decide(&files, "e2e", request, stamp(), Issuers::shipped(), None).expect("inside");
 
     assert_eq!(decided.response, DecisionResponse::Changed);
     assert!(decided.writes.is_empty());
@@ -288,6 +296,86 @@ fn iwata_s_device() -> Device {
 }
 
 #[test]
+fn a_session_under_a_certificate_alone_decides_as_the_device_does_and_the_key_completes_it() {
+    let device = iwata_s_device();
+    let certified = Device::certified(
+        device.certificate().clone(),
+        Issuers::shipped(),
+        1_797_292_800,
+    )
+    .expect("the certificate holds");
+    assert!(!certified.signs());
+    let dir = copy_of("aocs");
+    let files = files_of(dir.path());
+
+    // The page of the session, from the files, is the page of the device's
+    // session on the disk.
+    let of_files = json_of(
+        &files::page(
+            &files,
+            Some(Reviewing::signed(certified.signer())),
+            Issuers::shipped(),
+            &QueueChoice::default(),
+        )
+        .expect("inside"),
+    );
+    let on_disk = json_of(&wire::page_chosen(
+        dir.path(),
+        Some(Reviewing::signed(device.signer())),
+        Issuers::shipped(),
+        &QueueChoice::default(),
+    ));
+    assert_eq!(of_files, on_disk);
+
+    let request = acceptance_of(&of_files);
+    let decided = files::decide(
+        &files,
+        "iwata",
+        request.clone(),
+        stamp(),
+        Issuers::shipped(),
+        Some(&certified),
+    )
+    .expect("inside");
+    let signed_on_disk = wire::decide(
+        dir.path(),
+        "iwata",
+        request,
+        stamp(),
+        Issuers::shipped(),
+        Some(&device),
+    );
+    assert!(
+        matches!(signed_on_disk, DecisionResponse::Recorded { .. }),
+        "{signed_on_disk:?}"
+    );
+    assert_eq!(
+        serde_json::to_value(&decided.response).expect("JSON"),
+        serde_json::to_value(&signed_on_disk).expect("JSON"),
+        "the response names the same record"
+    );
+
+    let (path, addressed) = decided.writes.iter().next().expect("one file written");
+    let line = std::str::from_utf8(addressed)
+        .expect("UTF-8")
+        .lines()
+        .last()
+        .expect("a line");
+    let record = Record::from_line(line).expect("a record");
+    let signature = record.signature().expect("addressed to the key");
+    assert_eq!(signature.key_id, device.key_id());
+    assert_eq!(signature.sig, inka_core::identity::UNSIGNED_SIG);
+    let signed = device.sign(record.fields()).expect("the key signs");
+    assert_eq!(signed.id(), record.id(), "signing keeps the identifier");
+
+    let on_disk = fs::read_to_string(dir.path().join(path)).expect("the record file");
+    assert_eq!(
+        serde_json::to_string(&signed).expect("a record serializes"),
+        on_disk.lines().last().expect("a line")
+    );
+}
+
+#[test]
 fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
     let device = iwata_s_device();
     let dir = copy_of("aocs");
@@ -295,7 +383,7 @@ fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
     let page = json_of(
         &files::page(
             &files,
-            Some("iwata"),
+            Some(Reviewing::unsigned("iwata")),
             Issuers::shipped(),
             &QueueChoice::default(),
         )
@@ -309,6 +397,7 @@ fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
         request.clone(),
         stamp(),
         Issuers::shipped(),
+        None,
     )
     .expect("inside");
     let signed_on_disk = wire::decide(
@@ -361,7 +450,7 @@ fn a_path_outside_the_project_is_refused() {
     let page = json_of(
         &files::page(
             &files,
-            Some("e2e"),
+            Some(Reviewing::unsigned("e2e")),
             Issuers::shipped(),
             &QueueChoice::default(),
         )
@@ -371,5 +460,5 @@ fn a_path_outside_the_project_is_refused() {
     files.insert("../escape".to_owned(), Vec::new());
 
     assert!(files::page(&files, None, Issuers::shipped(), &QueueChoice::default()).is_err());
-    assert!(files::decide(&files, "e2e", request, stamp(), Issuers::shipped()).is_err());
+    assert!(files::decide(&files, "e2e", request, stamp(), Issuers::shipped(), None).is_err());
 }

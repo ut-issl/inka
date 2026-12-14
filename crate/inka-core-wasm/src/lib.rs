@@ -6,8 +6,10 @@
 //! a path relative to the project, written with `/`, to the file's bytes in
 //! a `Uint8Array`. Nothing here reads or writes a file, runs `git` or reads
 //! a clock: [`decide`] hands back the files it wrote, and its timestamp is
-//! the caller's. A record is written unsigned; the key that signs it is not
-//! in the page.
+//! the caller's. No record is signed here: the key that signs is not in the
+//! page. A session that signs hands over its certificate, and its records
+//! are written with the key id and the certificate their signature will
+//! carry, `sig` being `-` until the key fills it in where it is kept.
 //!
 //! The answers are JSON text: the page and the decision's response are
 //! those `inka serve` sends, byte for byte, so the native build and this one
@@ -15,11 +17,13 @@
 
 use std::collections::BTreeMap;
 
+use inka_core::counting::Reviewing;
 use inka_core::files::{self, Files};
-use inka_core::identity::Issuers;
-use inka_core::queue::QueueChoice;
+use inka_core::identity::{self, Device, Issuers, Signer};
+use inka_core::queue::{QueueChoice, QueueOrder, StateFilter};
 use inka_core::record::Timestamp;
-use inka_core::wire::DecisionRequest;
+use inka_core::wire::{DecisionRequest, PreviewRequest};
+use serde::Deserialize;
 use wasm_bindgen::JsCast;
 use wasm_bindgen::prelude::*;
 
@@ -83,8 +87,90 @@ fn error(message: &str) -> JsValue {
     js_sys::Error::new(message).into()
 }
 
-/// The page of the project made of `files`, for `reviewer` when one is
-/// given, as the JSON text `inka serve` sends for it.
+/// How a page chooses its queue, as JSON text: each list chooses any of
+/// its values, and what is left out is not chosen. The names are those of
+/// `inka review --state`, `--tag`, `--namespace` and `--order`.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct Choice {
+    state: Vec<String>,
+    tag: Vec<String>,
+    namespace: Vec<String>,
+    order: Option<String>,
+}
+
+/// The queue choice `choice` holds, the default when there is none.
+fn choice_of(choice: Option<&str>) -> Result<QueueChoice, JsValue> {
+    let Some(choice) = choice else {
+        return Ok(QueueChoice::default());
+    };
+    let choice: Choice = serde_json::from_str(choice)
+        .map_err(|failure| js_sys::TypeError::new(&format!("not a queue choice: {failure}")))?;
+    let states = choice
+        .state
+        .iter()
+        .map(|state| state.parse::<StateFilter>())
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|message| error(&message))?;
+    let order = match &choice.order {
+        Some(order) => order
+            .parse::<QueueOrder>()
+            .map_err(|message| error(&message))?,
+        None => QueueOrder::default(),
+    };
+    Ok(QueueChoice::new(
+        states,
+        &choice.tag,
+        &choice.namespace,
+        order,
+    ))
+}
+
+/// Who signs under `certificate`, one OpenSSH certificate line.
+fn signer_of(certificate: &str) -> Result<Signer, JsValue> {
+    identity::certified_signer(certificate, Issuers::shipped())
+        .map_err(|failure| error(&format!("the certificate does not hold: {failure}")))
+}
+
+/// The page of the project made of `files`, as the JSON text `inka serve`
+/// sends for it: for no reviewer, for `reviewer` recording unsigned, or —
+/// with `certificate`, one OpenSSH certificate line — for the session that
+/// signs under it, whose reviewer is the certificate's. The queue is
+/// arranged as `choice`, JSON text with the lists `state`, `tag` and
+/// `namespace` and the name `order`, chooses; the default without one.
+///
+/// # Errors
+///
+/// Throws a `TypeError` when `files` is not a `Map` of paths to
+/// `Uint8Array`s or `choice` is not a choice, and an `Error` when a path
+/// does not name a file inside the project, the certificate does not hold
+/// under an issuer key inka ships, or a state or order has no such name.
+#[wasm_bindgen]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen takes an optional string argument as an owned `Option<String>`"
+)]
+pub fn page(
+    files: &FilesJs,
+    reviewer: Option<String>,
+    certificate: Option<String>,
+    choice: Option<String>,
+) -> Result<String, JsValue> {
+    let files = files_of(files)?;
+    let choice = choice_of(choice.as_deref())?;
+    let signer = certificate.as_deref().map(signer_of).transpose()?;
+    let reviewing = match (&signer, reviewer.as_deref()) {
+        (Some(signer), _) => Some(Reviewing::signed(signer)),
+        (None, Some(reviewer)) => Some(Reviewing::unsigned(reviewer)),
+        (None, None) => None,
+    };
+    let page = files::page(&files, reviewing, Issuers::shipped(), &choice)
+        .map_err(|outside| error(&outside.to_string()))?;
+    serde_json::to_string(&page).map_err(|failure| error(&failure.to_string()))
+}
+
+/// A text written for a new block in the project made of `files`, as the
+/// block would read: the JSON text of the preview `inka serve` sends.
 ///
 /// # Errors
 ///
@@ -92,47 +178,65 @@ fn error(message: &str) -> JsValue {
 /// `Uint8Array`s, and an `Error` when a path does not name a file inside
 /// the project.
 #[wasm_bindgen]
-#[expect(
-    clippy::needless_pass_by_value,
-    reason = "wasm-bindgen takes an optional string argument as an owned `Option<String>`"
-)]
-pub fn page(files: &FilesJs, reviewer: Option<String>) -> Result<String, JsValue> {
+pub fn preview(files: &FilesJs, text: &str) -> Result<String, JsValue> {
     let files = files_of(files)?;
-    let page = files::page(
+    let preview = files::preview(
         &files,
-        reviewer.as_deref(),
-        Issuers::shipped(),
-        &QueueChoice::default(),
+        &PreviewRequest {
+            text: text.to_owned(),
+        },
     )
     .map_err(|outside| error(&outside.to_string()))?;
-    serde_json::to_string(&page).map_err(|failure| error(&failure.to_string()))
+    serde_json::to_string(&preview).map_err(|failure| error(&failure.to_string()))
 }
 
 /// The decision `request` — the JSON text a page sends — of `approver` on
 /// the project made of `files`, recorded at `timestamp`, an RFC 3339 UTC
-/// instant, and unsigned.
+/// instant.
+///
+/// Without `certificate` the records are written unsigned. With one, one
+/// OpenSSH certificate line valid at `timestamp`, the decision is that of
+/// the session that signs under it: each record is written with the key id
+/// and the certificate its signature will carry and `sig` `-`, for the
+/// key to sign where it is kept.
 ///
 /// # Errors
 ///
 /// Throws a `TypeError` when `files` is not a `Map` of paths to
 /// `Uint8Array`s or `request` is not a decision, and an `Error` when a path
-/// does not name a file inside the project or `timestamp` is not an
-/// instant in the stored spelling.
+/// does not name a file inside the project, `timestamp` is not an instant
+/// in the stored spelling, or the certificate does not hold at it.
 #[wasm_bindgen]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen takes an optional string argument as an owned `Option<String>`"
+)]
 pub fn decide(
     files: &FilesJs,
     approver: &str,
     request: &str,
     timestamp: &str,
+    certificate: Option<String>,
 ) -> Result<DecidedJs, JsValue> {
     let files = files_of(files)?;
     let request: DecisionRequest = serde_json::from_str(request)
         .map_err(|failure| js_sys::TypeError::new(&format!("not a decision: {failure}")))?;
-    let timestamp: Timestamp = timestamp
+    let stamp: Timestamp = timestamp
         .parse()
         .map_err(|invalid: inka_core::record::InvalidTimestamp| error(&invalid.to_string()))?;
-    let decided = files::decide(&files, approver, request, timestamp, Issuers::shipped())
-        .map_err(|outside| error(&outside.to_string()))?;
+    let device = match certificate.as_deref() {
+        None => None,
+        Some(certificate) => Some(device_of(certificate, timestamp)?),
+    };
+    let decided = files::decide(
+        &files,
+        approver,
+        request,
+        stamp,
+        Issuers::shipped(),
+        device.as_ref(),
+    )
+    .map_err(|outside| error(&outside.to_string()))?;
     let response =
         serde_json::to_string(&decided.response).map_err(|failure| error(&failure.to_string()))?;
     let writes = js_sys::Map::new();
@@ -146,6 +250,20 @@ pub fn decide(
     js_sys::Reflect::set(&answer, &"response".into(), &response.into())?;
     js_sys::Reflect::set(&answer, &"writes".into(), &writes)?;
     Ok(answer.unchecked_into())
+}
+
+/// The device holding `certificate` alone, held valid at `timestamp`.
+fn device_of(certificate: &str, timestamp: &str) -> Result<Device, JsValue> {
+    let held = |failure: &dyn std::fmt::Display| {
+        error(&format!("the certificate does not hold: {failure}"))
+    };
+    let certificate = identity::certificate_of(certificate, Issuers::shipped())
+        .map_err(|failure| held(&failure))?;
+    let instant: jiff::Timestamp = timestamp
+        .parse()
+        .map_err(|failure: jiff::Error| error(&failure.to_string()))?;
+    let now = u64::try_from(instant.as_second()).map_err(|_| error("a timestamp before 1970"))?;
+    Device::certified(certificate, Issuers::shipped(), now).map_err(|failure| held(&failure))
 }
 
 /// Replays one vector of `tests/golden/hash/v2/`, given as its text.

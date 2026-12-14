@@ -19,11 +19,12 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::identity::Issuers;
+use crate::counting::Reviewing;
+use crate::identity::{Device, Issuers};
 use crate::queue::QueueChoice;
 use crate::record::Timestamp;
 use crate::storage::InMemory;
-use crate::wire::{self, DecisionRequest, DecisionResponse, Page};
+use crate::wire::{self, DecisionRequest, DecisionResponse, Page, Preview, PreviewRequest};
 
 /// The directory the files are placed under in the storage. It is never
 /// shown: no page or record names the project's directory.
@@ -48,7 +49,8 @@ pub struct Decided {
 }
 
 /// The page of the project made of `files`, for `reviewer` when one is
-/// given, with the queue as `choice` arranges it: what
+/// given — a session that records unsigned under a name, or one that signs
+/// under a certificate — with the queue as `choice` arranges it: what
 /// [`wire::page_chosen`] gives for the same files on the disk.
 ///
 /// # Errors
@@ -57,7 +59,7 @@ pub struct Decided {
 /// inside the project.
 pub fn page(
     files: &Files,
-    reviewer: Option<&str>,
+    reviewer: Option<Reviewing<'_>>,
     issuers: &Issuers,
     choice: &QueueChoice,
 ) -> Result<Page, OutsidePath> {
@@ -65,24 +67,40 @@ pub fn page(
     Ok(wire::page_with(
         &storage,
         Path::new(ROOT),
-        reviewer.map(crate::counting::Reviewing::unsigned),
+        reviewer,
         issuers,
         choice,
     ))
 }
 
-/// The decision `request` asks of `approver` on the project made of
-/// `files`, recorded at `timestamp` and unsigned: what [`wire::decide`]
-/// writes for the same files on the disk, with the files it wrote handed
-/// back instead.
+/// A text written for a new block in the project made of `files`, as the
+/// block would read: what [`wire::preview`] gives for the same files on the
+/// disk.
 ///
-/// A record is written unsigned here, as a session with no key writes it.
-/// Signing one afterwards is not enough for a session with a key: the key's
-/// identifier is part of a record's id, and a decision that writes two
+/// # Errors
+///
+/// Returns [`OutsidePath`] when a path of `files` does not name a file
+/// inside the project.
+pub fn preview(files: &Files, request: &PreviewRequest) -> Result<Preview, OutsidePath> {
+    let storage = storage(files)?;
+    Ok(wire::preview_with(&storage, Path::new(ROOT), request))
+}
+
+/// The decision `request` asks of `approver` on the project made of
+/// `files`, recorded at `timestamp`: what [`wire::decide`] writes for the
+/// same files on the disk, with the files it wrote handed back instead.
+///
+/// With `device`, the decision is that of a session that signs under the
+/// device's certificate. A device made by [`Device::certified`] holds no
+/// key: its records are written with the key id and the certificate their
+/// signature will carry and `sig` `-`, for the key to sign where it is
+/// kept ([`Device::sign`]). Without one, they are written unsigned.
+///
+/// The key id is part of a record's id, and a decision that writes two
 /// records, such as a release with the hold that replaces it, names the id of
-/// one in the other. A session with a key therefore needs its certificate
-/// given before the records are made, so that only the signature is added
-/// afterwards.
+/// one in the other: a record written unsigned and signed afterwards would
+/// leave that name pointing at no record. So a session with a key gives its
+/// device here, and only the signature is added afterwards.
 ///
 /// # Errors
 ///
@@ -94,6 +112,7 @@ pub fn decide(
     request: DecisionRequest,
     timestamp: Timestamp,
     issuers: &Issuers,
+    device: Option<&Device>,
 ) -> Result<Decided, OutsidePath> {
     let storage = storage(files)?;
     let before = storage.all();
@@ -104,7 +123,7 @@ pub fn decide(
         request,
         timestamp,
         issuers,
-        None,
+        device,
     );
     let writes = storage
         .all()

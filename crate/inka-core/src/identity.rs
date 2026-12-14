@@ -39,6 +39,12 @@ use crate::record::v2::{
 /// signature of a record.
 pub const NAMESPACE: &str = "record@inka-project.org";
 
+/// The `sig` of a record written for a key that is not where it is written
+/// ([`Device::certified`]): the record carries the `key_id` and the `cert`
+/// its signature will, and this in place of the signature, which the key
+/// fills in where it is kept. Such a record does not verify.
+pub const UNSIGNED_SIG: &str = "-";
+
 /// The certificate extension that holds the display name of the reviewer.
 pub const DISPLAY_NAME_EXTENSION: &str = "display-name@inka-project.org";
 
@@ -360,6 +366,36 @@ pub fn verify(record: &Record, issuers: &Issuers) -> Result<Option<Signer>, Sign
     Ok(Some(signer))
 }
 
+/// The certificate a session signs under, read from `text`, one OpenSSH
+/// certificate line as a record's `cert` holds it or as `inka auth` stores
+/// it: held to the form of a certificate inka signs under and to an issuer
+/// of `issuers`. No clock is read: whether it is valid now is not asked.
+///
+/// # Errors
+///
+/// Returns the first [`SignatureError`] found.
+pub fn certificate_of(text: &str, issuers: &Issuers) -> Result<Certificate, SignatureError> {
+    let certificate = Certificate::from_openssh(text.trim())
+        .map_err(|error| SignatureError::UnreadableCertificate(error.to_string()))?;
+    issued(&certificate, issuers)?;
+    Ok(certificate)
+}
+
+/// Who signs under the certificate `text` holds, read as
+/// [`certificate_of`] reads it: its principal is the reviewer.
+///
+/// # Errors
+///
+/// Returns the first [`SignatureError`] found.
+pub fn certified_signer(text: &str, issuers: &Issuers) -> Result<Signer, SignatureError> {
+    let certificate = certificate_of(text, issuers)?;
+    let reviewer = match certificate.valid_principals() {
+        [reviewer] => reviewer.clone(),
+        principals => return Err(SignatureError::Principals(principals.len())),
+    };
+    signer(&certificate, &reviewer)
+}
+
 /// Holds `certificate` to the form of a certificate inka signs under — a
 /// user certificate of an ed25519 key with no critical option — and to an
 /// issuer of `issuers`.
@@ -458,6 +494,8 @@ pub enum SignError {
     Signing(String),
     #[error("only a record is signed under the namespace `{NAMESPACE}`")]
     Namespace,
+    #[error("this device holds the certificate alone, not the key that signs")]
+    NoKey,
     #[error(transparent)]
     Record(#[from] RecordError),
 }
@@ -523,9 +561,17 @@ pub fn sign(
 ///
 /// The certificate's principal is the reviewer every record it signs is
 /// written under.
+///
+/// A device may also hold the certificate alone ([`Device::certified`]):
+/// what a page that computes in a browser holds of the session it records
+/// for, the key staying with the server. Such a device writes each record
+/// with the key id and the certificate its signature will carry, and the
+/// signature left empty ([`Device::sign`]); the record's identifier is then
+/// already the signed record's, and the key fills the signature in where it
+/// is kept ([`UNSIGNED_SIG`] stands in for it until then).
 #[derive(Clone)]
 pub struct Device {
-    key: PrivateKey,
+    key: Option<PrivateKey>,
     certificate: Certificate,
     signer: Signer,
 }
@@ -579,6 +625,34 @@ impl Device {
         if certificate.public_key() != key.public_key().key_data() {
             return Err(DeviceError::AnotherKey);
         }
+        Self::checked(Some(key), certificate, issuers, now)
+    }
+
+    /// The device that holds `certificate` alone, without the key it
+    /// certifies, when the certificate verifies under `issuers`, is valid at
+    /// `now` (Unix seconds) and has the form a record's certificate has: the
+    /// session a page records for, whose key is kept elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`DeviceError`] found about the certificate, as
+    /// [`Device::new`] does.
+    pub fn certified(
+        certificate: Certificate,
+        issuers: &Issuers,
+        now: u64,
+    ) -> Result<Self, DeviceError> {
+        Self::checked(None, certificate, issuers, now)
+    }
+
+    /// The checks of the certificate [`Device::new`] and
+    /// [`Device::certified`] share.
+    fn checked(
+        key: Option<PrivateKey>,
+        certificate: Certificate,
+        issuers: &Issuers,
+        now: u64,
+    ) -> Result<Self, DeviceError> {
         issued(&certificate, issuers).map_err(DeviceError::Certificate)?;
         let reviewer = match certificate.valid_principals() {
             [reviewer] => reviewer.clone(),
@@ -616,6 +690,37 @@ impl Device {
         &self.signer
     }
 
+    /// Whether the device holds the key, and so signs: `false` for one made
+    /// by [`Device::certified`].
+    #[must_use]
+    pub fn signs(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// The fingerprint of the certified key, as a record's `key_id` names
+    /// it.
+    #[must_use]
+    pub fn key_id(&self) -> String {
+        PublicKey::new(self.certificate.public_key().clone(), "")
+            .fingerprint(HashAlg::Sha256)
+            .to_string()
+    }
+
+    /// The certificate as a record's `cert` holds it: one OpenSSH line,
+    /// without a comment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SignError::Certificate`] when it cannot be written as a
+    /// line.
+    pub fn certificate_line(&self) -> Result<String, SignError> {
+        let mut certificate = self.certificate.clone();
+        certificate.set_comment("");
+        certificate
+            .to_openssh()
+            .map_err(|error| SignError::Certificate(error.to_string()))
+    }
+
     /// The certificate the device signs under.
     #[must_use]
     pub fn certificate(&self) -> &Certificate {
@@ -634,7 +739,10 @@ impl Device {
         issuers: &Issuers,
         now: u64,
     ) -> Result<Self, DeviceError> {
-        Self::new(self.key.clone(), certificate, issuers, now)
+        match &self.key {
+            Some(key) => Self::new(key.clone(), certificate, issuers, now),
+            None => Self::certified(certificate, issuers, now),
+        }
     }
 
     /// The UTC day of the login the certificate records in its extension
@@ -659,18 +767,36 @@ impl Device {
         if namespace == NAMESPACE {
             return Err(SignError::Namespace);
         }
-        self.key
-            .sign(namespace, HashAlg::Sha512, message)
+        let Some(key) = &self.key else {
+            return Err(SignError::NoKey);
+        };
+        key.sign(namespace, HashAlg::Sha512, message)
             .map_err(|error| SignError::Signing(error.to_string()))
     }
 
     /// Signs the record `fields` describe, as [`sign`] does.
     ///
+    /// A device that holds the certificate alone writes the record with the
+    /// `key_id` and the `cert` its signature will carry and `sig`
+    /// [`UNSIGNED_SIG`]:
+    /// the record the key signs, whose identifier is already the signed
+    /// one's. It does not verify until the key fills `sig` in.
+    ///
     /// # Errors
     ///
     /// As [`sign`].
     pub fn sign(&self, fields: RecordFields) -> Result<Record, SignError> {
-        sign(fields, &self.key, &self.certificate)
+        match &self.key {
+            Some(key) => sign(fields, key, &self.certificate),
+            None => Ok(Record::new(RecordFields {
+                signature: Some(Signature {
+                    key_id: self.key_id(),
+                    sig: UNSIGNED_SIG.to_owned(),
+                    cert: self.certificate_line()?,
+                }),
+                ..fields
+            })?),
+        }
     }
 }
 
@@ -678,7 +804,13 @@ impl Device {
 impl fmt::Debug for Device {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Device")
-            .field("key", &self.key.fingerprint(HashAlg::Sha256))
+            .field(
+                "key",
+                &self
+                    .key
+                    .as_ref()
+                    .map(|key| key.fingerprint(HashAlg::Sha256)),
+            )
             .field("signer", &self.signer)
             .finish_non_exhaustive()
     }

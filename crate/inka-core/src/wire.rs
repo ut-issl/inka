@@ -753,7 +753,17 @@ pub enum Preview {
 /// files, and writes nothing.
 #[must_use]
 pub fn preview(project_dir: &Path, request: &PreviewRequest) -> Preview {
-    match crate::project::render_text(project_dir, &DiskText, &request.text) {
+    preview_with(&DiskText, project_dir, request)
+}
+
+/// [`preview`], with the project read through `reader`.
+#[must_use]
+pub fn preview_with(
+    reader: &dyn ReadText,
+    project_dir: &Path,
+    request: &PreviewRequest,
+) -> Preview {
+    match crate::project::render_text(project_dir, reader, &request.text) {
         Ok(text) => Preview::Rendered { text },
         Err(crate::project::RenderTextError::Undefined(messages)) => {
             Preview::Undefined { messages }

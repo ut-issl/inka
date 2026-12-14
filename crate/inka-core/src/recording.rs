@@ -1033,7 +1033,13 @@ impl<S> State<'_, S> {
         // written.
         let record = match self.reviewer.device {
             None => Record::new(fields)?,
-            Some(device) => device.sign(fields)?.verified(self.reviewer.issuers)?,
+            Some(device) if device.signs() => {
+                device.sign(fields)?.verified(self.reviewer.issuers)?
+            }
+            // A device that holds the certificate alone: the record carries
+            // the key id and the certificate, and the key that holds them
+            // signs it where it is kept, checking it then.
+            Some(device) => device.sign(fields)?,
         };
         let id = record.id();
         if self.existing.iter().any(|earlier| earlier.id() == id) {

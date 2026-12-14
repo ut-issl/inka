@@ -49,3 +49,19 @@ test("a project with no files is a page that says why, not a failure", () => {
   const page = JSON.parse(core.page(new Map(), undefined));
   expect(page.kind).toBe("rejected");
 });
+
+test("a certificate no issuer key gave is refused", () => {
+  expect(() => core.page(aocs(), undefined, "ssh-ed25519-cert-v01@openssh.com AAAA")).toThrow(
+    /the certificate does not hold/,
+  );
+});
+
+test("a queue choice that names no state or order is refused", () => {
+  expect(() => core.page(aocs(), "e2e", undefined, '{"state":["nowhere"]}')).toThrow(
+    /no review state is named `nowhere`/,
+  );
+  expect(() => core.page(aocs(), "e2e", undefined, '{"order":"sideways"}')).toThrow(
+    /no order is named `sideways`/,
+  );
+  expect(() => core.page(aocs(), "e2e", undefined, '{"colour":[]}')).toThrow(TypeError);
+});
