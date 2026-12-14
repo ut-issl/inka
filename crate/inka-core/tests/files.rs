@@ -910,3 +910,58 @@ fn a_start_under_a_certificate_alone_signed_by_the_key_is_what_the_device_writes
     assert!(!again.more);
     assert_eq!(again.writes, Files::new());
 }
+
+#[test]
+fn the_snapshot_of_a_fixture_gives_the_page_of_the_disk_and_its_state_travels_back() {
+    use inka_core::storage::{ReadState, Storage, WorkingTree};
+
+    for name in FIXTURES {
+        let dir = fixture(name);
+        let tree = WorkingTree::new(&dir);
+        let snapshot = files::snapshot(&tree, &dir);
+        assert!(snapshot.contains_key("inka.toml"), "{name}");
+        let of_snapshot = json_of(
+            &files::page(
+                &snapshot,
+                Some(Reviewing::unsigned("e2e")),
+                Issuers::shipped(),
+                &QueueChoice::default(),
+            )
+            .expect("inside"),
+        );
+        let on_disk = json_of(&wire::page_chosen(
+            &dir,
+            Some(Reviewing::unsigned("e2e")),
+            Issuers::shipped(),
+            &QueueChoice::default(),
+        ));
+        assert_eq!(of_snapshot, on_disk, "{name}");
+
+        let state = tree.state();
+        assert!(!state.is_empty(), "{name}");
+        let wire = state.to_wire(&dir);
+        let text = serde_json::to_string(&wire).expect("a state serializes");
+        let back = ReadState::from_wire(
+            &serde_json::from_str(&text).expect("a state deserializes"),
+            &dir,
+        )
+        .expect("a state of the project");
+        assert_eq!(back, state, "{name}");
+    }
+}
+
+#[test]
+fn a_state_that_names_a_path_outside_the_project_or_no_digest_is_refused() {
+    use inka_core::storage::{ReadState, WireState};
+
+    let dir = fixture("aocs");
+    for wire in [
+        r#"{"files":{"../inka.toml":null},"directories":{}}"#,
+        r#"{"files":{"inka.toml":"abc"},"directories":{}}"#,
+        r#"{"files":{},"directories":{"records":[{"name":"../x","kind":"file"}]}}"#,
+        r#"{"files":{},"directories":{"records":[{"name":"x","kind":"socket"}]}}"#,
+    ] {
+        let wire: WireState = serde_json::from_str(wire).expect("the form of a state");
+        assert!(ReadState::from_wire(&wire, &dir).is_err(), "{wire:?}");
+    }
+}

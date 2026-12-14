@@ -855,6 +855,241 @@ impl ReadState {
     }
 }
 
+/// A [`ReadState`] as it travels to a page and back: what a page that
+/// computes in a browser was handed, and what its write is conditional on.
+///
+/// Paths are relative to a root — the project's directory — and written with
+/// `/`; the root itself is `""`. A file is the lowercase hexadecimal SHA-256
+/// of what was read, or `null` when nothing was there; a directory is the
+/// entries it listed, by name and kind, or `null` when it was not there.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireState {
+    pub files: BTreeMap<String, Option<String>>,
+    pub directories: BTreeMap<String, Option<Vec<WireEntry>>>,
+    /// The first path read twice with different results, when there is one:
+    /// a state that matches nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inconsistent: Option<String>,
+}
+
+/// One entry of a listed directory in a [`WireState`].
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WireEntry {
+    pub name: String,
+    /// `file`, `directory`, `other`, or `uninspected` for an entry whose
+    /// kind could not be found out.
+    pub kind: String,
+}
+
+/// Why a [`WireState`] does not make a [`ReadState`] under a root.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WireStateError {
+    #[error("`{0}` is not a path inside the project, written with `/`")]
+    Outside(String),
+    #[error("`{0}` is not the SHA-256 of a file in lowercase hexadecimal")]
+    Digest(String),
+    #[error("`{0}` is not a kind of directory entry")]
+    Kind(String),
+    #[error("`{0}` is not the name of one directory entry")]
+    Name(String),
+}
+
+/// `path` relative to `root`, written with `/`; `None` outside `root` or
+/// when a name is not UTF-8.
+fn wire_path(root: &Path, path: &Path) -> Option<String> {
+    let below = path.strip_prefix(root).ok()?;
+    let names: Option<Vec<&str>> = below
+        .components()
+        .map(|component| match component {
+            std::path::Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    Some(names?.join("/"))
+}
+
+/// The path under `root` that `wire`, relative and written with `/`, names;
+/// `""` is `root` itself.
+///
+/// # Errors
+///
+/// Returns [`WireStateError::Outside`] when `wire` is absolute, names `.`
+/// or `..`, or has an empty name.
+pub fn path_under(root: &Path, wire: &str) -> Result<PathBuf, WireStateError> {
+    let mut path = root.to_path_buf();
+    if wire.is_empty() {
+        return Ok(path);
+    }
+    for name in wire.split('/') {
+        let mut components = Path::new(name).components();
+        match (components.next(), components.next()) {
+            (Some(std::path::Component::Normal(part)), None) if part == name => path.push(part),
+            _ => return Err(WireStateError::Outside(wire.to_owned())),
+        }
+    }
+    Ok(path)
+}
+
+fn hex_of(digest: &ContentDigest) -> String {
+    digest
+        .iter()
+        .fold(String::with_capacity(64), |mut hex, byte| {
+            use std::fmt::Write as _;
+            // Writing to a `String` cannot fail.
+            let _ = write!(hex, "{byte:02x}");
+            hex
+        })
+}
+
+fn digest_of(hex: &str) -> Option<ContentDigest> {
+    if hex.len() != 64
+        || !hex
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    {
+        return None;
+    }
+    let mut digest = [0u8; 32];
+    for (index, pair) in hex.as_bytes().chunks(2).enumerate() {
+        let text = std::str::from_utf8(pair).ok()?;
+        digest[index] = u8::from_str_radix(text, 16).ok()?;
+    }
+    Some(digest)
+}
+
+const fn kind_name(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::File => "file",
+        EntryKind::Directory => "directory",
+        EntryKind::Other => "other",
+        EntryKind::Uninspected(_) => "uninspected",
+    }
+}
+
+impl ReadState {
+    /// This state as it travels to a page, with paths relative to `root`.
+    /// A path outside `root`, which a reading of a project under `root`
+    /// does not make, is left out; a state that left one out could only
+    /// match less.
+    #[must_use]
+    pub fn to_wire(&self, root: &Path) -> WireState {
+        let files = self
+            .files
+            .iter()
+            .filter_map(|(path, seen)| {
+                let digest = match seen {
+                    Seen::Present(digest) => Some(hex_of(digest)),
+                    Seen::Absent => None,
+                };
+                Some((wire_path(root, path)?, digest))
+            })
+            .collect();
+        let directories = self
+            .directories
+            .iter()
+            .filter_map(|(dir, seen)| {
+                let entries = match seen {
+                    Seen::Present(entries) => Some(
+                        entries
+                            .iter()
+                            .filter_map(|entry| {
+                                Some(WireEntry {
+                                    name: entry.path.file_name()?.to_str()?.to_owned(),
+                                    kind: kind_name(entry.kind).to_owned(),
+                                })
+                            })
+                            .collect(),
+                    ),
+                    Seen::Absent => None,
+                };
+                Some((wire_path(root, dir)?, entries))
+            })
+            .collect();
+        WireState {
+            files,
+            directories,
+            inconsistent: self
+                .inconsistent
+                .as_ref()
+                .map(|path| wire_path(root, path).unwrap_or_default()),
+        }
+    }
+
+    /// The state `wire` describes, with its paths under `root`.
+    ///
+    /// An entry whose kind could not be found out comes back as one whose
+    /// kind is still not known, which no listing matches: a write on it
+    /// answers that the project changed, as a write that cannot tell does.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`WireStateError`] found.
+    pub fn from_wire(wire: &WireState, root: &Path) -> Result<Self, WireStateError> {
+        let mut state = Self::default();
+        for (path, digest) in &wire.files {
+            let seen = match digest {
+                Some(hex) => Seen::Present(
+                    digest_of(hex).ok_or_else(|| WireStateError::Digest(hex.clone()))?,
+                ),
+                None => Seen::Absent,
+            };
+            state.files.insert(path_under(root, path)?, seen);
+        }
+        for (dir, entries) in &wire.directories {
+            let dir_path = path_under(root, dir)?;
+            let seen = match entries {
+                Some(entries) => {
+                    let mut set = BTreeSet::new();
+                    for entry in entries {
+                        let kind = match entry.kind.as_str() {
+                            "file" => EntryKind::File,
+                            "directory" => EntryKind::Directory,
+                            "other" => EntryKind::Other,
+                            "uninspected" => EntryKind::Uninspected(io::ErrorKind::Other),
+                            _ => return Err(WireStateError::Kind(entry.kind.clone())),
+                        };
+                        let named = path_under(&dir_path, &entry.name)?;
+                        if named.parent() != Some(dir_path.as_path()) {
+                            return Err(WireStateError::Name(entry.name.clone()));
+                        }
+                        set.insert(Entry { path: named, kind });
+                    }
+                    Seen::Present(set)
+                }
+                None => Seen::Absent,
+            };
+            state.directories.insert(dir_path, seen);
+        }
+        if let Some(path) = &wire.inconsistent {
+            state.inconsistent = Some(path_under(root, path)?);
+        }
+        Ok(state)
+    }
+
+    /// Whether the file at `path` still holds what this state saw of it,
+    /// `content` being what it holds now, or `None` when it is not there. A
+    /// file the state does not cover holds whatever it holds.
+    #[must_use]
+    pub fn still_holds(&self, path: &Path, content: Option<&[u8]>) -> bool {
+        self.still(path, content)
+    }
+
+    /// Whether a write of the file at `path` is conditional on this state:
+    /// the state says what the file held, or, for a file that was not read,
+    /// what a directory above it listed — a file created there since makes
+    /// that listing change.
+    #[must_use]
+    pub fn covers(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+            || path
+                .ancestors()
+                .skip(1)
+                .any(|dir| self.directories.contains_key(dir))
+    }
+}
+
 /// The entry that writing the file at `path` puts, or keeps, directly inside
 /// `dir`: the file itself, or the directory on the way down to it. `None`
 /// when the file is not under `dir`.

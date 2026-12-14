@@ -25,7 +25,7 @@ use crate::queue::QueueChoice;
 use crate::record::Timestamp;
 use crate::record::v2::Frontend;
 use crate::review::{self, StartStep};
-use crate::storage::InMemory;
+use crate::storage::{EntryKind, InMemory, ReadText};
 use crate::wire::{self, DecisionRequest, DecisionResponse, Page, Preview, PreviewRequest};
 
 /// The directory the files are placed under in the storage. It is never
@@ -252,6 +252,130 @@ fn written_since(
         .filter(|(path, content)| before.get(path) != Some(content))
         .filter_map(|(path, content)| Some((relative(&path)?, content)))
         .collect()
+}
+
+/// The files of the project at `project_dir` the core reads to present it
+/// and decide on it, read through `reader`: what a page that computes is
+/// handed. A storage that notes what is read through it — a working tree —
+/// holds, after this, the state a write of what the page computed is
+/// conditional on.
+///
+/// They are the files `inka.toml` names, and those in the places the layout
+/// of a project fixes:
+///
+/// - `inka.toml`, and every `*.inkapolicy` directly in the project's
+///   directory, which is listed;
+/// - every `*.inka` under `argument/`;
+/// - the values files and the evidence files the manifest names, when they
+///   are inside the project;
+/// - every `*.jsonl` directly in the store of records and every `*.json` in
+///   its `views/`.
+///
+/// What cannot be read is left out, as what is not there is: the page then
+/// says what is missing, as it does for the project on the disk. No other
+/// file of the project is handed over.
+#[must_use]
+pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Files {
+    let mut files = Files::new();
+    let mut take = |path: &Path| {
+        if let (Ok(content), Some(name)) = (reader.read(path), named(project_dir, path)) {
+            files.insert(name, content);
+        }
+    };
+    let manifest = project_dir.join("inka.toml");
+    take(&manifest);
+    for entry in reader.list(project_dir).unwrap_or_default() {
+        if entry.kind == EntryKind::File
+            && entry
+                .path
+                .extension()
+                .is_some_and(|extension| extension == "inkapolicy")
+        {
+            take(&entry.path);
+        }
+    }
+    walk(
+        reader,
+        &project_dir.join("argument"),
+        "inka",
+        true,
+        &mut take,
+    );
+    let store = crate::records::store_dir(project_dir, crate::manifest::Format::V2);
+    walk(reader, &store, "jsonl", false, &mut take);
+    walk(
+        reader,
+        &store.join(crate::records::VIEWS_DIR),
+        "json",
+        false,
+        &mut take,
+    );
+    let named_files = reader
+        .read_text(&manifest)
+        .ok()
+        .and_then(|text| crate::manifest::parse_manifest(&text).ok())
+        .map(|manifest| {
+            let evidence = manifest.evidence.map(|section| section.files);
+            manifest
+                .values
+                .files
+                .into_iter()
+                .chain(evidence.into_iter().flatten())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    for file in named_files {
+        let path = project_dir.join(file);
+        if named(project_dir, &path).is_some() {
+            take(&path);
+        }
+    }
+    files
+}
+
+/// Reads every file named `*.<extension>` in `dir`, and under it when
+/// `deep`, with `take`. A directory is entered once by the name it is
+/// listed under; a link is followed as the core follows it.
+fn walk(
+    reader: &dyn ReadText,
+    dir: &Path,
+    extension: &str,
+    deep: bool,
+    take: &mut dyn FnMut(&Path),
+) {
+    let Ok(mut entries) = reader.list(dir) else {
+        return;
+    };
+    entries.sort();
+    for entry in entries {
+        match entry.kind {
+            EntryKind::File
+                if entry
+                    .path
+                    .extension()
+                    .is_some_and(|found| found == extension) =>
+            {
+                take(&entry.path);
+            }
+            EntryKind::Directory if deep => walk(reader, &entry.path, extension, deep, take),
+            _ => {}
+        }
+    }
+}
+
+/// The path of `path` relative to `project_dir`, written with `/`, when it
+/// names a file inside the project by plain names.
+fn named(project_dir: &Path, path: &Path) -> Option<String> {
+    let below = path.strip_prefix(project_dir).ok()?;
+    let names: Option<Vec<&str>> = below
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    let names = names?;
+    (!names.is_empty()).then(|| names.join("/"))
 }
 
 /// An [`InMemory`] storage holding `files` under [`ROOT`].

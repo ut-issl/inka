@@ -39,6 +39,26 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   else: it computes no page and decides nothing about what may be recorded. A write request from the page
   carries the state of the files the page computed from, and the server checks that this state is unchanged
   and writes, atomically; it compares bytes and computes no hash of a view (`spec.md`, Front ends).
+  Its routes for a page that computes:
+  - `GET /api/files`: the files the core reads — `inka.toml`, the policy files beside it, the `*.inka` files
+    under `argument/`, the values and evidence files the manifest names, and the records and stored views —
+    in one snapshot, with the state of that reading: the digest of every file read and the entries of every
+    directory listed.
+  - `GET /api/files/<path>`: one file inside the project, such as the image of a figure, and with
+    `?sha256=<digest>` only while its bytes have that digest. Nothing outside the project's directory, once
+    links are followed, and nothing in `.git` is served.
+  - `POST /api/sign`, on a server that signs: the records the page wrote for the session, signed with the key
+    on the device. A record is held to its form, not decided on: it is the session reviewer's, made in
+    `inka serve`, stamped within five minutes of the server's clock, and unsigned or addressed to this key —
+    written with its `key_id` and `cert` and `-` for `sig`, as the core in the page writes it for a session
+    that signs.
+  - `POST /api/write`, on a recording server: the files a decision wrote, with the state of the snapshot they
+    were computed from, written in one step if that state still holds and with nothing written otherwise.
+    Only what a decision writes is written: records of the session appended to the reviewer's file — signed
+    with the device's key on a server that signs — stored views, and argument files.
+
+  The routes that write sit behind the same checks as a decision: the server's own name, its own page, its
+  session token.
 - The data the core hands the TypeScript code has one definition, in Rust. The TypeScript types are generated
   from it; the bundle holds no hand-written copy that could drift.
 - Nothing keeps state of its own about the argument. Every page is derived from the project's files as they are
