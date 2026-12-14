@@ -28,6 +28,7 @@ the policy language with its parser, its formatter and editor support.
   The argument file is in the new field `file`.
 - A store with a signed record that does not verify no longer loads: `inka eval`, `inka review`, `inka serve` and the
   language server report the file and the line.
+- The VS Code extension needs VS Code 1.150 or later.
 - `inka-core`: the loading functions, `review::page`, `review::check_store`, `wire::page` and `wire::decide` take
   `&Issuers`; `Reviewer` has the fields `issuers` and `device`; `Record::signature` returns `Option<&Signature>`;
   `recording::Operation` has `SignAgain`, and `Refusal` two more variants.
