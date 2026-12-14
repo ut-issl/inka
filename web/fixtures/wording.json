@@ -33,6 +33,47 @@
   "hold": {
     "left_out": "left out by the rule `hold * #power` of the policy: it stops nothing here"
   },
+  "left_out": {
+    "count": "records left out by the policy: 3",
+    "entries": [
+      {
+        "record": {
+          "id": "sha256:1111111111111111111111111111111111111111111111111111111111111111",
+          "label": "accept",
+          "by": { "reviewer": "bob", "display_name": null, "frontend": "review" },
+          "target": "fiat:cell",
+          "node": "cell",
+          "rules": [{ "rule": "accept fiat *", "filters": ["frontend(browser)", "signed"] }]
+        },
+        "text": "accept by ? bob in inka review on cell: left out by the rule `accept fiat *` of the policy: not frontend(browser), signed"
+      },
+      {
+        "record": {
+          "id": "sha256:2222222222222222222222222222222222222222222222222222222222222222",
+          "label": "release",
+          "by": { "reviewer": "iwata", "display_name": "Iwata Taro", "frontend": "serve" },
+          "target": "fiat:cell",
+          "hold": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+          "rules": [{ "rule": "release *", "filters": ["fresh"] }]
+        },
+        "text": "release by ✓ Iwata Taro <iwata> in inka serve of hold sha256:3333333333333333333333333333333333333333333333333333333333333333: left out by the rule `release *` of the policy: not fresh"
+      },
+      {
+        "record": {
+          "id": "sha256:3333333333333333333333333333333333333333333333333333333333333333",
+          "label": "hold",
+          "by": { "reviewer": "sato", "display_name": null, "frontend": "review-args" },
+          "target": "fiat:cell",
+          "node": "cell",
+          "rules": [
+            { "rule": "hold * #power", "filters": ["signed"] },
+            { "rule": "hold fiat *", "filters": ["fresh(pdr)"] }
+          ]
+        },
+        "text": "hold by ? sato on the command line on cell: left out by the rule `hold * #power` of the policy: not signed; left out by the rule `hold fiat *` of the policy: not fresh(pdr)"
+      }
+    ]
+  },
   "recording_as": {
     "signed": "✓ Iwata Taro <iwata>",
     "unsigned": "? sato"

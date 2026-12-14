@@ -558,6 +558,51 @@ names them all.
 | `without_target` | Whether the node it was placed on is gone from the argument |
 | `text` | The local view as it was when the hold was placed, as it is stored; `null` when it is not stored |
 
+## Records left out by the policy
+
+The filters of a rule (`only:`) leave records out of what counts under it (`policy-language.md`, Filters).
+`inka eval` and `inka review` say how many, so that none is dropped silently, and with `--verbose` list each
+with the reason.
+
+- A record is counted once for each node it is left out on, or, for a release, once for the hold it refers to:
+  an acceptance that the filters of an `accept` or `resolved` rule applying to its node leave out, a hold that
+  the `hold` rules of a node it is in force on leave out, and a release of a hold in force that the filters of
+  a `release` rule on the hold leave out. A record one rule leaves out and another keeps is counted, with the
+  rule that leaves it out. An acceptance is counted whatever else stands on its node, a hold in force or a
+  deadline passed. A release of a hold that has ended is not.
+- Without `--verbose`, one line after the blame and the holds says how many:
+  `records left out by the policy: 3 (--verbose lists them)`. Nothing is said when there is none.
+- With `--verbose`, the line is `records left out by the policy: 3`, and each record follows, indented, one to
+  a line: what it is, who made it and where, the node it is left out on or the hold it refers to, and each
+  rule there that leaves it out with the filters it does not pass. Two rules are separated by a semicolon:
+
+  ```text
+  records left out by the policy: 2
+    accept by ? bob in inka review on cell: left out by the rule `accept fiat *` of the policy: not frontend(browser), signed
+    release by ? dave on the command line of hold sha256:…: left out by the rule `release *` of the policy: not signed
+  ```
+
+- The acceptances and the holds come in the order of the argument, node by node, the releases after them, in
+  the order the holds were recorded.
+- `inka review --list` says the same after the holds: without `--verbose` the line above, and with it a section
+  of its own, `Records left out by the policy (N)`, with each record as `inka eval --verbose` lists it.
+- The interactive walk says the line, or with `--verbose` the list, when it starts, before the first target,
+  and again when it ends, after `decisions recorded: …`.
+- `--verbose` goes with `inka eval` and with a list or a walk of `inka review`. With the flag of a decision,
+  with `--sign-holds`, or with `--signed-by`, it is a usage error.
+- `inka eval --json` gives every record left out as `left_out`, with `--verbose` or without it; the key is left
+  out when there is none. Each entry is an object:
+
+| Key | Value |
+| --- | --- |
+| `id` | The identifier of the record |
+| `label` | What it states: `accept`, `resolved`, `dismiss`, `release` or `hold` |
+| `by` | Who made it, and where: `reviewer`, `display_name` and `frontend` (see [Foundation](#foundation)) |
+| `target` | What it was addressed to when it was recorded, `<kind>:<id>` |
+| `node` | The node it is left out on; left out for a release |
+| `hold` | The identifier of the hold it refers to, for a release; left out otherwise |
+| `rules` | Each rule there that leaves it out, in file order: `{"rule", "filters"}`, its heading and failed filters |
+
 ## Records against the history
 
 `inka eval` holds the records of a project against the git history before it reads them: what each parent
@@ -748,8 +793,10 @@ listed and walked, and nothing else.
 - A target is one that carries the tags as the project reads when it is to be shown. One that lost a tag
   during the session is not shown, which is said:
   `fiat:twin no longer carries #mass: left out of this walk`.
-- In `inka eval --json` the arrays `nodes`, `blame` and `holds` are narrowed, `established` and `total` are
-  not, and `filter` holds the tags: `{"tags": ["mass"]}`. The key is left out when no tag is given.
+- In `inka eval --json` the arrays `nodes`, `blame`, `holds` and `left_out` are narrowed, `established` and
+  `total` are not, and `filter` holds the tags: `{"tags": ["mass"]}`. The key is left out when no tag is given.
+- The records left out by the policy that are said are those on the nodes listed and the releases of the holds
+  listed.
 - `--tag` goes with a list or a walk. With the flag of a decision it is a usage error.
 
 ## Not invariant

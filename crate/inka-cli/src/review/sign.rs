@@ -594,6 +594,7 @@ mod tests {
             approver: approver.to_owned(),
             device,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Single { decision },
         };
         let (outcome, out, err) = run_request(dir, &request, "");
@@ -632,6 +633,7 @@ mod tests {
             approver: device.signer().reviewer().to_owned(),
             device: Some(device),
             tags: Vec::new(),
+            verbose: false,
             action: Action::SignHolds,
         };
         run_request(dir, &request, answers)
@@ -940,6 +942,7 @@ mod tests {
             approver: iwata.signer().reviewer().to_owned(),
             device: Some(iwata),
             tags: Vec::new(),
+            verbose: false,
             action: Action::SignHolds,
         };
 
@@ -1165,6 +1168,7 @@ bind solved {
             approver: "iwata".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::SignHolds,
         };
         let (outcome, _, err) = run_request(dir.path(), &request, "g\n");
@@ -1180,6 +1184,7 @@ bind solved {
             approver: "iwata".to_owned(),
             device: Some(iwata()),
             tags: Vec::new(),
+            verbose: false,
             action: Action::SignHolds,
         };
         let mut input = Cursor::new(b"g\n".to_vec());

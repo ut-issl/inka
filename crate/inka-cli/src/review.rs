@@ -49,7 +49,7 @@ use std::path::{Path, PathBuf};
 use console::{Alignment, Style, measure_text_width, pad_str};
 use inka_core::argument::{Argument, load_argument_with};
 use inka_core::counting::Reviewing;
-use inka_core::eval::BlameReason;
+use inka_core::eval::{BlameReason, LeftOutRecord};
 use inka_core::graph::Side;
 use inka_core::identity::{Device, Issuers};
 use inka_core::judge::{self, Judge};
@@ -93,6 +93,10 @@ pub struct Request {
     /// carry every one of them, and the holds recorded on nodes that did.
     /// The counts are not narrowed.
     pub tags: Vec<String>,
+    /// List each record the filters of the policy leave out, in the list
+    /// and at the start and end of the walk, instead of only how many:
+    /// `--verbose`.
+    pub verbose: bool,
     /// The selected form of the command.
     pub action: Action,
 }
@@ -335,7 +339,7 @@ pub fn run(
         Ok(page) => page,
         Err(error) => return fail(&error.to_string(), err, color),
     };
-    write_queue(&page, &request.tags, screen, out)?;
+    write_queue(&page, (&request.tags, request.verbose), screen, out)?;
     Ok(Outcome::Ok)
 }
 
@@ -517,7 +521,7 @@ fn prompt_comment(
 /// that carried them. The list says so while they are given.
 fn write_queue(
     page: &PageData,
-    tags: &[String],
+    (tags, verbose): (&[String], bool),
     screen: Screen,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -604,7 +608,80 @@ fn write_queue(
         writeln!(out)?;
         write_failing_holds(&failing, screen, out)?;
     }
+    write_left_out(&left_out_shown(page, tags), verbose, screen, out)
+}
+
+/// The records the filters of the policy leave out, after the holds: with
+/// `verbose`, a section of their own, each with the reason; without it,
+/// how many, in one line. Nothing when there is none.
+fn write_left_out(
+    left_out: &[&LeftOutRecord],
+    verbose: bool,
+    screen: Screen,
+    out: &mut impl Write,
+) -> io::Result<()> {
+    if left_out.is_empty() {
+        return Ok(());
+    }
+    writeln!(out)?;
+    if !verbose {
+        for line in crate::eval::left_out_lines(left_out, false) {
+            writeln!(out, "{}", sanitize(&line))?;
+        }
+        return Ok(());
+    }
+    let heading = format!("Records left out by the policy ({})", left_out.len());
+    writeln!(
+        out,
+        "{}",
+        screen.styled(Style::new().bold()).apply_to(heading)
+    )?;
+    for record in left_out {
+        writeln!(
+            out,
+            "  {}",
+            sanitize(&inka_core::eval::left_out_entry(record))
+        )?;
+    }
     Ok(())
+}
+
+/// The records of `page` the filters of the policy leave out that `tags`
+/// leave to list: those on a node that carries every tag, and the
+/// releases of a hold recorded on a node that did. All of them when there
+/// is no tag.
+fn left_out_shown<'p>(page: &'p PageData, tags: &[String]) -> Vec<&'p LeftOutRecord> {
+    let snapshot = &page.snapshot;
+    let hold_tags = |id: &str| -> Option<&'p [String]> {
+        snapshot
+            .nodes
+            .iter()
+            .flat_map(|node| &node.holds)
+            .find(|hold| hold.id == id)
+            .map(|hold| hold.tags.as_slice())
+            .or_else(|| {
+                snapshot
+                    .failing_holds
+                    .iter()
+                    .find(|hold| hold.id == id)
+                    .map(|hold| hold.tags.as_slice())
+            })
+    };
+    snapshot
+        .left_out
+        .iter()
+        .filter(|record| match (&record.node, &record.hold) {
+            (_, Some(hold)) => {
+                hold_tags(hold).is_none_or(|carried| crate::eval::carries(carried, tags))
+            }
+            (Some(node), None) => snapshot
+                .nodes
+                .iter()
+                .find(|known| &known.id == node)
+                .is_none_or(|known| crate::eval::carries(&known.tags, tags)),
+            (None, None) => true,
+        })
+        .collect()
 }
 
 /// A hold in force that does not fail the overall result, with the nodes
@@ -1446,6 +1523,7 @@ mod tests {
             approver: approver.to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.to_owned());
@@ -1643,6 +1721,7 @@ mod tests {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Single {
                 decision: Decision::Accept {
                     target: "leaf".to_owned(),
@@ -1699,6 +1778,7 @@ mod tests {
             approver: approver.to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.to_owned());
@@ -2096,6 +2176,7 @@ fiat leaf {
                 approver: "alice".to_owned(),
                 device: None,
                 tags: Vec::new(),
+                verbose: false,
                 action: Action::Interactive { all: false },
             };
             let mut input = Cursor::new(b"a\nq\n".to_vec());
@@ -2310,6 +2391,7 @@ fiat leaf {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(b"a\ns\ns\n".to_vec());
@@ -2542,6 +2624,7 @@ fiat leaf {
             approver: approver.to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all },
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
@@ -2588,6 +2671,7 @@ fiat leaf {
             approver: "carol".to_owned(),
             device,
             tags: Vec::new(),
+            verbose: false,
             action: Action::List,
         };
         let mut input = Cursor::new(Vec::new());
@@ -2616,6 +2700,7 @@ fiat leaf {
             approver: "carol".to_owned(),
             device: Some(carol_s_device()),
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
@@ -2831,12 +2916,14 @@ fiat leaf {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::List,
         };
         let single = Request {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Single {
                 decision: Decision::Accept {
                     target: "leaf".to_owned(),
@@ -3945,6 +4032,7 @@ fiat leaf {
             approver: approver.to_owned(),
             device: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
+            verbose: false,
             action,
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
@@ -4184,6 +4272,7 @@ fiat leaf {
             approver: approver.to_owned(),
             device: None,
             tags: tags.iter().map(|&tag| tag.to_owned()).collect(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
@@ -5343,6 +5432,7 @@ fiat leaf {
             device: None,
             action: Action::Interactive { all },
             tags: Vec::new(),
+            verbose: false,
         };
         let mut input = Cursor::new(answers.as_bytes().to_owned());
         let session = Session {
@@ -5840,6 +5930,7 @@ fiat leaf {
             approver: approver.to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Single { decision },
         };
         let mut input = Cursor::new(Vec::new());
@@ -6298,6 +6389,7 @@ fiat leaf {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::List,
         };
         let mut input = Cursor::new(Vec::new());
@@ -6600,6 +6692,7 @@ fiat leaf {
             approver: "alice".to_owned(),
             device: None,
             tags: Vec::new(),
+            verbose: false,
             action: Action::Interactive { all: false },
         };
         // The second answer is the skip of the hold.

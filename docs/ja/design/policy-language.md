@@ -210,6 +210,19 @@ hold * #safety {
 フィルタが除外したレコードの数を示し、`--verbose` を付けると、それぞれを理由とともに一覧に表示する。
 レコードの除外は数えるものを減らすだけなので、すべての一覧はオプションにしている。
 
+- **何を数えるか。** レコードは、除外されたノードごとに 1 つ、release なら指している hold について 1 つと
+  数える。ノードに適用される `accept` 規則や `resolved` 規則のフィルタが除外した受理、適用されているノードの
+  `hold` 規則が除外した hold、適用されている hold の `release` 規則のフィルタが除外した release である。
+  ある規則が除外し、別の規則が残すレコードも、除外した規則とともに数える。受理は、そのノードにほかに何が
+  あっても数える。終わった hold の release は数えない。
+- **どう示すか。** `--verbose` がなければ、blame と hold のあとの 1 行で示す。
+  `records left out by the policy: 3 (--verbose lists them)` であり、1 つもなければ何も示さない。付けると、
+  各レコードを、除外した規則と通らなかったフィルタとともに示す。
+  `` accept by ? bob in inka review on cell: left out by the rule `accept fiat *` of the policy: not
+  frontend(browser), signed `` であり、release は `release by … of hold sha256:…: …` となる。
+  `inka eval --json` は常に `left_out` として出力する。コマンドは `cli.md`(ポリシーが除外したレコード)に、
+  ページは `web-ui.md`(局所ビュー)に記す。
+
 ## hold
 
 - **誰が解除できるか。** hold が解除されるのは、その hold を指す数えられる release が、その hold への `release` 規則を

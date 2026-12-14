@@ -75,6 +75,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             json,
             tags,
             since,
+            verbose,
             signed_by,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
@@ -82,6 +83,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
                 json,
                 tags: &tags,
                 since: since.as_deref(),
+                verbose,
             };
             run_eval(&path, &shown, signed_by.as_deref(), color)
         }
@@ -92,6 +94,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             all,
             sign_holds,
             tags,
+            verbose,
             decision,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
@@ -104,6 +107,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
                 approver: identity.approver,
                 device: identity.device,
                 tags,
+                verbose,
                 action,
             };
             run_review(

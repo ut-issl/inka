@@ -405,7 +405,8 @@ pub struct LeftOutOn {
 /// A record is listed once for each node, or hold, it is left out on, with
 /// every rule there that leaves it out. Another rule there may keep it, and
 /// it counts under that one.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LeftOutRecord {
     /// The identifier of the record.
     pub id: String,
@@ -417,14 +418,56 @@ pub struct LeftOutRecord {
     /// Where it was addressed when it was recorded, `<kind>:<id>`.
     pub target: String,
     /// The node it is left out on, for an acceptance or a hold.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub node: Option<String>,
     /// The identifier of the hold it refers to, for a release.
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub hold: Option<String>,
     /// The rules there that leave it out, in the order of the file, each
     /// with the filters it does not pass.
     pub rules: Vec<LeftOut>,
+}
+
+/// How many records the filters of the policy leave out, as every front
+/// end says it; `inka eval` and `inka review` add that `--verbose` lists
+/// them.
+#[must_use]
+pub fn left_out_count(count: usize) -> String {
+    format!("records left out by the policy: {count}")
+}
+
+/// One record the filters of the policy leave out, as every front end
+/// words it: what it is, who made it and where, the node it is left out on
+/// or the hold it refers to, and each rule there that leaves it out with
+/// the filters it does not pass, as in `` accept by ? bob in inka review on
+/// cell: left out by the rule `accept fiat *` of the policy: not
+/// frontend(browser), signed ``.
+#[must_use]
+pub fn left_out_entry(record: &LeftOutRecord) -> String {
+    let place = match (&record.node, &record.hold) {
+        (_, Some(hold)) => format!("of hold {hold}"),
+        (Some(node), None) => format!("on {node}"),
+        (None, None) => format!("on {}", record.target),
+    };
+    let rules: Vec<String> = record
+        .rules
+        .iter()
+        .map(|rule| {
+            format!(
+                "left out by the rule `{}` of the policy: not {}",
+                rule.rule,
+                rule.filters.join(", ")
+            )
+        })
+        .collect();
+    format!(
+        "{} by {} {place}: {}",
+        record.label.name(),
+        record.by,
+        rules.join("; ")
+    )
 }
 
 /// What is said of a `release` rule that the releases of a hold do not

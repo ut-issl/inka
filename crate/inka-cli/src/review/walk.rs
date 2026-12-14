@@ -39,10 +39,10 @@ use inka_core::wire::{Deadlines, FailingHold, HoldData, NodeData, Status, ViewDi
 use super::single::{covering_on, line_v2, places_line, remaining_on, stays_in_force};
 use super::{
     Frame, Group, Heading, Reading, Request, Screen, Session, blocked_line, every_hold, fail,
-    frame, has_changed, holds_in_force as holds_of_the_page, listed, narrowed, prompt_comment,
-    read_again, read_answer, remaining_line, sanitize, settled_line, state_detail, status_name,
-    statuses_of, untagged_line, wrap, write_failing_hold, write_failing_holds, write_sections,
-    write_shown,
+    frame, has_changed, holds_in_force as holds_of_the_page, left_out_shown, listed, narrowed,
+    prompt_comment, read_again, read_answer, remaining_line, sanitize, settled_line, state_detail,
+    status_name, statuses_of, untagged_line, wrap, write_failing_hold, write_failing_holds,
+    write_sections, write_shown,
 };
 use crate::check::Outcome;
 
@@ -258,6 +258,10 @@ pub(super) fn run(
         readings: 0,
         placed: HashSet::new(),
     };
+    // How many records the filters of the policy leave out, or each with
+    // `--verbose`, at the start and again at the end: the walk asks about
+    // none of them, and none is to be dropped silently.
+    walk.left_out()?;
     let opened = walk.open(all)?;
     // The targets are those of the project as it reads after the holds
     // that fail the overall result were dealt with: a hold reattached there
@@ -280,6 +284,7 @@ pub(super) fn run(
         let left = remaining_line(&walk.reading.page, &request.tags);
         writeln!(walk.out, "decisions recorded: {}; {left}", walk.recorded)?;
     }
+    walk.left_out()?;
     Ok(if walk.failed == 0 {
         Outcome::Ok
     } else {
@@ -620,6 +625,17 @@ fn at_once(judgement: &Judgement, id: &str) -> Option<Operation> {
 impl<O: Write, E: Write> Walk<'_, '_, '_, O, E> {
     fn screen(&self) -> Screen {
         self.session.screen
+    }
+
+    /// Says how many records the filters of the policy leave out, as the
+    /// project reads now, or with `--verbose` each with the reason, as
+    /// `inka eval` does; nothing when there is none.
+    fn left_out(&mut self) -> io::Result<()> {
+        let left_out = left_out_shown(&self.reading.page, &self.request.tags);
+        for line in crate::eval::left_out_lines(&left_out, self.request.verbose) {
+            writeln!(self.out, "{}", sanitize(&line))?;
+        }
+        Ok(())
     }
 
     /// Opens the session: says what it will not ask about.

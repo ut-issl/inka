@@ -12,6 +12,7 @@ import type { BlockedReason } from '../generated/BlockedReason'
 import type { FailingHold } from '../generated/FailingHold'
 import type { Frontend } from '../generated/Frontend'
 import type { Judge } from '../generated/Judge'
+import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import type { NodeData } from '../generated/NodeData'
 import type { ReviewGroup } from '../generated/ReviewGroup'
 import type { ReviewState } from '../generated/ReviewState'
@@ -137,6 +138,34 @@ export function blameReason(reason: BlameReason): string {
 /** What is said of a `release` rule the releases of a hold do not meet, as `inka eval` words it. */
 export function releaseNotMet(rule: string): string {
   return `the releases do not meet the rule \`${rule}\` of the policy`
+}
+
+/** How many records the filters of the policy leave out, as `inka eval` counts them. */
+export function leftOutCount(count: number): string {
+  return `records left out by the policy: ${count}`
+}
+
+/**
+ * One record the filters of the policy leave out, as `inka eval --verbose`
+ * words it: what it is, who made it and where, the node it is left out on or
+ * the hold it refers to, and each rule there that leaves it out with the
+ * filters it does not pass.
+ */
+export function leftOutEntry(record: LeftOutRecord): string {
+  const place = record.hold !== undefined ? `of hold ${record.hold}` : `on ${record.node ?? record.target}`
+  const rules = record.rules
+    .map((rule) => `left out by the rule \`${rule.rule}\` of the policy: not ${rule.filters.join(', ')}`)
+    .join('; ')
+  return `${record.label} by ${judge(record.by)} ${place}: ${rules}`
+}
+
+/**
+ * The records of `leftOut` a node's panel lists: those left out on `node`,
+ * and the releases left out of a hold in force on it.
+ */
+export function leftOutOn(node: NodeData, leftOut: readonly LeftOutRecord[]): LeftOutRecord[] {
+  const holds = new Set(node.holds.map((hold) => hold.id))
+  return leftOut.filter((record) => (record.hold !== undefined ? holds.has(record.hold) : record.node === node.id))
 }
 
 /** What a hold is marked with where a `hold` rule of the node leaves it out, as `inka review` words it. */

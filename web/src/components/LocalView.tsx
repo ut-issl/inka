@@ -27,16 +27,28 @@
  * parent turned up before the claims under it. The status is not contract
  * content: no acceptance binds to it, and it is set apart inside the card.
  *
- * Below the contract content, and set apart from it, comes what only helps
- * to move around: the node's parents, and whatever the surface adds.
+ * Below the contract content, and set apart from it, come the records the
+ * filters of the policy leave out on the node, or of a hold in force on it,
+ * each with the reason, as `inka eval --verbose` lists them: none is dropped
+ * silently. Then what only helps to move around: the node's parents, and
+ * whatever the surface adds.
  */
 
 import type { ReactNode } from 'react'
 
 import type { ChildrenContent } from '../generated/ChildrenContent'
+import type { LeftOutRecord } from '../generated/LeftOutRecord'
 import type { NodeData } from '../generated/NodeData'
 import { EVIDENCE_NOT_THERE } from '../model/format2'
-import { blockedReason, childStatusDetail, reviewDetailLines, statusDetail } from '../model/wording'
+import {
+  blockedReason,
+  childStatusDetail,
+  leftOutCount,
+  leftOutEntry,
+  leftOutOn,
+  reviewDetailLines,
+  statusDetail,
+} from '../model/wording'
 import { neutralize } from '../text/neutralize'
 import { Description } from './Description'
 import { ReviewBadge, StatusBadge } from './StatusBadge'
@@ -49,9 +61,11 @@ interface Props {
   readonly reference?: (id: string) => ReactNode
   /** Further navigation the surface offers from this node, set apart with the parents. */
   readonly actions?: ReactNode
+  /** Every record the filters of the policy leave out; those of this node are listed. */
+  readonly leftOut?: readonly LeftOutRecord[]
 }
 
-export function LocalView({ node, nodes, reference = plainReference, actions }: Props) {
+export function LocalView({ node, nodes, reference = plainReference, actions, leftOut = [] }: Props) {
   const local = node.local
   const review = node.review
   return (
@@ -122,6 +136,8 @@ export function LocalView({ node, nodes, reference = plainReference, actions }: 
         ) : null}
       </section>
 
+      <LeftOut records={leftOutOn(node, leftOut)} />
+
       {/* Supplementary: not part of what an acceptance binds to, and drawn apart from it. */}
       {node.parents.length > 0 || actions ? (
         <aside className="local__context" aria-label="Supplementary navigation">
@@ -187,6 +203,24 @@ function Listed({
         ))}
       </ul>
     </div>
+  )
+}
+
+/**
+ * The records the filters of the policy leave out on a node, or of a hold in
+ * force on it: not contract content, and drawn apart from it.
+ */
+function LeftOut({ records }: { records: readonly LeftOutRecord[] }) {
+  if (records.length === 0) return null
+  return (
+    <section className="local__left-out" aria-label="Records left out by the policy">
+      <p>{leftOutCount(records.length)}</p>
+      <ul>
+        {records.map((record) => (
+          <li key={`${record.id} ${record.node ?? record.hold ?? ''}`}>{neutralize(leftOutEntry(record))}</li>
+        ))}
+      </ul>
+    </section>
   )
 }
 

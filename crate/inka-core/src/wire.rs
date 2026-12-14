@@ -25,7 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::argument::{Argument, Rejected, load_argument, load_argument_with};
 use crate::counting::Reviewing;
-use crate::eval::{BlameReason, Evaluation};
+use crate::eval::{BlameReason, Evaluation, LeftOutRecord};
 use crate::graph::Side;
 use crate::hash::{StoredEntry, StoredView, ViewHash};
 use crate::identity::{Device, Issuers};
@@ -95,6 +95,12 @@ pub struct Snapshot {
     /// `inka eval` fails for them, and no target in the queue shows them, so
     /// a review is told of them here.
     pub failing_holds: Vec<FailingHold>,
+    /// Every record the filters of the policy leave out, as `inka eval`
+    /// lists them (`policy-language.md` → Filters): the page shows how
+    /// many beside the count of the argument, and each node lists in its
+    /// panel those left out on it or of a hold in force on it. Empty
+    /// without a policy.
+    pub left_out: Vec<LeftOutRecord>,
     /// Suspicions raised while loading; the argument stands despite them.
     pub warnings: Vec<Finding>,
     /// The phases the `until:` of a defeater written from a review may
@@ -1250,6 +1256,7 @@ pub(crate) fn snapshot(
             })
             .collect(),
         failing_holds: failing_holds(view, evaluation, reviewed, targets),
+        left_out: evaluation.left_out.clone(),
         warnings: warning_findings(source_map, warnings),
         deadlines: Deadlines::of(&argument.manifest.phases),
         project: None,

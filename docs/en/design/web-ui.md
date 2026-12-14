@@ -89,6 +89,12 @@ The local view is the unit both surfaces present a node in. It is what an accept
   that is now in force here, says which node it was placed on. A hold the `hold` rules of the node leave out is
   shown too, marked as `inka eval` marks it, and is not counted among the holds that keep a judgement waiting;
   a hold whose releases do not meet a `release` rule says which rule. Holds are not contract content.
+- The records the filters of the policy leave out on the node, and the releases left out of a hold in force on
+  it, are listed after the contract content and apart from it, under `records left out by the policy: N`, each
+  in the words of `inka eval --verbose` (`cli.md`, Records left out by the policy): `` accept by ? bob in inka
+  review on cell: left out by the rule `accept fiat *` of the policy: not frontend(browser), signed ``. Nothing
+  is shown when there is none. A release left out of a hold that fails the overall result, which is in force on
+  no node, is said under that hold where the page lists it.
 - A node the reviewer accepted in an earlier version shows what has changed since the text they accepted.
 - Everything that enters the view hash is on screen without a hover, a click or a scroll inside a nested box:
   no contract content is reachable only through an interaction. The one exception is the exact spacing of a
@@ -124,7 +130,10 @@ The local view is the unit both surfaces present a node in. It is what an accept
   colour repeats it and never carries it alone. A node that fails on several causes of its own names every state
   that applies, in the order On hold, Changed since accepted, Not established; a defeater that stands is named
   so first.
-- The count `inka eval` prints — established nodes out of all nodes — is always visible.
+- The count `inka eval` prints — established nodes out of all nodes — is always visible. Beside it, where the
+  page says that the argument does not pass for a hold, it says how many records the filters of the policy
+  leave out, as `inka eval` counts them: `established 4/5 · records left out by the policy: 2`. Nothing is
+  said when there is none.
 - The review queue's states (not accepted, changed since accepted, accepted by others, on hold, blocked) are the
   same validity function read from the reviewer's side, so a node's status and its place in the queue never
   disagree.

@@ -64,6 +64,10 @@ pub enum Command {
         /// names one.
         #[arg(long, value_name = "COMMIT", value_parser = clap::builder::NonEmptyStringValueParser::new())]
         since: Option<String>,
+        /// List each record the filters of the policy leave out, with the
+        /// rule and the filters it does not pass, instead of only how many.
+        #[arg(long, conflicts_with = "signed_by")]
+        verbose: bool,
         /// Evaluate nothing: list the records signed by the key with this
         /// fingerprint (`SHA256:…`, the `key_id` of a record), each with the
         /// commit that added it.
@@ -105,6 +109,10 @@ pub enum Command {
         /// What remains to review stays that of the whole argument.
         #[arg(long = "tag", value_name = "TAG", conflicts_with_all = ["target", "decision", "on", "to", "comment"], value_parser = clap::builder::NonEmptyStringValueParser::new())]
         tags: Vec<String>,
+        /// List each record the filters of the policy leave out, with the
+        /// rule and the filters it does not pass, instead of only how many.
+        #[arg(long, conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"])]
+        verbose: bool,
         #[command(flatten)]
         decision: ReviewFlags,
     },

@@ -316,7 +316,8 @@ impl<'a> HoldRules<'a> {
 /// A rule whose filters leave a record out of what counts under it: a
 /// `hold` rule a hold does not pass, or an `accept`, `resolved` or
 /// `release` rule an acceptance or a release does not.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[cfg_attr(test, derive(ts_rs::TS))]
 pub struct LeftOut {
     /// The heading of the rule in canonical form.
     pub rule: String,
