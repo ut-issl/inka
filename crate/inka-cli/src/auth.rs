@@ -2041,6 +2041,7 @@ mod tests {
         let outcome = stop(
             Some(dir.path()),
             &StopRequest {
+                provider: Provider::GitHub,
                 fingerprint: None,
                 yes: false,
                 endpoints: &endpoints,
