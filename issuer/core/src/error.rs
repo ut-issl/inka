@@ -36,6 +36,10 @@ pub enum Error {
     /// The certified key was stopped by its owner.
     #[error("the key was stopped, and is certified no more")]
     KeyStopped,
+    /// No key of the fingerprint asked for was certified for the account
+    /// that logged in. Whether it was for another account is not said.
+    #[error("no key of that fingerprint was certified for the account that logged in")]
+    UnknownKey,
     /// The provider did not confirm a login with the token.
     #[error("the provider did not confirm a login with the access token")]
     LoginRefused,
@@ -76,7 +80,7 @@ impl Error {
             | Error::Certificate(_) => 400,
             Error::LoginRefused => 401,
             Error::LoginExpired | Error::KeyStopped => 403,
-            Error::NotFound => 404,
+            Error::NotFound | Error::UnknownKey => 404,
             Error::MethodNotAllowed => 405,
             Error::TooLarge => 413,
             Error::ReviewerName(_) => 422,
@@ -96,6 +100,7 @@ impl Error {
             Error::Certificate(_) => "certificate",
             Error::LoginExpired => "login_expired",
             Error::KeyStopped => "key_stopped",
+            Error::UnknownKey => "unknown_key",
             Error::LoginRefused => "login_refused",
             Error::ReviewerName(_) => "reviewer_name",
             Error::Provider(_) => "provider",

@@ -7,7 +7,8 @@
 //! - `challenges`: the challenges handed out and not used yet, with when
 //!   they expire. One is deleted when it is used, and every expired one the
 //!   next time a challenge is handed out.
-//! - `log`: the public log ([`LogRow`]).
+//! - `log`: the public log ([`LogRow`]): the certificates issued, and the
+//!   keys stopped.
 //! - `accounts`: per key fingerprint, the transformed account numbers
 //!   ([`crate::AccountKey`]) the key was certified for.
 
@@ -39,11 +40,15 @@ pub trait Store {
     /// The last row of the log.
     async fn last_row(&self) -> Result<Option<LogRow>, StoreError>;
 
-    /// Appends `row` to the log and stores `account`, the transformed
-    /// account number, for its key, in one transaction, when `row` follows
-    /// the last row of the log. Says whether it did: `false` when another
-    /// row came in first.
+    /// Appends `row`, a certificate's, to the log and stores `account`, the
+    /// transformed account number, for its key, in one transaction, when
+    /// `row` follows the last row of the log. Says whether it did: `false`
+    /// when another row came in first.
     async fn append(&self, row: &LogRow, account: &str) -> Result<bool, StoreError>;
+
+    /// Appends `row`, a stop's, to the log when it follows the last row of
+    /// the log. Says whether it did: `false` when another row came in first.
+    async fn append_stop(&self, row: &LogRow) -> Result<bool, StoreError>;
 
     /// Up to `limit` rows after the sequence number `after`, in order.
     async fn rows_after(&self, after: u64, limit: u32) -> Result<Vec<LogRow>, StoreError>;
@@ -51,19 +56,18 @@ pub trait Store {
     /// The row of the certificate of the hash `hash`.
     async fn row_of_certificate(&self, hash: &str) -> Result<Option<LogRow>, StoreError>;
 
-    /// The rows of the key of the fingerprint `fingerprint`, in order.
+    /// The rows of the key of the fingerprint `fingerprint`, in order: its
+    /// certificates, and its stop when it was stopped.
     async fn rows_of_key(&self, fingerprint: &str) -> Result<Vec<LogRow>, StoreError>;
 
+    /// The fingerprints of the keys certified for `account`, the transformed
+    /// account number, in the order of the fingerprints.
+    async fn keys_of_account(&self, account: &str) -> Result<Vec<String>, StoreError>;
+
     /// Whether the owner of the key of the fingerprint `fingerprint` stopped
-    /// it, so that the issuer certifies it no more.
-    ///
-    /// Keys cannot be stopped yet (#441): until they can, no key is stopped.
-    /// It is a method of the store so that stopping a key, when it comes,
-    /// is a table and its statement here, and `POST /renew` already asks.
-    async fn key_stopped(&self, fingerprint: &str) -> Result<bool, StoreError> {
-        let _ = fingerprint;
-        Ok(false)
-    }
+    /// it, so that the issuer certifies it no more: whether the log has a
+    /// stop of it.
+    async fn key_stopped(&self, fingerprint: &str) -> Result<bool, StoreError>;
 }
 
 /// The SQL of each [`Store`] step, for SQLite (D1). Parameters are numbered
@@ -80,14 +84,15 @@ pub mod sql {
     pub const TAKE_CHALLENGE: &str = "DELETE FROM challenges WHERE value = ?1 AND expires_at > ?2";
 
     /// The last row of the log.
-    pub const LAST_ROW: &str = "SELECT seq, certificate_hash, key_fingerprint, date, previous_hash \
-                                FROM log ORDER BY seq DESC LIMIT 1";
+    pub const LAST_ROW: &str = "SELECT seq, kind, certificate_hash, key_fingerprint, date, \
+                                previous_hash FROM log ORDER BY seq DESC LIMIT 1";
 
-    /// Appends the row `?1`–`?5` (`seq`, `certificate_hash`, `key_fingerprint`, `date`, `previous_hash`) when it
-    /// follows the last row; no row changed means another came in first.
-    pub const APPEND_ROW: &str = "INSERT INTO log (seq, certificate_hash, key_fingerprint, date, \
-                                  previous_hash) \
-                                  SELECT ?1, ?2, ?3, ?4, ?5 \
+    /// Appends the row `?1`–`?6` (`seq`, `kind`, `certificate_hash`, `key_fingerprint`, `date`,
+    /// `previous_hash`) when it follows the last row; no row changed means another came in
+    /// first.
+    pub const APPEND_ROW: &str = "INSERT INTO log (seq, kind, certificate_hash, key_fingerprint, \
+                                  date, previous_hash) \
+                                  SELECT ?1, ?2, ?3, ?4, ?5, ?6 \
                                   WHERE (SELECT COALESCE(MAX(seq), 0) FROM log) = ?1 - 1";
 
     /// Stores the transformed account `?2` for the key `?1`, when the row
@@ -100,15 +105,26 @@ pub mod sql {
                                    AND certificate_hash = ?4)";
 
     /// Up to `?2` rows after the sequence number `?1`.
-    pub const ROWS_AFTER: &str = "SELECT seq, certificate_hash, key_fingerprint, date, \
+    pub const ROWS_AFTER: &str = "SELECT seq, kind, certificate_hash, key_fingerprint, date, \
                                   previous_hash FROM log WHERE seq > ?1 ORDER BY seq LIMIT ?2";
 
     /// The row of the certificate hash `?1`.
-    pub const ROW_OF_CERTIFICATE: &str = "SELECT seq, certificate_hash, key_fingerprint, date, \
-                                          previous_hash FROM log WHERE certificate_hash = ?1";
+    pub const ROW_OF_CERTIFICATE: &str = "SELECT seq, kind, certificate_hash, key_fingerprint, \
+                                          date, previous_hash FROM log \
+                                          WHERE certificate_hash = ?1";
 
     /// The rows of the key fingerprint `?1`.
-    pub const ROWS_OF_KEY: &str = "SELECT seq, certificate_hash, key_fingerprint, date, \
+    pub const ROWS_OF_KEY: &str = "SELECT seq, kind, certificate_hash, key_fingerprint, date, \
                                    previous_hash FROM log WHERE key_fingerprint = ?1 \
                                    ORDER BY seq LIMIT 1000";
+
+    /// The fingerprints of the keys certified for the transformed account
+    /// `?1`.
+    pub const KEYS_OF_ACCOUNT: &str = "SELECT key_fingerprint FROM accounts WHERE account = ?1 \
+                                       ORDER BY key_fingerprint LIMIT 1000";
+
+    /// One row, `stopped` = 1, when the key fingerprint `?1` was stopped; none when
+    /// it was not.
+    pub const KEY_STOPPED: &str = "SELECT 1 AS stopped FROM log WHERE key_fingerprint = ?1 \
+                                   AND kind = 'stop' LIMIT 1";
 }

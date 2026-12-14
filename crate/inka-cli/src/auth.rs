@@ -7,15 +7,24 @@
 //! is written there and nowhere else. The login is GitHub's device flow with
 //! the client id of inka's login app, which is public: the user enters a
 //! code on GitHub's page, and the binary holds no secret. The access token
-//! GitHub gives is used for one request to the issuer and dropped; the
-//! refresh token is never kept. The issuer (`docs/en/design/issuer.md`)
-//! answers with the certificate, written to `device_ed25519-cert.pub`.
+//! GitHub gives is used for the requests of the command to the issuer and
+//! dropped; the refresh token is never kept. The issuer
+//! (`docs/en/design/issuer.md`) answers with the certificate, written to
+//! `device_ed25519-cert.pub`. When it answers that the key was stopped, the
+//! key and its certificate are removed, and a new key is made and certified
+//! under the same login.
 //!
 //! A certificate is renewed at `POST /renew` with a signature by the device
 //! key alone ([`renew_if_due`]), when a session that records starts and
 //! fewer than [`RENEW_WITHIN_SECONDS`] of it are left.
+//!
+//! `inka auth --stop` ([`stop`]) logs in the same way and stops a key
+//! certified for the account, so that the issuer certifies it no more: the
+//! key of a device that was lost, or of this one. The access token is then
+//! held for the two requests of the command, listing the keys and stopping
+//! one, and dropped; it is never written.
 
-use std::io::{self, Write};
+use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -281,6 +290,36 @@ struct Issued {
     certificate: String,
 }
 
+/// Why the issuer gave no certificate.
+#[derive(Debug)]
+enum NoCertificate {
+    /// The key was stopped by the owner of its account.
+    KeyStopped,
+    /// Anything else, as said.
+    Other(String),
+}
+
+impl NoCertificate {
+    fn message(self) -> String {
+        match self {
+            NoCertificate::KeyStopped => {
+                "the issuer gave no certificate: the key was stopped".to_owned()
+            }
+            NoCertificate::Other(message) => message,
+        }
+    }
+}
+
+/// Clears the access token in the request `body` from memory.
+fn clear_token(body: &mut serde_json::Value) {
+    if let Some(serde_json::Value::String(token)) = body
+        .get_mut("login")
+        .and_then(|login| login.get_mut("access_token"))
+    {
+        token.zeroize();
+    }
+}
+
 /// The sshsig blob `sig`, in base64 on one line, as the issuer reads it.
 fn blob(sig: &ssh_key::SshSig) -> Result<String, String> {
     sig.encode_vec()
@@ -385,13 +424,23 @@ fn authenticate(
 
     std::fs::create_dir_all(dir)
         .map_err(|error| format!("{} cannot be created: {error}", dir.display()))?;
-    let key = device_key(dir, err)?;
+    let mut key = device_key(dir, err)?;
 
     let client = Client::new(AUTH_TIMEOUT);
     let line = {
         let token = github_login(&client, request.endpoints, err)?;
-        certificate(&client, request.endpoints, &key, &token, display_name)?
-        // The token is cleared from memory here, used once.
+        match certificate(&client, request.endpoints, &key, &token, display_name) {
+            Ok(line) => line,
+            // A stopped key is certified no more: it gives way to a new
+            // one, certified under the same login.
+            Err(NoCertificate::KeyStopped) => {
+                key = replace_stopped_key(dir, &key, err)?;
+                certificate(&client, request.endpoints, &key, &token, display_name)
+                    .map_err(NoCertificate::message)?
+            }
+            Err(NoCertificate::Other(message)) => return Err(message),
+        }
+        // The token is cleared from memory here.
     };
     let certificate = Certificate::from_openssh(line.trim())
         .map_err(|error| format!("the issuer's certificate cannot be read: {error}"))?;
@@ -416,6 +465,40 @@ fn authenticate(
         }
     }
     Ok(device)
+}
+
+/// Removes the stopped key `old` and its certificate from `dir`, says so on
+/// `err`, and makes a new key in its place.
+fn replace_stopped_key(
+    dir: &Path,
+    old: &PrivateKey,
+    err: &mut impl Write,
+) -> Result<PrivateKey, String> {
+    let fingerprint = old.fingerprint(ssh_key::HashAlg::Sha256);
+    {
+        let _lock = lock(dir)?;
+        remove_device(dir)?;
+    }
+    let _ = writeln!(
+        err,
+        "inka auth: the key {fingerprint} on this device was stopped; it is removed with its \
+         certificate"
+    );
+    device_key(dir, err)
+}
+
+/// Removes the device key and its certificate from `dir`, either of which
+/// may be missing. The caller holds the [`lock`].
+fn remove_device(dir: &Path) -> Result<(), String> {
+    for name in [CERTIFICATE_FILE, KEY_FILE] {
+        let path = dir.join(name);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(format!("{} cannot be removed: {error}", path.display())),
+        }
+    }
+    Ok(())
 }
 
 /// The display name remembered in `dir`, when there is one.
@@ -706,8 +789,11 @@ fn certificate(
     key: &PrivateKey,
     token: &str,
     display_name: Option<&str>,
-) -> Result<String, String> {
-    let refused = |failure: Failure| format!("the issuer gave no certificate: {failure}");
+) -> Result<String, NoCertificate> {
+    let refused = |failure: Failure| match failure {
+        Failure::Refused { code, .. } if code == "key_stopped" => NoCertificate::KeyStopped,
+        other => NoCertificate::Other(format!("the issuer gave no certificate: {other}")),
+    };
     let challenge = client.challenge(endpoints).map_err(refused)?;
     let sig = key
         .sign(
@@ -715,15 +801,14 @@ fn certificate(
             ssh_key::HashAlg::Sha512,
             challenge.as_bytes(),
         )
-        .map_err(|error| format!("the device key cannot sign: {error}"))?;
-    let public_key = key
-        .public_key()
-        .to_openssh()
-        .map_err(|error| format!("the device key cannot be written: {error}"))?;
+        .map_err(|error| NoCertificate::Other(format!("the device key cannot sign: {error}")))?;
+    let public_key = key.public_key().to_openssh().map_err(|error| {
+        NoCertificate::Other(format!("the device key cannot be written: {error}"))
+    })?;
     let mut body = serde_json::json!({
         "public_key": public_key,
         "challenge": challenge,
-        "signature": blob(&sig)?,
+        "signature": blob(&sig).map_err(NoCertificate::Other)?,
         "login": {"provider": "github", "access_token": token},
     });
     if let Some(display_name) = display_name {
@@ -731,13 +816,308 @@ fn certificate(
     }
     let issued: Result<Issued, Failure> = client.issuer(endpoints, "/certificate", &body);
     // The body holds the token: it is cleared before anything else.
-    if let Some(serde_json::Value::String(token)) = body
-        .get_mut("login")
-        .and_then(|login| login.get_mut("access_token"))
-    {
-        token.zeroize();
-    }
+    clear_token(&mut body);
     Ok(issued.map_err(refused)?.certificate)
+}
+
+/// Where `inka auth --stop` asks its questions and reads the answers.
+pub trait Prompt {
+    /// Whether questions can be asked: the input is a terminal.
+    fn interactive(&self) -> bool;
+
+    /// Asks `question` and reads one line of answer, without its line end;
+    /// `None` at the end of the input.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of writing the question or reading the answer.
+    fn ask(&mut self, question: &str) -> io::Result<Option<String>>;
+}
+
+/// The terminal of the process: questions on standard error, answers from
+/// standard input.
+pub struct Terminal;
+
+impl Prompt for Terminal {
+    fn interactive(&self) -> bool {
+        io::stdin().is_terminal()
+    }
+
+    fn ask(&mut self, question: &str) -> io::Result<Option<String>> {
+        let mut err = io::stderr();
+        write!(err, "{question}")?;
+        err.flush()?;
+        let mut line = String::new();
+        if io::stdin().lock().read_line(&mut line)? == 0 {
+            return Ok(None);
+        }
+        Ok(Some(line.trim_end_matches(['\r', '\n']).to_owned()))
+    }
+}
+
+/// What `inka auth --stop` was asked.
+#[derive(Debug, Clone)]
+pub struct StopRequest<'a> {
+    /// The fingerprint given to `--stop`, or `None` to choose from the list.
+    pub fingerprint: Option<&'a str>,
+    /// `--yes`: stop without asking to confirm.
+    pub yes: bool,
+    /// Where the issuer and GitHub are.
+    pub endpoints: &'a Endpoints,
+}
+
+/// A key certified for the account, as the issuer lists it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+struct CertifiedKey {
+    key_fingerprint: String,
+    first_certified: String,
+    last_certified: String,
+    stopped: Option<String>,
+}
+
+/// The issuer's answer to `POST /keys`.
+#[derive(Deserialize)]
+struct Keys {
+    keys: Vec<CertifiedKey>,
+}
+
+/// The issuer's answer to `POST /stop`.
+#[derive(Deserialize)]
+struct Stopped {
+    row: StopRow,
+}
+
+/// The row of the public log that stopped the key.
+#[derive(Deserialize)]
+struct StopRow {
+    seq: u64,
+    date: String,
+}
+
+/// Whether `text` is an OpenSSH SHA-256 fingerprint: `SHA256:` and 43
+/// characters of base64 without padding.
+fn is_fingerprint(text: &str) -> bool {
+    text.strip_prefix("SHA256:").is_some_and(|digest| {
+        digest.len() == 43
+            && digest
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/')
+    })
+}
+
+/// Runs `inka auth --stop` in the configuration directory `dir`: logs in
+/// with GitHub, and stops the key `request` names, or the one chosen from
+/// the keys of the account, once it is confirmed on `prompt`. The list and
+/// what was stopped go to `out`; the code to enter, the questions and what
+/// was removed, to `err`.
+///
+/// A key stopped is certified no more, and that cannot be undone. When it is
+/// the key of this device, the key and its certificate are removed from
+/// `dir`, so that the device signs nothing until `inka auth` makes a new
+/// key.
+///
+/// # Errors
+///
+/// Returns an I/O error only when `out` or `err` cannot be written; every
+/// other failure is said on `err`, and the outcome is [`Outcome::Failed`].
+pub fn stop(
+    dir: Option<&Path>,
+    request: &StopRequest<'_>,
+    prompt: &mut impl Prompt,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> io::Result<Outcome> {
+    match stop_key(dir, request, prompt, out, err) {
+        Ok(()) => Ok(Outcome::Ok),
+        Err(message) => {
+            writeln!(err, "error: {message}")?;
+            Ok(Outcome::Failed)
+        }
+    }
+}
+
+fn stop_key(
+    dir: Option<&Path>,
+    request: &StopRequest<'_>,
+    prompt: &mut impl Prompt,
+    out: &mut impl Write,
+    err: &mut impl Write,
+) -> Result<(), String> {
+    let written = |error: io::Error| format!("the output cannot be written: {error}");
+    if let Some(fingerprint) = request.fingerprint
+        && !is_fingerprint(fingerprint)
+    {
+        return Err(format!(
+            "`{fingerprint}` is not a key fingerprint: `SHA256:` and 43 characters of base64, as \
+             `inka auth --stop` lists them"
+        ));
+    }
+    // Nothing is asked of GitHub or the issuer that could not be finished.
+    if !prompt.interactive() {
+        if request.fingerprint.is_none() {
+            return Err(
+                "--stop without a fingerprint asks which key to stop, and the input is not a \
+                 terminal; give the fingerprint, as `--stop SHA256:…`, with --yes"
+                    .to_owned(),
+            );
+        }
+        if !request.yes {
+            return Err(
+                "stopping a key asks to confirm it, and the input is not a terminal; add --yes"
+                    .to_owned(),
+            );
+        }
+    }
+    let this_device = dir.and_then(device_fingerprint);
+
+    let client = Client::new(AUTH_TIMEOUT);
+    let token = github_login(&client, request.endpoints, err)?;
+    let issuer = |failure: Failure| format!("the issuer: {failure}");
+    let fingerprint = if let Some(fingerprint) = request.fingerprint {
+        fingerprint.to_owned()
+    } else {
+        let mut body = serde_json::json!({
+            "login": {"provider": "github", "access_token": token.as_str()},
+        });
+        let listed: Result<Keys, Failure> = client.issuer(request.endpoints, "/keys", &body);
+        clear_token(&mut body);
+        let keys = listed.map_err(issuer)?.keys;
+        let Some(chosen) = choose(&keys, this_device.as_deref(), prompt, out)? else {
+            return writeln!(out, "nothing was stopped").map_err(written);
+        };
+        chosen
+    };
+    if !request.yes && !confirmed(&fingerprint, this_device.as_deref(), prompt)? {
+        return writeln!(out, "nothing was stopped").map_err(written);
+    }
+
+    let mut body = serde_json::json!({
+        "login": {"provider": "github", "access_token": token.as_str()},
+        "key_fingerprint": fingerprint,
+    });
+    let stopped: Result<Stopped, Failure> = client.issuer(request.endpoints, "/stop", &body);
+    clear_token(&mut body);
+    drop(token);
+    let stopped = stopped.map_err(|failure| match failure {
+        Failure::Refused { code, .. } if code == "unknown_key" => format!(
+            "no key {fingerprint} was certified for the account you logged in with; \
+             `inka auth --stop` lists those that were"
+        ),
+        other => issuer(other),
+    })?;
+    writeln!(
+        out,
+        "stopped the key {fingerprint} on {}: the issuer certifies it no more, and its stop is \
+         row {} of the public log",
+        stopped.row.date, stopped.row.seq
+    )
+    .map_err(written)?;
+
+    if let (Some(dir), Some(this)) = (dir, this_device.as_deref())
+        && this == fingerprint
+    {
+        {
+            let _lock = lock(dir)?;
+            remove_device(dir)?;
+        }
+        writeln!(
+            err,
+            "inka auth: the key of this device and its certificate are removed; it signs nothing \
+             until `inka auth` makes a new key"
+        )
+        .map_err(written)?;
+    }
+    Ok(())
+}
+
+/// The fingerprint of the device key in `dir`, when there is one that reads.
+fn device_fingerprint(dir: &Path) -> Option<String> {
+    let text = Zeroizing::new(std::fs::read_to_string(dir.join(KEY_FILE)).ok()?);
+    let key = PrivateKey::from_openssh(text.as_str()).ok()?;
+    Some(key.fingerprint(ssh_key::HashAlg::Sha256).to_string())
+}
+
+/// Lists `keys` on `out`, numbered, and asks on `prompt` which to stop: one
+/// not stopped yet. `None` when there is none, or none is chosen.
+fn choose(
+    keys: &[CertifiedKey],
+    this_device: Option<&str>,
+    prompt: &mut impl Prompt,
+    out: &mut impl Write,
+) -> Result<Option<String>, String> {
+    let written = |error: io::Error| format!("the output cannot be written: {error}");
+    if keys.is_empty() {
+        writeln!(out, "no key is certified for this account").map_err(written)?;
+        return Ok(None);
+    }
+    writeln!(out, "the keys certified for this account:").map_err(written)?;
+    for (index, key) in keys.iter().enumerate() {
+        let mut line = format!(
+            "  {}. {}  certified {} to {}",
+            index + 1,
+            key.key_fingerprint,
+            key.first_certified,
+            key.last_certified
+        );
+        if this_device == Some(key.key_fingerprint.as_str()) {
+            line.push_str(", this device");
+        }
+        if let Some(stopped) = &key.stopped {
+            line = format!("{line}, stopped {stopped}");
+        }
+        writeln!(out, "{line}").map_err(written)?;
+    }
+    out.flush().map_err(written)?;
+    if keys.iter().all(|key| key.stopped.is_some()) {
+        writeln!(out, "every key of this account is stopped already").map_err(written)?;
+        return Ok(None);
+    }
+    loop {
+        let answer = prompt
+            .ask("the number of the key to stop (nothing to stop none): ")
+            .map_err(|error| format!("the answer cannot be read: {error}"))?;
+        let Some(answer) = answer else {
+            return Ok(None);
+        };
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Ok(None);
+        }
+        let chosen = answer
+            .parse::<usize>()
+            .ok()
+            .and_then(|number| number.checked_sub(1))
+            .and_then(|index| keys.get(index));
+        match chosen {
+            Some(key) if key.stopped.is_none() => return Ok(Some(key.key_fingerprint.clone())),
+            Some(_) => {
+                writeln!(out, "that key is stopped already").map_err(written)?;
+            }
+            None => {
+                writeln!(out, "give a number from 1 to {}", keys.len()).map_err(written)?;
+            }
+        }
+    }
+}
+
+/// Asks on `prompt` to confirm the stop of `fingerprint`: `y` stops it.
+fn confirmed(
+    fingerprint: &str,
+    this_device: Option<&str>,
+    prompt: &mut impl Prompt,
+) -> Result<bool, String> {
+    let which = if this_device == Some(fingerprint) {
+        "the key of this device"
+    } else {
+        "the key"
+    };
+    let answer = prompt
+        .ask(&format!(
+            "stop {which} {fingerprint}? It is certified no more, and this cannot be undone. \
+             Type y to stop it: "
+        ))
+        .map_err(|error| format!("the answer cannot be read: {error}"))?;
+    Ok(answer.is_some_and(|answer| answer.trim().eq_ignore_ascii_case("y")))
 }
 
 /// What became of a renewal.
@@ -753,6 +1133,8 @@ enum Renewal {
     /// Another inka replaced the certificate meanwhile: the one on the
     /// device is read again.
     Superseded,
+    /// The owner of the account stopped the key: it signs no more.
+    KeyStopped,
     /// It failed, as said.
     Failed(String),
 }
@@ -815,6 +1197,11 @@ pub fn renew_if_due(
             found
         }
         Renewal::Superseded => device::find(dir, Issuers::shipped(), clock()),
+        // The certificate is still valid offline, but what the key signs
+        // now would fail the online check of a shared branch: it is not used.
+        Renewal::KeyStopped => Found::Unusable(
+            "its key was stopped by the owner of the account, and is certified no more".to_owned(),
+        ),
         Renewal::Failed(why) => {
             // The certificate is used only if it is still valid after the
             // wait; otherwise the session says why, as for any expired one.
@@ -850,6 +1237,7 @@ fn renew(dir: &Path, device: &Device, endpoints: &Endpoints, now: u64) -> Renewa
     let client = Client::new(RENEWAL_TIMEOUT);
     let refused = |failure: Failure| match failure {
         Failure::Refused { code, .. } if code == "login_expired" => Renewal::LoginTooOld,
+        Failure::Refused { code, .. } if code == "key_stopped" => Renewal::KeyStopped,
         other => Renewal::Failed(format!("the issuer: {other}")),
     };
     let challenge = match client.challenge(endpoints) {
@@ -1093,6 +1481,152 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    /// Answers given in turn, with the questions asked kept.
+    struct Scripted {
+        answers: std::collections::VecDeque<&'static str>,
+        asked: Vec<String>,
+        interactive: bool,
+    }
+
+    impl Scripted {
+        fn new(answers: &[&'static str]) -> Self {
+            Self {
+                answers: answers.iter().copied().collect(),
+                asked: Vec::new(),
+                interactive: true,
+            }
+        }
+    }
+
+    impl Prompt for Scripted {
+        fn interactive(&self) -> bool {
+            self.interactive
+        }
+
+        fn ask(&mut self, question: &str) -> io::Result<Option<String>> {
+            self.asked.push(question.to_owned());
+            Ok(self.answers.pop_front().map(str::to_owned))
+        }
+    }
+
+    const ONE: &str = "SHA256:111111111111111111111111111111111111111111a";
+    const TWO: &str = "SHA256:222222222222222222222222222222222222222222b";
+    const THREE: &str = "SHA256:333333333333333333333333333333333333333333c";
+
+    fn keys() -> Vec<CertifiedKey> {
+        let key = |fingerprint: &str, stopped: Option<&str>| CertifiedKey {
+            key_fingerprint: fingerprint.to_owned(),
+            first_certified: "2026-11-01".to_owned(),
+            last_certified: "2026-12-01".to_owned(),
+            stopped: stopped.map(str::to_owned),
+        };
+        vec![
+            key(ONE, None),
+            key(TWO, Some("2026-12-02")),
+            key(THREE, None),
+        ]
+    }
+
+    #[test]
+    fn the_keys_are_listed_and_one_not_stopped_is_chosen_by_its_number() {
+        let mut prompt = Scripted::new(&["7", "2", "x", " 3 "]);
+        let mut out = Vec::new();
+        let chosen = choose(&keys(), Some(THREE), &mut prompt, &mut out).expect("chosen");
+        assert_eq!(chosen.as_deref(), Some(THREE));
+        assert_eq!(
+            String::from_utf8(out).expect("UTF-8"),
+            format!(
+                "the keys certified for this account:\n\
+                 \x20 1. {ONE}  certified 2026-11-01 to 2026-12-01\n\
+                 \x20 2. {TWO}  certified 2026-11-01 to 2026-12-01, stopped 2026-12-02\n\
+                 \x20 3. {THREE}  certified 2026-11-01 to 2026-12-01, this device\n\
+                 give a number from 1 to 3\n\
+                 that key is stopped already\n\
+                 give a number from 1 to 3\n"
+            )
+        );
+        assert_eq!(prompt.asked.len(), 4);
+    }
+
+    #[test]
+    fn nothing_is_chosen_for_an_empty_answer_the_end_of_input_or_no_key_left() {
+        for answers in [&[""][..], &[][..]] {
+            let mut prompt = Scripted::new(answers);
+            let chosen = choose(&keys(), None, &mut prompt, &mut Vec::new()).expect("asked");
+            assert_eq!(chosen, None);
+        }
+        let mut prompt = Scripted::new(&["1"]);
+        let mut out = Vec::new();
+        let none = choose(&[], None, &mut prompt, &mut out).expect("nothing to choose");
+        assert_eq!(none, None);
+        assert_eq!(out, b"no key is certified for this account\n");
+        let stopped: Vec<_> = keys().into_iter().skip(1).take(1).collect();
+        let mut out = Vec::new();
+        let none = choose(&stopped, None, &mut prompt, &mut out).expect("nothing to choose");
+        assert_eq!(none, None);
+        assert!(
+            String::from_utf8(out)
+                .expect("UTF-8")
+                .ends_with("every key of this account is stopped already\n")
+        );
+        assert_eq!(prompt.asked.len(), 0);
+    }
+
+    #[test]
+    fn only_y_confirms_a_stop_and_the_question_names_this_device() {
+        for (answer, stops) in [("y", true), ("Y", true), ("yes", false), ("", false)] {
+            let mut prompt = Scripted::new(&[answer]);
+            assert_eq!(
+                confirmed(ONE, Some(ONE), &mut prompt).expect("asked"),
+                stops,
+                "{answer:?}"
+            );
+            assert_eq!(
+                prompt.asked,
+                [format!(
+                    "stop the key of this device {ONE}? It is certified no more, and this cannot \
+                     be undone. Type y to stop it: "
+                )]
+            );
+        }
+        let mut prompt = Scripted::new(&[]);
+        assert!(!confirmed(ONE, None, &mut prompt).expect("asked"));
+        assert!(prompt.asked[0].starts_with(&format!("stop the key {ONE}?")));
+    }
+
+    #[test]
+    fn without_a_terminal_a_stop_needs_the_fingerprint_and_yes_and_asks_nothing() {
+        let endpoints = Endpoints {
+            issuer: "http://127.0.0.1:1".to_owned(),
+            github: "http://127.0.0.1:1".to_owned(),
+        };
+        for (fingerprint, yes, said) in [
+            (None, true, "--stop without a fingerprint"),
+            (Some(ONE), false, "add --yes"),
+            (Some("SHA256:short"), true, "is not a key fingerprint"),
+        ] {
+            let mut prompt = Scripted::new(&[]);
+            prompt.interactive = false;
+            let mut err = Vec::new();
+            let outcome = stop(
+                None,
+                &StopRequest {
+                    fingerprint,
+                    yes,
+                    endpoints: &endpoints,
+                },
+                &mut prompt,
+                &mut Vec::new(),
+                &mut err,
+            )
+            .expect("written");
+            assert!(matches!(outcome, Outcome::Failed));
+            let err = String::from_utf8(err).expect("UTF-8");
+            assert!(err.contains(said), "{err}");
+            assert_eq!(prompt.asked.len(), 0);
+        }
     }
 
     #[test]

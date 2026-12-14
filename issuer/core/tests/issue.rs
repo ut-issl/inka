@@ -450,7 +450,7 @@ fn every_certificate_is_logged_in_a_chain_that_shows_a_rewrite() {
     assert_eq!(rows[0].previous_hash, GENESIS);
     assert!(chained(None, &rows));
     for (row, line) in rows.iter().zip(&lines) {
-        assert_eq!(Some(row.certificate_hash.clone()), certificate::hash(line));
+        assert_eq!(row.certificate_hash.clone(), certificate::hash(line));
     }
     assert_eq!(
         rows.iter().map(|row| row.date.as_str()).collect::<Vec<_>>(),
@@ -561,7 +561,7 @@ fn the_store_holds_the_log_and_the_transformed_account_and_nothing_else() {
     // Both challenges were used, so none is left.
     assert_eq!(store.table("challenges").len(), 0);
 
-    // The log: the sequence number, the certificate hash, the fingerprint,
+    // The log: the sequence number, the kind, the certificate hash, the fingerprint,
     // the day and the previous hash.
     let fingerprint = key.fingerprint(HashAlg::Sha256).to_string();
     let line = certificate::line(&certificate).unwrap();
@@ -571,6 +571,7 @@ fn the_store_holds_the_log_and_the_transformed_account_and_nothing_else() {
         log[0],
         [
             "1".to_owned(),
+            "certificate".to_owned(),
             certificate::hash(&line).unwrap(),
             fingerprint.clone(),
             "2026-12-13".to_owned(),
@@ -855,7 +856,7 @@ fn a_certificate_is_issued_and_logged_at_the_time_after_github_answered() {
     assert_eq!(certificate.valid_after(), after_github - BACKDATE_SECONDS);
     assert_eq!(certificate.valid_before(), after_github + VALIDITY_SECONDS);
     let log = store.table("log");
-    assert_eq!(log[0][3], "2026-12-14");
+    assert_eq!(log[0][4], "2026-12-14");
     // The login is of the day GitHub confirmed it on, as the log's row.
     assert_eq!(
         certificate

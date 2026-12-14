@@ -20,6 +20,29 @@ pub struct Cli {
     pub command: Command,
 }
 
+/// The arguments of `inka auth`.
+#[derive(Debug, clap::Args)]
+pub struct AuthArgs {
+    /// The name shown beside the reviewer name in what this device signs;
+    /// remembered on this device. Without it, the one remembered is used, or
+    /// else the profile name of the GitHub account.
+    #[arg(long, value_name = "NAME", conflicts_with = "stop")]
+    pub display_name: Option<String>,
+    /// Log in and stop a key certified for the account, such as that of a
+    /// lost device, so that the issuer certifies it no more; this cannot be
+    /// undone. Without a fingerprint, the keys of the account are listed to
+    /// choose from. Stopping the key of this device removes it and its
+    /// certificate. Nothing gets a certificate.
+    // Three cases: no --stop, --stop alone, and --stop with a fingerprint.
+    #[allow(clippy::option_option)]
+    #[arg(long, value_name = "FINGERPRINT", num_args = 0..=1)]
+    pub stop: Option<Option<String>>,
+    /// Stop the key without asking to confirm; needed when the input is not
+    /// a terminal.
+    #[arg(long, requires = "stop")]
+    pub yes: bool,
+}
+
 /// A top-level `inka` subcommand.
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -39,14 +62,8 @@ pub enum Command {
     },
     /// Log in with GitHub and receive a certificate for this device's key,
     /// so that `inka review` and `inka serve` write signed records. The key
-    /// is made when the device has none.
-    Auth {
-        /// The name shown beside the reviewer name in what this device
-        /// signs; remembered on this device. Without it, the one remembered
-        /// is used, or else the profile name of the GitHub account.
-        #[arg(long, value_name = "NAME")]
-        display_name: Option<String>,
-    },
+    /// is made when the device has none, or when its key was stopped.
+    Auth(AuthArgs),
     /// Load a project and report every structural problem in its argument.
     Check {
         /// Project directory holding `inka.toml`; defaults to the current

@@ -32,6 +32,8 @@ status; a message names what was wrong, and quotes nothing of the request. No an
 | `POST /challenge` | `{"challenge", "expires_at"}`: a one-time value and its expiry in Unix seconds. |
 | `POST /certificate` | `{"certificate"}`: the certificate, one OpenSSH line without a comment. |
 | `POST /renew` | `{"certificate"}`: a new certificate in place of the one given, as `POST /certificate` answers. |
+| `POST /keys` | `{"keys"}`: the keys certified for the account that logs in ([Stopping a key](#stopping-a-key)). |
+| `POST /stop` | `{"row"}`: the row of the public log that stopped the key ([Stopping a key](#stopping-a-key)). |
 | `GET /log?after=<seq>&limit=<n>` | `{"rows", "next_after"}`: up to `limit` rows after `after`, in order. |
 | `GET /log/certificate/<hash>` | The row of the certificate of that hash, or 404. |
 | `GET /log/key/<fingerprint>` | `{"rows"}`: the rows of the key of that fingerprint, in order. |
@@ -59,16 +61,18 @@ status; a message names what was wrong, and quotes nothing of the request. No an
   2. It reads the body as a stream, and stops as soon as it is past 16 KiB (413 `too_large`; a larger
      `Content-Length` is refused before anything); then the device key, which must be ed25519.
   3. It checks the signature over the challenge (400 `signature`). A bad signature leaves the challenge unused.
-  4. It takes the challenge, so that it is used once (400 `challenge` when it is unknown, used or expired).
-  5. It asks GitHub whether the token was given to inka's login app: `POST /applications/{client_id}/token`, with the
+  4. It checks that the key was not stopped (403 `key_stopped`), leaving the challenge unused. inka then makes a new
+     key, and asks again for it with the same token (`cli.md`, `inka auth`).
+  5. It takes the challenge, so that it is used once (400 `challenge` when it is unknown, used or expired).
+  6. It asks GitHub whether the token was given to inka's login app: `POST /applications/{client_id}/token`, with the
      app's client id and client secret. A token of another app, or one GitHub does not know, gets 401
      `login_refused`, and GitHub is asked nothing more.
-  6. It asks GitHub's `GET /user` with the token for the login, the account number and the profile name, which must
+  7. It asks GitHub's `GET /user` with the token for the login, the account number and the profile name, which must
      be of the account the check named. A token GitHub does not take gets 401 `login_refused`; GitHub failing gets
      502 `provider`.
-  7. It checks that the login can be a reviewer name in inka (422 `reviewer_name`): a login that is a device name of
+  8. It checks that the login can be a reviewer name in inka (422 `reviewer_name`): a login that is a device name of
      Windows, such as `con`, cannot.
-  8. It issues the certificate, appends its row to the log, stores the transformed account number for the key, and
+  9. It issues the certificate, appends its row to the log, stores the transformed account number for the key, and
      returns the certificate.
 - The body of `POST /renew`, at most 16 KiB:
 
@@ -97,11 +101,10 @@ status; a message names what was wrong, and quotes nothing of the request. No an
   5. It checks the signature over the challenge (400 `signature`). A bad signature leaves the challenge unused.
   6. It checks that the certificate is in the public log (400 `certificate`): what the issuer did not log, it did not
      issue, and it is not renewed.
-  7. It checks that the key was not stopped (403 `key_stopped`). Keys cannot be stopped yet (#441); the store has
-     the step already, answering that no key is stopped.
+  7. It checks that the key was not stopped (403 `key_stopped`).
   8. It takes the challenge, so that it is used once (400 `challenge`).
   9. It issues the new certificate, appends its row to the log, and returns it, as `POST /certificate` does in its
-     step 8. The transformed account number is stored already, so nothing new is stored.
+     step 9. The transformed account number is stored already, so nothing new is stored.
 - `GET /log` gives 100 rows when `limit` is left out, and 500 at most. When a page is full, `next_after` is the
   `after` of the next; otherwise it is `null`. `GET /log/key/` gives 1000 rows at most. The hash in
   `/log/certificate/` is as the log holds it. The fingerprint in `/log/key/` is `SHA256:…` as OpenSSH prints it; its
@@ -110,7 +113,7 @@ status; a message names what was wrong, and quotes nothing of the request. No an
   each `{"slot", "public_key"}`, `next` possibly `null`; and the lists `renewable` and `not_renewable` of
   [Renewal](#renewal), public keys as OpenSSH lines (see [The keys](#the-keys)). Anyone can compare them with
   `crate/inka-core/issuer-keys`.
-- Logging in with Google (#470) will be another value of `login.provider`: everything after step 6 is the same.
+- Logging in with Google (#470) will be another value of `login.provider`: everything after step 7 is the same.
 
 ## The certificate
 
@@ -160,27 +163,67 @@ renewal to 30 days after it, as at issue. It is logged as an issued certificate 
   renew.
 - **Only what was logged.** The certificate must be in the public log, so a certificate made with a stolen issuer key
   is not laundered into one under the current key.
-- **Not a stopped key** (#441).
+- **Not a stopped key** ([Stopping a key](#stopping-a-key)).
+
+## Stopping a key
+
+The owner of a lost or stolen device stops its key without waiting for its certificate to expire. They log in with
+GitHub, as for a certificate, on any device: nothing but the login is asked, since the device that holds the key may
+be the one that was lost. inka does it with `inka auth --stop` (`cli.md`, `inka auth`); the issuer has no page of its
+own.
+
+- The body of `POST /keys` and of `POST /stop`, at most 16 KiB:
+
+  ```json
+  {
+    "login": {"provider": "github", "access_token": "<from the device flow of inka's GitHub login app>"},
+    "key_fingerprint": "SHA256:…"
+  }
+  ```
+
+  `key_fingerprint`, the key to stop, is in the body of `POST /stop` alone.
+- The issuer answers each in this order: it holds the request to the rate limit of its address (429
+  `rate_limited`); reads the body as `POST /certificate` does (413 `too_large`; 400 `bad_request` for a
+  `key_fingerprint` that is not one, before GitHub is asked); and confirms the login with GitHub as `POST
+  /certificate` does in its steps 6 and 7 (401 `login_refused`, 502 `provider`). The account is then transformed as
+  for the table `accounts`, and the keys certified for it are those the table holds for that value.
+- `POST /keys` answers `{"keys": [{"key_fingerprint", "first_certified", "last_certified", "stopped"}, …]}`, in the
+  order of their first certificate: per key, the UTC days of its first and last certificates in the public log, and
+  the day it was stopped, or `null`. The keys of another account are never listed.
+- `POST /stop` stops the key when it was certified for the account: it appends a row of the kind `stop` to the
+  public log, and answers `{"row": <that row>}`. A key stopped already appends nothing, and the answer is its first
+  stop. A key certified for another account, or for none, gets 404 `unknown_key`, the same answer either way, so
+  nothing is learnt of the keys of others.
+- A stopped key is certified no more: `POST /certificate` and `POST /renew` answer 403 `key_stopped`. Nothing undoes
+  a stop.
+- Records the key signed before are not invalidated: their certificates still verify offline. The check before a
+  shared branch (#442) turns them away by the public log; people decide on the others with `inka eval --signed-by`
+  (`cli.md`).
 
 ## The public log
 
-The table `log` holds one row per certificate issued, and is only appended to: the database refuses to change or
-delete a row. A row holds exactly:
+The table `log` holds one row per certificate issued and per key stopped, and is only appended to: the database
+refuses to change or delete a row. A row holds exactly:
 
 - `seq`: the sequence number, from 1;
-- `certificate_hash`: SHA-256 of the binary certificate, in lowercase hexadecimal. The binary certificate is what the
-  base64 field of its OpenSSH line decodes to, the comment apart, so the hash of a record's `cert` is the hash of its
-  certificate;
+- `kind`: `certificate` for a certificate issued, `stop` for a key stopped;
+- `certificate_hash`: for a certificate, SHA-256 of the binary certificate, in lowercase hexadecimal; `null` for a
+  stop. The binary certificate is what the base64 field of its OpenSSH line decodes to, the comment apart, so the
+  hash of a record's `cert` is the hash of its certificate;
 - `key_fingerprint`: the SHA-256 fingerprint of the device key, `SHA256:<base64>`;
-- `date`: the UTC day of the moment of issue, `YYYY-MM-DD`;
+- `date`: the UTC day of the moment of issue, or of the stop, `YYYY-MM-DD`;
 - `previous_hash`: the hash of the row before, or 64 zeros for the first row.
 
-The hash of a row is SHA-256, in lowercase hexadecimal, of its five fields in that order, each followed by a line
-feed, the number in decimal:
+The hash of a row is SHA-256, in lowercase hexadecimal, of five lines in this order, each followed by a line feed,
+the number in decimal:
 
 ```text
 <seq>\n<certificate_hash>\n<key_fingerprint>\n<date>\n<previous_hash>\n
 ```
+
+For a stop, the second line is `stop`, which no certificate hash can be, so the kind is covered by the hash. The hash
+of a certificate's row is what it was before the log held stops: the rows logged before are unchanged, and so is the
+chain.
 
 So a row that is changed or removed breaks the chain at the row after it, and anyone who keeps a copy of the log can
 tell. Nothing in the log points at an account: no account number, login, display name, email address or provider.
@@ -214,20 +257,21 @@ finds only these values.
 | What | Limit |
 | --- | --- |
 | A challenge | used once, within 5 minutes |
-| The body of `POST /certificate` or `POST /renew` | 16 KiB |
+| The body of `POST /certificate`, `POST /renew`, `POST /keys` or `POST /stop` | 16 KiB |
 | A display name | 1 to 100 characters, no control character |
 | `GET /log` | 100 rows by default, 500 at most |
 | `GET /log/key/` | 1000 rows at most |
 | `POST /challenge` | 20 per minute per address |
 | `POST /certificate` | 10 per minute per address |
 | `POST /renew` | 10 per minute per address |
+| `POST /keys`, `POST /stop` | 10 per minute per address, each |
 | Renewing a certificate | while its `logged-in` day began less than 90 days ago |
 
-The rate limits are the Workers Rate Limiting bindings `CHALLENGE_LIMIT`, `CERTIFICATE_LIMIT` and `RENEWAL_LIMIT` of
-`wrangler.toml`, counted per client address over 60 seconds. They are generous enough for a room of people behind one
-address to log in at once. A request over the limit gets 429 `rate_limited` with `Retry-After: 60`, and changes
-nothing: no challenge is stored or used, and GitHub is not asked. Should the rate limiter itself fail, requests are
-let through, so that its outage does not keep everyone out.
+The rate limits are the Workers Rate Limiting bindings `CHALLENGE_LIMIT`, `CERTIFICATE_LIMIT`, `RENEWAL_LIMIT`,
+`KEYS_LIMIT` and `STOP_LIMIT` of `wrangler.toml`, counted per client address over 60 seconds. They are generous enough
+for a room of people behind one address to log in at once. A request over the limit gets 429 `rate_limited` with
+`Retry-After: 60`, and changes nothing: no challenge is stored or used, and GitHub is not asked. Should the rate limiter
+itself fail, requests are let through, so that its outage does not keep everyone out.
 
 ## The keys
 

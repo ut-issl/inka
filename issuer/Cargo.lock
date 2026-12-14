@@ -659,6 +659,7 @@ dependencies = [
  "futures-util",
  "getrandom",
  "inka-issuer",
+ "serde",
  "worker",
 ]
 

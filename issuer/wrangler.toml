@@ -53,6 +53,16 @@ name = "RENEWAL_LIMIT"
 namespace_id = "4373"
 simple = { limit = 10, period = 60 }
 
+[[ratelimits]]
+name = "KEYS_LIMIT"
+namespace_id = "4374"
+simple = { limit = 10, period = 60 }
+
+[[ratelimits]]
+name = "STOP_LIMIT"
+namespace_id = "4375"
+simple = { limit = 10, period = 60 }
+
 # Secrets, set by .github/workflows/issuer-keys.yaml and never written here:
 # - ISSUER_KEY_A, ISSUER_KEY_B: the two slots of ed25519 private keys
 #   certificates are signed with.

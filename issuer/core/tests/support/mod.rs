@@ -15,7 +15,9 @@ use std::task::{Context, Poll, Waker};
 
 use inka_issuer::body::BodyError;
 use inka_issuer::store::{StoreError, sql};
-use inka_issuer::{Chunks, Http, HttpRequest, HttpResponse, Limited, LogRow, RateLimiter, Store};
+use inka_issuer::{
+    Chunks, Http, HttpRequest, HttpResponse, Kind, Limited, LogRow, RateLimiter, Store,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 
 /// Runs `future`, which finishes without waiting on anything: every store
@@ -36,8 +38,6 @@ pub struct SqliteStore {
     /// When set, the next append finds another row came in first, as when
     /// two certificates are issued at once.
     pub lose_next_append: Cell<bool>,
-    /// The fingerprints of the keys taken as stopped, standing in for #441.
-    pub stopped: RefCell<Vec<String>>,
 }
 
 impl SqliteStore {
@@ -60,7 +60,6 @@ impl SqliteStore {
         Self {
             connection: RefCell::new(connection),
             lose_next_append: Cell::new(false),
-            stopped: RefCell::new(Vec::new()),
         }
     }
 
@@ -126,11 +125,38 @@ fn i(n: u64) -> i64 {
 fn row(row: &rusqlite::Row<'_>) -> rusqlite::Result<LogRow> {
     Ok(LogRow {
         seq: u64::try_from(row.get::<_, i64>(0)?).expect("a positive number"),
-        certificate_hash: row.get(1)?,
-        key_fingerprint: row.get(2)?,
-        date: row.get(3)?,
-        previous_hash: row.get(4)?,
+        kind: match row.get::<_, String>(1)?.as_str() {
+            "certificate" => Kind::Certificate,
+            "stop" => Kind::Stop,
+            other => panic!("a kind of row: {other}"),
+        },
+        certificate_hash: row.get(2)?,
+        key_fingerprint: row.get(3)?,
+        date: row.get(4)?,
+        previous_hash: row.get(5)?,
     })
+}
+
+/// Runs [`sql::APPEND_ROW`] for `log_row` on `connection`: the rows it
+/// changed.
+fn append_row(connection: &Connection, log_row: &LogRow) -> Result<usize, StoreError> {
+    let kind = match log_row.kind {
+        Kind::Certificate => "certificate",
+        Kind::Stop => "stop",
+    };
+    connection
+        .execute(
+            sql::APPEND_ROW,
+            params![
+                i(log_row.seq),
+                kind,
+                log_row.certificate_hash,
+                log_row.key_fingerprint,
+                log_row.date,
+                log_row.previous_hash
+            ],
+        )
+        .map_err(|_| StoreError)
 }
 
 impl Store for SqliteStore {
@@ -173,18 +199,7 @@ impl Store for SqliteStore {
         }
         let mut connection = self.connection.borrow_mut();
         let transaction = connection.transaction().map_err(|_| StoreError)?;
-        let appended = transaction
-            .execute(
-                sql::APPEND_ROW,
-                params![
-                    i(log_row.seq),
-                    log_row.certificate_hash,
-                    log_row.key_fingerprint,
-                    log_row.date,
-                    log_row.previous_hash
-                ],
-            )
-            .map_err(|_| StoreError)?;
+        let appended = append_row(&transaction, log_row)?;
         transaction
             .execute(
                 sql::PUT_ACCOUNT,
@@ -198,6 +213,13 @@ impl Store for SqliteStore {
             .map_err(|_| StoreError)?;
         transaction.commit().map_err(|_| StoreError)?;
         Ok(appended == 1)
+    }
+
+    async fn append_stop(&self, log_row: &LogRow) -> Result<bool, StoreError> {
+        if self.lose_next_append.replace(false) {
+            return Ok(false);
+        }
+        Ok(append_row(&self.connection.borrow(), log_row)? == 1)
     }
 
     async fn rows_after(&self, after: u64, limit: u32) -> Result<Vec<LogRow>, StoreError> {
@@ -232,12 +254,25 @@ impl Store for SqliteStore {
             .map_err(|_| StoreError)
     }
 
+    async fn keys_of_account(&self, account: &str) -> Result<Vec<String>, StoreError> {
+        let connection = self.connection.borrow();
+        let mut statement = connection
+            .prepare(sql::KEYS_OF_ACCOUNT)
+            .map_err(|_| StoreError)?;
+        statement
+            .query_map(params![account], |row| row.get(0))
+            .map_err(|_| StoreError)?
+            .collect::<Result<_, _>>()
+            .map_err(|_| StoreError)
+    }
+
     async fn key_stopped(&self, fingerprint: &str) -> Result<bool, StoreError> {
-        Ok(self
-            .stopped
+        self.connection
             .borrow()
-            .iter()
-            .any(|stopped| stopped == fingerprint))
+            .query_row(sql::KEY_STOPPED, params![fingerprint], |_| Ok(()))
+            .optional()
+            .map(|row| row.is_some())
+            .map_err(|_| StoreError)
     }
 }
 

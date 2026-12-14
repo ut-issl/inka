@@ -1,9 +1,9 @@
-//! The public log: one row per certificate issued, each holding the hash of
-//! the row before it, so that a rewrite of the log shows.
+//! The public log: one row per certificate issued and per key stopped, each
+//! holding the hash of the row before it, so that a rewrite of the log shows.
 //!
-//! A row holds exactly the sequence number, the hash of the certificate
-//! ([`crate::certificate::hash`]), the SHA-256 fingerprint of the certified
-//! key, the UTC day of issue and the hash of the previous row
+//! A row holds exactly the sequence number, its [`Kind`], the hash of the
+//! certificate ([`crate::certificate::hash`]) for a certificate, the SHA-256
+//! fingerprint of the key, the UTC day and the hash of the previous row
 //! ([`LogRow::hash`]; [`GENESIS`] for the first row). Nothing in it points at
 //! an account: no account number, reviewer name, display name, email
 //! address or provider.
@@ -16,16 +16,30 @@ use crate::hex;
 /// The `previous_hash` of the first row: 32 zero bytes.
 pub const GENESIS: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
+/// What a row of the log records.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    /// A certificate was issued to the key.
+    Certificate,
+    /// The owner of the account stopped the key: it is certified no more.
+    Stop,
+}
+
 /// One row of the public log, as it is stored and as `GET /log` shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogRow {
     /// The sequence number: 1 for the first row, one more for each next.
     pub seq: u64,
-    /// SHA-256 of the binary certificate, in lowercase hexadecimal.
-    pub certificate_hash: String,
-    /// The SHA-256 fingerprint of the certified key, `SHA256:<base64>`.
+    /// What the row records.
+    pub kind: Kind,
+    /// For a certificate, SHA-256 of the binary certificate, in lowercase
+    /// hexadecimal; `null` for a stop.
+    pub certificate_hash: Option<String>,
+    /// The SHA-256 fingerprint of the key, `SHA256:<base64>`.
     pub key_fingerprint: String,
-    /// The UTC day the certificate was issued, `YYYY-MM-DD`.
+    /// The UTC day the certificate was issued or the key stopped,
+    /// `YYYY-MM-DD`.
     pub date: String,
     /// The [`LogRow::hash`] of the row before, or [`GENESIS`].
     pub previous_hash: String,
@@ -42,8 +56,29 @@ impl LogRow {
         key_fingerprint: String,
         now: u64,
     ) -> Self {
+        Self::after(previous, Some(certificate_hash), key_fingerprint, now)
+    }
+
+    /// The row after `previous` (or the first, when there is none) for the
+    /// stop of the key `key_fingerprint` at `now` (Unix seconds).
+    #[must_use]
+    pub fn stop(previous: Option<&LogRow>, key_fingerprint: String, now: u64) -> Self {
+        Self::after(previous, None, key_fingerprint, now)
+    }
+
+    fn after(
+        previous: Option<&LogRow>,
+        certificate_hash: Option<String>,
+        key_fingerprint: String,
+        now: u64,
+    ) -> Self {
         Self {
             seq: previous.map_or(1, |row| row.seq + 1),
+            kind: if certificate_hash.is_some() {
+                Kind::Certificate
+            } else {
+                Kind::Stop
+            },
             certificate_hash,
             key_fingerprint,
             date: utc_day(now),
@@ -52,17 +87,27 @@ impl LogRow {
     }
 
     /// The hash of the row, which the next row holds: SHA-256, in lowercase
-    /// hexadecimal, of its five fields in order, each written in decimal or
-    /// as stored and followed by a line feed:
+    /// hexadecimal, of five lines in order, each written in decimal or as
+    /// stored and followed by a line feed:
     ///
     /// ```text
     /// <seq>\n<certificate_hash>\n<key_fingerprint>\n<date>\n<previous_hash>\n
     /// ```
+    ///
+    /// For a stop, the second line is `stop`, which no certificate hash is:
+    /// the kind is covered, and the hash of a certificate's row is what it
+    /// was before the log had rows of stops.
     #[must_use]
     pub fn hash(&self) -> String {
+        let second = match (self.kind, &self.certificate_hash) {
+            (Kind::Certificate, Some(hash)) => hash.as_str(),
+            // A certificate's row without a hash is never stored (the table
+            // refuses it); it would hash as a stop.
+            _ => "stop",
+        };
         let text = format!(
             "{}\n{}\n{}\n{}\n{}\n",
-            self.seq, self.certificate_hash, self.key_fingerprint, self.date, self.previous_hash
+            self.seq, second, self.key_fingerprint, self.date, self.previous_hash
         );
         hex::encode(&Sha256::digest(text.as_bytes()))
     }
@@ -138,7 +183,7 @@ pub fn day_start(text: &str) -> Option<u64> {
 
 #[cfg(test)]
 mod tests {
-    use super::{GENESIS, LogRow, chained, day_start, utc_day};
+    use super::{GENESIS, Kind, LogRow, chained, day_start, utc_day};
 
     #[test]
     fn a_day_reads_back_to_its_start() {
@@ -200,6 +245,48 @@ mod tests {
         rewritten.key_fingerprint = "SHA256:another".to_owned();
         assert!(!chained(None, &[first.clone(), rewritten, third.clone()]));
         assert!(!chained(None, &[first, third]));
+    }
+
+    fn sha256(text: &str) -> String {
+        use sha2::Digest;
+        crate::hex::encode(&sha2::Sha256::digest(text.as_bytes()))
+    }
+
+    #[test]
+    fn a_stop_chains_and_a_certificate_row_hashes_as_before() {
+        let first = row(None, 1);
+        // A certificate's row hashes its five fields, nothing of its kind.
+        assert_eq!(
+            first.hash(),
+            sha256(&format!(
+                "1\n{}\nSHA256:key1\n{}\n{GENESIS}\n",
+                crate::hex::encode(&[1; 32]),
+                first.date
+            ))
+        );
+        let stop = LogRow::stop(Some(&first), "SHA256:key1".to_owned(), 1_765_584_100);
+        assert_eq!((stop.seq, stop.kind), (2, Kind::Stop));
+        assert_eq!(stop.certificate_hash, None);
+        assert!(chained(None, &[first.clone(), stop.clone()]));
+        assert_eq!(
+            stop.hash(),
+            sha256(&format!(
+                "2\nstop\nSHA256:key1\n{}\n{}\n",
+                stop.date,
+                first.hash()
+            ))
+        );
+        assert_eq!(
+            serde_json::to_value(&stop).expect("serializes"),
+            serde_json::json!({
+                "seq": 2,
+                "kind": "stop",
+                "certificate_hash": null,
+                "key_fingerprint": "SHA256:key1",
+                "date": stop.date,
+                "previous_hash": first.hash(),
+            })
+        );
     }
 
     #[test]

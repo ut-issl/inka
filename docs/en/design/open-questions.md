@@ -59,8 +59,8 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   issuer's public log lives and how it is read, and the name of the command
   that checks records before a shared branch.
 - **Login with Google.** Login with GitHub was tried from a terminal and from
-  a phone's browser. Login with Google has been tried from neither, and the
-  issuer itself — issuing, the log, stopping a key — has not been built.
+  a phone's browser, and the issuer — issuing, the log, stopping a key — is
+  built for GitHub. Login with Google has been tried from neither.
 - **Replacing the issuer.** The issuer is the one the inka project runs. A
   project naming an issuer of its own, or GitHub's identity tokens for
   workflows standing in for certificates, are left for later; the certificate

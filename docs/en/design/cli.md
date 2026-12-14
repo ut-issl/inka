@@ -157,7 +157,8 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 ## Logging in: `inka auth`
 
 `inka auth` gives the device what it needs to sign: a key, and a certificate for it from the issuer
-(`issuer.md`), after a login with GitHub. It takes one flag, `--display-name <NAME>`.
+(`issuer.md`), after a login with GitHub. It takes the flag `--display-name <NAME>`; with `--stop` it stops a key
+instead (Stopping a key, below).
 
 - **The key.** When the configuration directory has no `device_ed25519`, `inka auth` makes the directory if
   needed and an ed25519 key there, without a passphrase, readable and writable by its owner only on Unix, and
@@ -168,8 +169,8 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 - **The login.** It runs GitHub's device flow with the client id of inka's login app, which is compiled in:
   `inka auth: open https://github.com/login/device and enter the code WDJB-MJHT`, then
   `inka auth: waiting for the login on GitHub…`, on standard error, and it waits until the code is entered or
-  expires. The binary holds no secret. GitHub's access token is used for the one request to the issuer and
-  cleared from memory; neither it nor the refresh token GitHub also gives is stored.
+  expires. The binary holds no secret. GitHub's access token is used for the requests of the command to the
+  issuer and cleared from memory; neither it nor the refresh token GitHub also gives is stored.
 - **The certificate.** It gets a challenge from the issuer, signs it with the key, and asks for the certificate
   with the token. The certificate is checked as [Signing](#signing) checks one, written to
   `device_ed25519-cert.pub`, and replaces the one there. Standard output then says who the device records as,
@@ -180,6 +181,10 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   the certificate is valid until 2027-01-12T09:00:00Z
   ```
 
+- **A stopped key.** When the issuer answers that the key was stopped, `inka auth` removes the key and its
+  certificate, says so on standard error
+  (`inka auth: the key SHA256:… on this device was stopped; it is removed with its certificate`), makes a new
+  key, and asks for its certificate with the same token: one login is enough.
 - **Writing.** A key and a certificate are each written in full to a
   file of their own first, then put in place, so neither is ever left half written; a key is never put over one
   that appeared meanwhile. A certificate is put in place while the lock of the empty file
@@ -198,6 +203,40 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   (`` the code expired before the login; run `inka auth` again ``), the login was cancelled, the issuer refused
   (`the issuer gave no certificate: it refused: …`, with the issuer's message), or it could not be reached.
   The certificate on the device is then left as it was.
+
+### Stopping a key: `inka auth --stop`
+
+The owner of a lost or stolen device stops its key, so that the issuer certifies it no more (`issuer.md`,
+Stopping a key). It cannot be undone. `inka auth --stop` logs in with GitHub as `inka auth` does, on any device,
+and gets no certificate.
+
+- **Choosing.** `inka auth --stop` lists the keys certified for the account on standard output, numbered, each
+  with the days of its first and last certificates, and says which is this device's and which are stopped:
+
+  ```text
+  the keys certified for this account:
+    1. SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s  certified 2026-11-02 to 2026-12-01
+    2. SHA256:K3LBypgidbV5WkMq9cGZNArW1jkUP25JwpEVtGCrsoE  certified 2026-12-14 to 2026-12-14, this device
+  ```
+
+  It then asks on standard error for the number of the key to stop; nothing stops none. A key stopped already
+  cannot be chosen.
+- **Naming.** `inka auth --stop SHA256:…` stops that key, without the list.
+- **Confirming.** Either way it asks
+  `stop the key SHA256:…? It is certified no more, and this cannot be undone. Type y to stop it:`, and stops it
+  only on `y`. `--yes` stops it without asking. When the input is not a terminal, a fingerprint and `--yes` are
+  needed, and without them it ends with an error before it asks GitHub or the issuer anything.
+- **Stopped.** Standard output says so, with the row of the public log:
+  `stopped the key SHA256:… on 2026-12-14: the issuer certifies it no more, and its stop is row 17 of the public
+  log`. A key certified for another account, or for none, is not stopped:
+  `` error: no key SHA256:… was certified for the account you logged in with; `inka auth --stop` lists those that
+  were ``.
+- **This device's key.** Stopping the key of this device removes it and its certificate from the configuration
+  directory, so the device signs nothing until `inka auth` makes a new key:
+  `` inka auth: the key of this device and its certificate are removed; it signs nothing until `inka auth` makes
+  a new key ``.
+- The token is used for the list and the stop, and cleared from memory; it is not stored. Records the key signed
+  before are not changed: `inka eval --signed-by` lists them ([Records signed by a key](#records-signed-by-a-key)).
 
 ### Renewal
 
@@ -223,6 +262,10 @@ read the device's certificate, once fewer than 7 days of the certificate are lef
   renewed either, and every such session says so until it expires:
   `` warning: the certificate on this device does not say when you logged in, so it is not renewed, and it
   expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``.
+- When the issuer answers that the key was stopped, the certificate is not used, though it is still valid: the
+  session warns of it as of any that cannot be used ([Signing](#signing)),
+  `` warning: the certificate on this device cannot sign: its key was stopped by the owner of the account, and is
+  certified no more; … ``, and `inka auth` makes a new key.
 - An expired certificate is not renewed: it cannot be used ([Signing](#signing)), and `inka auth` gets a new
   one. With a valid certificate and no network, signing works as ever: it needs no network.
 
