@@ -54,10 +54,16 @@ pub struct LogRow {
 
 impl LogRow {
     /// What the row records, when its fields agree on it: a certificate's
-    /// row has a certificate hash, and a stop's has none.
+    /// row has a certificate hash of 64 lowercase hexadecimal digits, and a
+    /// stop's has none.
     fn kind(&self) -> Option<Kind> {
         match (self.kind, &self.certificate_hash) {
-            (Some(Kind::Certificate) | None, Some(_)) => Some(Kind::Certificate),
+            (Some(Kind::Certificate) | None, Some(hash))
+                if hash.len() == 64
+                    && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) =>
+            {
+                Some(Kind::Certificate)
+            }
             (Some(Kind::Stop), None) => Some(Kind::Stop),
             _ => None,
         }
@@ -422,8 +428,27 @@ mod tests {
         let mut both = second.clone();
         both.certificate_hash = Some("00".repeat(32));
         assert_eq!(
-            PublicLog::new(&[first, both]).map(|_| ()),
+            PublicLog::new(&[first.clone(), both]).map(|_| ()),
             Err(Broken::Malformed { seq: 2 })
         );
+        // A stop relabelled as a certificate, without a hash, would hash the
+        // same as the stop.
+        let mut relabelled = second.clone();
+        relabelled.kind = Some(Kind::Certificate);
+        assert_eq!(relabelled.hash(), second.hash());
+        assert_eq!(
+            PublicLog::new(&[first.clone(), relabelled, third]).map(|_| ()),
+            Err(Broken::Malformed { seq: 2 })
+        );
+        for bad in ["ABCD".to_owned(), "A".repeat(64), "0".repeat(63)] {
+            let mut odd = first.clone();
+            odd.certificate_hash = Some(bad.clone());
+            odd.previous_hash = GENESIS.to_owned();
+            assert_eq!(
+                PublicLog::new(&[odd]).map(|_| ()),
+                Err(Broken::Malformed { seq: 1 }),
+                "{bad}"
+            );
+        }
     }
 }
