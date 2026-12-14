@@ -137,6 +137,8 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
   - `--as` with the certificate's name, in any case, records as the certificate spells it;
   - `--as` with another name is refused before anything is read, and nothing is written:
     `` error: the certificate on this device is for `iwata`; `--as sato` cannot record under another name ``.
+    `inka review --list` records nothing and is not refused: it shows the queue of the reviewer `--as` names,
+    as that reviewer sees it with no certificate on the device.
 - A certificate that cannot be used — expired, not valid yet, not verifying under an issuer key, for another
   key, with a key protected by a passphrase or that others than its owner can read or change, or a file that
   cannot be read — is warned of with the reason, and records are written unsigned under `--as`:

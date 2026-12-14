@@ -614,7 +614,8 @@ bind actuator_authority_ok {
   `$XDG_CONFIG_HOME/inka/` で、相対パスは無視する)、macOS では `~/Library/Application Support/inka/`、
   Windows では `%APPDATA%\inka\`、または環境変数 `INKA_CONFIG_DIR` が指定するディレクトリである。
 - 証明書があるときの記録。端末に有効な証明書があるとき、レビューする人は証明書のものである。`--as` は
-  その名前を繰り返せるだけで、別の名前は拒否する。`--as` なしで起動した `inka review` と `inka serve` は
+  その名前を繰り返せるだけで、別の名前は拒否する(何も記録しない `inka review --list` は除く)。
+  `--as` なしで起動した `inka review` と `inka serve` は
   証明書のレビューする人として記録するので、そのように起動したサーバーは read-only ではない。Unix では、
   ssh と同じく、所有者以外が読み書きできる鍵のファイルは使わない。使えない証明書(期限切れ、まだ有効で
   ない、検証できない、鍵と合わない、所有者以外が触れられる鍵、読めない)は理由とともに警告し、
