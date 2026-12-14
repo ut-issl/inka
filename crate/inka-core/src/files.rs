@@ -76,8 +76,13 @@ pub fn page(
 /// writes for the same files on the disk, with the files it wrote handed
 /// back instead.
 ///
-/// A record is written unsigned here. The key that signs it stays where it
-/// is kept, and the record's fields are what that key signs.
+/// A record is written unsigned here, as a session with no key writes it.
+/// Signing one afterwards is not enough for a session with a key: the key's
+/// identifier is part of a record's id, and a decision that writes two
+/// records, such as a release with the hold that replaces it, names the id of
+/// one in the other. A session with a key therefore needs its certificate
+/// given before the records are made, so that only the signature is added
+/// afterwards.
 ///
 /// # Errors
 ///

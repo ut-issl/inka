@@ -120,6 +120,95 @@ fn the_page_of_the_files_is_the_page_of_the_project_on_the_disk() {
 }
 
 #[test]
+fn values_and_evidence_named_through_a_parent_are_read_as_on_the_disk() {
+    // Arrange: the manifest names the values and the evidence through
+    // `argument/..`, which the disk resolves.
+    let dir = copy_of("dogfood");
+    let manifest = dir.path().join("inka.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest reads");
+    let through = text
+        .replace(
+            r#"files = ["values.toml"]"#,
+            r#"files = ["argument/../values.toml"]"#,
+        )
+        .replace(
+            r#"files = ["evidence/test-evidence.json"]"#,
+            r#"files = ["argument/./../evidence/test-evidence.json"]"#,
+        );
+    assert_ne!(through, text, "the manifest names both through a parent");
+    fs::write(&manifest, through).expect("the manifest is written");
+
+    // Act
+    let on_disk = wire::page_chosen(
+        dir.path(),
+        None,
+        Issuers::shipped(),
+        &QueueChoice::default(),
+    );
+    let of_files = files::page(
+        &files_of(dir.path()),
+        None,
+        Issuers::shipped(),
+        &QueueChoice::default(),
+    )
+    .expect("paths inside the project");
+
+    // Assert: the same page, and the one the fixture gives as it is, so the
+    // values and the evidence were read.
+    assert_eq!(json_of(&of_files), json_of(&on_disk));
+    let as_it_is = wire::page_chosen(
+        &fixture("dogfood"),
+        None,
+        Issuers::shipped(),
+        &QueueChoice::default(),
+    );
+    assert_eq!(json_of(&of_files)["nodes"], json_of(&as_it_is)["nodes"]);
+}
+
+#[test]
+fn a_parent_above_the_project_names_none_of_its_files() {
+    // Arrange: a values file named above the project, which the files do not
+    // hold whatever is there on a disk.
+    let mut files = files_of(&fixture("aocs"));
+    let manifest = String::from_utf8(files["inka.toml"].clone()).expect("UTF-8");
+    let above = manifest.replace(
+        r#"files = ["values.toml"]"#,
+        r#"files = ["../aocs/values.toml"]"#,
+    );
+    assert_ne!(above, manifest);
+    files.insert("inka.toml".to_owned(), above.into_bytes());
+
+    // Act
+    let page = files::page(&files, None, Issuers::shipped(), &QueueChoice::default())
+        .expect("paths inside the project");
+
+    // Assert: the project is rejected, as one whose values file is missing,
+    // where the files as they are present.
+    let missing = {
+        let mut files = files_of(&fixture("aocs"));
+        let manifest = String::from_utf8(files["inka.toml"].clone()).expect("UTF-8");
+        files.insert(
+            "inka.toml".to_owned(),
+            manifest
+                .replace(r#"files = ["values.toml"]"#, r#"files = ["gone.toml"]"#)
+                .into_bytes(),
+        );
+        files::page(&files, None, Issuers::shipped(), &QueueChoice::default())
+            .expect("paths inside the project")
+    };
+    let as_they_are = files::page(
+        &files_of(&fixture("aocs")),
+        None,
+        Issuers::shipped(),
+        &QueueChoice::default(),
+    )
+    .expect("paths inside the project");
+    assert_eq!(json_of(&page)["kind"], "rejected");
+    assert_eq!(json_of(&missing)["kind"], "rejected");
+    assert_eq!(json_of(&as_they_are)["kind"], "argument");
+}
+
+#[test]
 fn a_decision_on_the_files_writes_what_it_writes_on_the_disk() {
     let dir = copy_of("aocs");
     let files = files_of(dir.path());
@@ -251,6 +340,17 @@ fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
     let signed_line = on_disk.lines().last().expect("a line");
     assert_eq!(
         serde_json::to_string(&signed).expect("a record serializes"),
+        signed_line
+    );
+
+    // The fields of a signed record keep its signature: built again from
+    // them, it is the same line.
+    let read = Record::from_line(signed_line).expect("a signed record");
+    assert!(read.signature().is_some());
+    let again = Record::new(read.fields()).expect("the fields make a record");
+    assert_eq!(again.signature(), read.signature());
+    assert_eq!(
+        serde_json::to_string(&again).expect("a record serializes"),
         signed_line
     );
 }
