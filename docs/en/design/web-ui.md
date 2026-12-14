@@ -24,7 +24,8 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   nothing that carries meaning: no hash, no review state, no verdict, no queue order, no ordering or grouping
   of nodes, no rule about what may be recorded. Those come from the core, exactly as `inka review` and
   `inka eval` read them. The TypeScript code decides only where things are drawn and what the viewer has open —
-  layout, expansion, selection, search text.
+  layout, expansion, selection, search text — and holds what the viewer chose for the queue, which it sends to
+  the core and does not apply itself (see [Filters and order](#filters-and-order)).
 - The core runs in the browser. The bundle carries the core built as Wasm from the source the command line is
   built from, and the page computes with it; for the same input it returns what the native core returns
   (`spec.md`, Front ends). There is no second path in which a server computes the page.
@@ -178,6 +179,27 @@ The local view is the unit both surfaces present a node in. It is what an accept
 - Any queued target can also be opened directly; the queue's order is a recommendation, not a gate. Any node a
   record can be made on can be opened too, and one the reviewer has judged offers Change decision.
 - Progress — the position in the queue and what remains — is always visible.
+
+### Filters and order
+
+The reviewer can narrow the queue and choose its order, with the same result as `inka review` with `--state`,
+`--tag`, `--namespace` and `--order` (`cli.md`, Narrowing by state and namespace, and the order).
+
+- Filters: by review state, by tag (every tag chosen), and by namespace (a namespace and those under it; `::` is
+  the root). The states chosen are joined by "or", and so are the namespaces; the tags chosen are joined by
+  "and"; different kinds are joined by "and". Orders: from the leaves up (the default),
+  from the roots down, by file, and by id.
+- The sidebar offers them. The choice is sent with the request for the page, and the core narrows and orders
+  the queue and says on the page what was chosen and how large the whole queue is. The front end holds only
+  the choice, as it holds the search text; it filters and orders no target itself. The values a control offers
+  are the tags and namespaces the page's nodes carry.
+- The queue in the sidebar keeps its sections by state, and the order applies within each. The walk takes only
+  the narrowed targets, in the chosen order; the progress counts them, and says how many the whole queue holds.
+- The filters by tag and by namespace also narrow the list of every node.
+- The verdict is not narrowed: the count, the statuses and the holds that fail the overall result are those of
+  the whole argument, and while a filter is active the sidebar says so, with the size of the whole queue.
+- A hold in the queue whose node is gone is not listed while a filter by state or namespace is active: it has
+  neither. The holds that fail the overall result are listed whole, as above.
 - A target has one address, and its steps are taken on it. A judgement that waits for the holds on the node is
   kept by the page until it is recorded; leaving the target before then drops it, and the page says so.
 - The page is read again after every write and whenever its window comes back into focus. A reading that fails
@@ -519,7 +541,8 @@ the local view's contract content.
 
 - **Sidebar.** On both surfaces a sidebar lists the review queue and every node of the argument, and finds
   nodes by id and by description text. An entry shows the node's mode and status; choosing one opens the node.
-  The search is one, shared by the two surfaces.
+  The search is one, shared by the two surfaces. The sidebar also offers the filters and the order of the queue
+  (see [Filters and order](#filters-and-order)).
 - **Hover.** Hovering a reference to a node — a listed node in a local view, a parent, a sidebar entry, a
   clipped card — previews that node's mode, id, status and description. A preview never offers a decision, and
   nothing is reachable only through one.
@@ -537,9 +560,11 @@ What the viewer has open survives leaving the surface, opening another target, r
 `inka serve` and closing the browser. It is kept in the browser's `localStorage`, and only there.
 
 - **What.** The nodes expanded on the graph surface; the pan and zoom of the graph's canvas; the widths of the
-  graph surface's panes; the sidebar's search text; and the comment of a decision being written, per target and
-  per view hash.
-- **View state only.** Nothing remembered is sent to the server, and nothing the server answers depends on it.
+  graph surface's panes; the sidebar's search text; what was chosen for the queue; and the comment of a decision
+  being written, per target and per view hash.
+- **View state only.** Nothing remembered is sent to the server, and nothing the server answers depends on it,
+  except the choice for the queue, which is sent with the request for the page and decides only which targets
+  the page lists and in what order. A tag or a namespace the page no longer offers is dropped from it.
   The page is still read on every load and never cached. It decides no ordering, grouping, verdict or anything
   else the Foundation leaves to the core.
 - **Scoped by project.** The page names its project by an identifier the server gives it: the same for the same

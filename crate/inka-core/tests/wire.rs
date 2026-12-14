@@ -7,9 +7,10 @@ use std::path::{Path, PathBuf};
 use inka_core::argument::load_argument;
 use inka_core::eval::evaluate;
 use inka_core::identity::Issuers;
+use inka_core::queue::{QueueChoice, QueueOrder, StateFilter};
 use inka_core::records;
 use inka_core::review::{QueueState, derive_queue};
-use inka_core::wire::{Page, ReviewGroup, Snapshot, Status, page};
+use inka_core::wire::{Page, ReviewGroup, Snapshot, Status, page, page_chosen};
 
 mod common;
 use common::fixture_dir;
@@ -237,6 +238,217 @@ fn the_queue_agrees_with_review() {
             .map(|group| group.targets.len())
             .sum();
         assert_eq!(listed, queue.items.len() + queue.blocked.len());
+    }
+}
+
+/// The choices a reviewer can make that the comparison below runs through:
+/// each order, and each kind of filter.
+fn choices() -> Vec<QueueChoice> {
+    let mut choices: Vec<QueueChoice> = QueueOrder::ALL
+        .into_iter()
+        .map(|order| QueueChoice::new(Vec::new(), &[], &[], order))
+        .collect();
+    choices.push(QueueChoice::new(
+        vec![StateFilter::NotAccepted, StateFilter::Blocked],
+        &[],
+        &[],
+        QueueOrder::RootsDown,
+    ));
+    choices.push(QueueChoice::new(
+        Vec::new(),
+        &["safety".to_owned()],
+        &[],
+        QueueOrder::ById,
+    ));
+    choices.push(QueueChoice::new(
+        Vec::new(),
+        &[],
+        &["::".to_owned()],
+        QueueOrder::ByFile,
+    ));
+    choices
+}
+
+#[test]
+fn a_chosen_queue_is_the_one_the_command_line_lists_for_the_same_choice() {
+    for name in FIXTURES {
+        for choice in choices() {
+            // Arrange: what `inka review` lists and walks for the choice.
+            let dir = fixture_dir(name);
+            let argument = load_argument(&dir).expect("the fixture loads");
+            let format = argument.view.format;
+            let records = records::load(
+                &records::store_dir(&dir, format),
+                format,
+                inka_core::identity::Issuers::shipped(),
+            )
+            .expect("the records load");
+            let whole = derive_queue(
+                &argument.view,
+                &argument.manifest.phases,
+                &records,
+                &argument.evidence,
+                None,
+            )
+            .expect("the fixture's queue derives");
+            let listed = choice.arrange(&argument.view, &whole);
+
+            // Act
+            let snapshot = match page_chosen(&dir, None, Issuers::shipped(), &choice) {
+                Page::Argument(snapshot) => snapshot,
+                Page::Rejected(rejection) => {
+                    panic!("fixture `{name}` should present: {rejection:?}")
+                }
+            };
+
+            // Assert: the same targets in the same order, the walk and every
+            // section; and the size of the whole queue.
+            let walk: Vec<&str> = listed
+                .items
+                .iter()
+                .filter(|item| item.state.takes_decision())
+                .map(|item| item.id.as_str())
+                .collect();
+            assert_eq!(snapshot.queue.walk, walk, "{name} {choice:?}");
+            let sections: Vec<String> = snapshot
+                .queue
+                .groups
+                .iter()
+                .flat_map(|group| group.targets.clone())
+                .collect();
+            let mut expected: Vec<String> = Vec::new();
+            for state in StateFilter::ALL {
+                if state == StateFilter::Blocked {
+                    expected.extend(listed.blocked.iter().map(|item| item.id.clone()));
+                } else {
+                    expected.extend(
+                        listed
+                            .items
+                            .iter()
+                            .filter(|item| StateFilter::of(&item.state) == state)
+                            .map(|item| item.id.clone()),
+                    );
+                }
+            }
+            assert_eq!(sections, expected, "{name} {choice:?}");
+            if choice == QueueChoice::default() {
+                assert_eq!(snapshot.listing, None, "{name}");
+                continue;
+            }
+            let listing = snapshot
+                .listing
+                .expect("a chosen page says what was chosen");
+            assert_eq!(listing.filters, choice.filters());
+            assert_eq!(
+                listing.whole_targets as usize,
+                whole.items.len() + whole.blocked.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn a_filter_by_tag_or_namespace_narrows_every_node_and_one_by_state_does_not() {
+    for name in FIXTURES {
+        let dir = fixture_dir(name);
+        let argument = load_argument(&dir).expect("the fixture loads");
+        let whole = match page(&dir, None, Issuers::shipped()) {
+            Page::Argument(snapshot) => snapshot,
+            Page::Rejected(rejection) => panic!("fixture `{name}` should present: {rejection:?}"),
+        };
+        let chosen =
+            |choice: &QueueChoice| match page_chosen(&dir, None, Issuers::shipped(), choice) {
+                Page::Argument(snapshot) => snapshot,
+                Page::Rejected(rejection) => {
+                    panic!("fixture `{name}` should present: {rejection:?}")
+                }
+            };
+
+        // A tag: every node listed carries it, in the order of the whole list.
+        let tag = argument
+            .view
+            .nodes
+            .iter()
+            .flat_map(|node| node.tags.clone())
+            .next();
+        if let Some(tag) = tag {
+            let tagged = chosen(&QueueChoice::new(
+                Vec::new(),
+                std::slice::from_ref(&tag),
+                &[],
+                QueueOrder::default(),
+            ));
+            let expected: Vec<String> = whole
+                .order
+                .iter()
+                .filter(|id| {
+                    argument
+                        .view
+                        .node(id)
+                        .is_some_and(|node| node.tags.contains(&tag))
+                })
+                .cloned()
+                .collect();
+            assert_eq!(tagged.order, expected, "{name} #{tag}");
+            let listing = tagged.listing.expect("a chosen page says what was chosen");
+            assert_eq!(listing.tags, std::slice::from_ref(&tag));
+            assert!(listing.filters);
+        }
+
+        // The root namespace: the nodes at the root.
+        let root = chosen(&QueueChoice::new(
+            Vec::new(),
+            &[],
+            &["::".to_owned()],
+            QueueOrder::default(),
+        ));
+        let at_root: Vec<String> = whole
+            .order
+            .iter()
+            .filter(|id| {
+                argument
+                    .view
+                    .node(id)
+                    .is_some_and(|node| node.namespace.is_empty())
+            })
+            .cloned()
+            .collect();
+        assert_eq!(root.order, at_root, "{name}");
+        assert_eq!(root.listing.expect("listed").namespaces, [String::new()]);
+
+        // A state narrows the queue only: every node is still listed, and the
+        // whole queue is counted as it is.
+        let blocked = chosen(&QueueChoice::new(
+            vec![StateFilter::Blocked],
+            &[],
+            &[],
+            QueueOrder::default(),
+        ));
+        assert_eq!(blocked.order, whole.order, "{name}");
+        let listing = blocked.listing.expect("listed");
+        assert_eq!(listing.states, ["blocked"]);
+        let groups: usize = whole
+            .queue
+            .groups
+            .iter()
+            .map(|group| group.targets.len())
+            .sum();
+        assert_eq!(listing.whole_targets as usize, groups, "{name}");
+        assert_eq!(
+            listing.whole_walk as usize,
+            whole.queue.walk.len(),
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_default_choice_leaves_the_page_as_it_is() {
+    for name in FIXTURES {
+        let dir = fixture_dir(name);
+        let plain = page(&dir, None, Issuers::shipped());
+        let chosen = page_chosen(&dir, None, Issuers::shipped(), &QueueChoice::default());
+        assert_eq!(plain, chosen, "{name}");
     }
 }
 
