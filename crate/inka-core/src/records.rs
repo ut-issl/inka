@@ -26,7 +26,7 @@
 //! That is not decided here. [`load`] answers with the records of the store,
 //! and [`crate::counting`] counts them.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
@@ -533,6 +533,45 @@ pub fn load_placed_with(
     Ok(records)
 }
 
+/// The records that [`load_placed_with`] would keep from a record store
+/// that held `files`, each by the path the core forms for it: the files
+/// directly under `records_dir` named `*.jsonl`, in sorted path order, each
+/// record's first line kept and every later one of the same identifier left
+/// out. A file that would not load is passed over, so that what it holds
+/// counts as not kept; nothing here is an error.
+#[must_use]
+pub fn placed_in(
+    records_dir: &Path,
+    files: &BTreeMap<PathBuf, Vec<u8>>,
+    issuers: &Issuers,
+) -> Vec<Placed> {
+    let mut seen: HashSet<RecordId> = HashSet::new();
+    let mut records = Vec::new();
+    for (file, content) in files {
+        if file.parent() != Some(records_dir)
+            || file
+                .extension()
+                .is_none_or(|extension| extension != "jsonl")
+        {
+            continue;
+        }
+        let Ok(parsed) = parse_file(file, content, issuers) else {
+            continue;
+        };
+        for (index, (record, source)) in parsed.into_iter().enumerate() {
+            if seen.insert(record.id()) {
+                records.push(Placed {
+                    record,
+                    path: file.clone(),
+                    line: index + 1,
+                    source,
+                });
+            }
+        }
+    }
+    records
+}
+
 /// As [`load_dir_with`], for a caller that goes on to record through
 /// `reader`: the directory of the stored views is listed too, for the state
 /// alone. The write is then conditional on which views are stored, so one
@@ -576,6 +615,15 @@ fn load_file(
         path: path.to_owned(),
         source,
     })?;
+    parse_file(path, &content, issuers)
+}
+
+/// As [`load_file`], for the file at `path` holding `content`.
+fn parse_file(
+    path: &Path,
+    content: &[u8],
+    issuers: &Issuers,
+) -> Result<Vec<(v2::Record, Vec<u8>)>, StoreError> {
     let owner = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -587,7 +635,7 @@ fn load_file(
     // A final newline ends the last line; it does not start an empty one.
     content
         .strip_suffix(b"\n")
-        .unwrap_or(&content)
+        .unwrap_or(content)
         .split(|&byte| byte == b'\n')
         .enumerate()
         .map(|(index, bytes)| {

@@ -776,11 +776,14 @@ whether a certificate is valid now (`spec.md`, Identity). `inka eval --since <co
 the check before a shared branch. `--online` goes with `--since` only, and without it is a usage error, which
 exits with 2.
 
-- The records checked are the signed records whose lines the record store holds in the working tree and
-  did not hold at `<commit>`, whatever brought them there: a commit of the range, a file moved or renamed
-  into the store, or the working tree alone. The lines are compared across the whole store, so a line that
-  moved from one file of the store to another is not checked again. Unsigned records are not checked. When
-  no signed record was added, nothing is asked and the network is not used.
+- The records checked are the signed records the record store loads in the working tree whose lines were
+  not among the records it loaded at `<commit>`, whatever brought them there: a commit of the range, a file
+  moved or renamed into the store, or the working tree alone. Both sides are what the evaluation reads: the
+  `*.jsonl` files directly in the store, and of the lines of one record the first. A line the store held at
+  `<commit>` where it was not read — in another kind of file, or after a line of the same record — is
+  checked when it is read now. The records are compared across the whole store, so one that moved from one
+  file of the store to another is not checked again. Unsigned records are not checked. When no signed record
+  was added, nothing is asked and the network is not used.
 - The issuer's public log is read whole, `GET /log` page by page, and held to its chain from the first row,
   as the issuer forms it (`issuer.md`, The public log). For each record, three things are confirmed:
   1. the certificate it carries is in the log, which is what refuses one made with a leaked issuer key;
