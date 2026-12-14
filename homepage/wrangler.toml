@@ -1,0 +1,16 @@
+# The site at https://inka-project.org: static pages only, served by
+# Cloudflare Workers from public/. Deployed by .github/workflows/site-deploy.yaml.
+name = "inka-site"
+compatibility_date = "2026-12-01"
+routes = [{ pattern = "inka-project.org", custom_domain = true }]
+workers_dev = false
+preview_urls = false
+logpush = false
+
+[assets]
+directory = "./public"
+html_handling = "auto-trailing-slash"
+not_found_handling = "404-page"
+
+[observability]
+enabled = false

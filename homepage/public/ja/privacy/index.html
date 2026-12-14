@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>プライバシーポリシー · inka</title>
+    <link rel="stylesheet" href="/style.css">
+    <link rel="alternate" hreflang="en" href="https://inka-project.org/privacy/">
+  </head>
+  <body>
+    <header>
+      <nav><a href="/ja/">inka</a> · <a href="/privacy/" lang="en">English</a></nav>
+    </header>
+    <main>
+      <h1>プライバシーポリシー</h1>
+      <p>2026 年 12 月 14 日から適用します。英語版と内容が食い違うときは、英語版が優先します。</p>
+
+      <h2>対象</h2>
+      <p>
+        このポリシーは、<a href="https://github.com/ut-issl/inka">github.com/ut-issl/inka</a> で inka を開発する
+        inka project のものです。対象は、<code>inka auth</code> で GitHub か Google にログインした人の端末の鍵を
+        証明する <code>issuer.inka-project.org</code> の issuer と、このサイト <code>inka-project.org</code> です。
+        inka のプログラム自体はあなたのコンピューターで動き、<code>inka auth</code> や、証明書を更新するコマンド、
+        証明書をオンラインで確かめるコマンドを実行しない限り、どこにも何も送りません。Google でのログインは追加して
+        いるところで(<a href="https://github.com/ut-issl/inka/issues/470">#470</a>)、このポリシーの Google に
+        ついての記述は、それが使えるようになってから当てはまります。
+      </p>
+
+      <h2>issuer が受け取るもの</h2>
+      <ul>
+        <li>
+          あなたの端末の inka から: 端末の公開鍵、端末が秘密鍵を持っていることを示す署名、選んだ表示名（あれば）、
+          ログインしたときに提供者が inka に渡したアクセストークン。
+        </li>
+        <li>
+          そのトークンで提供者に問い合わせて: GitHub では、アカウントの番号、ログイン名、プロフィールの名前。
+          Google では、アカウントの変わらない識別子、メールアドレス、そのアドレスを Google が確認済みかどうか。
+          Google に求めるスコープは <code>openid</code> と <code>email</code> だけです。
+        </li>
+      </ul>
+      <p>
+        issuer はこれらを、誰がログインしたかを確かめて証明書を作るためだけに使います。ほかの目的には使わず、
+        売ったり共有したりせず、広告にも使いません。
+      </p>
+
+      <h2>証明書に入るもの</h2>
+      <p>
+        証明書はあなたの端末に返され、issuer は保存しません。証明書には、レビューする人の名前（GitHub の
+        ログイン名か Google のメールアドレス）、提供者とアカウントの番号または識別子、表示名、ログインした日、
+        端末の公開鍵が入ります。inka は署名するレコードのすべてに証明書を入れます。そのレコードをリポジトリに
+        コミットすると、リポジトリを読める人は証明書の中身を読めます。公開リポジトリなら、誰でも読めます。
+      </p>
+
+      <h2>issuer が保存するもの</h2>
+      <ul>
+        <li>
+          公開ログ。証明書を発行するたび、鍵を止めるたびに 1 行が増え、証明書のハッシュ、端末の公開鍵の指紋、
+          日付、前の行のハッシュが入ります。誰でも
+          <a href="https://issuer.inka-project.org/log">issuer.inka-project.org/log</a> で読めます。issuer が
+          動いている限り保存し、ログが書き換えられていないことを誰でも確かめられるよう、行を変えたり消したりは
+          しません。
+        </li>
+        <li>
+          鍵ごとに、証明したアカウントを、issuer だけが持つ秘密の鍵による鍵つきハッシュ（HMAC-SHA256）に
+          変えたもの。端末を失くした人が自分のアカウントの鍵を見つけて止めるためのもので、公開しません。
+        </li>
+        <li>
+          短い間だけ使うチャレンジ。使ったときに消します。使われずに期限が切れたものはもう使えず、次に issuer が
+          チャレンジを渡すときに消します。
+        </li>
+      </ul>
+      <p>
+        issuer は、アクセストークン、ログイン名、アカウントの番号、名前、表示名、メールアドレス、接続元の
+        アドレス、証明書を保存も記録もしません。リクエストの記録を書かず、Cookie も使いません。
+      </p>
+
+      <h2>issuer が使うサービス</h2>
+      <p>
+        issuer とこのサイトは Cloudflare Workers で動きます。Cloudflare は接続を運ぶので、接続元のアドレスが
+        見えます。issuer はそのアドレスを、1 つのアドレスから短い間に来るリクエストの数を制限するためだけに、
+        メモリの中で使います。ログインは GitHub か Google で行われ、それぞれのプライバシーポリシーに従います。
+      </p>
+
+      <h2>Google のユーザーデータ</h2>
+      <p>
+        issuer が Google API から受け取る情報の利用は、Limited Use の要件を含む
+        <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data
+        Policy</a> に従います。読むのはアカウントの識別子、メールアドレス、そのアドレスが確認済みかどうかだけで、
+        端末の鍵を証明するためだけに使い、上に書いた変換した形のほかは保存しません。Google のリフレッシュ
+        トークンも保存しません。
+      </p>
+
+      <h2>このサイト</h2>
+      <p>このサイトは静的なページだけで、Cookie を使わず、アクセス解析もせず、訪問の記録も残しません。</p>
+
+      <h2>あなたができること</h2>
+      <ul>
+        <li>
+          <code>inka auth --stop</code> で自分のアカウントの鍵を止める機能を、inka と issuer に追加しているところです
+          (<a href="https://github.com/ut-issl/inka/issues/441">#441</a>)。使えるようになれば、いつでも鍵を止められ、
+          止めたことは公開ログに追加されます。
+        </li>
+        <li>
+          自分のアカウントについて、変換したアカウントの値を消すよう inka project に求められます。消したあとは、
+          そのアカウントで証明した鍵を一覧にしたり止めたりできなくなります。公開ログの行は消しません。行には、
+          名前、アカウントの番号、メールアドレスは入っていません。まだ有効な証明書は新しいログインなしで更新でき、
+          更新するとこの対応がもう一度記録されます。そのため、端末の証明書の期限が切れてから、または鍵を止めて
+          から求めてください。
+        </li>
+        <li>
+          GitHub や Google のアカウントの設定で、いつでも inka のアクセスを取り消せます。issuer はトークンを
+          持っていないので、issuer の側で必要なことはありません。
+        </li>
+      </ul>
+
+      <h2>問い合わせ先</h2>
+      <p>
+        質問や依頼は<a href="https://github.com/ut-issl/inka/issues">リポジトリの Issue</a> でお寄せください。
+        公開したくない内容は、GitHub の<a href="https://github.com/ut-issl/inka/security/advisories/new">非公開の
+        報告</a>をお使いください。
+      </p>
+
+      <h2>変更</h2>
+      <p>
+        このポリシーはリポジトリで管理し、変更はすべて<a
+        href="https://github.com/ut-issl/inka/commits/main/homepage/public/ja/privacy/index.html">このページの
+        履歴</a>に残ります。冒頭の日付は最後に変更した日です。
+      </p>
+    </main>
+    <footer>
+      <p>The inka project · <a href="/ja/">inka</a></p>
+    </footer>
+  </body>
+</html>
