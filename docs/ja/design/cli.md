@@ -803,6 +803,12 @@ hold は、置かれたノードがどうなっても、解除されるまで残
     one chain: row 7 does not follow the row before it``
   - ``error: the records added since `main` cannot be checked online: what the record store held at `main`
     cannot be read from the history: …``
+- `<コミット>` が指すコミットは範囲の検査のときに一度だけ解決し、レコードの置き場はそのコミットと
+  比べる。コマンドの実行中にブランチが動いても、何が追加されたかは変わらない。レコードも一度だけ
+  読み、オンラインで確かめたものを評価する。その間にレコードのファイルが変わったとき(別の `inka`
+  が追記したときなど)は評価を止める。もう一度実行すれば、そのときのものを確かめる。
+  - `error: records/alice.jsonl changed while the records were checked online: what would be evaluated is
+    not what was checked; run the check again`
 - すべてのレコードが通れば、出力と終了コードは `inka eval --since <コミット>` と同じである。`--json` と
   `--tag` もそこでの扱いと同じである。
 - 証明書の 30 日を過ぎても開いたままのプルリクエストは、検査をもう一度実行すると失敗する。レコードは

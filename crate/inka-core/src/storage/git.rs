@@ -192,6 +192,7 @@ pub(super) fn committed_since(
     }
     Ok(Ends {
         since: place.short(&since)?,
+        since_commit: since,
         head: place.short(&head)?,
     })
 }

@@ -230,6 +230,10 @@ pub struct AddedLine {
 pub struct Ends {
     /// The short id of the commit the range starts after.
     pub since: String,
+    /// The full id of that commit, as it was resolved once: a later
+    /// reading of the history names it by this, not by the name it was
+    /// given, which a moving branch may no longer resolve to.
+    pub since_commit: String,
     /// The short id of the commit the range ends with: `HEAD`.
     pub head: String,
 }
@@ -724,6 +728,14 @@ impl ReadState {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.files.is_empty() && self.directories.is_empty()
+    }
+
+    /// The first path that was read twice with different results, or that a
+    /// write found changed by someone else; none while every path read gave
+    /// one result.
+    #[must_use]
+    pub fn changed(&self) -> Option<&Path> {
+        self.inconsistent.as_deref()
     }
 
     /// Notes the outcome of reading the file at `path`: the first reading
@@ -2024,6 +2036,7 @@ impl ReadText for InMemory {
             });
         }
         Ok(Ends {
+            since_commit: range.since.clone(),
             since: range.since,
             head: range.head,
         })
@@ -2146,6 +2159,38 @@ mod tests {
         fs::create_dir(dir.path().join("approvals")).expect("the directory is created");
         fs::write(dir.path().join("approvals/iwata.jsonl"), "{}\n").expect("the file is written");
         dir
+    }
+
+    #[test]
+    fn a_working_tree_says_which_path_it_read_twice_with_different_results() {
+        // Arrange: one reading of the record file and of its directory.
+        let dir = tree();
+        let tree = WorkingTree::new(dir.path());
+        let file = dir.path().join("approvals/iwata.jsonl");
+        tree.read(&file).expect("the file reads");
+        tree.list(&dir.path().join("approvals"))
+            .expect("the directory lists");
+        assert_eq!(tree.state().changed(), None);
+
+        // Act: another writer appends, and the file is read again.
+        fs::write(&file, "{}\n{}\n").expect("the file is written");
+        tree.read(&file).expect("the file reads");
+
+        // Assert: the state names the file, and a new file in the
+        // directory would be named by the directory.
+        assert_eq!(tree.state().changed(), Some(file.as_path()));
+        let other = WorkingTree::new(dir.path());
+        other
+            .list(&dir.path().join("approvals"))
+            .expect("the directory lists");
+        fs::write(dir.path().join("approvals/aoki.jsonl"), "{}\n").expect("the file is written");
+        other
+            .list(&dir.path().join("approvals"))
+            .expect("the directory lists");
+        assert_eq!(
+            other.state().changed(),
+            Some(dir.path().join("approvals").as_path())
+        );
     }
 
     /// Everything in `dir`, by sorted path, with the content of the files.
@@ -4358,6 +4403,7 @@ mod tests {
             ends,
             Ends {
                 since: "0000000".to_owned(),
+                since_commit: "0000000".to_owned(),
                 head: "bbbbbbb".to_owned(),
             }
         );

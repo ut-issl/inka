@@ -809,6 +809,13 @@ exits with 2.
     one chain: row 7 does not follow the row before it``
   - ``error: the records added since `main` cannot be checked online: what the record store held at `main`
     cannot be read from the history: …``
+- The commit `<commit>` names is resolved once, for the range check, and the record store is compared with
+  that commit: a branch that moves while the command runs does not change what counts as added. The
+  records are read once too: what is checked online is what is evaluated. A record file that changes
+  between the two — another `inka` appending to it — stops the evaluation, and running the command again
+  checks what is there then:
+  - `error: records/alice.jsonl changed while the records were checked online: what would be evaluated is
+    not what was checked; run the check again`
 - When every record passes, the output and the exit code are those of `inka eval --since <commit>`, with
   `--json` and `--tag` as there.
 - A pull request that stays open past the 30 days of a certificate fails when the check runs again.

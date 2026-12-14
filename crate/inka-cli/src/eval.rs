@@ -29,7 +29,7 @@ use inka_core::history;
 use inka_core::records;
 use inka_core::shell;
 use inka_core::source::{Diagnostics, Error, SourceMap, Warning};
-use inka_core::storage::DiskText;
+use inka_core::storage::{DiskText, Storage, WorkingTree};
 use inka_core::view::ArgumentView;
 use serde::Serialize;
 
@@ -82,22 +82,46 @@ pub fn run(
         Ok(history) => history,
         Err(outcome) => return Ok(outcome),
     };
+    // The records are read through one working tree, which keeps what it
+    // read first: what is checked online and what is evaluated are then one
+    // reading of the store, or the evaluation stops.
+    let tree = WorkingTree::new(project_dir);
     // After the history: what is checked online is what the record store
-    // holds that it did not hold at `since`, once the range is known to be
-    // whole.
-    if let (true, Some(since), Some(_)) = (online, since, &range)
-        && let Err(outcome) = online::check(project_dir, since, err, color)?
-    {
-        return Ok(outcome);
-    }
-    let records = match records::load(
+    // holds that it did not hold at the commit `since` was resolved to for
+    // the range, once the range is known to be whole.
+    let checked_online = match (online, since, &range) {
+        (true, Some(since), Some(range)) => {
+            let at = online::At {
+                named: since,
+                commit: &range.since_commit,
+            };
+            if let Err(outcome) = online::check(project_dir, &tree, at, err, color)? {
+                return Ok(outcome);
+            }
+            true
+        }
+        _ => false,
+    };
+    let records = match records::load_with(
         &records::store_dir(project_dir, format),
         format,
+        &tree,
         inka_core::identity::Issuers::shipped(),
     ) {
         Ok(records) => records,
         Err(error) => return fail(&error.to_string(), err, color),
     };
+    if checked_online && let Some(path) = tree.state().changed() {
+        let file = path.strip_prefix(project_dir).unwrap_or(path).display();
+        return fail(
+            &format!(
+                "{file} changed while the records were checked online: what would be evaluated \
+                 is not what was checked; run the check again"
+            ),
+            err,
+            color,
+        );
+    }
     let evaluation = match evaluate(&view, &manifest.phases, &records, &evidence) {
         Ok(evaluation) => evaluation,
         Err(error) => return fail(&error.to_string(), err, color),
@@ -145,6 +169,11 @@ struct HistoryRange {
     /// takes the added records from; not said.
     #[serde(skip)]
     commits: BTreeSet<String>,
+    /// The full id of the commit the range starts after, as it was resolved
+    /// for the range: what `--online` compares the record store with; not
+    /// said.
+    #[serde(skip)]
+    since_commit: String,
 }
 
 /// Checks the records of every commit after `since` up to HEAD against its
@@ -168,6 +197,7 @@ fn over_the_range(
                 since: checked.since,
                 head: checked.head,
                 commits: checked.commits,
+                since_commit: checked.since_commit,
             })));
         }
         Ok(checked) => checked.removed.iter().map(ToString::to_string).collect(),

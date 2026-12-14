@@ -21,14 +21,25 @@ use inka_core::identity::Issuers;
 use inka_core::public_log::{Finding, PublicLog};
 use inka_core::signed::added_since;
 use inka_core::source::{Diagnostics, Error, SourceMap};
-use inka_core::storage::{DiskText, ReadText};
+use inka_core::storage::ReadText;
 
 use crate::auth;
 use crate::check::Outcome;
 use crate::render::render;
 
-/// Checks online the signed records of the project at `project_dir` added
-/// to its record store since `since` ([`added_since`]).
+/// The commit the record store is compared with: as `--since` named it,
+/// for what is said, and as it was resolved for the range, for what is read.
+#[derive(Debug, Clone, Copy)]
+pub struct At<'a> {
+    /// What `--since` was given.
+    pub named: &'a str,
+    /// The full id of the commit that name was resolved to, once.
+    pub commit: &'a str,
+}
+
+/// Checks online the signed records of the project at `project_dir`, read
+/// through `reader`, added to its record store since the commit `at` names
+/// ([`added_since`]).
 ///
 /// What fails is an error on `err`, and so is a check that cannot be made:
 /// the evaluation stops, and the outcome to return is the `Err`.
@@ -38,16 +49,12 @@ use crate::render::render;
 /// Propagates any I/O error from writing to `err`.
 pub fn check(
     project_dir: &Path,
-    since: &str,
+    reader: &dyn ReadText,
+    at: At<'_>,
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Result<(), Outcome>> {
-    let errors = match findings(
-        project_dir,
-        &DiskText,
-        since,
-        &auth::Endpoints::of_this_build,
-    ) {
+    let errors = match findings(project_dir, reader, at, &auth::Endpoints::of_this_build) {
         Ok(errors) if errors.is_empty() => return Ok(Ok(())),
         Ok(errors) => errors,
         Err(reason) => vec![reason],
@@ -66,13 +73,14 @@ pub fn check(
 fn findings(
     project_dir: &Path,
     reader: &dyn ReadText,
-    since: &str,
+    at: At<'_>,
     endpoints: &dyn Fn() -> Result<auth::Endpoints, String>,
 ) -> Result<Vec<String>, String> {
+    let since = at.named;
     let cannot = |reason: &dyn std::fmt::Display| {
         format!("the records added since `{since}` cannot be checked online: {reason}")
     };
-    let added = added_since(project_dir, reader, Issuers::shipped(), since)
+    let added = added_since(project_dir, reader, Issuers::shipped(), at.commit)
         .map_err(|error| error.to_string())?;
     if let Some(reason) = added.unread {
         return Err(cannot(&format_args!(
@@ -185,7 +193,15 @@ mod tests {
         };
 
         // Act
-        let found = findings(project, &storage, "main", &endpoints);
+        let found = findings(
+            project,
+            &storage,
+            At {
+                named: "main",
+                commit: "0123456789abcdef0123456789abcdef01234567",
+            },
+            &endpoints,
+        );
 
         // Assert
         assert_eq!(
@@ -198,5 +214,76 @@ mod tests {
             )
         );
         assert!(!asked.get());
+    }
+
+    /// A reader of `storage` that notes the commit the history is read at.
+    struct NotingCommit<'a> {
+        storage: &'a InMemory,
+        commits: std::cell::RefCell<Vec<String>>,
+    }
+
+    impl ReadText for NotingCommit<'_> {
+        fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+            self.storage.read(path)
+        }
+
+        fn list(&self, dir: &Path) -> io::Result<Vec<inka_core::storage::Entry>> {
+            self.storage.list(dir)
+        }
+
+        fn is_file(&self, path: &Path) -> bool {
+            self.storage.is_file(path)
+        }
+
+        fn files_at(
+            &self,
+            _project: &Path,
+            _dir: &Path,
+            commit: &str,
+        ) -> Result<std::collections::BTreeMap<std::path::PathBuf, Vec<u8>>, Unread> {
+            self.commits.borrow_mut().push(commit.to_owned());
+            Err(Unread::Earlier)
+        }
+    }
+
+    #[test]
+    fn the_store_is_compared_with_the_commit_the_range_resolved_and_named_as_given() {
+        // Arrange: a signed record in the store. The name `main` may have
+        // moved since the range was checked; what is read is the commit it
+        // was resolved to then.
+        let project = Path::new("proj");
+        let storage = InMemory::new();
+        storage.put(
+            project.join("records/alice.jsonl"),
+            format!(
+                "{}\n",
+                serde_json::to_string(&signed_accept()).expect("JSON")
+            ),
+        );
+        let reader = NotingCommit {
+            storage: &storage,
+            commits: std::cell::RefCell::new(Vec::new()),
+        };
+        let resolved = "0123456789abcdef0123456789abcdef01234567";
+
+        // Act
+        let found = findings(
+            project,
+            &reader,
+            At {
+                named: "main",
+                commit: resolved,
+            },
+            &|| Err("not to be asked".to_owned()),
+        );
+
+        // Assert: the history is read at the resolved commit, and what is
+        // said names `main`.
+        assert_eq!(*reader.commits.borrow(), [resolved]);
+        let said = found.expect_err("the base cannot be read");
+        assert!(
+            said.starts_with("the records added since `main` cannot"),
+            "{said}"
+        );
     }
 }

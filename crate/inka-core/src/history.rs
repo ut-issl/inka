@@ -404,6 +404,9 @@ impl fmt::Display for Removed {
 pub struct Checked {
     /// The short id of the commit the range starts after.
     pub since: String,
+    /// The full id of that commit, resolved once for the whole check
+    /// ([`crate::storage::Ends::since_commit`]).
+    pub since_commit: String,
     /// The short id of the commit the range ends with: `HEAD`.
     pub head: String,
     /// Everything a commit of the range lacks of what a parent of it holds:
@@ -496,6 +499,7 @@ pub fn check_since(
     let ends = reader.committed_since(project_dir, Path::new(RECORDS_DIR), since, &mut compare)?;
     Ok(Checked {
         since: ends.since,
+        since_commit: ends.since_commit,
         head: ends.head,
         removed,
         commits,
