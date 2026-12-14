@@ -32,6 +32,12 @@ describe("hash/v2", () => {
     const changed = all[0][1].replace('view_hash = "sha256:', 'view_hash = "sha256:0');
     expect(() => core.replayHashV2(changed)).toThrow(/hashes to/);
   });
+
+  test("a vector whose normalized description alone is changed fails", () => {
+    const changed = all[0][1].replace('normalized = "', 'normalized = "x');
+    expect(changed).not.toBe(all[0][1]);
+    expect(() => core.replayHashV2(changed)).toThrow(/normalizes to/);
+  });
 });
 
 describe("record/v2", () => {
@@ -48,5 +54,11 @@ describe("record/v2", () => {
   test("a vector whose recorded identifier is changed fails", () => {
     const changed = all[0][1].replace('id = "sha256:', 'id = "sha256:f');
     expect(() => core.replayRecordV2(changed)).toThrow(/identifier/);
+  });
+
+  test("a vector whose canonical bytes alone are changed fails", () => {
+    const changed = all[0][1].replace('canonical = "{', 'canonical = "{ ');
+    expect(changed).not.toBe(all[0][1]);
+    expect(() => core.replayRecordV2(changed)).toThrow(/the canonical bytes are/);
   });
 });

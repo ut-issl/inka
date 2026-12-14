@@ -55,3 +55,25 @@ fn a_vector_whose_recorded_value_is_changed_fails() {
     let changed = record.replacen("id = \"sha256:", "id = \"sha256:f", 1);
     assert!(replay_record_v2(&changed).is_err());
 }
+
+#[test]
+fn a_vector_whose_normalized_description_alone_is_changed_fails() {
+    // The recorded hash is left as it is, so only the comparison of the
+    // normalized description can find the change.
+    let (_, hash) = &vectors("hash/v2")[0];
+    let changed = hash.replacen("normalized = \"", "normalized = \"x", 1);
+    assert_ne!(&changed, hash);
+    let error = replay_hash_v2(&changed).expect_err("the changed vector fails");
+    assert!(error.contains("normalizes to"), "{error}");
+}
+
+#[test]
+fn a_vector_whose_canonical_bytes_alone_are_changed_fails() {
+    // The recorded line and identifier are left as they are, so only the
+    // comparison of the canonical bytes can find the change.
+    let (_, record) = &vectors("record/v2")[0];
+    let changed = record.replacen("canonical = \"{", "canonical = \"{ ", 1);
+    assert_ne!(&changed, record);
+    let error = replay_record_v2(&changed).expect_err("the changed vector fails");
+    assert!(error.contains("the canonical bytes are"), "{error}");
+}
