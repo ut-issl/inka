@@ -20,6 +20,8 @@ use std::process::ExitCode;
 
 use clap::Parser;
 
+use inka_core::record::v2::same_name;
+
 use crate::check::Outcome;
 use crate::cli::{Cli, Command, PolicyCommand};
 
@@ -101,7 +103,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let action = review_action(decision, list, all, sign_holds);
-            let identity = match review_identity(approver.as_deref(), sign_holds)? {
+            let identity = match review_identity(approver.as_deref(), &action)? {
                 Ok(identity) => identity,
                 Err(outcome) => return Ok(outcome),
             };
@@ -229,6 +231,18 @@ fn recording_identity(
 ) -> io::Result<Result<Option<device::Identity>, Outcome>> {
     let mut warnings = Vec::new();
     let found = device_at_start(&mut warnings);
+    report_identity(given, found, without_as, warnings, err)
+}
+
+/// [`recording_identity`] once the device is read: `found` on it, and the
+/// `warnings` reading it gave.
+fn report_identity(
+    given: Option<&str>,
+    found: device::Found,
+    without_as: &str,
+    mut warnings: Vec<String>,
+    err: &mut impl Write,
+) -> io::Result<Result<Option<device::Identity>, Outcome>> {
     let identity = device::identity(given, found, without_as, &mut warnings);
     for warning in warnings {
         writeln!(err, "{warning}")?;
@@ -258,13 +272,37 @@ fn review_action(
 }
 
 /// Who `inka review` given `given` with `--as` records as, and signs as
-/// with `sign_holds`; the outcome the command ends with when there is no
-/// one, or `--as` is refused.
+/// when it signs holds again, or whose queue it shows when it lists; the
+/// outcome the command ends with when there is no one, or `--as` is refused.
 fn review_identity(
     given: Option<&str>,
-    sign_holds: bool,
+    action: &review::Action,
 ) -> io::Result<Result<device::Identity, Outcome>> {
-    if sign_holds {
+    if let (review::Action::List, Some(given)) = (action, given) {
+        // The queue records nothing, so `--as` may name another reviewer
+        // than the certificate: the queue is then that reviewer's, unsigned.
+        let mut warnings = Vec::new();
+        let found = match device_at_start(&mut warnings) {
+            device::Found::Valid(device) if !same_name(given, device.signer().reviewer()) => {
+                device::Found::Nothing
+            }
+            found => found,
+        };
+        return Ok(
+            match report_identity(
+                Some(given),
+                found,
+                "records are written unsigned, under --as",
+                warnings,
+                &mut io::stderr(),
+            )? {
+                Ok(Some(identity)) => Ok(identity),
+                Ok(None) => unreachable!("`--as` gives a reviewer"),
+                Err(outcome) => Err(outcome),
+            },
+        );
+    }
+    if let review::Action::SignHolds = action {
         let mut warnings = Vec::new();
         let found = device_at_start(&mut warnings);
         for warning in warnings {
