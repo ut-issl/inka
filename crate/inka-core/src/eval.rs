@@ -36,7 +36,9 @@
 //! Under a policy, the acceptances that count for a node must meet every
 //! `accept` or `resolved` rule that applies to it
 //! ([`crate::policy::count`]); without one, or with no rule applying, every
-//! target needs `any(1)`. Holds stay on top either way.
+//! target needs `any(1)`. Holds stay on top either way; the `release` and
+//! `hold` rules of a policy say which releases end a hold and which holds
+//! stop a node ([`crate::counting::HoldRuling`]).
 
 use std::collections::{HashMap, VecDeque};
 use std::fmt;

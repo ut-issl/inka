@@ -27,15 +27,35 @@ pub fn selects<D>(selector: &Selector, block: &Block<D>) -> bool {
 /// it evaluates, which are those of the view.
 #[must_use]
 pub fn selects_node(selector: &Selector, node: &ViewNode) -> bool {
-    let mode = match node.mode {
+    selects_by(selector, of_view(node.mode), &node.id, |tag| {
+        node.tags.iter().any(|carried| carried == tag)
+    })
+}
+
+/// Whether `selector` selects the node a hold record describes: of `mode`,
+/// with the full id `id`, carrying `tags`. A `release` rule asks this of a
+/// hold that is in force on no node of the current argument, by what its
+/// record says of the node it was placed on.
+#[must_use]
+pub(crate) fn selects_recorded(
+    selector: &Selector,
+    mode: view::Mode,
+    id: &str,
+    tags: &[String],
+) -> bool {
+    selects_by(selector, of_view(mode), id, |tag| {
+        tags.iter().any(|carried| carried == tag)
+    })
+}
+
+/// The mode a selector names for the mode `mode` of the view.
+fn of_view(mode: view::Mode) -> Mode {
+    match mode {
         view::Mode::Objective => Mode::Objective,
         view::Mode::Structure => Mode::Structure,
         view::Mode::Bind => Mode::Bind,
         view::Mode::Fiat => Mode::Fiat,
-    };
-    selects_by(selector, mode, &node.id, |tag| {
-        node.tags.iter().any(|carried| carried == tag)
-    })
+    }
 }
 
 /// Whether `selector` selects a node of `mode` with the full id `id` that

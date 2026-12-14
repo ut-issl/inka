@@ -178,14 +178,7 @@ impl Project {
             issuers: inka_core::identity::Issuers::shipped(),
             device,
         };
-        recording::apply(
-            &reviewer,
-            &argument.view,
-            &argument.evidence,
-            None,
-            operation,
-            timestamp,
-        )
+        recording::apply_to(&reviewer, &argument, None, operation, timestamp)
     }
 
     /// The one record an operation that must be taken writes.

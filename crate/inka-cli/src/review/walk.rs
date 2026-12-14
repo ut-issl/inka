@@ -21,6 +21,7 @@ use std::collections::{HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::Path;
 
+use inka_core::counting::HoldRuling;
 use inka_core::graph::Side;
 use inka_core::hash::{StoredView, ViewHash};
 use inka_core::lines::{LineChange, LineDifference};
@@ -451,23 +452,22 @@ pub fn uncovered(project_dir: &Path) -> Result<Vec<Uncovered>, String> {
     let store = records::store_dir(project_dir, format);
     match records::load(&store, format, inka_core::identity::Issuers::shipped()) {
         Ok(Records::V2(recorded)) => {
-            Ok(
-                core_review::uncovered(&argument.view, &argument.evidence, &recorded)
-                    .into_iter()
-                    .map(|gap| {
-                        let text_not_stored = gap.held_text.is_some_and(|(_, hash)| {
-                            records::load_view_with(&store, hash, &inka_core::storage::DiskText)
-                                .ok()
-                                .flatten()
-                                .is_none()
-                        });
-                        Uncovered {
-                            gap,
-                            text_not_stored,
-                        }
-                    })
-                    .collect(),
-            )
+            let ruling = HoldRuling::of(&argument).map_err(|error| error.to_string())?;
+            Ok(core_review::uncovered(&ruling, &recorded)
+                .into_iter()
+                .map(|gap| {
+                    let text_not_stored = gap.held_text.is_some_and(|(_, hash)| {
+                        records::load_view_with(&store, hash, &inka_core::storage::DiskText)
+                            .ok()
+                            .flatten()
+                            .is_none()
+                    });
+                    Uncovered {
+                        gap,
+                        text_not_stored,
+                    }
+                })
+                .collect())
         }
         Err(error) => Err(error.to_string()),
     }
@@ -516,11 +516,10 @@ pub fn unregistered(project_dir: &Path) -> Result<Vec<String>, String> {
         format,
         inka_core::identity::Issuers::shipped(),
     ) {
-        Ok(Records::V2(recorded)) => Ok(core_review::unregistered(
-            &argument.view,
-            &argument.evidence,
-            &recorded,
-        )),
+        Ok(Records::V2(recorded)) => {
+            let ruling = HoldRuling::of(&argument).map_err(|error| error.to_string())?;
+            Ok(core_review::unregistered(&ruling, &recorded))
+        }
         Err(error) => Err(error.to_string()),
     }
 }

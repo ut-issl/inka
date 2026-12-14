@@ -46,7 +46,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::argument::Argument;
-use crate::counting::{self, Reviewing};
+use crate::counting::{self, HoldRuling, Reviewing};
 use crate::eval::{
     EvalError, Evaluation, PhaseOrder, Standing, evaluate, expired_deadline, rule_of,
 };
@@ -858,9 +858,12 @@ fn reviewed(
             .collect(),
         ..Reviewed::default()
     };
-    found.unregistered =
-        crate::recording::unregistered(&argument.view, &argument.evidence, records);
-    found.uncovered = crate::recording::uncovered(&argument.view, &argument.evidence, records);
+    // The page is read after the evaluation, which reads the policy the
+    // ruling does: it reads here as it read there.
+    if let Ok(ruling) = HoldRuling::of(argument) {
+        found.unregistered = crate::recording::unregistered(&ruling, records);
+        found.uncovered = crate::recording::uncovered(&ruling, records);
+    }
     found.not_stored = found
         .uncovered
         .iter()
@@ -1078,6 +1081,10 @@ pub enum DecideError {
     NoPhase,
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// The policy cannot be read for what it says of holds: a rule names a
+    /// phase that is not declared. `inka check` reports it.
+    #[error(transparent)]
+    Policy(EvalError),
     /// The record could not be signed with the key on the device.
     #[error("the record cannot be signed: {0}")]
     Sign(#[from] SignError),
@@ -1219,7 +1226,7 @@ pub(crate) fn ancestors_of(view: &ArgumentView, ids: &[&str]) -> Vec<[String; 2]
 /// The operation is any of those a review is made of ([`Operation`]): the
 /// five labels a record can carry, the hold a release or an abstain refers
 /// to, the reattachment of a hold, and a defeater raised into the source.
-/// It passes through [`recording::apply`], or [`recording::raise`] for a
+/// It passes through [`recording::apply_to`], or [`recording::raise`] for a
 /// defeater, which writes the records it stands for — one, or the two of a
 /// reattachment — or refuses it with the rule that is not met. A refused
 /// operation writes nothing.
@@ -1241,7 +1248,7 @@ pub(crate) fn ancestors_of(view: &ArgumentView, ids: &[&str]) -> Vec<[String; 2]
 /// operation, [`DecideError::UnknownTarget`] when the view has no node the
 /// operation names, [`DecideError::Changed`] when `expected` is not the
 /// current hash, [`DecideError::SideChanged`] when it is not the node's
-/// side, and otherwise whatever [`current_hash`] or [`recording::apply`]
+/// side, and otherwise whatever [`current_hash`] or [`recording::apply_to`]
 /// return.
 pub fn apply<S: Storage>(
     reviewer: &Reviewer<'_, S>,
@@ -1264,28 +1271,10 @@ pub fn apply<S: Storage>(
         )
         .map(Records::V2);
     }
-    judge(
-        reviewer,
-        &argument.view,
-        &argument.evidence,
-        expected.into(),
-        operation,
-        timestamp,
-    )
-}
-
-/// [`apply`] for an operation that records a judgement and leaves the
-/// argument as it is: it is decided on the view and the evidence alone. A
-/// defeater cannot be written through it, and is refused.
-fn judge<S: Storage>(
-    reviewer: &Reviewer<'_, S>,
-    view: &ArgumentView,
-    evidence: &EvidenceSet,
-    expected: Expected,
-    operation: Operation,
-    timestamp: Timestamp,
-) -> Result<Records, DecideError> {
-    recording::apply(reviewer, view, evidence, expected, operation, timestamp).map(Records::V2)
+    // An operation that records a judgement and leaves the argument as it
+    // is: it is decided on the view, the evidence and what the policy says
+    // of holds.
+    recording::apply_to(reviewer, argument, expected.into(), operation, timestamp).map(Records::V2)
 }
 
 #[cfg(test)]
