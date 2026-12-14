@@ -39,6 +39,10 @@
 //! - a decision names the view hash that was on screen and is recorded only
 //!   if that is still the target's current hash.
 //!
+//! A read-only server on a loopback address also answers only under its own
+//! names, since what it serves is the argument; one that listens beyond this
+//! machine is exposed on purpose and answers to any name.
+//!
 //! The core is synchronous and reads files, so each load runs on the
 //! runtime's blocking pool rather than on the threads that accept
 //! connections.
@@ -352,6 +356,11 @@ fn loopback_hosts(bound: SocketAddr) -> Vec<String> {
 struct App {
     project_dir: PathBuf,
     recording: Option<Arc<Recording>>,
+    /// The names a read-only server bound to a loopback address answers to,
+    /// as a `Host` header spells them; `None` for one that listens beyond
+    /// this machine, which answers to any name it is reached by. A recording
+    /// server keeps its names in [`Recording`].
+    hosts: Option<Vec<String>>,
 }
 
 /// Runs `inka serve` against `project_dir` until the process is interrupted.
@@ -473,10 +482,12 @@ pub fn run(
                 )?,
             }
         }
+        let hosts = bound.ip().is_loopback().then(|| loopback_hosts(bound));
         let app = router(
             App {
                 project_dir,
                 recording,
+                hosts,
             },
             assets,
         );
@@ -533,7 +544,17 @@ fn routes(app: App, assets: Assets) -> Router {
             };
             api.layer(middleware::from_fn_with_state(recording.clone(), guard))
         }
-        None => api,
+        // A read-only server on a loopback address serves the argument to
+        // whatever names it: a foreign name resolved to the loopback address
+        // would be same-origin with itself and read the project. It answers
+        // only to its own names, as a recording server does.
+        None => match &app.hosts {
+            Some(hosts) => api.layer(middleware::from_fn_with_state(
+                Arc::new(hosts.clone()),
+                addressed_guard,
+            )),
+            None => api,
+        },
     };
     let argument = api.with_state(app);
 
@@ -697,6 +718,19 @@ async fn guard(State(recording): State<Arc<Recording>>, request: Request, next: 
         && !(from_own_page(headers, &recording.hosts) && carries(headers, &recording.token))
     {
         return refuse("this request does not come from a page this server served for this run");
+    }
+    next.run(request).await
+}
+
+/// Lets a request through to a read-only server's API only if it is
+/// addressed to this server, by one of `hosts`.
+async fn addressed_guard(
+    State(hosts): State<Arc<Vec<String>>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if !addressed_here(request.headers(), &hosts) {
+        return refuse("this request is not addressed to this server");
     }
     next.run(request).await
 }
@@ -868,6 +902,7 @@ mod tests {
             App {
                 project_dir: project_dir.to_path_buf(),
                 recording: None,
+                hosts: None,
             },
             assets,
         )
@@ -1137,6 +1172,7 @@ mod tests {
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(local(8080)),
                 })),
+                hosts: None,
             },
             Assets::None,
         )
@@ -2355,6 +2391,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_read_only_server_on_loopback_serves_files_only_under_its_own_name() {
+        // The files are the argument itself: a page under a foreign name
+        // resolved to the loopback address must not read them.
+        let dir = project();
+        std::fs::write(dir.path().join("argument/figure.png"), b"png").expect("written");
+        let app = router(
+            App {
+                project_dir: dir.path().to_path_buf(),
+                recording: None,
+                hosts: Some(loopback_hosts(local(8080))),
+            },
+            Assets::None,
+        );
+
+        for path in [FILES_PATH, "/api/files/argument/figure.png"] {
+            let foreign = send(
+                app.clone(),
+                Method::GET,
+                path,
+                &[("host", "evil.example:8080")],
+                None,
+            )
+            .await;
+            let none = send(app.clone(), Method::GET, path, &[], None).await;
+            let own = send(
+                app.clone(),
+                Method::GET,
+                path,
+                &[("host", "localhost:8080")],
+                None,
+            )
+            .await;
+
+            assert_eq!(foreign.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(none.status(), StatusCode::FORBIDDEN, "{path}");
+            assert_eq!(own.status(), StatusCode::OK, "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_read_only_server_beyond_loopback_answers_to_any_name() {
+        // One listening beyond this machine is reached by names it cannot
+        // know; it is exposed on purpose, and serves what it serves to all.
+        let dir = project();
+        let app = router(
+            App {
+                project_dir: dir.path().to_path_buf(),
+                recording: None,
+                hosts: None,
+            },
+            Assets::None,
+        );
+        let response = send(
+            app,
+            Method::GET,
+            FILES_PATH,
+            &[("host", "reviews.example:8080")],
+            None,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
     async fn a_recording_server_offers_no_retraction_edit_or_deletion() {
         let dir = project();
         let app = recording(dir.path());
@@ -2383,6 +2483,7 @@ mod tests {
                     token: TOKEN.to_owned(),
                     hosts: loopback_hosts(bound),
                 })),
+                hosts: None,
             },
             Assets::None,
         )
