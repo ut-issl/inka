@@ -26,7 +26,7 @@
 //! ([`ReadText::committed`], [`ReadText::committed_since`]); this module only
 //! compares.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -410,6 +410,10 @@ pub struct Checked {
     /// the commits oldest first, and for each the files, then the lines,
     /// then the parents. Empty when the check holds.
     pub removed: Vec<Removed>,
+    /// The short ids of the commits of the range that change something
+    /// under the records directory: the commits a record line added in the
+    /// range was added by.
+    pub commits: BTreeSet<String>,
 }
 
 /// Holds every commit after `since` up to `HEAD` against its parents, as
@@ -429,9 +433,11 @@ pub fn check_since(
 ) -> Result<Checked, RangeError> {
     let records_dir = project_dir.join(RECORDS_DIR);
     let mut removed = Vec::new();
+    let mut commits = BTreeSet::new();
     // Each commit is compared as it is read, and only what it removed is
     // kept: the files of the range are never all in memory.
     let mut compare = |step: Step| {
+        commits.insert(step.id.clone());
         let step = &step;
         let mut of_step = Vec::new();
         // What the commit itself holds as a symbolic link, where the check
@@ -492,6 +498,7 @@ pub fn check_since(
         since: ends.since,
         head: ends.head,
         removed,
+        commits,
     })
 }
 

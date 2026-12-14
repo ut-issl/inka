@@ -769,6 +769,63 @@ This is what CI runs over the commits of a pull request, on a full clone:
   push no longer has the commits it had, so what they held is not compared with anything: that is left to
   the branch protection of the hosting service.
 
+### Checking added records online
+
+An evaluation is offline, and the timestamp of a record is what its writer says, so `inka eval` cannot tell
+whether a certificate is valid now (`spec.md`, Identity). `inka eval --since <commit> --online` asks: it is
+the check before a shared branch. `--online` goes with `--since` only, and without it is a usage error, which
+exits with 2.
+
+- The records checked are the signed records whose lines were added after `<commit>`: by a commit of the
+  range, or in the working tree alone. Unsigned records are not checked, and neither are the lines `<commit>`
+  already had. When no signed record was added, nothing is asked and the network is not used.
+- The issuer's public log is read whole, `GET /log` page by page, and held to its chain from the first row,
+  as the issuer forms it (`issuer.md`, The public log). For each record, three things are confirmed:
+  1. the certificate it carries is in the log, which is what refuses one made with a leaked issuer key;
+  2. its key has not been stopped (Stopping a key: `inka auth --stop`);
+  3. the certificate is valid now, by the clock of the machine the command runs on. A record made under a
+     certificate that has since expired fails, even with a timestamp inside its validity, which
+     `inka eval` accepts.
+- The check runs after the range check and the check of HEAD, and reports in their form: one `error:` line
+  for each record that fails, with its file and line and every reason, in the order of the files and
+  their lines; nothing on
+  standard output; exit code 1.
+  - `error: records/alice.jsonl:3: the certificate is not in the public log of the issuer`
+  - `error: records/alice.jsonl:3: the key SHA256:nThbg6… was stopped on 2026-12-20`
+  - `error: records/alice.jsonl:3: the certificate expired at 2026-12-08T00:00:00Z; record the judgement
+    again under a current certificate`
+- A check that cannot be made fails too, with one `error:` line and exit code 1, so that what was not
+  confirmed does not reach a shared branch; running the command again is the remedy for a network that
+  did not answer:
+  - ``error: the records added since `main` cannot be checked online: the public log of the issuer cannot
+    be read: it could not be reached: …``
+  - ``error: the records added since `main` cannot be checked online: the public log of the issuer is not
+    one chain: row 7 does not follow the row before it``
+  - ``error: the records added since `main` cannot be checked online: which lines were added cannot be read
+    from the history: …``
+- When every record passes, the output and the exit code are those of `inka eval --since <commit>`, with
+  `--json` and `--tag` as there.
+- A pull request that stays open past the 30 days of a certificate fails when the check runs again: the
+  judgement is recorded again under the certificate the device has by then.
+
+It runs in CI over the records a pull request adds, on a full clone so that the range can be read:
+
+```yaml
+on: pull_request
+
+jobs:
+  records:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: cargo install --locked inka-cli
+      - run: inka eval --since ${{ github.event.pull_request.base.sha }} --online
+```
+
+A project that does not run it, and `inka eval` on its own, do not stop such records.
+
 ## Records signed by a key
 
 The records a key signed are not invalidated when the key is stopped: they are listed, and people decide

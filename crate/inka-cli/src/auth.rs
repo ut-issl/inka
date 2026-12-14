@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use inka_core::identity::{Device, Issuers, TRUSTS_TEST_ISSUER};
 use inka_core::judge::person;
+use inka_core::public_log::LogRow;
 use serde::Deserialize;
 use ssh_key::encoding::Encode;
 use ssh_key::encoding::base64::{Base64, Encoding};
@@ -292,6 +293,16 @@ impl Client {
         }
     }
 
+    /// GETs `url`, asking for JSON.
+    fn get(&self, url: &str) -> Result<(u16, Zeroizing<String>), Failure> {
+        Self::answer(
+            self.agent
+                .get(url)
+                .header("Accept", "application/json")
+                .call(),
+        )
+    }
+
     /// A new challenge from the issuer.
     fn challenge(&self, endpoints: &Endpoints) -> Result<String, Failure> {
         #[derive(Deserialize)]
@@ -344,6 +355,47 @@ fn blob(sig: &ssh_key::SshSig) -> Result<String, String> {
     sig.encode_vec()
         .map(|bytes| Base64::encode_string(&bytes))
         .map_err(|error| format!("the signature cannot be written: {error}"))
+}
+
+/// How many rows of the public log are asked for in one page: few enough
+/// that a page stays well under [`MAX_ANSWER_BYTES`].
+const LOG_PAGE_ROWS: u64 = 100;
+
+/// Every row of the issuer's public log, from the first, read page by page
+/// as `GET /log` gives them.
+///
+/// # Errors
+///
+/// Says why the log could not be read: the issuer did not answer, answered
+/// with another status than 200, or with what is not a page of the log.
+pub fn public_log(endpoints: &Endpoints) -> Result<Vec<LogRow>, String> {
+    #[derive(Deserialize)]
+    struct Page {
+        rows: Vec<LogRow>,
+        next_after: Option<u64>,
+    }
+    let client = Client::new(AUTH_TIMEOUT);
+    let mut rows = Vec::new();
+    let mut after = 0;
+    loop {
+        let url = format!(
+            "{}/log?after={after}&limit={LOG_PAGE_ROWS}",
+            endpoints.issuer
+        );
+        let (status, text) = client.get(&url).map_err(|failure| failure.to_string())?;
+        if status != 200 {
+            return Err(format!("the issuer answered /log with the status {status}"));
+        }
+        let page: Page = serde_json::from_str(&text)
+            .map_err(|_| "the issuer's answer to /log cannot be read".to_owned())?;
+        rows.extend(page.rows);
+        match page.next_after {
+            // A page that does not move on would be asked for forever.
+            Some(next) if next > after => after = next,
+            Some(_) => return Err("the issuer's pages of /log do not move on".to_owned()),
+            None => return Ok(rows),
+        }
+    }
 }
 
 /// Unix seconds now.

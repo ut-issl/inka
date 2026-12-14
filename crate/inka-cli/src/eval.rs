@@ -21,7 +21,7 @@
 use std::io::{self, Write};
 use std::path::Path;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use inka_core::eval::{Blame, Evaluation, HoldStanding, NodeStatus, evaluate};
 use inka_core::hash::StoredView;
@@ -37,6 +37,7 @@ use crate::check::Outcome;
 use inka_core::argument::Argument;
 
 use crate::load::load_project_view;
+use crate::online;
 use crate::render::render;
 
 /// Runs `inka eval` against `project_dir`, writing the verdict to `out` and
@@ -55,7 +56,12 @@ pub fn run(
     err: &mut impl Write,
     color: bool,
 ) -> io::Result<Outcome> {
-    let Shape { json, tags, since } = *shape;
+    let Shape {
+        json,
+        tags,
+        since,
+        online,
+    } = *shape;
     let Some(Argument {
         manifest,
         evidence,
@@ -76,6 +82,13 @@ pub fn run(
         Ok(history) => history,
         Err(outcome) => return Ok(outcome),
     };
+    // After the history: what is checked online is what the history says
+    // was added.
+    if let (true, Some(since), Some(range)) = (online, since, &range)
+        && let Err(outcome) = online::check(project_dir, since, &range.commits, err, color)?
+    {
+        return Ok(outcome);
+    }
     let records = match records::load(
         &records::store_dir(project_dir, format),
         format,
@@ -116,6 +129,9 @@ pub struct Shape<'a> {
     /// The commit after which every commit up to HEAD is checked against
     /// its parents first: `--since`.
     pub since: Option<&'a str>,
+    /// Whether the signed records added since `since` are checked online
+    /// too: `--online`.
+    pub online: bool,
 }
 
 /// The range of commits `--since` had checked, as `--json` says it: the
@@ -124,6 +140,10 @@ pub struct Shape<'a> {
 struct HistoryRange {
     since: String,
     head: String,
+    /// The commits of the range that change the records, which `--online`
+    /// takes the added records from; not said.
+    #[serde(skip)]
+    commits: BTreeSet<String>,
 }
 
 /// Checks the records of every commit after `since` up to HEAD against its
@@ -146,6 +166,7 @@ fn over_the_range(
             return Ok(Ok(Some(HistoryRange {
                 since: checked.since,
                 head: checked.head,
+                commits: checked.commits,
             })));
         }
         Ok(checked) => checked.removed.iter().map(ToString::to_string).collect(),

@@ -74,15 +74,62 @@ pub fn signed_by(
     issuers: &Issuers,
     key_id: &str,
 ) -> Result<SignedBy, StoreError> {
+    with_commits(project_dir, reader, issuers, &|record| {
+        record
+            .signature()
+            .is_some_and(|signature| signature.key_id == key_id)
+    })
+}
+
+/// The signed records of the project of format 2 at `project_dir`, read
+/// through `reader` and verified under `issuers`, whose lines were added
+/// after the commit a range starts from: by one of `commits`, the commits
+/// of the range that change the records ([`crate::history::Checked`]), or
+/// by no commit, being in the working tree alone.
+///
+/// The records are in the order of their files and of their lines. When
+/// the history cannot be read, no record is listed, and `unread` says why:
+/// which lines were added cannot be told then.
+///
+/// # Errors
+///
+/// Returns what loading the records returns ([`load_placed_with`]).
+pub fn added_since(
+    project_dir: &Path,
+    reader: &dyn ReadText,
+    issuers: &Issuers,
+    commits: &BTreeSet<String>,
+) -> Result<SignedBy, StoreError> {
+    let mut signed = with_commits(project_dir, reader, issuers, &|record| {
+        record.signature().is_some()
+    })?;
+    if signed.unread.is_some() {
+        signed.records.clear();
+        return Ok(signed);
+    }
+    signed.records.retain(|signed| match &signed.commit {
+        Commit::Added(commit) => commits.contains(commit),
+        Commit::NotCommitted => true,
+        Commit::Unknown => false,
+    });
+    signed
+        .records
+        .sort_by(|left, right| (&left.path, left.line).cmp(&(&right.path, right.line)));
+    Ok(signed)
+}
+
+/// The records of the project at `project_dir` that `keep` keeps, each with
+/// the commit that added its line, in the order of their timestamps.
+fn with_commits(
+    project_dir: &Path,
+    reader: &dyn ReadText,
+    issuers: &Issuers,
+    keep: &dyn Fn(&Record) -> bool,
+) -> Result<SignedBy, StoreError> {
     let records_dir = project_dir.join(RECORDS_DIR);
     let placed: Vec<_> = load_placed_with(&records_dir, reader, issuers)?
         .into_iter()
-        .filter(|placed| {
-            placed
-                .record
-                .signature()
-                .is_some_and(|signature| signature.key_id == key_id)
-        })
+        .filter(|placed| keep(&placed.record))
         .collect();
 
     // What HEAD holds of each file that holds such a record: each line with
@@ -381,6 +428,108 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![Commit::Added("1a2b3c4".to_owned()), Commit::NotCommitted]
         );
+    }
+
+    #[test]
+    fn added_since_lists_the_signed_lines_of_the_range_and_of_the_working_tree() {
+        // Arrange: in one file, a line from before the range, one a commit
+        // of the range added, an unsigned one of the range, and one in the
+        // working tree alone; another key's line of the range in another
+        // file, listed first by its file.
+        let before = signed(
+            "iwata",
+            "fiat:before",
+            Label::Accept,
+            "2026-12-09T00:00:00Z",
+            1,
+        );
+        let in_range = signed(
+            "iwata",
+            "fiat:range",
+            Label::Accept,
+            "2026-12-08T00:00:00Z",
+            1,
+        );
+        let unsigned = Record::new(fields(
+            "iwata",
+            "fiat:unsigned",
+            Label::Accept,
+            "2026-12-08T00:00:00Z",
+        ))
+        .expect("a record");
+        let uncommitted = signed(
+            "iwata",
+            "fiat:tree",
+            Label::Accept,
+            "2026-12-07T00:00:00Z",
+            1,
+        );
+        let other = signed(
+            "aoki",
+            "fiat:other",
+            Label::Accept,
+            "2026-12-10T00:00:00Z",
+            2,
+        );
+        let storage = store(&[
+            ("iwata", &[&before, &in_range, &unsigned, &uncommitted]),
+            ("aoki", &[&other]),
+        ]);
+        storage.set_added_lines(Ok(BTreeMap::from([
+            (
+                file("iwata"),
+                added(&[
+                    (&before, "0a0a0a0"),
+                    (&in_range, "1b1b1b1"),
+                    (&unsigned, "1b1b1b1"),
+                ]),
+            ),
+            (file("aoki"), added(&[(&other, "2c2c2c2")])),
+        ])));
+        let commits = BTreeSet::from(["1b1b1b1".to_owned(), "2c2c2c2".to_owned()]);
+
+        // Act
+        let listed = added_since(
+            Path::new(PROJECT),
+            &storage,
+            &test_issuer::issuers(),
+            &commits,
+        )
+        .expect("the records load");
+
+        // Assert
+        assert_eq!(listed.unread, None);
+        assert_eq!(
+            summary(&listed)
+                .into_iter()
+                .map(|(target, _, line, commit)| (target, line, commit))
+                .collect::<Vec<_>>(),
+            vec![
+                (
+                    "fiat:other".to_owned(),
+                    1,
+                    Commit::Added("2c2c2c2".to_owned())
+                ),
+                (
+                    "fiat:range".to_owned(),
+                    2,
+                    Commit::Added("1b1b1b1".to_owned())
+                ),
+                ("fiat:tree".to_owned(), 4, Commit::NotCommitted),
+            ]
+        );
+
+        // When the history cannot be read, nothing is listed and that is said.
+        storage.set_added_lines(Err(Unread::Earlier));
+        let unread = added_since(
+            Path::new(PROJECT),
+            &storage,
+            &test_issuer::issuers(),
+            &commits,
+        )
+        .expect("the records load");
+        assert_eq!(unread.unread, Some(Unread::Earlier));
+        assert_eq!(unread.records, Vec::new());
     }
 
     #[test]
