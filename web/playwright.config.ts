@@ -1,3 +1,5 @@
+import { fileURLToPath } from 'node:url'
+
 import { defineConfig, devices } from '@playwright/test'
 
 /**
@@ -35,6 +37,15 @@ const READ_ONLY = { serve: 'http://127.0.0.1:8787', frontend: 'http://localhost:
 const RECORDING = { serve: 'http://127.0.0.1:8788', frontend: 'http://localhost:5188' }
 const HOSTILE = { serve: 'http://127.0.0.1:8789' }
 const FORMAT_2 = { serve: 'http://127.0.0.1:8790', frontend: 'http://localhost:5190' }
+
+/**
+ * The environment of every `inka serve`: a configuration directory that does
+ * not exist, so no key or certificate on the machine running the tests is
+ * read. With one, the read-only server would record as its reviewer, into the
+ * fixture, and the recording servers would refuse `--as e2e`. The helpers that
+ * start a server pass their environment on.
+ */
+const NO_DEVICE = { INKA_CONFIG_DIR: fileURLToPath(new URL('./e2e/no-device', import.meta.url)) }
 
 /**
  * The dev server in front of one `inka serve`.
@@ -92,6 +103,7 @@ export default defineConfig({
   webServer: [
     {
       command: 'cargo run --locked -p inka-cli -- serve ../tests/fixtures/aocs --port 8787',
+      env: NO_DEVICE,
       url: `${READ_ONLY.serve}/api/page`,
       reuseExistingServer: false,
       // A cold build of `inka` comes first.
@@ -100,6 +112,7 @@ export default defineConfig({
     },
     {
       command: 'node e2e/recording-server.mjs 8788 e2e',
+      env: NO_DEVICE,
       url: `${RECORDING.serve}/api/page`,
       reuseExistingServer: false,
       timeout: 600_000,
@@ -107,6 +120,7 @@ export default defineConfig({
     },
     {
       command: 'node e2e/hostile-server.mjs 8789 e2e',
+      env: NO_DEVICE,
       url: `${HOSTILE.serve}/api/page`,
       reuseExistingServer: false,
       // The bundle is built first, then `inka`.
@@ -115,6 +129,7 @@ export default defineConfig({
     },
     {
       command: 'node e2e/format-2-server.mjs 8790 e2e',
+      env: NO_DEVICE,
       url: `${FORMAT_2.serve}/api/page`,
       reuseExistingServer: false,
       timeout: 600_000,
