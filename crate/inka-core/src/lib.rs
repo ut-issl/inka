@@ -9,6 +9,8 @@ pub mod eval;
 pub mod evidence;
 pub mod files;
 pub mod format;
+#[cfg(feature = "golden")]
+pub mod golden;
 pub mod graph;
 pub mod hash;
 pub mod history;

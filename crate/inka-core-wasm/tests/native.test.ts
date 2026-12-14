@@ -1,0 +1,66 @@
+// The Wasm build answers the bytes the native build answers, for the pages
+// and the decisions of every fixture the native build wrote (global-setup).
+
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { describe, expect, test } from "vitest";
+
+import { core, filesOf, repository } from "./core.js";
+
+const native = fileURLToPath(new URL("./native", import.meta.url));
+const fixtures = readdirSync(native).sort();
+
+const text = (path: string) => readFileSync(path, "utf8");
+
+test("the native build wrote every fixture", () => {
+  expect(fixtures).toEqual(["aocs", "dogfood", "format-2", "hostile", "review-loop"]);
+});
+
+describe.each(fixtures)("%s", (fixture) => {
+  const dir = join(native, fixture);
+  const files = filesOf(join(repository, text(join(dir, "fixture"))));
+
+  test("the page for no reviewer is the native one, byte for byte", () => {
+    expect(core.page(files, undefined)).toBe(text(join(dir, "page--.json")));
+  });
+
+  test("the page of a reviewer is the native one, byte for byte", () => {
+    expect(core.page(files, "e2e")).toBe(text(join(dir, "page-e2e.json")));
+  });
+
+  for (const decision of ["decide-accepted", "decide-outdated"]) {
+    const decided = join(dir, decision);
+    test.runIf(existsSync(decided))(
+      `${decision}: the response and the files written are the native ones`,
+      () => {
+        const answer = core.decide(
+          files,
+          "e2e",
+          text(join(decided, "request.json")),
+          "2026-12-15T09:00:00Z",
+        );
+        expect(answer.response).toBe(text(join(decided, "response.json")));
+        const written = existsSync(join(decided, "writes"))
+          ? filesOf(join(decided, "writes"))
+          : new Map<string, Uint8Array>();
+        expect([...answer.writes.keys()].sort()).toEqual([...written.keys()].sort());
+        for (const [path, content] of written) {
+          expect(Buffer.from(answer.writes.get(path)!).equals(Buffer.from(content)), path).toBe(true);
+        }
+      },
+    );
+  }
+});
+
+test("a decision writes nothing into the files it was handed", () => {
+  const files = filesOf(join(repository, "tests/fixtures/aocs"));
+  const before = new Map([...files].map(([path, content]) => [path, Buffer.from(content)]));
+  const request = text(join(native, "aocs", "decide-accepted", "request.json"));
+  core.decide(files, "e2e", request, "2026-12-15T09:00:00Z");
+  expect(files.size).toBe(before.size);
+  for (const [path, content] of files) {
+    expect(Buffer.from(content).equals(before.get(path)!), path).toBe(true);
+  }
+});

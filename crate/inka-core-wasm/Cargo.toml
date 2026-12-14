@@ -1,0 +1,30 @@
+[package]
+name = "inka-core-wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+description = "The inka core built as Wasm: the page and the decision of a review, from a project's files"
+repository.workspace = true
+license.workspace = true
+# Built into the Web UI's bundle, not published on crates.io.
+publish = false
+
+[features]
+# The replays of the golden vectors, exported for the vitest suites only.
+golden = ["inka-core/golden"]
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+# The tests are the vitest suites under `tests/`, run against the wasm-pack
+# output and compared with the native build (`examples/native.rs`).
+test = false
+
+[dependencies]
+inka-core.workspace = true
+js-sys.workspace = true
+serde_json.workspace = true
+wasm-bindgen.workspace = true
+
+[lints]
+workspace = true
