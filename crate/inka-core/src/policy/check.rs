@@ -22,8 +22,8 @@ use crate::record::v2::Frontend;
 use crate::source::{Diagnostics, Error, Span, Spanned, Warning};
 
 use super::ast::{
-    Atom, DeclarationKind, Expr, Filter, Label, Owner, Part, Pattern, Policy, Role, Rule, Selector,
-    Target,
+    Atom, DeclarationKind, Expr, Filter, Label, Member, Owner, Part, Pattern, Policy, Role, Rule,
+    Selector, Target,
 };
 use super::{canonical, print, select};
 
@@ -270,14 +270,15 @@ impl<'a, D> Checker<'a, D> {
                     return;
                 };
                 self.asked.insert(name);
-                let members = role.members.len();
-                if let Some(count) = count
-                    && usize::try_from(*count).is_ok_and(|count| count > members)
-                {
+                let members = member_count(role);
+                // `role(r)` is `role(r, 1)`.
+                let count = count.unwrap_or(1);
+                if usize::try_from(count).is_ok_and(|count| count > members) {
                     self.warning(
                         span,
                         format!(
-                            "`{written}` asks for {count} reviewers of role `{name}`, which has {}",
+                            "`{written}` asks for {} of role `{name}`, which has {}",
+                            reviewers(count),
                             members_count(members)
                         ),
                     );
@@ -355,12 +356,6 @@ impl<'a, D> Checker<'a, D> {
             except: Vec::new(),
             ..selector.clone()
         };
-        // When the rest selects nothing, the selector as a whole is reported
-        // below, and each `except` would only repeat it.
-        let rest_selects = self
-            .blocks
-            .iter()
-            .any(|block| select::selects(&rest, block));
         for entry in &selector.except {
             let Pattern::Id(id) = &entry.value else {
                 continue;
@@ -371,7 +366,6 @@ impl<'a, D> Checker<'a, D> {
                     format!("`except` names `{id}`, and no node has that id"),
                 );
             } else if !named_missing
-                && rest_selects
                 && !self.blocks.iter().any(|block| {
                     select::selects(&rest, block)
                         && select::matches(&entry.value, &block.common().id.value)
@@ -495,11 +489,34 @@ fn a_rule(label: Label) -> &'static str {
     }
 }
 
+/// `n reviewers`, or `1 reviewer`.
+fn reviewers(count: u32) -> String {
+    match count {
+        1 => "1 reviewer".to_owned(),
+        n => format!("{n} reviewers"),
+    }
+}
+
 fn members_count(members: usize) -> String {
     match members {
+        0 => "no member".to_owned(),
         1 => "1 member".to_owned(),
         n => format!("{n} members"),
     }
+}
+
+/// The number of members of `role`: each member named by name, since a name
+/// may be held by more than one account, and each distinct account named by
+/// `id(...)` once, since it is one reviewer however often it is written.
+fn member_count(role: &Role) -> usize {
+    let mut accounts = HashSet::new();
+    role.members
+        .iter()
+        .filter(|member| match &member.value {
+            Member::Name(_) => true,
+            Member::Account { provider, number } => accounts.insert((provider, number)),
+        })
+        .count()
 }
 
 #[cfg(test)]
@@ -926,13 +943,21 @@ release * when phase >= cdr { require: holder }
         // `#thermal` fiat.
         let found = check_rules("accept fiat * #thermal except root { require: any(1) }\n");
 
-        // Assert
+        // Assert: the selector as a whole, and the `except` that takes out
+        // nothing even from that.
         assert_eq!(
             found,
-            [warning(
-                "the selector `fiat * #thermal except root` matches no node",
-                "fiat * #thermal except root"
-            )]
+            [
+                warning(
+                    "`except` names `root`, which the rest of the selector `fiat * #thermal` \
+                     does not select, so it takes out nothing",
+                    "root"
+                ),
+                warning(
+                    "the selector `fiat * #thermal except root` matches no node",
+                    "fiat * #thermal except root"
+                ),
+            ]
         );
     }
 
@@ -1078,6 +1103,57 @@ release * when phase >= cdr { require: holder }
 
         // Assert
         assert_eq!(found, []);
+    }
+
+    #[test]
+    fn an_account_named_twice_is_one_member() {
+        // Arrange, Act: `role(twice, 2)` can be met by one reviewer only.
+        let found = check_policy(
+            "role twice { id(github:7), id(github:7) }\n\
+             accept policy { require: any(1) }\n\
+             accept * { require: role(twice, 2) }\n",
+        );
+
+        // Assert
+        assert_eq!(
+            found,
+            [warning(
+                "`role(twice, 2)` asks for 2 reviewers of role `twice`, which has 1 member",
+                "role(twice, 2)"
+            )]
+        );
+    }
+
+    #[test]
+    fn two_accounts_and_two_names_are_counted_each() {
+        // Arrange, Act: two accounts, and a name written twice, which may be
+        // held by two accounts.
+        let found = check_policy(
+            "role pair { id(github:7), id(github:8) }\nrole named { erin, erin }\n\
+             accept policy { require: any(1) }\n\
+             accept * { require: role(pair, 2) and role(named, 2) }\n",
+        );
+
+        // Assert
+        assert_eq!(found, []);
+    }
+
+    #[test]
+    fn a_role_asked_for_without_a_count_is_asked_for_one_reviewer() {
+        // Arrange, Act: `role(empty)` is `role(empty, 1)`.
+        let found = check_policy(
+            "role empty { }\naccept policy { require: any(1) }\n\
+             accept * { require: role(empty) }\n",
+        );
+
+        // Assert
+        assert_eq!(
+            found,
+            [warning(
+                "`role(empty)` asks for 1 reviewer of role `empty`, which has no member",
+                "role(empty)"
+            )]
+        );
     }
 
     #[test]
