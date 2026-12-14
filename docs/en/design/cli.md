@@ -220,7 +220,8 @@ and gets no certificate.
   ```
 
   It then asks on standard error for the number of the key to stop; nothing stops none. A key stopped already
-  cannot be chosen.
+  cannot be chosen. The list has at most 1000 keys, the first certified; when it is that long, a line says so,
+  and a key missing from it is still stopped by naming it.
 - **Naming.** `inka auth --stop SHA256:…` stops that key, without the list.
 - **Confirming.** Either way it asks
   `stop the key SHA256:…? It is certified no more, and this cannot be undone. Type y to stop it:`, and stops it

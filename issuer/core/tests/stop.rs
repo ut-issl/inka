@@ -392,6 +392,39 @@ fn the_worker_deployed_before_the_migration_still_appends_its_certificates() {
 }
 
 #[test]
+fn the_append_of_the_worker_deployed_before_cannot_log_a_certificate_after_a_stop() {
+    // A request of the old Worker that checked the key before the stop
+    // committed appends with its own SQL, which looks only at the sequence:
+    // the log itself refuses the certificate of a stopped key.
+    let store = SqliteStore::new();
+    let github = account(1);
+    certify(&store, &github, &device(1), NOW).expect("a certificate");
+    stop(&store, &github, &fingerprint(&device(1)), NOW).expect("stopped");
+    let before = log(&store);
+    let old_append = |row: &LogRow| {
+        store.connection.borrow().execute(
+            "INSERT INTO log (seq, certificate_hash, key_fingerprint, date, previous_hash) \
+             SELECT ?1, ?2, ?3, ?4, ?5 \
+             WHERE (SELECT COALESCE(MAX(seq), 0) FROM log) = ?1 - 1",
+            rusqlite::params![
+                i64::try_from(row.seq).unwrap(),
+                row.certificate_hash,
+                row.key_fingerprint,
+                row.date,
+                row.previous_hash
+            ],
+        )
+    };
+    let late = LogRow::next(before.last(), "d".repeat(64), fingerprint(&device(1)), NOW);
+    assert!(old_append(&late).is_err());
+    assert_eq!(log(&store), before);
+
+    // Another key still gets its certificate logged by the same SQL.
+    let other = LogRow::next(before.last(), "e".repeat(64), fingerprint(&device(2)), NOW);
+    assert_eq!(old_append(&other).expect("appended"), 1);
+}
+
+#[test]
 fn a_certificate_whose_key_is_stopped_after_the_first_check_is_not_logged() {
     // The stop comes in between the check of the request and the append of
     // its certificate: the append itself refuses the key.

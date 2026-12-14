@@ -113,13 +113,32 @@ impl LogRow {
     }
 }
 
+impl LogRow {
+    /// Whether the kind and the certificate hash agree: a certificate's row
+    /// holds 64 lowercase hexadecimal digits, and a stop's holds none. Only
+    /// such a row hashes as what it says it is.
+    #[must_use]
+    pub fn well_formed(&self) -> bool {
+        match (self.kind, &self.certificate_hash) {
+            (Kind::Certificate, Some(hash)) => {
+                hash.len() == 64 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+            }
+            (Kind::Stop, None) => true,
+            _ => false,
+        }
+    }
+}
+
 /// Whether `rows`, consecutive rows of the log in order, are chained: each
-/// holds the hash of the one before it, and the first is the first of the
-/// log or is preceded by `previous`.
+/// is [`LogRow::well_formed`], holds the hash of the one before it, and the
+/// first is the first of the log or is preceded by `previous`.
 #[must_use]
 pub fn chained(previous: Option<&LogRow>, rows: &[LogRow]) -> bool {
     let mut before = previous.cloned();
     for row in rows {
+        if !row.well_formed() {
+            return false;
+        }
         let expected = before
             .as_ref()
             .map_or((1, GENESIS.to_owned()), |row| (row.seq + 1, row.hash()));
@@ -287,6 +306,31 @@ mod tests {
                 "previous_hash": first.hash(),
             })
         );
+    }
+
+    #[test]
+    fn a_row_whose_kind_and_hash_disagree_breaks_the_chain() {
+        let first = row(None, 1);
+        let stop = LogRow::stop(Some(&first), "SHA256:key1".to_owned(), 1_765_584_100);
+        let after = row(Some(&stop), 3);
+        assert!(chained(None, &[first.clone(), stop.clone(), after.clone()]));
+
+        // A stop shown as a certificate without a hash would hash the same.
+        let mut relabelled = stop.clone();
+        relabelled.kind = Kind::Certificate;
+        assert_eq!(relabelled.hash(), stop.hash());
+        assert!(!relabelled.well_formed());
+        assert!(!chained(None, &[first.clone(), relabelled, after.clone()]));
+
+        let mut with_hash = stop;
+        with_hash.certificate_hash = Some(crate::hex::encode(&[2; 32]));
+        assert!(!chained(None, &[first.clone(), with_hash]));
+
+        for bad in ["ABCD", &"A".repeat(64), &"0".repeat(63)] {
+            let mut odd = first.clone();
+            odd.certificate_hash = Some(bad.to_owned());
+            assert!(!odd.well_formed(), "{bad}");
+        }
     }
 
     #[test]

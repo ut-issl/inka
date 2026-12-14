@@ -104,6 +104,10 @@ const MAX_ANSWER_BYTES: u64 = 64 * 1024;
 /// `issuer/core/src/keys.rs`); the two change together.
 const MAX_KEYS_ANSWER_BYTES: u64 = 256 * 1024;
 
+/// The most keys the issuer lists for an account, the first certified
+/// (`MAX_KEYS_LISTED` in `issuer/core/src/keys.rs`).
+const MAX_KEYS_LISTED: usize = 1000;
+
 /// Where the issuer and GitHub are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoints {
@@ -490,24 +494,33 @@ fn replace_stopped_key(
     err: &mut impl Write,
 ) -> Result<PrivateKey, String> {
     let fingerprint = old.fingerprint(ssh_key::HashAlg::Sha256);
-    remove_device_of(dir, &fingerprint.to_string())?;
-    let _ = writeln!(
-        err,
-        "inka auth: the key {fingerprint} on this device was stopped; it is removed with its \
-         certificate"
-    );
+    if remove_device_of(dir, &fingerprint.to_string())? {
+        let _ = writeln!(
+            err,
+            "inka auth: the key {fingerprint} on this device was stopped; it is removed with its \
+             certificate"
+        );
+    } else {
+        let _ = writeln!(
+            err,
+            "inka auth: the key {fingerprint} was stopped; another `inka auth` has already put a \
+             new key in its place"
+        );
+    }
     device_key(dir, err)
 }
 
 /// Removes the device key of the fingerprint `fingerprint` and its
 /// certificate from `dir`, under the [`lock`]: when the key there is another
 /// by then, made meanwhile by another `inka auth`, nothing is removed.
-fn remove_device_of(dir: &Path, fingerprint: &str) -> Result<(), String> {
+/// Whether the key was removed.
+fn remove_device_of(dir: &Path, fingerprint: &str) -> Result<bool, String> {
     let _lock = lock(dir)?;
     if device_fingerprint(dir).is_some_and(|now| now == fingerprint) {
         remove_device(dir)?;
+        return Ok(true);
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Removes the device key and its certificate from `dir`, either of which
@@ -1033,8 +1046,7 @@ fn stop_key(
     let removed = if let (Some(dir), Some(this)) = (dir, this_device.as_deref())
         && this == fingerprint
     {
-        remove_device_of(dir, this)?;
-        true
+        remove_device_of(dir, this)?
     } else {
         false
     };
@@ -1093,6 +1105,14 @@ fn choose(
             line = format!("{line}, stopped {stopped}");
         }
         writeln!(out, "{line}").map_err(written)?;
+    }
+    if keys.len() >= MAX_KEYS_LISTED {
+        writeln!(
+            out,
+            "only the first {MAX_KEYS_LISTED} keys certified are listed; stop another with \
+             `inka auth --stop SHA256:…`"
+        )
+        .map_err(written)?;
     }
     out.flush().map_err(written)?;
     if keys.iter().all(|key| key.stopped.is_some()) {
@@ -1602,6 +1622,30 @@ mod tests {
     }
 
     #[test]
+    fn a_list_at_the_cap_says_that_others_are_stopped_by_name() {
+        let full: Vec<_> = (0..MAX_KEYS_LISTED)
+            .map(|index| CertifiedKey {
+                key_fingerprint: format!("SHA256:{index}"),
+                first_certified: "2026-12-01".to_owned(),
+                last_certified: "2026-12-01".to_owned(),
+                stopped: None,
+            })
+            .collect();
+        let mut prompt = Scripted::new(&[""]);
+        let mut out = Vec::new();
+        choose(&full, None, &mut prompt, &mut out).expect("asked");
+        let listed = String::from_utf8(out).expect("UTF-8");
+        assert!(listed.contains("only the first 1000 keys certified are listed"));
+        let mut out = Vec::new();
+        choose(&full[..2], None, &mut Scripted::new(&[""]), &mut out).expect("asked");
+        assert!(
+            !String::from_utf8(out)
+                .expect("UTF-8")
+                .contains("only the first")
+        );
+    }
+
+    #[test]
     fn only_y_confirms_a_stop_and_the_question_names_this_device() {
         for (answer, stops) in [("y", true), ("Y", true), ("yes", false), ("", false)] {
             let mut prompt = Scripted::new(&[answer]);
@@ -1810,8 +1854,12 @@ mod tests {
         let stopped = test_issuer::device_key(9)
             .fingerprint(ssh_key::HashAlg::Sha256)
             .to_string();
-        remove_device_of(dir.path(), &stopped).expect("removed or kept");
+        let removed = remove_device_of(dir.path(), &stopped).expect("removed or kept");
+        assert!(!removed);
         assert!(dir.path().join(KEY_FILE).exists());
+        let newer = newer.fingerprint(ssh_key::HashAlg::Sha256).to_string();
+        assert!(remove_device_of(dir.path(), &newer).expect("removed"));
+        assert!(!dir.path().join(KEY_FILE).exists());
     }
 
     #[test]

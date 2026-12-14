@@ -199,7 +199,10 @@ own.
 - A stopped key is certified no more: `POST /certificate` and `POST /renew` answer 403 `key_stopped`. Nothing undoes
   a stop. The append of a row itself requires that the log has no stop of its key, so a certificate whose request
   was checked before a stop came in is not logged after it (403 `key_stopped`), and two stops of a key that come in
-  together append one row; a unique index on the stops of a key holds the same.
+  together append one row; a unique index on the stops of a key holds the same. A trigger on the log refuses the row
+  of a certificate for a stopped key whatever SQL appends it, so a request the Worker deployed before served while a
+  deploy began cannot log one either. A log read from the issuer is taken only when each row's kind and certificate
+  hash agree: a certificate's row has 64 lowercase hexadecimal digits, and a stop's has none.
 - Records the key signed before are not invalidated: their certificates still verify offline. The check before a
   shared branch (#442) turns them away by the public log; people decide on the others with `inka eval --signed-by`
   (`cli.md`).
