@@ -94,6 +94,9 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             all,
             sign_holds,
             tags,
+            states,
+            namespaces,
+            order,
             decision,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
@@ -105,7 +108,7 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             let request = review::Request {
                 approver: identity.approver,
                 device: identity.device,
-                tags,
+                choice: inka_core::queue::QueueChoice::new(states, &tags, &namespaces, order),
                 action,
             };
             run_review(

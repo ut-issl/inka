@@ -324,6 +324,7 @@ mod tests {
             ],
             roots: vec!["root".to_owned()],
             format: inka_core::manifest::Format::V2,
+            declared_at: std::collections::BTreeMap::new(),
         }
     }
 

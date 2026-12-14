@@ -114,6 +114,21 @@ pub enum Command {
         /// What remains to review stays that of the whole argument.
         #[arg(long = "tag", value_name = "TAG", conflicts_with_all = ["target", "decision", "on", "to", "comment"], value_parser = clap::builder::NonEmptyStringValueParser::new())]
         tags: Vec<String>,
+        /// List and walk only the targets in this review state:
+        /// not-accepted, changed, accepted-by-others, on-hold or blocked.
+        /// Several are joined by "or". What remains to review stays that of
+        /// the whole argument.
+        #[arg(long = "state", value_name = "STATE", conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"], value_parser = clap::value_parser!(inka_core::queue::StateFilter))]
+        states: Vec<inka_core::queue::StateFilter>,
+        /// List and walk only the targets in this namespace or one under it;
+        /// `::` is the root alone. Several are joined by "or". What remains
+        /// to review stays that of the whole argument.
+        #[arg(long = "namespace", value_name = "NAMESPACE", conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"], value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        namespaces: Vec<String>,
+        /// The order targets are listed in within each state, and walked in:
+        /// leaves-up (the default), roots-down, file or id.
+        #[arg(long, value_name = "ORDER", default_value = "leaves-up", conflicts_with_all = ["sign_holds", "target", "decision", "on", "to", "comment"], value_parser = clap::value_parser!(inka_core::queue::QueueOrder))]
+        order: inka_core::queue::QueueOrder,
         #[command(flatten)]
         decision: ReviewFlags,
     },
@@ -457,6 +472,70 @@ mod tests {
                 clap::error::ErrorKind::ArgumentConflict,
                 "{args:?}"
             );
+        }
+    }
+
+    #[test]
+    fn review_takes_states_namespaces_and_an_order_for_a_list_or_a_walk() {
+        use inka_core::queue::{QueueOrder, StateFilter};
+
+        // Act: several states and namespaces, and an order, on a list.
+        let parsed = Cli::try_parse_from([
+            "inka",
+            "review",
+            "--list",
+            "--state",
+            "on-hold",
+            "--state",
+            "blocked",
+            "--namespace",
+            "power",
+            "--namespace",
+            "::",
+            "--order",
+            "roots-down",
+        ])
+        .expect("it parses");
+
+        // Assert
+        let Command::Review {
+            states,
+            namespaces,
+            order,
+            ..
+        } = parsed.command
+        else {
+            panic!("a review");
+        };
+        assert_eq!(states, [StateFilter::OnHold, StateFilter::Blocked]);
+        assert_eq!(namespaces, ["power", "::"]);
+        assert_eq!(order, QueueOrder::RootsDown);
+
+        // Without `--order`, the queue's own order; and the flags go with a walk.
+        let Command::Review { order, .. } =
+            Cli::try_parse_from(["inka", "review", "--state", "changed"])
+                .expect("a walk parses")
+                .command
+        else {
+            panic!("a review");
+        };
+        assert_eq!(order, QueueOrder::LeavesUp);
+    }
+
+    #[test]
+    fn review_refuses_an_unknown_state_or_order_and_the_flags_with_a_decision_or_sign_holds() {
+        for args in [
+            vec!["inka", "review", "--state", "stale"],
+            vec!["inka", "review", "--order", "top-down"],
+            vec!["inka", "review", "--namespace", ""],
+            vec!["inka", "review", "leaf", "--accept", "--state", "on-hold"],
+            vec!["inka", "review", "leaf", "--accept", "--namespace", "power"],
+            vec!["inka", "review", "leaf", "--accept", "--order", "id"],
+            vec!["inka", "review", "--sign-holds", "--state", "on-hold"],
+            vec!["inka", "review", "--sign-holds", "--namespace", "power"],
+            vec!["inka", "review", "--sign-holds", "--order", "id"],
+        ] {
+            assert!(Cli::try_parse_from(&args).is_err(), "{args:?}");
         }
     }
 }

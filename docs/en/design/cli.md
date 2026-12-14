@@ -804,6 +804,38 @@ listed and walked, and nothing else.
   not, and `filter` holds the tags: `{"tags": ["mass"]}`. The key is left out when no tag is given.
 - `--tag` goes with a list or a walk. With the flag of a decision it is a usage error.
 
+## Narrowing by state and namespace, and the order
+
+`inka review`, for the list and for the interactive walk, also narrows what is listed and walked by review
+state and by namespace, and lets the reviewer choose the order. Each filter and each order is defined once, in
+the core (`queue::QueueChoice`), so that a front end that offers them gets the same result as the command line.
+
+- `--state <state>` leaves the targets in that state: `not-accepted`, `changed` (changed since accepted),
+  `accepted-by-others`, `on-hold` or `blocked`. Several are joined by "or".
+- `--namespace <namespace>` leaves the targets in that namespace or in one under it: `power` takes
+  `power::eps` too. `::` is the root alone. Several are joined by "or".
+- Filters of different kinds are joined by "and"; tags among themselves stay joined by "and", as above.
+- `--order <order>` is `leaves-up` (the default: one subtree at a time, from the leaves up), `roots-down`
+  (every node before everything below it), `file` (the targets of one argument file together, the files in
+  the order of their paths, each in the order it declares its blocks) or `id`. The list keeps its sections by
+  state, and the order applies within each; the walk follows it throughout. The order alone is not a filter
+  and is not said.
+- What is not narrowed is as for `--tag`: the summary line, the count and the exit code are of the whole
+  argument, and the line after the summary, and the first line of a walk, say what is shown:
+  `showing only what is on-hold and is in power: 1 of 3 targets and 1 of 1 holds are listed; the line above is
+  of the whole argument`. The last line of a walk adds how many of what remains are listed:
+  `decisions recorded: 1; targets remaining: 2 (1 of them listed)`; under tags alone it keeps
+  `(… of them with #mass)`.
+- A hold whose node is gone has neither a state nor a namespace: while `--state` or `--namespace` is given it
+  is not listed, and the line above says how many holds there are in all. Under tags alone it is found by the
+  tags of its record, as above.
+- A target that the filters no longer admit when it is to be shown — it was moved to another namespace — is
+  not shown, which is said: `fiat:twin is no longer listed: left out of this walk`.
+- With `--all`, `--state` has no single state to go by for a target already judged, and only the filters by tag
+  and namespace narrow the walk; the order applies.
+- These flags go with a list or a walk, as `--tag` does. With the flag of a decision, or with `--sign-holds`,
+  they are a usage error.
+
 ## Not invariant
 
 - Colours, and the exact wording of a usage error, which is the argument parser's.
