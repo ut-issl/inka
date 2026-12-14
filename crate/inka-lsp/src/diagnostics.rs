@@ -287,6 +287,45 @@ mod tests {
     }
 
     #[test]
+    fn a_policy_part_no_one_could_replace_is_an_error_on_the_policy_file() {
+        // Arrange: a project of format 3 whose policy asks for a member of an
+        // empty role before any part can change.
+        let temp = project_with(&[(
+            "argument/a.inka",
+            "objective root {\n  ```\n  ok\n  ```\n  supporters: leaf\n}\n\nfiat leaf {\n  ```\n  ok\n  ```\n}\n",
+        )]);
+        std::fs::write(
+            temp.path().join("inka.toml"),
+            "[project]\nname = \"t\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+             [policy]\nfile = \"project.inkapolicy\"\n",
+        )
+        .expect("manifest of format 3");
+        let policy = temp.path().join("project.inkapolicy");
+        std::fs::write(
+            &policy,
+            "role chief { }\n\naccept policy {\n    require: role(chief)\n}\n",
+        )
+        .expect("policy");
+
+        // Act
+        let found = analyze(temp.path(), &DiskText);
+
+        // Assert: the error is on the heading of the rule, in the policy file.
+        let on_policy = found.get(&policy).expect("a finding on the policy");
+        let errors: Vec<&Diagnostic> = on_policy
+            .iter()
+            .filter(|found| found.severity == Some(DiagnosticSeverity::ERROR))
+            .collect();
+        assert_eq!(errors.len(), 1, "{on_policy:?}");
+        assert!(
+            errors[0].message.contains("can never be met"),
+            "{}",
+            errors[0].message
+        );
+        assert_eq!(errors[0].range.start.line, 2);
+    }
+
+    #[test]
     fn the_policy_a_project_of_format_3_names_is_reported_once() {
         // Arrange: the load reads the policy and reports its error, which the
         // pass over the root's policy files finds again.

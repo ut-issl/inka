@@ -231,6 +231,47 @@ fn a_project_of_format_3_reports_its_policy_findings_at_their_places_in_the_poli
         )));
 }
 
+#[test]
+fn a_policy_part_no_one_could_replace_fails_the_check_at_its_rule() {
+    // Arrange: the rule on `current` asks for two chiefs, and the one chief
+    // is named by `id(...)`, so is one reviewer.
+    let dir = tempfile::TempDir::new().expect("create a temp dir");
+    std::fs::write(
+        dir.path().join("inka.toml"),
+        "[project]\nname = \"demo\"\nformat = 3\n\n[values]\nfiles = []\n\n\
+         [policy]\nfile = \"project.inkapolicy\"\n",
+    )
+    .expect("write inka.toml");
+    std::fs::write(
+        dir.path().join("project.inkapolicy"),
+        "role chief { id(github:1) }\n\nphases { P0, P1 }\n\ncurrent P0\n\n\
+         accept policy current {\n    require: role(chief, 2)\n}\n",
+    )
+    .expect("write the policy");
+    std::fs::create_dir(dir.path().join("argument")).expect("create argument/");
+    std::fs::write(
+        dir.path().join("argument/main.inka"),
+        two_blocks("supporters"),
+    )
+    .expect("write the argument");
+
+    // Act & Assert: the error fails the check, at the heading of the rule.
+    inka()
+        .current_dir(dir.path())
+        .args(["--color", "never", "check", "."])
+        .assert()
+        .failure()
+        .code(1)
+        .stderr(predicate::str::contains(
+            "the rule `accept policy current` can never be met, so no later version of the \
+             policy could change `current`: `role(chief, 2)` asks for 2 reviewers of role \
+             `chief`, which can be held by 1 only: its one member is named by `id(...)`",
+        ))
+        .stderr(predicate::str::contains(common::with_native_separators(
+            "./project.inkapolicy:7:1",
+        )));
+}
+
 /// A project written to a temporary directory, not checked in: its argument
 /// is one `inka fmt --check` would list or `inka check` would warn about, and
 /// CI formats every tracked project. `format` of `None` leaves the key out.
