@@ -94,8 +94,8 @@ pub enum Command {
         /// Who is reviewing; records append to `records/<reviewer>.jsonl`.
         /// Required unless this device has a valid certificate, whose
         /// reviewer signs every record and which this may only repeat; with
-        /// --list, which records nothing, it may name anyone, and the queue
-        /// is theirs, unsigned.
+        /// --list, which records nothing, it may name another reviewer, whose
+        /// queue is then shown unsigned.
         #[arg(long = "as", value_name = "REVIEWER")]
         approver: Option<String>,
         /// Show the review queue and exit.
