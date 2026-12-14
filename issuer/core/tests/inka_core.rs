@@ -273,7 +273,7 @@ fn the_issuer_refuses_exactly_the_logins_inka_refuses_as_reviewer_names() {
     for login in logins {
         let account = Account {
             provider: inka_issuer::provider::Provider::GitHub,
-            number: 1,
+            id: "1".to_owned(),
             name: login.clone(),
             profile_name: None,
         };
@@ -282,6 +282,40 @@ fn the_issuer_refuses_exactly_the_logins_inka_refuses_as_reviewer_names() {
             approver_name(&login).is_ok(),
             "{login}"
         );
+    }
+}
+
+#[test]
+fn a_google_address_the_issuer_takes_is_a_name_inka_takes() {
+    for address in [
+        "iwata@example.com",
+        "a.b+c_d-e@sub.example.co.jp",
+        "con@example.com",
+        "con.x@example.com",
+        "nul@x",
+        "COM1.a@b",
+        "x@con",
+        ".a@b",
+        "a@b.",
+        "a b@c",
+        "a'b@c",
+        "a@b@c",
+        "@b",
+        "a@",
+        "a",
+        "岩田@example.com",
+    ] {
+        let account = Account {
+            provider: inka_issuer::provider::Provider::Google,
+            id: "1".to_owned(),
+            name: address.to_owned(),
+            profile_name: None,
+        };
+        // What the issuer takes, inka takes; the issuer refuses more, as a
+        // name that is no address.
+        if request::reviewer_name(&account).is_ok() {
+            assert!(approver_name(address).is_ok(), "{address}");
+        }
     }
 }
 

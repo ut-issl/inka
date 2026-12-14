@@ -32,6 +32,11 @@ const USER_CODE: &str = "WDJB-MJHT";
 const LOGIN: &str = "octo-reviewer";
 const ACCOUNT: &str = "4242";
 const PROFILE_NAME: &str = "Octo Reviewer";
+const GOOGLE_TOKEN: &str = "ya29.TestGoogleTokenNeverKept0001";
+const GOOGLE_USER_CODE: &str = "GQVQ-JKEC";
+const GOOGLE_EMAIL: &str = "iwata.taro@example.com";
+/// A Google account id: 21 digits.
+const GOOGLE_ACCOUNT: &str = "109876543210987654321";
 
 fn now() -> u64 {
     SystemTime::now()
@@ -75,6 +80,11 @@ struct State {
     account_keys: Vec<String>,
     /// The fingerprints of the keys stopped, which get no certificate.
     stopped: BTreeSet<String>,
+    /// What `POST /issuer/google/token` answers first, in order, before the
+    /// token.
+    google_polls: std::collections::VecDeque<(u16, Value)>,
+    /// What `POST /issuer/google/device` answers instead of a code.
+    google_unavailable: bool,
 }
 
 /// GitHub under `/github` and the issuer under `/issuer`, on a port of this
@@ -194,6 +204,9 @@ fn route(path: &str, body: &str, state: &Mutex<State>) -> (u16, Value) {
         }
         "/issuer/certificate" => {
             let request: Value = serde_json::from_str(body).expect("JSON");
+            if request["login"]["provider"] == "google" {
+                return google_certificate(&request, &state);
+            }
             if request["login"]["access_token"] != TOKEN {
                 return (
                     401,
@@ -241,6 +254,7 @@ fn route(path: &str, body: &str, state: &Mutex<State>) -> (u16, Value) {
             )
         }
         "/issuer/keys" | "/issuer/stop" => account(path, body, &mut state),
+        "/issuer/google/device" | "/issuer/google/token" => google(path, body, &mut state),
         _ => (404, json!({"error": "not_found", "message": "not found"})),
     }
 }
@@ -286,13 +300,83 @@ fn github(path: &str, body: &str, state: &mut State) -> (u16, Value) {
     }
 }
 
+/// The issuer's part of Google's device flow: starting a login, and
+/// polling it.
+fn google(path: &str, body: &str, state: &mut State) -> (u16, Value) {
+    match path {
+        "/issuer/google/device" => {
+            if state.google_unavailable {
+                return (
+                    503,
+                    json!({"error": "unavailable", "message": "login with Google is not set up"}),
+                );
+            }
+            (
+                200,
+                json!({
+                    "device_code": "the-google-device-code",
+                    "user_code": GOOGLE_USER_CODE,
+                    "verification_url": "https://www.google.com/device",
+                    "expires_in": 1800,
+                    "interval": 0,
+                }),
+            )
+        }
+        "/issuer/google/token" => {
+            let request: Value = serde_json::from_str(body).expect("JSON");
+            assert_eq!(request, json!({"device_code": "the-google-device-code"}));
+            if let Some(answer) = state.google_polls.pop_front() {
+                return answer;
+            }
+            (200, json!({"access_token": GOOGLE_TOKEN}))
+        }
+        _ => unreachable!("{path} is not a route of Google's device flow"),
+    }
+}
+
+/// A certificate for a Google login, as the issuer gives one: the address
+/// is the reviewer, the account id is Google's.
+fn google_certificate(request: &Value, state: &State) -> (u16, Value) {
+    if request["login"]["access_token"] != GOOGLE_TOKEN {
+        return (
+            401,
+            json!({"error": "login_refused", "message": "not the token"}),
+        );
+    }
+    let key =
+        PublicKey::from_openssh(request["public_key"].as_str().expect("a key")).expect("a key");
+    check_proof(&key, request, "certificate-request@inka-project.org");
+    if state.stopped.contains(&fingerprint_of(&key)) {
+        return (403, json!({"error": "key_stopped", "message": "stopped"}));
+    }
+    let display_name = request["display_name"].as_str().unwrap_or(GOOGLE_EMAIL);
+    let at = now();
+    let mut builder = Grant {
+        reviewer: GOOGLE_EMAIL,
+        provider: Provider::Google,
+        account: GOOGLE_ACCOUNT,
+        display_name,
+        valid_after: at - 300,
+        valid_before: at + 30 * DAY,
+    }
+    .builder(&key);
+    builder
+        .extension(LOGGED_IN_EXTENSION, day(at))
+        .expect("an extension");
+    let certificate = builder.sign(&test_issuer::current()).expect("signs");
+    (
+        200,
+        json!({"certificate": certificate.to_openssh().expect("a line")}),
+    )
+}
+
 /// `POST /issuer/keys` and `POST /issuer/stop`, for the account of the
 /// token.
 fn account(path: &str, body: &str, state: &mut State) -> (u16, Value) {
     match path {
         "/issuer/keys" => {
             let request: Value = serde_json::from_str(body).expect("JSON");
-            assert_eq!(request["login"]["access_token"], TOKEN);
+            assert_login(&request);
             let keys: Vec<Value> = state
                 .account_keys
                 .iter()
@@ -309,7 +393,7 @@ fn account(path: &str, body: &str, state: &mut State) -> (u16, Value) {
         }
         "/issuer/stop" => {
             let request: Value = serde_json::from_str(body).expect("JSON");
-            assert_eq!(request["login"]["access_token"], TOKEN);
+            assert_login(&request);
             let key = request["key_fingerprint"]
                 .as_str()
                 .expect("a fingerprint")
@@ -335,6 +419,17 @@ fn account(path: &str, body: &str, state: &mut State) -> (u16, Value) {
         }
         _ => unreachable!("{path} is not a route of the account"),
     }
+}
+
+/// Asserts that the request's `login` is the GitHub token or the Google
+/// one, each with its provider.
+fn assert_login(request: &Value) {
+    let login = &request["login"];
+    assert!(
+        *login == json!({"provider": "github", "access_token": TOKEN})
+            || *login == json!({"provider": "google", "access_token": GOOGLE_TOKEN}),
+        "{login}"
+    );
 }
 
 /// The SHA-256 fingerprint of `key`, as the issuer names keys.
@@ -1329,4 +1424,182 @@ fn a_certificate_far_from_its_expiry_is_not_renewed() {
         .success()
         .stderr("");
     assert_eq!(stand.paths(), Vec::<String>::new());
+}
+
+#[test]
+fn auth_with_google_logs_in_through_the_issuer_and_review_signs_as_the_address() {
+    let stand = Stand::start();
+    stand
+        .state
+        .lock()
+        .expect("the state")
+        .google_polls
+        .push_back((
+            400,
+            json!({"error": "authorization_pending", "message": "not yet"}),
+        ));
+    let config = tempfile::tempdir().expect("a temp dir creates");
+
+    let auth = on(&stand, config.path())
+        .args(["auth", "--provider", "google"])
+        .assert()
+        .success();
+
+    let stderr = String::from_utf8(auth.get_output().stderr.clone()).expect("UTF-8");
+    assert!(
+        stderr.contains(&format!(
+            "inka auth: open https://www.google.com/device and enter the code {GOOGLE_USER_CODE}"
+        )),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("inka auth: waiting for the login on Google…"),
+        "{stderr}"
+    );
+    let stdout = String::from_utf8(auth.get_output().stdout.clone()).expect("UTF-8");
+    assert!(
+        stdout.starts_with(&format!(
+            "this device records as ✓ {GOOGLE_EMAIL} <{GOOGLE_EMAIL}>\n"
+        )),
+        "{stdout}"
+    );
+    // Google is asked through the issuer alone; GitHub is not asked, and the
+    // token goes in the certificate request once, with its provider.
+    assert_eq!(
+        stand.paths(),
+        [
+            "/issuer/google/device",
+            "/issuer/google/token",
+            "/issuer/google/token",
+            "/issuer/challenge",
+            "/issuer/certificate",
+        ]
+    );
+    let requests = stand.state.lock().expect("the state").requests.clone();
+    let carrying: Vec<&str> = requests
+        .iter()
+        .filter(|(_, body)| body.contains(GOOGLE_TOKEN))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    assert_eq!(carrying, ["/issuer/certificate"]);
+    for entry in std::fs::read_dir(config.path()).expect("the directory") {
+        let text = std::fs::read_to_string(entry.expect("an entry").path()).unwrap_or_default();
+        assert!(!text.contains(GOOGLE_TOKEN));
+    }
+
+    let project = project();
+    on(&stand, config.path())
+        .args(["review", "--path"])
+        .arg(project.path())
+        .args(["leaf", "--accept"])
+        .assert()
+        .success()
+        .stderr("");
+    let record = record_of(project.path(), GOOGLE_EMAIL);
+    let signer = record.signer().expect("a signed record");
+    assert_eq!(signer.reviewer(), GOOGLE_EMAIL);
+    assert_eq!(signer.provider(), Provider::Google);
+    assert_eq!(signer.account(), GOOGLE_ACCOUNT);
+}
+
+#[test]
+fn a_google_login_the_issuer_cannot_offer_or_that_is_cancelled_stops_with_the_reason() {
+    for (setup, message) in [
+        (
+            None,
+            "error: the issuer does not offer login with Google yet; log in with GitHub\n",
+        ),
+        (
+            Some((403, json!({"error": "access_denied", "message": "refused"}))),
+            "error: the login was cancelled on Google\n",
+        ),
+        (
+            Some((400, json!({"error": "expired_token", "message": "expired"}))),
+            "error: the code expired before the login; run `inka auth` again\n",
+        ),
+    ] {
+        let stand = Stand::start();
+        {
+            let mut state = stand.state.lock().expect("the state");
+            match setup.clone() {
+                None => state.google_unavailable = true,
+                Some(answer) => state.google_polls.push_back(answer),
+            }
+        }
+        let config = tempfile::tempdir().expect("a temp dir creates");
+
+        on(&stand, config.path())
+            .args(["auth", "--provider", "google"])
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr(predicate::str::ends_with(message));
+
+        assert!(
+            !stand
+                .paths()
+                .iter()
+                .any(|path| path == "/issuer/certificate"),
+            "{message}"
+        );
+        assert!(!config.path().join("device_ed25519-cert.pub").exists());
+    }
+}
+
+#[test]
+fn slow_down_from_google_lengthens_the_interval() {
+    let stand = Stand::start();
+    stand
+        .state
+        .lock()
+        .expect("the state")
+        .google_polls
+        .push_back((400, json!({"error": "slow_down", "message": "slower"})));
+    let config = tempfile::tempdir().expect("a temp dir creates");
+
+    on(&stand, config.path())
+        .args(["auth", "--provider", "google"])
+        .assert()
+        .success();
+
+    let times = stand.state.lock().expect("the state").times.clone();
+    // The device code, then two polls: the second 5 seconds after the first.
+    assert!(
+        times[2] - times[1] >= std::time::Duration::from_secs(5),
+        "{:?}",
+        times[2] - times[1]
+    );
+}
+
+#[test]
+fn a_key_of_a_google_account_is_stopped_with_a_google_login() {
+    let stand = Stand::start();
+    let lost = lost_fingerprint();
+    stand
+        .state
+        .lock()
+        .expect("the state")
+        .account_keys
+        .push(lost.clone());
+    let config = tempfile::tempdir().expect("a temp dir creates");
+
+    on(&stand, config.path())
+        .args(["auth", "--provider", "google", "--stop", &lost, "--yes"])
+        .assert()
+        .success();
+
+    assert_eq!(
+        stand.paths(),
+        [
+            "/issuer/google/device",
+            "/issuer/google/token",
+            "/issuer/stop",
+        ]
+    );
+    let stop: Value =
+        serde_json::from_str(&stand.bodies("/issuer/stop")[0]).expect("the stop's JSON");
+    assert_eq!(
+        stop["login"],
+        json!({"provider": "google", "access_token": GOOGLE_TOKEN})
+    );
 }

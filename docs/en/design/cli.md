@@ -157,7 +157,8 @@ which a record can be made without a person looking at a page (`spec.md`, Identi
 ## Logging in: `inka auth`
 
 `inka auth` gives the device what it needs to sign: a key, and a certificate for it from the issuer
-(`issuer.md`), after a login with GitHub. It takes the flag `--display-name <NAME>`; with `--stop` it stops a key
+(`issuer.md`), after a login with GitHub, or with Google under `--provider google`. It takes the flags
+`--provider <github|google>`, `github` when it is left out, and `--display-name <NAME>`; with `--stop` it stops a key
 instead (Stopping a key, below).
 
 - **The key.** When the configuration directory has no `device_ed25519`, `inka auth` makes the directory if
@@ -171,6 +172,15 @@ instead (Stopping a key, below).
   `inka auth: waiting for the login on GitHub…`, on standard error, and it waits until the code is entered or
   expires. The binary holds no secret. GitHub's access token is used for the requests of the command to the
   issuer and cleared from memory; neither it nor the refresh token GitHub also gives is stored.
+- **The login with Google.** Under `--provider google`, the device flow goes through the issuer, which holds the
+  secret Google requires (`issuer.md`, Login with Google):
+  `inka auth: open https://www.google.com/device and enter the code GQVQ-JKEC`, then
+  `inka auth: waiting for the login on Google…`, on standard error. The reviewer name is then the address of the
+  Google account, which Google must have verified, and the display name, when none is given or remembered, is
+  the address too. Google's access token is used and cleared as GitHub's is; the issuer passes on no other token.
+  Until the issuer offers it, the login ends with
+  `error: the issuer does not offer login with Google yet; log in with GitHub`. A device holds one certificate:
+  logging in with the other provider replaces it, and the device then records under the other reviewer name.
 - **The certificate.** It gets a challenge from the issuer, signs it with the key, and asks for the certificate
   with the token. The certificate is checked as [Signing](#signing) checks one, written to
   `device_ed25519-cert.pub`, and replaces the one there. Standard output then says who the device records as,
@@ -190,11 +200,12 @@ instead (Stopping a key, below).
   that appeared meanwhile. A certificate is put in place while the lock of the empty file
   `device_ed25519-cert.pub.lock` is held, so two inka replace it one at a time. If only the display name cannot be
   remembered, that is warned of, and the login stands.
-- **The display name.** `--display-name` asks for that display name and remembers it on the device, in the
-  file `display-name` of the configuration directory, once the certificate is written. Without the flag, the
-  name remembered is asked for, or, when there is none, the issuer uses the profile name of the GitHub account,
-  or else the login. A display name is 1 to 100 characters with no control character, the whitespace around it
-  dropped; another is refused before anything is asked. To go back to the profile name, delete the file.
+- **The display name.** `--display-name` asks for that display name and remembers it on the device, in the file
+  `display-name` of the configuration directory, once the certificate is written. Without the flag, the name
+  remembered is asked for, or, when there is none, the issuer uses the profile name of the GitHub account, or else
+  the login; for a Google account, the address. A display name is 1 to 100 characters with no control character, the
+  whitespace around it dropped; another is refused before anything is asked. To go back to the profile name, delete
+  the file.
 - **The issuer and GitHub are compiled in**: `https://issuer.inka-project.org` and `https://github.com`. A
   released inka cannot be pointed at another issuer. A build that trusts the test issuer keys, which only the
   tests make, asks only the issuer and GitHub that the variables `INKA_ISSUER_URL` and `INKA_GITHUB_URL` name,
@@ -207,8 +218,9 @@ instead (Stopping a key, below).
 ### Stopping a key: `inka auth --stop`
 
 The owner of a lost or stolen device stops its key, so that the issuer certifies it no more (`issuer.md`,
-Stopping a key). It cannot be undone. `inka auth --stop` logs in with GitHub as `inka auth` does, on any device,
-and gets no certificate.
+Stopping a key). It cannot be undone. `inka auth --stop` logs in as `inka auth` does, on any device, with GitHub or,
+under `--provider google`, with Google, and gets no certificate. It lists and stops the keys of the account it logs
+in to, and of no other.
 
 - **Choosing.** `inka auth --stop` lists the keys certified for the account on standard output, numbered, each
   with the days of its first and last certificates, and says which is this device's and which are stopped:
@@ -263,6 +275,8 @@ read the device's certificate, once fewer than 7 days of the certificate are lef
   renewed either, and every such session says so until it expires:
   `` warning: the certificate on this device does not say when you logged in, so it is not renewed, and it
   expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``.
+- For a certificate of a Google account, these warnings name `inka auth --provider google` in place of
+  `inka auth`, so that the device logs in again as the same reviewer.
 - When the issuer answers that the key was stopped, the certificate is not used, though it is still valid: the
   session warns of it as of any that cannot be used ([Signing](#signing)),
   `` warning: the certificate on this device cannot sign: its key was stopped by the owner of the account, and is

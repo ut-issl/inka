@@ -810,7 +810,10 @@ the key on the device, sign records with that key.
   provider's token is used for that one request and kept nowhere. The issuer
   is compiled into inka. `inka auth --display-name` chooses the display name,
   which the device remembers in the file `display-name` beside the key
-  (`cli.md`, Logging in).
+  (`cli.md`, Logging in). GitHub is the provider unless `--provider google`
+  names Google. Google's device flow needs a client secret to finish, so it
+  goes through the issuer, which holds the secret; inka still holds none
+  (`issuer.md`, Login with Google).
 - When renewal is tried. At the start of `inka review` and of a recording
   `inka serve`, once fewer than 7 days of the certificate are left, inka asks
   the issuer to renew it, with a timeout of a few seconds. Without a network it

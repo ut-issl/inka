@@ -7,7 +7,7 @@ use ssh_key::encoding::{Decode, Decoder};
 use ssh_key::{Algorithm, PublicKey, SshSig};
 
 use crate::challenge::Challenge;
-use crate::provider::{Account, Login};
+use crate::provider::{Account, Login, Provider};
 use crate::{Error, MAX_BODY_BYTES, REQUEST_NAMESPACE};
 
 /// The longest display name, in characters.
@@ -150,15 +150,66 @@ pub fn check_signature(
 }
 
 /// Checks that the account name can be the reviewer name of a signed record
-/// in inka: a GitHub login (ASCII letters, digits and `-`, up to 39) that is
-/// not a device name of Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`,
-/// `LPT0`–`LPT9`, in any case), which inka refuses as a reviewer name.
+/// in inka.
+///
+/// - A GitHub login: ASCII letters, digits and `-`, up to 39, that is not a
+///   device name of Windows (`CON`, `PRN`, `AUX`, `NUL`, `COM0`–`COM9`,
+///   `LPT0`–`LPT9`, in any case), which inka refuses as a reviewer name.
+/// - A Google email address: one `@`, up to 254 characters, of what inka
+///   takes in a reviewer name — ASCII letters, digits, `.`, `_`, `-`, `+` and
+///   `@` — not starting or ending with `.`, and whose part before the first
+///   `.` is not a device name of Windows. An address with any other
+///   character, as some may have, is refused rather than changed.
 ///
 /// # Errors
 ///
 /// Returns [`Error::ReviewerName`] saying why it cannot.
 pub fn reviewer_name(account: &Account) -> Result<(), Error> {
-    let name = account.name.as_str();
+    match account.provider {
+        Provider::GitHub => github_login(&account.name),
+        Provider::Google => email_address(&account.name),
+    }
+}
+
+/// Whether `name`, up to its first `.`, is a device name of Windows.
+fn is_windows_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
+    matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || (stem.len() == 4
+            && (stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.as_bytes()[3].is_ascii_digit())
+}
+
+fn email_address(name: &str) -> Result<(), Error> {
+    let refuse = |why: &str| Err(Error::ReviewerName(why.to_owned()));
+    if name.is_empty() || name.len() > 254 {
+        return refuse("the email address is not 1 to 254 characters long");
+    }
+    if !name.bytes().all(|byte| {
+        byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-' | b'+' | b'@')
+    }) {
+        return refuse(
+            "the email address has a character other than ASCII letters, digits, `.`, `_`, `-`, \
+             `+` and `@`",
+        );
+    }
+    let mut parts = name.split('@');
+    let (Some(local), Some(domain), None) = (parts.next(), parts.next(), parts.next()) else {
+        return refuse("it is not an email address with one `@`");
+    };
+    if local.is_empty() || domain.is_empty() {
+        return refuse("it is not an email address with one `@`");
+    }
+    if name.starts_with('.') || name.ends_with('.') {
+        return refuse("the email address starts or ends with `.`");
+    }
+    if is_windows_device(name) {
+        return refuse("the email address starts with a device name of Windows");
+    }
+    Ok(())
+}
+
+fn github_login(name: &str) -> Result<(), Error> {
     if name.is_empty() || name.len() > 39 {
         return Err(Error::ReviewerName(
             "it is not 1 to 39 characters long".to_owned(),
@@ -172,12 +223,8 @@ pub fn reviewer_name(account: &Account) -> Result<(), Error> {
             "it has a character other than ASCII letters, digits and `-`".to_owned(),
         ));
     }
-    let upper = name.to_ascii_uppercase();
-    let device = matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || (upper.len() == 4
-            && (upper.starts_with("COM") || upper.starts_with("LPT"))
-            && upper.as_bytes()[3].is_ascii_digit());
-    if device {
+    // A login has no `.`, so the whole of it is held to the device names.
+    if is_windows_device(name) {
         return Err(Error::ReviewerName(
             "it is a device name of Windows".to_owned(),
         ));
@@ -233,7 +280,7 @@ mod tests {
     fn account(name: &str, profile_name: Option<&str>) -> Account {
         Account {
             provider: Provider::GitHub,
-            number: 42,
+            id: "42".to_owned(),
             name: name.to_owned(),
             profile_name: profile_name.map(str::to_owned),
         }
@@ -325,6 +372,35 @@ mod tests {
         assert_eq!(reviewer_name(&account("Com10", None)), Ok(()));
         for name in ["", "a.b", "con", "Nul", "COM1", "lpt9", &"a".repeat(40)] {
             assert!(reviewer_name(&account(name, None)).is_err(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_google_reviewer_name_is_an_email_address_inka_takes() {
+        let google = |name: &str| Account {
+            provider: Provider::Google,
+            id: "1234567890".to_owned(),
+            name: name.to_owned(),
+            profile_name: None,
+        };
+        for name in ["iwata.taro@example.com", "a+b_c-d@ex.co.jp", "Con1@x.org"] {
+            assert_eq!(reviewer_name(&google(name)), Ok(()), "{name}");
+        }
+        for name in [
+            "",
+            "iwata",
+            "a@b@c",
+            "@example.com",
+            "iwata@",
+            "i wata@example.com",
+            "iwata'@example.com",
+            "岩田@example.com",
+            ".iwata@example.com",
+            "iwata@example.com.",
+            "nul.x@example.com",
+            &format!("{}@example.com", "a".repeat(250)),
+        ] {
+            assert!(reviewer_name(&google(name)).is_err(), "{name}");
         }
     }
 

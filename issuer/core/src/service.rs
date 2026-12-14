@@ -9,7 +9,7 @@ use crate::certificate::{IssuerKeys, Slot};
 use crate::challenge::{self, Challenge, ChallengeResponse};
 use crate::keys::{KeysRequest, KeysResponse, StopRequest, StopResponse};
 use crate::log::{LogRow, utc_day};
-use crate::provider::{self, GitHubApp, Http};
+use crate::provider::{self, Apps, GitHubApp, GoogleApp, Http};
 use crate::renewal::{self, RenewalKeys, RenewalRequest};
 use crate::request::{self, CertificateRequest};
 use crate::route::Route;
@@ -59,6 +59,10 @@ pub enum Limited {
     Keys,
     /// `POST /stop`.
     Stop,
+    /// `POST /google/device`.
+    GoogleDevice,
+    /// `POST /google/token`.
+    GoogleToken,
 }
 
 /// The rate limit of the address a request comes from: the Workers Rate
@@ -88,6 +92,10 @@ pub struct Secrets<'a> {
     pub github_client_id: &'a str,
     /// `GITHUB_CLIENT_SECRET`.
     pub github_client_secret: &'a str,
+    /// The variable `GOOGLE_CLIENT_ID`, when it is set and not empty.
+    pub google_client_id: Option<&'a str>,
+    /// `GOOGLE_CLIENT_SECRET`, when it is set.
+    pub google_client_secret: Option<&'a str>,
     /// `RENEWABLE_ISSUER_KEYS`, when it is set: the earlier issuer keys
     /// whose certificates are renewed.
     pub renewable_issuer_keys: Option<&'a str>,
@@ -108,12 +116,12 @@ impl std::fmt::Debug for Secrets<'_> {
 const APPEND_ATTEMPTS: usize = 8;
 
 /// The issuer's keys and settings: the keys it signs with, the key it
-/// transforms account numbers with, and inka's GitHub login app.
+/// transforms account numbers with, and inka's login apps.
 #[derive(Debug, Clone)]
 pub struct Issuer {
     keys: IssuerKeys,
     accounts: AccountKey,
-    app: GitHubApp,
+    apps: Apps,
     renewal_keys: RenewalKeys,
 }
 
@@ -167,15 +175,25 @@ pub struct SlotKey {
 
 impl Issuer {
     /// The issuer of the keys `keys`, the account key `accounts` and the
-    /// app `app`.
+    /// GitHub app `app`, with no Google client.
     #[must_use]
     pub fn new(keys: IssuerKeys, accounts: AccountKey, app: GitHubApp) -> Self {
         Self {
             keys,
             accounts,
-            app,
+            apps: Apps {
+                github: app,
+                google: None,
+            },
             renewal_keys: RenewalKeys::default(),
         }
+    }
+
+    /// The issuer, with the Google client `google`.
+    #[must_use]
+    pub fn with_google(mut self, google: GoogleApp) -> Self {
+        self.apps.google = Some(google);
+        self
     }
 
     /// The issuer, renewing the certificates of the earlier keys
@@ -188,7 +206,9 @@ impl Issuer {
 
     /// The issuer of the Worker's secrets and settings: the current key is
     /// that of the slot `ISSUER_KEY_SLOT` names, and the next is the other
-    /// slot's, when it is set.
+    /// slot's, when it is set. The Google client is there when its id and
+    /// secret are both set and can be read; otherwise a Google login is
+    /// refused as not set up, and the rest works as it does.
     ///
     /// # Errors
     ///
@@ -215,10 +235,16 @@ impl Issuer {
             secrets.unrenewable_issuer_keys,
         )
         .map_err(|_| Error::Internal("read the keys it renews for"))?;
-        Ok(
-            Self::new(IssuerKeys::new(slot, current, next), accounts, app)
-                .with_renewal_keys(renewal_keys),
-        )
+        let google = match (secrets.google_client_id, secrets.google_client_secret) {
+            (Some(id), Some(secret)) => GoogleApp::new(id, secret).ok(),
+            _ => None,
+        };
+        let issuer = Self::new(IssuerKeys::new(slot, current, next), accounts, app)
+            .with_renewal_keys(renewal_keys);
+        Ok(match google {
+            Some(google) => issuer.with_google(google),
+            None => issuer,
+        })
     }
 
     /// The issuer keys.
@@ -280,7 +306,7 @@ impl Issuer {
             return Err(Error::Challenge);
         }
 
-        let account = provider::confirm(http, &request.login, &self.app).await?;
+        let account = provider::confirm(http, &request.login, &self.apps).await?;
         request::reviewer_name(&account)?;
         let display_name = request::display_name(request.display_name.as_deref(), &account)?;
         let key_id = account.key_id();
@@ -385,7 +411,7 @@ impl Issuer {
         body: &[u8],
     ) -> Result<KeysResponse, Error> {
         let request = KeysRequest::parse(body)?;
-        let account = provider::confirm(http, &request.login, &self.app).await?;
+        let account = provider::confirm(http, &request.login, &self.apps).await?;
         let transformed = self.accounts.transform(&account.key_id());
         let keys = store
             .keys_of_account(&transformed)
@@ -414,7 +440,7 @@ impl Issuer {
         clock: &dyn Clock,
     ) -> Result<StopResponse, Error> {
         let request = StopRequest::parse(body)?;
-        let account = provider::confirm(http, &request.login, &self.app).await?;
+        let account = provider::confirm(http, &request.login, &self.apps).await?;
         let transformed = self.accounts.transform(&account.key_id());
         if !store
             .key_of_account(&transformed, &request.key_fingerprint)
@@ -447,6 +473,41 @@ impl Issuer {
             }
         }
         Err(Error::Internal("append to the log"))
+    }
+
+    /// Answers `POST /google/device`: starts a device flow of inka's Google
+    /// client, whose code the user enters at Google.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] when the issuer has no Google client, and the
+    /// [`Error`] of asking Google.
+    pub async fn google_device(&self, http: &impl Http) -> Result<provider::GoogleDevice, Error> {
+        provider::google_device(http, self.apps.google()?).await
+    }
+
+    /// Answers `POST /google/token` with `body`, already read: asks Google,
+    /// with the client secret, whether the device flow of its device code is
+    /// done, and passes on the access token when it is.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Unavailable`] when the issuer has no Google client, and the
+    /// [`Error`] Google's answer is: [`Error::LoginPending`] until the code
+    /// is entered.
+    pub async fn google_token(
+        &self,
+        http: &impl Http,
+        body: &[u8],
+    ) -> Result<provider::GoogleToken, Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct GoogleTokenRequest {
+            device_code: String,
+        }
+        let google = self.apps.google()?;
+        let request: GoogleTokenRequest = request::parse_json(body, "a request for a token")?;
+        provider::google_token(http, google, &request.device_code).await
     }
 
     /// Issues the certificate of `device` for `holder` at `issued_at`, with
@@ -554,6 +615,8 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
         Route::Renewal => Some(Limited::Renewal),
         Route::Keys => Some(Limited::Keys),
         Route::Stop => Some(Limited::Stop),
+        Route::GoogleDevice => Some(Limited::GoogleDevice),
+        Route::GoogleToken => Some(Limited::GoogleToken),
         _ => None,
     };
     if let Some(limited) = limited
@@ -599,6 +662,12 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
             let body = body::read_limited(body).await?;
             let issuer = issuer()?;
             json(&issuer.stop(store, http, &body, clock).await?)
+        }
+        Route::GoogleDevice => json(&issuer()?.google_device(http).await?),
+        Route::GoogleToken => {
+            let body = body::read_limited(body).await?;
+            let issuer = issuer()?;
+            json(&issuer.google_token(http, &body).await?)
         }
         Route::IssuerKey => json(&issuer()?.key_response()),
         Route::Log { after, limit } => {

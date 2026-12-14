@@ -31,6 +31,11 @@ const ACCOUNT_HMAC_KEY: &str = "ACCOUNT_HMAC_KEY";
 const GITHUB_CLIENT_ID: &str = "GITHUB_CLIENT_ID";
 /// The secret holding its client secret.
 const GITHUB_CLIENT_SECRET: &str = "GITHUB_CLIENT_SECRET";
+/// The variable holding the client id of inka's Google login client; empty
+/// until the client is made.
+const GOOGLE_CLIENT_ID: &str = "GOOGLE_CLIENT_ID";
+/// The secret holding its client secret.
+const GOOGLE_CLIENT_SECRET: &str = "GOOGLE_CLIENT_SECRET";
 /// The secret listing the earlier issuer keys whose certificates are
 /// renewed, set by `promote`.
 const RENEWABLE_ISSUER_KEYS: &str = "RENEWABLE_ISSUER_KEYS";
@@ -47,6 +52,10 @@ const RENEWAL_LIMIT: &str = "RENEWAL_LIMIT";
 const KEYS_LIMIT: &str = "KEYS_LIMIT";
 /// The rate limit of `POST /stop` per client address.
 const STOP_LIMIT: &str = "STOP_LIMIT";
+/// The rate limit of `POST /google/device` per client address.
+const GOOGLE_DEVICE_LIMIT: &str = "GOOGLE_DEVICE_LIMIT";
+/// The rate limit of `POST /google/token` per client address.
+const GOOGLE_TOKEN_LIMIT: &str = "GOOGLE_TOKEN_LIMIT";
 
 #[event(fetch)]
 async fn fetch(mut request: Request, env: Env, _context: Context) -> worker::Result<Response> {
@@ -68,7 +77,7 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
     // the rate limit, and only up to the limit.
     if matches!(
         route,
-        Route::Certificate | Route::Renewal | Route::Keys | Route::Stop
+        Route::Certificate | Route::Renewal | Route::Keys | Route::Stop | Route::GoogleToken
     ) && declared_length(request).is_some_and(|n| n > MAX_BODY_BYTES)
     {
         return Err(Error::TooLarge);
@@ -91,6 +100,14 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
             .map(|var| var.to_string())
             .map_err(|_| Error::Internal("read the settings of the GitHub app"))?;
         let github_client_secret = secret(GITHUB_CLIENT_SECRET)?;
+        // Google's client is optional: without it, only a Google login is
+        // refused.
+        let google_client_id = env
+            .var(GOOGLE_CLIENT_ID)
+            .ok()
+            .map(|var| var.to_string())
+            .filter(|id| !id.trim().is_empty());
+        let google_client_secret = optional(GOOGLE_CLIENT_SECRET);
         let renewable = optional(RENEWABLE_ISSUER_KEYS);
         let unrenewable = optional(UNRENEWABLE_ISSUER_KEYS);
         Issuer::from_secrets(&Secrets {
@@ -100,6 +117,8 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
             account_hmac_key: &account_hmac_key,
             github_client_id: &github_client_id,
             github_client_secret: &github_client_secret,
+            google_client_id: google_client_id.as_deref(),
+            google_client_secret: google_client_secret.as_deref(),
             renewable_issuer_keys: renewable.as_deref(),
             unrenewable_issuer_keys: unrenewable.as_deref(),
         })
@@ -124,7 +143,7 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
         http: &FetchHttp,
         limiter: &limiter,
         // Read each time the time is needed: after the body has come in,
-        // and after GitHub has answered.
+        // and after the provider has answered.
         clock: &|| Date::now().as_millis() / 1000,
         random,
     };
@@ -147,6 +166,8 @@ impl RateLimiter for AddressLimiter<'_> {
             Limited::Renewal => RENEWAL_LIMIT,
             Limited::Keys => KEYS_LIMIT,
             Limited::Stop => STOP_LIMIT,
+            Limited::GoogleDevice => GOOGLE_DEVICE_LIMIT,
+            Limited::GoogleToken => GOOGLE_TOKEN_LIMIT,
         };
         // A limiter that cannot be asked lets the request through: the
         // limits keep out floods, and an outage of theirs should not keep

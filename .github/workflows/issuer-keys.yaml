@@ -37,6 +37,8 @@
 # `renewable` and `not_renewable`, which is where a run reads them from.
 # * `github-client-secret`: puts the environment secret
 #   INKA_OAUTH_CLIENT_SECRET into the Worker as GITHUB_CLIENT_SECRET.
+# * `google-client-secret`: puts the environment secret
+#   INKA_GOOGLE_CLIENT_SECRET into the Worker as GOOGLE_CLIENT_SECRET.
 
 name: Issuer keys
 
@@ -54,6 +56,7 @@ on:
           - promote
           - emergency
           - github-client-secret
+          - google-client-secret
       next-public-key:
         description: For `promote`, the public key of the next key, as the release ships it
         required: false
@@ -100,7 +103,7 @@ jobs:
           node-version: 26
 
       - name: Change the issuer keys
-        if: ${{ inputs.operation != 'github-client-secret' }}
+        if: ${{ inputs.operation != 'github-client-secret' && inputs.operation != 'google-client-secret' }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           NEXT_PUBLIC_KEY: ${{ inputs.next-public-key }}
@@ -327,4 +330,24 @@ jobs:
             echo
             echo "GITHUB_CLIENT_SECRET is in the Worker. It is shown nowhere. The environment"
             echo "secret INKA_OAUTH_CLIENT_SECRET may now be deleted."
+          } >> "${GITHUB_STEP_SUMMARY}"
+
+      - name: Put the Google login client's secret into the Worker
+        if: ${{ inputs.operation == 'google-client-secret' }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLIENT_SECRET: ${{ secrets.INKA_GOOGLE_CLIENT_SECRET }}
+        run: |
+          set -euo pipefail
+          if [ -z "${CLIENT_SECRET}" ]; then
+            echo "::error title=Issuer keys::Set the environment secret INKA_GOOGLE_CLIENT_SECRET first."
+            exit 1
+          fi
+          printf '%s' "${CLIENT_SECRET}" \
+            | npx --yes "${WRANGLER}" secret put GOOGLE_CLIENT_SECRET --name "${WORKER}" >&2
+          {
+            echo "## Issuer keys: google-client-secret"
+            echo
+            echo "GOOGLE_CLIENT_SECRET is in the Worker. It is shown nowhere. The environment"
+            echo "secret INKA_GOOGLE_CLIENT_SECRET may now be deleted."
           } >> "${GITHUB_STEP_SUMMARY}"

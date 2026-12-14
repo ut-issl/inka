@@ -154,9 +154,9 @@
 
 ## ログイン: `inka auth`
 
-`inka auth` は、端末が署名するのに要るもの、つまり鍵と、GitHub でログインした後に発行者 (`issuer.md`) から
-受け取るその鍵の証明書を用意する。フラグは `--display-name <NAME>` である。`--stop` を付けると、代わりに鍵を
-止める (後の「鍵を止める」)。
+`inka auth` は、端末が署名するのに要るもの、つまり鍵と、GitHub (`--provider google` なら Google) でログインした
+後に発行者 (`issuer.md`) から受け取るその鍵の証明書を用意する。フラグは `--provider <github|google>` (省けば
+`github`) と `--display-name <NAME>` である。`--stop` を付けると、代わりに鍵を止める (後の「鍵を止める」)。
 
 - **鍵。** 設定ディレクトリに `device_ed25519` がなければ、`inka auth` は必要ならディレクトリを作り、そこに
   パスフレーズのない ed25519 の鍵を作る。Unix では所有者だけが読み書きできるようにし、標準エラーにそう示す:
@@ -168,6 +168,15 @@
   `inka auth: waiting for the login on GitHub…` と示し、コードが入力されるか期限が切れるまで待つ。バイナリは
   秘密を持たない。GitHub のアクセストークンはこのコマンドの発行者へのリクエストに使ってメモリから消す。それも、
   GitHub が一緒に渡すリフレッシュトークンも保存しない。
+- **Google でのログイン。** `--provider google` では、デバイスフローは発行者を通る。Google が求めるシークレットは
+  発行者が持つ (`issuer.md` の「Google でのログイン」)。標準エラーに
+  `inka auth: open https://www.google.com/device and enter the code GQVQ-JKEC`、続けて
+  `inka auth: waiting for the login on Google…` と示す。レビュアー名は Google アカウントのメールアドレスで、
+  Google が確かめたものでなければならない。表示名を渡さず覚えてもいなければ、表示名もメールアドレスになる。
+  Google のアクセストークンも GitHub のものと同じく使って消し、発行者はほかのトークンを渡さない。発行者が
+  まだ提供していなければ `error: the issuer does not offer login with Google yet; log in with GitHub` で終わる。
+  端末が持つ証明書は 1 つなので、別の提供者でログインすると置き換わり、端末はそれからは別のレビュアー名で
+  記録する。
 - **証明書。** 発行者からチャレンジを受け取り、鍵で署名し、トークンを添えて証明書を求める。証明書は
   [署名](#署名) と同じく確かめてから `device_ed25519-cert.pub` に書き、前のものと置き換える。標準出力には、端末が
   誰として記録するかを、すべてのフロントエンドと同じ言葉で、いつまで有効かとともに示す:
@@ -186,7 +195,8 @@
   置き換えても 1 つずつになる。表示名を覚えられなかっただけのときは、そのことを警告し、ログインは成り立つ。
 - **表示名。** `--display-name` はその表示名を求め、証明書を書いた後に、設定ディレクトリのファイル
   `display-name` に保存して端末に覚えておく。フラグがなければ覚えている名前を求め、それもなければ、発行者は
-  GitHub のアカウントのプロフィール名を、それもなければログイン名を使う。表示名は制御文字を含まない 1 から
+  GitHub のアカウントのプロフィール名を、それもなければログイン名を使う。Google のアカウントではメールアドレスを
+  使う。表示名は制御文字を含まない 1 から
   100 文字で、前後の空白は落とす。そうでないものは何かを尋ねる前に拒否する。プロフィール名に戻すには、
   このファイルを消す。
 - **発行者と GitHub はバイナリに組み込んである**: `https://issuer.inka-project.org` と `https://github.com`。
@@ -201,8 +211,9 @@
 ### 鍵を止める: `inka auth --stop`
 
 なくしたり盗まれたりした端末の持ち主は、その鍵を止め、発行者がもう証明しないようにする (`issuer.md` の
-「鍵を止める」)。取り消すことはできない。`inka auth --stop` は `inka auth` と同じく GitHub でログインする。
-どの端末からでもよく、証明書は受け取らない。
+「鍵を止める」)。取り消すことはできない。`inka auth --stop` は `inka auth` と同じく、GitHub で、または
+`--provider google` なら Google でログインする。どの端末からでもよく、証明書は受け取らない。一覧し止めるのは、
+ログインしたアカウントの鍵だけである。
 
 - **選ぶ。** `inka auth --stop` は、アカウントで証明された鍵を番号つきで標準出力に並べる。鍵ごとに最初と最後の
   証明書の日付を示し、この端末の鍵と、止められた鍵にはそう添える:
@@ -256,6 +267,8 @@
   そのようなセッションのたびにそう示す:
   `` warning: the certificate on this device does not say when you logged in, so it is not renewed, and it
   expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``。
+- Google アカウントの証明書では、これらの警告は `inka auth` の代わりに `inka auth --provider google` を示す。
+  端末が同じレビュアーとしてログインし直せるようにするためである。
 - 鍵が止められていると発行者が答えたときは、証明書はまだ有効でも使わない。セッションはほかの使えない証明書と
   同じく警告し ([署名](#署名))、
   `` warning: the certificate on this device cannot sign: its key was stopped by the owner of the account, and is

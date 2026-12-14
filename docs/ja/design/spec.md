@@ -626,7 +626,9 @@ bind actuator_authority_ok {
   ためである。以後の `inka review` と `inka serve` は、そのレビューする人として、署名のあるレコードを書く。
   提供元のトークンはその 1 回のリクエストにだけ使い、どこにも保存しない。発行者は inka に組み込んである。
   `inka auth --display-name` で表示名を選べ、端末は鍵の隣のファイル `display-name` に覚えておく
-  (`cli.md` の「ログイン」)。
+  (`cli.md` の「ログイン」)。提供元は GitHub で、`--provider google` なら Google である。Google の
+  デバイスフローは最後にクライアントの秘密を要するので発行者を通り、秘密は発行者が持つ。inka はそれでも
+  秘密を持たない (`issuer.md` の「Google でのログイン」)。
 - 更新を試みるとき。`inka review` と記録する `inka serve` の開始時に、証明書の残りが 7 日を切って
   いれば、inka は数秒のタイムアウトで発行者に更新を求める。ネットワークがなければ手元の証明書のまま
   続けて何も示さず、残りが 2 日を切ると警告する。ログインから 90 日経っていれば、`inka auth` を
