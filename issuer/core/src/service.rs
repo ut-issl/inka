@@ -7,6 +7,7 @@ use ssh_key::HashAlg;
 use crate::body::{self, Chunks};
 use crate::certificate::{IssuerKeys, Slot};
 use crate::challenge::{self, Challenge, ChallengeResponse};
+use crate::keys::{KeysRequest, KeysResponse, StopRequest, StopResponse};
 use crate::log::{LogRow, utc_day};
 use crate::provider::{self, GitHubApp, Http};
 use crate::renewal::{self, RenewalKeys, RenewalRequest};
@@ -54,6 +55,10 @@ pub enum Limited {
     Certificate,
     /// `POST /renew`.
     Renewal,
+    /// `POST /keys`.
+    Keys,
+    /// `POST /stop`.
+    Stop,
 }
 
 /// The rate limit of the address a request comes from: the Workers Rate
@@ -243,8 +248,9 @@ impl Issuer {
     /// as the certificate's nonce.
     ///
     /// In order: the body is read; the signature over the challenge is
-    /// checked against the device key; the challenge is taken, so that it is
-    /// used once, if it has not expired by `clock` now; the provider confirms
+    /// checked against the device key; the key must not be stopped; the
+    /// challenge is taken, so that it is used once, if it has not expired by
+    /// `clock` now; the provider confirms
     /// the login; the account name and the display name are checked; the
     /// certificate is issued at `clock`'s time then, logged under that
     /// time's UTC day with the transformed account number, and returned. A
@@ -265,6 +271,7 @@ impl Issuer {
         let device = request::device_key(&request.public_key)?;
         let challenge = Challenge::parse(&request.challenge).ok_or(Error::Challenge)?;
         request::check_proof(&device, &challenge, &request.signature)?;
+        not_stopped(store, &device).await?;
         let taken = store
             .take_challenge(challenge.as_str(), clock.now())
             .await
@@ -345,14 +352,7 @@ impl Issuer {
                 "the certificate is not in the issuer's public log".to_owned(),
             ));
         }
-        let fingerprint = renewable.device.fingerprint(HashAlg::Sha256).to_string();
-        if store
-            .key_stopped(&fingerprint)
-            .await
-            .map_err(|_| Error::Internal("read the stopped keys"))?
-        {
-            return Err(Error::KeyStopped);
-        }
+        not_stopped(store, &renewable.device).await?;
         let taken = store
             .take_challenge(challenge.as_str(), now)
             .await
@@ -369,6 +369,84 @@ impl Issuer {
         };
         self.issue_and_log(store, &renewable.device, &holder, now, nonce)
             .await
+    }
+
+    /// Answers `POST /keys` with `body`, already read: the keys certified
+    /// for the account the provider confirms the login of, each with the
+    /// days of its first and last certificate and of its stop.
+    ///
+    /// # Errors
+    ///
+    /// The [`Error`] of the step that failed.
+    pub async fn account_keys(
+        &self,
+        store: &impl Store,
+        http: &impl Http,
+        body: &[u8],
+    ) -> Result<KeysResponse, Error> {
+        let request = KeysRequest::parse(body)?;
+        let account = provider::confirm(http, &request.login, &self.app).await?;
+        let transformed = self.accounts.transform(&account.key_id());
+        let keys = store
+            .keys_of_account(&transformed)
+            .await
+            .map_err(|_| Error::Internal("read the keys of the account"))?;
+        Ok(KeysResponse { keys })
+    }
+
+    /// Answers `POST /stop` with `body`, already read, at `clock`'s time
+    /// once the provider has confirmed the login: the key must have been
+    /// certified for that account, and its stop is appended to the log,
+    /// unless the log has one already. The row of the stop.
+    ///
+    /// A key certified for another account, or for none, is answered alike:
+    /// the answer says nothing of the keys of others.
+    ///
+    /// # Errors
+    ///
+    /// The [`Error`] of the step that failed: [`Error::UnknownKey`] for a key
+    /// not certified for the account.
+    pub async fn stop(
+        &self,
+        store: &impl Store,
+        http: &impl Http,
+        body: &[u8],
+        clock: &dyn Clock,
+    ) -> Result<StopResponse, Error> {
+        let request = StopRequest::parse(body)?;
+        let account = provider::confirm(http, &request.login, &self.app).await?;
+        let transformed = self.accounts.transform(&account.key_id());
+        if !store
+            .key_of_account(&transformed, &request.key_fingerprint)
+            .await
+            .map_err(|_| Error::Internal("read the keys of the account"))?
+        {
+            return Err(Error::UnknownKey);
+        }
+        for _ in 0..APPEND_ATTEMPTS {
+            // Stopped once is stopped: a second stop appends nothing, also
+            // when another request appended it since this one last looked.
+            if let Some(row) = store
+                .stop_of_key(&request.key_fingerprint)
+                .await
+                .map_err(|_| Error::Internal("read the log"))?
+            {
+                return Ok(StopResponse { row });
+            }
+            let last = store
+                .last_row()
+                .await
+                .map_err(|_| Error::Internal("read the log"))?;
+            let row = LogRow::stop(last.as_ref(), request.key_fingerprint.clone(), clock.now());
+            if store
+                .append_stop(&row)
+                .await
+                .map_err(|_| Error::Internal("append to the log"))?
+            {
+                return Ok(StopResponse { row });
+            }
+        }
+        Err(Error::Internal("append to the log"))
     }
 
     /// Issues the certificate of `device` for `holder` at `issued_at`, with
@@ -397,8 +475,23 @@ impl Issuer {
     }
 }
 
+/// Refuses `device` when its owner stopped it.
+async fn not_stopped(store: &impl Store, device: &ssh_key::PublicKey) -> Result<(), Error> {
+    let fingerprint = device.fingerprint(HashAlg::Sha256).to_string();
+    if store
+        .key_stopped(&fingerprint)
+        .await
+        .map_err(|_| Error::Internal("read the stopped keys"))?
+    {
+        return Err(Error::KeyStopped);
+    }
+    Ok(())
+}
+
 /// Appends the row of a certificate to the log, with the transformed
-/// account for its key, trying again when another row came in first.
+/// account for its key, trying again when another row came in first. A stop
+/// of the key that came in first, after the early check, refuses the key:
+/// the append itself never follows a stop.
 async fn append(
     store: &impl Store,
     hash: &str,
@@ -419,6 +512,13 @@ async fn append(
         {
             return Ok(());
         }
+        if store
+            .key_stopped(fingerprint)
+            .await
+            .map_err(|_| Error::Internal("read the stopped keys"))?
+        {
+            return Err(Error::KeyStopped);
+        }
     }
     Err(Error::Internal("append to the log"))
 }
@@ -427,10 +527,10 @@ async fn append(
 /// is 200, or the error.
 ///
 /// `issuer` gives the issuer's secrets, read only by the routes that need
-/// them. `POST /challenge`, `POST /certificate` and `POST /renew` are
-/// first held to the rate limit of the client's address, before anything of
-/// the body is read. Only `POST /certificate` and `POST /renew` read the
-/// body, and stop reading it once it is past [`crate::MAX_BODY_BYTES`].
+/// them. Every `POST` route is first held to the rate limit of the client's
+/// address, before anything of the body is read. Every one but
+/// `POST /challenge` reads the body, and stops reading it once it is past
+/// [`crate::MAX_BODY_BYTES`].
 ///
 /// # Errors
 ///
@@ -452,6 +552,8 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
         Route::Challenge => Some(Limited::Challenge),
         Route::Certificate => Some(Limited::Certificate),
         Route::Renewal => Some(Limited::Renewal),
+        Route::Keys => Some(Limited::Keys),
+        Route::Stop => Some(Limited::Stop),
         _ => None,
     };
     if let Some(limited) = limited
@@ -487,6 +589,16 @@ pub async fn handle<S: Store, H: Http, L: RateLimiter>(
             let body = body::read_limited(body).await?;
             let issuer = issuer()?;
             json(&issuer.renew(store, &body, clock, random).await?)
+        }
+        Route::Keys => {
+            let body = body::read_limited(body).await?;
+            let issuer = issuer()?;
+            json(&issuer.account_keys(store, http, &body).await?)
+        }
+        Route::Stop => {
+            let body = body::read_limited(body).await?;
+            let issuer = issuer()?;
+            json(&issuer.stop(store, http, &body, clock).await?)
         }
         Route::IssuerKey => json(&issuer()?.key_response()),
         Route::Log { after, limit } => {

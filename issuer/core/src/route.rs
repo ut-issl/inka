@@ -17,6 +17,10 @@ pub enum Route {
     Certificate,
     /// `POST /renew`.
     Renewal,
+    /// `POST /keys`: the keys certified for the account that logs in.
+    Keys,
+    /// `POST /stop`: stop a key certified for the account that logs in.
+    Stop,
     /// `GET /log?after=<seq>&limit=<n>`: up to `limit` rows after `after`.
     Log { after: u64, limit: u32 },
     /// `GET /log/certificate/<hash>`.
@@ -44,6 +48,10 @@ impl Route {
             ("POST", Route::Certificate)
         } else if path == "/renew" {
             ("POST", Route::Renewal)
+        } else if path == "/keys" {
+            ("POST", Route::Keys)
+        } else if path == "/stop" {
+            ("POST", Route::Stop)
         } else if path == "/issuer-key" {
             ("GET", Route::IssuerKey)
         } else if path == "/log" {
@@ -156,6 +164,12 @@ mod tests {
             Ok(Route::Certificate)
         );
         assert_eq!(Route::parse("POST", "/renew", ""), Ok(Route::Renewal));
+        assert_eq!(Route::parse("POST", "/keys", ""), Ok(Route::Keys));
+        assert_eq!(Route::parse("POST", "/stop", ""), Ok(Route::Stop));
+        assert_eq!(
+            Route::parse("GET", "/stop", ""),
+            Err(Error::MethodNotAllowed)
+        );
         assert_eq!(
             Route::parse("GET", "/renew", ""),
             Err(Error::MethodNotAllowed)

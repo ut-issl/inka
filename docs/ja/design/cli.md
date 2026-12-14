@@ -155,7 +155,8 @@
 ## ログイン: `inka auth`
 
 `inka auth` は、端末が署名するのに要るもの、つまり鍵と、GitHub でログインした後に発行者 (`issuer.md`) から
-受け取るその鍵の証明書を用意する。フラグは `--display-name <NAME>` の 1 つである。
+受け取るその鍵の証明書を用意する。フラグは `--display-name <NAME>` である。`--stop` を付けると、代わりに鍵を
+止める (後の「鍵を止める」)。
 
 - **鍵。** 設定ディレクトリに `device_ed25519` がなければ、`inka auth` は必要ならディレクトリを作り、そこに
   パスフレーズのない ed25519 の鍵を作る。Unix では所有者だけが読み書きできるようにし、標準エラーにそう示す:
@@ -165,8 +166,8 @@
 - **ログイン。** inka のログイン用アプリの client id (バイナリに組み込んである) で GitHub のデバイスフローを
   行う。標準エラーに `inka auth: open https://github.com/login/device and enter the code WDJB-MJHT`、続けて
   `inka auth: waiting for the login on GitHub…` と示し、コードが入力されるか期限が切れるまで待つ。バイナリは
-  秘密を持たない。GitHub のアクセストークンは発行者への 1 回のリクエストに使ってメモリから消す。それも、GitHub が
-  一緒に渡すリフレッシュトークンも保存しない。
+  秘密を持たない。GitHub のアクセストークンはこのコマンドの発行者へのリクエストに使ってメモリから消す。それも、
+  GitHub が一緒に渡すリフレッシュトークンも保存しない。
 - **証明書。** 発行者からチャレンジを受け取り、鍵で署名し、トークンを添えて証明書を求める。証明書は
   [署名](#署名) と同じく確かめてから `device_ed25519-cert.pub` に書き、前のものと置き換える。標準出力には、端末が
   誰として記録するかを、すべてのフロントエンドと同じ言葉で、いつまで有効かとともに示す:
@@ -176,6 +177,9 @@
   the certificate is valid until 2027-01-12T09:00:00Z
   ```
 
+- **止められた鍵。** 鍵が止められていると発行者が答えたときは、`inka auth` は鍵とその証明書を消して標準エラーに
+  そう示し (`inka auth: the key SHA256:… on this device was stopped; it is removed with its certificate`)、新しい
+  鍵を作り、同じトークンでその証明書を求める。ログインは 1 回で済む。
 - **書き込み。** 鍵も証明書も、まずそれぞれ専用のファイルに
   すべて書いてから所定の場所に置くので、書きかけで残ることはない。途中で別の鍵が現れたときは、その上に鍵を
   置かない。証明書は空のファイル `device_ed25519-cert.pub.lock` のロックを持って置くので、2 つの inka が同時に
@@ -193,6 +197,41 @@
   (`` the code expired before the login; run `inka auth` again ``)、ログインの取り消し、発行者の拒否
   (`the issuer gave no certificate: it refused: …` で、発行者のメッセージを添える)、発行者に届かないとき
   である。端末の証明書はそのまま残る。
+
+### 鍵を止める: `inka auth --stop`
+
+なくしたり盗まれたりした端末の持ち主は、その鍵を止め、発行者がもう証明しないようにする (`issuer.md` の
+「鍵を止める」)。取り消すことはできない。`inka auth --stop` は `inka auth` と同じく GitHub でログインする。
+どの端末からでもよく、証明書は受け取らない。
+
+- **選ぶ。** `inka auth --stop` は、アカウントで証明された鍵を番号つきで標準出力に並べる。鍵ごとに最初と最後の
+  証明書の日付を示し、この端末の鍵と、止められた鍵にはそう添える:
+
+  ```text
+  the keys certified for this account:
+    1. SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s  certified 2026-11-02 to 2026-12-01
+    2. SHA256:K3LBypgidbV5WkMq9cGZNArW1jkUP25JwpEVtGCrsoE  certified 2026-12-14 to 2026-12-14, this device
+  ```
+
+  続けて、止める鍵の番号を標準エラーで尋ねる。何も入れなければ何も止めない。止められた鍵は選べない。
+  一覧には、最初に証明された鍵から 1000 個までが並ぶ。その数に達したときはそう示し、一覧にない鍵も、
+  指定すれば止められる。
+- **指定する。** `inka auth --stop SHA256:…` は、一覧を出さずにその鍵を止める。
+- **確かめる。** どちらでも
+  `stop the key SHA256:…? It is certified no more, and this cannot be undone. Type y to stop it:` と尋ね、
+  `y` のときだけ止める。`--yes` を付けると尋ねずに止める。入力が端末でないときは、フィンガープリントと `--yes` が
+  要る。なければ、GitHub にも発行者にも何も尋ねる前にエラーで終わる。
+- **止めた。** 標準出力に、公開ログの行とともにそう示す:
+  `stopped the key SHA256:… on 2026-12-14: the issuer certifies it no more, and its stop is row 17 of the public
+  log`。ほかのアカウントで証明された鍵や、どのアカウントでも証明されていない鍵は止めない:
+  `` error: no key SHA256:… was certified for the account you logged in with; `inka auth --stop` lists those that
+  were ``。
+- **この端末の鍵。** この端末の鍵を止めると、鍵とその証明書を設定ディレクトリから消す。端末は `inka auth` が
+  新しい鍵を作るまで何にも署名しない:
+  `` inka auth: the key of this device and its certificate are removed; it signs nothing until `inka auth` makes
+  a new key ``。
+- トークンは一覧と停止に使ってメモリから消し、保存しない。その鍵がそれまでに署名した記録は変わらない。
+  `inka eval --signed-by` がそれを並べる (「鍵で署名されたレコード」)。
 
 ### 更新
 
@@ -217,6 +256,10 @@
   そのようなセッションのたびにそう示す:
   `` warning: the certificate on this device does not say when you logged in, so it is not renewed, and it
   expires at 2027-01-12T09:00:00Z; run `inka auth` to log in again ``。
+- 鍵が止められていると発行者が答えたときは、証明書はまだ有効でも使わない。セッションはほかの使えない証明書と
+  同じく警告し ([署名](#署名))、
+  `` warning: the certificate on this device cannot sign: its key was stopped by the owner of the account, and is
+  certified no more; … ``、`inka auth` が新しい鍵を作る。
 - 期限が切れた証明書は更新しない。使えない証明書であり ([署名](#署名))、`inka auth` で新しいものを得る。有効な
   証明書があれば、ネットワークがなくても署名はいつもどおりできる。署名にネットワークは要らない。
 

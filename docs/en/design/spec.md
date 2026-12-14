@@ -920,9 +920,11 @@ the key on the device, sign records with that key.
   that the key has not been stopped, and fails otherwise. A project that does
   not run it, and eval on its own, do not stop such records.
 - Stopping a key. The owner of a lost or stolen device logs in to the
-  provider, sees the keys certified for the account, and stops one. The issuer
-  records the stop in its public log and certifies that key no more, and the
-  check above then stops its records. Records that key signed before are not
+  provider, sees the keys certified for the account, and stops one, with
+  `inka auth --stop` on any device. The issuer records the stop in its public
+  log and certifies that key no more, and the check above then stops its
+  records. A stop cannot be undone; a device whose key was stopped gets a new
+  key from `inka auth`. Records that key signed before are not
   invalidated automatically: `inka eval --signed-by <fingerprint>` lists the
   records signed by a given key, with target, label, time and the commit that
   added each, and people decide (`cli.md`, Records signed by a key).

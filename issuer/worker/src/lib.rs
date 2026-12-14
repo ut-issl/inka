@@ -12,8 +12,8 @@ use inka_issuer::provider::HttpError;
 use inka_issuer::service::handle;
 use inka_issuer::store::{StoreError, sql};
 use inka_issuer::{
-    Chunks, Error, Http, HttpRequest, HttpResponse, Issuer, Limited, LogRow, MAX_BODY_BYTES,
-    RateLimiter, Route, Secrets, Slot, Store,
+    CertifiedKey, Chunks, Error, Http, HttpRequest, HttpResponse, Issuer, Kind, Limited, LogRow,
+    MAX_BODY_BYTES, MAX_KEYS_LISTED, RateLimiter, Route, Secrets, Slot, Store,
 };
 use worker::wasm_bindgen::JsValue;
 use worker::{
@@ -43,6 +43,10 @@ const CHALLENGE_LIMIT: &str = "CHALLENGE_LIMIT";
 const CERTIFICATE_LIMIT: &str = "CERTIFICATE_LIMIT";
 /// The rate limit of `POST /renew` per client address.
 const RENEWAL_LIMIT: &str = "RENEWAL_LIMIT";
+/// The rate limit of `POST /keys` per client address.
+const KEYS_LIMIT: &str = "KEYS_LIMIT";
+/// The rate limit of `POST /stop` per client address.
+const STOP_LIMIT: &str = "STOP_LIMIT";
 
 #[event(fetch)]
 async fn fetch(mut request: Request, env: Env, _context: Context) -> worker::Result<Response> {
@@ -62,8 +66,10 @@ async fn answer(request: &mut Request, env: &Env) -> Result<String, Error> {
     // A body declared too large is refused from its header, before
     // anything is read. Any other is read by `handle`, as a stream, after
     // the rate limit, and only up to the limit.
-    if matches!(route, Route::Certificate | Route::Renewal)
-        && declared_length(request).is_some_and(|n| n > MAX_BODY_BYTES)
+    if matches!(
+        route,
+        Route::Certificate | Route::Renewal | Route::Keys | Route::Stop
+    ) && declared_length(request).is_some_and(|n| n > MAX_BODY_BYTES)
     {
         return Err(Error::TooLarge);
     }
@@ -139,6 +145,8 @@ impl RateLimiter for AddressLimiter<'_> {
             Limited::Challenge => CHALLENGE_LIMIT,
             Limited::Certificate => CERTIFICATE_LIMIT,
             Limited::Renewal => RENEWAL_LIMIT,
+            Limited::Keys => KEYS_LIMIT,
+            Limited::Stop => STOP_LIMIT,
         };
         // A limiter that cannot be asked lets the request through: the
         // limits keep out floods, and an outage of theirs should not keep
@@ -235,6 +243,27 @@ impl D1Store {
             .await
             .map_err(|_| StoreError)
     }
+
+    /// The statement of [`sql::APPEND_ROW`] for `row`.
+    fn append_statement(&self, row: &LogRow) -> Result<D1PreparedStatement, StoreError> {
+        let kind = match row.kind {
+            Kind::Certificate => "certificate",
+            Kind::Stop => "stop",
+        };
+        self.statement(
+            sql::APPEND_ROW,
+            &[
+                number(row.seq),
+                kind.into(),
+                row.certificate_hash
+                    .as_deref()
+                    .map_or(JsValue::NULL, JsValue::from),
+                row.key_fingerprint.as_str().into(),
+                row.date.as_str().into(),
+                row.previous_hash.as_str().into(),
+            ],
+        )
+    }
 }
 
 /// The number of rows a statement changed.
@@ -277,23 +306,15 @@ impl Store for D1Store {
     }
 
     async fn append(&self, row: &LogRow, account: &str) -> Result<bool, StoreError> {
-        let append = self.statement(
-            sql::APPEND_ROW,
-            &[
-                number(row.seq),
-                row.certificate_hash.as_str().into(),
-                row.key_fingerprint.as_str().into(),
-                row.date.as_str().into(),
-                row.previous_hash.as_str().into(),
-            ],
-        )?;
+        let hash = row.certificate_hash.as_deref().ok_or(StoreError)?;
+        let append = self.append_statement(row)?;
         let account = self.statement(
             sql::PUT_ACCOUNT,
             &[
                 row.key_fingerprint.as_str().into(),
                 account.into(),
                 number(row.seq),
-                row.certificate_hash.as_str().into(),
+                hash.into(),
             ],
         )?;
         // A batch is one transaction.
@@ -304,6 +325,15 @@ impl Store for D1Store {
             .map_err(|_| StoreError)?;
         let appended = results.first().ok_or(StoreError)?;
         Ok(changes(appended)? == 1)
+    }
+
+    async fn append_stop(&self, row: &LogRow) -> Result<bool, StoreError> {
+        let result = self
+            .append_statement(row)?
+            .run()
+            .await
+            .map_err(|_| StoreError)?;
+        Ok(changes(&result)? == 1)
     }
 
     async fn rows_after(&self, after: u64, limit: u32) -> Result<Vec<LogRow>, StoreError> {
@@ -317,6 +347,49 @@ impl Store for D1Store {
 
     async fn rows_of_key(&self, fingerprint: &str) -> Result<Vec<LogRow>, StoreError> {
         self.rows(sql::ROWS_OF_KEY, &[fingerprint.into()]).await
+    }
+
+    async fn stop_of_key(&self, fingerprint: &str) -> Result<Option<LogRow>, StoreError> {
+        self.row(sql::STOP_OF_KEY, &[fingerprint.into()]).await
+    }
+
+    async fn key_of_account(&self, account: &str, fingerprint: &str) -> Result<bool, StoreError> {
+        #[derive(serde::Deserialize)]
+        struct Owned {
+            #[allow(dead_code)]
+            owned: u8,
+        }
+        let row: Option<Owned> = self
+            .statement(sql::KEY_OF_ACCOUNT, &[account.into(), fingerprint.into()])?
+            .first(None)
+            .await
+            .map_err(|_| StoreError)?;
+        Ok(row.is_some())
+    }
+
+    async fn keys_of_account(&self, account: &str) -> Result<Vec<CertifiedKey>, StoreError> {
+        self.statement(
+            sql::KEYS_OF_ACCOUNT,
+            &[account.into(), number(u64::from(MAX_KEYS_LISTED))],
+        )?
+        .all()
+        .await
+        .and_then(|result| result.results())
+        .map_err(|_| StoreError)
+    }
+
+    async fn key_stopped(&self, fingerprint: &str) -> Result<bool, StoreError> {
+        #[derive(serde::Deserialize)]
+        struct Stopped {
+            #[allow(dead_code)]
+            stopped: u8,
+        }
+        let row: Option<Stopped> = self
+            .statement(sql::KEY_STOPPED, &[fingerprint.into()])?
+            .first(None)
+            .await
+            .map_err(|_| StoreError)?;
+        Ok(row.is_some())
     }
 }
 

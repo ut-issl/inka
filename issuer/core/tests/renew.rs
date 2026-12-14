@@ -5,10 +5,11 @@
 
 mod support;
 
+use inka_issuer::Store;
 use inka_issuer::service::handle;
 use inka_issuer::{
     AccountKey, BACKDATE_SECONDS, Context, DISPLAY_NAME_EXTENSION, Error, GitHubApp, Holder,
-    Issuer, IssuerKey, IssuerKeys, LOGGED_IN_EXTENSION, Limited, RENEWAL_NAMESPACE,
+    Issuer, IssuerKey, IssuerKeys, LOGGED_IN_EXTENSION, Limited, LogRow, RENEWAL_NAMESPACE,
     REQUEST_NAMESPACE, RenewalKeys, Route, Secrets, Slot, VALIDITY_SECONDS, Whole, certificate,
 };
 use serde_json::{Value, json};
@@ -277,11 +278,11 @@ fn a_certificate_is_renewed_with_what_it_states_and_a_new_validity() {
     let log = store.table("log");
     assert_eq!(log.len(), 2);
     assert_eq!(
-        log[1][1],
+        log[1][2],
         certificate::hash(&line(&renewed)).expect("a hash")
     );
-    assert_eq!(log[1][2], key.fingerprint(HashAlg::Sha256).to_string());
-    assert_eq!(log[1][3], "2027-01-07");
+    assert_eq!(log[1][3], key.fingerprint(HashAlg::Sha256).to_string());
+    assert_eq!(log[1][4], "2027-01-07");
     assert_eq!(store.table("accounts").len(), 1);
     assert_eq!(store.table("challenges").len(), 0);
 }
@@ -523,15 +524,18 @@ fn a_stopped_key_is_not_renewed() {
     let store = SqliteStore::new();
     let key = device(1);
     let certificate = issue(&store, &key, NOW);
-    store
-        .stopped
-        .borrow_mut()
-        .push(key.fingerprint(HashAlg::Sha256).to_string());
+    let last = block_on(store.last_row()).expect("the log reads");
+    let stop = LogRow::stop(
+        last.as_ref(),
+        key.fingerprint(HashAlg::Sha256).to_string(),
+        NOW,
+    );
+    assert!(block_on(store.append_stop(&stop)).expect("the stop appends"));
     assert_eq!(
         renew(&store, &certificate, &key, NOW + DAY).map(|_| ()),
         Err(Error::KeyStopped)
     );
-    assert_eq!(store.table("log").len(), 1);
+    assert_eq!(store.table("log").len(), 2);
 }
 
 #[test]
