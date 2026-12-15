@@ -1,7 +1,8 @@
 // Sending the work held in the browser as one commit, against a repository on
 // GitHub held in memory: onto a pull request's branch, onto the reviewer's
-// branch and pull request from `main`, refused when the branch moved, and a
-// second sending from `main` added to the pull request already open.
+// branch and pull request from `main` and from a branch no pull request is
+// open from, refused when the branch moved, and a second sending added to the
+// pull request already open.
 
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -227,11 +228,66 @@ describe('sending what is held', () => {
     expect((told.at(-1) as HeldState).affected.map((item) => item.target)).toEqual([node.id])
   })
 
-  test('commits nothing when the branch moves between the reading and the update', async () => {
-    // Arrange: GitHub moves the branch just before the update arrives.
+  test('a branch no pull request is open from is not committed to: the reviewer’s branch and pull request into it are', async () => {
+    // Arrange: `feature`, with no pull request, opened as a branch.
+    const github = repositoryWithMain()
+    const featureTip = github.commitFiles('feature', fixture(), 'feature')
+    const store = memoryStore()
+    const first = await openAsIwata(github, '/owner/repo/tree/feature', store)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await first.source.send()
+
+    // Assert: `feature` left alone; a branch of the reviewer's made from it, with a pull request into it.
+    const branch = reviewBranch('iwata', 'feature')
+    expect(branch).toBe('inka/iwata-on-feature')
+    expect(sent).toMatchObject({ outcome: 'sent', branch, pull: { number: 1, opened: true } })
+    expect(github.refs.get('feature')).toBe(featureTip)
+    expect(github.commits.get(github.refs.get(branch) as string)?.parents).toEqual([featureTip])
+    expect(github.pulls).toEqual([{ number: 1, head: branch, base: 'feature', title: 'review: iwata', state: 'open' }])
+
+    // Act again: a second sending from `feature` adds to that pull request.
+    forgetProject()
+    const second = await openAsIwata(github, '/owner/repo/tree/feature', store)
+    const later = await page()
+    await judge(later, judgeable(later), { label: 'hold', comment: 'not yet: the margin is not shown' })
+    const depth = github.depthOf(branch)
+    const again = await second.source.send()
+
+    // Assert
+    expect(again).toMatchObject({ outcome: 'sent', branch, pull: { number: 1, opened: false } })
+    expect(github.pulls).toHaveLength(1)
+    expect(github.depthOf(branch)).toBe(depth + 1)
+    expect(github.refs.get('feature')).toBe(featureTip)
+  })
+
+  test('a branch opened as a branch takes the commit itself when a pull request is open from it', async () => {
+    // Arrange
     const github = repositoryWithMain()
     github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
     const { source } = await openAsIwata(github, '/owner/repo/tree/feature')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    const depth = github.depthOf('feature')
+
+    // Act
+    const sent = await source.send()
+
+    // Assert
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'feature', pull: { number: 1, opened: false } })
+    expect(github.depthOf('feature')).toBe(depth + 1)
+    expect(github.pulls).toHaveLength(1)
+  })
+
+  test('commits nothing when the branch moves between the reading and the update', async () => {
+    // Arrange: a pull request's branch, which GitHub moves just before the update arrives.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const { source } = await openAsIwata(github, '/owner/repo/pull/1')
     const shown = await page()
     await judge(shown, judgeable(shown), ACCEPT)
     const request = github.request

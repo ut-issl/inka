@@ -8,15 +8,17 @@
  *   commit that was read, GitHub refuses, nothing is committed, and the page
  *   reads the branch again and names the held judgements whose target
  *   changed ({@link BranchSource.read}).
- * - A pull request's branch, or any branch other than the repository's
- *   default one, takes the commit itself.
- * - The default branch — `main` — is not committed to: the commit goes onto
- *   the branch `inka/<reviewer>`, made from the default branch, and a pull
- *   request `review: <reviewer>` is opened for it. While that pull request is
- *   open, a later sending from the default branch adds a commit to it: two
- *   would always conflict in the reviewer's record file. A branch of that
- *   name with no open pull request — one merged or closed — is begun again
- *   from the default branch.
+ * - Only the head branch of an open pull request takes the commit itself,
+ *   whether it was opened as the pull request or as the branch.
+ * - Any other branch — `main`, or a branch no pull request is open from — is
+ *   not committed to: the commit goes onto the reviewer's branch for it,
+ *   `inka/<reviewer>` for the default branch and `inka/<reviewer>-on-<branch>`
+ *   for another, made from the branch read, and a pull request
+ *   `review: <reviewer>` into the branch read is opened for it. While that
+ *   pull request is open, a later sending from the same branch adds a commit
+ *   to it: two would always conflict in the reviewer's record file. A
+ *   reviewer's branch with no open pull request — one merged or closed — is
+ *   begun again from the branch read.
  * - The repository's checks run on the commit as on any push.
  */
 
@@ -33,12 +35,17 @@ export type Sent =
   /** Nothing was committed, for the reason given. */
   | { outcome: 'failed'; message: string }
 
-/** The branch sending from the default branch commits onto, for `reviewer`. */
-export function reviewBranch(reviewer: string): string {
-  return `inka/${reviewer.replace(/[^A-Za-z0-9._-]/g, '-')}`
+/**
+ * The branch sending from `base` commits onto, for `reviewer`: `inka/<reviewer>`
+ * for the default branch, `inka/<reviewer>-on-<base>` for another. The two
+ * forms never nest, as git refs cannot.
+ */
+export function reviewBranch(reviewer: string, base?: string): string {
+  const name = (text: string) => text.replace(/[^A-Za-z0-9._-]/g, '-')
+  return base === undefined ? `inka/${name(reviewer)}` : `inka/${name(reviewer)}-on-${name(base)}`
 }
 
-/** The title of the pull request sending from the default branch opens. */
+/** The title of the pull request a sending from a branch without one opens. */
 export function reviewTitle(reviewer: string): string {
   return `review: ${reviewer}`
 }
@@ -148,14 +155,26 @@ export async function send(
     const now = await github.tipOf(branch)
     if (now !== read.tip.commit) return { outcome: 'moved' }
 
-    const fromDefault = pull === undefined && branch === repository.default_branch
-    const onto = fromDefault ? reviewBranch(reviewer) : branch
+    // Only an open pull request's branch takes the commit itself, also when
+    // it was opened as a branch.
+    let own: { number: number; html_url: string } | undefined
+    if (pull === undefined) {
+      const from = await github.call<{ number: number; html_url: string }[]>(
+        'GET',
+        `/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`,
+      )
+      own = from[0]
+    }
+    const direct = pull !== undefined || own !== undefined
+    const onto = direct
+      ? branch
+      : reviewBranch(reviewer, branch === repository.default_branch ? undefined : branch)
     let parent = read.tip.commit
     let open: { number: number; html_url: string } | undefined
-    if (fromDefault) {
+    if (!direct) {
       const pulls = await github.call<{ number: number; html_url: string }[]>(
         'GET',
-        `/pulls?state=open&head=${encodeURIComponent(`${owner}:${onto}`)}`,
+        `/pulls?state=open&head=${encodeURIComponent(`${owner}:${onto}`)}&base=${encodeURIComponent(branch)}`,
       )
       open = pulls[0]
       const reviewTip = await github.tipOf(onto)
@@ -205,7 +224,7 @@ export async function send(
       parents: [parent],
     })
 
-    if (!fromDefault) {
+    if (direct) {
       try {
         await github.call('PATCH', `/git/refs/heads/${encodeURIComponent(onto)}`, { sha: commit.sha, force: false })
       } catch (error) {
@@ -216,13 +235,15 @@ export async function send(
         outcome: 'sent',
         commit: commit.sha,
         branch: onto,
-        ...(pull === undefined
-          ? {}
-          : { pull: { number: pull, url: `https://github.com/${owner}/${repo}/pull/${pull}`, opened: false } }),
+        ...(pull !== undefined
+          ? { pull: { number: pull, url: `https://github.com/${owner}/${repo}/pull/${pull}`, opened: false } }
+          : own !== undefined
+            ? { pull: { number: own.number, url: own.html_url, opened: false } }
+            : {}),
       }
     }
 
-    // From the default branch: onto the reviewer's branch, and its pull request.
+    // From a branch without a pull request: onto the reviewer's branch, and its pull request.
     const exists = (await github.tipOf(onto)) !== undefined
     if (open !== undefined) {
       try {
@@ -239,7 +260,7 @@ export async function send(
       }
     }
     if (exists) {
-      // A branch left by a pull request merged or closed: begun again from the default branch.
+      // A branch left by a pull request merged or closed: begun again from the branch read.
       await github.call('PATCH', `/git/refs/heads/${encodeURIComponent(onto)}`, { sha: commit.sha, force: true })
     } else {
       await github.call('POST', '/git/refs', { ref: `refs/heads/${onto}`, sha: commit.sha })

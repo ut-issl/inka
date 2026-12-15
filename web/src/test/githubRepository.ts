@@ -209,9 +209,13 @@ export class Repository {
     if (method === 'GET' && path.startsWith('/pulls?')) {
       const query = new URLSearchParams(path.slice('/pulls?'.length))
       const head = (query.get('head') ?? '').replace(`${this.owner}:`, '')
+      const base = query.get('base') ?? ''
       return ok(
         this.pulls
-          .filter((pull) => pull.state === 'open' && (head === '' || pull.head === head))
+          .filter(
+            (pull) =>
+              pull.state === 'open' && (head === '' || pull.head === head) && (base === '' || pull.base === base),
+          )
           .map((pull) => this.pullJson(pull)),
       )
     }

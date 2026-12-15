@@ -553,25 +553,28 @@ with GitHub.
     changed meanwhile.
   - Logging out with work held asks first, since it deletes it.
 - **Sending is a commit.** Sending makes one commit of what is held, with the user's own token: onto the
-  branch, when a pull request's branch was open; onto a new branch with a pull request, when `main` was open.
+  branch, when a pull request's branch was open; onto a new branch with a pull request into the branch read,
+  when `main` or another branch no pull request is open from was open.
   The checks of the repository run as they would for a push.
   - The commit is made through GitHub's Git Data API: the held files as blobs, a tree on the tree of the tip
     read, a commit whose parent is that tip, and the branch moved to it only forward.
-  - A branch other than the repository's default one takes the commit itself, as a pull request's does. The
-    default branch is never committed to: the commit goes onto `inka/<reviewer>`, and the pull request
-    `review: <reviewer>` is opened for it.
+  - Only the head branch of an open pull request takes the commit itself, whether it was opened as the pull
+    request or as the branch. Any other branch is never committed to: the commit goes onto the reviewer's
+    branch for it, made from the branch read — `inka/<reviewer>` for the default branch,
+    `inka/<reviewer>-on-<branch>` for another — and the pull request `review: <reviewer>` into the branch read
+    is opened for it.
   - The branch of a pull request from a fork is not sent onto: the page says to send from a branch of the
     repository.
   - Once sent, the work is no longer held, and the page says where the commit went.
 - **Not onto a branch that moved.** If the branch has advanced past the commit that was read, nothing is
   committed: the page reads the latest content and shows which held judgements are on targets whose content
   changed.
-- **One open pull request per reviewer.** Of the pull requests made by sending from `main`, at most one per
-  reviewer is open; a later sending adds a commit to it. Records are appended to one file per reviewer, so two
-  such pull requests would always conflict. A branch `inka/<reviewer>` left by a pull request merged or
-  closed is begun again from the default branch. A file held whole — an argument file a raise wrote — that the
-  open pull request's branch holds otherwise than it was judged on is not overwritten: nothing is sent, and the
-  page says to continue from that pull request.
+- **One open pull request per reviewer and branch.** Of the pull requests made by sending from a branch, at
+  most one per reviewer is open for each branch; a later sending from that branch adds a commit to it. Records
+  are appended to one file per reviewer, so two such pull requests would always conflict. A reviewer's branch
+  left by a pull request merged or closed is begun again from the branch read. A file held whole — an
+  argument file a raise wrote — that the open pull request's branch holds otherwise than it was judged on is
+  not overwritten: nothing is sent, and the page says to continue from that pull request.
 - **What the code served there could do (a known risk).** The origin `app.inka-project.org` holds the user's
   GitHub tokens of the review app and can have the browser's key sign. Code served from it — by a deploy of a
   changed bundle, or with the static token — could read those tokens and sign as the user: it could do on GitHub
