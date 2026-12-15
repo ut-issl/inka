@@ -38,6 +38,15 @@ GITHUB_CLIENT_ID = "Iv23lirQJG9e0Es6oCQU"
 # Google"). It is public. Left empty, a Google login is refused as not set up,
 # and nothing else changes.
 GOOGLE_CLIENT_ID = "549600884389-c9a7ncrrn2k8h68lt9tfn1dophld2dh8.apps.googleusercontent.com"
+# The client id of inka's review app, the GitHub App the application opened
+# directly in a browser logs in with and reads and writes repositories through
+# (docs/en/design/issuer.md, "Login from the browser"). It is public. Left
+# empty, a login from the browser is refused as not set up, and nothing else
+# changes.
+GITHUB_WEB_CLIENT_ID = ""
+# The origin the application opened directly is served from: the one origin
+# whose pages may call the issuer, and where GitHub redirects after a login.
+APP_ORIGIN = "https://app.inka-project.org"
 
 # The rate limits per client address, over 60 seconds. The address is the
 # key of the count, held in memory by Cloudflare's rate limiter for the
@@ -80,6 +89,13 @@ name = "GOOGLE_TOKEN_LIMIT"
 namespace_id = "4377"
 simple = { limit = 120, period = 60 }
 
+# A login from the browser exchanges one code, and a page renews its tokens
+# every few hours.
+[[ratelimits]]
+name = "GITHUB_WEB_LIMIT"
+namespace_id = "4378"
+simple = { limit = 20, period = 60 }
+
 # Secrets, set by .github/workflows/issuer-keys.yaml and never written here:
 # - ISSUER_KEY_A, ISSUER_KEY_B: the two slots of ed25519 private keys
 #   certificates are signed with.
@@ -89,6 +105,8 @@ simple = { limit = 120, period = 60 }
 # - GITHUB_CLIENT_SECRET: the client secret of inka's GitHub login app.
 # - GOOGLE_CLIENT_SECRET: the client secret of inka's Google login client,
 #   optional; without it a Google login is refused as not set up.
+# - GITHUB_WEB_CLIENT_SECRET: the client secret of inka's review app,
+#   optional; without it a login from the browser is refused as not set up.
 # - RENEWABLE_ISSUER_KEYS, UNRENEWABLE_ISSUER_KEYS: the earlier issuer keys
 #   whose certificates POST /renew renews, set by `promote`, and those it
 #   never renews, set by `emergency`. Public keys, optional.

@@ -6,6 +6,14 @@
 //! the issuer, which holds the client secret Google requires
 //! ([`google_device`], [`google_token`]); that of GitHub goes to GitHub
 //! directly, from inka.
+//!
+//! GitHub has two apps. The login app of `inka auth` has no permission and
+//! logs in by a device flow. The review app of the application opened
+//! directly in a browser reads and writes the repositories it is installed
+//! on, and logs in by a redirect; the code of the redirect, and the refresh
+//! token, are exchanged through the issuer, which holds that app's secret
+//! ([`github_web_token`], [`github_web_refresh`]). Either app's token
+//! confirms the same GitHub account, under the same key id.
 
 use std::fmt::Write as _;
 
@@ -50,6 +58,14 @@ pub trait Http {
     /// Sends `request`.
     async fn send(&self, request: HttpRequest<'_>) -> Result<HttpResponse, HttpError>;
 }
+
+/// GitHub's endpoint that exchanges the code of a redirect, or a refresh
+/// token, for tokens of a user.
+pub const GITHUB_TOKEN_URL: &str = "https://github.com/login/oauth/access_token";
+
+/// The path of the application opened directly that GitHub redirects to
+/// after a login, under the application's origin.
+pub const GITHUB_WEB_CALLBACK_PATH: &str = "/auth/callback";
 
 /// Google's endpoint that starts a device flow.
 pub const GOOGLE_DEVICE_URL: &str = "https://oauth2.googleapis.com/device/code";
@@ -209,9 +225,75 @@ pub struct Apps {
     /// `None` when the issuer has no Google client: a Google login is then
     /// refused with [`Error::Unavailable`], and nothing else changes.
     pub google: Option<GoogleApp>,
+    /// The review app of the application opened directly in a browser, and
+    /// that application's origin, or `None` when either is not set up: a
+    /// login from the browser is then refused with [`Error::Unavailable`],
+    /// and nothing else changes.
+    pub github_web: Option<WebApp>,
+}
+
+/// The GitHub app the application opened directly logs in with, and the
+/// origin it is served from.
+#[derive(Debug, Clone)]
+pub struct WebApp {
+    pub app: GitHubApp,
+    origin: String,
+}
+
+/// Why the origin of the application opened directly cannot be used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the origin is not `https://` and a host name, with nothing after it")]
+pub struct OriginError;
+
+impl WebApp {
+    /// The app `app` of the application served from `origin`, such as
+    /// `https://app.inka-project.org`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OriginError`] for an origin that is not `https://` and a
+    /// host name of letters, digits, `.` and `-`.
+    pub fn new(app: GitHubApp, origin: &str) -> Result<Self, OriginError> {
+        let origin = origin.trim();
+        let host = origin.strip_prefix("https://").ok_or(OriginError)?;
+        if host.is_empty()
+            || !host
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-'))
+        {
+            return Err(OriginError);
+        }
+        Ok(Self {
+            app,
+            origin: origin.to_owned(),
+        })
+    }
+
+    /// The origin, which pages may call the issuer from.
+    #[must_use]
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+
+    /// The URL GitHub redirects to after a login.
+    #[must_use]
+    pub fn callback(&self) -> String {
+        format!("{}{GITHUB_WEB_CALLBACK_PATH}", self.origin)
+    }
 }
 
 impl Apps {
+    /// The review app of the application opened directly.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Unavailable`] when the issuer has none.
+    pub fn github_web(&self) -> Result<&WebApp, Error> {
+        self.github_web
+            .as_ref()
+            .ok_or(Error::Unavailable("login with GitHub from the browser"))
+    }
+
     /// The Google client.
     ///
     /// # Errors
@@ -225,8 +307,9 @@ impl Apps {
 }
 
 /// The login a certificate is asked for with: the provider and what proves
-/// the login to it. In JSON, `{"provider": "github", "access_token": "…"}`
-/// or `{"provider": "google", "access_token": "…"}`.
+/// the login to it. In JSON, `{"provider": "github", "access_token": "…"}`,
+/// `{"provider": "github-web", "access_token": "…"}` or
+/// `{"provider": "google", "access_token": "…"}`.
 #[derive(Clone, Deserialize)]
 #[serde(tag = "provider", deny_unknown_fields)]
 pub enum Login {
@@ -234,6 +317,11 @@ pub enum Login {
     /// it.
     #[serde(rename = "github")]
     GitHub { access_token: String },
+    /// A GitHub access token of the review app, as the application opened
+    /// directly in a browser has it. It confirms the same account as a
+    /// token of the login app: the provider of the certificate is GitHub.
+    #[serde(rename = "github-web")]
+    GitHubWeb { access_token: String },
     /// A Google access token, as the device flow of inka's Google client
     /// gives it through [`google_token`].
     #[serde(rename = "google")]
@@ -245,6 +333,7 @@ impl std::fmt::Debug for Login {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Login::GitHub { .. } => f.write_str("Login::GitHub { .. }"),
+            Login::GitHubWeb { .. } => f.write_str("Login::GitHubWeb { .. }"),
             Login::Google { .. } => f.write_str("Login::Google { .. }"),
         }
     }
@@ -296,6 +385,9 @@ impl Account {
 pub async fn confirm(http: &impl Http, login: &Login, apps: &Apps) -> Result<Account, Error> {
     match login {
         Login::GitHub { access_token } => github_account(http, access_token, &apps.github).await,
+        Login::GitHubWeb { access_token } => {
+            github_account(http, access_token, &apps.github_web()?.app).await
+        }
         Login::Google { access_token } => google_account(http, access_token, apps.google()?).await,
     }
 }
@@ -515,6 +607,170 @@ async fn google_account(http: &impl Http, token: &str, app: &GoogleApp) -> Resul
         name: email,
         profile_name: None,
     })
+}
+
+/// The tokens of a user of the review app, as GitHub gives them for the code
+/// of a redirect or for a refresh token, and as the issuer passes them on.
+/// The issuer keeps none of them.
+#[derive(Clone, PartialEq, Eq, Serialize)]
+pub struct WebTokens {
+    pub access_token: String,
+    /// Seconds until the access token expires.
+    pub expires_in: u64,
+    pub refresh_token: String,
+    /// Seconds until the refresh token expires.
+    pub refresh_token_expires_in: u64,
+}
+
+/// The tokens are left out.
+impl std::fmt::Debug for WebTokens {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebTokens")
+            .field("expires_in", &self.expires_in)
+            .field("refresh_token_expires_in", &self.refresh_token_expires_in)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether `verifier` can be a PKCE code verifier: 43 to 128 characters of
+/// letters, digits, `-`, `.`, `_` and `~` (RFC 7636).
+fn is_code_verifier(verifier: &str) -> bool {
+    (43..=128).contains(&verifier.len())
+        && verifier
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~'))
+}
+
+/// Exchanges the code GitHub redirected the application opened directly
+/// with, and the PKCE code verifier the application made the login with,
+/// for the tokens of the user. The redirect URL is the application's own:
+/// GitHub refuses a code given for another.
+///
+/// # Errors
+///
+/// Returns [`Error::BadRequest`] for a code or verifier that is not one,
+/// [`Error::LoginRefused`] when GitHub does not take the code, and
+/// [`Error::Provider`] when GitHub cannot be asked or answers what cannot be
+/// read.
+pub async fn github_web_token(
+    http: &impl Http,
+    web: &WebApp,
+    code: &str,
+    code_verifier: &str,
+) -> Result<WebTokens, Error> {
+    if !is_token(code) {
+        return Err(Error::BadRequest("`code` is not a code".to_owned()));
+    }
+    if !is_code_verifier(code_verifier) {
+        return Err(Error::BadRequest(
+            "`code_verifier` is not a PKCE code verifier".to_owned(),
+        ));
+    }
+    let callback = web.callback();
+    let body = form(&[
+        ("client_id", &web.app.client_id),
+        ("client_secret", &web.app.client_secret),
+        ("code", code),
+        ("code_verifier", code_verifier),
+        ("redirect_uri", &callback),
+    ]);
+    github_tokens(http, &body).await
+}
+
+/// Exchanges a refresh token of the review app for new tokens of the user.
+/// GitHub gives a new refresh token each time, and the old one stops
+/// working.
+///
+/// # Errors
+///
+/// Returns [`Error::BadRequest`] for a refresh token that is not one,
+/// [`Error::LoginRefused`] when GitHub does not take it, and
+/// [`Error::Provider`] when GitHub cannot be asked or answers what cannot be
+/// read.
+pub async fn github_web_refresh(
+    http: &impl Http,
+    web: &WebApp,
+    refresh_token: &str,
+) -> Result<WebTokens, Error> {
+    if !is_token(refresh_token) {
+        return Err(Error::BadRequest(
+            "`refresh_token` is not a refresh token".to_owned(),
+        ));
+    }
+    let body = form(&[
+        ("client_id", &web.app.client_id),
+        ("client_secret", &web.app.client_secret),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", refresh_token),
+    ]);
+    github_tokens(http, &body).await
+}
+
+/// Posts `body` to GitHub's token endpoint and reads the tokens it gives.
+async fn github_tokens(http: &impl Http, body: &str) -> Result<WebTokens, Error> {
+    #[derive(Deserialize)]
+    struct Answer {
+        access_token: Option<String>,
+        expires_in: Option<u64>,
+        refresh_token: Option<String>,
+        refresh_token_expires_in: Option<u64>,
+        error: Option<String>,
+    }
+    let response = http
+        .send(HttpRequest {
+            method: "POST",
+            url: GITHUB_TOKEN_URL,
+            headers: &[
+                ("Accept", "application/json"),
+                ("Content-Type", "application/x-www-form-urlencoded"),
+                ("User-Agent", USER_AGENT),
+            ],
+            body: Some(body),
+        })
+        .await
+        .map_err(|_| Error::Provider("GitHub could not be reached".to_owned()))?;
+    if response.status != 200 {
+        return Err(Error::Provider(format!(
+            "GitHub answered a login with the status {}",
+            response.status
+        )));
+    }
+    // GitHub answers an error with the status 200 and an `error` field.
+    let answer: Answer = serde_json::from_str(&response.body).map_err(|_| {
+        Error::Provider("GitHub answered a login the issuer cannot read".to_owned())
+    })?;
+    match answer.error.as_deref() {
+        None => {}
+        // A code or refresh token GitHub does not take: expired, used, not
+        // the app's, or given for another redirect or verifier.
+        Some("bad_verification_code" | "bad_refresh_token" | "redirect_uri_mismatch") => {
+            return Err(Error::LoginRefused);
+        }
+        Some(_) => {
+            return Err(Error::Provider(
+                "GitHub refused the login of the review app".to_owned(),
+            ));
+        }
+    }
+    match answer {
+        Answer {
+            access_token: Some(access_token),
+            expires_in: Some(expires_in),
+            refresh_token: Some(refresh_token),
+            refresh_token_expires_in: Some(refresh_token_expires_in),
+            ..
+        } if is_token(&access_token) && is_token(&refresh_token) => Ok(WebTokens {
+            access_token,
+            expires_in,
+            refresh_token,
+            refresh_token_expires_in,
+        }),
+        // An app whose user tokens do not expire gives no refresh token:
+        // the review app must be set to expire them.
+        _ => Err(Error::Provider(
+            "GitHub gave the review app no expiring tokens".to_owned(),
+        )),
+    }
 }
 
 /// What the issuer reads of GitHub's answer to checking a token.
