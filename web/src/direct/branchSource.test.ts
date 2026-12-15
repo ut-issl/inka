@@ -7,7 +7,7 @@ import type { Core } from '../model/core'
 import { BranchSource, type Checked } from './branchSource'
 import type { BranchRead } from './github'
 
-const reads: BranchRead[] = []
+const reads: (BranchRead | Promise<BranchRead>)[] = []
 const checks: { read: BranchRead; resolve: (missing: string[]) => void; reject: (error: Error) => void }[] = []
 
 vi.mock('./github', () => ({
@@ -76,6 +76,37 @@ describe('the check of one step, told to the page', () => {
     await settle()
 
     expect(told).toEqual([null, null, { missing: [] }])
+  })
+
+  test('a reading of an older tip that ends after a newer one changes nothing', async () => {
+    // Arrange: reading A is held open while reading B, started after it,
+    // ends first.
+    const told: (Checked | null)[] = []
+    const source = new BranchSource({} as never, core, (() => {}) as never, (checked) => told.push(checked))
+    const a = tip('a')
+    const b = tip('b')
+    let endA: (read: BranchRead) => void = () => {}
+    reads.push(new Promise<BranchRead>((resolve) => (endA = resolve)), b)
+    const readingA = source.read()
+    await settle()
+    await source.read()
+    const [ofB] = checks.splice(0)
+    ofB?.resolve(['records/alice.jsonl: line 1 of parent commit 1a2b3c4 is missing from HEAD'])
+    await settle()
+
+    // Act: A ends last.
+    endA(a)
+    await readingA
+    await settle()
+
+    // Assert: B stays the tip read last, A is not checked, and the page
+    // keeps B's finding.
+    expect(source.lastRead()).toBe(b)
+    expect(checks).toHaveLength(0)
+    expect(told).toEqual([
+      null,
+      { missing: ['records/alice.jsonl: line 1 of parent commit 1a2b3c4 is missing from HEAD'] },
+    ])
   })
 
   test('a new tip clears what was found on the one before', async () => {
