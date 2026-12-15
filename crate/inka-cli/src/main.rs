@@ -9,6 +9,7 @@ mod export;
 mod fmt;
 mod init;
 mod load;
+mod online;
 mod policy;
 mod render;
 mod review;
@@ -80,12 +81,14 @@ fn run(cli: Cli) -> io::Result<Outcome> {
             tags,
             since,
             signed_by,
+            online,
         } => {
             let color = color_choice.resolve(no_color, io::stderr().is_terminal());
             let shown = eval::Shape {
                 json,
                 tags: &tags,
                 since: since.as_deref(),
+                online,
             };
             run_eval(&path, &shown, signed_by.as_deref(), color)
         }

@@ -31,6 +31,7 @@ use std::time::{Duration, Instant};
 
 use inka_core::identity::{Device, Issuers, TRUSTS_TEST_ISSUER};
 use inka_core::judge::person;
+use inka_core::public_log::LogRow;
 use serde::Deserialize;
 use ssh_key::encoding::Encode;
 use ssh_key::encoding::base64::{Base64, Encoding};
@@ -292,6 +293,17 @@ impl Client {
         }
     }
 
+    /// GETs `url`, asking for JSON.
+    fn get(&self, url: &str) -> Result<(u16, Zeroizing<String>), Failure> {
+        Self::answer(
+            self.agent
+                .get(url)
+                .header("Accept", "application/json")
+                .call(),
+            MAX_ANSWER_BYTES,
+        )
+    }
+
     /// A new challenge from the issuer.
     fn challenge(&self, endpoints: &Endpoints) -> Result<String, Failure> {
         #[derive(Deserialize)]
@@ -344,6 +356,47 @@ fn blob(sig: &ssh_key::SshSig) -> Result<String, String> {
     sig.encode_vec()
         .map(|bytes| Base64::encode_string(&bytes))
         .map_err(|error| format!("the signature cannot be written: {error}"))
+}
+
+/// How many rows of the public log are asked for in one page: few enough
+/// that a page stays well under [`MAX_ANSWER_BYTES`].
+const LOG_PAGE_ROWS: u64 = 100;
+
+/// Every row of the issuer's public log, from the first, read page by page
+/// as `GET /log` gives them.
+///
+/// # Errors
+///
+/// Says why the log could not be read: the issuer did not answer, answered
+/// with another status than 200, or with what is not a page of the log.
+pub fn public_log(endpoints: &Endpoints) -> Result<Vec<LogRow>, String> {
+    #[derive(Deserialize)]
+    struct Page {
+        rows: Vec<LogRow>,
+        next_after: Option<u64>,
+    }
+    let client = Client::new(AUTH_TIMEOUT);
+    let mut rows = Vec::new();
+    let mut after = 0;
+    loop {
+        let url = format!(
+            "{}/log?after={after}&limit={LOG_PAGE_ROWS}",
+            endpoints.issuer
+        );
+        let (status, text) = client.get(&url).map_err(|failure| failure.to_string())?;
+        if status != 200 {
+            return Err(format!("the issuer answered /log with the status {status}"));
+        }
+        let page: Page = serde_json::from_str(&text)
+            .map_err(|_| "the issuer's answer to /log cannot be read".to_owned())?;
+        rows.extend(page.rows);
+        match page.next_after {
+            // A page that does not move on would be asked for forever.
+            Some(next) if next > after => after = next,
+            Some(_) => return Err("the issuer's pages of /log do not move on".to_owned()),
+            None => return Ok(rows),
+        }
+    }
 }
 
 /// Unix seconds now.
@@ -1706,12 +1759,24 @@ mod tests {
     fn serve(
         answers: Vec<(&'static str, String)>,
     ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
+        serve_with_status(
+            answers
+                .into_iter()
+                .map(|(path, answer)| (path, 200, answer))
+                .collect(),
+        )
+    }
+
+    /// As [`serve`], each answer with its HTTP status.
+    fn serve_with_status(
+        answers: Vec<(&'static str, u16, String)>,
+    ) -> (String, std::thread::JoinHandle<Vec<(String, String)>>) {
         use std::io::{BufRead, BufReader, Read};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
         let url = format!("http://{}", listener.local_addr().expect("an address"));
         let handle = std::thread::spawn(move || {
             let mut asked = Vec::new();
-            for (path, answer) in answers {
+            for (path, status, answer) in answers {
                 let (stream, _) = listener.accept().expect("a request");
                 let mut reader = BufReader::new(stream);
                 let mut line = String::new();
@@ -1741,8 +1806,8 @@ mod tests {
                 let mut stream = reader.into_inner();
                 write!(
                     stream,
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
-                     Connection: close\r\n\r\n{answer}",
+                    "HTTP/1.1 {status} Answer\r\nContent-Type: application/json\r\n\
+                     Content-Length: {}\r\nConnection: close\r\n\r\n{answer}",
                     answer.len()
                 )
                 .expect("the answer");
@@ -1750,6 +1815,39 @@ mod tests {
             asked
         });
         (url, handle)
+    }
+
+    #[test]
+    fn a_public_log_that_cannot_be_read_whole_is_an_error() {
+        let first = "/issuer/log?after=0&limit=100";
+        let cases = [
+            (
+                vec![(first, 503, "{}".to_owned())],
+                "the issuer answered /log with the status 503",
+            ),
+            (
+                vec![(first, 200, r#"{"rows": 3}"#.to_owned())],
+                "the issuer's answer to /log cannot be read",
+            ),
+            // A page that does not move on is not asked for again: the
+            // stand-in answers one request only.
+            (
+                vec![(first, 200, r#"{"rows":[],"next_after":0}"#.to_owned())],
+                "the issuer's pages of /log do not move on",
+            ),
+        ];
+        for (answers, said) in cases {
+            let (url, server) = serve_with_status(answers);
+            let endpoints = Endpoints {
+                issuer: format!("{url}/issuer"),
+                github: format!("{url}/github"),
+            };
+
+            let read = public_log(&endpoints);
+
+            assert_eq!(read.err().as_deref(), Some(said));
+            assert_eq!(server.join().expect("the server").len(), 1);
+        }
     }
 
     #[test]

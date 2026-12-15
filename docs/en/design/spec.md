@@ -914,11 +914,13 @@ the key on the device, sign records with that key.
   is written by the inka that wrote the record, so a program that controls the
   user's device can forge it; evidence that cannot be forged is left for later.
 - The check before a shared branch. eval is offline and a timestamp is
-  self-declared, so "now" is checked online, by a command meant for the checks
-  that guard a shared branch. For each signed record added, it confirms that
-  the certificate is valid now, that it is in the issuer's public log, and
-  that the key has not been stopped, and fails otherwise. A project that does
-  not run it, and eval on its own, do not stop such records.
+  self-declared, so "now" is checked online, by `inka eval --since <commit>
+  --online`, meant for the checks that guard a shared branch. For each signed
+  record added since the commit, it confirms that the certificate is valid
+  now, that it is in the issuer's public log, and that the key has not been
+  stopped, and fails otherwise (`cli.md`, Checking added records online). A
+  project that does not run it, and eval on its own, do not stop such
+  records.
 - Stopping a key. The owner of a lost or stolen device logs in to the
   provider, sees the keys certified for the account, and stops one, with
   `inka auth --stop` on any device. The issuer records the stop in its public

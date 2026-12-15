@@ -96,6 +96,13 @@ pub enum Command {
         /// commit that added it.
         #[arg(long, value_name = "FINGERPRINT", value_parser = fingerprint, conflicts_with_all = ["tags", "since"])]
         signed_by: Option<String>,
+        /// With --since, also ask the issuer about each signed record added
+        /// since that commit: its certificate must be in the issuer's public
+        /// log, its key must not be stopped, and it must be valid now. The
+        /// check before a shared branch; it needs the network only when a
+        /// signed record was added.
+        #[arg(long, requires = "since")]
+        online: bool,
     },
     /// Review the targets: list the queue, walk it interactively, record
     /// one decision on one target, or sign unsigned holds again.

@@ -763,6 +763,77 @@ hold は、置かれたノードがどうなっても、解除されるまで残
   それまであったコミットがもうないので、それらが持っていたものは何とも比べない。これはホスティング
   サービスのブランチ保護に任せる。
 
+### 追加されたレコードをオンラインで確かめる
+
+評価はオフラインで行い、レコードの timestamp は書いた人の自己申告なので、`inka eval` は証明書が今
+有効かどうかを判断できない(`spec.md` の「本人確認」)。`inka eval --since <コミット> --online` は
+それを問い合わせる。共有ブランチに取り込む前の検査である。`--online` は `--since` とだけ併用でき、
+`--since` がなければ使い方の誤りとして終了コード 2 で終わる。
+
+- 確かめるのは、作業ツリーのレコードの置き場が読み込むレコードのうち、`<コミット>` の置き場が
+  読み込んだレコードの行になかった、署名のあるレコードである。範囲のコミットが追加したもの、置き場の
+  外から移したり名前を変えて置き場に入れたファイルのもの、作業ツリーにだけあるもの、どれも含む。
+  どちらの側も評価が読むものに限る。置き場の直下の `*.jsonl` のファイルで、同じレコードの行が
+  いくつかあれば最初の行である。`<コミット>` で置き場にあっても読まれなかった行(別の種類の
+  ファイルにある行や、同じレコードの前の行のあとにある行)は、今読まれるなら確かめる。レコードは
+  置き場全体で比べるので、置き場の中で別のファイルに移っただけのレコードは確かめ直さない。署名の
+  ないレコードは確かめない。署名のあるレコードが追加されていなければ、何も問い合わせず、
+  ネットワークも使わない。
+- 発行者の公開の記録を `GET /log` でページごとに全部読み、最初の行から、発行者と同じ形でハッシュの
+  鎖を確かめる(`issuer.md` の「公開ログ」)。そのうえで、レコードごとに次の 3 つを確かめる。
+  1. レコードが持つ証明書が記録にあること。漏れた発行者の鍵で作った証明書はここで拒否される。
+  2. その鍵が止められていないこと(「鍵を止める: `inka auth --stop`」)。
+  3. 証明書が、コマンドを実行する端末の時計で今有効であること。その後に期限が切れた証明書で
+     作ったレコードは、timestamp が有効期間の中にあって `inka eval` が受け入れるものでも、
+     失敗する。
+- この検査は、範囲の検査と HEAD の検査のあとに行い、それらと同じ形で報告する。失敗したレコード
+  ごとに、ファイルと行とすべての理由を `error:` の 1 行で、ファイルと行の順に出力する。標準出力には
+  何も出力せず、終了コードは 1 である。
+  - `error: records/alice.jsonl:3: the certificate is not in the public log of the issuer`
+  - `error: records/alice.jsonl:3: the key SHA256:nThbg6… was stopped on 2026-12-20`
+  - `error: records/alice.jsonl:3: the certificate expired at 2026-12-08T00:00:00Z; the change adds a record
+    under a certificate that has expired: rewrite the unmerged branch so that it no longer adds this record,
+    then record the judgement again under a current certificate`
+- 確かめられないときも失敗とし、`error:` の 1 行を出力して終了コード 1 で終わる。確かめていない
+  ものを共有ブランチに入れないためである。ネットワークが応答しなかったときは、もう一度実行すれば
+  よい。
+  - ``error: the records added since `main` cannot be checked online: the public log of the issuer cannot
+    be read: it could not be reached: …``
+  - ``error: the records added since `main` cannot be checked online: the public log of the issuer is not
+    one chain: row 7 does not follow the row before it``
+  - ``error: the records added since `main` cannot be checked online: what the record store held at `main`
+    cannot be read from the history: …``
+- `<コミット>` が指すコミットは範囲の検査のときに一度だけ解決し、レコードの置き場はそのコミットと
+  比べる。コマンドの実行中にブランチが動いても、何が追加されたかは変わらない。レコードも一度だけ
+  読み、オンラインで確かめたものを評価する。その間にレコードのファイルが変わったとき(別の `inka`
+  が追記したときなど)は評価を止める。もう一度実行すれば、そのときのものを確かめる。
+  - `error: records/alice.jsonl changed while the records were checked online: what would be evaluated is
+    not what was checked; run the check again`
+- すべてのレコードが通れば、出力と終了コードは `inka eval --since <コミット>` と同じである。`--json` と
+  `--tag` もそこでの扱いと同じである。
+- 証明書の 30 日を過ぎても開いたままのプルリクエストは、検査をもう一度実行すると失敗する。レコードは
+  追記するだけなので、判断を記録し直しても期限切れのレコードは範囲から消えない。まだマージしていない
+  ブランチを、そのレコードを追加しないように書き直し、そのうえでその時点で端末が持つ証明書で判断を
+  記録し直す。共有ブランチがすでに持っているものは書き直さない。
+
+CI では、範囲を読めるように完全なクローンの上で、プルリクエストが追加したレコードに対して実行する。
+
+```yaml
+on: pull_request
+
+jobs:
+  records:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: cargo install --locked inka-cli
+      - run: inka eval --since ${{ github.event.pull_request.base.sha }} --online
+```
+
+この検査を実行しないプロジェクトと、`inka eval` だけでは、そのようなレコードは止まらない。
+
 ## 鍵で署名されたレコード
 
 鍵を停止しても、その鍵が署名したレコードは無効にならない。それらを一覧し、人が決める(`spec.md` の

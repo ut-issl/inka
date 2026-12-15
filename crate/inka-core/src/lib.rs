@@ -22,6 +22,7 @@ pub mod normalize;
 pub mod parser;
 pub mod policy;
 pub mod project;
+pub mod public_log;
 pub mod queue;
 pub mod record;
 pub mod recording;

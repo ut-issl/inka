@@ -191,6 +191,28 @@ pub trait ReadText {
         let _ = (project, file);
         Err(Unread::NotKept)
     }
+
+    /// The files the commit `commit` holds under `dir`, a directory named by
+    /// its path inside the project at `project`: each by the path the core
+    /// forms for it, with its content. `commit` is named as git names a
+    /// commit. A commit that holds nothing under the directory holds no
+    /// file, which is not an error; a symbolic link is not a file.
+    ///
+    /// # Errors
+    ///
+    /// Returns the reason the files cannot be read ([`Unread`]):
+    /// [`Unread::Earlier`] when `commit` names no commit that can be read.
+    /// An implementation that keeps no history returns [`Unread::NotKept`],
+    /// which is what this default does.
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        let _ = (project, dir, commit);
+        Err(Unread::NotKept)
+    }
 }
 
 /// One line of a file as `HEAD` holds it, with the commit that added it
@@ -208,6 +230,10 @@ pub struct AddedLine {
 pub struct Ends {
     /// The short id of the commit the range starts after.
     pub since: String,
+    /// The full id of that commit, as it was resolved once: a later
+    /// reading of the history names it by this, not by the name it was
+    /// given, which a moving branch may no longer resolve to.
+    pub since_commit: String,
     /// The short id of the commit the range ends with: `HEAD`.
     pub head: String,
 }
@@ -505,6 +531,15 @@ impl<S: Storage> ReadText for Pinned<'_, S> {
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
         self.storage.added_lines(project, file)
     }
+
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        self.storage.files_at(project, dir, commit)
+    }
 }
 
 impl<S: Storage> Storage for Pinned<'_, S> {
@@ -693,6 +728,14 @@ impl ReadState {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.files.is_empty() && self.directories.is_empty()
+    }
+
+    /// The first path that was read twice with different results, or that a
+    /// write found changed by someone else; none while every path read gave
+    /// one result.
+    #[must_use]
+    pub fn changed(&self) -> Option<&Path> {
+        self.inconsistent.as_deref()
     }
 
     /// Notes the outcome of reading the file at `path`: the first reading
@@ -895,6 +938,15 @@ impl ReadText for DiskText {
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
         git::added_lines(project, file)
     }
+
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        git::files_at(project, dir, commit)
+    }
 }
 
 /// The name of the lock file a [`WorkingTree`] keeps in its root.
@@ -1092,6 +1144,15 @@ impl ReadText for WorkingTree {
 
     fn added_lines(&self, project: &Path, file: &Path) -> Result<Vec<AddedLine>, Unread> {
         git::added_lines(project, file)
+    }
+
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        git::files_at(project, dir, commit)
     }
 }
 
@@ -1813,12 +1874,20 @@ pub struct InMemory {
     /// The lines of each file with the commit that added them, as a test
     /// gave them, or the reason they cannot be read.
     added: Mutex<Option<Result<AddedLines, Unread>>>,
+    /// The files of each commit a test named, or the reason they cannot be
+    /// read.
+    at: Mutex<Option<Result<FilesAt, Unread>>>,
 }
 
 /// The lines of each file of `HEAD` with the commit that added them, a file
 /// by the path the core forms for it, as a test gives them to an
 /// [`InMemory`].
 pub type AddedLines = BTreeMap<PathBuf, Vec<AddedLine>>;
+
+/// The files of each commit, by the name a test gives the commit, each file
+/// by the path the core forms for it, as a test gives them to an
+/// [`InMemory`].
+pub type FilesAt = BTreeMap<String, BTreeMap<PathBuf, Vec<u8>>>;
 
 #[derive(Debug, Default)]
 struct Files(BTreeMap<PathBuf, Vec<u8>>);
@@ -1869,6 +1938,14 @@ impl InMemory {
     /// A file the map does not name has no lines.
     pub fn set_added_lines(&self, added: Result<AddedLines, Unread>) {
         *self.added.lock().unwrap_or_else(PoisonError::into_inner) = Some(added);
+    }
+
+    /// Gives commits their files: what [`ReadText::files_at`] answers from
+    /// then on, by the name of the commit, each file by the path the core
+    /// forms for it, or the reason they cannot be read. A commit the map
+    /// does not name cannot be read ([`Unread::Earlier`]).
+    pub fn set_files_at(&self, at: Result<FilesAt, Unread>) {
+        *self.at.lock().unwrap_or_else(PoisonError::into_inner) = Some(at);
     }
 
     fn files(&self) -> MutexGuard<'_, Files> {
@@ -1959,6 +2036,7 @@ impl ReadText for InMemory {
             });
         }
         Ok(Ends {
+            since_commit: range.since.clone(),
             since: range.since,
             head: range.head,
         })
@@ -1973,6 +2051,28 @@ impl ReadText for InMemory {
             .clone()
             .unwrap_or(Err(Unread::NotKept))?;
         Ok(added.get(&project.join(file)).cloned().unwrap_or_default())
+    }
+
+    /// The files given for `commit` that are under `dir` in `project`.
+    fn files_at(
+        &self,
+        project: &Path,
+        dir: &Path,
+        commit: &str,
+    ) -> Result<BTreeMap<PathBuf, Vec<u8>>, Unread> {
+        let dir = &project.join(dir);
+        let at = self
+            .at
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .unwrap_or(Err(Unread::NotKept))?;
+        let files = at.get(commit).ok_or(Unread::Earlier)?;
+        Ok(files
+            .iter()
+            .filter(|(path, _)| path.starts_with(dir))
+            .map(|(path, content)| (path.clone(), content.clone()))
+            .collect())
     }
 }
 
@@ -2059,6 +2159,38 @@ mod tests {
         fs::create_dir(dir.path().join("approvals")).expect("the directory is created");
         fs::write(dir.path().join("approvals/iwata.jsonl"), "{}\n").expect("the file is written");
         dir
+    }
+
+    #[test]
+    fn a_working_tree_says_which_path_it_read_twice_with_different_results() {
+        // Arrange: one reading of the record file and of its directory.
+        let dir = tree();
+        let tree = WorkingTree::new(dir.path());
+        let file = dir.path().join("approvals/iwata.jsonl");
+        tree.read(&file).expect("the file reads");
+        tree.list(&dir.path().join("approvals"))
+            .expect("the directory lists");
+        assert_eq!(tree.state().changed(), None);
+
+        // Act: another writer appends, and the file is read again.
+        fs::write(&file, "{}\n{}\n").expect("the file is written");
+        tree.read(&file).expect("the file reads");
+
+        // Assert: the state names the file, and a new file in the
+        // directory would be named by the directory.
+        assert_eq!(tree.state().changed(), Some(file.as_path()));
+        let other = WorkingTree::new(dir.path());
+        other
+            .list(&dir.path().join("approvals"))
+            .expect("the directory lists");
+        fs::write(dir.path().join("approvals/aoki.jsonl"), "{}\n").expect("the file is written");
+        other
+            .list(&dir.path().join("approvals"))
+            .expect("the directory lists");
+        assert_eq!(
+            other.state().changed(),
+            Some(dir.path().join("approvals").as_path())
+        );
     }
 
     /// Everything in `dir`, by sorted path, with the content of the files.
@@ -4271,6 +4403,7 @@ mod tests {
             ends,
             Ends {
                 since: "0000000".to_owned(),
+                since_commit: "0000000".to_owned(),
                 head: "bbbbbbb".to_owned(),
             }
         );
