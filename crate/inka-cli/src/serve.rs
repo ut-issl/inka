@@ -3249,7 +3249,7 @@ mod tests {
             files,
             approver,
             serde_json::from_value(request).expect("a request"),
-            now(),
+            crate::review::now(),
             inka_core::identity::Issuers::shipped(),
             None,
         )
