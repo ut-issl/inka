@@ -2,7 +2,7 @@
 // and the decisions of every fixture the native build wrote (global-setup).
 
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "vitest";
@@ -29,7 +29,8 @@ test("the native build wrote every fixture", () => {
 
 describe.each(fixtures)("%s", (fixture) => {
   const dir = join(native, fixture);
-  const files = filesOf(join(repository, text(join(dir, "fixture"))));
+  // `fixture` is relative to the repository, or absolute when written outside it.
+  const files = filesOf(resolve(repository, text(join(dir, "fixture"))));
 
   test("the page for no reviewer is the native one, byte for byte", () => {
     expect(core.page(files, undefined)).toBe(text(join(dir, "page--.json")));

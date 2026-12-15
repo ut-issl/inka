@@ -382,6 +382,79 @@ fn a_session_under_a_certificate_alone_decides_as_the_device_does_and_the_key_co
 }
 
 #[test]
+fn a_certificate_alone_drafts_nothing_under_issuers_that_did_not_give_it() {
+    // Arrange: the device is made under the shipped issuer keys, and the
+    // decision is asked under none.
+    let device = iwata_s_device();
+    let certified = Device::certified(
+        device.certificate().clone(),
+        Issuers::shipped(),
+        1_797_292_800,
+    )
+    .expect("the certificate holds");
+    let dir = copy_of("aocs");
+    let files = files_of(dir.path());
+    let page = json_of(
+        &files::page(
+            &files,
+            Some(Reviewing::signed(certified.signer())),
+            Issuers::shipped(),
+            &QueueChoice::default(),
+        )
+        .expect("inside"),
+    );
+
+    // Act
+    let decided = files::decide(
+        &files,
+        "iwata",
+        acceptance_of(&page),
+        stamp(),
+        &Issuers::none(),
+        Some(&certified),
+    )
+    .expect("inside");
+
+    // Assert: refused, as the device that signs is, and nothing drafted.
+    assert!(
+        !matches!(decided.response, DecisionResponse::Recorded { .. }),
+        "{:?}",
+        decided.response
+    );
+    assert!(decided.writes.is_empty(), "{:?}", decided.writes);
+}
+
+#[test]
+fn a_session_under_a_certificate_alone_started_once_returns_its_registrations() {
+    // Arrange
+    let device = iwata_s_device();
+    let certified = Device::certified(
+        device.certificate().clone(),
+        Issuers::shipped(),
+        1_797_292_800,
+    )
+    .expect("the certificate holds");
+    let dir = format_2_with_a_new_defeater_and_a_new_place();
+
+    // Act: the start that does not ask to pause.
+    let started = review::start_session(
+        &WorkingTree::new(dir.path()),
+        dir.path(),
+        "iwata",
+        Some(&certified),
+        Frontend::Serve,
+        &stamp(),
+        Issuers::shipped(),
+    );
+
+    // Assert: it stops after the registrations, which it returns, instead of
+    // failing on reading its own drafts back.
+    let started = started.expect("the session starts");
+    assert_ne!(started, []);
+    assert!(started.iter().all(|record| !record.covering), "{started:?}");
+}
+
+#[test]
 fn a_repeat_under_a_certificate_alone_must_say_why_as_one_by_the_key_must() {
     let device = iwata_s_device();
     let certified = Device::certified(

@@ -52,6 +52,30 @@ test("a project with no files is a page that says why, not a failure", () => {
   expect(page.kind).toBe("rejected");
 });
 
+test("the tags and namespaces of a choice reach the queue", () => {
+  const whole = JSON.parse(core.page(aocs(), "e2e"));
+  expect(whole.queue.walk.length).toBeGreaterThan(0);
+  const choice = (tag: string[], namespace: string[]) =>
+    JSON.parse(core.page(aocs(), "e2e", undefined, JSON.stringify({ state: [], tag, namespace })));
+
+  // No node of aocs carries the tag, so the queue under it is empty.
+  const tagged = choice(["no-such-tag"], []);
+  expect(tagged.listing.tags).toEqual(["no-such-tag"]);
+  expect(tagged.listing.namespaces).toEqual([]);
+  expect(tagged.queue.walk).toEqual([]);
+
+  // Every node of aocs is in the root namespace, so the queue under it is whole.
+  const rooted = choice([], [""]);
+  expect(rooted.listing.tags).toEqual([]);
+  expect(rooted.listing.namespaces).toEqual([""]);
+  expect(rooted.queue.walk).toEqual(whole.queue.walk);
+
+  // A namespace no node is in narrows the queue to nothing.
+  const elsewhere = choice([], ["elsewhere"]);
+  expect(elsewhere.listing.namespaces).toEqual(["elsewhere"]);
+  expect(elsewhere.queue.walk).toEqual([]);
+});
+
 test("a certificate no issuer key gave is refused", () => {
   expect(() => core.page(aocs(), undefined, "ssh-ed25519-cert-v01@openssh.com AAAA")).toThrow(
     /the certificate does not hold/,

@@ -5,7 +5,7 @@
 //! `<out>`, for each fixture of [`FIXTURES`]:
 //!
 //! - `<fixture>/fixture`: the path of the fixture from the root of the
-//!   repository;
+//!   repository, or its absolute path when it is outside the repository;
 //! - `<fixture>/page-<reviewer>.json`: the page for no reviewer (`-`) and
 //!   for `e2e`, as [`inka_core::files::page`] gives it;
 //! - `<fixture>/decide-<case>/request.json`, `response.json` and
@@ -203,7 +203,8 @@ fn start(files: &Files, out: &Path, device: Option<&Device>) {
 }
 
 /// Writes [`NEW_DEFEATER`] under `out`, and returns its path from the root
-/// of the repository.
+/// of the repository, or its absolute path when `out` is outside the
+/// repository: where the output goes is the caller's choice.
 fn new_defeater(out: &Path) -> String {
     let dir = out.join("files").join(NEW_DEFEATER);
     let mut files = files_of(&repository().join("web/e2e/fixtures/format-2"));
@@ -220,12 +221,14 @@ fn new_defeater(out: &Path) -> String {
     }
     let repository = fs::canonicalize(repository()).expect("the repository");
     let dir = fs::canonicalize(&dir).expect("written");
-    dir.strip_prefix(&repository)
-        .expect("written inside the repository")
-        .components()
-        .map(|part| part.as_os_str().to_str().expect("a UTF-8 name"))
-        .collect::<Vec<_>>()
-        .join("/")
+    match dir.strip_prefix(&repository) {
+        Ok(relative) => relative
+            .components()
+            .map(|part| part.as_os_str().to_str().expect("a UTF-8 name"))
+            .collect::<Vec<_>>()
+            .join("/"),
+        Err(_) => dir.to_str().expect("a UTF-8 path").to_owned(),
+    }
 }
 
 fn main() {

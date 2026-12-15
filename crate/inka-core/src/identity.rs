@@ -693,6 +693,18 @@ impl Device {
         &self.signer
     }
 
+    /// Holds the device's certificate to an issuer of `issuers`, as a record
+    /// carrying it is held when it is read. A device is made under one set
+    /// of issuer keys; what it drafts under another set is checked against
+    /// that set, so a draft that would not load is never handed out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`SignatureError`] found.
+    pub fn issued_under(&self, issuers: &Issuers) -> Result<(), SignatureError> {
+        issued(&self.certificate, issuers)
+    }
+
     /// Whether the device holds the key, and so signs: `false` for one made
     /// by [`Device::certified`].
     #[must_use]
@@ -1692,6 +1704,37 @@ mod tests {
             device.prove(NAMESPACE, b"challenge"),
             Err(SignError::Namespace)
         ));
+    }
+
+    #[test]
+    fn a_certificate_out_of_its_validity_is_read_and_makes_no_device() {
+        // A day either side of AT: read at a time two days later or earlier.
+        let certificate = grant().issue(key().public_key(), &test_issuer::current());
+        let line = certificate.to_openssh().expect("a certificate line");
+        for (now, out) in [(AT + 2 * 86_400, "expired"), (AT - 2 * 86_400, "future")] {
+            // Reading asks for no clock: the certificate is read, and its
+            // reviewer named, whenever it is valid.
+            let read = super::certificate_of(&line, &test_issuer::issuers()).expect(out);
+            assert_eq!(read, certificate, "{out}");
+            let signer = super::certified_signer(&line, &test_issuer::issuers()).expect(out);
+            assert_eq!(signer.reviewer(), "iwata", "{out}");
+
+            // A device for the session asks whether it is valid now.
+            let device = Device::certified(certificate.clone(), &test_issuer::issuers(), now);
+            assert!(
+                matches!(
+                    (&device, out),
+                    (Err(DeviceError::Expired(_)), "expired")
+                        | (Err(DeviceError::NotYetValid(_)), "future")
+                ),
+                "{out}: {:?}",
+                device.err()
+            );
+        }
+
+        // Neither reads under issuers that did not give it.
+        assert!(super::certificate_of(&line, &Issuers::none()).is_err());
+        assert!(super::certified_signer(&line, &Issuers::none()).is_err());
     }
 
     #[test]

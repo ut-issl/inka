@@ -1318,7 +1318,9 @@ pub struct StartRecord {
 /// when every defeater is registered and every place covered.
 ///
 /// The terminal, `inka serve` and the core in a browser all start a session
-/// through this, so a session places the same holds wherever it starts.
+/// through this, so a session places the same holds wherever it starts. A
+/// session whose device holds its certificate alone stops after the
+/// registrations that wrote something, as [`start_session_until`] says.
 ///
 /// # Errors
 ///
@@ -1350,7 +1352,9 @@ pub fn start_session<S: Storage>(
 /// something and `pause` is set. A session whose device holds its certificate
 /// alone writes records the key has yet to sign, which the store does not
 /// read back: the covering, which reads the store, is then left to a second
-/// start, on the records once they are signed and written.
+/// start, on the records once they are signed and written. Such a session
+/// always stops there, `pause` or not: its caller signs what was returned,
+/// writes it, and starts again.
 ///
 /// # Errors
 ///
@@ -1391,6 +1395,9 @@ pub fn start_session_until<S: Storage>(
         records::store_name(format),
         records::file_stem_with(&store, format, approver, storage)
     );
+    // Covering would read back the drafts a certificate alone writes, which
+    // do not load until signed.
+    let pause = pause || device.is_some_and(|device| !device.signs());
     let mut registered = false;
     started(|operation| {
         let covering = matches!(operation, Operation::Cover);

@@ -189,6 +189,29 @@ pub fn start(
 ) -> Result<Started, OutsidePath> {
     let storage = storage(files)?;
     let before = storage.all();
+    let pause = device.is_some_and(|device| !device.signs());
+    let result = review::start_session_until(
+        &storage,
+        Path::new(ROOT),
+        approver,
+        device,
+        Frontend::Serve,
+        timestamp,
+        issuers,
+        pause,
+    );
+    Ok(started_of(result, pause, written_since(&storage, &before)))
+}
+
+/// What a start gave, as [`Started`] says it: the holds of what was written,
+/// those a failed step left written among them, why it stopped, and whether
+/// it is to be made again — only when it paused after registrations and did
+/// not fail.
+fn started_of(
+    result: Result<Vec<review::StartRecord>, review::StartFailed<review::StartRecord>>,
+    pause: bool,
+    writes: Files,
+) -> Started {
     let held = |written: &[review::StartRecord]| -> Vec<StartedHold> {
         written
             .iter()
@@ -198,17 +221,7 @@ pub fn start(
             })
             .collect()
     };
-    let pause = device.is_some_and(|device| !device.signs());
-    let (holds, failed) = match review::start_session_until(
-        &storage,
-        Path::new(ROOT),
-        approver,
-        device,
-        Frontend::Serve,
-        timestamp,
-        issuers,
-        pause,
-    ) {
+    let (holds, failed) = match result {
         Ok(written) => (held(&written), None),
         Err(failed) => (
             held(&failed.done),
@@ -219,12 +232,12 @@ pub fn start(
         ),
     };
     let more = pause && failed.is_none() && holds.iter().any(|hold: &StartedHold| !hold.covering);
-    Ok(Started {
+    Started {
         holds,
         failed,
         more,
-        writes: written_since(&storage, &before),
-    })
+        writes,
+    }
 }
 
 /// The files `storage` holds that differ from `before`, by their path
@@ -305,5 +318,80 @@ mod tests {
         ] {
             assert_eq!(placed(path), Err(OutsidePath(path.to_owned())), "{path}");
         }
+    }
+
+    /// A registration hold, as a start writes one.
+    fn registration() -> review::StartRecord {
+        let line = r#"{"v":2,"target":"fiat:attitude_rule","view_hash":"sha256:616a184ea5006c3bf952c8620be0246b15d38627b5ea55c2214975721a552590","side":"pro","label":"hold","comment":"registered from source","re":null,"ancestors":[["shading","attitude_rule"],["power","shading"],["mission","power"]],"tags":[],"approver":"alice","timestamp":"2026-12-11T16:43:24Z","phase":"M1","until":null,"policy_hash":null,"frontend":"review","key_id":null,"sig":null,"cert":null}"#;
+        review::StartRecord {
+            covering: false,
+            record: crate::record::v2::Record::from_line(line).expect("a record"),
+            file: "records/alice.jsonl".to_owned(),
+        }
+    }
+
+    fn writes() -> Files {
+        Files::from([("records/alice.jsonl".to_owned(), b"written\n".to_vec())])
+    }
+
+    #[test]
+    fn a_start_that_fails_before_registering_holds_and_writes_nothing() {
+        let started = started_of(
+            Err(review::StartFailed {
+                done: Vec::new(),
+                step: review::StartStep::Registering,
+                message: "the project does not check".to_owned(),
+            }),
+            true,
+            Files::new(),
+        );
+
+        assert_eq!(started.holds, []);
+        assert_eq!(started.writes, Files::new());
+        assert!(!started.more);
+        let failed = started.failed.expect("a failure");
+        assert_eq!(failed.step, review::StartStep::Registering);
+        assert_eq!(failed.message, "the project does not check");
+    }
+
+    #[test]
+    fn a_start_that_fails_covering_keeps_the_registrations_it_wrote() {
+        for pause in [false, true] {
+            let started = started_of(
+                Err(review::StartFailed {
+                    done: vec![registration()],
+                    step: review::StartStep::Covering,
+                    message: "the records do not read".to_owned(),
+                }),
+                pause,
+                writes(),
+            );
+
+            assert_eq!(
+                started.holds,
+                [StartedHold {
+                    covering: false,
+                    target: "fiat:attitude_rule".to_owned(),
+                }],
+                "pause {pause}"
+            );
+            assert_eq!(started.writes, writes(), "pause {pause}");
+            assert!(
+                !started.more,
+                "a failed start is not to be made again as such"
+            );
+            let failed = started.failed.expect("a failure");
+            assert_eq!(failed.step, review::StartStep::Covering);
+            assert_eq!(failed.message, "the records do not read");
+        }
+    }
+
+    #[test]
+    fn a_start_that_paused_after_registering_is_to_be_made_again() {
+        let started = started_of(Ok(vec![registration()]), true, writes());
+        assert!(started.more);
+        assert_eq!(started.failed, None);
+        let finished = started_of(Ok(vec![registration()]), false, writes());
+        assert!(!finished.more);
     }
 }

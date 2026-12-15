@@ -1038,8 +1038,13 @@ impl<S> State<'_, S> {
             }
             // A device that holds the certificate alone: the record carries
             // the key id and the certificate, and the key that holds them
-            // signs it where it is kept, checking it then.
-            Some(device) => device.sign(fields)?,
+            // signs it where it is kept, checking it then. The certificate
+            // is held to the issuers the record will be read under now, as
+            // the signed record is above; its signature cannot be.
+            Some(device) => {
+                device.issued_under(self.reviewer.issuers)?;
+                device.sign(fields)?
+            }
         };
         let id = record.id();
         if self.existing.iter().any(|earlier| earlier.id() == id) {
