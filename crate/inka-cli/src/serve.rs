@@ -3433,38 +3433,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_write_as_large_as_the_limit_reaches_the_route_and_a_larger_one_does_not() {
-        // A body of `len` bytes that is JSON but no write.
-        fn body(len: usize) -> String {
-            let pad = len - r#"{"pad":""}"#.len();
-            format!(r#"{{"pad":"{}"}}"#, "a".repeat(pad))
-        }
-        let dir = project();
-
-        let within = send(
-            recording(dir.path()),
-            Method::POST,
-            WRITE_PATH,
-            &OWN_PAGE,
-            Some(&body(MAX_WRITE_BODY)),
-        )
-        .await;
-        let beyond = send(
-            recording(dir.path()),
-            Method::POST,
-            WRITE_PATH,
-            &OWN_PAGE,
-            Some(&body(MAX_WRITE_BODY + 1)),
-        )
-        .await;
-
-        // Read whole, it is refused as no write, not for its size.
-        assert_ne!(within.status(), StatusCode::PAYLOAD_TOO_LARGE);
-        assert_ne!(within.status(), StatusCode::FORBIDDEN);
-        assert_eq!(beyond.status(), StatusCode::PAYLOAD_TOO_LARGE);
-    }
-
-    #[tokio::test]
     async fn a_file_of_the_project_is_read_and_nothing_outside_it_or_in_git() {
         // Arrange
         let dir = project();

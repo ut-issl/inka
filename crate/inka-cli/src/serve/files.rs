@@ -522,7 +522,9 @@ fn written(
         .iter()
         .map(|(path, content)| FileWrite { path, content })
         .collect();
-    Ok(outcome_of(WorkingTree::new(project_dir).write(&state, &files)))
+    Ok(outcome_of(
+        WorkingTree::new(project_dir).write(&state, &files),
+    ))
 }
 
 /// What the page is told of a write: written, a change it reads the
