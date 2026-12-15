@@ -9,6 +9,7 @@
     "dev": "vite",
     "core": "npm --prefix ../crate/inka-core-wasm ci && npm --prefix ../crate/inka-core-wasm run build && npm --prefix ../crate/inka-core-wasm run build:test",
     "build": "tsc --build && vite build",
+    "build:app": "tsc --build && vite build --base / --outDir ../app/public --emptyOutDir",
     "preview": "vite preview",
     "typecheck": "tsc --build --force",
     "test": "vitest run",

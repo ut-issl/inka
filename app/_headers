@@ -1,0 +1,13 @@
+# The headers of every answer of the application opened directly. The page
+# talks to its own origin, to GitHub's API and to the issuer, and to nothing
+# else; it runs only its own scripts and the core as Wasm, and no page may
+# frame it.
+/*
+  Content-Security-Policy: default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; font-src 'self'; img-src 'self' data: blob:; connect-src 'self' https://api.github.com https://issuer.inka-project.org; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Cross-Origin-Opener-Policy: same-origin
+  Permissions-Policy: camera=(), microphone=(), geolocation=()
+
+/app-config.json
+  Cache-Control: no-store

@@ -1,0 +1,387 @@
+// The application opened directly: its settings, the login with PKCE, the
+// tokens and their renewal, the browser's key and its certificate, and
+// logging out — the issuer played by a stubbed `fetch`, the core the test
+// build of `crate/inka-core-wasm`, which trusts the test issuer keys.
+
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+import { beforeAll, describe, expect, test } from 'vitest'
+
+import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
+import type { Core } from '../model/core'
+import { directConfig, parseConfig, type DirectConfig } from './config'
+import { due, issue, logOut, renewIfDue, type Summary } from './identity'
+import { finishLogin, openingState } from './login'
+import { authorizeUrl, challengeOf, keepPending, takePending } from './pkce'
+import { memoryStore, NAMES, type Store } from './store'
+import { LoginNeeded, TokenKeeper, type Locking } from './tokens'
+
+function repositoryRoot(): string {
+  let dir = process.cwd()
+  while (!existsSync(join(dir, 'crate/inka-core-wasm'))) {
+    const above = dirname(dir)
+    if (above === dir) throw new Error('the tests run inside the repository')
+    dir = above
+  }
+  return dir
+}
+
+const repository = repositoryRoot()
+/** A certificate a test issuer key gave the key of the seed of 32 bytes `3`, for `iwata`. */
+const CERTIFICATE = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
+
+let core: Core
+beforeAll(() => {
+  wasm.initSync({
+    module: readFileSync(join(repository, 'crate/inka-core-wasm/pkg-test/inka_core_wasm_bg.wasm')),
+  })
+  core = wasm as unknown as Core
+})
+
+const CONFIG: DirectConfig = {
+  issuer: 'https://issuer.example',
+  githubClientId: 'Iv23liReview',
+  origin: 'https://app.example',
+}
+
+/** A `fetch` that answers each path of the issuer with `answers[path]`, and keeps what it was asked. */
+function issuer(answers: Record<string, (body: unknown) => [number, unknown]>) {
+  const asked: { path: string; body: unknown }[] = []
+  const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = new URL(String(input)).pathname
+    const body = init?.body ? JSON.parse(String(init.body)) : undefined
+    asked.push({ path, body })
+    const answer = answers[path]
+    const [status, json] = answer ? answer(body) : [404, { error: 'not_found', message: 'no route' }]
+    return new Response(JSON.stringify(json), { status, headers: { 'Content-Type': 'application/json' } })
+  }) as typeof fetch
+  return { fetcher, asked }
+}
+
+const tokensAnswer = (access: string, refresh: string) => () =>
+  [200, { access_token: access, expires_in: 28_800, refresh_token: refresh, refresh_token_expires_in: 15_811_200 }] as [
+    number,
+    unknown,
+  ]
+
+/** Runs at once, as a browser without Web Locks does. */
+const noLock: Locking = (_name, act) => act()
+
+/** The key of the seed of 32 bytes `seed`, kept in `store` as the browser keeps one. */
+async function keepKeyOf(store: Store, seed: number): Promise<void> {
+  const pkcs8 = new Uint8Array([
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+    ...new Array<number>(32).fill(seed),
+  ])
+  const privateKey = await crypto.subtle.importKey('pkcs8', pkcs8, { name: 'Ed25519' }, false, ['sign'])
+  const exportable = await crypto.subtle.importKey('pkcs8', pkcs8, { name: 'Ed25519' }, true, ['sign'])
+  const jwk = await crypto.subtle.exportKey('jwk', exportable)
+  const publicKey = new Uint8Array(Buffer.from(jwk.x!, 'base64url'))
+  await store.put(NAMES.key, { privateKey, publicKey })
+}
+
+describe('the settings', () => {
+  test('are read only when they name https origins', () => {
+    expect(
+      parseConfig('{"issuer":"https://issuer.example","github_client_id":"Iv23li","origin":"https://app.example"}'),
+    ).toEqual({ issuer: 'https://issuer.example', githubClientId: 'Iv23li', origin: 'https://app.example' })
+    expect(parseConfig('{"issuer":"http://issuer.example","github_client_id":"","origin":"https://a.b"}')).toBeNull()
+    expect(parseConfig('{"issuer":"https://i.e","github_client_id":"a/b","origin":"https://a.b"}')).toBeNull()
+    expect(parseConfig('<!doctype html>')).toBeNull()
+  })
+
+  test('are not there under `inka serve`, which answers its page for an unknown name', async () => {
+    const html = (async () =>
+      new Response('<!doctype html>', { headers: { 'Content-Type': 'text/html' } })) as unknown as typeof fetch
+    expect(await directConfig(html)).toBeNull()
+    const missing = (async () => new Response('', { status: 404 })) as unknown as typeof fetch
+    expect(await directConfig(missing)).toBeNull()
+  })
+})
+
+describe('the login', () => {
+  test('sends the S256 challenge of its verifier, as RFC 7636 computes it', async () => {
+    expect(await challengeOf('dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk')).toBe(
+      'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM',
+    )
+    const url = new URL(authorizeUrl(CONFIG, 'CHALLENGE', 'STATE'))
+    expect(url.origin + url.pathname).toBe('https://github.com/login/oauth/authorize')
+    expect(Object.fromEntries(url.searchParams)).toEqual({
+      client_id: 'Iv23liReview',
+      redirect_uri: 'https://app.example/auth/callback',
+      state: 'STATE',
+      code_challenge: 'CHALLENGE',
+      code_challenge_method: 'S256',
+    })
+  })
+
+  test('is finished once, by the tab that started it, with its state', async () => {
+    const storage = window.sessionStorage
+    keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/a/b' }, storage)
+    expect(takePending(storage)).toEqual({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/a/b' })
+    expect(takePending(storage)).toBeNull()
+
+    const store = memoryStore()
+    const { fetcher, asked } = issuer({})
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/' }, storage)
+    await expect(
+      finishLogin(new URL('https://app.example/auth/callback?code=c&state=OTHER'), CONFIG, core, store, tokens, fetcher, storage),
+    ).rejects.toThrow(/not started from this tab/)
+    expect(asked).toEqual([])
+  })
+
+  test('exchanges the code, has the browser key certified, and keeps both', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    const { fetcher, asked } = issuer({
+      '/github/web/token': tokensAnswer('ghu_1', 'ghr_1'),
+      '/challenge': () => [200, { challenge: 'ab'.repeat(32), expires_at: 1 }],
+      '/certificate': () => [200, { certificate: CERTIFICATE }],
+    })
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/o/r/tree/main' }, window.sessionStorage)
+    const { returnTo, held } = await finishLogin(
+      new URL('https://app.example/auth/callback?code=CODE&state=S'),
+      CONFIG,
+      core,
+      store,
+      tokens,
+      fetcher,
+    )
+    expect(returnTo).toBe('/o/r/tree/main')
+    expect(held.summary.reviewer).toBe('iwata')
+    expect(asked.map(({ path }) => path)).toEqual(['/github/web/token', '/challenge', '/certificate'])
+    expect(asked[0]?.body).toEqual({ code: 'CODE', code_verifier: 'v'.repeat(43) })
+    const request = asked[2]?.body as Record<string, unknown>
+    expect(request.login).toEqual({ provider: 'github-web', access_token: 'ghu_1' })
+    expect(request.challenge).toBe('ab'.repeat(32))
+    expect(request.public_key).toMatch(/^ssh-ed25519 /)
+    // The sshsig is a real one: its binary form starts with the magic.
+    expect(Buffer.from(String(request.signature), 'base64').subarray(0, 6).toString('latin1')).toBe('SSHSIG')
+    expect(await store.get(NAMES.certificate)).toBe(CERTIFICATE)
+    expect((await store.get<{ access: string }>(NAMES.tokens))?.access).toBe('ghu_1')
+  })
+
+  test('replaces a key its owner stopped with a new one, in the same login', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    const before = (await store.get<{ publicKey: Uint8Array }>(NAMES.key))!.publicKey
+    let asked = 0
+    const { fetcher } = issuer({
+      '/challenge': () => [200, { challenge: 'cd'.repeat(32), expires_at: 1 }],
+      '/certificate': () =>
+        asked++ === 0
+          ? [403, { error: 'key_stopped', message: 'the key was stopped' }]
+          : [200, { certificate: CERTIFICATE }],
+    })
+    await store.put(NAMES.tokens, {
+      access: 'ghu_1',
+      accessExpiresAt: Date.now() + 3_600_000,
+      refresh: 'ghr_1',
+      refreshExpiresAt: Date.now() + 3_600_000,
+    })
+    await issue(CONFIG, core, store, new TokenKeeper(store, CONFIG.issuer, fetcher, noLock), fetcher)
+    const after = (await store.get<{ publicKey: Uint8Array }>(NAMES.key))!.publicKey
+    expect(Buffer.from(after).equals(Buffer.from(before))).toBe(false)
+    expect(asked).toBe(2)
+  })
+})
+
+describe('the tokens', () => {
+  const now = 1_000_000_000_000
+  const keptTokens = (accessLeftMs: number, refreshLeftMs = 3_600_000) => ({
+    access: 'ghu_old',
+    accessExpiresAt: now + accessLeftMs,
+    refresh: 'ghr_old',
+    refreshExpiresAt: now + refreshLeftMs,
+  })
+
+  test('are used as they are while the access token lasts', async () => {
+    const store = memoryStore()
+    await store.put(NAMES.tokens, keptTokens(3_600_000))
+    const { fetcher, asked } = issuer({})
+    const keeper = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock, () => now)
+    expect(await keeper.access()).toBe('ghu_old')
+    expect(asked).toEqual([])
+  })
+
+  test('are renewed through the issuer as the access token nears its end', async () => {
+    const store = memoryStore()
+    await store.put(NAMES.tokens, keptTokens(60_000))
+    const { fetcher, asked } = issuer({ '/github/web/refresh': tokensAnswer('ghu_new', 'ghr_new') })
+    const keeper = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock, () => now)
+    expect(await keeper.access()).toBe('ghu_new')
+    expect(asked).toEqual([{ path: '/github/web/refresh', body: { refresh_token: 'ghr_old' } }])
+    expect((await store.get<{ refresh: string }>(NAMES.tokens))?.refresh).toBe('ghr_new')
+  })
+
+  test('renewed by another tab while this one waited for the lock are taken as they are', async () => {
+    const store = memoryStore()
+    await store.put(NAMES.tokens, keptTokens(60_000))
+    const { fetcher, asked } = issuer({ '/github/web/refresh': tokensAnswer('ghu_mine', 'ghr_mine') })
+    // The other tab holds the lock first, and renews.
+    const otherTabFirst: Locking = async (_name, act) => {
+      await store.put(NAMES.tokens, { ...keptTokens(3_600_000), access: 'ghu_theirs', refresh: 'ghr_theirs' })
+      return act()
+    }
+    const keeper = new TokenKeeper(store, CONFIG.issuer, fetcher, otherTabFirst, () => now)
+    expect(await keeper.access()).toBe('ghu_theirs')
+    expect(asked).toEqual([])
+  })
+
+  test('a request refused with a token is made once more with the renewed one', async () => {
+    const store = memoryStore()
+    await store.put(NAMES.tokens, keptTokens(3_600_000))
+    const { fetcher } = issuer({ '/github/web/refresh': tokensAnswer('ghu_new', 'ghr_new') })
+    const keeper = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock, () => now)
+    const used: string[] = []
+    const response = await keeper.authorized(async (token) => {
+      used.push(token)
+      return new Response('', { status: used.length === 1 ? 401 : 200 })
+    })
+    expect(response.status).toBe(200)
+    expect(used).toEqual(['ghu_old', 'ghu_new'])
+  })
+
+  test('end the login once the refresh token expired or GitHub no longer takes it', async () => {
+    const store = memoryStore()
+    await store.put(NAMES.tokens, keptTokens(-1, -1))
+    const { fetcher } = issuer({})
+    await expect(new TokenKeeper(store, CONFIG.issuer, fetcher, noLock, () => now).access()).rejects.toBeInstanceOf(
+      LoginNeeded,
+    )
+    await store.put(NAMES.tokens, keptTokens(-1))
+    const refused = issuer({ '/github/web/refresh': () => [401, { error: 'login_refused', message: 'no' }] })
+    await expect(
+      new TokenKeeper(store, CONFIG.issuer, refused.fetcher, noLock, () => now).access(),
+    ).rejects.toBeInstanceOf(LoginNeeded)
+    await expect(new TokenKeeper(memoryStore(), CONFIG.issuer, fetcher, noLock).access()).rejects.toBeInstanceOf(
+      LoginNeeded,
+    )
+  })
+})
+
+describe('the certificate', () => {
+  const day = 24 * 60 * 60
+  const summary = (validBefore: number, loggedIn: string | null): Summary => ({
+    reviewer: 'iwata',
+    display_name: 'Iwata',
+    provider: 'github',
+    account: '1001',
+    key_fingerprint: 'SHA256:x',
+    valid_after: 0,
+    valid_before: validBefore,
+    logged_in: loggedIn,
+  })
+  // 2026-12-15T00:00:00Z.
+  const now = 1_797_292_800
+
+  test('is renewed when fewer than 7 days are left, and the login is younger than 90 days', () => {
+    expect(due(summary(now + 8 * day, '2026-12-01'), now)).toBe('none')
+    expect(due(summary(now + 6 * day, '2026-12-01'), now)).toBe('renewal')
+    expect(due(summary(now - 1, '2026-12-01'), now)).toBe('renewal')
+    // The login is 90 days old: what is left is used, then the user logs in.
+    expect(due(summary(now + 6 * day, '2026-09-16'), now)).toBe('none')
+    expect(due(summary(now - 1, '2026-09-16'), now)).toBe('login')
+    expect(due(summary(now - 1, null), now)).toBe('login')
+  })
+
+  test('is renewed with the browser key alone', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    const { fetcher, asked } = issuer({
+      '/challenge': () => [200, { challenge: 'ef'.repeat(32), expires_at: 1 }],
+      '/renew': () => [200, { certificate: CERTIFICATE }],
+    })
+    const current = { certificate: 'old', summary: summary(now + day, '2026-12-01') }
+    const renewed = await renewIfDue(CONFIG, core, store, current, fetcher, now)
+    expect(renewed?.certificate).toBe(CERTIFICATE)
+    const body = asked[1]?.body as Record<string, unknown>
+    expect(asked[1]?.path).toBe('/renew')
+    expect(body.certificate).toBe('old')
+    expect(body).not.toHaveProperty('login')
+    expect(await store.get(NAMES.certificate)).toBe(CERTIFICATE)
+  })
+
+  test('the issuer will not renew is used to its end, then dropped', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    await store.put(NAMES.certificate, 'old')
+    const { fetcher } = issuer({
+      '/challenge': () => [200, { challenge: 'ef'.repeat(32), expires_at: 1 }],
+      '/renew': () => [403, { error: 'key_stopped', message: 'stopped' }],
+    })
+    const current = { certificate: 'old', summary: summary(now + day, '2026-12-01') }
+    expect(await renewIfDue(CONFIG, core, store, current, fetcher, now)).toBe(current)
+    const expired = { certificate: 'old', summary: summary(now - 1, '2026-12-01') }
+    expect(await renewIfDue(CONFIG, core, store, expired, fetcher, now)).toBeUndefined()
+    expect(await store.get(NAMES.certificate)).toBeUndefined()
+  })
+})
+
+describe('logging out', () => {
+  test('deletes the tokens, the key, the certificate and the work not sent', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    await store.put(NAMES.certificate, CERTIFICATE)
+    await store.put('held:o/r/main/iwata', ['a judgement'])
+    const { fetcher, asked } = issuer({})
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    await logOut(CONFIG, store, tokens, false, undefined, fetcher)
+    for (const name of [NAMES.key, NAMES.certificate, NAMES.tokens, 'held:o/r/main/iwata']) {
+      expect(await store.get(name)).toBeUndefined()
+    }
+    expect(asked).toEqual([])
+  })
+
+  test("on a device that is not the user's, stops the key first", async () => {
+    const store = memoryStore()
+    await store.put(NAMES.tokens, {
+      access: 'ghu_1',
+      accessExpiresAt: Date.now() + 3_600_000,
+      refresh: 'ghr_1',
+      refreshExpiresAt: Date.now() + 3_600_000,
+    })
+    const { fetcher, asked } = issuer({ '/stop': () => [200, { row: {} }] })
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    const held = { certificate: CERTIFICATE, summary: JSON.parse(core.certificateSummary(CERTIFICATE)) as Summary }
+    await logOut(CONFIG, store, tokens, true, held, fetcher)
+    expect(asked).toEqual([
+      {
+        path: '/stop',
+        body: {
+          login: { provider: 'github-web', access_token: 'ghu_1' },
+          key_fingerprint: held.summary.key_fingerprint,
+        },
+      },
+    ])
+    expect(await store.get(NAMES.tokens)).toBeUndefined()
+  })
+})
+
+describe('the page as it opens', () => {
+  test('is read-only for a visitor, and when no review app is set up', async () => {
+    const store = memoryStore()
+    const { fetcher } = issuer({})
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    expect(await openingState(CONFIG, core, store, tokens, fetcher)).toEqual({ status: 'visitor' })
+    expect(await openingState({ ...CONFIG, githubClientId: '' }, core, store, tokens, fetcher)).toEqual({
+      status: 'unavailable',
+    })
+  })
+
+  test('is signed in with a certificate that holds, and asks for a login without one', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    await store.put(NAMES.certificate, CERTIFICATE)
+    const { fetcher } = issuer({})
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    const state = await openingState(CONFIG, core, store, tokens, fetcher)
+    expect(state.status).toBe('signed-in')
+    await store.delete(NAMES.certificate)
+    await store.put(NAMES.tokens, { access: 'a', accessExpiresAt: 0, refresh: 'r', refreshExpiresAt: 0 })
+    expect((await openingState(CONFIG, core, store, tokens, fetcher)).status).toBe('login-again')
+  })
+})

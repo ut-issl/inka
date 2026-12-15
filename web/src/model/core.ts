@@ -27,6 +27,18 @@ export interface Core {
     timestamp: string,
     certificate?: string,
   ): { started: string; writes: Map<string, Uint8Array> }
+  /** The OpenSSH line of the ed25519 public key of 32 bytes. */
+  publicKeyLine(raw: Uint8Array): string
+  /** What a key held in the browser signs, raw, for the sshsig of `message` under `namespace`. */
+  signedData(namespace: string, message: Uint8Array): Uint8Array
+  /** That sshsig, base64, from the raw signature of the key of `publicKey`. */
+  sshsig(publicKey: Uint8Array, namespace: string, message: Uint8Array, signature: Uint8Array): string
+  /** What the key of a drafted record's certificate signs, raw, for it. */
+  recordToSign(line: string): Uint8Array
+  /** The drafted record with the raw signature filled in, verified. */
+  recordWithSignature(line: string, signature: Uint8Array): string
+  /** What the page reads of a certificate it holds, as JSON text; no clock is read. */
+  certificateSummary(certificate: string): string
 }
 
 let loaded: Promise<Core> | null = null

@@ -1,0 +1,97 @@
+/**
+ * Logging in and out of the application opened directly, and what the page
+ * holds of the login when it opens.
+ */
+
+import type { Core } from '../model/core'
+import type { DirectConfig } from './config'
+import { type Held, heldCertificate, issue, renewIfDue } from './identity'
+import { authorizeUrl, CALLBACK_PATH, challengeOf, keepPending, randomText, takePending } from './pkce'
+import type { Store } from './store'
+import type { TokenKeeper } from './tokens'
+
+/** What the page holds of the login. */
+export type LoginState =
+  /** The application has no review app yet: no one can log in. */
+  | { status: 'unavailable' }
+  /** Not logged in: the page is read-only. */
+  | { status: 'visitor' }
+  /** Logged in, with a certificate that signs what the user records. */
+  | { status: 'signed-in'; held: Held }
+  /** The login is over (expired, or GitHub no longer takes it): log in again. */
+  | { status: 'login-again'; reason: string }
+
+/** Sends the user to GitHub to log in, and back to where they are afterwards. */
+export async function beginLogin(
+  config: DirectConfig,
+  go: (url: string) => void = (url) => window.location.assign(url),
+  storage: Storage = sessionStorage,
+  here: string = window.location.pathname + window.location.search,
+): Promise<void> {
+  const verifier = randomText()
+  const state = randomText(16)
+  keepPending({ verifier, state, returnTo: here === CALLBACK_PATH ? '/' : here }, storage)
+  go(authorizeUrl(config, await challengeOf(verifier), state))
+}
+
+/** Whether `url` is GitHub's redirect back after a login. */
+export function isCallback(url: URL): boolean {
+  return url.pathname === CALLBACK_PATH
+}
+
+/**
+ * Finishes a login GitHub redirected back with: checks the state against the
+ * one this tab kept, exchanges the code through the issuer, and has the
+ * browser's key certified. Returns where to go back to.
+ *
+ * @throws An `Error` saying why, when the redirect is not one this tab asked
+ * for or GitHub refused.
+ */
+export async function finishLogin(
+  url: URL,
+  config: DirectConfig,
+  core: Core,
+  store: Store,
+  tokens: TokenKeeper,
+  fetcher: typeof fetch = fetch,
+  storage: Storage = sessionStorage,
+): Promise<{ returnTo: string; held: Held }> {
+  const pending = takePending(storage)
+  const refused = url.searchParams.get('error')
+  if (refused !== null) throw new Error(`GitHub did not log you in: ${refused}`)
+  const code = url.searchParams.get('code')
+  const state = url.searchParams.get('state')
+  if (pending === null || code === null || state === null || state !== pending.state) {
+    throw new Error('this login was not started from this tab; log in again')
+  }
+  await tokens.exchange(code, pending.verifier)
+  const held = await issue(config, core, store, tokens, fetcher)
+  return { returnTo: pending.returnTo, held }
+}
+
+/**
+ * What the page holds of the login as it opens: the certificate, renewed
+ * first when it nears its end.
+ */
+export async function openingState(
+  config: DirectConfig,
+  core: Core,
+  store: Store,
+  tokens: TokenKeeper,
+  fetcher: typeof fetch = fetch,
+  now: number = Date.now() / 1000,
+): Promise<LoginState> {
+  if (config.githubClientId === '') return { status: 'unavailable' }
+  const current = await heldCertificate(core, store)
+  const kept = await tokens.kept()
+  if (current === undefined) {
+    return kept === undefined
+      ? { status: 'visitor' }
+      : { status: 'login-again', reason: 'the browser holds no certificate' }
+  }
+  const renewed = await renewIfDue(config, core, store, current, fetcher, now)
+  if (renewed === undefined) {
+    return { status: 'login-again', reason: 'the certificate has expired' }
+  }
+  return { status: 'signed-in', held: renewed }
+}

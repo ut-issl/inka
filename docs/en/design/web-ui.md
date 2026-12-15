@@ -458,6 +458,24 @@ with GitHub.
   keeps (`spec.md`, Identity).
 - **One token across tabs.** Tabs of the origin share the token, and one tab at a time renews it. A request the
   token is refused for is retried once with the latest token.
+- **Where it is served, and how it logs in.** The application is the bundle `inka serve` serves, built with an
+  absolute base (`npm run build:app`) and served from `app/` at `https://app.inka-project.org`, its own origin, under
+  a content security policy that lets it talk to that origin, to GitHub's API and to the issuer only. It knows it is
+  the application opened directly by the `app-config.json` served beside it (the issuer, the review app's client
+  id, the origin), which `inka serve` does not serve. It logs in with inka's review app, a GitHub App the owner of a
+  project installs on its repository, by a redirect with PKCE: the code and, every 8 hours, the refresh token are
+  exchanged through the issuer, which holds the app's secret (`issuer.md`, Login from the browser). The tokens are
+  kept in the browser's IndexedDB, and a Web Lock lets one tab renew them at a time.
+- **A key in the browser.** At the first login the browser makes an ed25519 key with WebCrypto, whose private half
+  cannot be read out, and keeps it in IndexedDB; the issuer certifies it for the GitHub account, as for
+  `inka auth`. The key signs raw bytes, and the core builds what it signs and wraps the signature
+  (`spec.md`, One core), so its records are those a device's key signs. The certificate is renewed when a page
+  opens with fewer than 7 days of it left, while the login is fewer than 90 days old; past that, the user logs in
+  again. A key its owner stopped is replaced by a new one at the next login. Every record the application writes
+  is signed, with the front end `in the browser`.
+- **Read-only until logged in, and a way out.** A visitor who has not logged in gets a read-only page. Logging out
+  deletes the tokens, the key, its certificate and what is held, from the browser; on a device that is not the
+  user's, the key is stopped at the issuer first (`issuer.md`, Stopping a key).
 - **Read live.** The page reads the repository and branch named in the URL as they are when it is opened, from
   the API, with the user's own token. The content of the argument is sent neither to where the application is
   served from nor to the login function.
@@ -630,6 +648,9 @@ What the viewer has open survives leaving the surface, opening another target, r
   is recorded, and, whenever a page is read, if its hash is no longer the current hash of its target.
 - **Nothing to clear.** No control clears what is remembered: Collapse all, clearing the search, and emptying
   the comment return each to its initial state. Two tabs on the same project share it; the last change wins.
+- **The application opened directly keeps more.** Besides the view state, it keeps in IndexedDB, on its own
+  origin, the GitHub tokens, the key it signs with, the key's certificate and the work not sent
+  ([Opened directly in a browser](#opened-directly-in-a-browser)). Logging out deletes those.
 
 ## Not invariant
 

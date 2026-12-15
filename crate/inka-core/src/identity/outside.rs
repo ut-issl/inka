@@ -21,7 +21,10 @@ use ssh_key::encoding::base64::{Base64, Encoding};
 use ssh_key::public::{Ed25519PublicKey, KeyData};
 use ssh_key::{Algorithm, Certificate, HashAlg, PublicKey, Signature, SshSig};
 
-use super::{NAMESPACE, SignError, UNSIGNED_SIG};
+use super::{
+    Issuers, LOGGED_IN_EXTENSION, NAMESPACE, SignError, SignatureError, UNSIGNED_SIG,
+    certificate_of, certified_signer,
+};
 use crate::record::v2::{Record, RecordFields, Signature as RecordSignature};
 
 /// The bytes of an ed25519 signature.
@@ -102,6 +105,57 @@ pub fn encoded(sshsig: &SshSig) -> Result<String, SignError> {
         .encode_vec()
         .map_err(|error| SignError::Signing(error.to_string()))?;
     Ok(Base64::encode_string(&blob))
+}
+
+/// What a page that holds a key outside the core reads of its certificate:
+/// whose it is, for which key, and until when it can be used and renewed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CertificateSummary {
+    /// The reviewer the certificate names: who its records are written as.
+    pub reviewer: String,
+    /// The display name it carries.
+    pub display_name: String,
+    /// The provider of the account, `github` or `google`.
+    pub provider: String,
+    /// The account at the provider.
+    pub account: String,
+    /// The SHA-256 fingerprint of the key it certifies, as a record's
+    /// `key_id` holds it.
+    pub key_fingerprint: String,
+    /// Unix seconds from which it is valid.
+    pub valid_after: u64,
+    /// Unix seconds before which it is valid.
+    pub valid_before: u64,
+    /// The UTC day the issuer confirmed the login, `YYYY-MM-DD`, or `None`
+    /// for a certificate without one, which is not renewed.
+    pub logged_in: Option<String>,
+}
+
+/// The summary of `text`, one OpenSSH certificate line, held to an issuer
+/// key of `issuers` and to the form of a record's certificate, but not to a
+/// clock: whether it is valid now is the caller's to compare.
+///
+/// # Errors
+///
+/// Returns the [`SignatureError`] of a certificate that does not hold.
+pub fn certificate_summary(
+    text: &str,
+    issuers: &Issuers,
+) -> Result<CertificateSummary, SignatureError> {
+    let certificate = certificate_of(text, issuers)?;
+    let signer = certified_signer(text, issuers)?;
+    Ok(CertificateSummary {
+        reviewer: signer.reviewer().to_owned(),
+        display_name: signer.display_name().to_owned(),
+        provider: signer.provider().name().to_owned(),
+        account: signer.account().to_owned(),
+        key_fingerprint: PublicKey::from(certificate.public_key().clone())
+            .fingerprint(HashAlg::Sha256)
+            .to_string(),
+        valid_after: certificate.valid_after(),
+        valid_before: certificate.valid_before(),
+        logged_in: certificate.extensions().get(LOGGED_IN_EXTENSION).cloned(),
+    })
 }
 
 /// The signature `record` waits for: the one a certificate-only device
@@ -432,5 +486,34 @@ mod tests {
             sshsig(ecdsa.public_key(), namespace, message, &signature),
             Err(SignError::NotEd25519)
         ));
+    }
+
+    #[test]
+    fn a_certificate_is_summed_up_without_a_clock() {
+        let key = device_key(12);
+        let certificate = Grant {
+            reviewer: "iwata",
+            provider: Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: 10,
+            valid_before: 20,
+        }
+        .issue(key.public_key(), &test_issuer::current());
+        let line = certificate.to_openssh().expect("a line");
+        let summary = super::certificate_summary(&line, &test_issuer::issuers()).expect("it holds");
+        assert_eq!(summary.reviewer, "iwata");
+        assert_eq!(summary.display_name, "Iwata Satoru");
+        assert_eq!(summary.provider, "github");
+        assert_eq!(summary.account, "1001");
+        assert_eq!(
+            summary.key_fingerprint,
+            key.fingerprint(HashAlg::Sha256).to_string()
+        );
+        // Long expired, and still read: the clock is the caller's.
+        assert_eq!((summary.valid_after, summary.valid_before), (10, 20));
+        assert_eq!(summary.logged_in, None);
+        // Not under a trusted issuer: refused.
+        assert!(super::certificate_summary(&line, &crate::identity::Issuers::none()).is_err());
     }
 }

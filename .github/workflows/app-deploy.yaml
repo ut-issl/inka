@@ -1,0 +1,76 @@
+# Deploy the application opened directly in a browser, at
+# https://app.inka-project.org, from main: the web bundle built with an
+# absolute base, with app/_headers and app/app-config.json beside it.
+#
+# Run it with workflow_dispatch from the Actions tab, on main. It runs in the
+# environment `issuer`, which requires a maintainer's approval and holds the
+# Cloudflare API token the issuer and the site are deployed with.
+
+name: App deploy
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: app-deploy
+  cancel-in-progress: false
+
+jobs:
+
+  deploy:
+    name: Deploy the application
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment:
+      name: issuer
+      url: https://app.inka-project.org/
+    permissions:
+      contents: read
+
+    env:
+      WRANGLER: wrangler@4.173.1
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      WRANGLER_SEND_METRICS: "false"
+
+    steps:
+      - name: Checkout the main repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 26
+
+      # The page computes with the core built as Wasm (crate/inka-core-wasm).
+      - name: Set up Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          # A deploy is built from the commit and its lockfile alone.
+          cache: false
+
+      - name: Install the web dependencies
+        working-directory: web
+        run: npm ci
+
+      - name: Build the core as Wasm
+        working-directory: web
+        run: npm run core
+
+      - name: Build the bundle
+        working-directory: web
+        run: npm run build:app
+
+      - name: Put the headers and the settings beside the bundle
+        working-directory: app
+        run: cp _headers app-config.json public/
+
+      - name: Deploy the Worker
+        working-directory: app
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx --yes "${WRANGLER}" deploy
