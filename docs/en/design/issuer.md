@@ -155,8 +155,8 @@ The certificate of a Google login has the address as its principal, which is the
 `google:<sub>`, so the owner of a Google account lists and stops its keys with a Google login, and with no other.
 Renewal is the same for both providers.
 
-Until the maintainers have made the Google client ([Setting up](#setting-up), step 9), `GOOGLE_CLIENT_ID` in
-`wrangler.toml` is empty: then `POST /google/device`, `POST /google/token` and every request with a Google login
+While `GOOGLE_CLIENT_ID` in `wrangler.toml` is empty or the secret `GOOGLE_CLIENT_SECRET` is missing
+([Setting up](#setting-up), step 9), `POST /google/device`, `POST /google/token` and every request with a Google login
 answer 503 `unavailable`, and nothing else changes. A client id or secret that cannot be read is taken the same way.
 
 ## The certificate
@@ -342,7 +342,7 @@ The Worker holds these secrets, and one setting:
 - `GITHUB_CLIENT_SECRET`: the client secret of inka's GitHub login app.
 - `GITHUB_CLIENT_ID`, a variable in `wrangler.toml` and not a secret: the app's client id, which is public.
 - `GOOGLE_CLIENT_SECRET`, optional: the client secret of inka's Google login client. `GOOGLE_CLIENT_ID`, a variable in
-  `wrangler.toml`, is its client id, empty until the client is made ([Login with Google](#login-with-google)).
+  `wrangler.toml`, is its client id ([Login with Google](#login-with-google)).
 - `RENEWABLE_ISSUER_KEYS` and `UNRENEWABLE_ISSUER_KEYS`, optional: the earlier issuer keys whose certificates
   `POST /renew` renews, and the keys whose certificates it never renews ([Renewal](#renewal)). They hold public keys,
   and `GET /issuer-key` shows them; they are secrets so that `issuer-keys.yaml` can change them without a deploy,
