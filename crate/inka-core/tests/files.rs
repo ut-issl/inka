@@ -1,0 +1,375 @@
+//! A project handed over as its files (`inka_core::files`) is presented and
+//! decided on as the same project on the disk is: the same page, and the
+//! same bytes written, for the fixtures of the repository.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use inka_core::files::{self, Files};
+use inka_core::identity::test_issuer::{self, Grant};
+use inka_core::identity::{Device, Issuers, Provider};
+use inka_core::queue::QueueChoice;
+use inka_core::record::Timestamp;
+use inka_core::record::v2::Record;
+use inka_core::wire::{self, DecisionRequest, DecisionResponse};
+use serde_json::{Value, json};
+
+/// The fixtures of the repository a page is compared on.
+const FIXTURES: [&str; 3] = ["aocs", "dogfood", "review-loop"];
+
+fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+}
+
+/// Every file under `dir`, by its path relative to `dir` written with `/`.
+fn files_of(dir: &Path) -> Files {
+    fn walk(root: &Path, dir: &Path, files: &mut Files) {
+        for entry in fs::read_dir(dir).expect("the directory reads") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                walk(root, &path, files);
+            } else {
+                let relative = path
+                    .strip_prefix(root)
+                    .expect("under the root")
+                    .components()
+                    .map(|component| component.as_os_str().to_str().expect("a UTF-8 name"))
+                    .collect::<Vec<_>>()
+                    .join("/");
+                files.insert(relative, fs::read(&path).expect("the file reads"));
+            }
+        }
+    }
+    let mut files = Files::new();
+    walk(dir, dir, &mut files);
+    files
+}
+
+/// A copy of the fixture `name` in a directory of its own.
+fn copy_of(name: &str) -> tempfile::TempDir {
+    let dir = tempfile::tempdir().expect("a temp dir");
+    for (path, content) in files_of(&fixture(name)) {
+        let target = dir.path().join(path);
+        fs::create_dir_all(target.parent().expect("a parent")).expect("the parent is made");
+        fs::write(target, content).expect("the file is written");
+    }
+    dir
+}
+
+fn json_of(page: &wire::Page) -> Value {
+    serde_json::to_value(page).expect("a page serializes")
+}
+
+fn stamp() -> Timestamp {
+    "2026-12-15T09:00:00Z".parse().expect("a timestamp")
+}
+
+/// The request to accept or resolve the first target of `page`'s walk that
+/// takes an acceptance, as a page asks for it.
+fn acceptance_of(page: &Value) -> DecisionRequest {
+    let nodes = page["nodes"].as_array().expect("the nodes");
+    let node = page["queue"]["walk"]
+        .as_array()
+        .expect("a walk")
+        .iter()
+        .filter_map(|id| nodes.iter().find(|node| node["id"] == *id))
+        .find(|node| {
+            node["view_hash"].is_string()
+                && node["side"].is_string()
+                && node.get("situation").is_some()
+                && node.get("without_evidence").is_none()
+        })
+        .expect("a target that can be decided on");
+    let side = node["side"].as_str().expect("a side");
+    let label = if side == "con" { "resolved" } else { "accept" };
+    serde_json::from_value(json!({
+        "target": node["id"],
+        "view_hash": node["view_hash"],
+        "side": side,
+        "decision": {"label": label, "comment": "from the files"},
+    }))
+    .expect("a request")
+}
+
+#[test]
+fn the_page_of_the_files_is_the_page_of_the_project_on_the_disk() {
+    for name in FIXTURES {
+        for reviewer in [None, Some("e2e")] {
+            let on_disk = wire::page_chosen(
+                &fixture(name),
+                reviewer.map(inka_core::counting::Reviewing::unsigned),
+                Issuers::shipped(),
+                &QueueChoice::default(),
+            );
+            let of_files = files::page(
+                &files_of(&fixture(name)),
+                reviewer,
+                Issuers::shipped(),
+                &QueueChoice::default(),
+            )
+            .expect("paths inside the project");
+            assert_eq!(
+                json_of(&of_files),
+                json_of(&on_disk),
+                "{name}, {reviewer:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn values_and_evidence_named_through_a_parent_are_read_as_on_the_disk() {
+    // Arrange: the manifest names the values and the evidence through
+    // `argument/..`, which the disk resolves.
+    let dir = copy_of("dogfood");
+    let manifest = dir.path().join("inka.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest reads");
+    let through = text
+        .replace(
+            r#"files = ["values.toml"]"#,
+            r#"files = ["argument/../values.toml"]"#,
+        )
+        .replace(
+            r#"files = ["evidence/test-evidence.json"]"#,
+            r#"files = ["argument/./../evidence/test-evidence.json"]"#,
+        );
+    assert_ne!(through, text, "the manifest names both through a parent");
+    fs::write(&manifest, through).expect("the manifest is written");
+
+    // Act
+    let on_disk = wire::page_chosen(
+        dir.path(),
+        None,
+        Issuers::shipped(),
+        &QueueChoice::default(),
+    );
+    let of_files = files::page(
+        &files_of(dir.path()),
+        None,
+        Issuers::shipped(),
+        &QueueChoice::default(),
+    )
+    .expect("paths inside the project");
+
+    // Assert: the same page, and the one the fixture gives as it is, so the
+    // values and the evidence were read.
+    assert_eq!(json_of(&of_files), json_of(&on_disk));
+    let as_it_is = wire::page_chosen(
+        &fixture("dogfood"),
+        None,
+        Issuers::shipped(),
+        &QueueChoice::default(),
+    );
+    assert_eq!(json_of(&of_files)["nodes"], json_of(&as_it_is)["nodes"]);
+}
+
+#[test]
+fn a_parent_above_the_project_names_none_of_its_files() {
+    // Arrange: a values file named above the project, which the files do not
+    // hold whatever is there on a disk.
+    let mut files = files_of(&fixture("aocs"));
+    let manifest = String::from_utf8(files["inka.toml"].clone()).expect("UTF-8");
+    let above = manifest.replace(
+        r#"files = ["values.toml"]"#,
+        r#"files = ["../aocs/values.toml"]"#,
+    );
+    assert_ne!(above, manifest);
+    files.insert("inka.toml".to_owned(), above.into_bytes());
+
+    // Act
+    let page = files::page(&files, None, Issuers::shipped(), &QueueChoice::default())
+        .expect("paths inside the project");
+
+    // Assert: the project is rejected, as one whose values file is missing,
+    // where the files as they are present.
+    let missing = {
+        let mut files = files_of(&fixture("aocs"));
+        let manifest = String::from_utf8(files["inka.toml"].clone()).expect("UTF-8");
+        files.insert(
+            "inka.toml".to_owned(),
+            manifest
+                .replace(r#"files = ["values.toml"]"#, r#"files = ["gone.toml"]"#)
+                .into_bytes(),
+        );
+        files::page(&files, None, Issuers::shipped(), &QueueChoice::default())
+            .expect("paths inside the project")
+    };
+    let as_they_are = files::page(
+        &files_of(&fixture("aocs")),
+        None,
+        Issuers::shipped(),
+        &QueueChoice::default(),
+    )
+    .expect("paths inside the project");
+    assert_eq!(json_of(&page)["kind"], "rejected");
+    assert_eq!(json_of(&missing)["kind"], "rejected");
+    assert_eq!(json_of(&as_they_are)["kind"], "argument");
+}
+
+#[test]
+fn a_decision_on_the_files_writes_what_it_writes_on_the_disk() {
+    let dir = copy_of("aocs");
+    let files = files_of(dir.path());
+    let page = json_of(
+        &files::page(
+            &files,
+            Some("e2e"),
+            Issuers::shipped(),
+            &QueueChoice::default(),
+        )
+        .expect("inside"),
+    );
+    let request = acceptance_of(&page);
+
+    let decided =
+        files::decide(&files, "e2e", request.clone(), stamp(), Issuers::shipped()).expect("inside");
+    let on_disk = wire::decide(
+        dir.path(),
+        "e2e",
+        request,
+        stamp(),
+        Issuers::shipped(),
+        None,
+    );
+
+    assert!(
+        matches!(on_disk, DecisionResponse::Recorded { .. }),
+        "{on_disk:?}"
+    );
+    assert_eq!(decided.response, on_disk);
+    let written = files_of(dir.path());
+    // The lock the disk's writer takes is not a file of the project.
+    let changed: Files = written
+        .into_iter()
+        .filter(|(path, content)| path != ".inka.lock" && files.get(path) != Some(content))
+        .collect();
+    assert!(!changed.is_empty());
+    assert_eq!(decided.writes, changed);
+}
+
+#[test]
+fn a_refused_decision_on_the_files_writes_nothing() {
+    let files = files_of(&fixture("aocs"));
+    let page = json_of(
+        &files::page(
+            &files,
+            Some("e2e"),
+            Issuers::shipped(),
+            &QueueChoice::default(),
+        )
+        .expect("inside"),
+    );
+    let mut request = acceptance_of(&page);
+    request.view_hash = Some(format!("sha256:{}", "0".repeat(64)));
+
+    let decided =
+        files::decide(&files, "e2e", request, stamp(), Issuers::shipped()).expect("inside");
+
+    assert_eq!(decided.response, DecisionResponse::Changed);
+    assert!(decided.writes.is_empty());
+}
+
+/// iwata's device, valid on 2026-12-15.
+fn iwata_s_device() -> Device {
+    let key = test_issuer::device_key(3);
+    let certificate = Grant {
+        reviewer: "iwata",
+        provider: Provider::GitHub,
+        account: "1001",
+        display_name: "Iwata Satoru",
+        // 2026-12-15T00:00:00Z up to 2026-12-16T00:00:00Z.
+        valid_after: 1_797_292_800,
+        valid_before: 1_797_379_200,
+    }
+    .issue(key.public_key(), &test_issuer::current());
+    Device::new(key, certificate, Issuers::shipped(), 1_797_292_800).expect("the device signs")
+}
+
+#[test]
+fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
+    let device = iwata_s_device();
+    let dir = copy_of("aocs");
+    let files = files_of(dir.path());
+    let page = json_of(
+        &files::page(
+            &files,
+            Some("iwata"),
+            Issuers::shipped(),
+            &QueueChoice::default(),
+        )
+        .expect("inside"),
+    );
+    let request = acceptance_of(&page);
+
+    let decided = files::decide(
+        &files,
+        "iwata",
+        request.clone(),
+        stamp(),
+        Issuers::shipped(),
+    )
+    .expect("inside");
+    let signed_on_disk = wire::decide(
+        dir.path(),
+        "iwata",
+        request,
+        stamp(),
+        Issuers::shipped(),
+        Some(&device),
+    );
+    assert!(
+        matches!(signed_on_disk, DecisionResponse::Recorded { .. }),
+        "{signed_on_disk:?}"
+    );
+
+    let (path, unsigned) = decided.writes.iter().next().expect("one file written");
+    let unsigned_line = std::str::from_utf8(unsigned)
+        .expect("UTF-8")
+        .lines()
+        .last()
+        .expect("a line");
+    let record = Record::from_line(unsigned_line).expect("an unsigned record");
+    assert!(record.signature().is_none());
+    let mut fields = record.fields();
+    fields.signature = None;
+    let signed = device.sign(fields).expect("the key signs");
+
+    let on_disk = fs::read_to_string(dir.path().join(path)).expect("the record file");
+    let signed_line = on_disk.lines().last().expect("a line");
+    assert_eq!(
+        serde_json::to_string(&signed).expect("a record serializes"),
+        signed_line
+    );
+
+    // The fields of a signed record keep its signature: built again from
+    // them, it is the same line.
+    let read = Record::from_line(signed_line).expect("a signed record");
+    assert!(read.signature().is_some());
+    let again = Record::new(read.fields()).expect("the fields make a record");
+    assert_eq!(again.signature(), read.signature());
+    assert_eq!(
+        serde_json::to_string(&again).expect("a record serializes"),
+        signed_line
+    );
+}
+
+#[test]
+fn a_path_outside_the_project_is_refused() {
+    let mut files = files_of(&fixture("aocs"));
+    let page = json_of(
+        &files::page(
+            &files,
+            Some("e2e"),
+            Issuers::shipped(),
+            &QueueChoice::default(),
+        )
+        .expect("inside"),
+    );
+    let request = acceptance_of(&page);
+    files.insert("../escape".to_owned(), Vec::new());
+
+    assert!(files::page(&files, None, Issuers::shipped(), &QueueChoice::default()).is_err());
+    assert!(files::decide(&files, "e2e", request, stamp(), Issuers::shipped()).is_err());
+}

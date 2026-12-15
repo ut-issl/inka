@@ -40,7 +40,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write as _};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -1917,6 +1917,14 @@ impl InMemory {
         self.files().0.get(path).cloned()
     }
 
+    /// Every file held right now, with its content, by path, read without
+    /// becoming part of the state: what a caller that keeps the project
+    /// itself reads back after an operation wrote through this storage.
+    #[must_use]
+    pub fn all(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        self.files().0.clone()
+    }
+
     /// Gives the project a history: what [`ReadText::committed`] answers
     /// from then on, for every directory, or the reason it cannot be read.
     /// Until one is given, the storage keeps no history
@@ -1988,13 +1996,19 @@ impl ReadText for Files {
 }
 
 impl ReadText for InMemory {
+    /// The file at `path`, its `.` and `..` resolved by name first, as the
+    /// disk resolves them: a manifest may name `sub/../values.toml`. A path
+    /// that `..` takes above the files names none of them.
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+        let path = &lexical(path);
         let outcome = self.files().read(path);
         self.seen().saw_file(path, &outcome);
         outcome
     }
 
+    /// The entries of `dir`, its `.` and `..` resolved by name first.
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
+        let dir = &lexical(dir);
         let outcome = self.files().list(dir);
         self.seen().saw_directory(dir, &outcome);
         outcome
@@ -2074,6 +2088,27 @@ impl ReadText for InMemory {
             .map(|(path, content)| (path.clone(), content.clone()))
             .collect())
     }
+}
+
+/// `path` with its `.` components dropped and each `..` taking away the name
+/// before it, by name alone: an [`InMemory`] has no links that would make
+/// the result differ from what the disk resolves. A `..` with no name before
+/// it is kept, so such a path names none of the files.
+fn lexical(path: &Path) -> PathBuf {
+    let mut resolved: Vec<Component<'_>> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => match resolved.last() {
+                Some(Component::Normal(_)) => {
+                    resolved.pop();
+                }
+                _ => resolved.push(component),
+            },
+            _ => resolved.push(component),
+        }
+    }
+    resolved.iter().collect()
 }
 
 /// `committed`, with the files and the links that are at `dir` or under it
@@ -2247,6 +2282,61 @@ mod tests {
             "{written:?}"
         );
         assert_eq!(fs::read(&record).expect("the file reads"), b"{}\n");
+    }
+
+    #[test]
+    fn what_all_hands_back_is_not_part_of_the_state() {
+        // Arrange: one file read, another only handed back by `all`.
+        let storage = InMemory::new();
+        let read = Path::new("project/argument/a.inka");
+        let unread = Path::new("project/values.toml");
+        storage.put(read, "a");
+        storage.put(unread, "x = 1");
+        storage.read(read).expect("the file reads");
+        let snapshot = storage.all();
+
+        // Act: the file only `all` saw changes before a conditional write.
+        storage.put(unread, "x = 2");
+        let written = storage.write(&storage.state(), &write(read, "b"));
+
+        // Assert: the write goes through, and the snapshot kept what it held.
+        assert!(written.is_ok(), "{written:?}");
+        assert_eq!(storage.get(read).expect("held"), b"b");
+        assert_eq!(snapshot.get(unread).map(Vec::as_slice), Some(&b"x = 1"[..]));
+    }
+
+    #[test]
+    fn a_path_through_a_parent_reads_the_file_it_resolves_to_in_memory() {
+        // Arrange
+        let storage = InMemory::new();
+        storage.put("project/values.toml", "x = 1");
+        storage.put("project/sub/keep.txt", "");
+
+        // Act & Assert: `.` and `..` resolve by name; above the files is
+        // nothing.
+        assert_eq!(
+            storage
+                .read(Path::new("project/sub/../values.toml"))
+                .expect("the file reads"),
+            b"x = 1"
+        );
+        assert_eq!(
+            storage
+                .read(Path::new("project/./sub/./../values.toml"))
+                .expect("the file reads"),
+            b"x = 1"
+        );
+        assert_eq!(
+            storage
+                .read(Path::new("project/../values.toml"))
+                .map_err(|error| error.kind()),
+            Err(io::ErrorKind::NotFound)
+        );
+        assert_eq!(
+            lexical(Path::new("../../a")),
+            PathBuf::from("../../a"),
+            "a `..` with no name before it is kept"
+        );
     }
 
     #[test]
