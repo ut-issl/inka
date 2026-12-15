@@ -9,7 +9,7 @@
  */
 
 import type { Page } from '../generated/Page'
-import { choiceOf, computePage } from './project'
+import { choiceOf, computePage, sessionStartFailure } from './project'
 
 /** Raised when the page could not be obtained at all. */
 export class SourceError extends Error {
@@ -29,4 +29,9 @@ export async function loadPage(url: string, signal?: AbortSignal): Promise<Page>
   } catch (error) {
     throw new SourceError(error instanceof Error ? error.message : String(error))
   }
+}
+
+/** Why the session of this page did not start, when it did not. */
+export function startFailure(): string | null {
+  return sessionStartFailure()
 }

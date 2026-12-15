@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { Finding } from '../generated/Finding'
 import type { Snapshot } from '../generated/Snapshot'
-import { loadPage } from '../model/source'
+import { loadPage, startFailure } from '../model/source'
 import { viewOf, type ArgumentView } from '../model/view'
 
 export type ViewState =
@@ -57,7 +57,11 @@ export function usePage(url: string): PageHandle {
         if (!live) return
         if (page.kind === 'rejected') setState({ status: 'rejected', findings: page.findings })
         else setState({ status: 'ready', snapshot: page, view: viewOf(page) })
-        setFailure((last) => (last.message === null ? last : { count: last.count, message: null }))
+        // A session that did not start is said as a reading that failed is,
+        // and is started again when the page is read again.
+        const notStarted = startFailure()
+        const message = notStarted === null ? null : `the session did not start: ${notStarted}`
+        setFailure((last) => (last.message === message ? last : { count: last.count, message }))
       })
       .catch((error: unknown) => {
         if (!live || controller.signal.aborted) return

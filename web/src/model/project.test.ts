@@ -170,7 +170,7 @@ function withNewDefeater(): Map<string, Uint8Array> {
 const writesOf = (fetcher: ReturnType<typeof server>) =>
   fetcher.mock.calls
     .filter(([called]) => String(called).endsWith('/api/write'))
-    .map(([, init]) => JSON.parse((init as RequestInit).body as string) as { state: unknown; files: Record<string, string> })
+    .map(([, init]) => JSON.parse((init as RequestInit).body as string) as { state: unknown; files: Record<string, string>; append: string[] })
 
 describe('a session', () => {
   test('starts once, before its first page, writing the hold on a defeater no record registers', async () => {
@@ -182,8 +182,10 @@ describe('a session', () => {
     const writes = writesOf(fetcher)
     expect(writes).toHaveLength(1)
     expect(writes[0]?.state).toEqual(STATE)
-    const written = Buffer.from(writes[0]?.files['records/e2e.jsonl'] ?? '', 'base64').toString('utf8')
-    expect(JSON.parse(written.trim())).toMatchObject({
+    // The record goes as the line appended, not as the file.
+    expect(writes[0]?.files['records/e2e.jsonl']).toBeUndefined()
+    expect(writes[0]?.append).toHaveLength(1)
+    expect(JSON.parse(writes[0]?.append[0] ?? '')).toMatchObject({
       target: 'fiat:worry',
       label: 'hold',
       comment: 'registered from source',
@@ -205,8 +207,7 @@ describe('a session', () => {
     expect(asked.records.map((line) => JSON.parse(line) as Record<string, unknown>)).toEqual([
       expect.objectContaining({ target: 'fiat:worry', approver: 'iwata', sig: '-' }),
     ])
-    const written = Buffer.from(writesOf(fetcher)[0]?.files['records/iwata.jsonl'] ?? '', 'base64').toString('utf8')
-    expect(JSON.parse(written.trim())).toMatchObject({ target: 'fiat:worry', sig: 'U0lHTkVE' })
+    expect(JSON.parse(writesOf(fetcher)[0]?.append[0] ?? '')).toMatchObject({ target: 'fiat:worry', sig: 'U0lHTkVE' })
   })
 
   test('on a project that keeps changing is read again, and given up on without stopping the page', async () => {
@@ -238,10 +239,12 @@ describe('a decision', () => {
     const [url, init] = fetcher.mock.calls.at(-1) as [string, RequestInit]
     expect(url).toBe('./api/write')
     expect(init.headers).toMatchObject({ 'X-Inka-Session': 'the-token' })
-    const body = JSON.parse(init.body as string) as { state: unknown; files: Record<string, string> }
+    const body = JSON.parse(init.body as string) as { state: unknown; files: Record<string, string>; append: string[] }
     expect(body.state).toEqual(STATE)
-    const written = Buffer.from(body.files['records/e2e.jsonl'] ?? '', 'base64').toString('utf8')
-    expect(JSON.parse(written.trim())).toMatchObject({ approver: 'e2e', frontend: 'serve', sig: null })
+    // The stored view goes whole; the record file only as the line appended.
+    expect(Object.keys(body.files).every((path) => path.startsWith('records/views/'))).toBe(true)
+    expect(body.append).toHaveLength(1)
+    expect(JSON.parse(body.append[0] ?? '')).toMatchObject({ approver: 'e2e', frontend: 'serve', sig: null })
     expect(fetcher.mock.calls.some(([called]) => String(called).endsWith('/api/sign'))).toBe(false)
   })
 
@@ -257,9 +260,8 @@ describe('a decision', () => {
     expect(asked.records).toHaveLength(1)
     expect(JSON.parse(asked.records[0] ?? '')).toMatchObject({ approver: 'iwata', sig: '-' })
     const [, init] = fetcher.mock.calls.at(-1) as [string, RequestInit]
-    const body = JSON.parse(init.body as string) as { files: Record<string, string> }
-    const written = Buffer.from(body.files['records/iwata.jsonl'] ?? '', 'base64').toString('utf8')
-    expect(JSON.parse(written.trim())).toMatchObject({ approver: 'iwata', sig: 'U0lHTkVE' })
+    const body = JSON.parse(init.body as string) as { append: string[] }
+    expect(JSON.parse(body.append[0] ?? '')).toMatchObject({ approver: 'iwata', sig: 'U0lHTkVE' })
   })
 
   test('on a project that changed since it was read is answered as such', async () => {

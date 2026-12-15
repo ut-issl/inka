@@ -315,7 +315,7 @@
   である。すべてを一緒に書くか、何も書かないかのどちらかである。もう一度始めたセッションは何も書かない。
   記録する `inka serve` では、ページが登録と同じく覆う。read-only で起動したときは何も書かず、場所ごとに
   警告する。`` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
-  writes nothing: start `inka review`, or `inka serve` with --as, to cover it `` である。
+  writes nothing: start `inka review`, or `inka serve` with --as and open its page, to cover it `` である。
 - `inka check` は、そのような場所ごとにエラーにし、それを示す。
   `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
   `inka review` to cover it `` である。

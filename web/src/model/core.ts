@@ -36,7 +36,15 @@ let loaded: Promise<Core> | null = null
  * is served from, next to the script.
  */
 export function core(): Promise<Core> {
-  loaded ??= init().then(() => wasm as Core)
+  if (loaded === null) {
+    const attempt = init().then(() => wasm as Core)
+    loaded = attempt
+    // A load that failed is not kept: the next page asks again, and gets
+    // the core once it can be fetched.
+    attempt.catch(() => {
+      if (loaded === attempt) loaded = null
+    })
+  }
   return loaded
 }
 

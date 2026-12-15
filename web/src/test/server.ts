@@ -107,3 +107,8 @@ export async function previewText(reviewer: ReviewerSession, written: string): P
 function text(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
+
+/** The stand-in's sessions always start. */
+export function startFailure(): string | null {
+  return null
+}

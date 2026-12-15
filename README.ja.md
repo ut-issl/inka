@@ -73,12 +73,14 @@ inka export tests/fixtures/aocs > aocs.elements.json
 
 ### 3. Web UI をビルドする
 
-Web UI は [`web/`](web/README.md) 以下の静的なフロントエンドバンドルで，`inka` がコンパイル時に埋め込みます。最初に
-一度ビルドし，その後 `inka` をビルドし直して取り込ませます。
+Web UI は [`web/`](web/README.md) 以下の静的なフロントエンドバンドルで，Wasm でビルドした core(`npm run core`。Rust と
+wasm-pack が要ります)とともに，`inka` がコンパイル時に埋め込みます。最初に一度ビルドし，その後 `inka` をビルドし
+直して取り込ませます。
 
 ```console
 cd web
 npm install
+npm run core
 npm run build
 cd ..
 cargo build -p inka-cli
@@ -125,8 +127,8 @@ Place hold，Abstain，Raise defeater，反対の立場では Mark resolved，No
 次にノードに適用されている hold を 1 つずつ，Release hold，Abstain，Turn into defeater で扱います。判断は
 `inka review --as iwata` が書くのと同じレコードを `records/iwata.jsonl` に追記し，そこで書いた defeater は
 hold 付きで論証に書き込まれます。サーバが変更できるのはこれだけです。誰として記録するかはサーバ起動時に
-固定されます。記録するサーバは，起動時にまだどの hold にも登録されていない defeater を登録し，ループバック
-アドレスでのみ待ち受け，自分のページからの判断だけを受け付けます。また，対象が画面に出ていた内容のままで
+固定されます。記録するサーバのページは，開いたときにまだどの hold にも登録されていない defeater を登録し，サーバは
+ループバックアドレスでのみ待ち受け，自分のページからの判断だけを受け付けます。また，対象が画面に出ていた内容のままで
 ある場合にだけ記録します。
 
 主なオプション: `--port`(既定 8080)，`--host`(既定はループバック。査読中の論証をネットワークに

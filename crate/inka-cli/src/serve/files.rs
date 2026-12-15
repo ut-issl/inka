@@ -401,9 +401,13 @@ enum WriteOutcome {
     /// The project changed after the page read it; nothing was written,
     /// and the page reads it again.
     Changed { message: String },
-    /// The write could not be made; nothing of it remains, or what remains
-    /// is said.
-    Failed { message: String },
+    /// The write could not be made; nothing of it remains, or, when
+    /// `partial`, some of it may: what remains is said in `message`.
+    Failed {
+        message: String,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        partial: bool,
+    },
 }
 
 /// Writes what a page's decision wrote, in one step, if the files it
@@ -524,6 +528,7 @@ fn written(
             message: changed.to_string(),
         },
         Err(failure) => WriteOutcome::Failed {
+            partial: matches!(failure, WriteError::Left { .. }),
             message: failure.to_string(),
         },
     })

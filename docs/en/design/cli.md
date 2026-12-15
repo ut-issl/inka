@@ -319,7 +319,7 @@ has the `frontend` value `review`.
   Under a recording `inka serve` the page covers as it registers. Started read-only the server writes nothing
   and warns of
   each place: `` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
-  writes nothing: start `inka review`, or `inka serve` with --as, to cover it ``.
+  writes nothing: start `inka review`, or `inka serve` with --as and open its page, to cover it ``.
 - `inka check` fails on each such place and names it:
   `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
   `inka review` to cover it ``.

@@ -195,7 +195,7 @@ fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) ->
             };
             warnings.push(format!(
                 "warning: {count} not registered: {}; a read-only server writes nothing: start \
-                 `inka review`, or `inka serve` with --as, to register them",
+                 `inka review`, or `inka serve` with --as and open its page, to register them",
                 missing.join(", ")
             ));
         }
@@ -218,7 +218,7 @@ fn defeaters_at_start(project_dir: &Path, reviewer: Option<&ReviewerOptions>) ->
                 } else {
                     format!(
                         "{what}; a read-only server writes nothing: start `inka review`, or \
-                         `inka serve` with --as, to cover it"
+                         `inka serve` with --as and open its page, to cover it"
                     )
                 });
             }
@@ -379,7 +379,7 @@ pub fn run(
         writeln!(
             err,
             "warning: this inka was built without the viewer bundle; serving {FILES_PATH} only \
-             (run `npm run build` in `web/` and rebuild inka, or pass --assets)"
+             (run `npm run core` and `npm run build` in `web/` and rebuild inka, or pass --assets)"
         )?;
     }
 
@@ -670,7 +670,7 @@ async fn missing_bundle() -> impl IntoResponse {
         StatusCode::SERVICE_UNAVAILABLE,
         Html(format!(
             "<h1>inka serve</h1><p>This inka was built without the viewer bundle. \
-             Build it with <code>npm run build</code> in <code>web/</code> and rebuild inka, \
+             Build it with <code>npm run core</code> and <code>npm run build</code> in <code>web/</code> and rebuild inka, \
              or start the server with <code>--assets &lt;DIR&gt;</code>.</p>\
              <p>The project's files are being served at <code>{FILES_PATH}</code>.</p>"
         )),
@@ -898,19 +898,12 @@ mod tests {
                         writes.insert(path.clone(), content);
                     }
                 }
-                let encoded: serde_json::Map<String, serde_json::Value> = writes
-                    .iter()
-                    .map(|(path, content)| (path.clone(), Base64::encode_string(content).into()))
-                    .collect();
                 let written = raw(
                     app.clone(),
                     Method::POST,
                     WRITE_PATH,
                     headers,
-                    Some(
-                        &serde_json::json!({"state": snapshot["state"], "files": encoded})
-                            .to_string(),
-                    ),
+                    Some(&write_body(&snapshot, &writes)),
                 )
                 .await;
                 Some(match written.status() {
@@ -1011,16 +1004,12 @@ mod tests {
                 writes.insert(path.clone(), content);
             }
         }
-        let encoded: serde_json::Map<String, serde_json::Value> = writes
-            .iter()
-            .map(|(path, content)| (path.clone(), Base64::encode_string(content).into()))
-            .collect();
         let written = raw(
             app.clone(),
             Method::POST,
             WRITE_PATH,
             &headers,
-            Some(&serde_json::json!({"state": snapshot["state"], "files": encoded}).to_string()),
+            Some(&write_body(&snapshot, &writes)),
         )
         .await;
         (started, Some(written.status()))
@@ -1991,7 +1980,7 @@ mod tests {
             defeaters_at_start(dir.path(), None),
             [format!(
                 "warning: hold {hold} does not cover fiat:leaf under structure:right; a read-only \
-                 server writes nothing: start `inka review`, or `inka serve` with --as, to cover \
+                 server writes nothing: start `inka review`, or `inka serve` with --as and open its page, to cover \
                  it"
             )]
         );
@@ -2160,7 +2149,7 @@ mod tests {
             defeaters_at_start(dir.path(), None),
             [format!(
                 "warning: hold {hold} does not cover fiat:twin under structure:right; a read-only \
-                 server writes nothing: start `inka review`, or `inka serve` with --as, to cover \
+                 server writes nothing: start `inka review`, or `inka serve` with --as and open its page, to cover \
                  it"
             )]
         );
@@ -2211,7 +2200,7 @@ mod tests {
             defeaters_at_start(dir.path(), None),
             [
                 "warning: 2 defeaters are not registered: answer, doubt; a read-only server \
-                 writes nothing: start `inka review`, or `inka serve` with --as, to register \
+                 writes nothing: start `inka review`, or `inka serve` with --as and open its page, to register \
                  them"
             ]
         );

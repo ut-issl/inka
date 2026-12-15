@@ -73,12 +73,14 @@ what only `check` looks at, such as a defeater not registered, does not stop it.
 
 ### 3. Build the Web UI
 
-The Web UI is a static front-end bundle under [`web/`](web/README.md) that `inka` embeds at compile time. Build it
-once, then build `inka` again so it picks the bundle up:
+The Web UI is a static front-end bundle under [`web/`](web/README.md) that `inka` embeds at compile time, with
+the core built as Wasm (`npm run core`, which needs Rust and wasm-pack). Build it once, then build `inka` again
+so it picks the bundle up:
 
 ```console
 cd web
 npm install
+npm run core
 npm run build
 cd ..
 cargo build -p inka-cli
@@ -126,9 +128,9 @@ Place hold, Abstain, Raise defeater on the pro side; Mark resolved, Not resolved
 side — then each hold in force on it, with Release hold, Abstain and Turn into defeater. A decision appends the
 same record `inka review --as iwata` would, to `records/iwata.jsonl`, and a defeater raised there is written
 into the argument with a hold on it. Those are the only things the server can change. Who decisions are
-recorded as is fixed when the server starts; a recording server registers the defeaters no hold registers yet
-as it starts, listens on a loopback address only and accepts a decision only from its own pages; and a
-decision is recorded only if the target still has the content that was on screen.
+recorded as is fixed when the server starts; the page of a recording server registers the defeaters no hold
+registers yet when it is opened, the server listens on a loopback address only and accepts a decision only from
+its own pages; and a decision is recorded only if the target still has the content that was on screen.
 
 Useful flags: `--port` (default 8080), `--host` (loopback by default, so an argument under review is
 not published to the network), and `--assets <DIR>` to serve a bundle from disk instead of the

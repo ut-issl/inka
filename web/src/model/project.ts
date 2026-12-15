@@ -47,6 +47,9 @@ export class ReadError extends Error {
 }
 
 let lastRead: ProjectRead | null = null
+/** Why the session did not start, while it has not; `null` once it has. */
+let startFailure: string | null = null
+
 let session: Promise<Session> | null = null
 let started: Promise<string | null> | null = null
 
@@ -117,7 +120,7 @@ export function startSession(reviewer: ReviewerSession): Promise<string | null> 
           if (!(signed instanceof Map)) return describe(signed)
           writes = signed
         }
-        const written = await write(reviewer, read.state, writes)
+        const written = await write(reviewer, read, writes)
         if (written !== null && written.outcome === 'changed') continue
         if (written !== null) return describe(written)
       }
@@ -126,7 +129,19 @@ export function startSession(reviewer: ReviewerSession): Promise<string | null> 
     }
     return 'the project kept changing while the session started'
   })()
-  return started
+  const attempt = started
+  // A start that failed is made again, from a fresh reading, the next time
+  // a page is computed: what it registered before it failed is in that
+  // reading, so nothing is registered twice.
+  void attempt.then((failure) => {
+    if (failure !== null && started === attempt) started = null
+  })
+  return attempt
+}
+
+/** Why the session of this page did not start, when it did not. */
+export function sessionStartFailure(): string | null {
+  return startFailure
 }
 
 /**
@@ -173,8 +188,7 @@ export async function readProject(signal?: AbortSignal): Promise<ProjectRead> {
 export async function computePage(choice: string | undefined, signal?: AbortSignal): Promise<Page> {
   const who = await sessionOf()
   if (who.reviewer !== null) {
-    const failure = await startSession(who.reviewer)
-    if (failure !== null) console.warn(`the session did not start: ${failure}`)
+    startFailure = await startSession(who.reviewer)
   }
   const [read, computing] = await Promise.all([readProject(signal), core()])
   const reviewer = who.reviewer
@@ -238,7 +252,7 @@ export async function decide(reviewer: ReviewerSession, request: DecisionRequest
     if (!(signed instanceof Map)) return signed
     writes = signed
   }
-  const written = await write(reviewer, read.state, writes)
+  const written = await write(reviewer, read, writes)
   return written ?? response
 }
 
@@ -295,30 +309,56 @@ async function signRecords(
 }
 
 /**
- * Writes `writes` on `state`; `null` when every file was written, and the
- * outcome that says otherwise when not.
+ * Writes `writes` on the state of `read`; `null` when every file was
+ * written, and the outcome that says otherwise when not. The records a
+ * decision appended to the reviewer's file are sent as the lines appended,
+ * not as the file, so that a write stays small however long the file grows;
+ * every other file is sent whole.
  */
 async function write(
   reviewer: ReviewerSession,
-  state: unknown,
+  read: ProjectRead,
   writes: Map<string, Uint8Array>,
 ): Promise<DecisionResponse | null> {
+  const decoder = new TextDecoder()
   const files: Record<string, string> = {}
-  for (const [path, content] of writes) files[path] = toBase64(content)
+  const append: string[] = []
+  for (const [path, content] of writes) {
+    if (isRecordFile(path)) {
+      const before = decoder.decode(read.files.get(path) ?? new Uint8Array())
+      const after = decoder.decode(content)
+      if (!after.startsWith(before)) return failed(`the decision rewrote \`${path}\``)
+      append.push(...after.slice(before.length).split('\n').filter((line) => line !== ''))
+    } else files[path] = toBase64(content)
+  }
   let response: Response
   try {
     response = await fetch(WRITE_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Inka-Session': reviewer.token },
-      body: JSON.stringify({ state, files }),
+      body: JSON.stringify({ state: read.state, files, append }),
     })
   } catch (error) {
     return failed(`could not reach the server: ${message(error)}`)
   }
   if (response.ok) return null
   if (response.status === 409) return { outcome: 'changed' }
-  const answer = (await response.json().catch(() => ({}))) as { message?: string }
-  return failed(answer.message ?? `the server answered ${response.status} to the write`)
+  const answer = (await response.json().catch(() => ({}))) as { message?: string; partial?: boolean }
+  const why = answer.message ?? `the server answered ${response.status} to the write`
+  // A write that failed part-way did not put everything back: said so, with
+  // what to do, instead of as one that recorded nothing.
+  return answer.partial === true
+    ? {
+        outcome: 'failed',
+        message: why,
+        note: 'Part of the write may be in the project. Read it again, and look at what it holds, before deciding anything more.',
+      }
+    : failed(why)
+}
+
+/** Whether `path` is a record file of the store, not a stored view. */
+function isRecordFile(path: string): boolean {
+  return path.startsWith('records/') && !path.startsWith('records/views/') && path.endsWith('.jsonl')
 }
 
 /** The instant of a decision, in whole seconds, as a record spells it. */

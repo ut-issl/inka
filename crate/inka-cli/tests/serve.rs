@@ -258,15 +258,37 @@ impl<'a> PageOf<'a> {
                 writes.insert(path, content);
             }
         }
-        let encoded: serde_json::Map<String, Value> = writes
-            .iter()
-            .map(|(path, content)| (path.clone(), Base64::encode_string(content).into()))
-            .collect();
+        // The records appended to a record file go as the lines appended;
+        // every other file whole, as the page sends them.
+        let mut encoded = serde_json::Map::new();
+        let mut append: Vec<String> = Vec::new();
+        for (path, content) in &writes {
+            let is_record_file = path.starts_with("records/")
+                && !path.starts_with("records/views/")
+                && std::path::Path::new(path)
+                    .extension()
+                    .is_some_and(|extension| extension == "jsonl");
+            if is_record_file {
+                let before = files.get(path).cloned().unwrap_or_default();
+                append.extend(
+                    std::str::from_utf8(&content[before.len()..])
+                        .expect("UTF-8")
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned),
+                );
+            } else {
+                encoded.insert(path.clone(), Base64::encode_string(content).into());
+            }
+        }
         let (code, _) = self.server.send(
             "POST",
             "/api/write",
             Some(&self.token),
-            Some(&serde_json::json!({"state": state, "files": encoded}).to_string()),
+            Some(
+                &serde_json::json!({"state": state, "files": encoded, "append": append})
+                    .to_string(),
+            ),
         );
         code
     }
