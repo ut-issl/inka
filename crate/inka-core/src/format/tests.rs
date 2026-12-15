@@ -580,6 +580,47 @@ mod defeater {
     }
 
     #[test]
+    fn a_description_kept_verbatim_by_the_formatter_is_the_change_written() {
+        // A value of several lines, interpolated after an indent: the
+        // formatter keeps the fence as it was typed, leading spaces and all.
+        let values: HashMap<String, String> =
+            [("v".to_owned(), "a\nb".to_owned())].into_iter().collect();
+        let text = "fiat leaf {\n    ```\n    given\n    ```\n}\n";
+        let new = NewDefeater {
+            id: "raised",
+            description: "  {$v}",
+            until: None,
+        };
+        let after = with_defeater(file(), text, "leaf", &new, &values)
+            .expect("the edit parses")
+            .expect("the block is in the text");
+        assert_eq!(
+            adds_one_defeater(file(), text, &after, &values),
+            Ok("raised".to_owned())
+        );
+    }
+
+    #[test]
+    fn a_file_whose_lines_end_with_a_lone_cr_takes_the_change_as_written() {
+        let new = NewDefeater {
+            id: "raised",
+            description: "cafe\u{301}\nsecond",
+            until: None,
+        };
+        for ending in ["\r", "\n"] {
+            let text = "fiat leaf {\n    ```\n    given\n    ```\n}\n".replace('\n', ending);
+            let after = with_defeater(file(), &text, "leaf", &new, &no_values())
+                .expect("the edit parses")
+                .expect("the block is in the text");
+            assert_eq!(
+                adds_one_defeater(file(), &text, &after, &no_values()),
+                Ok("raised".to_owned()),
+                "{ending:?}"
+            );
+        }
+    }
+
+    #[test]
     fn one_defeater_written_as_it_is_written_is_the_change_a_page_may_make() {
         let text = "objective root {\n    ```\n    holds\n    ```\n    supporters: leaf\n}\n\n\
                     fiat leaf {\n    ```\n    given\n    ```\n}\n";

@@ -1604,7 +1604,9 @@ impl Replacing for Disk {
     }
 
     fn before(&self, _: &Path, destination: &Path) -> io::Result<Option<Vec<u8>>> {
-        match fs::read(destination) {
+        // Read without waiting: a destination swapped for a pipe since it
+        // was checked is refused, not waited on with the lock held.
+        match read_regular(destination, true) {
             Ok(content) => Ok(Some(content)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -1649,7 +1651,20 @@ impl Replacing for Disk {
 fn sync_directory(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
     {
-        fs::File::open(path)?.sync_all()
+        use std::os::unix::fs::OpenOptionsExt as _;
+        // Opened without waiting, as every read of a write is: a directory
+        // swapped for a pipe is refused, not waited on with the lock held.
+        let directory = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK)
+            .open(path)?;
+        if !directory.metadata()?.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "not a directory",
+            ));
+        }
+        directory.sync_all()
     }
     #[cfg(not(unix))]
     {
@@ -2077,9 +2092,27 @@ fn stage(target: &Path) -> io::Result<(PathBuf, fs::File)> {
 
 /// [`stage`], with the group given by `give_group`.
 fn stage_with(target: &Path, give_group: &GiveGroup) -> io::Result<(PathBuf, fs::File)> {
-    let replaced = match fs::OpenOptions::new().append(true).open(target) {
+    let mut asking = fs::OpenOptions::new();
+    asking.append(true);
+    // Opened without waiting: a target swapped for a pipe since it was
+    // checked is refused, not waited on with the lock held.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        asking.custom_flags(O_NONBLOCK);
+    }
+    let replaced = match asking.open(target) {
         // Opened only to ask; nothing is written through this handle.
-        Ok(existing) => Some(existing.metadata()?),
+        Ok(existing) => {
+            let metadata = existing.metadata()?;
+            if !metadata.is_file() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "not a regular file",
+                ));
+            }
+            Some(metadata)
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
         Err(error) => return Err(error),
     };
@@ -4984,5 +5017,35 @@ mod regular_files {
             .expect("mkfifo runs");
         assert!(made.success());
         assert_eq!(state.first_change(&DiskText), Some(file));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_a_destination_that_became_a_pipe_fails_without_waiting() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let pipe = dir.path().join("a.jsonl");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        // What the old content was, read for a rollback: refused at once.
+        let before = Disk.before(&pipe, &pipe).expect_err("a pipe is not read");
+        assert_eq!(before.kind(), io::ErrorKind::InvalidInput);
+        // Staging a replacement of it: refused at once, and nothing staged.
+        assert!(stage(&pipe).is_err());
+        let left: Vec<_> = fs::read_dir(dir.path())
+            .expect("listed")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        assert_eq!(left, vec![std::ffi::OsString::from("a.jsonl")]);
+        // Syncing a directory that became a pipe: refused at once too.
+        assert!(sync_directory(&pipe).is_err());
+        // A file not there yet is still created.
+        assert_eq!(
+            Disk.before(&dir.path().join("new.jsonl"), &dir.path().join("new.jsonl"))
+                .expect("read"),
+            None
+        );
     }
 }

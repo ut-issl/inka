@@ -330,8 +330,18 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
         false,
         &mut files,
     )?;
-    let named_files = manifest
-        .as_deref()
+    for file in named_files(manifest.as_deref()) {
+        if let Some(by_name) = bound(&bounds, project_dir, &file)? {
+            take(reader, &bounds, project_dir, &by_name, &mut files)?;
+        }
+    }
+    Ok(files)
+}
+
+/// The values and evidence files the manifest `bytes` names, as written in
+/// it; none when it does not read.
+fn named_files(bytes: Option<&[u8]>) -> Vec<PathBuf> {
+    bytes
         .and_then(|bytes| std::str::from_utf8(bytes).ok())
         .and_then(|text| crate::manifest::parse_manifest(text).ok())
         .map(|manifest| {
@@ -343,34 +353,78 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
                 .chain(evidence.into_iter().flatten())
                 .collect::<Vec<_>>()
         })
-        .unwrap_or_default();
-    for file in named_files {
-        let Some(resolved) = resolved(Path::new(&file)) else {
-            continue;
-        };
-        // The page resolves `..` by name; the disk resolves it after the
-        // links before it. A name that leads to another file on the disk
-        // than by name would hand the page a file the core does not read.
-        let by_name = project_dir.join(&resolved);
-        if let Placed::Inside(named) = bounds.place(&by_name)? {
-            let same = matches!(
-                bounds.place(&project_dir.join(&file))?,
-                Placed::Inside(on_disk) if on_disk == named
-            );
-            if !same {
-                return Err(SnapshotError::of(
-                    &project_dir.join(&file),
-                    format!(
-                        "does not lead on the disk to the file a page reads it as, {}: a link \
-                         comes before `..`; name the file without `..`",
-                        resolved.display()
-                    ),
-                ));
-            }
+        .unwrap_or_default()
+}
+
+/// The path a page reads the file the manifest names as `file` at, when it
+/// reads it at all: `None` for a name that leads outside the project.
+///
+/// # Errors
+///
+/// A name the page would read another file by than the core does on the
+/// disk fails: an absolute path to a file inside the project, which the
+/// page cannot name; and a name whose `..` follows a link, which the disk
+/// resolves after the link and the page by name.
+fn bound(
+    bounds: &Bounds,
+    project_dir: &Path,
+    file: &Path,
+) -> Result<Option<PathBuf>, SnapshotError> {
+    let written = file;
+    if written.is_absolute() {
+        if let Placed::Inside(_) = bounds.place(written)? {
+            return Err(SnapshotError::of(
+                written,
+                "is named by an absolute path, which a page cannot read the project's files by; \
+                 name the file relative to the project",
+            ));
         }
-        take(reader, &bounds, project_dir, &by_name, &mut files)?;
+        return Ok(None);
     }
-    Ok(files)
+    let Some(resolved) = resolved(written) else {
+        return Ok(None);
+    };
+    // The page resolves `..` by name; the disk resolves it after the links
+    // before it. A name that leads to another file on the disk than by name
+    // would hand the page a file the core does not read.
+    let by_name = project_dir.join(&resolved);
+    if let Placed::Inside(named) = bounds.place(&by_name)? {
+        let same = matches!(
+            bounds.place(&project_dir.join(file))?,
+            Placed::Inside(on_disk) if on_disk == named
+        );
+        if !same {
+            return Err(SnapshotError::of(
+                &project_dir.join(file),
+                format!(
+                    "does not lead on the disk to the file a page reads it as, {}: a link comes \
+                     before `..`; name the file without `..`",
+                    resolved.display()
+                ),
+            ));
+        }
+    }
+    Ok(Some(by_name))
+}
+
+/// Whether every file the manifest of the project names still leads on the
+/// disk where a page reads it: what a snapshot checked when the page read
+/// the project, checked again before a write made on that reading. The
+/// read state holds the bytes of each file, not the way a name with `..`
+/// leads to it; a link changed since could make the core read another file
+/// than the one the page computed with.
+///
+/// # Errors
+///
+/// Returns [`SnapshotError`] for a name that no longer leads where a page
+/// reads it, or a manifest or file that cannot be inspected.
+pub fn names_still_bound(project_dir: &Path) -> Result<(), SnapshotError> {
+    let bounds = Bounds::of(project_dir)?;
+    let manifest = crate::storage::read_regular(&project_dir.join("inka.toml"), true).ok();
+    for file in named_files(manifest.as_deref()) {
+        bound(&bounds, project_dir, &file)?;
+    }
+    Ok(())
 }
 
 /// Why a snapshot of the project could not be taken.

@@ -38,7 +38,9 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - The `inka serve` server reads and writes the working tree and signs with the key on the device, and nothing
   else: it computes no page and decides nothing about what may be recorded. A write request from the page
   carries the state of the files the page computed from, and the server checks that this state is unchanged
-  and writes, atomically; it compares bytes and computes no hash of a view (`spec.md`, Front ends).
+  and writes, atomically; to decide that, it compares bytes and computes no hash of a view (`spec.md`,
+  Front ends). Apart from deciding, the write route validates what it is sent: a stored view is held to the
+  hash its file name is, which the server computes from the view's content.
   Its routes for a page that computes:
   - `GET /api/files`: the files the core reads — `inka.toml`, the policy files beside it, the `*.inka` files
     under `argument/`, the values and evidence files the manifest names, and the records and stored views —
@@ -46,8 +48,13 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     directory listed. What a link takes outside the project or into `.git` is left out, a directory is
     entered once however many links lead to it, a name the manifest gives through `..` is read where it
     leads inside the project, and a file that is there and cannot be read, or is not a regular file, fails
-    the snapshot rather than leaving it short. A reading that cannot be told to the page whole, such as a
-    name that is not UTF-8, is marked so, and no write is made from it.
+    the snapshot rather than leaving it short. A name the manifest gives fails the snapshot too when the page
+    could not read the file the core reads by it: an absolute path to a file inside the project, which is to
+    be named relative to the project instead; and a name with `..` after a link, which the disk resolves
+    after the link and the page by name, so that the two lead to different files — name that file without
+    `..`. A write checks the names again, and is answered as a change when one no longer leads where it did.
+    A reading that cannot be told to the page whole, such as a name that is not UTF-8, is marked so, and no
+    write is made from it.
   - `GET /api/files/<path>`: one file inside the project, such as the image of a figure, and with
     `?sha256=<digest>` only while its bytes have that digest. Nothing outside the project's directory, once
     links are followed, and nothing in `.git` is served. A PNG, JPEG, GIF or WebP image, by its bytes, is

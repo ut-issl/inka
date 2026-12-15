@@ -57,7 +57,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use axum::extract::{Query, Request, State};
+use axum::extract::{DefaultBodyLimit, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{Html, IntoResponse, Response};
@@ -106,6 +106,13 @@ const SIGN_PATH: &str = "/api/sign";
 /// Path a page writes what a decision wrote to; routed only on a recording
 /// server.
 const WRITE_PATH: &str = "/api/write";
+
+/// The largest body the write route takes. An argument file that takes a
+/// defeater is sent whole, base64-encoded (4/3 of its size), with the JSON
+/// around it; axum's default of 2 MiB would refuse a file of about 1.5 MiB.
+/// 64 MiB takes an argument file of up to 48 MiB with room for the rest of
+/// the write; the core sets no size of its own on an argument file.
+const MAX_WRITE_BODY: usize = 64 * 1024 * 1024;
 
 /// The port a browser leaves out of `Host` and `Origin`.
 const DEFAULT_HTTP_PORT: u16 = 80;
@@ -543,7 +550,10 @@ fn routes(app: App, assets: Assets) -> Router {
             let api = api
                 .route(DECISIONS_PATH, post(decide))
                 .route(PREVIEW_PATH, post(preview))
-                .route(WRITE_PATH, post(files::write));
+                .route(
+                    WRITE_PATH,
+                    post(files::write).layer(DefaultBodyLimit::max(MAX_WRITE_BODY)),
+                );
             // Only a server that holds a key signs.
             let api = if recording.device.as_ref().is_some_and(Device::signs) {
                 api.route(SIGN_PATH, post(files::sign))
@@ -3137,6 +3147,96 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn each_kind_of_image_is_shown_with_its_own_type() {
+        // Arrange: the first bytes of each image type that is shown.
+        let images: [(&str, &[u8], &str); 4] = [
+            ("figure.png", PNG, "image/png"),
+            (
+                "figure.jpg",
+                &[0xff, 0xd8, 0xff, 0xe0, 0, 0x10],
+                "image/jpeg",
+            ),
+            ("figure.gif", b"GIF89a\x01\x00\x01\x00", "image/gif"),
+            ("figure.webp", b"RIFF\x04\x00\x00\x00WEBPVP8 ", "image/webp"),
+        ];
+        let dir = project();
+        for (name, bytes, _) in &images {
+            std::fs::write(dir.path().join("argument").join(name), bytes).expect("written");
+        }
+
+        for (name, _, expected) in &images {
+            // Act
+            let response = call(
+                read_only(dir.path(), Assets::None),
+                Method::GET,
+                &format!("/api/files/argument/{name}"),
+            )
+            .await;
+
+            // Assert
+            assert_eq!(response.status(), StatusCode::OK, "{name}");
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .expect("a type"),
+                expected,
+                "{name}"
+            );
+            assert!(
+                response
+                    .headers()
+                    .get(header::CONTENT_DISPOSITION)
+                    .expect("a disposition")
+                    .to_str()
+                    .expect("text")
+                    .starts_with("inline"),
+                "{name}"
+            );
+            assert_eq!(
+                response
+                    .headers()
+                    .get(header::CONTENT_SECURITY_POLICY)
+                    .expect("a policy"),
+                files::PROJECT_FILE_POLICY,
+                "{name}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_as_large_as_the_limit_reaches_the_route_and_a_larger_one_does_not() {
+        // A body of `len` bytes that is JSON but no write.
+        fn body(len: usize) -> String {
+            let pad = len - r#"{"pad":""}"#.len();
+            format!(r#"{{"pad":"{}"}}"#, "a".repeat(pad))
+        }
+        let dir = project();
+
+        let within = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&body(MAX_WRITE_BODY)),
+        )
+        .await;
+        let beyond = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&body(MAX_WRITE_BODY + 1)),
+        )
+        .await;
+
+        // Read whole, it is refused as no write, not for its size.
+        assert_ne!(within.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_ne!(within.status(), StatusCode::FORBIDDEN);
+        assert_eq!(beyond.status(), StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    #[tokio::test]
     async fn a_file_of_the_project_is_read_and_nothing_outside_it_or_in_git() {
         // Arrange
         let dir = project();
@@ -3643,6 +3743,75 @@ mod tests {
             );
         }
         assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_view_stored_after_the_page_read_the_project_is_a_change() {
+        // Arrange: the page read no stored view; the same view is stored
+        // after it read the project, by another writer.
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        let (view_name, view) = decided
+            .writes
+            .iter()
+            .find(|(name, _)| name.starts_with("records/views/"))
+            .map(|(name, content)| (name.clone(), content.clone()))
+            .expect("the decision stores its view");
+        let stored = dir.path().join(&view_name);
+        std::fs::create_dir_all(stored.parent().expect("a directory")).expect("made");
+        std::fs::write(&stored, &view).expect("written");
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert: nothing written; the page reads the project again.
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(!dir.path().join("records/iwata.jsonl").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_values_file_a_link_takes_elsewhere_after_the_page_read_is_a_change() {
+        // Arrange: the manifest names its values through a plain directory.
+        let dir = project();
+        std::fs::write(dir.path().join("values.toml"), "v = \"root\"\n").expect("written");
+        std::fs::create_dir_all(dir.path().join("nested/deeper")).expect("made");
+        std::fs::write(dir.path().join("nested/values.toml"), "v = \"nested\"\n").expect("written");
+        std::fs::create_dir(dir.path().join("alias")).expect("made");
+        let manifest = std::fs::read_to_string(dir.path().join("inka.toml")).expect("read");
+        std::fs::write(
+            dir.path().join("inka.toml"),
+            manifest.replace("files = []", "files = [\"alias/../values.toml\"]"),
+        )
+        .expect("written");
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        // The directory becomes a link: the core now reads the other values.
+        std::fs::remove_dir(dir.path().join("alias")).expect("removed");
+        std::os::unix::fs::symlink(dir.path().join("nested/deeper"), dir.path().join("alias"))
+            .expect("a link");
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(!dir.path().join("records/iwata.jsonl").exists());
     }
 
     #[tokio::test]

@@ -359,11 +359,18 @@ pub fn adds_one_defeater<S: BuildHasher>(
         .as_ref()
         .map(|deadline| deadline.deadline.until.value.as_str());
     // The description as it was typed: the content of the fence without its
-    // indent, its bytes kept as they are; and, for a fence whose text the
-    // formatter laid out differently, the description as the core reads it.
-    // The change is the one written only if one of them writes it exactly.
+    // indent, its bytes kept as they are; the content exactly as written,
+    // for a fence the formatter kept as it was because re-indenting it would
+    // change the contract (a value of several lines interpolated); and, for
+    // a fence whose text the formatter laid out differently, the
+    // description as the core reads it. The change is the one written only
+    // if one of them writes it exactly.
     let raw = &defeater.common.description.raw;
-    let candidates = [dedented(raw), crate::normalize::description(raw)];
+    let candidates = [
+        dedented(raw),
+        verbatim(raw),
+        crate::normalize::description(raw),
+    ];
     let writes_it = |description: &String| {
         let written = NewDefeater {
             id,
@@ -387,7 +394,9 @@ pub fn adds_one_defeater<S: BuildHasher>(
 /// the fence's own; everything else is kept as it is — no composition of
 /// Unicode, no blank line taken away.
 fn dedented(raw: &str) -> String {
-    let unified = raw.replace("\r\n", "\n");
+    // Every line break the lexer takes for one — LF, CRLF, a lone CR — is
+    // one here too.
+    let unified = raw.replace("\r\n", "\n").replace('\r', "\n");
     let body = match unified.strip_suffix('\n') {
         Some(body) => body,
         None => unified
@@ -413,6 +422,16 @@ fn dedented(raw: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n")
+}
+
+/// The content of a fence, `raw`, exactly as written but for the line
+/// ending of its last line, which is the fence's own.
+fn verbatim(raw: &str) -> String {
+    raw.strip_suffix("\r\n")
+        .or_else(|| raw.strip_suffix('\n'))
+        .or_else(|| raw.strip_suffix('\r'))
+        .unwrap_or(raw)
+        .to_owned()
 }
 
 /// `text` with `new` written as a `fiat` block directly after the block

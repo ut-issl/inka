@@ -443,6 +443,14 @@ fn written(
             WireStateError::Unrepresentable(_) => failure.to_string(),
             _ => format!("not the state of a reading: {failure}"),
         })?;
+    // The state holds the bytes of the files the manifest names, not the way
+    // a name with `..` leads to one: a link changed since the page read the
+    // project could have the core read another file than the page did.
+    if let Err(failure) = inka_core::files::names_still_bound(project_dir) {
+        return Ok(WriteOutcome::Changed {
+            message: format!("{failure}; nothing was written"),
+        });
+    }
     let format = Format::V2;
     let store = records::store_dir(project_dir, format);
     let own = format!(
@@ -724,11 +732,21 @@ fn allowed(
         records::check_view_file(path, content)
             .map_err(|failure| format!("`{name}`: {failure}"))?;
         // A view is stored under the hash of its content: one that is there
-        // and is the view its name says is the same view, and is kept.
-        return Ok(match now_holding(state, path, name)? {
-            Some(existing) if records::check_view_file(path, &existing).is_ok() => Allowed::Kept,
-            _ => Allowed::Write,
-        });
+        // and is the view its name says is the same view, and is kept, when
+        // the page read it so. One the page did not see — a name missing
+        // from the listing it read — came after the page read the project:
+        // keeping it would let the record go out on a view the locked check
+        // never holds, so the page reads the project again.
+        return match now_holding(state, path, name)? {
+            Some(existing) if records::check_view_file(path, &existing).is_ok() => {
+                if state.observed(path) && state.still_holds(path, Some(&existing)) {
+                    Ok(Allowed::Kept)
+                } else {
+                    Err(Disallowed::Changed)
+                }
+            }
+            _ => Ok(Allowed::Write),
+        };
     }
     if one_below("argument/", "inka") {
         let after = std::str::from_utf8(content).map_err(|_| format!("`{name}` is not UTF-8"))?;

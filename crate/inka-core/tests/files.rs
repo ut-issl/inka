@@ -1179,3 +1179,77 @@ fn a_named_file_a_link_takes_elsewhere_before_dot_dot_fails_the_snapshot() {
     let snapshot = files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("reads");
     assert!(snapshot.contains_key("values.toml"));
 }
+
+#[test]
+fn a_named_file_inside_the_project_by_an_absolute_path_fails_the_snapshot() {
+    let dir = copy_of("aocs");
+    let manifest = fs::read_to_string(dir.path().join("inka.toml")).expect("read");
+    let absolute = dir.path().join("values.toml");
+    fs::write(
+        dir.path().join("inka.toml"),
+        manifest.replace(
+            "files = [\"values.toml\"]",
+            &format!("files = [{}]", toml_string(&absolute.display().to_string())),
+        ),
+    )
+    .expect("written");
+
+    let failure = files::snapshot(&WorkingTree::new(dir.path()), dir.path())
+        .expect_err("the page cannot name a file by an absolute path");
+
+    assert!(
+        failure.message.contains("relative to the project"),
+        "{failure}"
+    );
+
+    // One outside the project is left out, as before.
+    let outside = tempfile::tempdir().expect("a directory");
+    fs::write(outside.path().join("values.toml"), "x = \"1\"\n").expect("written");
+    fs::write(
+        dir.path().join("inka.toml"),
+        manifest.replace(
+            "files = [\"values.toml\"]",
+            &format!(
+                "files = [{}]",
+                toml_string(&outside.path().join("values.toml").display().to_string())
+            ),
+        ),
+    )
+    .expect("written");
+    let snapshot = files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("reads");
+    assert!(!snapshot.keys().any(|name| name.ends_with("values.toml")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_name_a_link_takes_elsewhere_after_the_snapshot_is_no_longer_bound() {
+    use std::os::unix::fs::symlink;
+
+    let dir = copy_of("aocs");
+    fs::create_dir_all(dir.path().join("nested/deeper")).expect("made");
+    fs::write(dir.path().join("nested/values.toml"), "other = \"x\"\n").expect("written");
+    fs::create_dir(dir.path().join("alias")).expect("made");
+    let manifest = fs::read_to_string(dir.path().join("inka.toml")).expect("read");
+    fs::write(
+        dir.path().join("inka.toml"),
+        manifest.replace(
+            "files = [\"values.toml\"]",
+            "files = [\"alias/../values.toml\"]",
+        ),
+    )
+    .expect("written");
+    files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("reads");
+    assert!(files::names_still_bound(dir.path()).is_ok());
+
+    // The directory becomes a link to a deeper one: `..` now leads to
+    // another values file on the disk than the page read.
+    fs::remove_dir(dir.path().join("alias")).expect("removed");
+    symlink(dir.path().join("nested/deeper"), dir.path().join("alias")).expect("a link");
+
+    assert!(files::names_still_bound(dir.path()).is_err());
+}
+
+/// `text` as a TOML basic string.
+fn toml_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
