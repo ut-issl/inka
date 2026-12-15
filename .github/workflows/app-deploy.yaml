@@ -95,8 +95,9 @@ jobs:
             mkdir -p "${dir}"
             if ! gh release download "${tag}" --repo "${REPOSITORY}" --dir "${dir}" \
                 --pattern 'inka-core-*.tar.gz' --pattern SHA256SUMS 2> "${dir}/error"; then
-              # A release made before the core was a release asset has none.
-              grep -q 'no assets match' "${dir}/error" && continue
+              # A release made before the core was a release asset has none, and
+              # one may have no assets at all.
+              grep -q -e 'no assets match' -e 'no assets to download' "${dir}/error" && continue
               cat "${dir}/error" >&2
               exit 1
             fi
