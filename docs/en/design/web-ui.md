@@ -499,6 +499,12 @@ with GitHub.
   the branch, and reads the files again only when it has moved. A branch or repository the account cannot read,
   or that is not there, a directory without `inka.toml`, a tree too large for GitHub to list at once, and GitHub's
   limit on requests are each said as such, in place of the page.
+- **The record lines checked against the parent commits.** Each new tip is checked as `inka eval` checks a checkout
+  (`cli.md`, Records against the history): the record lines and stored views each parent commit of the tip holds
+  must be in the tip, and what the tip holds must be in what the page computes with. The core makes the check, on
+  the store of records of the tip and of each parent read from GitHub; a blob read once is not read again. What is
+  missing is said above the page in the words of `inka eval`, and the page is shown all the same, as `inka serve`
+  shows a working tree whatever its history holds. A parent that cannot be read is said too.
 - **Read-only until recording comes.** Until sending (below) is built, the application opened directly records
   nothing, logged in or not: the session of the page is one that does not record.
 - **Held until sent.** Judgements made and defeaters written are held in the browser until they are sent, as
