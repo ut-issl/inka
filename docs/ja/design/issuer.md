@@ -35,6 +35,8 @@
 | `POST /stop` | `{"row"}`: 鍵を止めた公開ログの行 ([鍵を止める](#鍵を止める))。 |
 | `POST /google/device` | Google のデバイスフローの開始を、そのまま返す ([Google でのログイン](#google-でのログイン))。 |
 | `POST /google/token` | 利用者がコードを入力し終えたら `{"access_token"}` ([Google でのログイン](#google-でのログイン))。 |
+| `POST /github/web/token` | リダイレクトのコードと引き換えの、レビュー用アプリのトークン ([ブラウザからのログイン](#ブラウザからのログイン))。 |
+| `POST /github/web/refresh` | リフレッシュトークンと引き換えの、レビュー用アプリの新しいトークン ([ブラウザからのログイン](#ブラウザからのログイン))。 |
 | `GET /log?after=<seq>&limit=<n>` | `{"rows", "next_after"}`: `after` より後の行を順に `limit` 行まで。 |
 | `GET /log/certificate/<hash>` | そのハッシュの証明書の行。なければ 404。 |
 | `GET /log/key/<fingerprint>` | `{"rows"}`: そのフィンガープリントの鍵の行を順に。 |
@@ -115,6 +117,11 @@
 - Google でのログインは、`login` に `{"provider": "google", "access_token": "<POST /google/token から>"}` を
   入れる。`POST /certificate`、`POST /keys`、`POST /stop` のどれでも同じである。そのとき手順 6 から 8 は
   [Google でのログイン](#google-でのログイン) のとおりで、ほかの手順は同じである。
+- ブラウザで直接開くアプリからのログインは、`login` に
+  `{"provider": "github-web", "access_token": "<レビュー用アプリのアクセストークン>"}` を入れる。
+  `POST /certificate`、`POST /keys`、`POST /stop` のどれでも同じである。そのとき手順 6 は、ログイン用アプリでは
+  なくレビュー用アプリの client id とシークレットでトークンを確かめる。ほかの手順は同じで、証明書の key id は
+  `inka auth` と同じく `github:<アカウント番号>` になる ([ブラウザからのログイン](#ブラウザからのログイン))。
 
 ## Google でのログイン
 
@@ -154,6 +161,45 @@ Google でのログインの証明書は、メールアドレスをプリンシ�
 `wrangler.toml` の `GOOGLE_CLIENT_ID` が空か、シークレット `GOOGLE_CLIENT_SECRET` がないあいだ ([準備](#準備) の
 手順 9)、`POST /google/device`、`POST /google/token` と、Google でのログインを使うすべてのリクエストは
 503 `unavailable` を返し、ほかは何も変わらない。読めない client id やシークレットも同じに扱う。
+
+## ブラウザからのログイン
+
+ブラウザで直接開くアプリ (リリース 6、#448) は、ログインした人の名前で、GitHub の API を通してプロジェクトの
+リポジトリを読み書きする。そのため、それができるアプリでログインする。`inka auth` のログイン用アプリとは別の
+2 つ目の GitHub App、inka の *レビュー用アプリ* である。レビュー用アプリの権限は Contents (読み書き)、
+Pull requests (読み書き)、Metadata (読み取り) で、プロジェクトの持ち主がプロジェクトのリポジトリに一度
+インストールする。ログイン用アプリは権限を持たないままなので、`inka auth` のトークンは今も何も読み書きできない。
+
+アプリは PKCE つきのリダイレクトでログインし、コードはレビュー用アプリの client secret を持つ発行者を通して
+引き換える。
+
+1. アプリはコード検証子を作り、レビュー用アプリの client id、リダイレクト先 `<APP_ORIGIN>/auth/callback`、
+   検証子の S256 のチャレンジ、state をつけて、利用者を GitHub の `https://github.com/login/oauth/authorize` に
+   送る。検証子と state はそのタブに持つ。
+2. GitHub はコードと state をつけてリダイレクトで戻す。アプリは state を確かめ、`POST /github/web/token` を
+   `{"code", "code_verifier"}` で呼ぶ (最大 16 KiB)。発行者は GitHub の
+   `https://github.com/login/oauth/access_token` に、client id、client secret、コード、検証子、リダイレクト先を
+   送って尋ねる。リダイレクト先は発行者が `APP_ORIGIN` から作り、ページからは受け取らない。応答は
+   `{"access_token", "expires_in", "refresh_token", "refresh_token_expires_in"}` で、GitHub がコードを受け
+   付けなければ 401 `login_refused`、ほかの応答なら 502 `provider` を返す。ユーザーのトークンが期限切れにならない
+   設定のアプリはリフレッシュトークンを返さないので、設定の誤りとみなす (502)。
+3. アクセストークンが切れる前 (8 時間)、アプリは `POST /github/web/refresh` を `{"refresh_token"}` で呼び、
+   発行者は同じエンドポイントに grant `refresh_token` で尋ねる。GitHub はそのたびに新しいリフレッシュトークンを
+   返し、古いものは使えなくなる。
+
+発行者はトークンを保存せず、記録もせず、尋ねたページのほかには渡さない。アプリはそれをブラウザに持つ
+(`web-ui.md`)。
+
+ページが発行者を呼べるのは、`wrangler.toml` の変数 `APP_ORIGIN` のオリジンからだけである。`Origin` がその
+オリジンにちょうど等しいリクエストへの応答には、そのオリジンの `Access-Control-Allow-Origin` と `Vary: Origin`
+をつける。そこからのプリフライト (`OPTIONS`) には、メソッド `GET, POST` とヘッダー `Content-Type` をつけて 204 で
+答える。ほかのオリジンのページにはどちらのヘッダーもつけないので、そのブラウザは応答を読ませない。資格情報は
+何も送らない。発行者は Cookie を使わず、ログインは本文で送る。
+
+`wrangler.toml` の `GITHUB_WEB_CLIENT_ID` が空か、シークレット `GITHUB_WEB_CLIENT_SECRET` か変数 `APP_ORIGIN`
+がないか読めないあいだ ([準備](#準備) の手順 10)、`POST /github/web/token`、`POST /github/web/refresh` と、
+`github-web` のログインを使うすべてのリクエストは 503 `unavailable` を返し、ほかは何も変わらない。
+`APP_ORIGIN` は `https://` とホスト名だけで、その後に何もつけない。
 
 ## 証明書
 
@@ -300,7 +346,7 @@ inka は `logged-in` 拡張があってもなくても証明書を検証する�
 | 対象 | 上限 |
 | --- | --- |
 | チャレンジ | 5 分以内に 1 回だけ使える |
-| `POST /certificate`、`POST /renew`、`POST /keys`、`POST /stop`、`POST /google/token` の本文 | 16 KiB |
+| `POST /challenge` と `POST /google/device` のほかの `POST` の本文 | 16 KiB |
 | 表示名 | 制御文字を含まない 1 から 100 文字 |
 | `GET /log` | 既定 100 行、最大 500 行 |
 | `GET /log/key/` | 最大 1000 行 |
@@ -311,10 +357,11 @@ inka は `logged-in` 拡張があってもなくても証明書を検証する�
 | `POST /keys`、`POST /stop` | それぞれ 1 アドレスにつき 1 分に 10 回 |
 | `POST /google/device` | 1 アドレスにつき 1 分に 20 回 |
 | `POST /google/token` | 1 アドレスにつき 1 分に 120 回。1 つのログインは 5 秒以上おきに問い合わせる |
+| `POST /github/web/token`、`POST /github/web/refresh` | 合わせて 1 アドレスにつき 1 分に 20 回 |
 | 証明書の更新 | `logged-in` の日の始まりから 90 日経たないうち |
 
 レート制限は `wrangler.toml` の Workers Rate Limiting のバインディング `CHALLENGE_LIMIT`、`CERTIFICATE_LIMIT`、
-`RENEWAL_LIMIT`、`KEYS_LIMIT`、`STOP_LIMIT`、`GOOGLE_DEVICE_LIMIT`、`GOOGLE_TOKEN_LIMIT` で、
+`RENEWAL_LIMIT`、`KEYS_LIMIT`、`STOP_LIMIT`、`GOOGLE_DEVICE_LIMIT`、`GOOGLE_TOKEN_LIMIT`、`GITHUB_WEB_LIMIT` で、
 接続元アドレスごとに 60 秒の間の回数を数える。1 つのアドレスの後ろにいる 1 部屋の人が一斉にログインしても足りる
 大きさにしてある。上限を超えたリクエストは `Retry-After: 60` 付きの 429 `rate_limited` になり、何も変えない。
 チャレンジは保存も使用もされず、提供者にも尋ねない。レート制限そのものが失敗したときはリクエストを通す。
@@ -502,3 +549,16 @@ inka をリリースできるメンテナが、次の順で 1 度だけ行う。
    5. プルリクエストをマージしたら `issuer-deploy.yaml` を実行し、続けて `issuer-keys.yaml` を
       `google-client-secret` で実行して、もう要らない環境のシークレット `INKA_GOOGLE_CLIENT_SECRET` を消す。
    6. `inka auth --provider google` でログインし、その証明書で署名したレコードが検証できることを確かめる。
+10. **ブラウザからのログイン。** ほかより後でよい。それまでブラウザからのログインは、準備されていないとして
+    断られる。
+    1. organization inka-project の設定の Developer settings → GitHub Apps で、レビュー用アプリを作る (inka の
+       ものは *inka-review*)。ホームページ `https://inka-project.org`、コールバック URL
+       `https://app.inka-project.org/auth/callback`、*Expire user authorization tokens* は有効、*Request user
+       authorization (OAuth) during installation* は無効、Webhook なし。リポジトリの権限は Contents の読み書き、
+       Pull requests の読み書き、Metadata の読み取りだけにする。どのプロジェクトもインストールできるよう、公開に
+       する。
+    2. その client id をプルリクエストで `issuer/wrangler.toml` の `GITHUB_WEB_CLIENT_ID` に入れる。公開してよい。
+       client secret を作り、環境 `issuer` のシークレット `INKA_GITHUB_WEB_CLIENT_SECRET` に入れる。
+    3. プルリクエストをマージしたら `issuer-deploy.yaml` を実行し、続けて `issuer-keys.yaml` を
+       `github-web-client-secret` で実行して、もう要らない環境のシークレット `INKA_GITHUB_WEB_CLIENT_SECRET` を
+       消す。
