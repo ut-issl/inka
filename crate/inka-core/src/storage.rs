@@ -1134,9 +1134,10 @@ impl ReadState {
             .skip(1)
             .any(|dir| match self.directories.get(dir) {
                 Some(Seen::Absent) => true,
-                Some(Seen::Present(entries)) => {
-                    entry_towards(dir, path).is_some_and(|towards| !entries.contains(&towards))
-                }
+                // By name, whatever the entry was: a name listed as a pipe
+                // or as anything else is there, and the file is not absent.
+                Some(Seen::Present(entries)) => entry_towards(dir, path)
+                    .is_some_and(|towards| !entries.iter().any(|entry| entry.path == towards.path)),
                 None => false,
             })
     }
@@ -1158,6 +1159,65 @@ fn entry_towards(dir: &Path, path: &Path) -> Option<Entry> {
     })
 }
 
+/// The bytes of the regular file at `path`, read from the file opened
+/// there: a pipe or a device is opened without waiting for a writer, and is
+/// refused as what it is, never read; a directory is refused as one. With
+/// `follow_last` false, a link at the last name is refused too.
+///
+/// # Errors
+///
+/// Returns the failure to open or read the file, an
+/// [`io::ErrorKind::IsADirectory`] error for a directory, and an
+/// [`io::ErrorKind::InvalidInput`] error for anything else that is not a
+/// regular file.
+pub fn read_regular(path: &Path, follow_last: bool) -> io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let nofollow = if follow_last { 0 } else { O_NOFOLLOW };
+        options.custom_flags(O_NONBLOCK | nofollow);
+    }
+    #[cfg(not(unix))]
+    let _ = follow_last;
+    let mut file = options.open(path)?;
+    let metadata = file.metadata()?;
+    if metadata.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::IsADirectory,
+            "Is a directory",
+        ));
+    }
+    if !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// `O_NONBLOCK`, which the standard library does not name: opening a pipe
+/// for reading with it returns at once, whether or not a writer is there.
+#[cfg(unix)]
+const O_NONBLOCK: i32 = if cfg!(any(target_os = "linux", target_os = "android")) {
+    0o4000
+} else {
+    0x0004
+};
+
+/// `O_NOFOLLOW`, which the standard library does not name either.
+#[cfg(unix)]
+const O_NOFOLLOW: i32 = if cfg!(any(target_os = "linux", target_os = "android")) {
+    0o400_000
+} else {
+    0x0100
+};
+
 /// The working tree, read as it is and never written: what
 /// [`crate::project::load_project`] and the other read-only operations read
 /// through.
@@ -1166,7 +1226,7 @@ pub struct DiskText;
 
 impl ReadText for DiskText {
     fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
-        fs::read(path)
+        read_regular(path, true)
     }
 
     fn list(&self, dir: &Path) -> io::Result<Vec<Entry>> {
@@ -4868,5 +4928,61 @@ mod tests {
             Err(RangeError::Unread(Unread::NotKept))
         );
         assert_eq!(given, []);
+    }
+}
+
+#[cfg(test)]
+mod regular_files {
+    use super::*;
+
+    #[test]
+    fn a_listed_name_of_any_kind_is_not_an_absent_file() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let views = dir.path().join("views");
+        fs::create_dir(&views).expect("the directory is created");
+        fs::create_dir(views.join("a.json")).expect("the directory is created");
+        let tree = WorkingTree::new(dir.path());
+        // The listing holds `a.json`, as a directory: a file of that name is
+        // not absent there, so a write of it is not covered by the listing.
+        tree.list(&views).expect("listed");
+        let state = tree.state();
+        assert!(!state.covers(&views.join("a.json")));
+        assert!(state.covers(&views.join("b.json")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pipe_is_refused_without_waiting_for_a_writer() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let pipe = dir.path().join("pipe.jsonl");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        let failure = read_regular(&pipe, true).expect_err("a pipe is not read");
+        assert_eq!(failure.kind(), io::ErrorKind::InvalidInput);
+        assert!(DiskText.read(&pipe).is_err());
+        let file = dir.path().join("file.jsonl");
+        fs::write(&file, "{}\n").expect("written");
+        assert_eq!(read_regular(&file, true).expect("read"), b"{}\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_read_that_became_a_pipe_has_changed() {
+        let dir = tempfile::tempdir().expect("a temporary directory");
+        let file = dir.path().join("a.inka");
+        fs::write(&file, "a").expect("written");
+        let tree = WorkingTree::new(dir.path());
+        tree.read(&file).expect("read");
+        let state = tree.state();
+        fs::remove_file(&file).expect("removed");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&file)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+        assert_eq!(state.first_change(&DiskText), Some(file));
     }
 }

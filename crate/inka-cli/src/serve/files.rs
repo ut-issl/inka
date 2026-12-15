@@ -39,11 +39,14 @@ use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use inka_core::identity::{Issuers, UNSIGNED_SIG};
 use inka_core::manifest::Format;
-use inka_core::record::v2::{Frontend, Record};
+use inka_core::record::v2::{Frontend, Label, Record};
+use inka_core::recording::RAISED_IN_REVIEW;
 use inka_core::records;
 use inka_core::storage::{
     FileWrite, ReadState, Storage, WireState, WireStateError, WorkingTree, WriteError, path_under,
+    read_regular,
 };
+use inka_core::view::Mode;
 use inka_core::wire;
 use serde::{Deserialize, Serialize};
 use ssh_key::encoding::base64::{Base64, Encoding};
@@ -231,37 +234,10 @@ fn inside_project(project_dir: &Path, target: &Path) -> io::Result<PathBuf> {
 /// The bytes of the regular file at `real`, read from the file opened
 /// there: what is checked is the file opened, and the bytes are read from
 /// it, so a change of what the path names between the two reads nothing
-/// else. The last name is not followed when it is a link.
+/// else. The last name is not followed when it is a link, and a pipe is
+/// opened without waiting for a writer and refused (`read_regular`).
 fn read_opened(real: &Path) -> io::Result<Vec<u8>> {
-    use std::io::Read as _;
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc_o_nofollow());
-    }
-    let mut file = options.open(real)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(io::ErrorKind::NotFound.into());
-    }
-    let mut bytes = Vec::new();
-    file.read_to_end(&mut bytes)?;
-    Ok(bytes)
-}
-
-/// `O_NOFOLLOW`, which the standard library does not name.
-#[cfg(unix)]
-const fn libc_o_nofollow() -> i32 {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    {
-        0o400_000
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
-    {
-        0x100
-    }
+    read_regular(real, false)
 }
 
 /// The SHA-256 of `bytes` in lowercase hexadecimal.
@@ -476,6 +452,8 @@ fn written(
     );
     let now = now_seconds();
     let mut writes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    // The defeaters the argument files gain: each comes with its hold.
+    let mut raised: Vec<(String, String)> = Vec::new();
     if !request.append.is_empty() {
         let path = path_under(project_dir, &own).map_err(|failure| failure.to_string())?;
         match appended(recording, &state, &path, &own, &request.append, now) {
@@ -499,14 +477,34 @@ fn written(
         let content =
             Base64::decode_vec(encoded).map_err(|_| format!("`{name}` is not in base64"))?;
         match allowed(project_dir, &state, &path, name, &content) {
-            Ok(()) => {}
+            Ok(Allowed::Write) => writes.push((path, content)),
+            // A view that is stored already is kept as it is.
+            Ok(Allowed::Kept) => {}
+            Ok(Allowed::Raises(id)) => {
+                raised.push((name.clone(), id));
+                writes.push((path, content));
+            }
             Err(Disallowed::Changed) => return Ok(changed(name)),
             Err(Disallowed::Refused(message)) => return Err(message),
         }
-        writes.push((path, content));
+    }
+    for (name, id) in &raised {
+        if !holds_raised(&request.append, id) {
+            return Err(format!(
+                "`{name}` gains the defeater `{id}`, which is written with the reviewer's hold \
+                 on it, `{RAISED_IN_REVIEW}`, in the same write; the write carries none"
+            ));
+        }
     }
     for (path, _) in &writes {
-        writable(project_dir, path)?;
+        if let Err(message) = writable(project_dir, path) {
+            // A file the page read that is no longer what it read changed:
+            // the page reads the project again, as for any other change.
+            if state.observed(path) && changed_since(&state, path) {
+                return Ok(changed(&path.display().to_string()));
+            }
+            return Err(message);
+        }
     }
     let files: Vec<FileWrite<'_>> = writes
         .iter()
@@ -521,6 +519,37 @@ fn written(
             message: failure.to_string(),
         },
     })
+}
+
+/// Whether one of the records `lines` appends is the reviewer's hold on the
+/// defeater `id` that a raise writes with it: a hold on a `fiat` of that id,
+/// in the namespace of the node it argues against, with the comment
+/// [`RAISED_IN_REVIEW`].
+fn holds_raised(lines: &[String], id: &str) -> bool {
+    lines
+        .iter()
+        .filter_map(|line| Record::from_line(line).ok())
+        .any(|record| {
+            let target = record.target();
+            record.label() == Label::Hold
+                && record.comment() == Some(RAISED_IN_REVIEW)
+                && target.kind() == Mode::Fiat
+                && (target.id() == id
+                    || target
+                        .id()
+                        .rsplit_once("::")
+                        .is_some_and(|(_, last)| last == id))
+        })
+}
+
+/// Whether the file at `path`, which `state` saw, no longer reads as it saw
+/// it: other bytes, gone, or no longer a regular file.
+fn changed_since(state: &ReadState, path: &Path) -> bool {
+    match read_regular(path, true) {
+        Ok(bytes) => !state.still_holds(path, Some(&bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => !state.still_holds(path, None),
+        Err(_) => true,
+    }
 }
 
 fn changed(name: &str) -> WriteOutcome {
@@ -585,9 +614,10 @@ impl From<String> for Disallowed {
 
 /// What the file at `path` reads now, or `None` when it is not there. A
 /// file the state saw that can no longer be read — replaced by a
-/// directory, say — changed since the page read it.
+/// directory or a pipe, say — changed since the page read it. A pipe is
+/// not waited on: it is opened without blocking and refused.
 fn now_holding(state: &ReadState, path: &Path, name: &str) -> Result<Option<Vec<u8>>, Disallowed> {
-    match std::fs::read(path) {
+    match read_regular(path, true) {
         Ok(bytes) => Ok(Some(bytes)),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(_) if state.observed(path) => Err(Disallowed::Changed),
@@ -614,8 +644,10 @@ fn appended(
     }
     let before = now_holding(state, path, name)?;
     // What is appended to is what the file holds now, which is what the
-    // page read unless it changed since.
-    if !state.still_holds(path, before.as_deref()) {
+    // page read unless it changed since. A file the page saw only as a name
+    // missing from a listing is appended to only while it is still missing:
+    // its bytes, whatever made them, are none the page saw.
+    if !state.still_holds(path, before.as_deref()) || (!state.observed(path) && before.is_some()) {
         return Err(Disallowed::Changed);
     }
     for line in lines {
@@ -658,16 +690,26 @@ fn appended(
     Ok(content)
 }
 
+/// What a page may do with a file it asks to write.
+enum Allowed {
+    /// Write it.
+    Write,
+    /// Leave it: a stored view that is there already, valid.
+    Kept,
+    /// Write it: an argument file that gains the defeater of this id.
+    Raises(String),
+}
+
 /// Whether a page may write `content` at `path` (`name` relative to the
-/// project): a stored view, or an argument file with one defeater written
-/// into it.
+/// project): a stored view, held to the hash its name is; or an argument
+/// file with one defeater written into it.
 fn allowed(
     project_dir: &Path,
     state: &ReadState,
     path: &Path,
     name: &str,
     content: &[u8],
-) -> Result<(), Disallowed> {
+) -> Result<Allowed, Disallowed> {
     let store = records::store_name(Format::V2);
     let views = format!("{store}/{}/", records::VIEWS_DIR);
     let one_below = |prefix: &str, extension: &str| {
@@ -679,13 +721,22 @@ fn allowed(
         })
     };
     if one_below(&views, "json") && !name[views.len()..].contains('/') {
-        serde_json::from_slice::<serde_json::Value>(content)
-            .map_err(|_| format!("the stored view `{name}` is not JSON"))?;
-        return Ok(());
+        records::check_view_file(path, content)
+            .map_err(|failure| format!("`{name}`: {failure}"))?;
+        // A view is stored under the hash of its content: one that is there
+        // and is the view its name says is the same view, and is kept.
+        return Ok(match now_holding(state, path, name)? {
+            Some(existing) if records::check_view_file(path, &existing).is_ok() => Allowed::Kept,
+            _ => Allowed::Write,
+        });
     }
     if one_below("argument/", "inka") {
         let after = std::str::from_utf8(content).map_err(|_| format!("`{name}` is not UTF-8"))?;
         let Some(before) = now_holding(state, path, name)? else {
+            // Gone since the page read it: the project changed.
+            if state.observed(path) {
+                return Err(Disallowed::Changed);
+            }
             return Err(format!(
                 "`{name}` is not there: a defeater is written into a file of the argument"
             )
@@ -698,9 +749,9 @@ fn allowed(
         let values = values_of(project_dir)?;
         let mut sources = inka_core::source::SourceMap::new();
         let file_id = sources.add_file(path.to_path_buf(), before.to_owned());
-        inka_core::format::adds_one_defeater(file_id, before, after, &values)
+        let id = inka_core::format::adds_one_defeater(file_id, before, after, &values)
             .map_err(|why| format!("`{name}`: {why}"))?;
-        return Ok(());
+        return Ok(Allowed::Raises(id));
     }
     Err(format!(
         "a page writes the records of its reviewer, stored views and argument files; not `{name}`"
@@ -711,8 +762,10 @@ fn allowed(
 /// The project's values, which decide how the description of a defeater is
 /// laid out.
 fn values_of(project_dir: &Path) -> Result<std::collections::HashMap<String, String>, String> {
-    let manifest = std::fs::read_to_string(project_dir.join("inka.toml"))
+    // Read as every file of the project is: a pipe is not waited on.
+    let manifest = read_regular(&project_dir.join("inka.toml"), true)
         .map_err(|failure| format!("inka.toml cannot be read: {failure}"))?;
+    let manifest = String::from_utf8(manifest).map_err(|_| "inka.toml is not UTF-8".to_owned())?;
     let manifest = inka_core::manifest::parse_manifest(&manifest)
         .map_err(|failure| format!("inka.toml does not read: {failure}"))?;
     inka_core::values::load_values(

@@ -296,7 +296,9 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
     // The manifest is read once: what it names is what the page gets with it.
     let manifest = take(reader, &bounds, project_dir, &manifest_path, &mut files)?;
     for entry in listed(reader, project_dir)? {
-        if entry.kind == EntryKind::File
+        // A name that is there and is no regular file — a pipe — is taken
+        // too, and fails the snapshot; one that leads nowhere is left out.
+        if matches!(entry.kind, EntryKind::File | EntryKind::Other)
             && entry
                 .path
                 .extension()
@@ -305,8 +307,9 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
             take(reader, &bounds, project_dir, &entry.path, &mut files)?;
         }
     }
-    let mut visited = std::collections::HashSet::new();
-    let mut walk = |dir: &Path, extension: &str, deep: bool, files: &mut Files| {
+    // Each scan keeps its own directories entered: one scan entering a
+    // directory looking for one kind of file says nothing of another's.
+    let walk = |dir: &Path, extension: &str, deep: bool, files: &mut Files| {
         walk(
             reader,
             &bounds,
@@ -314,7 +317,7 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
             dir,
             extension,
             deep,
-            &mut visited,
+            &mut std::collections::HashSet::new(),
             files,
         )
     };
@@ -342,15 +345,30 @@ pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, Snap
         })
         .unwrap_or_default();
     for file in named_files {
-        if let Some(resolved) = resolved(Path::new(&file)) {
-            take(
-                reader,
-                &bounds,
-                project_dir,
-                &project_dir.join(resolved),
-                &mut files,
-            )?;
+        let Some(resolved) = resolved(Path::new(&file)) else {
+            continue;
+        };
+        // The page resolves `..` by name; the disk resolves it after the
+        // links before it. A name that leads to another file on the disk
+        // than by name would hand the page a file the core does not read.
+        let by_name = project_dir.join(&resolved);
+        if let Placed::Inside(named) = bounds.place(&by_name)? {
+            let same = matches!(
+                bounds.place(&project_dir.join(&file))?,
+                Placed::Inside(on_disk) if on_disk == named
+            );
+            if !same {
+                return Err(SnapshotError::of(
+                    &project_dir.join(&file),
+                    format!(
+                        "does not lead on the disk to the file a page reads it as, {}: a link \
+                         comes before `..`; name the file without `..`",
+                        resolved.display()
+                    ),
+                ));
+            }
         }
+        take(reader, &bounds, project_dir, &by_name, &mut files)?;
     }
     Ok(files)
 }
@@ -481,7 +499,9 @@ fn walk(
     entries.sort();
     for entry in entries {
         match entry.kind {
-            EntryKind::File
+            // A name that is there and is no regular file is taken, and
+            // fails the snapshot; one that leads nowhere is left out.
+            EntryKind::File | EntryKind::Other
                 if entry
                     .path
                     .extension()

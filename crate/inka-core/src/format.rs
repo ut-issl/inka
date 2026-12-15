@@ -313,6 +313,8 @@ pub struct NewDefeater<'a> {
 /// told from the two texts alone, and nothing about the argument is
 /// decided by it.
 ///
+/// Returns the id of the defeater added, as it is written in the file.
+///
 /// # Errors
 ///
 /// Returns why `after` is not such a change.
@@ -321,7 +323,7 @@ pub fn adds_one_defeater<S: BuildHasher>(
     before: &str,
     after: &str,
     values: &HashMap<String, String, S>,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let not_one = || "the change is not one defeater added to one block".to_owned();
     let old = lex_and_parse(file_id, before).map_err(|_| "the file does not parse".to_owned())?;
     let new = lex_and_parse(file_id, after).map_err(|_| "the change does not parse".to_owned())?;
@@ -352,20 +354,65 @@ pub fn adds_one_defeater<S: BuildHasher>(
     let (Some(on), None) = (on.next(), on.next()) else {
         return Err(not_one());
     };
-    // The description as it was typed, without the indent of the fence.
-    let description = crate::normalize::description(&defeater.common.description.raw);
-    let written = NewDefeater {
-        id,
-        description: &description,
-        until: defeater
-            .deadline
-            .as_ref()
-            .map(|deadline| deadline.deadline.until.value.as_str()),
+    let until = defeater
+        .deadline
+        .as_ref()
+        .map(|deadline| deadline.deadline.until.value.as_str());
+    // The description as it was typed: the content of the fence without its
+    // indent, its bytes kept as they are; and, for a fence whose text the
+    // formatter laid out differently, the description as the core reads it.
+    // The change is the one written only if one of them writes it exactly.
+    let raw = &defeater.common.description.raw;
+    let candidates = [dedented(raw), crate::normalize::description(raw)];
+    let writes_it = |description: &String| {
+        let written = NewDefeater {
+            id,
+            description,
+            until,
+        };
+        matches!(
+            with_defeater(file_id, before, &on.common().id.value, &written, values),
+            Ok(Some(expected)) if expected == after
+        )
     };
-    match with_defeater(file_id, before, &on.common().id.value, &written, values) {
-        Ok(Some(expected)) if expected == after => Ok(()),
-        _ => Err(not_one()),
+    if candidates.iter().any(writes_it) {
+        Ok(id.to_owned())
+    } else {
+        Err(not_one())
     }
+}
+
+/// The content of a fence, `raw`, without the indent its lines share: the
+/// line ending of the last line, and the indent of the closing fence, are
+/// the fence's own; everything else is kept as it is — no composition of
+/// Unicode, no blank line taken away.
+fn dedented(raw: &str) -> String {
+    let unified = raw.replace("\r\n", "\n");
+    let body = match unified.strip_suffix('\n') {
+        Some(body) => body,
+        None => unified
+            .rsplit_once('\n')
+            .filter(|(_, last)| last.trim().is_empty())
+            .map_or(unified.as_str(), |(body, _)| body),
+    };
+    let lines: Vec<&str> = body.split('\n').collect();
+    let indent = lines
+        .iter()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start_matches(' ').len())
+        .min()
+        .unwrap_or(0);
+    lines
+        .iter()
+        .map(|line| {
+            if line.trim().is_empty() {
+                ""
+            } else {
+                &line[indent..]
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `text` with `new` written as a `fiat` block directly after the block

@@ -3006,6 +3006,55 @@ mod tests {
             .to_string()
     }
 
+    /// The defeater a page raises on `leaf` from `files`, as `approver`:
+    /// the argument file with it written in, and the hold on it.
+    fn raised_on(files: &Files, approver: &str) -> inka_core::files::Decided {
+        let page = serde_json::to_value(
+            inka_core::files::page(
+                files,
+                Some(inka_core::counting::Reviewing::unsigned(approver)),
+                inka_core::identity::Issuers::shipped(),
+                &inka_core::queue::QueueChoice::default(),
+            )
+            .expect("inside"),
+        )
+        .expect("JSON");
+        let leaf = page["nodes"]
+            .as_array()
+            .expect("nodes")
+            .iter()
+            .find(|node| node["id"] == "leaf")
+            .expect("leaf")
+            .clone();
+        let request = serde_json::json!({
+            "target": "leaf",
+            "view_hash": leaf["view_hash"],
+            "side": leaf["side"],
+            "decision": {
+                "label": "raise",
+                "id": "worry",
+                "description": "it may not hold",
+                "until": null,
+                "from_hold": null,
+            },
+        });
+        let decided = inka_core::files::decide(
+            files,
+            approver,
+            serde_json::from_value(request).expect("a request"),
+            now(),
+            inka_core::identity::Issuers::shipped(),
+            None,
+        )
+        .expect("inside");
+        assert!(
+            matches!(decided.response, DecisionResponse::Recorded { .. }),
+            "{:?}",
+            decided.response
+        );
+        decided
+    }
+
     /// The decision a page makes on `files`: an acceptance of `leaf`, by
     /// `approver`, at the clock's instant, for `device` when it signs.
     fn decided_on(
@@ -3362,7 +3411,8 @@ mod tests {
             std::fs::read_to_string(dir.path().join(&name)).expect("reads"),
             before
         );
-        // One defeater, as the core writes it, is written.
+        // One defeater, as the core writes it, without the reviewer's hold
+        // on it that a raise writes in the same step, is refused too.
         let response = send(
             recording(dir.path()),
             Method::POST,
@@ -3371,10 +3421,34 @@ mod tests {
             Some(&body(&raised)),
         )
         .await;
-        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            body_of(response).await.contains("raised in review"),
+            "the refusal names the hold"
+        );
         assert_eq!(
             std::fs::read_to_string(dir.path().join(&name)).expect("reads"),
-            raised
+            before
+        );
+        // The raise, with its hold, is written.
+        let decided = raised_on(&files, "iwata");
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::read(dir.path().join(&name)).expect("reads"),
+            decided.writes[&name]
+        );
+        assert!(
+            std::fs::read_to_string(dir.path().join("records/iwata.jsonl"))
+                .expect("the hold is written")
+                .contains("raised in review")
         );
     }
 
@@ -3407,6 +3481,170 @@ mod tests {
         );
     }
 
+    /// Makes a pipe at `path`, with no writer.
+    #[cfg(unix)]
+    fn pipe_at(path: &Path) {
+        let made = std::process::Command::new("mkfifo")
+            .arg(path)
+            .status()
+            .expect("mkfifo runs");
+        assert!(made.success());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pipe_is_not_found_and_not_waited_on() {
+        // Arrange
+        let dir = project();
+        pipe_at(&dir.path().join("argument/figure.png"));
+
+        // Act: a pipe with no writer would hold a blocking open forever.
+        let response = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            send(
+                recording(dir.path()),
+                Method::GET,
+                &format!("{FILES_PATH}/argument/figure.png"),
+                &[("host", HOST)],
+                None,
+            ),
+        )
+        .await
+        .expect("answered without waiting for a writer");
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_read_that_became_a_pipe_makes_the_write_a_change() {
+        // Arrange: a decision on the snapshot; then the reviewer's record
+        // file, or an argument file the page computed from, is a pipe.
+        for what in ["records/iwata.jsonl", "argument/a.inka"] {
+            let dir = project();
+            std::fs::create_dir(dir.path().join("records")).expect("made");
+            std::fs::write(dir.path().join("records/iwata.jsonl"), "").expect("written");
+            let snapshot = snapshot_of(recording(dir.path())).await;
+            let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+            std::fs::remove_file(dir.path().join(what)).expect("removed");
+            pipe_at(&dir.path().join(what));
+
+            // Act
+            let response = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                send(
+                    recording(dir.path()),
+                    Method::POST,
+                    WRITE_PATH,
+                    &OWN_PAGE,
+                    Some(&write_body(&snapshot, &decided.writes)),
+                ),
+            )
+            .await
+            .expect("answered without waiting for a writer");
+
+            // Assert
+            assert_eq!(response.status(), StatusCode::CONFLICT, "{what}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_argument_file_gone_since_the_page_read_it_makes_the_write_a_change() {
+        // Arrange
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = raised_on(&files_of_snapshot(&snapshot), "iwata");
+        std::fs::remove_file(dir.path().join("argument/a.inka")).expect("removed");
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(!dir.path().join("records").exists());
+    }
+
+    #[tokio::test]
+    async fn a_record_file_made_after_the_page_saw_it_missing_is_not_appended_to() {
+        // Arrange: the store is there, without the reviewer's file, which
+        // someone makes after the page read the project.
+        let dir = project();
+        std::fs::create_dir(dir.path().join("records")).expect("made");
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        std::fs::write(dir.path().join("records/iwata.jsonl"), "unseen\n").expect("written");
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("records/iwata.jsonl")).expect("reads"),
+            "unseen\n"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stored_view_is_held_to_the_hash_its_name_is() {
+        // Arrange
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        let (view_name, view) = decided
+            .writes
+            .iter()
+            .find(|(name, _)| name.starts_with("records/views/"))
+            .map(|(name, content)| (name.clone(), content.clone()))
+            .expect("the decision stores its view");
+        let other_name = format!("records/views/{}.json", "0".repeat(64));
+        let attempts = [
+            (view_name.clone(), b"null".to_vec()),
+            (view_name, b"{}".to_vec()),
+            (other_name, view),
+        ];
+
+        for (name, content) in attempts {
+            // Act
+            let body = serde_json::json!({
+                "state": snapshot["state"],
+                "files": {name.clone(): Base64::encode_string(&content)},
+            })
+            .to_string();
+            let response = send(
+                recording(dir.path()),
+                Method::POST,
+                WRITE_PATH,
+                &OWN_PAGE,
+                Some(&body),
+            )
+            .await;
+
+            // Assert
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{name}"
+            );
+        }
+        assert!(!dir.path().join("records").exists());
+    }
+
     #[tokio::test]
     async fn a_page_writes_only_its_reviewer_s_records_views_and_argument_files() {
         // Arrange
@@ -3414,28 +3652,46 @@ mod tests {
         let snapshot = snapshot_of(recording(dir.path())).await;
         let files = files_of_snapshot(&snapshot);
         let sato = decided_on(&files, "sato", None);
-        let mut renamed = Files::new();
-        renamed.insert(
-            "records/iwata.jsonl".to_owned(),
-            sato.writes["records/sato.jsonl"].clone(),
-        );
+        let sato_file = sato.writes["records/sato.jsonl"].clone();
+        let sato_line = std::str::from_utf8(&sato_file)
+            .expect("UTF-8")
+            .lines()
+            .last()
+            .expect("a record")
+            .to_owned();
+        let body = |files: serde_json::Value, append: &[&str]| {
+            serde_json::json!({"state": snapshot["state"], "files": files, "append": append})
+                .to_string()
+        };
         let attempts = [
             (
                 "the manifest",
-                Files::from([("inka.toml".to_owned(), b"[project]".to_vec())]),
+                body(
+                    serde_json::json!({"inka.toml": Base64::encode_string(b"[project]")}),
+                    &[],
+                ),
             ),
-            ("another reviewer's file", sato.writes.clone()),
-            ("another reviewer's record in its own file", renamed),
+            (
+                "another reviewer's file, sent whole",
+                body(
+                    serde_json::json!({"records/sato.jsonl": Base64::encode_string(&sato_file)}),
+                    &[],
+                ),
+            ),
+            (
+                "another reviewer's record, appended to the own file",
+                body(serde_json::json!({}), &[sato_line.as_str()]),
+            ),
         ];
 
-        for (what, writes) in attempts {
+        for (what, body) in attempts {
             // Act
             let response = send(
                 recording(dir.path()),
                 Method::POST,
                 WRITE_PATH,
                 &OWN_PAGE,
-                Some(&write_body(&snapshot, &writes)),
+                Some(&body),
             )
             .await;
 

@@ -1099,3 +1099,83 @@ fn a_listing_covers_the_creation_of_a_file_and_not_the_replacement_of_one() {
     // Listed as there, its bytes never read: not covered.
     assert!(!state.covers(&views.join("seen.json")));
 }
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_named_as_an_argument_file_fails_the_snapshot_without_waiting() {
+    let dir = copy_of("aocs");
+    let pipe = dir.path().join("argument/pipe.inka");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success());
+
+    let failure = files::snapshot(&WorkingTree::new(dir.path()), dir.path())
+        .expect_err("a pipe that is there is not left out");
+
+    assert!(failure.path.ends_with("pipe.inka"), "{failure}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_a_scan_entered_through_a_link_is_still_scanned_by_another() {
+    use std::os::unix::fs::symlink;
+
+    let dir = copy_of("review-loop");
+    let plain = files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("reads");
+    symlink(
+        dir.path().join("records"),
+        dir.path().join("argument/archive"),
+    )
+    .expect("a link");
+
+    let linked = files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("reads");
+
+    let records = |files: &Files| {
+        files
+            .keys()
+            .filter(|name| name.starts_with("records/"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(records(&plain), Vec::<String>::new());
+    assert_eq!(records(&linked), records(&plain));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_file_a_link_takes_elsewhere_before_dot_dot_fails_the_snapshot() {
+    use std::os::unix::fs::symlink;
+
+    let dir = copy_of("aocs");
+    fs::create_dir_all(dir.path().join("nested/deeper")).expect("made");
+    fs::write(dir.path().join("nested/values.toml"), "other = \"x\"\n").expect("written");
+    symlink(dir.path().join("nested/deeper"), dir.path().join("alias")).expect("a link");
+    let manifest = fs::read_to_string(dir.path().join("inka.toml")).expect("read");
+    fs::write(
+        dir.path().join("inka.toml"),
+        manifest.replace(
+            "files = [\"values.toml\"]",
+            "files = [\"alias/../values.toml\"]",
+        ),
+    )
+    .expect("written");
+
+    let failure = files::snapshot(&WorkingTree::new(dir.path()), dir.path())
+        .expect_err("the page would read another file than the core");
+
+    assert!(failure.path.ends_with("alias/../values.toml"), "{failure}");
+
+    // Through a plain directory, `..` leads where it does by name.
+    fs::write(
+        dir.path().join("inka.toml"),
+        manifest.replace(
+            "files = [\"values.toml\"]",
+            "files = [\"argument/../values.toml\"]",
+        ),
+    )
+    .expect("written");
+    let snapshot = files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("reads");
+    assert!(snapshot.contains_key("values.toml"));
+}

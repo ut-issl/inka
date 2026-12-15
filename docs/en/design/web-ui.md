@@ -64,12 +64,20 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     - records of the session appended to the reviewer's file — signed with the device's key on a server that
       signs — sent as the lines appended, not as the file, so that a write stays small however long the
       file grows; a last record with no line ending gets one before them;
-    - stored views, whole; one that is there is replaced only when the snapshot read its bytes;
+    - stored views, whole, each held to the hash its name is, as the core stores them; one that is there and
+      is that view is kept as it is, and one that is there and is not is replaced only when the snapshot
+      read its bytes;
     - an argument file with one defeater written into it and nothing else changed: the server holds the new
       text to the old one with the defeater written in as the core writes it — a `fiat` block added after
-      one block, and its id added to that block's `defeaters:` — and decides nothing about the argument.
+      one block, and its id added to that block's `defeaters:` — and decides nothing about the argument. The
+      reviewer's hold on the new defeater, `raised in review`, is in the same write, as a raise writes the
+      two in one step; a defeater sent without it is refused.
 
-    Every file is written where its path leads inside the project, through no link and into no `.git`.
+    Every file is written where its path leads inside the project, through no link and into no `.git`. A
+    file is read without waiting on it: a pipe in the place of a file is refused, and one the snapshot read
+    as a file has changed. A file the snapshot read that is gone, or is no longer a file, makes the write a
+    change, which the page reads the project again for; and a record file the snapshot saw only as missing
+    is appended to only while it is still missing.
 
   The routes that write sit behind the same checks as a decision: the server's own name, its own page, its
   session token.

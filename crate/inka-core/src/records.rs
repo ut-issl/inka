@@ -886,6 +886,39 @@ fn view_file(records_dir: &Path, hash: ViewHash) -> PathBuf {
     records_dir.join(VIEWS_DIR).join(format!("{hex}.json"))
 }
 
+/// Checks that `content` is the stored view the file at `path` is named
+/// after: a file of `views/` whose name is the hash its content has, spelled
+/// as the core spells it. What a page asks to store as a view is held to
+/// this, as what the core stores is.
+///
+/// # Errors
+///
+/// Returns [`StoreError::BrokenView`] when the name is not a view hash as
+/// the core writes it, or the content is not a stored view hashing to it.
+pub fn check_view_file(path: &Path, content: &[u8]) -> Result<(), StoreError> {
+    let broken = |message: String| StoreError::BrokenView {
+        path: path.to_owned(),
+        message,
+    };
+    let stem = path
+        .file_stem()
+        .and_then(std::ffi::OsStr::to_str)
+        .ok_or_else(|| broken("its name is not a view hash".to_owned()))?;
+    let hash: ViewHash = format!("sha256:{stem}")
+        .parse()
+        .map_err(|error| broken(format!("its name is not a view hash: {error}")))?;
+    let spelled = path
+        .parent()
+        .and_then(Path::parent)
+        .map(|records_dir| view_file(records_dir, hash));
+    if spelled.as_deref() != Some(path) {
+        return Err(broken(
+            "its name is not the view hash as the core spells it".to_owned(),
+        ));
+    }
+    existing_view(path, content, hash)
+}
+
 /// Checks that `content`, what the file at `path` holds, is the view `hash`
 /// names.
 fn existing_view(path: &Path, content: &[u8], hash: ViewHash) -> Result<(), StoreError> {

@@ -554,13 +554,39 @@ mod defeater {
     }
 
     #[test]
+    fn a_description_is_told_by_its_bytes_not_as_the_core_reads_it() {
+        // Decomposed Unicode, and blank lines around the text, are written
+        // as typed; the change is still the one written.
+        let text = "fiat leaf {\n    ```\n    given\n    ```\n}\n";
+        for description in [
+            "cafe\u{301}",
+            "\nleading and trailing\n\n",
+            "a\n\n  indented\nb",
+        ] {
+            let new = NewDefeater {
+                id: "raised",
+                description,
+                until: None,
+            };
+            let after = with_defeater(file(), text, "leaf", &new, &no_values())
+                .expect("the edit parses")
+                .expect("the block is in the text");
+            assert_eq!(
+                adds_one_defeater(file(), text, &after, &no_values()),
+                Ok("raised".to_owned()),
+                "{description:?}"
+            );
+        }
+    }
+
+    #[test]
     fn one_defeater_written_as_it_is_written_is_the_change_a_page_may_make() {
         let text = "objective root {\n    ```\n    holds\n    ```\n    supporters: leaf\n}\n\n\
                     fiat leaf {\n    ```\n    given\n    ```\n}\n";
         let after = edited(text, "leaf");
         assert_eq!(
             adds_one_defeater(file(), text, &after, &no_values()),
-            Ok(())
+            Ok("raised".to_owned())
         );
 
         // Anything else changed beside it, or another block added, or
