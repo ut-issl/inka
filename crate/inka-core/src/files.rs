@@ -19,11 +19,14 @@ use std::path::{Component, Path, PathBuf};
 
 use serde::Serialize;
 
-use crate::identity::Issuers;
+use crate::counting::Reviewing;
+use crate::identity::{Device, Issuers};
 use crate::queue::QueueChoice;
 use crate::record::Timestamp;
+use crate::record::v2::Frontend;
+use crate::review::{self, StartStep};
 use crate::storage::InMemory;
-use crate::wire::{self, DecisionRequest, DecisionResponse, Page};
+use crate::wire::{self, DecisionRequest, DecisionResponse, Page, Preview, PreviewRequest};
 
 /// The directory the files are placed under in the storage. It is never
 /// shown: no page or record names the project's directory.
@@ -48,7 +51,8 @@ pub struct Decided {
 }
 
 /// The page of the project made of `files`, for `reviewer` when one is
-/// given, with the queue as `choice` arranges it: what
+/// given — a session that records unsigned under a name, or one that signs
+/// under a certificate — with the queue as `choice` arranges it: what
 /// [`wire::page_chosen`] gives for the same files on the disk.
 ///
 /// # Errors
@@ -57,7 +61,7 @@ pub struct Decided {
 /// inside the project.
 pub fn page(
     files: &Files,
-    reviewer: Option<&str>,
+    reviewer: Option<Reviewing<'_>>,
     issuers: &Issuers,
     choice: &QueueChoice,
 ) -> Result<Page, OutsidePath> {
@@ -65,24 +69,40 @@ pub fn page(
     Ok(wire::page_with(
         &storage,
         Path::new(ROOT),
-        reviewer.map(crate::counting::Reviewing::unsigned),
+        reviewer,
         issuers,
         choice,
     ))
 }
 
-/// The decision `request` asks of `approver` on the project made of
-/// `files`, recorded at `timestamp` and unsigned: what [`wire::decide`]
-/// writes for the same files on the disk, with the files it wrote handed
-/// back instead.
+/// A text written for a new block in the project made of `files`, as the
+/// block would read: what [`wire::preview`] gives for the same files on the
+/// disk.
 ///
-/// A record is written unsigned here, as a session with no key writes it.
-/// Signing one afterwards is not enough for a session with a key: the key's
-/// identifier is part of a record's id, and a decision that writes two
+/// # Errors
+///
+/// Returns [`OutsidePath`] when a path of `files` does not name a file
+/// inside the project.
+pub fn preview(files: &Files, request: &PreviewRequest) -> Result<Preview, OutsidePath> {
+    let storage = storage(files)?;
+    Ok(wire::preview_with(&storage, Path::new(ROOT), request))
+}
+
+/// The decision `request` asks of `approver` on the project made of
+/// `files`, recorded at `timestamp`: what [`wire::decide`] writes for the
+/// same files on the disk, with the files it wrote handed back instead.
+///
+/// With `device`, the decision is that of a session that signs under the
+/// device's certificate. A device made by [`Device::certified`] holds no
+/// key: its records are written with the key id and the certificate their
+/// signature will carry and `sig` `-`, for the key to sign where it is
+/// kept ([`Device::sign`]). Without one, they are written unsigned.
+///
+/// The key id is part of a record's id, and a decision that writes two
 /// records, such as a release with the hold that replaces it, names the id of
-/// one in the other. A session with a key therefore needs its certificate
-/// given before the records are made, so that only the signature is added
-/// afterwards.
+/// one in the other: a record written unsigned and signed afterwards would
+/// leave that name pointing at no record. So a session with a key gives its
+/// device here, and only the signature is added afterwards.
 ///
 /// # Errors
 ///
@@ -94,6 +114,7 @@ pub fn decide(
     request: DecisionRequest,
     timestamp: Timestamp,
     issuers: &Issuers,
+    device: Option<&Device>,
 ) -> Result<Decided, OutsidePath> {
     let storage = storage(files)?;
     let before = storage.all();
@@ -104,15 +125,133 @@ pub fn decide(
         request,
         timestamp,
         issuers,
-        None,
+        device,
     );
-    let writes = storage
+    let writes = written_since(&storage, &before);
+    Ok(Decided { response, writes })
+}
+
+/// A hold the start of a session placed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StartedHold {
+    /// Whether it covers a place a hold does not reach; the registration of
+    /// a defeater of the source otherwise.
+    pub covering: bool,
+    /// The node it is on, as a record names it.
+    pub target: String,
+}
+
+/// Why the start of a session could not finish.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StartFailure {
+    /// The step that failed.
+    pub step: StartStep,
+    /// What is to be said of it.
+    pub message: String,
+}
+
+/// What the start of a session on [`Files`] gave: the holds it placed, in
+/// order, why it stopped when it did, and the files it wrote. What it wrote
+/// before a step failed stays written, and is in `writes`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Started {
+    pub holds: Vec<StartedHold>,
+    pub failed: Option<StartFailure>,
+    /// Whether the start stopped after the registrations, which are to be
+    /// signed and written before it is made again for the rest: a session
+    /// under a certificate alone writes records the store reads back only
+    /// once the key has signed them.
+    pub more: bool,
+    /// Every file the start created or changed, by its path relative to the
+    /// project's directory; empty when nothing was written.
+    pub writes: Files,
+}
+
+/// What a session of `approver` does when it starts, on the project made of
+/// `files`, at `timestamp`: the holds [`review::start_session`] places on
+/// the defeaters that are not registered and the places a hold does not
+/// reach, with the files it wrote handed back. With `device`, the records
+/// are those of a session that signs, as [`decide`] writes them; when the
+/// device holds its certificate alone, a start that registered something
+/// stops there, says so in `more`, and is made again once those records are
+/// signed and written.
+///
+/// # Errors
+///
+/// Returns [`OutsidePath`] when a path of `files` does not name a file
+/// inside the project.
+pub fn start(
+    files: &Files,
+    approver: &str,
+    timestamp: &Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
+) -> Result<Started, OutsidePath> {
+    let storage = storage(files)?;
+    let before = storage.all();
+    let pause = device.is_some_and(|device| !device.signs());
+    let result = review::start_session_until(
+        &storage,
+        Path::new(ROOT),
+        approver,
+        device,
+        Frontend::Serve,
+        timestamp,
+        issuers,
+        pause,
+    );
+    Ok(started_of(result, pause, written_since(&storage, &before)))
+}
+
+/// What a start gave, as [`Started`] says it: the holds of what was written,
+/// those a failed step left written among them, why it stopped, and whether
+/// it is to be made again — only when it paused after registrations and did
+/// not fail.
+fn started_of(
+    result: Result<Vec<review::StartRecord>, review::StartFailed<review::StartRecord>>,
+    pause: bool,
+    writes: Files,
+) -> Started {
+    let held = |written: &[review::StartRecord]| -> Vec<StartedHold> {
+        written
+            .iter()
+            .map(|started| StartedHold {
+                covering: started.covering,
+                target: started.record.target().to_string(),
+            })
+            .collect()
+    };
+    let (holds, failed) = match result {
+        Ok(written) => (held(&written), None),
+        Err(failed) => (
+            held(&failed.done),
+            Some(StartFailure {
+                step: failed.step,
+                message: failed.message,
+            }),
+        ),
+    };
+    let more = pause && failed.is_none() && holds.iter().any(|hold: &StartedHold| !hold.covering);
+    Started {
+        holds,
+        failed,
+        more,
+        writes,
+    }
+}
+
+/// The files `storage` holds that differ from `before`, by their path
+/// relative to the project's directory.
+fn written_since(
+    storage: &InMemory,
+    before: &std::collections::BTreeMap<PathBuf, Vec<u8>>,
+) -> Files {
+    storage
         .all()
         .into_iter()
         .filter(|(path, content)| before.get(path) != Some(content))
         .filter_map(|(path, content)| Some((relative(&path)?, content)))
-        .collect();
-    Ok(Decided { response, writes })
+        .collect()
 }
 
 /// An [`InMemory`] storage holding `files` under [`ROOT`].
@@ -179,5 +318,80 @@ mod tests {
         ] {
             assert_eq!(placed(path), Err(OutsidePath(path.to_owned())), "{path}");
         }
+    }
+
+    /// A registration hold, as a start writes one.
+    fn registration() -> review::StartRecord {
+        let line = r#"{"v":2,"target":"fiat:attitude_rule","view_hash":"sha256:616a184ea5006c3bf952c8620be0246b15d38627b5ea55c2214975721a552590","side":"pro","label":"hold","comment":"registered from source","re":null,"ancestors":[["shading","attitude_rule"],["power","shading"],["mission","power"]],"tags":[],"approver":"alice","timestamp":"2026-12-11T16:43:24Z","phase":"M1","until":null,"policy_hash":null,"frontend":"review","key_id":null,"sig":null,"cert":null}"#;
+        review::StartRecord {
+            covering: false,
+            record: crate::record::v2::Record::from_line(line).expect("a record"),
+            file: "records/alice.jsonl".to_owned(),
+        }
+    }
+
+    fn writes() -> Files {
+        Files::from([("records/alice.jsonl".to_owned(), b"written\n".to_vec())])
+    }
+
+    #[test]
+    fn a_start_that_fails_before_registering_holds_and_writes_nothing() {
+        let started = started_of(
+            Err(review::StartFailed {
+                done: Vec::new(),
+                step: review::StartStep::Registering,
+                message: "the project does not check".to_owned(),
+            }),
+            true,
+            Files::new(),
+        );
+
+        assert_eq!(started.holds, []);
+        assert_eq!(started.writes, Files::new());
+        assert!(!started.more);
+        let failed = started.failed.expect("a failure");
+        assert_eq!(failed.step, review::StartStep::Registering);
+        assert_eq!(failed.message, "the project does not check");
+    }
+
+    #[test]
+    fn a_start_that_fails_covering_keeps_the_registrations_it_wrote() {
+        for pause in [false, true] {
+            let started = started_of(
+                Err(review::StartFailed {
+                    done: vec![registration()],
+                    step: review::StartStep::Covering,
+                    message: "the records do not read".to_owned(),
+                }),
+                pause,
+                writes(),
+            );
+
+            assert_eq!(
+                started.holds,
+                [StartedHold {
+                    covering: false,
+                    target: "fiat:attitude_rule".to_owned(),
+                }],
+                "pause {pause}"
+            );
+            assert_eq!(started.writes, writes(), "pause {pause}");
+            assert!(
+                !started.more,
+                "a failed start is not to be made again as such"
+            );
+            let failed = started.failed.expect("a failure");
+            assert_eq!(failed.step, review::StartStep::Covering);
+            assert_eq!(failed.message, "the records do not read");
+        }
+    }
+
+    #[test]
+    fn a_start_that_paused_after_registering_is_to_be_made_again() {
+        let started = started_of(Ok(vec![registration()]), true, writes());
+        assert!(started.more);
+        assert_eq!(started.failed, None);
+        let finished = started_of(Ok(vec![registration()]), false, writes());
+        assert!(!finished.more);
     }
 }

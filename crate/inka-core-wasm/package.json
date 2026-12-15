@@ -10,7 +10,7 @@
   },
   "scripts": {
     "build": "wasm-pack build --release --target web && node -e \"require('node:fs').rmSync('pkg/.gitignore', { force: true })\"",
-    "build:test": "wasm-pack build --release --target web --out-dir pkg-test -- --features golden",
+    "build:test": "wasm-pack build --release --target web --out-dir pkg-test -- --features golden,test-issuer",
     "test": "npm run build:test && vitest run",
     "typecheck": "npm run build:test && tsc --noEmit"
   },

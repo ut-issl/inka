@@ -39,6 +39,12 @@ use crate::record::v2::{
 /// signature of a record.
 pub const NAMESPACE: &str = "record@inka-project.org";
 
+/// The `sig` of a record written for a key that is not where it is written
+/// ([`Device::certified`]): the record carries the `key_id` and the `cert`
+/// its signature will, and this in place of the signature, which the key
+/// fills in where it is kept. Such a record does not verify.
+pub const UNSIGNED_SIG: &str = "-";
+
 /// The certificate extension that holds the display name of the reviewer.
 pub const DISPLAY_NAME_EXTENSION: &str = "display-name@inka-project.org";
 
@@ -360,6 +366,36 @@ pub fn verify(record: &Record, issuers: &Issuers) -> Result<Option<Signer>, Sign
     Ok(Some(signer))
 }
 
+/// The certificate a session signs under, read from `text`, one OpenSSH
+/// certificate line as a record's `cert` holds it or as `inka auth` stores
+/// it: held to the form of a certificate inka signs under and to an issuer
+/// of `issuers`. No clock is read: whether it is valid now is not asked.
+///
+/// # Errors
+///
+/// Returns the first [`SignatureError`] found.
+pub fn certificate_of(text: &str, issuers: &Issuers) -> Result<Certificate, SignatureError> {
+    let certificate = Certificate::from_openssh(text.trim())
+        .map_err(|error| SignatureError::UnreadableCertificate(error.to_string()))?;
+    issued(&certificate, issuers)?;
+    Ok(certificate)
+}
+
+/// Who signs under the certificate `text` holds, read as
+/// [`certificate_of`] reads it: its principal is the reviewer.
+///
+/// # Errors
+///
+/// Returns the first [`SignatureError`] found.
+pub fn certified_signer(text: &str, issuers: &Issuers) -> Result<Signer, SignatureError> {
+    let certificate = certificate_of(text, issuers)?;
+    let reviewer = match certificate.valid_principals() {
+        [reviewer] => reviewer.clone(),
+        principals => return Err(SignatureError::Principals(principals.len())),
+    };
+    signer(&certificate, &reviewer)
+}
+
 /// Holds `certificate` to the form of a certificate inka signs under — a
 /// user certificate of an ed25519 key with no critical option — and to an
 /// issuer of `issuers`.
@@ -379,10 +415,13 @@ fn issued(certificate: &Certificate, issuers: &Issuers) -> Result<(), SignatureE
     // issuer said it. `validate_at` also holds the instant it is given
     // against the validity, which `valid after` itself always passes when
     // the validity is not empty; the instant a certificate is used at is
-    // checked apart, so each failure says which it is.
+    // checked apart, so each failure says which it is. A certificate whose
+    // validity is empty or inverted is valid at no instant, and so cannot be
+    // held against its issuer at all: it is refused here, never passed
+    // through unchecked.
     let valid_after = certificate.valid_after();
-    if valid_after < certificate.valid_before()
-        && certificate
+    if valid_after >= certificate.valid_before()
+        || certificate
             .validate_at(valid_after, &issuers.fingerprints())
             .is_err()
     {
@@ -458,6 +497,8 @@ pub enum SignError {
     Signing(String),
     #[error("only a record is signed under the namespace `{NAMESPACE}`")]
     Namespace,
+    #[error("this device holds the certificate alone, not the key that signs")]
+    NoKey,
     #[error(transparent)]
     Record(#[from] RecordError),
 }
@@ -523,9 +564,17 @@ pub fn sign(
 ///
 /// The certificate's principal is the reviewer every record it signs is
 /// written under.
+///
+/// A device may also hold the certificate alone ([`Device::certified`]):
+/// what a page that computes in a browser holds of the session it records
+/// for, the key staying with the server. Such a device writes each record
+/// with the key id and the certificate its signature will carry, and the
+/// signature left empty ([`Device::sign`]); the record's identifier is then
+/// already the signed record's, and the key fills the signature in where it
+/// is kept ([`UNSIGNED_SIG`] stands in for it until then).
 #[derive(Clone)]
 pub struct Device {
-    key: PrivateKey,
+    key: Option<PrivateKey>,
     certificate: Certificate,
     signer: Signer,
 }
@@ -579,6 +628,34 @@ impl Device {
         if certificate.public_key() != key.public_key().key_data() {
             return Err(DeviceError::AnotherKey);
         }
+        Self::checked(Some(key), certificate, issuers, now)
+    }
+
+    /// The device that holds `certificate` alone, without the key it
+    /// certifies, when the certificate verifies under `issuers`, is valid at
+    /// `now` (Unix seconds) and has the form a record's certificate has: the
+    /// session a page records for, whose key is kept elsewhere.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`DeviceError`] found about the certificate, as
+    /// [`Device::new`] does.
+    pub fn certified(
+        certificate: Certificate,
+        issuers: &Issuers,
+        now: u64,
+    ) -> Result<Self, DeviceError> {
+        Self::checked(None, certificate, issuers, now)
+    }
+
+    /// The checks of the certificate [`Device::new`] and
+    /// [`Device::certified`] share.
+    fn checked(
+        key: Option<PrivateKey>,
+        certificate: Certificate,
+        issuers: &Issuers,
+        now: u64,
+    ) -> Result<Self, DeviceError> {
         issued(&certificate, issuers).map_err(DeviceError::Certificate)?;
         let reviewer = match certificate.valid_principals() {
             [reviewer] => reviewer.clone(),
@@ -616,6 +693,49 @@ impl Device {
         &self.signer
     }
 
+    /// Holds the device's certificate to an issuer of `issuers`, as a record
+    /// carrying it is held when it is read. A device is made under one set
+    /// of issuer keys; what it drafts under another set is checked against
+    /// that set, so a draft that would not load is never handed out.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`SignatureError`] found.
+    pub fn issued_under(&self, issuers: &Issuers) -> Result<(), SignatureError> {
+        issued(&self.certificate, issuers)
+    }
+
+    /// Whether the device holds the key, and so signs: `false` for one made
+    /// by [`Device::certified`].
+    #[must_use]
+    pub fn signs(&self) -> bool {
+        self.key.is_some()
+    }
+
+    /// The fingerprint of the certified key, as a record's `key_id` names
+    /// it.
+    #[must_use]
+    pub fn key_id(&self) -> String {
+        PublicKey::new(self.certificate.public_key().clone(), "")
+            .fingerprint(HashAlg::Sha256)
+            .to_string()
+    }
+
+    /// The certificate as a record's `cert` holds it: one OpenSSH line,
+    /// without a comment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SignError::Certificate`] when it cannot be written as a
+    /// line.
+    pub fn certificate_line(&self) -> Result<String, SignError> {
+        let mut certificate = self.certificate.clone();
+        certificate.set_comment("");
+        certificate
+            .to_openssh()
+            .map_err(|error| SignError::Certificate(error.to_string()))
+    }
+
     /// The certificate the device signs under.
     #[must_use]
     pub fn certificate(&self) -> &Certificate {
@@ -634,7 +754,15 @@ impl Device {
         issuers: &Issuers,
         now: u64,
     ) -> Result<Self, DeviceError> {
-        Self::new(self.key.clone(), certificate, issuers, now)
+        if let Some(key) = &self.key {
+            return Self::new(key.clone(), certificate, issuers, now);
+        }
+        // With no private key to check it against, the key is the one the
+        // certificate held: a replacement must certify that key.
+        if certificate.public_key() != self.certificate.public_key() {
+            return Err(DeviceError::AnotherKey);
+        }
+        Self::certified(certificate, issuers, now)
     }
 
     /// The UTC day of the login the certificate records in its extension
@@ -659,18 +787,36 @@ impl Device {
         if namespace == NAMESPACE {
             return Err(SignError::Namespace);
         }
-        self.key
-            .sign(namespace, HashAlg::Sha512, message)
+        let Some(key) = &self.key else {
+            return Err(SignError::NoKey);
+        };
+        key.sign(namespace, HashAlg::Sha512, message)
             .map_err(|error| SignError::Signing(error.to_string()))
     }
 
     /// Signs the record `fields` describe, as [`sign`] does.
     ///
+    /// A device that holds the certificate alone writes the record with the
+    /// `key_id` and the `cert` its signature will carry and `sig`
+    /// [`UNSIGNED_SIG`]:
+    /// the record the key signs, whose identifier is already the signed
+    /// one's. It does not verify until the key fills `sig` in.
+    ///
     /// # Errors
     ///
     /// As [`sign`].
     pub fn sign(&self, fields: RecordFields) -> Result<Record, SignError> {
-        sign(fields, &self.key, &self.certificate)
+        match &self.key {
+            Some(key) => sign(fields, key, &self.certificate),
+            None => Ok(Record::new(RecordFields {
+                signature: Some(Signature {
+                    key_id: self.key_id(),
+                    sig: UNSIGNED_SIG.to_owned(),
+                    cert: self.certificate_line()?,
+                }),
+                ..fields
+            })?),
+        }
     }
 }
 
@@ -678,7 +824,13 @@ impl Device {
 impl fmt::Debug for Device {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Device")
-            .field("key", &self.key.fingerprint(HashAlg::Sha256))
+            .field(
+                "key",
+                &self
+                    .key
+                    .as_ref()
+                    .map(|key| key.fingerprint(HashAlg::Sha256)),
+            )
             .field("signer", &self.signer)
             .finish_non_exhaustive()
     }
@@ -1552,6 +1704,96 @@ mod tests {
             device.prove(NAMESPACE, b"challenge"),
             Err(SignError::Namespace)
         ));
+    }
+
+    #[test]
+    fn a_certificate_out_of_its_validity_is_read_and_makes_no_device() {
+        // A day either side of AT: read at a time two days later or earlier.
+        let certificate = grant().issue(key().public_key(), &test_issuer::current());
+        let line = certificate.to_openssh().expect("a certificate line");
+        for (now, out) in [(AT + 2 * 86_400, "expired"), (AT - 2 * 86_400, "future")] {
+            // Reading asks for no clock: the certificate is read, and its
+            // reviewer named, whenever it is valid.
+            let read = super::certificate_of(&line, &test_issuer::issuers()).expect(out);
+            assert_eq!(read, certificate, "{out}");
+            let signer = super::certified_signer(&line, &test_issuer::issuers()).expect(out);
+            assert_eq!(signer.reviewer(), "iwata", "{out}");
+
+            // A device for the session asks whether it is valid now.
+            let device = Device::certified(certificate.clone(), &test_issuer::issuers(), now);
+            assert!(
+                matches!(
+                    (&device, out),
+                    (Err(DeviceError::Expired(_)), "expired")
+                        | (Err(DeviceError::NotYetValid(_)), "future")
+                ),
+                "{out}: {:?}",
+                device.err()
+            );
+        }
+
+        // Neither reads under issuers that did not give it.
+        assert!(super::certificate_of(&line, &Issuers::none()).is_err());
+        assert!(super::certified_signer(&line, &Issuers::none()).is_err());
+    }
+
+    #[test]
+    fn a_device_of_the_certificate_alone_proves_nothing_and_keeps_its_key() {
+        let issue =
+            |seed: u8| grant().issue(device_key(seed).public_key(), &test_issuer::current());
+        let device =
+            Device::certified(issue(1), &test_issuer::issuers(), AT).expect("the device holds");
+
+        // No key to prove with; the record namespace is refused before that.
+        assert!(matches!(
+            device.prove("certificate-renewal@inka-project.org", b"challenge"),
+            Err(SignError::NoKey)
+        ));
+        assert!(matches!(
+            device.prove(NAMESPACE, b"challenge"),
+            Err(SignError::Namespace)
+        ));
+
+        // A renewal of the same key keeps the device of the certificate alone.
+        let renewed = device
+            .with_certificate(issue(1), &test_issuer::issuers(), AT)
+            .expect("the same key");
+        assert!(matches!(
+            renewed.prove("certificate-renewal@inka-project.org", b"challenge"),
+            Err(SignError::NoKey)
+        ));
+        // A certificate of another key is not the device's.
+        assert_eq!(
+            device
+                .with_certificate(issue(2), &test_issuer::issuers(), AT)
+                .err(),
+            Some(DeviceError::AnotherKey)
+        );
+    }
+
+    #[test]
+    fn a_certificate_with_an_empty_or_inverted_validity_is_not_trusted() {
+        // No issuer signs such a certificate, so one is made by changing the
+        // validity of a signed one in its bytes, leaving its signature as it
+        // was: it must not pass for want of a check.
+        let certificate = grant().issue(key().public_key(), &test_issuer::current());
+        let bytes = certificate.to_bytes().expect("the certificate encodes");
+        let before = (AT + 86_400).to_be_bytes();
+        let at = bytes
+            .windows(8)
+            .position(|window| window == before)
+            .expect("valid before is in the bytes");
+        for bound in [AT - 86_400, AT - 86_401] {
+            let mut forged = bytes.clone();
+            forged[at..at + 8].copy_from_slice(&bound.to_be_bytes());
+            let forged = Certificate::from_bytes(&forged).expect("the bytes decode");
+            assert!(forged.valid_after() >= forged.valid_before());
+            assert_eq!(
+                super::issued(&forged, &test_issuer::issuers()),
+                Err(SignatureError::UntrustedCertificate),
+                "valid before {bound}"
+            );
+        }
     }
 
     #[test]
