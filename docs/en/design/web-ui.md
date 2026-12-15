@@ -481,8 +481,23 @@ with GitHub.
   the issuer first (`issuer.md`, Stopping a key). How the browser holds the login, and what holds of it whatever
   its tabs do, is under [The login in the browser](#the-login-in-the-browser).
 - **Read live.** The page reads the repository and branch named in the URL as they are when it is opened, from
-  the API, with the user's own token. The content of the argument is sent neither to where the application is
-  served from nor to the login function.
+  the API, with the user's own token, or without one for a visitor, who can read public repositories. The content
+  of the argument is sent neither to where the application is served from nor to the login function.
+- **The URL names the branch as GitHub's does.** `https://app.inka-project.org/<owner>/<repo>/tree/<branch>` opens a
+  branch, with the project's directory after it when the project is not at the root of the repository, and
+  `…/<owner>/<repo>/pull/<number>` opens the branch of a pull request; so a link to a branch on GitHub becomes one
+  to its review by changing the host. A branch name may hold `/`: the longest branch the path begins with is the
+  branch, and what follows it is the directory. A pull request from a fork is read at its head commit in the
+  repository it is made to.
+- **One commit, the files the core reads.** A reading is of one commit, the tip of the branch: its tree is listed
+  once, and the files the core computes with are fetched blob by blob — the same files `GET /api/files` hands a page
+  for a checkout of that commit, chosen by the core from the listing and `inka.toml`. A link in the tree is not
+  followed. The tip is the state of the reading. A tip read once is not fetched again: each later reading asks for
+  the branch, and reads the files again only when it has moved. A branch or repository the account cannot read,
+  or that is not there, a directory without `inka.toml`, a tree too large for GitHub to list at once, and GitHub's
+  limit on requests are each said as such, in place of the page.
+- **Read-only until recording comes.** Until sending (below) is built, the application opened directly records
+  nothing, logged in or not: the session of the page is one that does not record.
 - **Held until sent.** Judgements made and defeaters written are held in the browser until they are sent, as
   signed records, the local views stored with them, and changes to the argument — what the lines not yet
   committed are locally. The page shows the state with them included, and what is not yet sent can be undone.

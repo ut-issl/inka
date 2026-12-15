@@ -1253,3 +1253,63 @@ fn a_name_a_link_takes_elsewhere_after_the_snapshot_is_no_longer_bound() {
 fn toml_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
+
+/// The files a page that reads a project file by file fetches: those the
+/// snapshot of the same project on the disk hands a page.
+fn wanted_of(dir: &Path) -> Vec<String> {
+    let all = files_of(dir);
+    let paths: Vec<String> = all.keys().cloned().collect();
+    files::wanted(all.get("inka.toml").map(Vec::as_slice), &paths)
+}
+
+#[test]
+fn a_listing_of_the_project_wants_the_files_the_snapshot_hands_a_page() {
+    for name in FIXTURES {
+        // Arrange: every file of the fixture, as a tree lists them.
+        let dir = fixture(name);
+
+        // Act
+        let wanted = wanted_of(&dir);
+
+        // Assert: the very files the snapshot of the project on the disk has.
+        let snapshot = files::snapshot(&WorkingTree::new(&dir), &dir).expect("the project reads");
+        assert_eq!(
+            wanted,
+            snapshot.keys().cloned().collect::<Vec<_>>(),
+            "the fixture {name}"
+        );
+    }
+}
+
+#[test]
+fn a_listing_wants_what_the_manifest_names_through_a_parent_and_not_outside() {
+    // Arrange: the manifest names the values through `argument/..`, and an
+    // evidence file above the project and one by an absolute path.
+    let dir = copy_of("dogfood");
+    let manifest = dir.path().join("inka.toml");
+    let text = fs::read_to_string(&manifest).expect("the manifest reads");
+    let through = text
+        .replace(
+            r#"files = ["values.toml"]"#,
+            r#"files = ["argument/../values.toml"]"#,
+        )
+        .replace(
+            r#"files = ["evidence/test-evidence.json"]"#,
+            r#"files = ["../outside.json", "/abs/evidence.json", "evidence/test-evidence.json"]"#,
+        );
+    fs::write(&manifest, through).expect("the manifest is written");
+    fs::write(dir.path().join("notes.txt"), "not the project's").expect("written");
+
+    // Act
+    let wanted = wanted_of(dir.path());
+
+    // Assert
+    assert!(wanted.contains(&"values.toml".to_owned()));
+    assert!(wanted.contains(&"evidence/test-evidence.json".to_owned()));
+    assert!(
+        !wanted
+            .iter()
+            .any(|path| path.contains("outside") || path.contains("abs"))
+    );
+    assert!(!wanted.contains(&"notes.txt".to_owned()));
+}

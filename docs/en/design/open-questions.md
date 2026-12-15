@@ -77,8 +77,6 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   record can be forged by a program that controls the device. A passkey in the browser or a
   FIDO SSH key locally would make each signature need a touch; whether a
   policy can require one, and what that costs a review on a phone, is open.
-- **The URL of a branch.** How the Web UI opened directly in a browser is told
-  which repository and branch to open is undecided.
 - **LLM-lint override UX.** A human override with a logged reason exists as a
   concept; its concrete interface is undecided.
 - **Large assumption sets at review time.** How to present a large aggregated
