@@ -75,6 +75,14 @@ describe('the core of the version a project names', () => {
     expect(asked).toEqual(['/core/0.0.20/inka_core_wasm.js'])
   })
 
+  test('of the bundle is the version of the package it is built from', () => {
+    // Read apart from the core, so that a version fixed wrongly in it fails.
+    const manifest = JSON.parse(
+      readFileSync(join(repositoryRoot(), 'crate/inka-core-wasm/package.json'), 'utf8'),
+    ) as { version: string }
+    expect(bundled.coreVersion()).toBe(manifest.version)
+  })
+
   test('is the bundle’s when none is served and the bundle is of that version', async () => {
     const version = bundled.coreVersion()
     expect(await coreOfVersion(version, origin(null), loader().importer)).toBe(bundled)
@@ -129,5 +137,6 @@ describe('the core of the version a project names', () => {
     expect(bundled.projectVersion(manifest('[project]\nname = "p"\ninka-version = "0.1.2"\n'))).toBe('0.1.2')
     expect(bundled.projectVersion(manifest('[project]\nname = "p"\n'))).toBeUndefined()
     expect(bundled.projectVersion(manifest('not toml ['))).toBeUndefined()
+    expect(bundled.projectVersion(new Uint8Array([0xff]))).toBeUndefined()
   })
 })
