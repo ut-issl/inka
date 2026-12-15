@@ -19,6 +19,7 @@ import type { Preview } from '../generated/Preview'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Session } from '../generated/Session'
 import type { Side } from '../generated/Side'
+import type { Snapshot } from '../generated/Snapshot'
 
 /** Where the stand-in asks for a decision and a preview. */
 export const DECISIONS_URL = './api/decisions'
@@ -56,6 +57,7 @@ export async function loadSession(url: string, signal?: AbortSignal): Promise<Se
 
 export async function recordDecision(
   reviewer: ReviewerSession,
+  _shown: Snapshot,
   target: string,
   viewHash: string,
   decision: DecisionData,
@@ -68,7 +70,11 @@ export async function recordDecision(
   return send(reviewer, request)
 }
 
-export async function recordAboutHold(reviewer: ReviewerSession, decision: DecisionData): Promise<DecisionResponse> {
+export async function recordAboutHold(
+  reviewer: ReviewerSession,
+  _shown: Snapshot,
+  decision: DecisionData,
+): Promise<DecisionResponse> {
   return send(reviewer, { target: null, view_hash: null, decision })
 }
 
@@ -91,7 +97,7 @@ async function send(reviewer: ReviewerSession, request: DecisionRequest): Promis
   }
 }
 
-export async function previewText(reviewer: ReviewerSession, written: string): Promise<Preview> {
+export async function previewText(reviewer: ReviewerSession, _shown: Snapshot, written: string): Promise<Preview> {
   try {
     const response = await fetch(PREVIEW_URL, {
       method: 'POST',

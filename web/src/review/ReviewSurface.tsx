@@ -133,8 +133,10 @@ export function ReviewSurface({
 
   const record = async (on: { id: string; hash: string; side: Side } | null, decision: DecisionData) => {
     if (!reviewer) return { outcome: 'refused' as const, message: 'this server records nothing' }
-    if (on === null) return recordAboutHold(reviewer, decision)
-    const response = await recordDecision(reviewer, on.id, on.hash, decision, on.side)
+    // Decided on the page on screen, which the reviewer acted on: a page read
+    // meanwhile and not shown yet is never decided on in its place.
+    if (on === null) return recordAboutHold(reviewer, snapshot, decision)
+    const response = await recordDecision(reviewer, snapshot, on.id, on.hash, decision, on.side)
     // The draft of a comment on this content has become a record.
     if (response.outcome === 'recorded') forgetDraft(snapshot.project, on.id, on.hash)
     return response

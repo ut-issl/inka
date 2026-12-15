@@ -47,15 +47,27 @@ export class ReadError extends Error {
 }
 
 let lastRead: ProjectRead | null = null
+/**
+ * The snapshot each page was computed from, by the page. A decision and a
+ * preview are made on the snapshot of the page on screen, which the caller
+ * hands in: a page read meanwhile and not yet shown is not the one the
+ * reviewer acted on.
+ */
+const readOf = new WeakMap<object, ProjectRead>()
 /** Why the session did not start, while it has not; `null` once it has. */
 let startFailure: string | null = null
 
 let session: Promise<Session> | null = null
 let started: Promise<string | null> | null = null
 
-/** The snapshot the page on screen was computed from, if one was read. */
+/** The snapshot the page computed last was computed from, if one was read. */
 export function currentRead(): ProjectRead | null {
   return lastRead
+}
+
+/** The snapshot `page` was computed from, when it was computed here. */
+export function readOfPage(page: object): ProjectRead | null {
+  return readOf.get(page) ?? null
 }
 
 /**
@@ -201,6 +213,7 @@ export async function computePage(choice: string | undefined, signal?: AbortSign
   const page = JSON.parse(text) as Page
   if (page.kind === 'argument') page.project = read.project
   lastRead = read
+  readOf.set(page, read)
   return page
 }
 
@@ -224,14 +237,20 @@ export function choiceOf(name: string): string | undefined {
 }
 
 /**
- * Makes the decision `request` as `reviewer` on the snapshot the page was
- * computed from, and has what it wrote signed and written. Never throws: what
- * could not be done is a `failed` outcome with the reason, and a project that
- * changed since it was read is `changed`, with nothing written.
+ * Makes the decision `request` as `reviewer` on the snapshot the page `shown`
+ * — the page on screen, which the reviewer acted on — was computed from, and
+ * has what it wrote signed and written on that snapshot's state. A page read
+ * later is never decided on in its place. Never throws: what could not be
+ * done is a `failed` outcome with the reason, and a project that changed
+ * since the shown page was read is `changed`, with nothing written.
  */
-export async function decide(reviewer: ReviewerSession, request: DecisionRequest): Promise<DecisionResponse> {
-  const read = lastRead
-  if (read === null) return failed('the project has not been read')
+export async function decide(
+  reviewer: ReviewerSession,
+  request: DecisionRequest,
+  shown: object,
+): Promise<DecisionResponse> {
+  const read = readOf.get(shown)
+  if (read === undefined) return failed('the page on screen was not read from the project')
   let decided: { response: string; writes: Map<string, Uint8Array> }
   try {
     decided = (await core()).decide(
@@ -257,13 +276,13 @@ export async function decide(reviewer: ReviewerSession, request: DecisionRequest
 }
 
 /**
- * The text of a new block as it would read in the project the page was
- * computed from. Never throws: what could not be computed is a `failed`
+ * The text of a new block as it would read in the project the page `shown`
+ * was computed from. Never throws: what could not be computed is a `failed`
  * preview.
  */
-export async function preview(written: string): Promise<Preview> {
-  const read = lastRead
-  if (read === null) return failed('the project has not been read')
+export async function preview(written: string, shown: object): Promise<Preview> {
+  const read = readOf.get(shown)
+  if (read === undefined) return failed('the page on screen was not read from the project')
   try {
     return JSON.parse((await core()).preview(read.files, written)) as Preview
   } catch (error) {

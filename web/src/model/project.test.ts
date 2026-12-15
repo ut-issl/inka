@@ -233,7 +233,7 @@ describe('a decision', () => {
     const fetcher = server(aocs(), unsigned)
     const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
 
-    const response = await decide(unsigned, acceptanceOf(page))
+    const response = await decide(unsigned, acceptanceOf(page), page)
 
     expect(response.outcome).toBe('recorded')
     const [url, init] = fetcher.mock.calls.at(-1) as [string, RequestInit]
@@ -252,7 +252,7 @@ describe('a decision', () => {
     const fetcher = server(aocs(), signing)
     const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
 
-    const response = await decide(signing, acceptanceOf(page))
+    const response = await decide(signing, acceptanceOf(page), page)
 
     expect(response.outcome).toBe('recorded')
     const signCall = fetcher.mock.calls.find(([called]) => String(called).endsWith('/api/sign'))
@@ -268,7 +268,7 @@ describe('a decision', () => {
     server(aocs(), unsigned, 409)
     const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
 
-    await expect(decide(unsigned, acceptanceOf(page))).resolves.toEqual({ outcome: 'changed' })
+    await expect(decide(unsigned, acceptanceOf(page), page)).resolves.toEqual({ outcome: 'changed' })
   })
 
   test('the core refuses writes nothing', async () => {
@@ -276,18 +276,76 @@ describe('a decision', () => {
     const page = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
     const outdated = { ...acceptanceOf(page), view_hash: `sha256:${'0'.repeat(64)}` }
 
-    const response = await decide(unsigned, outdated)
+    const response = await decide(unsigned, outdated, page)
 
     expect(response.outcome).toBe('changed')
     expect(fetcher.mock.calls.some(([called]) => String(called).endsWith('/api/write'))).toBe(false)
   })
 })
 
+describe('a decision on the page on screen', () => {
+  /** A server whose readings answer `aocs` with the states `states`, one per reading. */
+  function readings(...states: unknown[]) {
+    let reading = 0
+    const fetcher = vi.fn((url: string, _init?: RequestInit) => {
+      if (url.endsWith('/api/session')) return Promise.resolve(Response.json({ reviewer: unsigned }))
+      if (url.endsWith('/api/files')) {
+        const state = states[Math.min(reading, states.length - 1)]
+        reading += 1
+        return Promise.resolve(Response.json({ ...snapshotOf(aocs()), state }))
+      }
+      if (url.endsWith('/api/write')) return Promise.resolve(Response.json({ outcome: 'written' }))
+      return Promise.resolve(new Response('not found', { status: 404 }))
+    })
+    vi.stubGlobal('fetch', fetcher)
+    return fetcher
+  }
+
+  test('is made on its own reading, not on one read after it and not yet shown', async () => {
+    const shownState = { files: { 'inka.toml': 'shown' }, directories: {} }
+    const laterState = { files: { 'inka.toml': 'later' }, directories: {} }
+    // The first reading is the session's start, made once before the first page.
+    const fetcher = readings(STATE, shownState, laterState)
+    const shown = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
+    // A page read again — after a write, or on focus — that is not on screen yet.
+    await computePage(undefined)
+
+    const response = await decide(unsigned, acceptanceOf(shown), shown)
+
+    expect(response.outcome).toBe('recorded')
+    const [url, init] = fetcher.mock.calls.at(-1) as [string, RequestInit]
+    expect(url).toBe('./api/write')
+    expect((JSON.parse(init.body as string) as { state: unknown }).state).toEqual(shownState)
+  })
+
+  test('on a page this layer never computed writes nothing', async () => {
+    const fetcher = readings(STATE)
+    const shown = (await computePage(undefined)) as unknown as Parameters<typeof acceptanceOf>[0]
+    const copy = structuredClone(shown)
+
+    const response = await decide(unsigned, acceptanceOf(copy), copy)
+
+    expect(response).toEqual({ outcome: 'failed', message: 'the page on screen was not read from the project' })
+    expect(fetcher.mock.calls.some(([called]) => String(called).endsWith('/api/write'))).toBe(false)
+  })
+
+  test('previews in the reading of the page on screen', async () => {
+    readings(STATE)
+    const shown = await computePage(undefined)
+
+    await expect(preview('A text', structuredClone(shown))).resolves.toEqual({
+      outcome: 'failed',
+      message: 'the page on screen was not read from the project',
+    })
+    await expect(preview('A text', shown)).resolves.toEqual(JSON.parse(wasm.preview(aocs(), 'A text')))
+  })
+})
+
 test('a text is previewed as the core shows it in the project', async () => {
   server(aocs(), unsigned)
-  await computePage(undefined)
+  const page = await computePage(undefined)
 
-  await expect(preview('A text of {$no_such_value}')).resolves.toEqual(
+  await expect(preview('A text of {$no_such_value}', page)).resolves.toEqual(
     JSON.parse(wasm.preview(aocs(), 'A text of {$no_such_value}')),
   )
 })

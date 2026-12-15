@@ -4,9 +4,10 @@
  * Whether decisions can be recorded, and as whom, is the server's to say: it
  * was fixed when `inka serve` started, and the page can neither choose nor
  * change it. A decision is made by the core in the browser on the project the
- * page was computed from, and what it wrote is written by the server only if
- * the project is still as it was read: a decision names the view hash that
- * was on screen, and is recorded only if that is still the target's hash.
+ * page on screen was computed from — the `shown` page each call is handed —
+ * and what it wrote is written by the server only if the project is still as
+ * that page read it: a decision names the view hash that was on screen, and
+ * is recorded only if that is still the target's hash.
  */
 
 import type { DecisionData } from '../generated/DecisionData'
@@ -16,6 +17,7 @@ import type { Preview } from '../generated/Preview'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Session } from '../generated/Session'
 import type { Side } from '../generated/Side'
+import type { Snapshot } from '../generated/Snapshot'
 import { decide, preview, sessionOf } from './project'
 
 /**
@@ -34,6 +36,7 @@ export async function loadSession(url: string, _signal?: AbortSignal): Promise<S
  */
 export async function recordDecision(
   reviewer: ReviewerSession,
+  shown: Snapshot,
   target: string,
   viewHash: string,
   decision: DecisionData,
@@ -46,15 +49,19 @@ export async function recordDecision(
     side === null
       ? { target, view_hash: viewHash, decision }
       : { target, view_hash: viewHash, side, decision }
-  return decide(reviewer, request)
+  return decide(reviewer, request, shown)
 }
 
 /**
  * Records one decision about a hold that names no node: a release, or an
  * abstain on the hold. Never throws, as {@link recordDecision}.
  */
-export async function recordAboutHold(reviewer: ReviewerSession, decision: DecisionData): Promise<DecisionResponse> {
-  return decide(reviewer, { target: null, view_hash: null, decision })
+export async function recordAboutHold(
+  reviewer: ReviewerSession,
+  shown: Snapshot,
+  decision: DecisionData,
+): Promise<DecisionResponse> {
+  return decide(reviewer, { target: null, view_hash: null, decision }, shown)
 }
 
 /**
@@ -62,6 +69,6 @@ export async function recordAboutHold(reviewer: ReviewerSession, decision: Decis
  * of the project: its values put in by the core. Never throws: what could
  * not be computed is a `failed` preview.
  */
-export async function previewText(_reviewer: ReviewerSession, written: string): Promise<Preview> {
-  return preview(written)
+export async function previewText(_reviewer: ReviewerSession, shown: Snapshot, written: string): Promise<Preview> {
+  return preview(written, shown)
 }
