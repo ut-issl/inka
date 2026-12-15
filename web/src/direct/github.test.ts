@@ -12,7 +12,7 @@ import dogfoodPage from '../../fixtures/dogfood.page.json'
 import type { Core } from '../model/core'
 import { ReadError } from '../model/project'
 import { BranchSource } from './branchSource'
-import { GITHUB_API, openedBy, readBranch, type Requesting } from './github'
+import { GITHUB_API, openedBy, projectId, readBranch, type Requesting } from './github'
 
 function repositoryRoot(): string {
   let dir = process.cwd()
@@ -117,6 +117,12 @@ describe('what the URL opens', () => {
       expect(openedBy(path)).toBeNull()
     }
   })
+
+  test('nothing for a malformed escape, and a valid escape is read', () => {
+    expect(openedBy('/owner/repo/tree/bad%zz')).toBeNull()
+    expect(openedBy('/owner/repo/tree/%FF')).toBeNull()
+    expect(openedBy('/owner/repo/tree/100%25')).toEqual({ kind: 'tree', owner: 'owner', repo: 'repo', rest: '100%' })
+  })
 })
 
 describe('a branch read through the API', () => {
@@ -193,6 +199,53 @@ describe('a branch read through the API', () => {
     // Assert
     expect(second).toBe(first)
     expect(asked.slice(before)).toEqual([`${GITHUB_API}/repos/owner/repo/git/matching-refs/heads/main`])
+  })
+
+  test('refuses a manifest whose `..` follows a link or a name that is not there', async () => {
+    // Arrange: the values named through `alias/..`, and `alias` a link,
+    // which the tree lists as one and the reading leaves out.
+    const files = fixture('dogfood')
+    const manifest = new TextDecoder().decode(files.get('inka.toml'))
+    files.set(
+      'inka.toml',
+      new TextEncoder().encode(manifest.replace('files = ["values.toml"]', 'files = ["alias/../values.toml"]')),
+    )
+    const { request } = github(files)
+
+    // Act & Assert
+    await expect(readBranch(openedBy('/owner/repo/tree/main') as never, core, request)).rejects.toThrow(
+      /inka.toml: .*`alias` comes before `\.\.`.*name the file without `\.\.`/,
+    )
+  })
+
+  test('asks GitHub nothing more once the reading is aborted', async () => {
+    // Arrange: the reading is aborted while the branch is being located.
+    const { request: plain, asked } = github(fixture('aocs'))
+    const control = new AbortController()
+    const request: Requesting = async (url) => {
+      const answer = await plain(url)
+      if (url.includes('/git/matching-refs/')) control.abort()
+      return answer
+    }
+
+    // Act
+    const reading = readBranch(openedBy('/owner/repo/tree/main') as never, core, request, null, control.signal)
+
+    // Assert: it rejects, and no tree or blob was asked for.
+    await expect(reading).rejects.toThrow()
+    expect(asked.some((url) => url.includes('/git/trees/') || url.includes('/git/blobs/'))).toBe(false)
+  })
+
+  test('names a pull request by its number, and a branch apart from the directory', () => {
+    const base = { owner: 'base', repo: 'repo', dir: '' }
+    expect(projectId({ ...base, branch: 'feature', pull: 7, headRepo: 'forkA/repo' })).toBe(
+      'github.com/base/repo/pull/7',
+    )
+    expect(projectId({ ...base, branch: 'feature', pull: 8, headRepo: 'forkB/repo' })).toBe(
+      'github.com/base/repo/pull/8',
+    )
+    expect(projectId({ ...base, branch: 'a/b' })).not.toBe(projectId({ ...base, branch: 'a', dir: 'b' }))
+    expect(projectId({ ...base, branch: 'main', dir: 'projects/a' })).toBe('github.com/base/repo/tree/main/projects/a')
   })
 
   test('asks nothing but GitHub, and records nothing', async () => {

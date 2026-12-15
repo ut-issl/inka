@@ -516,7 +516,10 @@ with GitHub.
 - **One commit, the files the core reads.** A reading is of one commit, the tip of the branch: its tree is listed
   once, and the files the core computes with are fetched blob by blob — the same files `GET /api/files` hands a page
   for a checkout of that commit, chosen by the core from the listing and `inka.toml`. A link in the tree is not
-  followed. The tip is the state of the reading. A tip read once is not fetched again: each later reading asks for
+  followed, so a name of the manifest whose `..` comes after a link, or after a name that is not there, is refused
+  and is to be named without `..`, as for a checkout. The tip is the state of the reading. Once the page drops a
+  reading, it asks GitHub nothing more for it. What the page remembers of a project is kept per pull request, or
+  per branch and directory. A tip read once is not fetched again: each later reading asks for
   the branch, and reads the files again only when it has moved. A branch or repository the account cannot read,
   or that is not there, a directory without `inka.toml`, a tree too large for GitHub to list at once, and GitHub's
   limit on requests are each said as such, in place of the page.
