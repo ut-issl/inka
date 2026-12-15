@@ -155,7 +155,7 @@ describe('a judgement held in the browser', () => {
     expect(outcome.outcome).toBe('recorded')
     expect(after.nodes.find((candidate) => candidate.id === node.id)?.review?.state).not.toBe('not_accepted')
     expect(github.asked.filter((request) => request.method !== 'GET').length).toBe(before)
-    const work = await heldIn(store, heldName('github.com/owner/repo/main', 'iwata'))
+    const work = await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))
     const decisions = work?.items.filter((item) => item.what === 'decision') ?? []
     expect(decisions).toHaveLength(1)
     expect(decisions[0]?.target).toBe(node.id)
@@ -170,7 +170,7 @@ describe('a judgement held in the browser', () => {
     await accept(shown, offered(shown))
 
     // Act: the branch with the held work put in, read by the core without the browser.
-    const work = await heldIn(store, heldName('github.com/owner/repo/main', 'iwata'))
+    const work = await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))
     const merged = withHeld(github.filesOf('main'), work?.items ?? [])
     const record = new TextDecoder()
       .decode(merged.get('records/iwata.jsonl'))
@@ -194,7 +194,7 @@ describe('a judgement held in the browser', () => {
     await accept(first, firstNode)
     const second = await page()
     await accept(second, offered(second, [firstNode.id]))
-    const name = heldName('github.com/owner/repo/main', 'iwata')
+    const name = heldName('github.com/owner/repo/tree/main', 'iwata')
     const held = (await heldIn(store, name))?.items ?? []
     const decisions = held.filter((item) => item.what === 'decision')
     expect(decisions).toHaveLength(2)
@@ -300,7 +300,7 @@ describe('a logout in another tab', () => {
 
     // Assert: nothing held, and the page is told it was a logout.
     expect(outcome).toEqual({ outcome: 'failed', message: LOGGED_OUT })
-    expect(await heldIn(store, heldName('github.com/owner/repo/main', 'iwata'))).toBeUndefined()
+    expect(await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))).toBeUndefined()
     expect(await keptKey(store)).toBeUndefined()
   })
 
@@ -315,7 +315,7 @@ describe('a logout in another tab', () => {
     await accept(shown, first)
     shown = await page()
     await accept(shown, offered(shown, [first.id]))
-    const name = heldName('github.com/owner/repo/main', 'iwata')
+    const name = heldName('github.com/owner/repo/tree/main', 'iwata')
     const held = (await heldIn(store, name))?.items ?? []
     expect(held.length).toBeGreaterThanOrEqual(2)
     const { source } = await openAsIwata(github, store, loggedOutFirst(store))
