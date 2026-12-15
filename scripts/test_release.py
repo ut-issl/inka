@@ -124,7 +124,7 @@ version = "0.1.0"
 source = { editable = "." }
 """
 
-NPM_PACKAGES = ("web", "editors/vscode", "crate/inka-evidence-wasm")
+NPM_PACKAGES = ("web", "editors/vscode", "crate/inka-evidence-wasm", "crate/inka-core-wasm")
 
 
 def package_json(name: str, version: str) -> str:
@@ -181,11 +181,11 @@ class CheckTest(RepositoryTest):
         self.assertEqual(release.mismatches(self.root), [])
 
     def test_every_version_field_is_found(self) -> None:
-        # 7 manifests (the issuer's workspace among them), 3 path
+        # 8 manifests (the issuer's workspace among them), 3 path
         # dependencies, 4 local packages in the two Cargo.lock files, 2
-        # uv.lock projects, and 2 fields in each of the 3 package-lock.json
+        # uv.lock projects, and 2 fields in each of the 4 package-lock.json
         # files.
-        self.assertEqual(len(release.versions(self.root)), 7 + 3 + 4 + 2 + 6)
+        self.assertEqual(len(release.versions(self.root)), 8 + 3 + 4 + 2 + 8)
 
     def test_the_issuer_workspace_is_checked(self) -> None:
         write(self.root, "issuer/Cargo.toml", ISSUER_CARGO_TOML.replace('version = "0.1.0"\n\n', 'version = "0.0.9"\n\n'))
@@ -406,7 +406,7 @@ class MainTest(RepositoryTest):
         return code, out.getvalue(), err.getvalue()
 
     def test_check_succeeds_when_versions_agree(self) -> None:
-        self.assertEqual(self.run_main("check"), (0, "All 22 version fields are 0.1.0.\n", ""))
+        self.assertEqual(self.run_main("check"), (0, "All 25 version fields are 0.1.0.\n", ""))
 
     def test_check_names_each_disagreeing_field(self) -> None:
         write(self.root, "web/package.json", package_json("web", "0.2.0"))

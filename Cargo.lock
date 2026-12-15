@@ -1229,6 +1229,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "inka-core-wasm"
+version = "0.0.12"
+dependencies = [
+ "inka-core",
+ "js-sys",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "inka-evidence"
 version = "0.0.12"
 dependencies = [

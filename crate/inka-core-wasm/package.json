@@ -1,0 +1,23 @@
+{
+  "name": "@inka-project/inka-core-wasm",
+  "version": "0.0.12",
+  "private": true,
+  "description": "The inka core built as Wasm, for the Web UI's bundle",
+  "license": "MIT OR Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": "^22.18.0 || >=24.11.0"
+  },
+  "scripts": {
+    "build": "wasm-pack build --release --target web && node -e \"require('node:fs').rmSync('pkg/.gitignore', { force: true })\"",
+    "build:test": "wasm-pack build --release --target web --out-dir pkg-test -- --features golden",
+    "test": "npm run build:test && vitest run",
+    "typecheck": "npm run build:test && tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2",
+    "wasm-pack": "0.15.1"
+  }
+}

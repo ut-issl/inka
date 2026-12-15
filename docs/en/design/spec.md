@@ -967,6 +967,15 @@ record can be written.
   exposes for a review is one pair of functions — one that generates the data
   of a page, one that applies an operation — and every screen reads and
   records by calling those two and nothing else.
+  - The Wasm build is `crate/inka-core-wasm`. It is handed the project's
+    files, by their paths relative to the project, and returns the page, or
+    the answer to a decision with the files the decision created or changed;
+    it reads and writes no file, runs no `git` and reads no clock. A record
+    is written unsigned there: the key that signs it stays where it is kept.
+  - The two builds are compared on each change: the native build writes what
+    it computes from the fixtures, the Wasm build is handed the same files
+    and requests and must answer the same bytes, and the golden vectors of
+    the hash and of the record replay under it.
 - The storage interface. The core reads and writes the project's files, and
   reads the git history, through a storage interface: a definition of those
   operations whose implementation can be replaced. There are two
