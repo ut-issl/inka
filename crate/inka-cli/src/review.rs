@@ -81,7 +81,7 @@ mod single;
 mod walk;
 
 pub use single::Decision;
-pub use walk::{StartFailed, StartStep, Uncovered, register, uncovered, unregistered};
+pub use walk::{Uncovered, uncovered, unregistered};
 
 /// What one `inka review` invocation was asked to do.
 #[derive(Debug)]

@@ -7,6 +7,7 @@
   "description": "Web UI for an inka argument, served by `inka serve`.",
   "scripts": {
     "dev": "vite",
+    "core": "npm --prefix ../crate/inka-core-wasm ci && npm --prefix ../crate/inka-core-wasm run build && npm --prefix ../crate/inka-core-wasm run build:test",
     "build": "tsc --build && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --build --force",

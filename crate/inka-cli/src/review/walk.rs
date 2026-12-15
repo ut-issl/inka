@@ -306,7 +306,8 @@ pub(super) fn run(
 /// not finish: the lines of what was written before the step that failed.
 pub type StartFailed = core_review::StartFailed<String>;
 
-pub use core_review::StartStep;
+#[cfg(test)]
+pub(super) use core_review::StartStep;
 
 /// Writes the hold a session places on each defeater of the project at
 /// `project_dir` that is not registered, and then on each place a hold

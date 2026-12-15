@@ -305,18 +305,21 @@ has the `frontend` value `review`.
   and view hash is therefore registered by the hold that is there: the next session writes no second hold
   and prints no line for it. Added under another node, it gets a hold.
 - Only a session registers: `inka review --list` and a decision given on the command line write no such hold.
-  A recording `inka serve` — started with `--as`, or without it on a device with a valid certificate (Signing)
-  — is a session and registers as it starts, once it has its address: a
-  server that cannot listen registers nothing. Started read-only it writes nothing and warns of the
-  defeaters that are not registered.
+  Under a recording `inka serve` — started with `--as`, or without it on a device with a valid certificate
+  (Signing) — the page is the session: when it opens, the core in the browser registers, and the server signs
+  what it wrote when it signs, and writes it (`POST /api/sign`, `POST /api/write`). The server itself writes
+  nothing as it starts, so one that cannot listen registers nothing. A session that signs registers first,
+  and covers on a second start once the registrations are signed and written. Started read-only the server
+  writes nothing and warns of the defeaters that are not registered.
 - After the registrations, a session covers each place a hold stands on, by its text or by its id after an
   edit, and does not reach (`spec.md`, Recording): a hold on the node, under the reviewer of the session, with the comment
   `covers <hold> on <lister>`, and a line for each:
   `covered fiat:twin under structure:right for hold sha256:…: recorded a hold on it in records/alice.jsonl`.
   All of them are written together or not at all, and a session started again writes nothing more.
-  A recording `inka serve` covers as it registers. Started read-only it writes nothing and warns of
+  Under a recording `inka serve` the page covers as it registers. Started read-only the server writes nothing
+  and warns of
   each place: `` warning: hold sha256:… does not cover fiat:twin under structure:right; a read-only server
-  writes nothing: start `inka review`, or `inka serve` with --as, to cover it ``.
+  writes nothing: start `inka review`, or `inka serve` with --as and open its page, to cover it ``.
 - `inka check` fails on each such place and names it:
   `` hold sha256:… does not cover `fiat:twin` under `structure:right`: no hold names it there; start
   `inka review` to cover it ``.

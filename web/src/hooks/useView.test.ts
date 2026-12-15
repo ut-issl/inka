@@ -1,6 +1,7 @@
 import { renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import * as source from '../model/source'
 import { edge, node, snapshot } from '../test/factory'
 import { usePage, useView } from './useView'
 
@@ -41,6 +42,24 @@ describe('useView', () => {
 
     await waitFor(() => expect(result.current.status).toBe('error'))
     expect(result.current).toMatchObject({ message: expect.stringContaining('500') })
+  })
+
+  test('says a session that did not start apart from a reading that failed, and clears it once one starts', async () => {
+    const page = snapshot([node('a')])
+    vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json({ kind: 'argument', ...page }))))
+    const started = vi.spyOn(source, 'startFailure').mockReturnValue('the registration could not be written')
+
+    const { result } = renderHook(() => usePage('./api/page'))
+
+    await waitFor(() => expect(result.current.startFailure).toBe('the registration could not be written'))
+    expect(result.current.state.status).toBe('ready')
+    expect(result.current.readFailure).toBeNull()
+
+    started.mockReturnValue(null)
+    window.dispatchEvent(new Event('focus'))
+    await waitFor(() => expect(result.current.startFailure).toBeNull())
+    expect(result.current.readFailure).toBeNull()
+    started.mockRestore()
   })
 
   test('reads a page of format 2 again when the window comes back into focus', async () => {
