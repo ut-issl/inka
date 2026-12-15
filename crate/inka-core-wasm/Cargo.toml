@@ -36,6 +36,8 @@ wasm-bindgen.workspace = true
 # The native side of the comparison (`examples/native.rs`) signs under a
 # certificate a test issuer key gave, which the test build trusts too.
 inka-core = { workspace = true, features = ["test-issuer"] }
+# The type of the key that issues the certificates the comparison refuses.
+ssh-key = { workspace = true }
 
 [lints]
 workspace = true

@@ -108,6 +108,20 @@ describe("a signature made outside", () => {
     ).rejects.toThrow(/does not verify/);
   });
 
+  test("under a certificate of no issuer key, or one no longer valid, is refused though the key signs it", async () => {
+    const { sign } = await keyOf(3);
+    for (const name of ["certificate-untrusted", "certificate-expired"]) {
+      const certificate = text(join(native, "files", name)).trim();
+      const draft = line().replace(/"cert":"[^"]*"/, `"cert":${JSON.stringify(certificate)}`);
+      expect(draft, name).toContain(certificate);
+      // The key of the certificate signs the draft: the signature itself holds.
+      const signature = await signRaw(sign, core.recordToSign(draft));
+      expect(() => core.recordWithSignature(draft, signature), name).toThrow(
+        /the signed record does not verify/,
+      );
+    }
+  });
+
   test("is asked only for a record that waits for its signature", async () => {
     const keyed = filesOf(join(native, fixture, "decide-keyed", "writes"));
     const signedLine = [...keyed.values()]

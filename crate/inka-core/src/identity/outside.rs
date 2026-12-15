@@ -341,4 +341,96 @@ mod tests {
             Err(SignError::Signing(_))
         ));
     }
+
+    /// An ECDSA (NIST P-256) key, of another algorithm than ed25519, made
+    /// from a fixed scalar.
+    fn ecdsa_key() -> ssh_key::PrivateKey {
+        use p256::elliptic_curve::sec1::ToSec1Point;
+        use ssh_key::private::{EcdsaKeypair, EcdsaPrivateKey};
+        let secret = p256::SecretKey::from_slice(&[0x17; 32]).expect("a valid scalar");
+        let public = secret.public_key().to_sec1_point(false);
+        ssh_key::PrivateKey::from(EcdsaKeypair::NistP256 {
+            public,
+            private: EcdsaPrivateKey::from(secret),
+        })
+    }
+
+    /// `drafted` with the parts of its awaited signature `change` makes.
+    fn drafted_with(
+        drafted: &Record,
+        change: impl FnOnce(&mut crate::record::v2::Signature),
+    ) -> Record {
+        let mut signature = drafted.signature().expect("a signature").clone();
+        change(&mut signature);
+        Record::new(RecordFields {
+            signature: Some(signature),
+            ..drafted.fields()
+        })
+        .expect("a record")
+    }
+
+    /// What both helpers that read the awaited signature say of `record`:
+    /// they read it in the same place, so they refuse it alike.
+    fn both_refuse(record: &Record, key: &ssh_key::PrivateKey) -> [SignError; 2] {
+        let data = record_signed_data(record).expect_err("the data is refused");
+        let signed = with_signature(record, &raw(key, NAMESPACE, &record.canonical_bytes()))
+            .expect_err("the signature is refused");
+        [data, signed]
+    }
+
+    #[test]
+    fn a_draft_whose_certificate_cannot_be_read_is_refused() {
+        let (drafted, _, key) = drafted_and_native(12);
+        let record = drafted_with(&drafted, |signature| {
+            signature.cert = "ssh-ed25519-cert-v01@openssh.com AAAA not a certificate".to_owned();
+        });
+        for error in both_refuse(&record, &key) {
+            assert!(matches!(error, SignError::Certificate(_)), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_draft_whose_certificate_is_not_of_an_ed25519_key_is_refused() {
+        let (drafted, _, key) = drafted_and_native(13);
+        let ecdsa = ecdsa_key();
+        let certificate = Grant {
+            reviewer: "iwata",
+            provider: Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: AT - 86_400,
+            valid_before: AT + 86_400,
+        }
+        .issue(ecdsa.public_key(), &test_issuer::current());
+        let record = drafted_with(&drafted, |signature| {
+            signature.key_id = ecdsa.fingerprint(HashAlg::Sha256).to_string();
+            signature.cert = certificate.to_openssh().expect("a line");
+        });
+        for error in both_refuse(&record, &key) {
+            assert!(matches!(error, SignError::NotEd25519), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn a_draft_whose_key_id_is_not_its_certificates_key_is_refused() {
+        let (drafted, _, key) = drafted_and_native(14);
+        let record = drafted_with(&drafted, |signature| {
+            signature.key_id = device_key(15).fingerprint(HashAlg::Sha256).to_string();
+        });
+        for error in both_refuse(&record, &key) {
+            assert!(matches!(error, SignError::AnotherKey), "{error:?}");
+        }
+    }
+
+    #[test]
+    fn an_sshsig_for_a_key_other_than_ed25519_is_refused() {
+        let ecdsa = ecdsa_key();
+        let message = b"challenge-1234";
+        let namespace = "certificate-request@inka-project.org";
+        let signature = raw(&device_key(7), namespace, message);
+        assert!(matches!(
+            sshsig(ecdsa.public_key(), namespace, message, &signature),
+            Err(SignError::NotEd25519)
+        ));
+    }
 }
