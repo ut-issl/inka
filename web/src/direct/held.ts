@@ -292,9 +292,24 @@ export async function heldEverywhere(store: Store): Promise<number> {
   return count
 }
 
-/** Forgets what is held for `name`: once it is sent, or given up. */
+/** Forgets what is held for `name`: once it is given up. */
 export function forget(store: Store, guard: HeldGuard, name: string): Promise<void> {
   return guarded(store, guard, () => store.delete(name))
+}
+
+/**
+ * Forgets the items `ids` held for `name`, once they are sent: what another
+ * tab held while they were being sent stays held.
+ */
+export function forgetSent(store: Store, guard: HeldGuard, name: string, ids: readonly string[]): Promise<void> {
+  return guarded(store, guard, async () => {
+    const work = await heldIn(store, name)
+    if (work === undefined) return
+    const sent = new Set(ids)
+    const items = work.items.filter((item) => !sent.has(item.id))
+    if (items.length === 0) await store.delete(name)
+    else if (items.length !== work.items.length) await store.put(name, { base: work.base, items })
+  })
 }
 
 /** Keeps held work on `base` as it is: after the branch moved and the page read it again. */

@@ -33,11 +33,11 @@ import type { Session } from '../generated/Session'
 import { type Core, coreOfVersion } from '../model/core'
 import type { ProjectRead, ProjectSource } from '../model/project'
 import { type BranchRead, branchId, checkHistory, type Opened, readBranch, type Requesting } from './github'
-import { send, type Sent } from './send'
+import { openReviewPull, send, type Sent } from './send'
 import {
   affectedOn,
   type HeldItem,
-  forget,
+  forgetSent,
   heldIn,
   heldName,
   type HeldWork,
@@ -93,6 +93,8 @@ export class BranchSource implements ProjectSource {
   private last: BranchRead | null = null
   /** How many readings were started; the last one started decides. */
   private turns = 0
+  /** Items sent that the browser could not forget: forgotten at the next reading. */
+  private unforgotten: { name: string; ids: readonly string[] } | null = null
   /** The held judgements the last reading found affected. */
   private affected: HeldItem[] = []
 
@@ -114,6 +116,16 @@ export class BranchSource implements ProjectSource {
   async read(signal?: AbortSignal): Promise<BranchRead> {
     const branchRead = await this.readBranch(signal)
     if (this.recording === null) return branchRead
+    if (this.unforgotten !== null) {
+      const { name, ids } = this.unforgotten
+      try {
+        const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
+        await forgetSent(this.recording.store, guard, name, ids)
+        this.unforgotten = null
+      } catch {
+        // Still not: they stay listed, and a sending does not publish them twice.
+      }
+    }
     const work = await heldIn(this.recording.store, this.name(branchRead))
     const items = work?.items ?? []
     let affected: HeldItem[] = []
@@ -240,27 +252,49 @@ export class BranchSource implements ProjectSource {
 
   /**
    * Sends the work held as one commit, on the branch as last read: the
-   * work is forgotten once it is on GitHub. `moved` when the branch advanced
-   * past what was read: nothing was committed, and reading again names the
-   * judgements whose target changed.
+   * items sent are forgotten once they are on GitHub, and what another tab
+   * held meanwhile stays held. `moved` when the branch advanced past what
+   * was read: nothing was committed, and reading again names the judgements
+   * whose target changed.
    */
   async send(): Promise<Sent> {
     if (this.recording === null || this.last === null) return { outcome: 'failed', message: 'log in to send' }
+    const recording = this.recording
     const name = this.name(this.last)
-    const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
-    const work = await heldIn(this.recording.store, name)
+    let guard: { generation: number; locking?: Locking | undefined }
+    let work: HeldWork | undefined
+    try {
+      guard = { generation: await generationOf(recording.store), locking: recording.locking }
+      work = await heldIn(recording.store, name)
+    } catch (error) {
+      return { outcome: 'failed', message: error instanceof Error ? error.message : String(error) }
+    }
     if (work === undefined) return { outcome: 'failed', message: 'nothing is held' }
-    const sent = await send(this.last, work, this.recording.held.summary.reviewer, this.request)
-    if (sent.outcome === 'sent') {
-      try {
-        await forget(this.recording.store, guard, name)
-      } catch (error) {
-        // A logout meanwhile already cleared what was held.
-        if (!(error instanceof LoggedOut)) throw error
+    const sent = await send(this.last, work, recording.held.summary.reviewer, this.request)
+    if (sent.outcome !== 'sent' && sent.outcome !== 'unopened') return sent
+    // On GitHub now: forgotten, or, when the browser cannot forget them,
+    // not published again (a record line already on the branch is not
+    // added again), and forgotten at the next reading.
+    const ids = work.items.map((item) => item.id)
+    try {
+      await forgetSent(recording.store, guard, name, ids)
+      this.told({ work: await heldIn(recording.store, name), affected: [] })
+    } catch (error) {
+      if (!(error instanceof LoggedOut)) {
+        this.unforgotten = { name, ids }
+        const warning =
+          'the browser could not forget the work sent, so it is still listed here; ' +
+          `it is on GitHub and is not sent again (${error instanceof Error ? error.message : String(error)})`
+        return sent.outcome === 'sent' ? { ...sent, warning } : { ...sent, message: `${sent.message}; ${warning}` }
       }
-      this.told({ work: undefined, affected: [] })
     }
     return sent
+  }
+
+  /** Opens the pull request a sending could not open, its commit already on the reviewer's branch. */
+  async openPull(unopened: Extract<Sent, { outcome: 'unopened' }>): Promise<Sent> {
+    if (this.recording === null || this.last === null) return { outcome: 'failed', message: 'log in to send' }
+    return openReviewPull(this.last, unopened, this.recording.held.summary.reviewer, this.request)
   }
 
   /**

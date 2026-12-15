@@ -8,42 +8,91 @@
  *   commit that was read, GitHub refuses, nothing is committed, and the page
  *   reads the branch again and names the held judgements whose target
  *   changed ({@link BranchSource.read}).
- * - Only the head branch of an open pull request takes the commit itself,
- *   whether it was opened as the pull request or as the branch.
- * - Any other branch — `main`, or a branch no pull request is open from — is
- *   not committed to: the commit goes onto the reviewer's branch for it,
- *   `inka/<reviewer>` for the default branch and `inka/<reviewer>-on-<branch>`
- *   for another, made from the branch read, and a pull request
- *   `review: <reviewer>` into the branch read is opened for it. While that
- *   pull request is open, a later sending from the same branch adds a commit
- *   to it: two would always conflict in the reviewer's record file. A
- *   reviewer's branch with no open pull request — one merged or closed — is
- *   begun again from the branch read.
+ * - Only the head branch of a pull request that is open now takes the commit
+ *   itself, whether it was opened as the pull request or as the branch.
+ * - Any other branch — `main`, a branch no pull request is open from, the
+ *   branch of a pull request since closed — is not committed to: the commit
+ *   goes onto the reviewer's branch for it ({@link reviewBranch}), made from
+ *   the branch read, and a pull request `review: <reviewer>` into the branch
+ *   read is opened for it. While that pull request is open, a later sending
+ *   from the same branch adds a commit to it: two would always conflict in
+ *   the reviewer's record file.
+ * - A branch is never replaced. A reviewer's branch left by a pull request
+ *   merged or closed is left as it is, and the next free name is taken
+ *   (`…-2`, `…-3`); a reviewer's branch is made only if it is not there
+ *   (`POST /git/refs`), so two devices of one reviewer cannot overwrite each
+ *   other's commit. A reviewer's branch that no pull request was ever opened
+ *   for — one made by a sending whose pull request could not be opened — is
+ *   taken up again, and its pull request opened.
+ * - A record line already on the branch committed onto is not added again,
+ *   and a sending that would change nothing makes no commit: sending work
+ *   again that was sent before, because the browser could not forget it,
+ *   publishes nothing twice.
  * - The repository's checks run on the commit as on any push.
  */
 
 import { GITHUB_API, HEADERS, LINK, type Requesting } from './github'
 import type { BranchRead } from './github'
-import { digest, type HeldItem, type HeldWork, isRecordFile, toBase64, withHeld } from './held'
+import { digest, fromBase64, type HeldItem, type HeldWork, toBase64 } from './held'
+
+/** Where a commit went, in a pull request when one carries it. */
+export interface Pull {
+  readonly number: number
+  readonly url: string
+  /** Whether the sending opened it. */
+  readonly opened: boolean
+}
 
 /** What became of a sending. */
 export type Sent =
-  /** One commit was made: onto `branch`, and in the pull request `pull` when one carries it. */
-  | { outcome: 'sent'; commit: string; branch: string; pull?: { number: number; url: string; opened: boolean } }
+  /**
+   * The work is on `branch`, in the commit `commit` — the branch's tip when it
+   * already held all of it — and in the pull request `pull` when one carries it.
+   * `warning` when the browser could not forget the work afterwards: it is not
+   * published again.
+   */
+  | { outcome: 'sent'; commit: string; branch: string; pull?: Pull; warning?: string }
+  /**
+   * The commit is on the reviewer's branch `branch`, made for the branch
+   * `base`, but its pull request could not be opened, for the reason given:
+   * opening it again ({@link openReviewPull}), or sending again from `base`,
+   * opens it.
+   */
+  | { outcome: 'unopened'; commit: string; branch: string; base: string; message: string }
   /** The branch advanced past the commit read: nothing was committed. */
   | { outcome: 'moved' }
   /** Nothing was committed, for the reason given. */
   | { outcome: 'failed'; message: string }
 
 /**
- * The branch sending from `base` commits onto, for `reviewer`: `inka/<reviewer>`
- * for the default branch, `inka/<reviewer>-on-<base>` for another. The two
- * forms never nest, as git refs cannot.
+ * A name as a reviewer's branch spells it: every character but ASCII letters,
+ * digits and `_` percent-encoded, so that `-` never occurs in it and the
+ * spelling is reversible.
  */
-export function reviewBranch(reviewer: string, base?: string): string {
-  const name = (text: string) => text.replace(/[^A-Za-z0-9._-]/g, '-')
-  return base === undefined ? `inka/${name(reviewer)}` : `inka/${name(reviewer)}-on-${name(base)}`
+function spelled(text: string): string {
+  return [...new TextEncoder().encode(text)]
+    .map((byte) => {
+      const char = String.fromCharCode(byte)
+      return /[A-Za-z0-9_]/.test(char) ? char : `%${byte.toString(16).toUpperCase().padStart(2, '0')}`
+    })
+    .join('')
 }
+
+/**
+ * The branch sending from `base` commits onto, for `reviewer`: `inka/<reviewer>`
+ * for the default branch, `inka/<reviewer>-on-<base>` for another, each name
+ * spelled so that it holds no `-` ({@link spelled}). Two different branches
+ * read never give the same name, and `attempt` above 1 gives the next free
+ * name, `…-<attempt>`, when the name is held by a branch left by a pull
+ * request merged or closed.
+ */
+export function reviewBranch(reviewer: string, base?: string, attempt = 1): string {
+  const stem = base === undefined ? `inka/${spelled(reviewer)}` : `inka/${spelled(reviewer)}-on-${spelled(base)}`
+  return attempt === 1 ? stem : `${stem}-${attempt}`
+}
+
+/** How many names {@link reviewBranch} tries before giving up. */
+const NAMES_TRIED = 20
 
 /** The title of the pull request a sending from a branch without one opens. */
 export function reviewTitle(reviewer: string): string {
@@ -67,6 +116,14 @@ class Refused extends Error {
   ) {
     super(message)
   }
+}
+
+/** A pull request as GitHub lists it. */
+interface PullJson {
+  number: number
+  html_url: string
+  state: string
+  head: { ref: string; repo: { full_name: string } | null }
 }
 
 /** The part of GitHub's API one repository is written through. */
@@ -103,13 +160,30 @@ class Writer {
     }
   }
 
-  /** The tree of the commit `sha`, and the blobs of its files by path. */
+  /** The pull requests from `head`, open or of every state, into `base` when given. */
+  pullsFrom(head: string, state: 'open' | 'all', base?: string): Promise<PullJson[]> {
+    const into = base === undefined ? '' : `&base=${encodeURIComponent(base)}`
+    return this.call<PullJson[]>(
+      'GET',
+      `/pulls?state=${state}&head=${encodeURIComponent(`${this.owner}:${head}`)}${into}`,
+    )
+  }
+
+  /**
+   * The tree of the commit `sha`, and the blobs of its files by path.
+   *
+   * @throws An `Error` when GitHub listed the tree only in part: a file left
+   *   out of it would be taken for absent, and replaced.
+   */
   async treeOf(sha: string): Promise<{ tree: string; blobs: Map<string, string> }> {
     const commit = await this.call<{ tree: { sha: string } }>('GET', `/git/commits/${sha}`)
-    const listed = await this.call<{ tree: { path: string; mode: string; type: string; sha: string }[] }>(
-      'GET',
-      `/git/trees/${commit.tree.sha}?recursive=1`,
-    )
+    const listed = await this.call<{
+      tree: { path: string; mode: string; type: string; sha: string }[]
+      truncated?: boolean
+    }>('GET', `/git/trees/${commit.tree.sha}?recursive=1`)
+    if (listed.truncated === true) {
+      throw new Error(`the tree of ${sha} is too large for GitHub to list whole; nothing can be sent onto it`)
+    }
     const blobs = new Map<string, string>()
     for (const entry of listed.tree) {
       if (entry.type === 'blob' && entry.mode !== LINK) blobs.set(entry.path, entry.sha)
@@ -124,6 +198,89 @@ class Writer {
     for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
     return bytes
   }
+
+  /** Opens the pull request `review: <reviewer>` from `head` into `base`. */
+  openPull(head: string, base: string, reviewer: string): Promise<PullJson> {
+    return this.call<PullJson>('POST', '/pulls', {
+      title: reviewTitle(reviewer),
+      head,
+      base,
+      body: `Judgements recorded by ${reviewer} in inka's application opened in a browser, signed with the key of that browser.`,
+    })
+  }
+}
+
+/** The reviewer's branch a sending goes onto, and what it found there. */
+interface Onto {
+  readonly name: string
+  /** Its tip, when the branch is there. */
+  readonly tip?: string
+  /** Its open pull request into the branch read, when one is open. */
+  readonly open?: PullJson
+}
+
+/**
+ * The reviewer's branch for sending from `base`: the first name whose
+ * branch has an open pull request into `base`, or is not there, or was made
+ * by a sending whose pull request was never opened. A name held by a branch
+ * left by a pull request merged or closed is passed over, never replaced.
+ */
+async function reviewerOnto(github: Writer, reviewer: string, base: string, isDefault: boolean): Promise<Onto> {
+  for (let attempt = 1; attempt <= NAMES_TRIED; attempt += 1) {
+    const name = reviewBranch(reviewer, isDefault ? undefined : base, attempt)
+    const open = (await github.pullsFrom(name, 'open', base))[0]
+    const tip = await github.tipOf(name)
+    if (open !== undefined && tip !== undefined) return { name, tip, open }
+    if (tip === undefined) return { name }
+    if ((await github.pullsFrom(name, 'all')).length === 0) return { name, tip }
+  }
+  throw new Error(`the reviewer's branches for ${base} are all taken; delete those left by closed pull requests`)
+}
+
+/**
+ * The files of `items` put in on `before`, what the commit's parent holds of
+ * them: a record line the parent already holds is not appended again.
+ *
+ * @throws An `Error` when a file held whole is held otherwise than it was
+ *   judged on — by the parent, or by an item held before it.
+ */
+async function filesOf(
+  before: Map<string, Uint8Array>,
+  items: readonly HeldItem[],
+  onto: string,
+): Promise<Map<string, Uint8Array>> {
+  const decoder = new TextDecoder()
+  const encoder = new TextEncoder()
+  const merged = new Map(before)
+  for (const item of items) {
+    for (const [path, was] of Object.entries(item.basis)) {
+      // A stored view is named by its content: the same name holds the same view.
+      if (path.startsWith('records/views/')) continue
+      const now = merged.get(path)
+      if ((now === undefined ? null : await digest(now)) !== was) {
+        throw new Error(`\`${path}\` was changed on ${onto} since it was judged; read the branch again`)
+      }
+    }
+    for (const [path, lines] of Object.entries(item.appends)) {
+      const text = decoder.decode(merged.get(path) ?? new Uint8Array())
+      const there = new Set(text.split('\n'))
+      const added = lines.filter((line) => !there.has(line))
+      if (added.length === 0) continue
+      const separated = text === '' || text.endsWith('\n') ? text : `${text}\n`
+      merged.set(path, encoder.encode(separated + added.map((line) => `${line}\n`).join('')))
+    }
+    for (const [path, content] of Object.entries(item.files)) merged.set(path, fromBase64(content))
+  }
+  return merged
+}
+
+function sameBytes(a: Uint8Array | undefined, b: Uint8Array): boolean {
+  return a !== undefined && a.length === b.length && a.every((byte, at) => byte === b[at])
+}
+
+/** The pull request into `base` from the reviewer's branch `head`, as a `sent` outcome gives it. */
+function pullOf(pull: PullJson, opened: boolean): Pull {
+  return { number: pull.number, url: pull.html_url, opened }
 }
 
 /**
@@ -131,15 +288,9 @@ class Writer {
  * one commit, as `reviewer`. Never throws: what could not be done is a
  * `failed` outcome, and nothing is committed then.
  */
-export async function send(
-  read: BranchRead,
-  work: HeldWork,
-  reviewer: string,
-  request: Requesting,
-): Promise<Sent> {
-  const { owner, repo, branch, dir, pull, headRepo } = read.branch
+export async function send(read: BranchRead, work: HeldWork, reviewer: string, request: Requesting): Promise<Sent> {
+  const { owner, repo, branch, pull, headRepo } = read.branch
   const github = new Writer(owner, repo, request)
-  const prefix = dir === '' ? '' : `${dir}/`
   try {
     if (headRepo !== undefined) {
       return {
@@ -152,132 +303,153 @@ export async function send(
       return { outcome: 'failed', message: `this account cannot push to ${owner}/${repo}` }
     }
     // The branch read must still be at the commit read.
-    const now = await github.tipOf(branch)
-    if (now !== read.tip.commit) return { outcome: 'moved' }
+    if ((await github.tipOf(branch)) !== read.tip.commit) return { outcome: 'moved' }
 
-    // Only an open pull request's branch takes the commit itself, also when
-    // it was opened as a branch.
-    let own: { number: number; html_url: string } | undefined
-    if (pull === undefined) {
-      const from = await github.call<{ number: number; html_url: string }[]>(
-        'GET',
-        `/pulls?state=open&head=${encodeURIComponent(`${owner}:${branch}`)}`,
-      )
-      own = from[0]
-    }
-    const direct = pull !== undefined || own !== undefined
-    const onto = direct
-      ? branch
-      : reviewBranch(reviewer, branch === repository.default_branch ? undefined : branch)
-    let parent = read.tip.commit
-    let open: { number: number; html_url: string } | undefined
-    if (!direct) {
-      const pulls = await github.call<{ number: number; html_url: string }[]>(
-        'GET',
-        `/pulls?state=open&head=${encodeURIComponent(`${owner}:${onto}`)}&base=${encodeURIComponent(branch)}`,
-      )
-      open = pulls[0]
-      const reviewTip = await github.tipOf(onto)
-      if (open !== undefined && reviewTip !== undefined) parent = reviewTip
-    }
-
-    // The files of the commit: the held work put in on what the parent holds.
-    const base = await github.treeOf(parent)
-    const touched = new Set(work.items.flatMap((item) => [...Object.keys(item.appends), ...Object.keys(item.files)]))
-    const before = new Map<string, Uint8Array>()
-    for (const path of touched) {
-      const sha = base.blobs.get(`${prefix}${path}`)
-      if (sha !== undefined) before.set(path, await github.blob(sha))
-    }
-    // A file held whole that the parent holds otherwise than it was judged on
-    // would be overwritten: nothing is sent then.
-    if (parent !== read.tip.commit) {
-      for (const item of work.items) {
-        for (const [path, was] of Object.entries(item.basis)) {
-          if (path.startsWith('records/views/')) continue
-          const now = before.get(path)
-          const at = now === undefined ? null : await digest(now)
-          if (at !== was && !isRecordFile(path)) {
-            return {
-              outcome: 'failed',
-              message: `\`${path}\` differs on ${onto} from what was judged; open its pull request and send from there`,
-            }
-          }
-        }
-      }
-    }
-    const after = withHeld(before, work.items)
-    const entries: { path: string; mode: string; type: string; sha: string }[] = []
-    for (const path of touched) {
-      const bytes = after.get(path)
-      if (bytes === undefined) continue
-      const blob = await github.call<{ sha: string }>('POST', '/git/blobs', {
-        content: toBase64(bytes),
-        encoding: 'base64',
-      })
-      entries.push({ path: `${prefix}${path}`, mode: '100644', type: 'blob', sha: blob.sha })
-    }
-    const tree = await github.call<{ sha: string }>('POST', '/git/trees', { base_tree: base.tree, tree: entries })
-    const commit = await github.call<{ sha: string }>('POST', '/git/commits', {
-      message: messageOf(reviewer, work.items),
-      tree: tree.sha,
-      parents: [parent],
-    })
-
-    if (direct) {
-      try {
-        await github.call('PATCH', `/git/refs/heads/${encodeURIComponent(onto)}`, { sha: commit.sha, force: false })
-      } catch (error) {
-        if (error instanceof Refused && error.status === 422) return { outcome: 'moved' }
-        throw error
-      }
-      return {
-        outcome: 'sent',
-        commit: commit.sha,
-        branch: onto,
-        ...(pull !== undefined
-          ? { pull: { number: pull, url: `https://github.com/${owner}/${repo}/pull/${pull}`, opened: false } }
-          : own !== undefined
-            ? { pull: { number: own.number, url: own.html_url, opened: false } }
-            : {}),
-      }
-    }
-
-    // From a branch without a pull request: onto the reviewer's branch, and its pull request.
-    const exists = (await github.tipOf(onto)) !== undefined
-    if (open !== undefined) {
-      try {
-        await github.call('PATCH', `/git/refs/heads/${encodeURIComponent(onto)}`, { sha: commit.sha, force: false })
-      } catch (error) {
-        if (error instanceof Refused && error.status === 422) return { outcome: 'moved' }
-        throw error
-      }
-      return {
-        outcome: 'sent',
-        commit: commit.sha,
-        branch: onto,
-        pull: { number: open.number, url: open.html_url, opened: false },
-      }
-    }
-    if (exists) {
-      // A branch left by a pull request merged or closed: begun again from the branch read.
-      await github.call('PATCH', `/git/refs/heads/${encodeURIComponent(onto)}`, { sha: commit.sha, force: true })
+    // Only a pull request open now takes the commit on its own branch, also
+    // when it was opened as a branch.
+    let own: PullJson | undefined
+    if (pull !== undefined) {
+      const named = await github.call<PullJson>('GET', `/pulls/${pull}`)
+      const ours = named.head.ref === branch && named.head.repo?.full_name === `${owner}/${repo}`
+      if (named.state === 'open' && ours) own = named
     } else {
-      await github.call('POST', '/git/refs', { ref: `refs/heads/${onto}`, sha: commit.sha })
+      own = (await github.pullsFrom(branch, 'open'))[0]
     }
-    const made = await github.call<{ number: number; html_url: string }>('POST', '/pulls', {
-      title: reviewTitle(reviewer),
-      head: onto,
-      base: branch,
-      body: `Judgements recorded by ${reviewer} in inka's application opened in a browser, signed with the key of that browser.`,
-    })
-    return {
-      outcome: 'sent',
-      commit: commit.sha,
-      branch: onto,
-      pull: { number: made.number, url: made.html_url, opened: true },
-    }
+    if (own !== undefined) return await direct(github, read, work, reviewer, own)
+    return await viaReviewer(github, read, work, reviewer, branch === repository.default_branch, false)
   } catch (error) {
     return { outcome: 'failed', message: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** The commit of `items` on `parent`, or `undefined` when it would change nothing. */
+async function commitOn(
+  github: Writer,
+  read: BranchRead,
+  items: readonly HeldItem[],
+  reviewer: string,
+  parent: string,
+  onto: string,
+): Promise<string | undefined> {
+  const prefix = read.branch.dir === '' ? '' : `${read.branch.dir}/`
+  const base = await github.treeOf(parent)
+  const touched = new Set(items.flatMap((item) => [...Object.keys(item.appends), ...Object.keys(item.files)]))
+  const before = new Map<string, Uint8Array>()
+  for (const item of items) {
+    for (const path of Object.keys(item.basis)) touched.add(path)
+  }
+  for (const path of touched) {
+    const sha = base.blobs.get(`${prefix}${path}`)
+    if (sha !== undefined) before.set(path, await github.blob(sha))
+  }
+  const after = await filesOf(before, items, onto)
+  const entries: { path: string; mode: string; type: string; sha: string }[] = []
+  for (const [path, bytes] of after) {
+    if (sameBytes(before.get(path), bytes)) continue
+    const blob = await github.call<{ sha: string }>('POST', '/git/blobs', {
+      content: toBase64(bytes),
+      encoding: 'base64',
+    })
+    entries.push({ path: `${prefix}${path}`, mode: '100644', type: 'blob', sha: blob.sha })
+  }
+  if (entries.length === 0) return undefined
+  const tree = await github.call<{ sha: string }>('POST', '/git/trees', { base_tree: base.tree, tree: entries })
+  const commit = await github.call<{ sha: string }>('POST', '/git/commits', {
+    message: messageOf(reviewer, items),
+    tree: tree.sha,
+    parents: [parent],
+  })
+  return commit.sha
+}
+
+/** Onto the branch of the open pull request `own`, the branch read. */
+async function direct(
+  github: Writer,
+  read: BranchRead,
+  work: HeldWork,
+  reviewer: string,
+  own: PullJson,
+): Promise<Sent> {
+  const { branch } = read.branch
+  const commit = await commitOn(github, read, work.items, reviewer, read.tip.commit, branch)
+  const pull = pullOf(own, false)
+  if (commit === undefined) return { outcome: 'sent', commit: read.tip.commit, branch, pull }
+  try {
+    await github.call('PATCH', `/git/refs/heads/${encodeURIComponent(branch)}`, { sha: commit, force: false })
+  } catch (error) {
+    if (error instanceof Refused && error.status === 422) return { outcome: 'moved' }
+    throw error
+  }
+  return { outcome: 'sent', commit, branch, pull }
+}
+
+/** Onto the reviewer's branch for the branch read, and its pull request. */
+async function viaReviewer(
+  github: Writer,
+  read: BranchRead,
+  work: HeldWork,
+  reviewer: string,
+  isDefault: boolean,
+  retried: boolean,
+): Promise<Sent> {
+  const { branch } = read.branch
+  const onto = await reviewerOnto(github, reviewer, branch, isDefault)
+  const parent = onto.tip ?? read.tip.commit
+  const commit = await commitOn(github, read, work.items, reviewer, parent, onto.name)
+  // The branch read must not have moved while the commit was made: the
+  // reviewer's branch is not the branch read, so its update would not tell.
+  if ((await github.tipOf(branch)) !== read.tip.commit) return { outcome: 'moved' }
+  if (commit !== undefined) {
+    try {
+      if (onto.tip === undefined) {
+        // Made only if it is not there: never over another sending's branch.
+        await github.call('POST', '/git/refs', { ref: `refs/heads/${onto.name}`, sha: commit })
+      } else {
+        await github.call('PATCH', `/git/refs/heads/${encodeURIComponent(onto.name)}`, { sha: commit, force: false })
+      }
+    } catch (error) {
+      if (!(error instanceof Refused) || error.status !== 422) throw error
+      // Another sending made or moved the reviewer's branch meanwhile: look again, once.
+      if (!retried) return await viaReviewer(github, read, work, reviewer, isDefault, true)
+      return { outcome: 'moved' }
+    }
+  }
+  const tip = commit ?? onto.tip ?? read.tip.commit
+  if (onto.open !== undefined) return { outcome: 'sent', commit: tip, branch: onto.name, pull: pullOf(onto.open, false) }
+  if (commit === undefined && onto.tip === undefined) {
+    // Everything held is already on the branch read: nothing to send.
+    return { outcome: 'sent', commit: tip, branch }
+  }
+  try {
+    const made = await github.openPull(onto.name, branch, reviewer)
+    return { outcome: 'sent', commit: tip, branch: onto.name, pull: pullOf(made, true) }
+  } catch (error) {
+    return {
+      outcome: 'unopened',
+      commit: tip,
+      branch: onto.name,
+      base: branch,
+      message: error instanceof Error ? error.message : String(error),
+    }
+  }
+}
+
+/**
+ * Opens again the pull request of a sending whose commit reached the
+ * reviewer's branch but whose pull request could not be opened.
+ */
+export async function openReviewPull(
+  read: BranchRead,
+  unopened: Extract<Sent, { outcome: 'unopened' }>,
+  reviewer: string,
+  request: Requesting,
+): Promise<Sent> {
+  const github = new Writer(read.branch.owner, read.branch.repo, request)
+  try {
+    const open = (await github.pullsFrom(unopened.branch, 'open', unopened.base))[0]
+    const made = open ?? (await github.openPull(unopened.branch, unopened.base, reviewer))
+    return { outcome: 'sent', commit: unopened.commit, branch: unopened.branch, pull: pullOf(made, open === undefined) }
+  } catch (error) {
+    return { ...unopened, message: error instanceof Error ? error.message : String(error) }
   }
 }

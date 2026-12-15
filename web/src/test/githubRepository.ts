@@ -64,6 +64,10 @@ export class Repository {
   failing = false
   /** Called as each request is answered: a test acts in the middle of a reading. */
   onRequest: () => void = () => {}
+  /** The trees GitHub lists only in part, as it does a tree too large. */
+  readonly truncated = new Set<string>()
+  /** Whether opening a pull request is refused. */
+  refusePulls = false
   private next = 0
 
   constructor(
@@ -156,8 +160,10 @@ export class Repository {
       return ok({ sha, tree: { sha: commit.tree }, parents: commit.parents.map((parent) => ({ sha: parent })) })
     }
     if (method === 'GET' && path.startsWith('/git/trees/')) {
-      const tree = this.trees.get(path.slice('/git/trees/'.length).replace(/\?recursive=1$/, ''))
-      return tree === undefined ? notFound() : ok({ tree, truncated: false })
+      const sha = path.slice('/git/trees/'.length).replace(/\?recursive=1$/, '')
+      const tree = this.trees.get(sha)
+      if (tree === undefined) return notFound()
+      return this.truncated.has(sha) ? ok({ tree: tree.slice(0, 1), truncated: true }) : ok({ tree, truncated: false })
     }
     if (method === 'GET' && path.startsWith('/git/blobs/')) {
       const bytes = this.blobs.get(path.slice('/git/blobs/'.length))
@@ -210,11 +216,14 @@ export class Repository {
       const query = new URLSearchParams(path.slice('/pulls?'.length))
       const head = (query.get('head') ?? '').replace(`${this.owner}:`, '')
       const base = query.get('base') ?? ''
+      const state = query.get('state') ?? 'open'
       return ok(
         this.pulls
           .filter(
             (pull) =>
-              pull.state === 'open' && (head === '' || pull.head === head) && (base === '' || pull.base === base),
+              (state === 'all' || pull.state === state) &&
+              (head === '' || pull.head === head) &&
+              (base === '' || pull.base === base),
           )
           .map((pull) => this.pullJson(pull)),
       )
@@ -224,6 +233,7 @@ export class Repository {
       return pull === undefined ? notFound() : ok(this.pullJson(pull))
     }
     if (method === 'POST' && path === '/pulls') {
+      if (this.refusePulls) return ok({ message: 'Validation Failed' }, 422)
       const pull: Pull = {
         number: this.pulls.length + 1,
         head: String(given.head),

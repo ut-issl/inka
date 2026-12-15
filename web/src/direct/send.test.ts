@@ -19,10 +19,10 @@ import { computePage, decide, forgetProject, readFrom } from '../model/project'
 import { filesUnder, Repository } from '../test/githubRepository'
 import { BranchSource, type HeldState } from './branchSource'
 import { openedBy } from './github'
-import { heldIn, heldName } from './held'
+import { type HeldItem, heldIn, heldName, type HeldWork } from './held'
 import type { Held, Summary } from './identity'
 import { keptKey } from './key'
-import { reviewBranch } from './send'
+import { reviewBranch, type Sent } from './send'
 import { memoryStore, NAMES, type Store } from './store'
 
 function repositoryRoot(): string {
@@ -118,6 +118,13 @@ async function judge(shown: Snapshot, node: NodeData, decision: DecisionData) {
 }
 
 const ACCEPT: DecisionData = { label: 'accept', comment: null }
+const RAISE: DecisionData = {
+  label: 'raise',
+  id: 'sent_from_the_browser',
+  description: 'A defeater written in the browser',
+  until: null,
+  from_hold: null,
+}
 
 describe('sending what is held', () => {
   test('from a pull request’s branch adds exactly one commit to it, with the records, views and a defeater', async () => {
@@ -279,6 +286,274 @@ describe('sending what is held', () => {
     // Assert
     expect(sent).toMatchObject({ outcome: 'sent', branch: 'feature', pull: { number: 1, opened: false } })
     expect(github.depthOf('feature')).toBe(depth + 1)
+    expect(github.pulls).toHaveLength(1)
+  })
+
+  test('forgets only the items sent: what another tab held meanwhile stays held', async () => {
+    // Arrange: a pull request's branch with one judgement held; another item held while the commit is made.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const { source, store } = await openAsIwata(github, '/owner/repo/pull/1')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    const name = heldName('github.com/owner/repo/pull/1', 'iwata')
+    const held = (await heldIn(store, name)) as HeldWork
+    const other: HeldItem = { ...(held.items[0] as HeldItem), id: 'held-by-another-tab' }
+    const request = github.request
+    Object.defineProperty(source, 'request', {
+      value: (async (url, init) => {
+        if (init?.method === 'POST' && String(url).endsWith('/git/commits')) {
+          const now = (await heldIn(store, name)) as HeldWork
+          await store.put(name, { ...now, items: [...now.items, other] })
+        }
+        return request(url, init)
+      }) satisfies typeof request,
+    })
+
+    // Act
+    const sent = await source.send()
+
+    // Assert
+    expect(sent.outcome).toBe('sent')
+    expect((await heldIn(store, name))?.items.map((item) => item.id)).toEqual(['held-by-another-tab'])
+  })
+
+  test('a send whose work the browser cannot forget says so, and sending again publishes nothing twice', async () => {
+    // Arrange: a store whose writes fail once the commit is made.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const inner = memoryStore()
+    let failing = false
+    const store: Store = {
+      ...inner,
+      put: (name, value) => (failing ? Promise.reject(new Error('the storage aborted')) : inner.put(name, value)),
+      delete: (name) => (failing ? Promise.reject(new Error('the storage aborted')) : inner.delete(name)),
+    }
+    const { source } = await openAsIwata(github, '/owner/repo/pull/1', store)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    failing = true
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: on GitHub, with a warning; the work still listed.
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'feature' })
+    expect((sent as { warning?: string }).warning).toContain('could not forget')
+    const lines = () => decoder.decode(github.filesOf('feature').get('records/iwata.jsonl')).split('\n').length
+    const depth = github.depthOf('feature')
+    const count = lines()
+
+    // Act again: the page read again, as it is after a sending, and the same work sent again, the storage still failing.
+    await page()
+    const again = await source.send()
+
+    // Assert: no second commit, no line twice.
+    expect(again.outcome).toBe('sent')
+    expect(github.depthOf('feature')).toBe(depth)
+    expect(lines()).toBe(count)
+
+    // And once the storage answers, the next reading forgets it.
+    failing = false
+    await page()
+    expect(await heldIn(store, heldName('github.com/owner/repo/pull/1', 'iwata'))).toBeUndefined()
+  })
+
+  test('the reviewer’s branches of two branches read never share a name', () => {
+    expect(reviewBranch('iwata', 'feature/x')).not.toBe(reviewBranch('iwata', 'feature-x'))
+    expect(reviewBranch('iwata', 'a-on-b')).not.toBe(reviewBranch('iwata-on-a', 'b'))
+    expect(reviewBranch('iwata')).toBe('inka/iwata')
+    expect(reviewBranch('iwata', 'feature')).toBe('inka/iwata-on-feature')
+    expect(reviewBranch('iwata', 'feature', 2)).toBe('inka/iwata-on-feature-2')
+    expect(reviewBranch('a.b@example.org')).toBe('inka/a%2Eb%40example%2Eorg')
+  })
+
+  test('a reviewer’s branch left by a closed pull request is not replaced: the next name is taken', async () => {
+    // Arrange: `inka/iwata`, left by a closed pull request, at a commit of its own.
+    const github = repositoryWithMain()
+    const left = github.commitFiles('inka/iwata', fixture(), 'left')
+    github.pulls.push({ number: 1, head: 'inka/iwata', base: 'main', title: 'review: iwata', state: 'closed' })
+    const { source } = await openAsIwata(github, '/owner/repo/tree/main')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-2', pull: { number: 2, opened: true } })
+    expect(github.refs.get('inka/iwata')).toBe(left)
+    expect(github.asked.some((asked) => (asked.body as { force?: boolean } | undefined)?.force === true)).toBe(false)
+  })
+
+  test('a reviewer’s branch another device made meanwhile is added to, not replaced', async () => {
+    // Arrange: the other device makes `inka/iwata` just before this one's would be made.
+    const github = repositoryWithMain()
+    const { source } = await openAsIwata(github, '/owner/repo/tree/main')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    let other: string | undefined
+    const request = github.request
+    Object.defineProperty(source, 'request', {
+      value: (async (url, init) => {
+        if (init?.method === 'POST' && String(url).endsWith('/git/refs') && other === undefined) {
+          github.refs.set('inka/iwata', github.refs.get('main') as string)
+          other = github.commitFiles('inka/iwata', github.filesOf('main'), 'other device')
+        }
+        return request(url, init)
+      }) satisfies typeof request,
+    })
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: the other device's commit is still on the branch, below this one's.
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata' })
+    expect(github.commits.get(github.refs.get('inka/iwata') as string)?.parents).toEqual([other])
+  })
+
+  test('a tree GitHub lists only in part is not sent onto', async () => {
+    // Arrange
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const { source } = await openAsIwata(github, '/owner/repo/pull/1')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    github.truncated.add(github.commits.get(github.refs.get('feature') as string)?.tree as string)
+    const writes = github.asked.filter((request) => request.method !== 'GET').length
+
+    // Act
+    const sent = await source.send()
+
+    // Assert
+    expect(sent).toMatchObject({ outcome: 'failed' })
+    expect((sent as { message: string }).message).toContain('too large')
+    expect(github.asked.filter((request) => request.method !== 'GET').length).toBe(writes)
+  })
+
+  test('the branch of a pull request since closed is not committed to', async () => {
+    // Arrange: pull request 1 from `feature`, closed after the page read it.
+    const github = repositoryWithMain()
+    const featureTip = github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const { source } = await openAsIwata(github, '/owner/repo/pull/1')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    ;(github.pulls[0] as { state: string }).state = 'closed'
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: onto the reviewer's branch for `feature`, with a pull request into it.
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-on-feature', pull: { opened: true } })
+    expect(github.refs.get('feature')).toBe(featureTip)
+  })
+
+  test('a file held whole that the branch changed since is not overwritten, also after reading again', async () => {
+    // Arrange: a defeater raised on a pull request's branch, then the same argument file edited there.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const { source } = await openAsIwata(github, '/owner/repo/pull/1')
+    const shown = await page()
+    const node = judgeable(shown)
+    await judge(shown, node, RAISE)
+    const files = github.filesOf('feature')
+    const path = `argument/${node.file.split('/').at(-1) as string}`
+    files.set(path, new TextEncoder().encode(`${decoder.decode(files.get(path))}\n// edited by someone else\n`))
+    github.commitFiles('feature', files, 'edit')
+    expect(await source.send()).toEqual({ outcome: 'moved' })
+    await page()
+    const tip = github.refs.get('feature')
+
+    // Act: sending again, on the branch as now read.
+    const sent = await source.send()
+
+    // Assert
+    expect(sent).toMatchObject({ outcome: 'failed' })
+    expect((sent as { message: string }).message).toContain('was changed on feature')
+    expect(github.refs.get('feature')).toBe(tip)
+  })
+
+  test('two defeaters raised in one file are sent onto the reviewer’s open pull request', async () => {
+    // Arrange: a first sending from `main` opened the reviewer's pull request; then two raises in one file.
+    const github = repositoryWithMain()
+    const store = memoryStore()
+    const first = await openAsIwata(github, '/owner/repo/tree/main', store)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    expect((await first.source.send()).outcome).toBe('sent')
+    forgetProject()
+    const second = await openAsIwata(github, '/owner/repo/tree/main', store)
+    const later = await page()
+    const node = judgeable(later)
+    await judge(later, node, RAISE)
+    const after = await page()
+    await judge(after, after.nodes.find((candidate) => candidate.id === node.id) as NodeData, {
+      ...RAISE,
+      id: 'a_second_defeater',
+    })
+
+    // Act
+    const sent = await second.source.send()
+
+    // Assert
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata', pull: { number: 1, opened: false } })
+    const text = [...github.filesOf('inka/iwata').values()].map((bytes) => decoder.decode(bytes)).join('\n')
+    expect(text).toContain('sent_from_the_browser')
+    expect(text).toContain('a_second_defeater')
+  })
+
+  test('nothing is published onto the reviewer’s branch when the branch read moves meanwhile', async () => {
+    // Arrange: `main` moves while the commit for the reviewer's branch is being made.
+    const github = repositoryWithMain()
+    const { source } = await openAsIwata(github, '/owner/repo/tree/main')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    const request = github.request
+    Object.defineProperty(source, 'request', {
+      value: (async (url, init) => {
+        if (init?.method === 'POST' && String(url).endsWith('/git/commits')) {
+          github.commitFiles('main', fixture(), 'moved meanwhile')
+        }
+        return request(url, init)
+      }) satisfies typeof request,
+    })
+
+    // Act
+    const sent = await source.send()
+
+    // Assert
+    expect(sent).toEqual({ outcome: 'moved' })
+    expect(github.refs.has('inka/iwata')).toBe(false)
+    expect(github.pulls).toHaveLength(0)
+  })
+
+  test('a pull request that could not be opened is said so, and opened again on request', async () => {
+    // Arrange
+    const github = repositoryWithMain()
+    github.refusePulls = true
+    const { source, store } = await openAsIwata(github, '/owner/repo/tree/main')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: the commit is on the reviewer's branch; the work is no longer held.
+    expect(sent).toMatchObject({ outcome: 'unopened', branch: 'inka/iwata', base: 'main' })
+    expect(github.refs.has('inka/iwata')).toBe(true)
+    expect(await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))).toBeUndefined()
+
+    // Act again: opening it.
+    github.refusePulls = false
+    const opened = await source.openPull(sent as Extract<Sent, { outcome: 'unopened' }>)
+
+    // Assert
+    expect(opened).toMatchObject({ outcome: 'sent', branch: 'inka/iwata', pull: { number: 1, opened: true } })
     expect(github.pulls).toHaveLength(1)
   })
 

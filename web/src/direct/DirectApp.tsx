@@ -381,10 +381,10 @@ export function Branch({
     setUndoFailure(failure)
     if (failure === null) projectChanged()
   }
-  const sendHeld = async () => {
+  const sendHeld = async (unopened?: Extract<Sent, { outcome: 'unopened' }>) => {
     setSending(true)
     try {
-      setSent(await source.send())
+      setSent(await (unopened === undefined ? source.send() : source.openPull(unopened)))
     } finally {
       setSending(false)
       // Sent, the work is on GitHub; moved, the branch is read again and the
@@ -395,7 +395,9 @@ export function Branch({
   return (
     <>
       <HistoryNotice checked={checked} />
-      {sent !== null && <SentNotice sent={sent} />}
+      {sent !== null && (
+        <SentNotice sent={sent} onOpenPull={(unopened) => void sendHeld(unopened)} opening={sending} />
+      )}
       {recording !== null && (
         <HeldPanel
           state={held}
@@ -467,19 +469,45 @@ export function HeldPanel({
 }
 
 /** What became of the last sending. */
-export function SentNotice({ sent }: { sent: Sent }) {
+export function SentNotice({
+  sent,
+  onOpenPull = () => {},
+  opening = false,
+}: {
+  sent: Sent
+  onOpenPull?: (unopened: Extract<Sent, { outcome: 'unopened' }>) => void
+  opening?: boolean
+}) {
   if (sent.outcome === 'sent') {
     return (
-      <p className="notice" role="status">
-        Sent as one commit onto <code>{sent.branch}</code>
-        {sent.pull === undefined ? (
-          '.'
-        ) : (
-          <>
-            {sent.pull.opened ? ', and a pull request was opened: ' : ', in its pull request: '}
-            <a href={sent.pull.url}>#{sent.pull.number}</a>.
-          </>
+      <>
+        <p className="notice" role="status">
+          Sent as one commit onto <code>{sent.branch}</code>
+          {sent.pull === undefined ? (
+            '.'
+          ) : (
+            <>
+              {sent.pull.opened ? ', and a pull request was opened: ' : ', in its pull request: '}
+              <a href={sent.pull.url}>#{sent.pull.number}</a>.
+            </>
+          )}
+        </p>
+        {sent.warning !== undefined && (
+          <p className="notice notice--stale" role="alert">
+            Sent, but {sent.warning}.
+          </p>
         )}
+      </>
+    )
+  }
+  if (sent.outcome === 'unopened') {
+    return (
+      <p className="notice notice--stale" role="alert">
+        The commit is on <code>{sent.branch}</code>, but its pull request into <code>{sent.base}</code> could not be
+        opened: {sent.message}.{' '}
+        <button type="button" onClick={() => onOpenPull(sent)} disabled={opening}>
+          {opening ? 'Opening…' : 'Open the pull request'}
+        </button>
       </p>
     )
   }
