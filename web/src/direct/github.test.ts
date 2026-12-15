@@ -323,6 +323,59 @@ describe('the record lines of a branch checked against its parent commit, in the
     expect(missing[0]).toContain('parent')
   })
 
+  test('fetches only what the check looks at under the store', async () => {
+    // Arrange: the store holds a file the check passes over, in the tip and
+    // in its parent, each with bytes no other file has.
+    const tipFiles = fixture('aocs')
+    tipFiles.set('records/archive/data.bin', new TextEncoder().encode('tip archive'))
+    const parentFiles = fixture('aocs')
+    parentFiles.set('records/archive/data.bin', new TextEncoder().encode('parent archive'))
+    const { request, asked } = github(tipFiles, { parent: parentFiles })
+    const read = await readBranch(openedBy('/owner/repo/tree/main') as never, core, request)
+    const before = asked.length
+
+    // Act
+    const missing = await checkHistory(read, core, request)
+
+    // Assert: nothing went missing, and neither archive blob was asked for.
+    // The stub numbers the blobs of the tip's tree first, then the parent's,
+    // in the order of the files; each archive file was set last.
+    expect(missing).toEqual([])
+    const archives = [`blob-${tipFiles.size - 1}`, `blob-${tipFiles.size + parentFiles.size - 1}`]
+    const blobs = asked.slice(before).filter((url) => url.includes('/git/blobs/'))
+    for (const sha of archives) expect(blobs.some((url) => url.endsWith(`/git/blobs/${sha}`))).toBe(false)
+  })
+
+  test('a stored view the page does not read, unchanged in the tip, raises nothing', async () => {
+    // Arrange: a file under the directory of the views that is no stored
+    // view, the same in the tip and its parent.
+    const files = fixture('aocs')
+    files.set('records/views/README.md', new TextEncoder().encode('# views\n'))
+    const { request } = github(files)
+    const read = await readBranch(openedBy('/owner/repo/tree/main') as never, core, request)
+
+    // Act
+    const missing = await checkHistory(read, core, request)
+
+    // Assert
+    expect(missing).toEqual([])
+  })
+
+  test('a stored view the parent holds and the tip lacks is still missing', async () => {
+    // Arrange: the parent holds a file under the views that the tip removed.
+    const parent = fixture('aocs')
+    parent.set('records/views/README.md', new TextEncoder().encode('# views\n'))
+    const { request } = github(fixture('aocs'), { parent })
+    const read = await readBranch(openedBy('/owner/repo/tree/main') as never, core, request)
+
+    // Act
+    const missing = await checkHistory(read, core, request)
+
+    // Assert
+    expect(missing).toHaveLength(1)
+    expect(missing[0]).toContain('records/views/README.md')
+  })
+
   test('tells the page what the check found on a new tip', async () => {
     // Arrange
     const line = JSON.stringify({ removed: 'by the tip' })

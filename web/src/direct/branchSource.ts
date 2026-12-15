@@ -27,6 +27,8 @@ export type Checked = { missing: string[] } | { unchecked: string }
 
 export class BranchSource implements ProjectSource {
   private last: BranchRead | null = null
+  /** How many readings were started; the last one started decides. */
+  private turns = 0
 
   constructor(
     private readonly opened: Opened,
@@ -38,8 +40,12 @@ export class BranchSource implements ProjectSource {
 
   /** The branch as of its tip now. */
   async read(signal?: AbortSignal): Promise<BranchRead> {
+    const turn = ++this.turns
     const core = await this.core()
     const read = await readBranch(this.opened, core, this.request, this.last, signal)
+    // A reading started after this one decides what was read last: this
+    // one's tip is not the one shown, and its check is not told.
+    if (turn !== this.turns) return read
     if (read !== this.last) {
       this.last = read
       // What was found on the tip before is not said of this one.
