@@ -342,6 +342,46 @@ export function markSending(
   })
 }
 
+/**
+ * Extends `by`'s mark on what is held for `name` to `now` + {@link SENDING_FOR}:
+ * a sending renews it while it runs, so a slow sending keeps its items for
+ * its whole life, and an abandoned one, which renews nothing, lets them go.
+ * Does nothing when the mark is no longer `by`'s.
+ */
+export function renewSending(
+  store: Store,
+  guard: HeldGuard,
+  name: string,
+  by: string,
+  now: number = Date.now(),
+): Promise<void> {
+  return guarded(store, guard, async () => {
+    const work = await heldIn(store, name)
+    if (work?.sending === undefined || work.sending.by !== by) return
+    await store.put(name, { ...work, sending: { ...work.sending, until: now + SENDING_FOR } })
+  })
+}
+
+/**
+ * Runs `update`, the update of a branch that publishes the items `ids`, under
+ * the lock of the login, if every one of them is still held: `null`, running
+ * nothing, when one was undone meanwhile. An undo takes the same lock, so
+ * none can come between the check and the update.
+ */
+export function publishingHeld<T>(
+  store: Store,
+  guard: HeldGuard,
+  name: string,
+  ids: readonly string[],
+  update: () => Promise<T>,
+): Promise<{ readonly done: T } | null> {
+  return guarded(store, guard, async () => {
+    const held = new Set(((await heldIn(store, name))?.items ?? []).map((item) => item.id))
+    if (ids.some((id) => !held.has(id))) return null
+    return { done: await update() }
+  })
+}
+
 /** Ends the mark of a sending on what is held for `name`: the items can be undone again. */
 export function unmarkSending(store: Store, guard: HeldGuard, name: string): Promise<void> {
   return guarded(store, guard, async () => {

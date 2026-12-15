@@ -19,10 +19,20 @@ import { computePage, decide, forgetProject, readFrom } from '../model/project'
 import { filesUnder, Repository } from '../test/githubRepository'
 import { BranchSource, type HeldState } from './branchSource'
 import { openedBy } from './github'
-import { BEING_SENT, type HeldItem, heldIn, heldName, type HeldWork } from './held'
+import {
+  BEING_SENT,
+  type HeldItem,
+  heldIn,
+  heldName,
+  type HeldWork,
+  markSending,
+  renewSending,
+  SENDING_FOR,
+  undo,
+} from './held'
 import type { Held, Summary } from './identity'
 import { keptKey } from './key'
-import { reviewBranch, type Sent } from './send'
+import { reviewBranch, type Sent, UNDONE_WHILE_SENDING } from './send'
 import { memoryStore, NAMES, type Store } from './store'
 
 function repositoryRoot(): string {
@@ -700,5 +710,95 @@ describe('sending what is held', () => {
     // Assert: refused as not a fast forward; the branch is at the other commit.
     expect(sent).toEqual({ outcome: 'moved' })
     expect(github.commits.get(tip() as string)?.message).toBe('racing')
+  })
+
+  test('the default branch takes no commit directly, even when a pull request is open from it', async () => {
+    // Arrange: `main`, the default branch, heads a pull request into `release`.
+    const github = repositoryWithMain()
+    github.commitFiles('release', fixture(), 'release')
+    github.pulls.push({ number: 1, head: 'main', base: 'release', title: 'release', state: 'open' })
+    const mainTip = github.refs.get('main')
+    const { source } = await openAsIwata(github, '/owner/repo/tree/main')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: onto the reviewer's branch and its pull request into `main`; `main` is where it was.
+    const branch = reviewBranch('iwata')
+    expect(sent).toMatchObject({ outcome: 'sent', branch, pull: { opened: true } })
+    expect(github.refs.get('main')).toBe(mainTip)
+    expect(github.pulls.at(-1)).toMatchObject({ head: branch, base: 'main', state: 'open' })
+  })
+
+  test('the reviewer’s open pull request is found also beyond the first page of pull requests', async () => {
+    // Arrange: one page holds one pull request, and another one into `main` comes first.
+    const github = repositoryWithMain()
+    github.pageOf = 1
+    github.commitFiles('other', fixture(), 'other')
+    github.pulls.push({ number: 1, head: 'other', base: 'main', title: 'other', state: 'open' })
+    github.pulls.push({ number: 2, head: 'inka/iwata', base: 'main', title: 'review: iwata', state: 'closed' })
+    github.commitFiles('inka/iwata-2', fixture(), 'review')
+    github.pulls.push({ number: 3, head: 'inka/iwata-2', base: 'main', title: 'review: iwata', state: 'open' })
+    const depth = github.depthOf('inka/iwata-2')
+    const { source } = await openAsIwata(github, '/owner/repo/tree/main')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: added to the open one, no second pull request.
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-2', pull: { number: 3, opened: false } })
+    expect(github.depthOf('inka/iwata-2')).toBe(depth + 1)
+    expect(github.pulls).toHaveLength(3)
+  })
+
+  test('a sending publishes nothing when an item it sends was undone meanwhile', async () => {
+    // Arrange: the item is taken out while the commit is being made, as another
+    // tab would once a sending's mark ran out.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const { source, store } = await openAsIwata(github, '/owner/repo/pull/1')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    const name = heldName('github.com/owner/repo/pull/1', 'iwata')
+    const depth = github.depthOf('feature')
+    const request = github.request
+    Object.defineProperty(source, 'request', {
+      value: (async (url, init) => {
+        if (init?.method === 'POST' && String(url).endsWith('/git/commits')) await store.delete(name)
+        return request(url, init)
+      }) satisfies typeof request,
+    })
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: refused, and the branch has nothing new.
+    expect(sent).toEqual({ outcome: 'failed', message: UNDONE_WHILE_SENDING })
+    expect(github.depthOf('feature')).toBe(depth)
+  })
+
+  test('a sending renews its mark, so its items stay protected past the first mark', async () => {
+    // Arrange: one item marked at 0.
+    const store = memoryStore()
+    const guard = { generation: 0, locking: <T>(_: string, run: () => Promise<T>) => run() }
+    const name = 'held:renew'
+    const item = { id: 'a' } as unknown as HeldItem
+    await store.put(name, { base: 'base', items: [item] } satisfies HeldWork)
+    await markSending(store, guard, name, 'me', 0)
+
+    // Act: renewed just before the mark would run out; an undo tried after the first mark ended.
+    await renewSending(store, guard, name, 'me', SENDING_FOR - 1)
+    const refused = undo(store, guard, name, 'a', SENDING_FOR + 1)
+    // An abandoned sending, never renewed again, lets the item go.
+    const released = undo(store, guard, name, 'a', 2 * SENDING_FOR)
+
+    // Assert
+    await expect(refused).rejects.toThrow(BEING_SENT)
+    await expect(released).resolves.toBeUndefined()
   })
 })

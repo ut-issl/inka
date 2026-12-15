@@ -547,7 +547,9 @@ with GitHub.
     written to GitHub before.
   - Undoing a held judgement undoes the ones held after it too, which may rest on it: a judgement of a defeater
     a raise wrote. What a sending in any tab is sending cannot be undone until that sending ends; when it
-    committed nothing, it can be undone again.
+    committed nothing, it can be undone again. A sending renews its claim on its items while it runs, and a
+    sending abandoned midway lets them go two minutes later. The branch is moved only if every item sent is
+    still held, checked in one step with the move, so nothing undone meanwhile is published.
   - A record file or a stored view that is a symbolic link on the branch committed onto is not written through,
     nor replaced by a file: nothing is sent.
   - A page computed before another tab of the same browser held work decides nothing: it is read again.
@@ -562,14 +564,16 @@ with GitHub.
   - The commit is made through GitHub's Git Data API: the held files as blobs, a tree on the tree of the tip
     read, a commit whose parent is that tip, and the branch moved to it only forward.
   - Only the head branch of a pull request open at the sending takes the commit itself, whether it was opened
-    as the pull request or as the branch. Any other branch — also that of a pull request closed since — is
-    never committed to: the commit goes onto the reviewer's branch for it, made from the branch read —
+    as the pull request or as the branch, and never the default branch, also when a pull request is open from
+    it. Any other branch — also that of a pull request closed since — is never committed to: the commit goes
+    onto the reviewer's branch for it, made from the branch read —
     `inka/<reviewer>` for the default branch, `inka/<reviewer>-on-<branch>` for another, each name with every
     character but letters, digits and `_` percent-encoded, so that two branches read never share a reviewer's
     branch — and the pull request `review: <reviewer>` into the branch read is opened for it.
   - No branch is ever replaced. A reviewer's branch is made only when it is not there, so two devices of one
     reviewer cannot overwrite each other: one that another device made meanwhile is added to. A reviewer's
-    branch left by a pull request merged or closed is kept, and the next free name, `…-2`, `…-3`, is taken. A
+    branch left by a pull request merged or closed is kept, and the next free name, `…-2`, `…-3`, is taken; an
+    open pull request is looked for under every one of the reviewer's names first, by its head and base. A
     reviewer's branch no pull request was ever opened for — its sending's pull request could not be opened — is
     taken up again; the page also offers to open that pull request at once.
   - A tree GitHub lists only in part is not sent onto, since a file left out of the listing would be replaced.

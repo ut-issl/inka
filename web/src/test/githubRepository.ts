@@ -68,6 +68,11 @@ export class Repository {
   readonly truncated = new Set<string>()
   /** Whether opening a pull request is refused. */
   refusePulls = false
+  /**
+   * How many pull requests a listing not narrowed to one head answers with,
+   * as GitHub answers one page of them.
+   */
+  pageOf = Number.POSITIVE_INFINITY
   private next = 0
 
   constructor(
@@ -234,16 +239,13 @@ export class Repository {
       const head = (query.get('head') ?? '').replace(`${this.owner}:`, '')
       const base = query.get('base') ?? ''
       const state = query.get('state') ?? 'open'
-      return ok(
-        this.pulls
-          .filter(
-            (pull) =>
-              (state === 'all' || pull.state === state) &&
-              (head === '' || pull.head === head) &&
-              (base === '' || pull.base === base),
-          )
-          .map((pull) => this.pullJson(pull)),
+      const found = this.pulls.filter(
+        (pull) =>
+          (state === 'all' || pull.state === state) &&
+          (head === '' || pull.head === head) &&
+          (base === '' || pull.base === base),
       )
+      return ok((head === '' ? found.slice(0, this.pageOf) : found).map((pull) => this.pullJson(pull)))
     }
     if (method === 'GET' && path.startsWith('/pulls/')) {
       const pull = this.pulls.find((candidate) => candidate.number === Number(path.slice('/pulls/'.length)))

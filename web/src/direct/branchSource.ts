@@ -45,6 +45,9 @@ import {
   itemOf,
   markSending,
   overwriting,
+  publishingHeld,
+  renewSending,
+  SENDING_FOR,
   sideOn,
   undo,
   unmarkSending,
@@ -113,6 +116,9 @@ export class BranchSource implements ProjectSource {
 
   /** The time now, in milliseconds since the epoch: replaced in tests. */
   clock: () => number = () => Date.now()
+
+  /** How often a sending renews its mark while it runs, in milliseconds: replaced in tests. */
+  renewEvery: number = SENDING_FOR / 4
 
   /** This source's name on the sendings it marks: another tab's sending is another source's. */
   private readonly identity = crypto.randomUUID()
@@ -283,7 +289,20 @@ export class BranchSource implements ProjectSource {
     if (marked === undefined) return { outcome: 'failed', message: 'nothing is held' }
     if (marked === null) return { outcome: 'failed', message: 'this work is being sent from another tab already' }
     work = marked
-    const sent = await send(this.last, work, recording.held.summary.reviewer, this.request)
+    const sentIds = work.items.map((item) => item.id)
+    // The mark is renewed while the sending runs, so a slow one keeps its
+    // items; and the branch is updated only if every item is still held.
+    const renewing = setInterval(() => {
+      renewSending(recording.store, guard, name, this.identity, this.clock()).catch(() => undefined)
+    }, this.renewEvery)
+    let sent: Sent
+    try {
+      sent = await send(this.last, work, recording.held.summary.reviewer, this.request, (update) =>
+        publishingHeld(recording.store, guard, name, sentIds, update),
+      )
+    } finally {
+      clearInterval(renewing)
+    }
     if (sent.outcome !== 'sent' && sent.outcome !== 'unopened') {
       // Nothing was committed: the work can be undone again.
       await unmarkSending(recording.store, guard, name).catch(() => undefined)

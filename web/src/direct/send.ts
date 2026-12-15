@@ -160,15 +160,6 @@ class Writer {
     }
   }
 
-  /** The open pull requests into `base`, from branches of this repository. */
-  async openInto(base: string): Promise<PullJson[]> {
-    const pulls = await this.call<PullJson[]>(
-      'GET',
-      `/pulls?state=open&base=${encodeURIComponent(base)}&per_page=100`,
-    )
-    return pulls.filter((pull) => pull.head.repo?.full_name === `${this.owner}/${this.repo}`)
-  }
-
   /** The pull requests from `head`, open or of every state, into `base` when given. */
   pullsFrom(head: string, state: 'open' | 'all', base?: string): Promise<PullJson[]> {
     const into = base === undefined ? '' : `&base=${encodeURIComponent(base)}`
@@ -243,9 +234,10 @@ async function reviewerOnto(github: Writer, reviewer: string, base: string, isDe
   const names = Array.from({ length: NAMES_TRIED }, (_, at) =>
     reviewBranch(reviewer, isDefault ? undefined : base, at + 1),
   )
-  const open = await github.openInto(base)
   for (const name of names) {
-    const pull = open.find((candidate) => candidate.head.ref === name)
+    // Looked up by its own head and base: no page of the pull requests into
+    // `base` can leave it out.
+    const pull = (await github.pullsFrom(name, 'open', base))[0]
     if (pull === undefined) continue
     const tip = await github.tipOf(name)
     if (tip !== undefined) return { name, tip, open: pull }
@@ -311,11 +303,32 @@ function pullOf(pull: PullJson, opened: boolean): Pull {
 }
 
 /**
+ * Runs the update of a branch that publishes a sending, or declines to run
+ * it: `null` when the work being sent is no longer all held, as when another
+ * tab undid an item after the sending's mark ran out. The check and the
+ * update are one step, under the lock of the login, so nothing undone
+ * meanwhile is published.
+ */
+export type Publishing = <T>(update: () => Promise<T>) => Promise<{ readonly done: T } | null>
+
+const PUBLISH_FREELY: Publishing = async (update) => ({ done: await update() })
+
+/** What a sending says when work it was sending was undone before it was published. */
+export const UNDONE_WHILE_SENDING = 'some of the work was undone while it was being sent; nothing was published'
+
+/**
  * Sends `work`, held on `read` — the latest reading of the branch alone — as
  * one commit, as `reviewer`. Never throws: what could not be done is a
- * `failed` outcome, and nothing is committed then.
+ * `failed` outcome, and nothing is committed then. Every update of a branch
+ * goes through `publishing`.
  */
-export async function send(read: BranchRead, work: HeldWork, reviewer: string, request: Requesting): Promise<Sent> {
+export async function send(
+  read: BranchRead,
+  work: HeldWork,
+  reviewer: string,
+  request: Requesting,
+  publishing: Publishing = PUBLISH_FREELY,
+): Promise<Sent> {
   const { owner, repo, branch, pull, headRepo } = read.branch
   const github = new Writer(owner, repo, request)
   try {
@@ -333,17 +346,21 @@ export async function send(read: BranchRead, work: HeldWork, reviewer: string, r
     if ((await github.tipOf(branch)) !== read.tip.commit) return { outcome: 'moved' }
 
     // Only a pull request open now takes the commit on its own branch, also
-    // when it was opened as a branch.
+    // when it was opened as a branch; never the default branch, which takes
+    // nothing directly even when a pull request is open from it.
+    const isDefault = branch === repository.default_branch
     let own: PullJson | undefined
-    if (pull !== undefined) {
+    if (isDefault) {
+      own = undefined
+    } else if (pull !== undefined) {
       const named = await github.call<PullJson>('GET', `/pulls/${pull}`)
       const ours = named.head.ref === branch && named.head.repo?.full_name === `${owner}/${repo}`
       if (named.state === 'open' && ours) own = named
     } else {
       own = (await github.pullsFrom(branch, 'open'))[0]
     }
-    if (own !== undefined) return await direct(github, read, work, reviewer, own)
-    return await viaReviewer(github, read, work, reviewer, branch === repository.default_branch, false)
+    if (own !== undefined) return await direct(github, read, work, reviewer, own, publishing)
+    return await viaReviewer(github, read, work, reviewer, isDefault, false, publishing)
   } catch (error) {
     return { outcome: 'failed', message: error instanceof Error ? error.message : String(error) }
   }
@@ -400,13 +417,17 @@ async function direct(
   work: HeldWork,
   reviewer: string,
   own: PullJson,
+  publishing: Publishing,
 ): Promise<Sent> {
   const { branch } = read.branch
   const commit = await commitOn(github, read, work.items, reviewer, read.tip.commit, branch)
   const pull = pullOf(own, false)
   if (commit === undefined) return { outcome: 'sent', commit: read.tip.commit, branch, pull }
   try {
-    await github.call('PATCH', `/git/refs/heads/${encodeURIComponent(branch)}`, { sha: commit, force: false })
+    const published = await publishing(() =>
+      github.call('PATCH', `/git/refs/heads/${encodeURIComponent(branch)}`, { sha: commit, force: false }),
+    )
+    if (published === null) return { outcome: 'failed', message: UNDONE_WHILE_SENDING }
   } catch (error) {
     if (error instanceof Refused && error.status === 422) return { outcome: 'moved' }
     throw error
@@ -422,6 +443,7 @@ async function viaReviewer(
   reviewer: string,
   isDefault: boolean,
   retried: boolean,
+  publishing: Publishing,
 ): Promise<Sent> {
   const { branch } = read.branch
   const onto = await reviewerOnto(github, reviewer, branch, isDefault)
@@ -432,16 +454,17 @@ async function viaReviewer(
   if ((await github.tipOf(branch)) !== read.tip.commit) return { outcome: 'moved' }
   if (commit !== undefined) {
     try {
-      if (onto.tip === undefined) {
-        // Made only if it is not there: never over another sending's branch.
-        await github.call('POST', '/git/refs', { ref: `refs/heads/${onto.name}`, sha: commit })
-      } else {
-        await github.call('PATCH', `/git/refs/heads/${encodeURIComponent(onto.name)}`, { sha: commit, force: false })
-      }
+      const published = await publishing(() =>
+        onto.tip === undefined
+          ? // Made only if it is not there: never over another sending's branch.
+            github.call('POST', '/git/refs', { ref: `refs/heads/${onto.name}`, sha: commit })
+          : github.call('PATCH', `/git/refs/heads/${encodeURIComponent(onto.name)}`, { sha: commit, force: false }),
+      )
+      if (published === null) return { outcome: 'failed', message: UNDONE_WHILE_SENDING }
     } catch (error) {
       if (!(error instanceof Refused) || error.status !== 422) throw error
       // Another sending made or moved the reviewer's branch meanwhile: look again, once.
-      if (!retried) return await viaReviewer(github, read, work, reviewer, isDefault, true)
+      if (!retried) return await viaReviewer(github, read, work, reviewer, isDefault, true, publishing)
       return { outcome: 'moved' }
     }
   }
