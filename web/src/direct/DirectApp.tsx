@@ -195,17 +195,27 @@ export function DirectApp({ config, store: given, heldCount: initialHeld = 0 }: 
           'Logging out deletes them. Log out?'
     if (count !== 0 && !window.confirm(question)) return
     try {
-      const { stopFailure } = await logOut(
+      // What the user agreed to delete: a count the store could not give
+      // was agreed to whatever it is.
+      const { stopFailure, moreHeld } = await logOut(
         config,
         store,
         tokens,
         stop,
         current,
+        count,
         undefined,
         undefined,
         () => channel.current?.postMessage('logged-out'),
         shownGeneration.current,
       )
+      if (moreHeld !== undefined) {
+        // Another tab held work after the question: asked again, with what
+        // is held now. Stopping the key again is harmless.
+        setHeldCount(moreHeld)
+        await leave(stop)
+        return
+      }
       logouts.current += 1
       // A callback already used is no page to stay on once the browser is cleared.
       if (isCallback(new URL(window.location.href))) window.history.replaceState(null, '', '/')
@@ -333,7 +343,7 @@ export function DirectApp({ config, store: given, heldCount: initialHeld = 0 }: 
  * shows a checkout, with what the check of its record lines against its
  * parent commits found above it.
  */
-function Branch({
+export function Branch({
   opened,
   request,
   recording,
@@ -346,24 +356,34 @@ function Branch({
 }) {
   const [checked, setChecked] = useState<Checked | null>(null)
   const [held, setHeld] = useState<HeldState>({ work: undefined, affected: [] })
-  // The source is set before the application first asks for a page.
-  const [source] = useState(() => {
-    const made = new BranchSource(opened, core, request, setChecked, undefined, recording, (state) => {
-      setHeld(state)
-      onHeld(state.work?.items.length ?? 0)
-    })
-    readFrom(made)
-    return made
-  })
+  const [undoFailure, setUndoFailure] = useState<string | null>(null)
+  // Made without a side effect: React may call an initializer twice and keep
+  // the first result, so the instance kept is the one registered below.
+  const [source] = useState(
+    () =>
+      new BranchSource(opened, core, request, setChecked, undefined, recording, (state) => {
+        setHeld(state)
+        onHeld(state.work?.items.length ?? 0)
+      }),
+  )
+  // The application asks for its first page only once the source it reads
+  // through is the one kept here: it is not mounted before.
+  const [registered, setRegistered] = useState<BranchSource | null>(null)
+  useEffect(() => {
+    readFrom(source)
+    setRegistered(source)
+  }, [source])
   const undo = async (item: HeldItem) => {
-    await source.undo(item.id)
-    projectChanged()
+    const failure = await source.undo(item.id)
+    setUndoFailure(failure)
+    if (failure === null) projectChanged()
   }
   return (
     <>
       <HistoryNotice checked={checked} />
       {recording !== null && <HeldPanel state={held} onUndo={(item) => void undo(item)} />}
-      <App />
+      {undoFailure !== null && <p role="alert">{undoFailure}</p>}
+      {registered === source && <App />}
     </>
   )
 }

@@ -84,6 +84,8 @@ export interface HeldRead extends BranchRead {
 }
 
 export class BranchSource implements ProjectSource {
+  /** What is recorded here is recorded in the browser, and its records say so. */
+  readonly frontend = 'browser'
   private last: BranchRead | null = null
   /** How many readings were started; the last one started decides. */
   private turns = 0
@@ -117,6 +119,9 @@ export class BranchSource implements ProjectSource {
       const overwritten = await overwriting(branchRead.files, items)
       affected = items.filter((item) => changed.includes(item) || overwritten.includes(item))
     }
+    // A reading that was cancelled, or that another started after it
+    // replaced, says nothing of what is held: the reading that counts does.
+    if (signal?.aborted === true || branchRead !== this.last) return branchRead
     this.affected = affected
     this.told({ work, affected })
     if (items.length === 0) return branchRead
@@ -226,14 +231,24 @@ export class BranchSource implements ProjectSource {
     }
   }
 
-  /** Undoes the held item `id`, and every item held after it. */
-  async undo(id: string): Promise<void> {
-    if (this.recording === null || this.last === null) return
-    const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
+  /**
+   * Undoes the held item `id`, and every item held after it, and tells the
+   * page what is held then at once, whether or not the branch can be read
+   * again. Never throws: `null` when it was undone, and otherwise why not,
+   * with what is held left as it was.
+   */
+  async undo(id: string): Promise<string | null> {
+    if (this.recording === null || this.last === null) return null
     try {
-      await undo(this.recording.store, guard, this.name(this.last), id)
+      const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
+      const next = await undo(this.recording.store, guard, this.name(this.last), id)
+      const kept = new Set((next?.items ?? []).map((held) => held.id))
+      this.affected = this.affected.filter((held) => kept.has(held.id))
+      this.told({ work: next, affected: this.affected })
+      return null
     } catch (error) {
-      if (!(error instanceof LoggedOut)) throw error
+      if (error instanceof LoggedOut) return LOGGED_OUT_UNDO
+      return `nothing was undone: ${error instanceof Error ? error.message : String(error)}`
     }
   }
 
@@ -247,6 +262,9 @@ export class BranchSource implements ProjectSource {
     return this.last
   }
 }
+
+/** Why nothing was undone: the user logged out, here or in another tab, meanwhile. */
+export const LOGGED_OUT_UNDO = 'logged out meanwhile: what was held is gone already'
 
 /** Why nothing was held: the user logged out, here or in another tab, meanwhile. */
 export const LOGGED_OUT = 'logged out meanwhile: nothing was held; log in again to record'

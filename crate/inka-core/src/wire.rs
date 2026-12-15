@@ -889,6 +889,36 @@ pub fn decide_with<S: Storage>(
     issuers: &Issuers,
     device: Option<&Device>,
 ) -> DecisionResponse {
+    decide_in(
+        storage,
+        project_dir,
+        approver,
+        request,
+        timestamp,
+        issuers,
+        device,
+        Frontend::Serve,
+    )
+}
+
+/// [`decide_with`], for a decision made in `frontend`: the Web UI opened
+/// directly in a browser records through the same function as `inka serve`,
+/// and its records name the browser.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the arguments of decide_with, and the front end the decision is made in"
+)]
+pub fn decide_in<S: Storage>(
+    storage: &S,
+    project_dir: &Path,
+    approver: &str,
+    request: DecisionRequest,
+    timestamp: Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
+    frontend: Frontend,
+) -> DecisionResponse {
     let refused = |message: String| DecisionResponse::Refused {
         message,
         comment_required: None,
@@ -926,8 +956,7 @@ pub fn decide_with<S: Storage>(
         records_dir: &records_dir,
         approver,
         phase: &argument.manifest.phases.current,
-        // The one front end that records through this function.
-        frontend: Frontend::Serve,
+        frontend,
         issuers,
         device,
     };

@@ -262,7 +262,7 @@ describe('the login', () => {
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
     keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/', generation: 0 }, window.sessionStorage)
     // Another tab logs out while this one is at GitHub.
-    await logOut(CONFIG, store, tokens, false, undefined, fetcher, noLock, () => undefined)
+    await logOut(CONFIG, store, tokens, false, undefined, null, fetcher, noLock, () => undefined)
     await expect(
       finishLogin(new URL('https://app.example/auth/callback?code=CODE&state=S'), CONFIG, core, store, tokens, fetcher),
     ).rejects.toBeInstanceOf(LoggedOut)
@@ -512,11 +512,37 @@ describe('logging out', () => {
     await store.put('held:o/r/main/iwata', ['a judgement'])
     const { fetcher, asked } = issuer({})
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
-    await logOut(CONFIG, store, tokens, false, undefined, fetcher)
+    await logOut(CONFIG, store, tokens, false, undefined, null, fetcher)
     for (const name of [NAMES.key, NAMES.certificate, NAMES.tokens, 'held:o/r/main/iwata']) {
       expect(await store.get(name)).toBeUndefined()
     }
     expect(asked).toEqual([])
+  })
+
+  test('clears nothing when more is held than the user agreed to delete, and says how much', async () => {
+    // Arrange: the user agreed to delete nothing held, and another tab held a judgement since.
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    await store.put('held:o/r/main/iwata', { base: 'c1', items: [{ id: 'a' }] })
+    const { fetcher } = issuer({})
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    let announced = false
+
+    // Act
+    const result = await logOut(CONFIG, store, tokens, false, undefined, 0, fetcher, noLock, () => {
+      announced = true
+    })
+
+    // Assert
+    expect(result.moreHeld).toBe(1)
+    expect(await store.get(NAMES.key)).toBeDefined()
+    expect(await store.get('held:o/r/main/iwata')).toBeDefined()
+    expect(announced).toBe(false)
+
+    // Agreed to with that count, the logout clears.
+    const again = await logOut(CONFIG, store, tokens, false, undefined, 1, fetcher, noLock, () => undefined)
+    expect(again.moreHeld).toBeUndefined()
+    expect(await store.get('held:o/r/main/iwata')).toBeUndefined()
   })
 
   test("on a device that is not the user's, stops the key first", async () => {
@@ -531,7 +557,7 @@ describe('logging out', () => {
     const { fetcher, asked } = issuer({ '/stop': (body) => [200, { row: { kind: 'stop', key_fingerprint: (body as { key_fingerprint: string }).key_fingerprint } }] })
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
     const held = { certificate: CERTIFICATE, summary: JSON.parse(core.certificateSummary(CERTIFICATE)) as Summary }
-    const result = await logOut(CONFIG, store, tokens, true, held, fetcher)
+    const result = await logOut(CONFIG, store, tokens, true, held, null, fetcher)
     expect(result.stopFailure).toBeUndefined()
     expect(asked).toEqual([
       {
@@ -656,7 +682,7 @@ describe('the login across tabs and logouts', () => {
     const exchanging = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock).exchange('CODE', 'v'.repeat(43))
     await asked.opened
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
-    await logOut(CONFIG, store, tokens, false, undefined, fetcher, noLock, () => undefined)
+    await logOut(CONFIG, store, tokens, false, undefined, null, fetcher, noLock, () => undefined)
     answered.open()
     await expect(exchanging).rejects.toBeInstanceOf(LoggedOut)
     expect(await store.get(NAMES.tokens)).toBeUndefined()
@@ -678,7 +704,7 @@ describe('the login across tabs and logouts', () => {
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
     const issuing = issue(CONFIG, core, store, tokens, fetcher, noLock)
     await asked.opened
-    await logOut(CONFIG, store, tokens, false, undefined, fetcher, noLock, () => undefined)
+    await logOut(CONFIG, store, tokens, false, undefined, null, fetcher, noLock, () => undefined)
     answered.open()
     await expect(issuing).rejects.toBeInstanceOf(LoggedOut)
     expect(await store.get(NAMES.certificate)).toBeUndefined()
@@ -704,7 +730,7 @@ describe('the login across tabs and logouts', () => {
     issuing.catch(() => undefined)
     await asked.opened
     let loggedOut = false
-    const leaving = logOut(CONFIG, store, tokens, false, undefined, fetcher, locking, () => undefined).then(() => {
+    const leaving = logOut(CONFIG, store, tokens, false, undefined, null, fetcher, locking, () => undefined).then(() => {
       loggedOut = true
     })
     await vi.advanceTimersByTimeAsync(ISSUER_TIMEOUT_MS - 1)
@@ -728,7 +754,7 @@ describe('the login across tabs and logouts', () => {
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
     const held = { certificate: CERTIFICATE, summary: JSON.parse(core.certificateSummary(CERTIFICATE)) as Summary }
     let told = 0
-    const result = await logOut(CONFIG, store, tokens, true, held, fetcher, noLock, () => {
+    const result = await logOut(CONFIG, store, tokens, true, held, null, fetcher, noLock, () => {
       told += 1
     })
     expect(result.stopFailure).toMatch(/issuer is down/)
@@ -979,7 +1005,7 @@ describe('one login at a time', () => {
     }
     const { fetcher } = issuer({})
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
-    await logOut(CONFIG, store, tokens, false, undefined, fetcher, noLock, () => undefined)
+    await logOut(CONFIG, store, tokens, false, undefined, null, fetcher, noLock, () => undefined)
     expect(writes).toEqual(['clearTo {"generation":5}'])
     expect(await store.get(NAMES.tokens)).toBeUndefined()
   })
@@ -1010,7 +1036,7 @@ describe("stopping the key of a device that is not the user's", () => {
     const replacement = await fingerprintOf((await store.get<{ publicKey: Uint8Array }>(NAMES.key))!.publicKey)
     const { fetcher, asked } = issuer({ '/stop': acknowledging })
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
-    const result = await logOut(CONFIG, store, tokens, true, signedIn(), fetcher, noLock, () => undefined)
+    const result = await logOut(CONFIG, store, tokens, true, signedIn(), null, fetcher, noLock, () => undefined)
     expect(result.stopFailure).toBeUndefined()
     expect((asked[0]?.body as { key_fingerprint: string }).key_fingerprint).toBe(replacement)
     expect(await store.get(NAMES.key)).toBeUndefined()
@@ -1022,7 +1048,7 @@ describe("stopping the key of a device that is not the user's", () => {
     await store.put(NAMES.tokens, freshTokens())
     const { fetcher } = issuer({ '/stop': () => [200, { row: { kind: 'stop', key_fingerprint: 'SHA256:other' } }] })
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
-    const result = await logOut(CONFIG, store, tokens, true, signedIn(), fetcher, noLock, () => undefined)
+    const result = await logOut(CONFIG, store, tokens, true, signedIn(), null, fetcher, noLock, () => undefined)
     expect(result.stopFailure).toMatch(/did not say it stopped this browser's key/)
     expect(await store.get(NAMES.key)).toBeUndefined()
   })
@@ -1034,7 +1060,7 @@ describe("stopping the key of a device that is not the user's", () => {
     // The tokens are of another account, whose login has not replaced the key yet.
     const { fetcher, asked } = issuer({ '/stop': acknowledging }, () => json(200, { id: 2002, login: 'someone-else' }))
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
-    const result = await logOut(CONFIG, store, tokens, true, signedIn(), fetcher, noLock, () => undefined)
+    const result = await logOut(CONFIG, store, tokens, true, signedIn(), null, fetcher, noLock, () => undefined)
     expect(asked).toEqual([])
     expect(result.stopFailure).toMatch(/github:2002, not of github:1001/)
     expect(await store.get(NAMES.key)).toBeUndefined()
@@ -1046,7 +1072,7 @@ describe("stopping the key of a device that is not the user's", () => {
     // Another tab logged out after this page showed its login: no key is left.
     const { fetcher, asked } = issuer({ '/stop': acknowledging })
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
-    const result = await logOut(CONFIG, store, tokens, true, signedIn(), fetcher, noLock, () => undefined)
+    const result = await logOut(CONFIG, store, tokens, true, signedIn(), null, fetcher, noLock, () => undefined)
     expect(asked).toEqual([])
     expect(result.stopFailure).toMatch(/held no key to stop/)
     expect(await store.get(NAMES.tokens)).toBeUndefined()
@@ -1064,7 +1090,7 @@ describe("stopping the key of a device that is not the user's", () => {
     let told = 0
     for (const stop of [true, false]) {
       await expect(
-        logOut(CONFIG, store, tokens, stop, signedIn(), fetcher, noLock, () => {
+        logOut(CONFIG, store, tokens, stop, signedIn(), null, fetcher, noLock, () => {
           told += 1
         }, 0),
       ).rejects.toBeInstanceOf(LoginChanged)
@@ -1075,7 +1101,7 @@ describe("stopping the key of a device that is not the user's", () => {
     expect(await store.get(NAMES.key)).toBeDefined()
     expect(await generationOf(store)).toBe(1)
     // The login the page shows is ended as before.
-    expect((await logOut(CONFIG, store, tokens, false, undefined, fetcher, noLock, () => undefined, 1)).stopFailure).toBeUndefined()
+    expect((await logOut(CONFIG, store, tokens, false, undefined, null, fetcher, noLock, () => undefined, 1)).stopFailure).toBeUndefined()
     expect(await store.get(NAMES.certificate)).toBeUndefined()
   })
 
@@ -1099,7 +1125,7 @@ describe("stopping the key of a device that is not the user's", () => {
     }) as typeof fetch
     const locking = oneAtATime()
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
-    const leaving = logOut(CONFIG, store, tokens, true, signedIn(), fetcher, locking, () => undefined)
+    const leaving = logOut(CONFIG, store, tokens, true, signedIn(), null, fetcher, locking, () => undefined)
     await stopping.opened
     // Another tab has a key certified while the stop is on its way: it waits for the lock.
     const issuing = issue(CONFIG, core, store, tokens, fetcher, locking)

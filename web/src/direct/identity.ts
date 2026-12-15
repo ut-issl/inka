@@ -14,6 +14,7 @@
 
 import type { Core } from '../model/core'
 import type { DirectConfig } from './config'
+import { heldEverywhere } from './held'
 import { ISSUER_TIMEOUT_MS, IssuerError, post } from './issuer'
 import { type BrowserKey, fingerprintOf, keptKey, newKey } from './key'
 import { generationOf, IDENTITY_LOCK, NAMES, stillLoggedIn, type Store } from './store'
@@ -293,6 +294,12 @@ export async function renewIfDue(
 export interface LogOutResult {
   /** Why the key could not be stopped, when it was to be and was not; the browser is cleared all the same. */
   stopFailure?: string
+  /**
+   * How many judgements are held now, when more were held than the user
+   * agreed to delete: nothing was cleared, and the user is to be asked
+   * again.
+   */
+  moreHeld?: number
 }
 
 /** The channel a tab tells the others of a logout, or of a login it finished, on. */
@@ -334,6 +341,13 @@ export class LoginChanged extends Error {
  * and no key left to stop (another tab logged out meanwhile), that is
  * returned too, since nothing confirms the key was stopped.
  *
+ * `confirmed` is the number of held judgements the user agreed to delete,
+ * or `null` when the user agreed without a number. Another tab can hold a
+ * judgement after the user was asked: the count is taken again under the
+ * lock every write of held work takes, just before clearing, and if more is
+ * held than was agreed to nothing is cleared (`moreHeld`). The question is
+ * not asked under the lock, which would stop the other tabs' writes.
+ *
  * `shown` is the generation of the login the page showed when the user
  * asked: when the login is another by then (a login or logout in another
  * tab), nothing is stopped or cleared, and `LoginChanged` is thrown, so that
@@ -346,6 +360,7 @@ export async function logOut(
   tokens: TokenKeeper,
   stop: boolean,
   current: Held | undefined,
+  confirmed: number | null,
   fetcher: typeof fetch = fetch,
   locking: Locking = webLocks,
   announce: () => void = tellOtherTabs,
@@ -368,8 +383,16 @@ export async function logOut(
       failed(error)
     }
   }
-  await locking(IDENTITY_LOCK, async () => {
+  const cleared = await locking(IDENTITY_LOCK, async () => {
     if (shown !== undefined && (await generationOf(store)) !== shown) throw new LoginChanged()
+    // More held than the user agreed to delete: nothing is stopped or cleared.
+    if (confirmed !== null) {
+      const held = await heldEverywhere(store)
+      if (held > confirmed) {
+        result.moreHeld = held
+        return false
+      }
+    }
     const key = token === undefined ? undefined : await keptKey(store)
     // Only the account the key was certified for may stop it: the tokens may
     // be of another login that has not replaced the key yet. The issuer would
@@ -402,8 +425,9 @@ export async function logOut(
       }
     }
     await store.clearTo({ [NAMES.generation]: (await generationOf(store)) + 1 })
+    return true
   })
-  announce()
+  if (cleared) announce()
   return result
 }
 

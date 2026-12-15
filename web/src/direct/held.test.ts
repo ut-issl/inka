@@ -185,6 +185,88 @@ describe('a judgement held in the browser', () => {
     expect(computed.kind).toBe('argument')
   })
 
+  test('names the browser as the front end it was made in, as the session start does', async () => {
+    // Arrange
+    const github = repositoryOf('review-loop')
+    const { store } = await openAsIwata(github)
+    const shown = await page()
+
+    // Act
+    await accept(shown, offered(shown))
+
+    // Assert: every record held, the decision's and the start's, says "browser".
+    const work = await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))
+    const lines = (work?.items ?? []).flatMap((item) => Object.values(item.appends).flat())
+    expect(lines.length).toBeGreaterThan(0)
+    for (const line of lines) {
+      expect((JSON.parse(line) as { frontend: string }).frontend).toBe('browser')
+    }
+  })
+
+  test('undone tells the page what is held at once, even when the branch cannot be read again', async () => {
+    // Arrange
+    const github = repositoryOf('review-loop')
+    const { source, told } = await openAsIwata(github)
+    const shown = await page()
+    await accept(shown, offered(shown))
+    const decision = told.at(-1)?.work?.items.find((item) => item.what === 'decision')
+    expect(decision).toBeDefined()
+    told.length = 0
+
+    // Act: GitHub no longer answers, and the judgement is undone.
+    github.failing = true
+    const failure = await source.undo((decision as HeldItem).id)
+
+    // Assert: undone, and told without a reading.
+    expect(failure).toBeNull()
+    expect(told.at(-1)?.work?.items.some((item) => item.id === (decision as HeldItem).id) ?? false).toBe(false)
+  })
+
+  test('an undo the browser storage refuses says so and leaves what is held', async () => {
+    // Arrange
+    const github = repositoryOf('review-loop')
+    const store = memoryStore()
+    const { source } = await openAsIwata(github, store)
+    const shown = await page()
+    await accept(shown, offered(shown))
+    const name = heldName('github.com/owner/repo/tree/main', 'iwata')
+    const before = (await heldIn(store, name))?.items ?? []
+    const target = before.find((item) => item.what === 'decision') as HeldItem
+    const put = store.put.bind(store)
+    const remove = store.delete.bind(store)
+    store.put = () => Promise.reject(new Error('the storage is full'))
+    store.delete = () => Promise.reject(new Error('the storage is full'))
+
+    // Act
+    const failure = await source.undo(target.id)
+
+    // Assert
+    store.put = put
+    store.delete = remove
+    expect(failure).toContain('the storage is full')
+    expect((await heldIn(store, name))?.items.map((item) => item.id)).toEqual(before.map((item) => item.id))
+  })
+
+  test('a reading cancelled before it ends tells the page nothing of what is held', async () => {
+    // Arrange
+    const github = repositoryOf('review-loop')
+    const { source, told } = await openAsIwata(github)
+    const shown = await page()
+    await accept(shown, offered(shown))
+    told.length = 0
+    const controller = new AbortController()
+
+    // Act: a reading cancelled while GitHub answers its last request, as a
+    // page cancels one another focus supersedes: the branch is read, and
+    // what is held is read after.
+    github.onRequest = () => controller.abort()
+    await source.read(controller.signal).catch(() => undefined)
+    github.onRequest = () => {}
+
+    // Assert
+    expect(told).toEqual([])
+  })
+
   test('can be undone before it is sent, with what was held after it, and leaves no trace', async () => {
     // Arrange: two judgements held.
     const github = repositoryOf('review-loop')

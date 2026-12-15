@@ -33,7 +33,7 @@ import type { Page } from '../generated/Page'
 import type { Preview } from '../generated/Preview'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Session } from '../generated/Session'
-import { type Core, core } from './core'
+import { type Core, type Frontend, core } from './core'
 
 /** One reading of the project, as `GET /api/files` answers it. */
 export interface ProjectRead {
@@ -79,6 +79,12 @@ export interface ProjectSource {
    * of the version of inka the project names.
    */
   coreOf?(read: ProjectRead): Promise<Core>
+  /**
+   * The front end the records made through this source name: the
+   * application opened directly says `browser`; `inka serve`'s, the default,
+   * says `serve`.
+   */
+  readonly frontend?: Frontend
   /**
    * Keeps what a decision or the start of a session wrote, in place of
    * signing and writing it through `inka serve`: the application opened
@@ -183,6 +189,7 @@ export function startSession(reviewer: ReviewerSession): Promise<string | null> 
           reviewer.approver,
           now(),
           reviewer.certificate ?? undefined,
+          source?.frontend,
         )
       } catch (error) {
         return message(error)
@@ -336,6 +343,7 @@ export async function decide(
       JSON.stringify(request),
       now(),
       reviewer.certificate ?? undefined,
+      source?.frontend,
     )
   } catch (error) {
     return failed(message(error))

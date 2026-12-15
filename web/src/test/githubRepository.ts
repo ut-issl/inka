@@ -60,6 +60,10 @@ export class Repository {
   readonly pulls: Pull[] = []
   /** Whether the user may push to the repository. */
   push = true
+  /** Whether GitHub cannot be reached: every request is refused. */
+  failing = false
+  /** Called as each request is answered: a test acts in the middle of a reading. */
+  onRequest: () => void = () => {}
   private next = 0
 
   constructor(
@@ -116,6 +120,8 @@ export class Repository {
     const method = init?.method ?? 'GET'
     const body = init?.body === undefined || init.body === null ? undefined : JSON.parse(String(init.body))
     this.asked.push({ method, url, body })
+    if (this.failing) throw new TypeError('Failed to fetch')
+    this.onRequest()
     return this.answer(method, url, body)
   }
 
