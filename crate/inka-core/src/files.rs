@@ -557,7 +557,17 @@ pub fn history_check(
         parents,
     }));
     match crate::history::check(Path::new(ROOT), &storage) {
-        Ok(missing) => Ok(missing.iter().map(ToString::to_string).collect()),
+        // A page names a file as the repository does: relative to the
+        // project and with `/`, whatever the separator of the platform.
+        Ok(missing) => Ok(missing
+            .into_iter()
+            .map(|mut line| {
+                if let Some(path) = relative(&line.path) {
+                    line.path = PathBuf::from(path);
+                }
+                line.to_string()
+            })
+            .collect()),
         // The history was given whole: nothing of it is left unread.
         Err(unread) => Ok(vec![unread.to_string()]),
     }

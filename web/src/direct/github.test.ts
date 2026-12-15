@@ -204,8 +204,12 @@ describe('a branch read through the API', () => {
   test('reads a tip once: the next reading asks only for the branch', async () => {
     // Arrange: the first reading, and its check, done.
     const { request, asked } = github(fixture('aocs'))
-    let checked: (value: Checked) => void = () => {}
-    const done = new Promise<Checked>((resolve) => (checked = resolve))
+    let checked: (value: Checked | null) => void = () => {}
+    const done = new Promise<Checked>((resolve) => {
+      checked = (value) => {
+        if (value !== null) resolve(value)
+      }
+    })
     const source = new BranchSource(
       openedBy('/owner/repo/tree/main') as never,
       () => Promise.resolve(core),
@@ -323,8 +327,13 @@ describe('the record lines of a branch checked against its parent commit, in the
     // Arrange
     const line = JSON.stringify({ removed: 'by the tip' })
     const { request } = github(fixture('aocs'), { parent: withRecord('aocs', 'zed', line) })
-    let checked: (value: Checked) => void = () => {}
-    const told = new Promise<Checked>((resolve) => (checked = resolve))
+    let checked: (value: Checked | null) => void = () => {}
+    // The page is first told the check is under way, then what it found.
+    const told = new Promise<Checked>((resolve) => {
+      checked = (value) => {
+        if (value !== null) resolve(value)
+      }
+    })
     const source = new BranchSource(
       openedBy('/owner/repo/tree/main') as never,
       () => Promise.resolve(core),

@@ -32,7 +32,8 @@ export class BranchSource implements ProjectSource {
     private readonly opened: Opened,
     private readonly core: () => Promise<Core>,
     private readonly request: Requesting,
-    private readonly checked: (checked: Checked) => void = () => {},
+    /** Told what the check of the tip last read found; `null` while it is being made. */
+    private readonly checked: (checked: Checked | null) => void = () => {},
   ) {}
 
   /** The branch as of its tip now. */
@@ -41,10 +42,19 @@ export class BranchSource implements ProjectSource {
     const read = await readBranch(this.opened, core, this.request, this.last, signal)
     if (read !== this.last) {
       this.last = read
-      // The page does not wait for the check: it is told when it is made.
+      // What was found on the tip before is not said of this one.
+      this.checked(null)
+      // The page does not wait for the check: it is told when it is made,
+      // unless another tip has been read since, whose check is the one
+      // that counts.
+      const current = () => this.last === read
       void checkHistory(read, core, this.request).then(
-        (missing) => this.checked({ missing }),
-        (error: unknown) => this.checked({ unchecked: error instanceof Error ? error.message : String(error) }),
+        (missing) => {
+          if (current()) this.checked({ missing })
+        },
+        (error: unknown) => {
+          if (current()) this.checked({ unchecked: error instanceof Error ? error.message : String(error) })
+        },
       )
     }
     return read
