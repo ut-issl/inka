@@ -196,9 +196,10 @@ The issuer keeps none of the tokens, logs nothing of them, and passes them to no
 application keeps them in the browser (`web-ui.md`).
 
 A page may call the issuer only from `APP_ORIGIN`, the variable of `wrangler.toml`: the answer to a request whose
-`Origin` is that origin exactly carries `Access-Control-Allow-Origin` with it, and `Vary: Origin`; a preflight
-(`OPTIONS`) from it is answered 204 with the methods `GET, POST` and the header `Content-Type`. A page of any other
-origin gets no such header, so its browser does not let it read the answer. Nothing is sent with credentials: the
+`Origin` is that origin exactly carries `Access-Control-Allow-Origin` with it; a preflight (`OPTIONS`) from it is
+answered 204 with the methods `GET, POST` and the header `Content-Type`. Every answer, preflights included, carries
+`Vary: Origin`. A page of any other origin gets no `Access-Control-Allow-Origin`, so its browser does not let it read
+the answer. Nothing is sent with credentials: the
 issuer sets no cookie, and a login travels in the body.
 
 While `GITHUB_WEB_CLIENT_ID` in `wrangler.toml` is empty, or the secret `GITHUB_WEB_CLIENT_SECRET` or the variable
