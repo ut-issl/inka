@@ -31,6 +31,7 @@ assets attached (each with a build provenance attestation, and all listed in `SH
 | `inka-vscode-v<version>-<platform>.vsix` | the VS Code extension with `inka-lsp` bundled, one per platform |
 | `inka_evidence-<version>-*.whl`, `inka_evidence-<version>.tar.gz` | the Python package `inka-evidence` and its sdist |
 | `inka-project-inka-evidence-<version>.tgz` | the npm package `@inka-project/inka-evidence` |
+| `inka-core-<version>.tar.gz` | the core built as Wasm, served at `app.inka-project.org/core/<version>/` |
 
 The platforms are x86_64 and aarch64 Linux (static musl binaries), x86_64 and aarch64 macOS, and x86_64 Windows.
 
