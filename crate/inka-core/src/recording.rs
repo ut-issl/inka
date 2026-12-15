@@ -34,7 +34,7 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::argument::Argument;
-use crate::counting::{Current, held_nodes, place, same_approver};
+use crate::counting::{Current, Reviewing, held_nodes, place};
 use crate::eval::EvalError;
 use crate::evidence::EvidenceSet;
 use crate::graph::Side;
@@ -1054,9 +1054,17 @@ impl<S> State<'_, S> {
 
     /// Holds `record` to the rule that a further record of its approver on
     /// its target must say why.
+    ///
+    /// The earlier records are held against the session, not against the
+    /// record: a record drafted under a certificate alone is not verified
+    /// until its key signs it, and so would be no one's own.
     fn says_why(&self, record: &Record) -> Result<(), Refusal> {
+        let session = match self.reviewer.device {
+            Some(device) => Reviewing::signed(device.signer()),
+            None => Reviewing::unsigned(self.reviewer.approver),
+        };
         let again = self.existing.iter().any(|earlier| {
-            same_approver(earlier, record)
+            session.owns(earlier)
                 && earlier.target().kind() == record.target().kind()
                 && earlier.view_hash() == record.view_hash()
         });

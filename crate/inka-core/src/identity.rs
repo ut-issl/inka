@@ -415,10 +415,13 @@ fn issued(certificate: &Certificate, issuers: &Issuers) -> Result<(), SignatureE
     // issuer said it. `validate_at` also holds the instant it is given
     // against the validity, which `valid after` itself always passes when
     // the validity is not empty; the instant a certificate is used at is
-    // checked apart, so each failure says which it is.
+    // checked apart, so each failure says which it is. A certificate whose
+    // validity is empty or inverted is valid at no instant, and so cannot be
+    // held against its issuer at all: it is refused here, never passed
+    // through unchecked.
     let valid_after = certificate.valid_after();
-    if valid_after < certificate.valid_before()
-        && certificate
+    if valid_after >= certificate.valid_before()
+        || certificate
             .validate_at(valid_after, &issuers.fingerprints())
             .is_err()
     {
@@ -739,10 +742,15 @@ impl Device {
         issuers: &Issuers,
         now: u64,
     ) -> Result<Self, DeviceError> {
-        match &self.key {
-            Some(key) => Self::new(key.clone(), certificate, issuers, now),
-            None => Self::certified(certificate, issuers, now),
+        if let Some(key) = &self.key {
+            return Self::new(key.clone(), certificate, issuers, now);
         }
+        // With no private key to check it against, the key is the one the
+        // certificate held: a replacement must certify that key.
+        if certificate.public_key() != self.certificate.public_key() {
+            return Err(DeviceError::AnotherKey);
+        }
+        Self::certified(certificate, issuers, now)
     }
 
     /// The UTC day of the login the certificate records in its extension
@@ -1684,6 +1692,65 @@ mod tests {
             device.prove(NAMESPACE, b"challenge"),
             Err(SignError::Namespace)
         ));
+    }
+
+    #[test]
+    fn a_device_of_the_certificate_alone_proves_nothing_and_keeps_its_key() {
+        let issue =
+            |seed: u8| grant().issue(device_key(seed).public_key(), &test_issuer::current());
+        let device =
+            Device::certified(issue(1), &test_issuer::issuers(), AT).expect("the device holds");
+
+        // No key to prove with; the record namespace is refused before that.
+        assert!(matches!(
+            device.prove("certificate-renewal@inka-project.org", b"challenge"),
+            Err(SignError::NoKey)
+        ));
+        assert!(matches!(
+            device.prove(NAMESPACE, b"challenge"),
+            Err(SignError::Namespace)
+        ));
+
+        // A renewal of the same key keeps the device of the certificate alone.
+        let renewed = device
+            .with_certificate(issue(1), &test_issuer::issuers(), AT)
+            .expect("the same key");
+        assert!(matches!(
+            renewed.prove("certificate-renewal@inka-project.org", b"challenge"),
+            Err(SignError::NoKey)
+        ));
+        // A certificate of another key is not the device's.
+        assert_eq!(
+            device
+                .with_certificate(issue(2), &test_issuer::issuers(), AT)
+                .err(),
+            Some(DeviceError::AnotherKey)
+        );
+    }
+
+    #[test]
+    fn a_certificate_with_an_empty_or_inverted_validity_is_not_trusted() {
+        // No issuer signs such a certificate, so one is made by changing the
+        // validity of a signed one in its bytes, leaving its signature as it
+        // was: it must not pass for want of a check.
+        let certificate = grant().issue(key().public_key(), &test_issuer::current());
+        let bytes = certificate.to_bytes().expect("the certificate encodes");
+        let before = (AT + 86_400).to_be_bytes();
+        let at = bytes
+            .windows(8)
+            .position(|window| window == before)
+            .expect("valid before is in the bytes");
+        for bound in [AT - 86_400, AT - 86_401] {
+            let mut forged = bytes.clone();
+            forged[at..at + 8].copy_from_slice(&bound.to_be_bytes());
+            let forged = Certificate::from_bytes(&forged).expect("the bytes decode");
+            assert!(forged.valid_after() >= forged.valid_before());
+            assert_eq!(
+                super::issued(&forged, &test_issuer::issuers()),
+                Err(SignatureError::UntrustedCertificate),
+                "valid before {bound}"
+            );
+        }
     }
 
     #[test]

@@ -13,7 +13,7 @@ use inka_core::queue::QueueChoice;
 use inka_core::record::Timestamp;
 use inka_core::record::v2::{Frontend, Record};
 use inka_core::review;
-use inka_core::storage::WorkingTree;
+use inka_core::storage::{InMemory, WorkingTree};
 use inka_core::wire::{self, DecisionRequest, DecisionResponse};
 use serde_json::{Value, json};
 
@@ -72,6 +72,11 @@ fn stamp() -> Timestamp {
 /// The request to accept or resolve the first target of `page`'s walk that
 /// takes an acceptance, as a page asks for it.
 fn acceptance_of(page: &Value) -> DecisionRequest {
+    serde_json::from_value(acceptance_json(page)).expect("a request")
+}
+
+/// [`acceptance_of`] as the page sends it, before it is read.
+fn acceptance_json(page: &Value) -> Value {
     let nodes = page["nodes"].as_array().expect("the nodes");
     let node = page["queue"]["walk"]
         .as_array()
@@ -87,13 +92,12 @@ fn acceptance_of(page: &Value) -> DecisionRequest {
         .expect("a target that can be decided on");
     let side = node["side"].as_str().expect("a side");
     let label = if side == "con" { "resolved" } else { "accept" };
-    serde_json::from_value(json!({
+    json!({
         "target": node["id"],
         "view_hash": node["view_hash"],
         "side": side,
         "decision": {"label": label, "comment": "from the files"},
-    }))
-    .expect("a request")
+    })
 }
 
 #[test]
@@ -378,6 +382,70 @@ fn a_session_under_a_certificate_alone_decides_as_the_device_does_and_the_key_co
 }
 
 #[test]
+fn a_repeat_under_a_certificate_alone_must_say_why_as_one_by_the_key_must() {
+    let device = iwata_s_device();
+    let certified = Device::certified(
+        device.certificate().clone(),
+        Issuers::shipped(),
+        1_797_292_800,
+    )
+    .expect("the certificate holds");
+    let dir = copy_of("aocs");
+    let page = json_of(&wire::page_chosen(
+        dir.path(),
+        Some(Reviewing::signed(device.signer())),
+        Issuers::shipped(),
+        &QueueChoice::default(),
+    ));
+    // The first acceptance, signed by the key.
+    let first = wire::decide(
+        dir.path(),
+        "iwata",
+        acceptance_of(&page),
+        stamp(),
+        Issuers::shipped(),
+        Some(&device),
+    );
+    assert!(
+        matches!(first, DecisionResponse::Recorded { .. }),
+        "{first:?}"
+    );
+
+    // The same acceptance again, a minute later and with no comment.
+    let mut again = acceptance_json(&page);
+    again["decision"]["comment"] = Value::Null;
+    let again: DecisionRequest = serde_json::from_value(again).expect("a request");
+    let later: Timestamp = "2026-12-15T09:01:00Z".parse().expect("a timestamp");
+
+    let by_the_key = wire::decide(
+        dir.path(),
+        "iwata",
+        again.clone(),
+        later.clone(),
+        Issuers::shipped(),
+        Some(&device),
+    );
+    let files = files_of(dir.path());
+    let under_the_certificate = files::decide(
+        &files,
+        "iwata",
+        again,
+        later,
+        Issuers::shipped(),
+        Some(&certified),
+    )
+    .expect("inside");
+    let refusal = serde_json::to_value(&by_the_key).expect("JSON");
+    assert_eq!(refusal["comment_required"], true, "{refusal}");
+    assert_eq!(
+        serde_json::to_value(&under_the_certificate.response).expect("JSON"),
+        refusal,
+        "both sessions refuse the repeat for the same reason"
+    );
+    assert!(under_the_certificate.writes.is_empty());
+}
+
+#[test]
 fn the_unsigned_record_signed_with_the_key_is_the_record_the_key_writes() {
     let device = iwata_s_device();
     let dir = copy_of("aocs");
@@ -493,6 +561,20 @@ fn format_2_with_a_new_defeater() -> tempfile::TempDir {
     dir
 }
 
+/// [`format_2_with_a_new_defeater`], with `ground`, which a hold of the
+/// fixture holds under the root, listed under a second objective too: a
+/// place that hold does not reach, beside a defeater no record registers.
+fn format_2_with_a_new_defeater_and_a_new_place() -> tempfile::TempDir {
+    let dir = format_2_with_a_new_defeater();
+    let file = dir.path().join("argument/review.inka");
+    let text = fs::read_to_string(&file).expect("the argument reads");
+    let more = text.clone()
+        + "\nobjective other {\n    ```\n    Another claim holds.\n    ```\n    supporters: ground\n}\n";
+    assert_ne!(more, text);
+    fs::write(&file, more).expect("the argument is written");
+    dir
+}
+
 /// Every file of `dir` that differs from `before`, by path, but the lock
 /// file a write on the disk leaves.
 fn changed_on_disk(dir: &Path, before: &Files) -> Files {
@@ -538,12 +620,133 @@ fn the_start_of_a_session_on_the_files_writes_what_it_writes_on_the_disk() {
         after.extend(started.writes);
         let again = files::start(&after, "e2e", &stamp(), Issuers::shipped(), None)
             .expect("paths inside the project");
+        assert_eq!(again.failed, None, "the second start starts");
         assert!(
             again.holds.is_empty() && again.writes.is_empty(),
             "{again:?}"
         );
     }
     assert!(placed > 0, "a fixture has a defeater to register");
+}
+
+#[test]
+fn a_start_under_a_certificate_alone_covers_on_the_start_made_again() {
+    // Arrange
+    let device = iwata_s_device();
+    let certified = Device::certified(
+        device.certificate().clone(),
+        Issuers::shipped(),
+        1_797_292_800,
+    )
+    .expect("the certificate holds");
+    let dir = format_2_with_a_new_defeater_and_a_new_place();
+    let files = files_of(dir.path());
+    let start = |files: &Files| {
+        files::start(
+            files,
+            "iwata",
+            &stamp(),
+            Issuers::shipped(),
+            Some(&certified),
+        )
+        .expect("paths inside the project")
+    };
+    // What the key would make of what the certificate alone wrote.
+    let signed = |writes: &Files| -> Files {
+        writes
+            .iter()
+            .map(|(path, written)| {
+                if !path.starts_with("records/") || path.starts_with("records/views/") {
+                    return (path.clone(), written.clone());
+                }
+                let lines: Vec<String> = std::str::from_utf8(written)
+                    .expect("UTF-8")
+                    .lines()
+                    .map(|line| {
+                        let record = Record::from_line(line).expect("a record");
+                        if record.signature().is_some_and(|signature| {
+                            signature.sig == inka_core::identity::UNSIGNED_SIG
+                        }) {
+                            serde_json::to_string(
+                                &device.sign(record.fields()).expect("the key signs"),
+                            )
+                            .expect("a record serializes")
+                        } else {
+                            line.to_owned()
+                        }
+                    })
+                    .collect();
+                (path.clone(), format!("{}\n", lines.join("\n")).into_bytes())
+            })
+            .collect()
+    };
+
+    // Act: the first start registers, and stops.
+    let first = start(&files);
+    assert_eq!(first.failed, None);
+    assert!(first.more, "{first:?}");
+    assert!(first.holds.iter().all(|hold| !hold.covering), "{first:?}");
+    assert_ne!(first.holds, []);
+    let mut after = files.clone();
+    after.extend(signed(&first.writes));
+
+    // The start made again places the covering hold, and is done.
+    let second = start(&after);
+    assert_eq!(second.failed, None);
+    assert!(!second.more, "{second:?}");
+    assert!(second.holds.iter().any(|hold| hold.covering), "{second:?}");
+    after.extend(signed(&second.writes));
+
+    // Assert: what the two starts wrote, signed by the key, is what the
+    // device writes in one.
+    review::start_session(
+        &WorkingTree::new(dir.path()),
+        dir.path(),
+        "iwata",
+        Some(&device),
+        Frontend::Serve,
+        &stamp(),
+        Issuers::shipped(),
+    )
+    .expect("the session starts on the disk");
+    let on_disk = changed_on_disk(dir.path(), &files);
+    for (path, content) in &on_disk {
+        assert_eq!(after.get(path), Some(content), "{path}");
+    }
+}
+
+#[test]
+fn a_start_names_the_file_it_appends_to_as_the_store_it_writes_through_has_it() {
+    // Arrange: a store that holds the approver's file under another spelling,
+    // in memory only, so that the disk has nothing to say about it.
+    let dir = format_2_with_a_new_defeater();
+    let root = Path::new("project");
+    let storage = InMemory::new();
+    for (path, content) in files_of(dir.path()) {
+        storage.put(root.join(path), content);
+    }
+    storage.put(root.join("records/E2E.jsonl"), Vec::new());
+
+    // Act
+    let started = review::start_session(
+        &storage,
+        root,
+        "e2e",
+        None,
+        Frontend::Serve,
+        &stamp(),
+        Issuers::shipped(),
+    )
+    .expect("the session starts");
+
+    // Assert: the file named is the one written.
+    assert!(!started.is_empty(), "a defeater to register");
+    for record in &started {
+        assert_eq!(record.file, "records/E2E.jsonl");
+    }
+    let written = storage.all();
+    assert_ne!(written[&root.join("records/E2E.jsonl")], Vec::<u8>::new());
+    assert!(!written.contains_key(&root.join("records/e2e.jsonl")));
 }
 
 #[test]

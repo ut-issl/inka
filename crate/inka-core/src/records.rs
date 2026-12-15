@@ -404,10 +404,20 @@ pub fn record_beside<S: Storage>(
 /// the write itself reports what is wrong with the store.
 #[must_use]
 pub fn file_stem(store: &Path, format: Format, approver: &str) -> String {
+    file_stem_with(store, format, approver, &DiskText)
+}
+
+/// [`file_stem`], with the store listed through `reader`: the storage a
+/// record is written through, so that the file named is the one written.
+#[must_use]
+pub fn file_stem_with(
+    store: &Path,
+    format: Format,
+    approver: &str,
+    reader: &dyn ReadText,
+) -> String {
     match format {
-        Format::V2 => {
-            file_owner(store, approver, &DiskText).unwrap_or_else(|_| approver.to_owned())
-        }
+        Format::V2 => file_owner(store, approver, reader).unwrap_or_else(|_| approver.to_owned()),
     }
 }
 

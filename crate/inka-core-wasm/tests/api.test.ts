@@ -2,7 +2,9 @@
 // path outside the project, a request that is not a decision, and a
 // timestamp that is not an instant in the stored spelling.
 
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 import { expect, test } from "vitest";
 
@@ -64,4 +66,20 @@ test("a queue choice that names no state or order is refused", () => {
     /no order is named `sideways`/,
   );
   expect(() => core.page(aocs(), "e2e", undefined, '{"colour":[]}')).toThrow(TypeError);
+});
+
+test("an instant before 1970 is refused under a certificate, a fraction of a second included", () => {
+  // The certificate of a session that signs, as the native build wrote it.
+  const certificate = readFileSync(
+    fileURLToPath(new URL("./native/aocs/certificate", import.meta.url)),
+    "utf8",
+  );
+  for (const timestamp of ["1969-12-31T23:59:59.5Z", "1969-12-31T23:59:59Z"]) {
+    expect(() => core.decide(aocs(), "iwata", request, timestamp, certificate)).toThrow(
+      /a timestamp before 1970/,
+    );
+    expect(() => core.start(aocs(), "iwata", timestamp, certificate)).toThrow(
+      /a timestamp before 1970/,
+    );
+  }
 });

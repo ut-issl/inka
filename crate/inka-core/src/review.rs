@@ -1389,7 +1389,7 @@ pub fn start_session_until<S: Storage>(
     let file = format!(
         "{}/{}.jsonl",
         records::store_name(format),
-        records::file_stem(&store, format, approver)
+        records::file_stem_with(&store, format, approver, storage)
     );
     let mut registered = false;
     started(|operation| {

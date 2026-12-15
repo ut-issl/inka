@@ -337,6 +337,11 @@ fn device_of(certificate: &str, timestamp: &str) -> Result<Device, JsValue> {
     let instant: jiff::Timestamp = timestamp
         .parse()
         .map_err(|failure: jiff::Error| error(&failure.to_string()))?;
+    // Checked as an instant first: a fraction of a second before 1970 has
+    // zero whole seconds, and would pass as 1970 itself.
+    if instant < jiff::Timestamp::UNIX_EPOCH {
+        return Err(error("a timestamp before 1970"));
+    }
     let now = u64::try_from(instant.as_second()).map_err(|_| error("a timestamp before 1970"))?;
     Device::certified(certificate, Issuers::shipped(), now).map_err(|failure| held(&failure))
 }
