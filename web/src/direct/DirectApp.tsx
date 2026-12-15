@@ -14,7 +14,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { App } from '../App'
 import { core } from '../model/core'
 import { readFrom } from '../model/project'
-import { BranchSource } from './branchSource'
+import { BranchSource, type Checked } from './branchSource'
 import type { DirectConfig } from './config'
 import { anonymous, HEADERS, type Opened, openedBy, type Requesting } from './github'
 import { LOGGED_IN, LOGIN_CHANGED, LoginChanged, LOGOUT_CHANNEL, logOut } from './identity'
@@ -306,14 +306,51 @@ export function DirectApp({ config, store: given }: Props) {
   )
 }
 
-/** The branch `opened`, read through `request` and shown as `inka serve` shows a checkout. */
+/**
+ * The branch `opened`, read through `request` and shown as `inka serve`
+ * shows a checkout, with what the check of its record lines against its
+ * parent commits found above it.
+ */
 function Branch({ opened, request }: { opened: Opened; request: Requesting }) {
+  const [checked, setChecked] = useState<Checked | null>(null)
   // The source is set before the application first asks for a page.
   const [set] = useState(() => {
-    readFrom(new BranchSource(opened, core, request))
+    readFrom(new BranchSource(opened, core, request, setChecked))
     return true
   })
-  return set ? <App /> : null
+  return set ? (
+    <>
+      <HistoryNotice checked={checked} />
+      <App />
+    </>
+  ) : null
+}
+
+/** What the check of one step found, when it found something or could not be made. */
+function HistoryNotice({ checked }: { checked: Checked | null }) {
+  if (checked === null) return null
+  if ('unchecked' in checked) {
+    return (
+      <p className="notice notice--stale" role="status">
+        The records were not checked against the parent commits: {checked.unchecked.replace(/\.$/, '')}.
+      </p>
+    )
+  }
+  if (checked.missing.length === 0) return null
+  return (
+    <div className="notice notice--error" role="alert" aria-label="Records missing">
+      <p>
+        The branch lacks records its parent commits hold, as <code>inka eval</code> says of a checkout of it:
+      </p>
+      <ul>
+        {checked.missing.map((line) => (
+          <li key={line}>
+            <code>{line}</code>
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
 }
 
 /** Requests of GitHub's API made with the review app's token held in this browser. */

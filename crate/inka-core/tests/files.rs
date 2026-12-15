@@ -1383,3 +1383,54 @@ fn a_listing_wants_what_the_manifest_names_through_a_parent_and_not_outside() {
     );
     assert!(!wanted.contains(&"notes.txt".to_owned()));
 }
+
+#[test]
+fn the_check_of_one_step_finds_a_line_a_parent_holds_and_the_tip_lacks() {
+    // Arrange: a parent holds two lines; the tip, and the project read from
+    // it, hold the second only.
+    let files_with = |lines: &str| -> Files {
+        Files::from([("records/alice.jsonl".to_owned(), lines.as_bytes().to_vec())])
+    };
+    let parent = files::Committed {
+        files: files_with("{\"a\":1}\n{\"b\":2}\n"),
+        links: Vec::new(),
+    };
+    let tip = files::Committed {
+        files: files_with("{\"b\":2}\n"),
+        links: Vec::new(),
+    };
+
+    // Act
+    let missing = files::history_check(&tip.files, &tip, &[("1a2b3c4".to_owned(), parent)])
+        .expect("paths inside the project");
+
+    // Assert: the line, by its number in the parent and the parent's id.
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert!(missing[0].contains("records/alice.jsonl"), "{missing:?}");
+    assert!(missing[0].contains("line 1"), "{missing:?}");
+    assert!(missing[0].contains("1a2b3c4"), "{missing:?}");
+}
+
+#[test]
+fn the_check_of_one_step_holds_when_the_tip_keeps_what_its_parent_holds() {
+    // Arrange
+    let files = Files::from([(
+        "records/alice.jsonl".to_owned(),
+        b"{\"a\":1}\n{\"b\":2}\n".to_vec(),
+    )]);
+    let parent = files::Committed {
+        files: Files::from([("records/alice.jsonl".to_owned(), b"{\"a\":1}\n".to_vec())]),
+        links: Vec::new(),
+    };
+    let tip = files::Committed {
+        files: files.clone(),
+        links: Vec::new(),
+    };
+
+    // Act
+    let missing = files::history_check(&files, &tip, &[("1a2b3c4".to_owned(), parent)])
+        .expect("paths inside the project");
+
+    // Assert
+    assert!(missing.is_empty(), "{missing:?}");
+}

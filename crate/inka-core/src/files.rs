@@ -512,6 +512,70 @@ fn unwound_by_name(
     Ok(())
 }
 
+/// What one commit holds under the store of records, for
+/// [`history_check`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Committed {
+    /// The files, by their path relative to the project.
+    pub files: Files,
+    /// The paths held as symbolic links.
+    pub links: Vec<String>,
+}
+
+/// The record lines and stored views the parent commits of a commit hold
+/// that the commit lacks, and those the commit holds that `files` — the
+/// project as read, with what is held on top — lacks: the check of one step
+/// `inka eval` makes, for a project read from a commit, file by file.
+///
+/// `head` and each parent are what that commit holds under the store of
+/// records, each parent with its short id. Returns each thing missing as
+/// `inka eval` says it, in its order; none when the check holds.
+///
+/// # Errors
+///
+/// Returns [`OutsidePath`] when a path does not name a file inside the
+/// project.
+pub fn history_check(
+    files: &Files,
+    head: &Committed,
+    parents: &[(String, Committed)],
+) -> Result<Vec<String>, OutsidePath> {
+    let storage = storage(files)?;
+    let parents = parents
+        .iter()
+        .map(|(id, parent)| {
+            Ok(crate::storage::Parent {
+                id: id.clone(),
+                files: placed_files(&parent.files)?,
+                links: placed_links(&parent.links)?,
+            })
+        })
+        .collect::<Result<Vec<_>, OutsidePath>>()?;
+    storage.set_history(Ok(crate::storage::Committed {
+        head: placed_files(&head.files)?,
+        links: placed_links(&head.links)?,
+        parents,
+    }));
+    match crate::history::check(Path::new(ROOT), &storage) {
+        Ok(missing) => Ok(missing.iter().map(ToString::to_string).collect()),
+        // The history was given whole: nothing of it is left unread.
+        Err(unread) => Ok(vec![unread.to_string()]),
+    }
+}
+
+/// `files` under [`ROOT`], as a storage's history holds them.
+fn placed_files(files: &Files) -> Result<BTreeMap<PathBuf, Vec<u8>>, OutsidePath> {
+    files
+        .iter()
+        .map(|(path, content)| Ok((placed(path)?, content.clone())))
+        .collect()
+}
+
+/// `links` under [`ROOT`].
+fn placed_links(links: &[String]) -> Result<std::collections::BTreeSet<PathBuf>, OutsidePath> {
+    links.iter().map(|path| placed(path)).collect()
+}
+
 /// Whether every file the manifest of the project names still leads on the
 /// disk where a page reads it: what a snapshot checked when the page read
 /// the project, checked again before a write made on that reading. The

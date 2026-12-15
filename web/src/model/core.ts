@@ -44,6 +44,16 @@ export interface Core {
    * them, those a page computes with, `manifest` being `inka.toml`.
    */
   wantedFiles(manifest: Uint8Array | undefined, paths: string[]): string[]
+  /**
+   * The check of one step `inka eval` makes, on the store of records of a
+   * commit (`head`) and of its parents, against `files`: each thing missing
+   * as `inka eval` says it.
+   */
+  historyCheck(
+    files: Map<string, Uint8Array>,
+    head: { files: Map<string, Uint8Array>; links: string[] },
+    parents: { id: string; files: Map<string, Uint8Array>; links: string[] }[],
+  ): string[]
 }
 
 let loaded: Promise<Core> | null = null

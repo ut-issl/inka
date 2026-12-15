@@ -11,8 +11,8 @@ import aocsPage from '../../fixtures/aocs.page.json'
 import dogfoodPage from '../../fixtures/dogfood.page.json'
 import type { Core } from '../model/core'
 import { ReadError } from '../model/project'
-import { BranchSource } from './branchSource'
-import { GITHUB_API, openedBy, projectId, readBranch, type Requesting } from './github'
+import { BranchSource, type Checked } from './branchSource'
+import { checkHistory, GITHUB_API, openedBy, projectId, readBranch, type Requesting } from './github'
 
 function repositoryRoot(): string {
   let dir = process.cwd()
@@ -57,16 +57,25 @@ interface Stubbed {
  * GitHub's API for `owner/repo`, whose branch `branch` is at a commit whose
  * tree holds `files` under `dir`, beside a file outside the project.
  */
-function github(files: Map<string, Uint8Array>, options: { branch?: string; dir?: string } = {}): Stubbed {
+function github(
+  files: Map<string, Uint8Array>,
+  options: { branch?: string; dir?: string; parent?: Map<string, Uint8Array> } = {},
+): Stubbed {
   const branch = options.branch ?? 'main'
   const prefix = options.dir === undefined ? '' : `${options.dir}/`
   const blobs = new Map<string, Uint8Array>()
-  const tree = [...files].map(([path, bytes]) => {
-    const sha = `blob-${blobs.size}`
-    blobs.set(sha, bytes)
-    return { path: `${prefix}${path}`, mode: '100644', type: 'blob', sha }
-  })
-  tree.push({ path: 'README.md', mode: '100644', type: 'blob', sha: 'blob-readme' })
+  const treeOf = (held: Map<string, Uint8Array>) => {
+    const entries = [...held].map(([path, bytes]) => {
+      const sha = `blob-${blobs.size}`
+      blobs.set(sha, bytes)
+      return { path: `${prefix}${path}`, mode: '100644', type: 'blob', sha }
+    })
+    entries.push({ path: 'README.md', mode: '100644', type: 'blob', sha: 'blob-readme' })
+    return entries
+  }
+  const tree = treeOf(files)
+  // The parent holds what the tip holds unless a test says otherwise.
+  const parentTree = treeOf(options.parent ?? files)
   blobs.set('blob-readme', new TextEncoder().encode('# not the project\n'))
   const asked: string[] = []
   const base = `${GITHUB_API}/repos/owner/repo`
@@ -83,6 +92,12 @@ function github(files: Map<string, Uint8Array>, options: { branch?: string; dir?
       return Promise.resolve(answer({ sha: 'tip', tree: { sha: 'tree' }, parents: [{ sha: 'parent' }] }))
     }
     if (url === `${base}/git/trees/tree?recursive=1`) return Promise.resolve(answer({ tree, truncated: false }))
+    if (url === `${base}/git/commits/parent`) {
+      return Promise.resolve(answer({ sha: 'parent', tree: { sha: 'parent-tree' }, parents: [] }))
+    }
+    if (url === `${base}/git/trees/parent-tree?recursive=1`) {
+      return Promise.resolve(answer({ tree: parentTree, truncated: false }))
+    }
     if (url.startsWith(`${base}/git/blobs/`)) {
       const bytes = blobs.get(url.slice(`${base}/git/blobs/`.length))
       if (bytes === undefined) return Promise.resolve(answer({ message: 'Not Found' }, 404))
@@ -187,10 +202,18 @@ describe('a branch read through the API', () => {
   })
 
   test('reads a tip once: the next reading asks only for the branch', async () => {
-    // Arrange
+    // Arrange: the first reading, and its check, done.
     const { request, asked } = github(fixture('aocs'))
-    const source = new BranchSource(openedBy('/owner/repo/tree/main') as never, () => Promise.resolve(core), request)
+    let checked: (value: Checked) => void = () => {}
+    const done = new Promise<Checked>((resolve) => (checked = resolve))
+    const source = new BranchSource(
+      openedBy('/owner/repo/tree/main') as never,
+      () => Promise.resolve(core),
+      request,
+      checked,
+    )
     const first = await source.read()
+    await done
     const before = asked.length
 
     // Act
@@ -254,5 +277,66 @@ describe('a branch read through the API', () => {
     await source.read()
     expect(asked.every((url) => url.startsWith(`${GITHUB_API}/repos/owner/repo/`))).toBe(true)
     expect(await source.session()).toEqual({ reviewer: null })
+  })
+})
+
+/** The fixture `name` with `line` appended to the record file of `reviewer`. */
+function withRecord(name: string, reviewer: string, line: string): Map<string, Uint8Array> {
+  const files = new Map(fixture(name))
+  const path = `records/${reviewer}.jsonl`
+  const before = new TextDecoder().decode(files.get(path) ?? new Uint8Array())
+  files.set(path, new TextEncoder().encode(`${before}${line}\n`))
+  return files
+}
+
+describe('the record lines of a branch checked against its parent commit, in the browser', () => {
+  test('holds when the tip keeps every line its parent holds', async () => {
+    // Arrange: the tip adds a line to what its parent holds.
+    const line = JSON.stringify({ added: 'by the tip' })
+    const { request } = github(withRecord('aocs', 'zed', line), { parent: fixture('aocs') })
+    const read = await readBranch(openedBy('/owner/repo/tree/main') as never, core, request)
+
+    // Act
+    const missing = await checkHistory(read, core, request)
+
+    // Assert
+    expect(missing).toEqual([])
+  })
+
+  test('reports a line the parent holds and the tip lacks, as `inka eval` does', async () => {
+    // Arrange: the parent holds a line the tip does not.
+    const line = JSON.stringify({ removed: 'by the tip' })
+    const { request } = github(fixture('aocs'), { parent: withRecord('aocs', 'zed', line) })
+    const read = await readBranch(openedBy('/owner/repo/tree/main') as never, core, request)
+
+    // Act
+    const missing = await checkHistory(read, core, request)
+
+    // Assert: the file, the line by its number in the parent, and the parent.
+    expect(missing).toHaveLength(1)
+    expect(missing[0]).toContain('records/zed.jsonl')
+    expect(missing[0]).toContain('line 1')
+    expect(missing[0]).toContain('parent')
+  })
+
+  test('tells the page what the check found on a new tip', async () => {
+    // Arrange
+    const line = JSON.stringify({ removed: 'by the tip' })
+    const { request } = github(fixture('aocs'), { parent: withRecord('aocs', 'zed', line) })
+    let checked: (value: Checked) => void = () => {}
+    const told = new Promise<Checked>((resolve) => (checked = resolve))
+    const source = new BranchSource(
+      openedBy('/owner/repo/tree/main') as never,
+      () => Promise.resolve(core),
+      request,
+      checked,
+    )
+
+    // Act
+    await source.read()
+
+    // Assert
+    const found = await told
+    expect('missing' in found && found.missing.length).toBe(1)
   })
 })

@@ -485,3 +485,55 @@ pub fn replay_record_v2(text: &str) -> Result<(), JsValue> {
 pub fn wanted_files(manifest: Option<Vec<u8>>, paths: Vec<String>) -> Result<Vec<String>, JsError> {
     files::wanted(manifest.as_deref(), &paths).map_err(|error| JsError::new(&error.to_string()))
 }
+
+/// The record lines and stored views the parent commits of the commit a
+/// project was read from hold that it lacks, and those it holds that
+/// `files` — the project as read — lacks, each said as `inka eval` says
+/// it; an empty array when the check holds.
+///
+/// `head` is `{files, links}`: what the commit holds under the store of
+/// records, the files a `Map` by path and `links` the paths it holds as
+/// symbolic links. `parents` is an array of the same with the parent's
+/// short id as `id`, in the order the commit names them.
+///
+/// # Errors
+///
+/// Throws a `TypeError` when an argument does not have that form, and an
+/// `Error` when a path does not name a file inside the project.
+#[wasm_bindgen(js_name = historyCheck)]
+pub fn history_check(
+    files: &FilesJs,
+    head: &JsValue,
+    parents: &js_sys::Array,
+) -> Result<Vec<String>, JsValue> {
+    let files = files_of(files)?;
+    let head = committed_of(head)?;
+    let parents = parents
+        .iter()
+        .map(|parent| {
+            let id = js_sys::Reflect::get(&parent, &"id".into())?
+                .as_string()
+                .ok_or_else(|| js_sys::TypeError::new("a parent has no `id`"))?;
+            Ok((id, committed_of(&parent)?))
+        })
+        .collect::<Result<Vec<_>, JsValue>>()?;
+    files::history_check(&files, &head, &parents).map_err(|outside| error(&outside.to_string()))
+}
+
+/// What one commit holds under the store of records: `{files, links}`.
+fn committed_of(value: &JsValue) -> Result<files::Committed, JsValue> {
+    let files = js_sys::Reflect::get(value, &"files".into())?;
+    let files = files_of(files.unchecked_ref())?;
+    let links = js_sys::Reflect::get(value, &"links".into())?;
+    let links: &js_sys::Array = links
+        .dyn_ref()
+        .ok_or_else(|| js_sys::TypeError::new("`links` is not an array"))?;
+    let links = links
+        .iter()
+        .map(|link| {
+            link.as_string()
+                .ok_or_else(|| JsValue::from(js_sys::TypeError::new("a link is not a string")))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(files::Committed { files, links })
+}

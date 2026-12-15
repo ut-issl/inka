@@ -107,3 +107,52 @@ test('a branch that cannot be read is said to be so', async ({ page }) => {
 
   await expect(page.getByRole('alert')).toContainText('cannot be read: it is not there, or this account cannot read it')
 })
+
+test('a line a parent commit holds and the branch lacks is reported, as `inka eval` reports it', async ({ page }) => {
+  // Arrange: the tip is the fixture; its parent holds one record line more.
+  await page.route('**/app-config.json', (route) =>
+    route.fulfill({ json: { issuer: ISSUER, github_client_id: '', origin: 'https://app.inka-project.org' } }),
+  )
+  const files = fixture()
+  const tip = [...files.keys()]
+  const parent = new Map(files)
+  parent.set('records/zed.jsonl', Buffer.from(`${JSON.stringify({ removed: 'later' })}\n`))
+  const parentPaths = [...parent.keys()]
+  await page.route(`${GITHUB}/**`, (route) => {
+    const path = new URL(route.request().url()).pathname
+    const json = (body: unknown) => route.fulfill({ json: body })
+    const tree = (paths: string[], side: string) => ({
+      tree: paths.map((name, index) => ({ path: name, mode: '100644', type: 'blob', sha: `${side}${index}` })),
+      truncated: false,
+    })
+    if (path === '/repos/owner/repo/git/matching-refs/heads/main') {
+      return json([{ ref: 'refs/heads/main', object: { sha: 'tip' } }])
+    }
+    if (path === '/repos/owner/repo/git/commits/tip') {
+      return json({ sha: 'tip', tree: { sha: 'tip-tree' }, parents: [{ sha: 'parentcommit' }] })
+    }
+    if (path === '/repos/owner/repo/git/commits/parentcommit') {
+      return json({ sha: 'parentcommit', tree: { sha: 'parent-tree' }, parents: [] })
+    }
+    if (path === '/repos/owner/repo/git/trees/tip-tree') return json(tree(tip, 't'))
+    if (path === '/repos/owner/repo/git/trees/parent-tree') return json(tree(parentPaths, 'p'))
+    const blob = /^\/repos\/owner\/repo\/git\/blobs\/([tp])(\d+)$/.exec(path)
+    if (blob !== null) {
+      const name = (blob[1] === 't' ? tip : parentPaths)[Number(blob[2])] ?? ''
+      const content = (blob[1] === 't' ? files : parent).get(name)
+      if (content !== undefined) return json({ content: content.toString('base64'), encoding: 'base64' })
+    }
+    return route.fulfill({ status: 404, json: { message: 'Not Found' } })
+  })
+  await page.route(`${ISSUER}/**`, (route) => route.abort())
+
+  // Act
+  await page.goto('/owner/repo/tree/main')
+
+  // Assert: the page, and the line the branch lacks.
+  await expect(page.getByText(/^established \d+\/17$/)).toBeVisible()
+  const missing = page.getByRole('alert', { name: 'Records missing' })
+  await expect(missing).toContainText('records/zed.jsonl')
+  await expect(missing).toContainText('line 1')
+  await expect(missing).toContainText('parentc')
+})
