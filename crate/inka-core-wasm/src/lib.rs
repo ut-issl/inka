@@ -465,3 +465,22 @@ pub fn replay_hash_v2(text: &str) -> Result<(), JsValue> {
 pub fn replay_record_v2(text: &str) -> Result<(), JsValue> {
     inka_core::golden::replay_record_v2(text).map_err(|failure| error(&failure))
 }
+
+/// Of the files at `paths` — every file of a project as a listing names
+/// them, relative to the project and written with `/`, such as the tree of
+/// a commit on GitHub — those a page computes with, `manifest` being the
+/// bytes of `inka.toml` when the listing has it: the files `inka serve`
+/// hands a page for the same project, in order.
+///
+/// # Errors
+///
+/// Throws a `TypeError` when a path is not a string.
+#[wasm_bindgen(js_name = wantedFiles)]
+#[must_use]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "wasm-bindgen takes an optional byte argument as an owned `Option<Vec<u8>>`"
+)]
+pub fn wanted_files(manifest: Option<Vec<u8>>, paths: Vec<String>) -> Vec<String> {
+    files::wanted(manifest.as_deref(), &paths)
+}

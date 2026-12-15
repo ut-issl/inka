@@ -1,0 +1,270 @@
+/**
+ * A branch on GitHub, read through GitHub's API by the application opened
+ * directly in a browser.
+ *
+ * The URL names what is opened in the form of GitHub's own:
+ *
+ * - `/<owner>/<repo>/tree/<branch>[/<project dir>]`, a branch, and the
+ *   directory of the project in it when the project is not at the root;
+ * - `/<owner>/<repo>/pull/<number>`, the branch of a pull request.
+ *
+ * What is read is one commit, the tip of the branch: its tree, listed once,
+ * and the files the core computes with — those a page under `inka serve`
+ * gets for the same project ({@link Core.wantedFiles}) — fetched blob by
+ * blob. The commit is the state of the reading: a write made on it (#450)
+ * is conditional on the branch still being at it.
+ *
+ * Nothing is sent anywhere but to `api.github.com`; the token, when there
+ * is one, is the review app's, held in this browser.
+ */
+
+import type { Core } from '../model/core'
+import type { ProjectRead } from '../model/project'
+import { ReadError } from '../model/project'
+
+/** GitHub's API. */
+export const GITHUB_API = 'https://api.github.com'
+
+/** What the URL opens. */
+export type Opened =
+  | {
+      kind: 'tree'
+      owner: string
+      repo: string
+      /** The branch and the project directory, not yet told apart: a branch name may hold `/`. */
+      rest: string
+    }
+  | { kind: 'pull'; owner: string; repo: string; number: number }
+
+/** What the path of the application's URL opens, or `null` for none. */
+export function openedBy(pathname: string): Opened | null {
+  const parts = pathname.split('/').filter((part) => part !== '').map(decodeURIComponent)
+  const [owner, repo, kind, ...rest] = parts
+  const name = /^[A-Za-z0-9._-]+$/
+  if (owner === undefined || repo === undefined || !name.test(owner) || !name.test(repo)) return null
+  if (kind === 'tree' && rest.length > 0) return { kind, owner, repo, rest: rest.join('/') }
+  if (kind === 'pull' && rest.length === 1 && /^[1-9][0-9]*$/.test(rest[0] ?? '')) {
+    return { kind, owner, repo, number: Number(rest[0]) }
+  }
+  return null
+}
+
+/** Makes a request of GitHub's API: with the review app's token when someone is logged in. */
+export type Requesting = (url: string) => Promise<Response>
+
+/** A request of GitHub's API without a token: what a visitor can read, a public repository. */
+export const anonymous: Requesting = (url) => fetch(url, { headers: HEADERS })
+
+/** The headers every request of GitHub's API carries. */
+export const HEADERS = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }
+
+/** The branch a reading is of, and where in it the project is. */
+export interface Branch {
+  owner: string
+  repo: string
+  /** The branch's name: for a pull request, its head branch. */
+  branch: string
+  /** The directory of the project in the repository, `''` for the root. */
+  dir: string
+  /** The pull request, when one was opened. */
+  pull?: number
+  /** For a pull request from a fork, the repository its branch is in. */
+  headRepo?: string
+}
+
+/** One entry of the tree of a commit. */
+interface TreeEntry {
+  path: string
+  mode: string
+  type: string
+  sha: string
+}
+
+/** What the tip of a branch is, and what it holds. */
+export interface Tip {
+  /** The commit. */
+  commit: string
+  /** Its parents, in the order the commit names them. */
+  parents: string[]
+  /** Its tree, listed whole. */
+  entries: TreeEntry[]
+}
+
+/** A reading of a branch: the project's files as of the tip, and the tip. */
+export interface BranchRead extends ProjectRead {
+  readonly branch: Branch
+  readonly tip: Tip
+}
+
+/** How many blobs are fetched at once. */
+const AT_ONCE = 8
+
+/**
+ * Reads the project the URL opens: the tip of its branch, and the files the
+ * core computes with.
+ *
+ * `previous`, the reading before, is handed back when the branch is still
+ * at the commit it read: only the branch is asked for then.
+ *
+ * @throws {ReadError} saying what could not be read: a repository or branch
+ * that is not there or that this account cannot read, a project directory
+ * without `inka.toml`, a tree too large to list, or GitHub's limit on
+ * requests.
+ */
+export async function readBranch(
+  opened: Opened,
+  core: Core,
+  request: Requesting,
+  previous: BranchRead | null = null,
+): Promise<BranchRead> {
+  const api = new Api(opened.owner, opened.repo, request)
+  const located = await locate(opened, api)
+  // A commit does not change: the tip read last time is handed back.
+  if (previous !== null && previous.tip.commit === located.commit && previous.branch.dir === located.branch.dir) {
+    return previous
+  }
+  const tip = await api.tip(located.commit)
+  const prefix = located.branch.dir === '' ? '' : `${located.branch.dir}/`
+  const inProject = tip.entries
+    .filter((entry) => entry.type === 'blob' && entry.mode !== LINK && entry.path.startsWith(prefix))
+    .map((entry) => ({ ...entry, path: entry.path.slice(prefix.length) }))
+  const byPath = new Map(inProject.map((entry) => [entry.path, entry]))
+  const manifest = byPath.get('inka.toml')
+  if (manifest === undefined) {
+    const where = located.branch.dir === '' ? 'the root of the repository' : `\`${located.branch.dir}\``
+    throw new ReadError(`there is no inka.toml at ${where} on \`${located.branch.branch}\``)
+  }
+  const manifestBytes = await api.blob(manifest.sha)
+  const wanted = core.wantedFiles(manifestBytes, [...byPath.keys()])
+  const files = new Map<string, Uint8Array>()
+  for (let start = 0; start < wanted.length; start += AT_ONCE) {
+    const batch = wanted.slice(start, start + AT_ONCE)
+    const read = await Promise.all(
+      batch.map(async (path) => {
+        const entry = byPath.get(path)
+        if (entry === undefined) throw new ReadError(`\`${path}\` is not in the tree`)
+        return [path, path === 'inka.toml' ? manifestBytes : await api.blob(entry.sha)] as const
+      }),
+    )
+    for (const [path, bytes] of read) files.set(path, bytes)
+  }
+  const { branch } = located
+  const project = `github.com/${branch.owner}/${branch.repo}/${branch.branch}${prefix === '' ? '' : `/${branch.dir}`}`
+  return { project, files, state: tip.commit, branch, tip }
+}
+
+/** The mode of a symbolic link in a git tree. */
+export const LINK = '120000'
+
+/** The commit the URL opens, and the branch it is the tip of. */
+async function locate(opened: Opened, api: Api): Promise<{ commit: string; branch: Branch }> {
+  const { owner, repo } = opened
+  if (opened.kind === 'pull') {
+    const pull = await api.json<{
+      head: { sha: string; ref: string; repo: { full_name: string } | null }
+    }>(`/pulls/${opened.number}`, `pull request #${opened.number}`)
+    const headRepo = pull.head.repo?.full_name
+    const fromFork = headRepo !== undefined && headRepo.toLowerCase() !== `${owner}/${repo}`.toLowerCase()
+    // The head commit of a pull request is in the repository it is made
+    // to, from a fork too: it is read there.
+    return {
+      commit: pull.head.sha,
+      branch: {
+        owner,
+        repo,
+        branch: pull.head.ref,
+        dir: '',
+        pull: opened.number,
+        ...(fromFork ? { headRepo } : {}),
+      },
+    }
+  }
+  // A branch name may hold `/`: the longest branch the path begins with
+  // is the branch, and what follows it is the project's directory.
+  const first = opened.rest.split('/')[0] ?? ''
+  const refs = await api.json<{ ref: string; object: { sha: string } }[]>(
+    `/git/matching-refs/heads/${encodeURIComponent(first)}`,
+    `the branch \`${opened.rest}\``,
+  )
+  const found = refs
+    .map((ref) => ({ name: ref.ref.replace(/^refs\/heads\//, ''), sha: ref.object.sha }))
+    .filter(({ name }) => opened.rest === name || opened.rest.startsWith(`${name}/`))
+    .sort((a, b) => b.name.length - a.name.length)[0]
+  if (found === undefined) {
+    throw new ReadError(`there is no branch \`${opened.rest}\` in ${owner}/${repo}, or this account cannot read it`)
+  }
+  return {
+    commit: found.sha,
+    branch: { owner, repo, branch: found.name, dir: opened.rest.slice(found.name.length + 1) },
+  }
+}
+
+/** The part of GitHub's API one repository is read through. */
+class Api {
+  constructor(
+    private readonly owner: string,
+    private readonly repo: string,
+    private readonly request: Requesting,
+  ) {}
+
+  /** The answer to `path` under the repository, as JSON; `what` names it in a refusal. */
+  async json<T>(path: string, what: string): Promise<T> {
+    const url = `${GITHUB_API}/repos/${this.owner}/${this.repo}${path}`
+    let response: Response
+    try {
+      response = await this.request(url)
+    } catch (error) {
+      throw new ReadError(`GitHub could not be reached: ${error instanceof Error ? error.message : String(error)}`)
+    }
+    if (!response.ok) throw new ReadError(refusal(response, `${this.owner}/${this.repo}`, what))
+    return (await response.json()) as T
+  }
+
+  /** The commit `sha` with its parents and its whole tree. */
+  async tip(sha: string): Promise<Tip> {
+    const commit = await this.json<{ sha: string; tree: { sha: string }; parents: { sha: string }[] }>(
+      `/git/commits/${sha}`,
+      `the commit ${sha.slice(0, 7)}`,
+    )
+    const entries = await this.tree(commit.tree.sha)
+    return { commit: commit.sha, parents: commit.parents.map((parent) => parent.sha), entries }
+  }
+
+  /** The whole tree `sha`, listed at once. */
+  async tree(sha: string): Promise<TreeEntry[]> {
+    const tree = await this.json<{ tree: TreeEntry[]; truncated: boolean }>(
+      `/git/trees/${sha}?recursive=1`,
+      `the tree ${sha.slice(0, 7)}`,
+    )
+    if (tree.truncated) {
+      throw new ReadError('the tree of the commit is too large for GitHub to list at once')
+    }
+    return tree.tree
+  }
+
+  /** The bytes of the blob `sha`. */
+  async blob(sha: string): Promise<Uint8Array> {
+    const blob = await this.json<{ content: string; encoding: string }>(`/git/blobs/${sha}`, `a file`)
+    if (blob.encoding !== 'base64') throw new ReadError(`GitHub sent a file as ${blob.encoding}, not base64`)
+    const binary = atob(blob.content.replace(/\s/g, ''))
+    const bytes = new Uint8Array(binary.length)
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+    return bytes
+  }
+}
+
+/** What a refused request of GitHub's API says, by its status. */
+export function refusal(response: Response, repository: string, what: string): string {
+  if (response.status === 404) {
+    return `${what} in ${repository} cannot be read: it is not there, or this account cannot read it. A private repository is read after a login, once inka's review app is installed on it`
+  }
+  if (response.status === 401) return `GitHub refused the login while reading ${what}; log in again`
+  if (response.status === 403 || response.status === 429) {
+    const left = response.headers.get('x-ratelimit-remaining')
+    if (left === '0') {
+      return `GitHub's limit on requests is reached; ${what} can be read again later, or after a login, which has a higher limit`
+    }
+    return `GitHub refused to let this account read ${what} in ${repository}`
+  }
+  return `GitHub answered ${response.status} for ${what} in ${repository}`
+}

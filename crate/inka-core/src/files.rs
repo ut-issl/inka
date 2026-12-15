@@ -407,6 +407,65 @@ fn bound(
     Ok(Some(by_name))
 }
 
+/// Of the files at `paths` — every file of a project as a listing names
+/// them, relative to the project and written with `/`, such as the tree of a
+/// commit on GitHub — those [`snapshot`] hands a page, with `manifest` the
+/// bytes of `inka.toml`: what a page that reads a project file by file
+/// fetches, so that it computes with the files a page under `inka serve`
+/// gets for the same project.
+///
+/// A name the manifest gives is resolved by name, `..` included, and kept
+/// when it stays inside the project and is in `paths`; an absolute one names
+/// a file on someone's disk and is left out. The listing holds no links: a
+/// tree lists a link as what it is, and the caller leaves it out.
+#[must_use]
+pub fn wanted(manifest: Option<&[u8]>, paths: &[String]) -> Vec<String> {
+    let views = format!(
+        "{}/{}/",
+        crate::records::RECORDS_DIR,
+        crate::records::VIEWS_DIR
+    );
+    let store = format!("{}/", crate::records::RECORDS_DIR);
+    let mut kept: std::collections::BTreeSet<String> = paths
+        .iter()
+        .filter(|path| {
+            let path = path.as_str();
+            // As the snapshot compares an extension: by its exact spelling.
+            let of = |name: &str, extension: &str| {
+                Path::new(name)
+                    .extension()
+                    .is_some_and(|found| found == extension)
+            };
+            path == "inka.toml"
+                || (!path.contains('/') && of(path, "inkapolicy"))
+                || (path.starts_with("argument/") && of(path, "inka"))
+                || path
+                    .strip_prefix(&store)
+                    .is_some_and(|name| !name.contains('/') && of(name, "jsonl"))
+                || path
+                    .strip_prefix(&views)
+                    .is_some_and(|name| !name.contains('/') && of(name, "json"))
+        })
+        .cloned()
+        .collect();
+    let listed: std::collections::BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    for file in named_files(manifest) {
+        if file.is_absolute() {
+            continue;
+        }
+        let Some(resolved) = resolved(&file) else {
+            continue;
+        };
+        let Some(name) = named(Path::new(""), &resolved) else {
+            continue;
+        };
+        if listed.contains(name.as_str()) {
+            kept.insert(name);
+        }
+    }
+    kept.into_iter().collect()
+}
+
 /// Whether every file the manifest of the project names still leads on the
 /// disk where a page reads it: what a snapshot checked when the page read
 /// the project, checked again before a write made on that reading. The

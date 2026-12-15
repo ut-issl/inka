@@ -39,6 +39,11 @@ export interface Core {
   recordWithSignature(line: string, signature: Uint8Array): string
   /** What the page reads of a certificate it holds, as JSON text; no clock is read. */
   certificateSummary(certificate: string): string
+  /**
+   * Of the files at `paths`, every file of a project as a listing names
+   * them, those a page computes with, `manifest` being `inka.toml`.
+   */
+  wantedFiles(manifest: Uint8Array | undefined, paths: string[]): string[]
 }
 
 let loaded: Promise<Core> | null = null

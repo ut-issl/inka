@@ -1,16 +1,22 @@
 /**
  * The application opened directly in a browser, at `app.inka-project.org`:
- * a login with GitHub, a key made in the browser and its certificate, and a
- * way out. Reading a branch on GitHub comes with #449; until then a page
- * signed in says who it records as, and nothing more.
+ * a login with GitHub, a key made in the browser and its certificate, a
+ * way out, and the branch on GitHub the URL names, read through GitHub's
+ * API and shown as `inka serve` shows a checkout of it ({@link BranchSource}).
  *
- * A visitor who has not logged in gets a read-only page.
+ * A visitor who has not logged in reads public repositories, read-only.
+ * Recording from the browser comes with #450: until then the page is
+ * read-only for everyone.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 
+import { App } from '../App'
 import { core } from '../model/core'
+import { readFrom } from '../model/project'
+import { BranchSource } from './branchSource'
 import type { DirectConfig } from './config'
+import { anonymous, HEADERS, type Opened, openedBy, type Requesting } from './github'
 import { LOGGED_IN, LOGIN_CHANGED, LoginChanged, LOGOUT_CHANNEL, logOut } from './identity'
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
 import { browserStore, generationOf, type Store } from './store'
@@ -207,9 +213,12 @@ export function DirectApp({ config, store: given }: Props) {
     </button>
   )
 
+  const opened = openedBy(window.location.pathname)
+  const ready = shown.status !== 'opening' && shown.status !== 'failed'
+
   return (
     <main className="direct">
-      <h1>inka</h1>
+      {opened === null ? <h1>inka</h1> : null}
       {shown.status === 'opening' && <p className="notice">Opening…</p>}
       {shown.status === 'unsupported' && (
         <section aria-label="Login">
@@ -262,7 +271,7 @@ export function DirectApp({ config, store: given }: Props) {
             Recording as ✓ {shown.held.summary.display_name} &lt;{shown.held.summary.reviewer}&gt; in the browser
           </p>
           <p className="notice">
-            Opening a branch on GitHub comes next. Until then, this page only says who you record as.
+            Recording from the browser comes next. Until then, the branches you open here are read-only.
           </p>
           <button type="button" onClick={() => void leave(false)}>
             Log out
@@ -272,6 +281,20 @@ export function DirectApp({ config, store: given }: Props) {
           </button>
         </section>
       )}
+      {opened === null && ready ? (
+        <p className="notice">
+          Open a branch on GitHub by its path here, as on GitHub:{' '}
+          <code>/&lt;owner&gt;/&lt;repo&gt;/tree/&lt;branch&gt;</code>, or{' '}
+          <code>/&lt;owner&gt;/&lt;repo&gt;/pull/&lt;number&gt;</code>.
+        </p>
+      ) : null}
+      {opened !== null && ready ? (
+        <Branch
+          key={shown.status}
+          opened={opened}
+          request={shown.status === 'signed-in' ? withToken(tokens) : anonymous}
+        />
+      ) : null}
       {shown.status === 'failed' && (
         <div className="notice notice--error" role="alert">
           <p>{shown.message}</p>
@@ -281,4 +304,20 @@ export function DirectApp({ config, store: given }: Props) {
       )}
     </main>
   )
+}
+
+/** The branch `opened`, read through `request` and shown as `inka serve` shows a checkout. */
+function Branch({ opened, request }: { opened: Opened; request: Requesting }) {
+  // The source is set before the application first asks for a page.
+  const [set] = useState(() => {
+    readFrom(new BranchSource(opened, core, request))
+    return true
+  })
+  return set ? <App /> : null
+}
+
+/** Requests of GitHub's API made with the review app's token held in this browser. */
+function withToken(tokens: TokenKeeper): Requesting {
+  return (url) =>
+    tokens.authorized((token) => fetch(url, { headers: { ...HEADERS, Authorization: `Bearer ${token}` } }))
 }
