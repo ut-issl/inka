@@ -8,16 +8,23 @@
 //! - `GET /api/files/<path>`: one file inside the project, such as the
 //!   image of a figure, read when the page shows it; with `?sha256=<hex>`,
 //!   only while its bytes have that digest — the one the local view holds.
+//!   A PNG, JPEG, GIF or WebP image, by its bytes, is answered to be shown,
+//!   under a policy that lets it do nothing else ([`PROJECT_FILE_POLICY`]);
+//!   any other file is answered as a download, never as a page, a script or
+//!   an image that could run one.
 //! - `POST /api/sign`: on a server that signs, the records a page wrote for
 //!   the session, signed with the key on the device. What is signed is held
 //!   to its form, not decided on: a record of the session's reviewer, made
 //!   in `inka serve`, at an instant within [`TIMESTAMP_WINDOW`] of this
 //!   server's clock, unsigned or addressed to this key.
-//! - `POST /api/write`: on a recording server, the files a decision wrote,
+//! - `POST /api/write`: on a recording server, what a decision wrote,
 //!   written in one step if the files the page computed from are as it read
 //!   them, and nothing otherwise. Only what a decision writes is written:
-//!   records appended to the reviewer's file, stored views, and argument
-//!   files.
+//!   records appended to the reviewer's file, sent as the lines appended
+//!   and not as the file; stored views; and an argument file with one
+//!   defeater written into it, held to that by the two texts
+//!   (`inka_core::format::adds_one_defeater`). Every file is written where
+//!   its path leads inside the project, through no link.
 //!
 //! The write routes sit behind the guard of a recording server, as the
 //! decisions do.
@@ -35,13 +42,13 @@ use inka_core::manifest::Format;
 use inka_core::record::v2::{Frontend, Record};
 use inka_core::records;
 use inka_core::storage::{
-    FileWrite, ReadState, Storage, WireState, WorkingTree, WriteError, path_under,
+    FileWrite, ReadState, Storage, WireState, WireStateError, WorkingTree, WriteError, path_under,
 };
 use inka_core::wire;
 use serde::{Deserialize, Serialize};
 use ssh_key::encoding::base64::{Base64, Encoding};
 
-use super::{App, Recording, content_type};
+use super::{App, Recording};
 use crate::review::now;
 
 /// How far the instant of a record may lie from this server's clock, in
@@ -67,18 +74,20 @@ struct Snapshot {
 pub(super) async fn files(State(app): State<App>) -> Response {
     let read = move || {
         let tree = WorkingTree::new(&app.project_dir);
-        let files = inka_core::files::snapshot(&tree, &app.project_dir);
-        Snapshot {
+        let files = inka_core::files::snapshot(&tree, &app.project_dir)?;
+        Ok::<_, inka_core::files::SnapshotError>(Snapshot {
             project: wire::project_id(&app.project_dir),
             files: files
                 .into_iter()
                 .map(|(path, content)| (path, Base64::encode_string(&content)))
                 .collect(),
             state: tree.state().to_wire(&app.project_dir),
-        }
+        })
     };
     match tokio::task::spawn_blocking(read).await {
-        Ok(snapshot) => ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response(),
+        Ok(Ok(snapshot)) => ([(header::CACHE_CONTROL, "no-store")], Json(snapshot)).into_response(),
+        // A page never computes from part of the project as if it were all.
+        Ok(Err(failure)) => refused(StatusCode::INTERNAL_SERVER_ERROR, failure.to_string()),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
     }
 }
@@ -111,18 +120,8 @@ pub(super) async fn file(
         return not_found();
     };
     let read = move || -> io::Result<Vec<u8>> {
-        let root = std::fs::canonicalize(&app.project_dir)?;
-        let real = std::fs::canonicalize(&target)?;
-        let inside = real.strip_prefix(&root).is_ok_and(|below| {
-            below.components().all(|component| match component {
-                Component::Normal(name) => !name.eq_ignore_ascii_case(".git"),
-                _ => false,
-            })
-        });
-        if !inside || !std::fs::metadata(&real)?.is_file() {
-            return Err(io::ErrorKind::NotFound.into());
-        }
-        std::fs::read(real)
+        let real = inside_project(&app.project_dir, &target)?;
+        read_opened(&real)
     };
     match tokio::task::spawn_blocking(read).await {
         Ok(Ok(bytes))
@@ -133,18 +132,135 @@ pub(super) async fn file(
         {
             StatusCode::CONFLICT.into_response()
         }
-        Ok(Ok(bytes)) => (
-            StatusCode::OK,
-            [
-                (header::CONTENT_TYPE, content_type(&path)),
-                (header::CACHE_CONTROL, "no-store"),
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-            ],
-            bytes,
-        )
-            .into_response(),
+        Ok(Ok(bytes)) => project_file(&path, bytes),
         Ok(Err(_)) => not_found(),
         Err(_) => StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+
+/// The policy a file of the project is answered under: it loads nothing,
+/// runs nothing, and is a document of its own origin, which no page of the
+/// server's can reach into.
+pub(super) const PROJECT_FILE_POLICY: &str = "default-src 'none'; sandbox";
+
+/// The type of an image `bytes` is, by its first bytes: PNG, JPEG, GIF or
+/// WebP, which show and do nothing; `None` for anything else.
+fn raster_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
+
+/// The answer with a file of the project: an image to be shown, or any
+/// other file to be saved, never as anything a browser runs.
+fn project_file(path: &str, bytes: Vec<u8>) -> Response {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    // A name in a header is kept to what needs no quoting.
+    let safe: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || "._-".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let (kind, disposition) = match raster_image(&bytes) {
+        Some(kind) => (kind, format!("inline; filename=\"{safe}\"")),
+        None => (
+            "application/octet-stream",
+            format!("attachment; filename=\"{safe}\""),
+        ),
+    };
+    let disposition = axum::http::HeaderValue::from_str(&disposition)
+        .unwrap_or_else(|_| axum::http::HeaderValue::from_static("attachment"));
+    (
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static(kind),
+            ),
+            (header::CONTENT_DISPOSITION, disposition),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                axum::http::HeaderValue::from_static(PROJECT_FILE_POLICY),
+            ),
+            (
+                header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-store"),
+            ),
+            (
+                header::X_CONTENT_TYPE_OPTIONS,
+                axum::http::HeaderValue::from_static("nosniff"),
+            ),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+/// Where `target`, a path under `project_dir`, leads once links are
+/// followed, when that is inside the project and in no `.git` directory;
+/// not found otherwise.
+fn inside_project(project_dir: &Path, target: &Path) -> io::Result<PathBuf> {
+    let root = std::fs::canonicalize(project_dir)?;
+    let real = std::fs::canonicalize(target)?;
+    let inside = real.strip_prefix(&root).is_ok_and(|below| {
+        below.components().all(|component| match component {
+            Component::Normal(name) => !name.eq_ignore_ascii_case(".git"),
+            _ => false,
+        })
+    });
+    if inside {
+        Ok(real)
+    } else {
+        Err(io::ErrorKind::NotFound.into())
+    }
+}
+
+/// The bytes of the regular file at `real`, read from the file opened
+/// there: what is checked is the file opened, and the bytes are read from
+/// it, so a change of what the path names between the two reads nothing
+/// else. The last name is not followed when it is a link.
+fn read_opened(real: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc_o_nofollow());
+    }
+    let mut file = options.open(real)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(io::ErrorKind::NotFound.into());
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// `O_NOFOLLOW`, which the standard library does not name.
+#[cfg(unix)]
+const fn libc_o_nofollow() -> i32 {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        0o400_000
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        0x100
     }
 }
 
@@ -288,8 +404,16 @@ pub(super) struct WriteRequest {
     /// The state `GET /api/files` answered with.
     state: WireState,
     /// Each file by its path relative to the project, written with `/`,
-    /// with its whole new content in base64.
+    /// with its whole new content in base64: stored views and argument
+    /// files. Not the reviewer's record file, whose records come in
+    /// `append`.
+    #[serde(default)]
     files: BTreeMap<String, String>,
+    /// The records appended to the reviewer's record file, each one line,
+    /// in order: only what is new, so that a write stays small however long
+    /// the file grows.
+    #[serde(default)]
+    append: Vec<String>,
 }
 
 /// What became of a write.
@@ -338,8 +462,11 @@ fn written(
     project_dir: &Path,
     request: &WriteRequest,
 ) -> Result<WriteOutcome, String> {
-    let state = ReadState::from_wire(&request.state, project_dir)
-        .map_err(|failure| format!("not the state of a reading: {failure}"))?;
+    let state =
+        ReadState::from_wire(&request.state, project_dir).map_err(|failure| match failure {
+            WireStateError::Unrepresentable(_) => failure.to_string(),
+            _ => format!("not the state of a reading: {failure}"),
+        })?;
     let format = Format::V2;
     let store = records::store_dir(project_dir, format);
     let own = format!(
@@ -349,7 +476,20 @@ fn written(
     );
     let now = now_seconds();
     let mut writes: Vec<(PathBuf, Vec<u8>)> = Vec::new();
+    if !request.append.is_empty() {
+        let path = path_under(project_dir, &own).map_err(|failure| failure.to_string())?;
+        match appended(recording, &state, &path, &own, &request.append, now) {
+            Ok(content) => writes.push((path, content)),
+            Err(Disallowed::Changed) => return Ok(changed(&own)),
+            Err(Disallowed::Refused(message)) => return Err(message),
+        }
+    }
     for (name, encoded) in &request.files {
+        if name == &own {
+            return Err(format!(
+                "the records of `{name}` are sent as the lines appended, not as the file"
+            ));
+        }
         let path = path_under(project_dir, name).map_err(|failure| failure.to_string())?;
         if !state.covers(&path) {
             return Err(format!(
@@ -358,16 +498,15 @@ fn written(
         }
         let content =
             Base64::decode_vec(encoded).map_err(|_| format!("`{name}` is not in base64"))?;
-        match allowed(recording, &state, &path, name, &own, &content, now) {
+        match allowed(project_dir, &state, &path, name, &content) {
             Ok(()) => {}
-            Err(Disallowed::Changed) => {
-                return Ok(WriteOutcome::Changed {
-                    message: format!("{name} changed after it was read; nothing was written"),
-                });
-            }
+            Err(Disallowed::Changed) => return Ok(changed(name)),
             Err(Disallowed::Refused(message)) => return Err(message),
         }
         writes.push((path, content));
+    }
+    for (path, _) in &writes {
+        writable(project_dir, path)?;
     }
     let files: Vec<FileWrite<'_>> = writes
         .iter()
@@ -382,6 +521,51 @@ fn written(
             message: failure.to_string(),
         },
     })
+}
+
+fn changed(name: &str) -> WriteOutcome {
+    WriteOutcome::Changed {
+        message: format!("{name} changed after it was read; nothing was written"),
+    }
+}
+
+/// Whether the file at `path` may be written where it is: every name from
+/// the project's directory down to it is a directory or the file itself,
+/// none of them a link, and none of them `.git`; what is not there yet is
+/// made there. A link inside the project could take a write anywhere.
+fn writable(project_dir: &Path, path: &Path) -> Result<(), String> {
+    let below = path
+        .strip_prefix(project_dir)
+        .map_err(|_| format!("{} is not inside the project", path.display()))?;
+    let mut at = project_dir.to_path_buf();
+    let names: Vec<_> = below.components().collect();
+    for (index, component) in names.iter().enumerate() {
+        let Component::Normal(name) = component else {
+            return Err(format!("{} is not inside the project", path.display()));
+        };
+        if name.eq_ignore_ascii_case(".git") {
+            return Err(format!("{} is in a .git directory", path.display()));
+        }
+        at.push(name);
+        match std::fs::symlink_metadata(&at) {
+            Ok(metadata) if metadata.file_type().is_symlink() => {
+                return Err(format!(
+                    "{} is a link; a page writes no file through one",
+                    at.display()
+                ));
+            }
+            Ok(metadata) if index + 1 < names.len() && !metadata.is_dir() => {
+                return Err(format!("{} is not a directory", at.display()));
+            }
+            Ok(metadata) if index + 1 == names.len() && !metadata.is_file() => {
+                return Err(format!("{} is not a regular file", at.display()));
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(format!("{} cannot be inspected: {error}", at.display())),
+        }
+    }
+    Ok(())
 }
 
 /// Why a file of a write is not written.
@@ -399,67 +583,93 @@ impl From<String> for Disallowed {
     }
 }
 
-/// Whether a page may write `content` at `path` (`name` relative to the
-/// project): the reviewer's own record file, with records of the session
-/// appended and nothing else changed; a stored view; or an argument file.
-fn allowed(
+/// What the file at `path` reads now, or `None` when it is not there. A
+/// file the state saw that can no longer be read — replaced by a
+/// directory, say — changed since the page read it.
+fn now_holding(state: &ReadState, path: &Path, name: &str) -> Result<Option<Vec<u8>>, Disallowed> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(_) if state.observed(path) => Err(Disallowed::Changed),
+        Err(error) => Err(format!("`{name}` cannot be read: {error}").into()),
+    }
+}
+
+/// The reviewer's record file `name` at `path` with the records `lines`
+/// appended, when the file still holds what the page read and each line
+/// is a record this session may write.
+fn appended(
     recording: &Recording,
     state: &ReadState,
     path: &Path,
     name: &str,
-    own: &str,
-    content: &[u8],
+    lines: &[String],
     now: i64,
-) -> Result<(), Disallowed> {
-    let store = records::store_name(Format::V2);
-    let views = format!("{store}/{}/", records::VIEWS_DIR);
-    if name == own {
-        let before = match std::fs::read(path) {
-            Ok(before) => Some(before),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(error) => return Err(format!("`{name}` cannot be read: {error}").into()),
-        };
-        // What is appended is told from what the file holds now, which is
-        // what the page read unless it changed since.
-        if !state.still_holds(path, before.as_deref()) {
-            return Err(Disallowed::Changed);
+) -> Result<Vec<u8>, Disallowed> {
+    if !state.covers(path) {
+        return Err(format!(
+            "`{name}` was not read by the page, so its write would be on nothing it saw"
+        )
+        .into());
+    }
+    let before = now_holding(state, path, name)?;
+    // What is appended to is what the file holds now, which is what the
+    // page read unless it changed since.
+    if !state.still_holds(path, before.as_deref()) {
+        return Err(Disallowed::Changed);
+    }
+    for line in lines {
+        if line.contains('\n') || line.contains('\r') {
+            return Err(format!("a record appended to `{name}` is one line").into());
         }
-        let before = before.unwrap_or_default();
-        let appended = content.strip_prefix(before.as_slice()).ok_or_else(|| {
-            format!("a write of `{name}` appends records to it and changes nothing it holds")
-        })?;
-        let appended = std::str::from_utf8(appended)
-            .map_err(|_| format!("what is appended to `{name}` is not UTF-8"))?;
-        if !appended.is_empty() && !appended.ends_with('\n') {
-            return Err(format!("what is appended to `{name}` ends a line").into());
-        }
-        for line in appended.lines() {
-            let record = held(recording, line, now)?;
-            match (&recording.device, record.signature()) {
-                (None, None) => {}
-                (None, Some(_)) => {
-                    return Err("this session records unsigned".to_owned().into());
-                }
-                (Some(device), _) => {
-                    let verified = record
-                        .clone()
-                        .verified(Issuers::shipped())
-                        .map_err(|failure| format!("a record does not verify: {failure}"))?;
-                    let by_this_key = verified
-                        .signature()
-                        .is_some_and(|signature| signature.key_id == device.key_id());
-                    if !by_this_key {
-                        return Err(
-                            "this session writes records signed with the key on this device"
-                                .to_owned()
-                                .into(),
-                        );
-                    }
+        let record = held(recording, line, now)?;
+        match (&recording.device, record.signature()) {
+            (None, None) => {}
+            (None, Some(_)) => {
+                return Err("this session records unsigned".to_owned().into());
+            }
+            (Some(device), _) => {
+                let verified = record
+                    .clone()
+                    .verified(Issuers::shipped())
+                    .map_err(|failure| format!("a record does not verify: {failure}"))?;
+                let by_this_key = verified
+                    .signature()
+                    .is_some_and(|signature| signature.key_id == device.key_id());
+                if !by_this_key {
+                    return Err(
+                        "this session writes records signed with the key on this device"
+                            .to_owned()
+                            .into(),
+                    );
                 }
             }
         }
-        return Ok(());
     }
+    let mut content = before.unwrap_or_default();
+    // A last record with no line ending gets one before what follows it.
+    if !content.is_empty() && !content.ends_with(b"\n") {
+        content.push(b'\n');
+    }
+    for line in lines {
+        content.extend_from_slice(line.as_bytes());
+        content.push(b'\n');
+    }
+    Ok(content)
+}
+
+/// Whether a page may write `content` at `path` (`name` relative to the
+/// project): a stored view, or an argument file with one defeater written
+/// into it.
+fn allowed(
+    project_dir: &Path,
+    state: &ReadState,
+    path: &Path,
+    name: &str,
+    content: &[u8],
+) -> Result<(), Disallowed> {
+    let store = records::store_name(Format::V2);
+    let views = format!("{store}/{}/", records::VIEWS_DIR);
     let one_below = |prefix: &str, extension: &str| {
         name.strip_prefix(prefix).is_some_and(|rest| {
             !rest.is_empty()
@@ -474,11 +684,41 @@ fn allowed(
         return Ok(());
     }
     if one_below("argument/", "inka") {
-        std::str::from_utf8(content).map_err(|_| format!("`{name}` is not UTF-8"))?;
+        let after = std::str::from_utf8(content).map_err(|_| format!("`{name}` is not UTF-8"))?;
+        let Some(before) = now_holding(state, path, name)? else {
+            return Err(format!(
+                "`{name}` is not there: a defeater is written into a file of the argument"
+            )
+            .into());
+        };
+        if !state.still_holds(path, Some(&before)) {
+            return Err(Disallowed::Changed);
+        }
+        let before = std::str::from_utf8(&before).map_err(|_| format!("`{name}` is not UTF-8"))?;
+        let values = values_of(project_dir)?;
+        let mut sources = inka_core::source::SourceMap::new();
+        let file_id = sources.add_file(path.to_path_buf(), before.to_owned());
+        inka_core::format::adds_one_defeater(file_id, before, after, &values)
+            .map_err(|why| format!("`{name}`: {why}"))?;
         return Ok(());
     }
     Err(format!(
         "a page writes the records of its reviewer, stored views and argument files; not `{name}`"
     )
     .into())
+}
+
+/// The project's values, which decide how the description of a defeater is
+/// laid out.
+fn values_of(project_dir: &Path) -> Result<std::collections::HashMap<String, String>, String> {
+    let manifest = std::fs::read_to_string(project_dir.join("inka.toml"))
+        .map_err(|failure| format!("inka.toml cannot be read: {failure}"))?;
+    let manifest = inka_core::manifest::parse_manifest(&manifest)
+        .map_err(|failure| format!("inka.toml does not read: {failure}"))?;
+    inka_core::values::load_values(
+        project_dir,
+        &manifest.values.files,
+        &WorkingTree::new(project_dir),
+    )
+    .map_err(|failure| failure.to_string())
 }

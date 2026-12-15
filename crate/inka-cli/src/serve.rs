@@ -515,12 +515,20 @@ fn router(app: App, assets: Assets) -> Router {
     routes(app, assets).layer(middleware::map_response(with_content_security_policy))
 }
 
-/// Sets the policy on a response, replacing any it already names.
+/// Sets the policy on a response, replacing any it already names but the
+/// stricter one a file of the project is answered under
+/// ([`files::PROJECT_FILE_POLICY`]).
 async fn with_content_security_policy(mut response: Response) -> Response {
-    response.headers_mut().insert(
-        header::CONTENT_SECURITY_POLICY,
-        HeaderValue::from_static(CONTENT_SECURITY_POLICY),
-    );
+    let stricter = response
+        .headers()
+        .get(header::CONTENT_SECURITY_POLICY)
+        .is_some_and(|policy| policy == files::PROJECT_FILE_POLICY);
+    if !stricter {
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(CONTENT_SECURITY_POLICY),
+        );
+    }
     response
 }
 
@@ -1284,9 +1292,14 @@ mod tests {
         assert_eq!(session["reviewer"]["approver"], "iwata");
         assert_eq!(session["reviewer"].get("key_id"), None);
         assert_eq!(session["reviewer"]["token"], TOKEN);
-        // It records unsigned: the display name is there, and is null.
+        // It records unsigned: the display name and the certificate are
+        // there, and are null.
         assert_eq!(
             session["reviewer"].get("display_name"),
+            Some(&serde_json::Value::Null)
+        );
+        assert_eq!(
+            session["reviewer"].get("certificate"),
             Some(&serde_json::Value::Null)
         );
     }
@@ -2943,6 +2956,9 @@ mod tests {
         serde_json::from_str(&body_of(response).await).expect("the snapshot is JSON")
     }
 
+    /// The first bytes of a PNG image, which is all the route looks at.
+    const PNG: &[u8] = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR";
+
     /// The files of a snapshot, decoded.
     fn files_of_snapshot(snapshot: &serde_json::Value) -> Files {
         snapshot["files"]
@@ -2958,13 +2974,36 @@ mod tests {
             .collect()
     }
 
-    /// What a page sends to have `writes` written on `snapshot`'s state.
+    /// What a page sends to have `writes` written on `snapshot`'s state:
+    /// the records appended to a record file as the lines appended, which
+    /// the snapshot's bytes of the file are followed by; every other file
+    /// whole.
     fn write_body(snapshot: &serde_json::Value, writes: &Files) -> String {
-        let files: serde_json::Map<String, serde_json::Value> = writes
-            .iter()
-            .map(|(path, content)| (path.clone(), Base64::encode_string(content).into()))
-            .collect();
-        serde_json::json!({"state": snapshot["state"], "files": files}).to_string()
+        let read = files_of_snapshot(snapshot);
+        let mut files = serde_json::Map::new();
+        let mut append: Vec<String> = Vec::new();
+        for (path, content) in writes {
+            let is_record_file = path.starts_with("records/")
+                && !path.starts_with("records/views/")
+                && Path::new(path).extension().is_some_and(|e| e == "jsonl");
+            if is_record_file {
+                let before = read.get(path).cloned().unwrap_or_default();
+                let added = content
+                    .strip_prefix(before.as_slice())
+                    .expect("a record file is appended to");
+                append.extend(
+                    std::str::from_utf8(added)
+                        .expect("UTF-8")
+                        .lines()
+                        .filter(|line| !line.is_empty())
+                        .map(str::to_owned),
+                );
+            } else {
+                files.insert(path.clone(), Base64::encode_string(content).into());
+            }
+        }
+        serde_json::json!({"state": snapshot["state"], "files": files, "append": append})
+            .to_string()
     }
 
     /// The decision a page makes on `files`: an acceptance of `leaf`, by
@@ -3052,7 +3091,12 @@ mod tests {
     async fn a_file_of_the_project_is_read_and_nothing_outside_it_or_in_git() {
         // Arrange
         let dir = project();
-        std::fs::write(dir.path().join("argument/figure.png"), b"\x89PNG").expect("written");
+        std::fs::write(dir.path().join("argument/figure.png"), PNG).expect("written");
+        std::fs::write(
+            dir.path().join("argument/figure.svg"),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>",
+        )
+        .expect("written");
         std::fs::create_dir(dir.path().join(".git")).expect("made");
         std::fs::write(dir.path().join(".git/config"), "[core]").expect("written");
         let outside = tempfile::tempdir().expect("a directory");
@@ -3070,9 +3114,46 @@ mod tests {
             image.headers().get(header::CONTENT_TYPE).expect("a type"),
             "image/png"
         );
+        // Shown, under a policy that lets it do nothing else.
+        assert_eq!(
+            image
+                .headers()
+                .get(header::CONTENT_SECURITY_POLICY)
+                .expect("a policy"),
+            files::PROJECT_FILE_POLICY
+        );
+        assert!(
+            image
+                .headers()
+                .get(header::CONTENT_DISPOSITION)
+                .expect("a disposition")
+                .to_str()
+                .expect("text")
+                .starts_with("inline")
+        );
+        // Anything that is not a plain image is a download, never a page.
+        let svg = call(
+            read_only(dir.path(), Assets::None),
+            Method::GET,
+            "/api/files/argument/figure.svg",
+        )
+        .await;
+        assert_eq!(svg.status(), StatusCode::OK);
+        assert_eq!(
+            svg.headers().get(header::CONTENT_TYPE).expect("a type"),
+            "application/octet-stream"
+        );
+        assert!(
+            svg.headers()
+                .get(header::CONTENT_DISPOSITION)
+                .expect("a disposition")
+                .to_str()
+                .expect("text")
+                .starts_with("attachment")
+        );
         // Held to the digest the local view holds: served while the bytes
         // have it, refused once they no longer do.
-        let digest = files::sha256_hex(b"\x89PNG");
+        let digest = files::sha256_hex(PNG);
         let held = call(
             read_only(dir.path(), Assets::None),
             Method::GET,
@@ -3168,6 +3249,162 @@ mod tests {
         // Assert
         assert_eq!(response.status(), StatusCode::CONFLICT);
         assert_eq!(records(dir.path()), Vec::<serde_json::Value>::new());
+    }
+
+    #[tokio::test]
+    async fn records_are_appended_after_a_last_record_that_ends_no_line() {
+        // Arrange: iwata's file holds one record and no final line ending.
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let first = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+        let line = first.writes["records/iwata.jsonl"].clone();
+        let trimmed = line.strip_suffix(b"\n").expect("a line").to_vec();
+        std::fs::create_dir_all(dir.path().join("records")).expect("made");
+        std::fs::write(dir.path().join("records/iwata.jsonl"), &trimmed).expect("written");
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let body = serde_json::json!({
+            "state": snapshot["state"],
+            "files": {},
+            "append": [said_again(&line)],
+        });
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&body.to_string()),
+        )
+        .await;
+
+        // Assert: two records, each on its own line.
+        assert_eq!(response.status(), StatusCode::OK);
+        let written = std::fs::read_to_string(dir.path().join("records/iwata.jsonl"))
+            .expect("the file reads");
+        assert_eq!(written.lines().count(), 2, "{written}");
+        assert!(written.ends_with('\n'));
+        assert_eq!(records(dir.path()).len(), 2);
+    }
+
+    /// The record of `line` said again with a comment: another record, one
+    /// line, as a page sends it.
+    fn said_again(line: &[u8]) -> String {
+        let record = inka_core::record::v2::Record::from_line(
+            std::str::from_utf8(line).expect("UTF-8").trim_end(),
+        )
+        .expect("a record");
+        let mut fields = record.fields();
+        fields.comment = Some("said again".to_owned());
+        serde_json::to_string(&inka_core::record::v2::Record::new(fields).expect("a record"))
+            .expect("a record serializes")
+    }
+
+    #[tokio::test]
+    async fn an_argument_file_takes_one_defeater_and_nothing_else() {
+        // Arrange
+        let dir = project();
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let files = files_of_snapshot(&snapshot);
+        let (name, before) = files
+            .iter()
+            .find(|(name, _)| name.starts_with("argument/"))
+            .map(|(name, content)| {
+                (
+                    name.clone(),
+                    String::from_utf8(content.clone()).expect("UTF-8"),
+                )
+            })
+            .expect("an argument file");
+        let mut sources = inka_core::source::SourceMap::new();
+        let file_id = sources.add_file(name.clone().into(), before.clone());
+        let raised = inka_core::format::with_defeater(
+            file_id,
+            &before,
+            "leaf",
+            &inka_core::format::NewDefeater {
+                id: "worry",
+                description: "it may not hold",
+                until: None,
+            },
+            &std::collections::HashMap::<String, String>::new(),
+        )
+        .expect("parses")
+        .expect("leaf is there");
+        let body = |after: &str| {
+            serde_json::json!({
+                "state": snapshot["state"],
+                "files": {name.clone(): Base64::encode_string(after.as_bytes())},
+            })
+            .to_string()
+        };
+
+        // Act & Assert: anything else is refused, and writes nothing.
+        for other in [
+            raised.replace("the claim", "another claim"),
+            before.replace("the claim", "x"),
+        ] {
+            let response = send(
+                recording(dir.path()),
+                Method::POST,
+                WRITE_PATH,
+                &OWN_PAGE,
+                Some(&body(&other)),
+            )
+            .await;
+            assert_eq!(
+                response.status(),
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "{other}"
+            );
+        }
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&name)).expect("reads"),
+            before
+        );
+        // One defeater, as the core writes it, is written.
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&body(&raised)),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(&name)).expect("reads"),
+            raised
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn nothing_is_written_through_a_link() {
+        // Arrange: the record directory is a link to a directory outside.
+        let dir = project();
+        let outside = tempfile::tempdir().expect("a directory");
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("records")).expect("a link");
+        let snapshot = snapshot_of(recording(dir.path())).await;
+        let decided = decided_on(&files_of_snapshot(&snapshot), "iwata", None);
+
+        // Act
+        let response = send(
+            recording(dir.path()),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&write_body(&snapshot, &decided.writes)),
+        )
+        .await;
+
+        // Assert
+        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(
+            std::fs::read_dir(outside.path()).expect("lists").count(),
+            0,
+            "nothing written outside"
+        );
     }
 
     #[tokio::test]

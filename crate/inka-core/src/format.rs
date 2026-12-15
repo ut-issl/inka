@@ -306,6 +306,68 @@ pub struct NewDefeater<'a> {
     pub until: Option<&'a str>,
 }
 
+/// Whether `after` is `before` with one defeater written into it, exactly
+/// as [`with_defeater`] writes one: a `fiat` block that `before` does not
+/// have, added to the `defeaters:` of one block of it, and nothing else
+/// changed. This is the change a page may write to an argument file; it is
+/// told from the two texts alone, and nothing about the argument is
+/// decided by it.
+///
+/// # Errors
+///
+/// Returns why `after` is not such a change.
+pub fn adds_one_defeater<S: BuildHasher>(
+    file_id: FileId,
+    before: &str,
+    after: &str,
+    values: &HashMap<String, String, S>,
+) -> Result<(), String> {
+    let not_one = || "the change is not one defeater added to one block".to_owned();
+    let old = lex_and_parse(file_id, before).map_err(|_| "the file does not parse".to_owned())?;
+    let new = lex_and_parse(file_id, after).map_err(|_| "the change does not parse".to_owned())?;
+    let had: std::collections::HashSet<&str> = old
+        .blocks
+        .iter()
+        .map(|block| block.common().id.value.as_str())
+        .collect();
+    let mut added = new
+        .blocks
+        .iter()
+        .filter(|block| !had.contains(block.common().id.value.as_str()));
+    let (Some(Block::Fiat(defeater)), None) = (added.next(), added.next()) else {
+        return Err(not_one());
+    };
+    let id = defeater.common.id.value.as_str();
+    let lists = |block: &Block| {
+        block
+            .common()
+            .defeaters
+            .as_ref()
+            .is_some_and(|defeaters| defeaters.entries.iter().any(|entry| entry.id.value == id))
+    };
+    let mut on = new
+        .blocks
+        .iter()
+        .filter(|block| had.contains(block.common().id.value.as_str()) && lists(block));
+    let (Some(on), None) = (on.next(), on.next()) else {
+        return Err(not_one());
+    };
+    // The description as it was typed, without the indent of the fence.
+    let description = crate::normalize::description(&defeater.common.description.raw);
+    let written = NewDefeater {
+        id,
+        description: &description,
+        until: defeater
+            .deadline
+            .as_ref()
+            .map(|deadline| deadline.deadline.until.value.as_str()),
+    };
+    match with_defeater(file_id, before, &on.common().id.value, &written, values) {
+        Ok(Some(expected)) if expected == after => Ok(()),
+        _ => Err(not_one()),
+    }
+}
+
 /// `text` with `new` written as a `fiat` block directly after the block
 /// named `on`, and its id added to that block's `defeaters:`; `None` when
 /// `text` has no block of that name.

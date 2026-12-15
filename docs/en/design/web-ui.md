@@ -43,19 +43,33 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
   - `GET /api/files`: the files the core reads — `inka.toml`, the policy files beside it, the `*.inka` files
     under `argument/`, the values and evidence files the manifest names, and the records and stored views —
     in one snapshot, with the state of that reading: the digest of every file read and the entries of every
-    directory listed.
+    directory listed. What a link takes outside the project or into `.git` is left out, a directory is
+    entered once however many links lead to it, a name the manifest gives through `..` is read where it
+    leads inside the project, and a file that is there and cannot be read, or is not a regular file, fails
+    the snapshot rather than leaving it short. A reading that cannot be told to the page whole, such as a
+    name that is not UTF-8, is marked so, and no write is made from it.
   - `GET /api/files/<path>`: one file inside the project, such as the image of a figure, and with
     `?sha256=<digest>` only while its bytes have that digest. Nothing outside the project's directory, once
-    links are followed, and nothing in `.git` is served.
+    links are followed, and nothing in `.git` is served. A PNG, JPEG, GIF or WebP image, by its bytes, is
+    answered to be shown, under a policy that lets it load and run nothing (`default-src 'none'; sandbox`);
+    any other file is answered as a download, never as a page, a script or an SVG.
   - `POST /api/sign`, on a server that signs: the records the page wrote for the session, signed with the key
     on the device. A record is held to its form, not decided on: it is the session reviewer's, made in
     `inka serve`, stamped within five minutes of the server's clock, and unsigned or addressed to this key —
     written with its `key_id` and `cert` and `-` for `sig`, as the core in the page writes it for a session
     that signs.
-  - `POST /api/write`, on a recording server: the files a decision wrote, with the state of the snapshot they
-    were computed from, written in one step if that state still holds and with nothing written otherwise.
-    Only what a decision writes is written: records of the session appended to the reviewer's file — signed
-    with the device's key on a server that signs — stored views, and argument files.
+  - `POST /api/write`, on a recording server: what a decision wrote, with the state of the snapshot it was
+    computed from, written in one step if that state still holds and with nothing written otherwise. Only
+    what a decision writes is written:
+    - records of the session appended to the reviewer's file — signed with the device's key on a server that
+      signs — sent as the lines appended, not as the file, so that a write stays small however long the
+      file grows; a last record with no line ending gets one before them;
+    - stored views, whole; one that is there is replaced only when the snapshot read its bytes;
+    - an argument file with one defeater written into it and nothing else changed: the server holds the new
+      text to the old one with the defeater written in as the core writes it — a `fiat` block added after
+      one block, and its id added to that block's `defeaters:` — and decides nothing about the argument.
+
+    Every file is written where its path leads inside the project, through no link and into no `.git`.
 
   The routes that write sit behind the same checks as a decision: the server's own name, its own page, its
   session token.

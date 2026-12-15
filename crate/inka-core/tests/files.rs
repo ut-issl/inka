@@ -163,6 +163,15 @@ fn values_and_evidence_named_through_a_parent_are_read_as_on_the_disk() {
     // Assert: the same page, and the one the fixture gives as it is, so the
     // values and the evidence were read.
     assert_eq!(json_of(&of_files), json_of(&on_disk));
+    // The snapshot a page is handed has them too, under the names the core
+    // resolves them to.
+    let snapshot =
+        files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("the project reads");
+    assert!(snapshot.contains_key("values.toml"));
+    assert!(snapshot.contains_key("evidence/test-evidence.json"));
+    let of_snapshot = files::page(&snapshot, None, Issuers::shipped(), &QueueChoice::default())
+        .expect("paths inside the project");
+    assert_eq!(json_of(&of_snapshot), json_of(&on_disk));
     let as_it_is = wire::page_chosen(
         &fixture("dogfood"),
         None,
@@ -918,7 +927,7 @@ fn the_snapshot_of_a_fixture_gives_the_page_of_the_disk_and_its_state_travels_ba
     for name in FIXTURES {
         let dir = fixture(name);
         let tree = WorkingTree::new(&dir);
-        let snapshot = files::snapshot(&tree, &dir);
+        let snapshot = files::snapshot(&tree, &dir).expect("the project reads");
         assert!(snapshot.contains_key("inka.toml"), "{name}");
         let of_snapshot = json_of(
             &files::page(
@@ -964,4 +973,129 @@ fn a_state_that_names_a_path_outside_the_project_or_no_digest_is_refused() {
         let wire: WireState = serde_json::from_str(wire).expect("the form of a state");
         assert!(ReadState::from_wire(&wire, &dir).is_err(), "{wire:?}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_snapshot_hands_over_nothing_a_link_takes_outside_and_enters_a_directory_once() {
+    use std::os::unix::fs::symlink;
+
+    // Arrange: a file outside the project, linked from the argument; a
+    // `.git` file linked likewise; and a directory linked to itself.
+    let dir = copy_of("aocs");
+    let outside = tempfile::tempdir().expect("a temp dir");
+    fs::write(outside.path().join("secret.inka"), "fiat secret {}\n").expect("written");
+    symlink(
+        outside.path().join("secret.inka"),
+        dir.path().join("argument/secret.inka"),
+    )
+    .expect("a link");
+    fs::create_dir_all(dir.path().join(".git")).expect("a .git directory");
+    fs::write(dir.path().join(".git/config.inka"), "fiat config {}\n").expect("written");
+    symlink(
+        dir.path().join(".git/config.inka"),
+        dir.path().join("argument/config.inka"),
+    )
+    .expect("a link");
+    symlink(
+        dir.path().join("argument"),
+        dir.path().join("argument/again"),
+    )
+    .expect("a link");
+
+    // Act
+    let snapshot =
+        files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("the project reads");
+
+    // Assert
+    assert!(!snapshot.contains_key("argument/secret.inka"));
+    assert!(!snapshot.contains_key("argument/config.inka"));
+    assert!(
+        snapshot
+            .keys()
+            .all(|name| !name.starts_with("argument/again/")),
+        "{:?}",
+        snapshot.keys().collect::<Vec<_>>()
+    );
+    assert!(snapshot.keys().any(|name| name.starts_with("argument/")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_of_the_project_that_cannot_be_read_fails_the_snapshot() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = copy_of("aocs");
+    let argument = fs::read_dir(dir.path().join("argument"))
+        .expect("the argument lists")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "inka")
+        })
+        .expect("an argument file");
+    fs::set_permissions(&argument, fs::Permissions::from_mode(0o000)).expect("permissions");
+    if fs::read(&argument).is_ok() {
+        // Run as a user every file is readable to: nothing to test.
+        return;
+    }
+
+    let snapshot = files::snapshot(&WorkingTree::new(dir.path()), dir.path());
+
+    fs::set_permissions(&argument, fs::Permissions::from_mode(0o644)).expect("permissions");
+    let failure = snapshot.expect_err("a file that is there and cannot be read");
+    assert!(
+        Path::new(&failure.path)
+            .extension()
+            .is_some_and(|e| e == "inka"),
+        "{failure}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf_8_makes_a_state_no_write_is_made_from() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use inka_core::storage::{ReadState, Storage, WireStateError};
+
+    let dir = copy_of("aocs");
+    fs::write(dir.path().join(OsStr::from_bytes(b"name-\xff.txt")), "").expect("written");
+    let tree = WorkingTree::new(dir.path());
+    files::snapshot(&tree, dir.path()).expect("the project reads");
+
+    let wire = tree.state().to_wire(dir.path());
+    assert!(wire.unrepresentable.is_some(), "{wire:?}");
+    assert!(matches!(
+        ReadState::from_wire(&wire, dir.path()),
+        Err(WireStateError::Unrepresentable(_))
+    ));
+}
+
+#[test]
+fn a_listing_covers_the_creation_of_a_file_and_not_the_replacement_of_one() {
+    use inka_core::storage::{ReadState, WireEntry, WireState};
+
+    let root = Path::new("/project");
+    let mut wire = WireState::default();
+    wire.directories.insert(
+        "records/views".to_owned(),
+        Some(vec![WireEntry {
+            name: "seen.json".to_owned(),
+            kind: "file".to_owned(),
+        }]),
+    );
+    wire.files
+        .insert("records/views/read.json".to_owned(), Some("0".repeat(64)));
+    let state = ReadState::from_wire(&wire, root).expect("a state");
+
+    let views = root.join("records/views");
+    // Listed and absent: made there, which the listing would show.
+    assert!(state.covers(&views.join("new.json")));
+    // Read: its bytes are what the write is conditional on.
+    assert!(state.covers(&views.join("read.json")));
+    // Listed as there, its bytes never read: not covered.
+    assert!(!state.covers(&views.join("seen.json")));
 }

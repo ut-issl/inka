@@ -517,7 +517,9 @@ mod defeater {
 
     use proptest::prelude::*;
 
-    use super::super::{List, NewDefeater, Printer, format_source, lex_and_parse, with_defeater};
+    use super::super::{
+        List, NewDefeater, Printer, adds_one_defeater, format_source, lex_and_parse, with_defeater,
+    };
     use crate::source::{FileId, SourceMap};
 
     fn file() -> FileId {
@@ -549,6 +551,31 @@ mod defeater {
     fn new_block() -> String {
         "fiat raised {\n    ```\n    it does not hold\n    in eclipse\n    ```\n    until: FM\n}\n"
             .to_owned()
+    }
+
+    #[test]
+    fn one_defeater_written_as_it_is_written_is_the_change_a_page_may_make() {
+        let text = "objective root {\n    ```\n    holds\n    ```\n    supporters: leaf\n}\n\n\
+                    fiat leaf {\n    ```\n    given\n    ```\n}\n";
+        let after = edited(text, "leaf");
+        assert_eq!(
+            adds_one_defeater(file(), text, &after, &no_values()),
+            Ok(())
+        );
+
+        // Anything else changed beside it, or another block added, or
+        // nothing added, is not that change.
+        for changed in [
+            after.replace("holds", "held"),
+            format!("{after}\nfiat more {{\n    ```\n    more\n    ```\n}}\n"),
+            after.replace("defeaters: raised\n", ""),
+            text.to_owned(),
+        ] {
+            assert!(
+                adds_one_defeater(file(), text, &changed, &no_values()).is_err(),
+                "{changed}"
+            );
+        }
     }
 
     #[test]

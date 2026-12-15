@@ -871,6 +871,11 @@ pub struct WireState {
     /// a state that matches nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inconsistent: Option<String>,
+    /// What of the reading cannot be written here — a path outside the
+    /// root, a name that is not UTF-8 — when there is something: such a
+    /// state makes no write, and says why ([`WireStateError::Unrepresentable`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unrepresentable: Option<String>,
 }
 
 /// One entry of a listed directory in a [`WireState`].
@@ -894,6 +899,8 @@ pub enum WireStateError {
     Kind(String),
     #[error("`{0}` is not the name of one directory entry")]
     Name(String),
+    #[error("the reading cannot be told to a page: {0}; nothing can be written from it")]
+    Unrepresentable(String),
 }
 
 /// `path` relative to `root`, written with `/`; `None` outside `root` or
@@ -970,50 +977,76 @@ const fn kind_name(kind: EntryKind) -> &'static str {
 
 impl ReadState {
     /// This state as it travels to a page, with paths relative to `root`.
-    /// A path outside `root`, which a reading of a project under `root`
-    /// does not make, is left out; a state that left one out could only
-    /// match less.
+    /// What cannot travel — a path outside `root`, a name that is not
+    /// UTF-8 — is not dropped: the state then says so in `unrepresentable`,
+    /// and makes no write ([`ReadState::from_wire`]), since one that left it
+    /// out would check less than was read.
     #[must_use]
     pub fn to_wire(&self, root: &Path) -> WireState {
-        let files = self
-            .files
-            .iter()
-            .filter_map(|(path, seen)| {
-                let digest = match seen {
-                    Seen::Present(digest) => Some(hex_of(digest)),
-                    Seen::Absent => None,
-                };
-                Some((wire_path(root, path)?, digest))
+        let mut unrepresentable: Option<String> = None;
+        let mut note = |what: String| {
+            unrepresentable.get_or_insert(what);
+        };
+        let mut files = BTreeMap::new();
+        for (path, seen) in &self.files {
+            let digest = match seen {
+                Seen::Present(digest) => Some(hex_of(digest)),
+                Seen::Absent => None,
+            };
+            match wire_path(root, path) {
+                Some(name) => {
+                    files.insert(name, digest);
+                }
+                None => note(format!(
+                    "{} is not a UTF-8 path inside the project",
+                    path.display()
+                )),
+            }
+        }
+        let mut directories = BTreeMap::new();
+        for (dir, seen) in &self.directories {
+            let entries = match seen {
+                Seen::Present(entries) => {
+                    let mut listed = Vec::new();
+                    for entry in entries {
+                        match entry.path.file_name().and_then(|name| name.to_str()) {
+                            Some(name) => listed.push(WireEntry {
+                                name: name.to_owned(),
+                                kind: kind_name(entry.kind).to_owned(),
+                            }),
+                            None => {
+                                note(format!("the name of {} is not UTF-8", entry.path.display()));
+                            }
+                        }
+                    }
+                    Some(listed)
+                }
+                Seen::Absent => None,
+            };
+            match wire_path(root, dir) {
+                Some(name) => {
+                    directories.insert(name, entries);
+                }
+                None => note(format!(
+                    "{} is not a UTF-8 path inside the project",
+                    dir.display()
+                )),
+            }
+        }
+        let inconsistent = self.inconsistent.as_ref().map(|path| {
+            wire_path(root, path).unwrap_or_else(|| {
+                note(format!(
+                    "{} is not a UTF-8 path inside the project",
+                    path.display()
+                ));
+                String::new()
             })
-            .collect();
-        let directories = self
-            .directories
-            .iter()
-            .filter_map(|(dir, seen)| {
-                let entries = match seen {
-                    Seen::Present(entries) => Some(
-                        entries
-                            .iter()
-                            .filter_map(|entry| {
-                                Some(WireEntry {
-                                    name: entry.path.file_name()?.to_str()?.to_owned(),
-                                    kind: kind_name(entry.kind).to_owned(),
-                                })
-                            })
-                            .collect(),
-                    ),
-                    Seen::Absent => None,
-                };
-                Some((wire_path(root, dir)?, entries))
-            })
-            .collect();
+        });
         WireState {
             files,
             directories,
-            inconsistent: self
-                .inconsistent
-                .as_ref()
-                .map(|path| wire_path(root, path).unwrap_or_default()),
+            inconsistent,
+            unrepresentable,
         }
     }
 
@@ -1027,6 +1060,9 @@ impl ReadState {
     ///
     /// Returns the first [`WireStateError`] found.
     pub fn from_wire(wire: &WireState, root: &Path) -> Result<Self, WireStateError> {
+        if let Some(what) = &wire.unrepresentable {
+            return Err(WireStateError::Unrepresentable(what.clone()));
+        }
         let mut state = Self::default();
         for (path, digest) in &wire.files {
             let seen = match digest {
@@ -1076,17 +1112,33 @@ impl ReadState {
         self.still(path, content)
     }
 
+    /// Whether this state saw the file at `path`, there or not.
+    #[must_use]
+    pub fn observed(&self, path: &Path) -> bool {
+        self.files.contains_key(path)
+    }
+
     /// Whether a write of the file at `path` is conditional on this state:
-    /// the state says what the file held, or, for a file that was not read,
-    /// what a directory above it listed — a file created there since makes
-    /// that listing change.
+    /// the state says what the file held; or, for a file that was not read,
+    /// a directory above it was listed and the file was not there — a file
+    /// created there since makes that listing change. A file that was there
+    /// and whose bytes were not read is not covered: a listing does not
+    /// change when a file's bytes do, so a write would replace bytes the
+    /// reading never saw.
     #[must_use]
     pub fn covers(&self, path: &Path) -> bool {
-        self.files.contains_key(path)
-            || path
-                .ancestors()
-                .skip(1)
-                .any(|dir| self.directories.contains_key(dir))
+        if self.files.contains_key(path) {
+            return true;
+        }
+        path.ancestors()
+            .skip(1)
+            .any(|dir| match self.directories.get(dir) {
+                Some(Seen::Absent) => true,
+                Some(Seen::Present(entries)) => {
+                    entry_towards(dir, path).is_some_and(|towards| !entries.contains(&towards))
+                }
+                None => false,
+            })
     }
 }
 
