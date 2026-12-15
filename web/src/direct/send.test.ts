@@ -19,7 +19,7 @@ import { computePage, decide, forgetProject, readFrom } from '../model/project'
 import { filesUnder, Repository } from '../test/githubRepository'
 import { BranchSource, type HeldState } from './branchSource'
 import { openedBy } from './github'
-import { type HeldItem, heldIn, heldName, type HeldWork } from './held'
+import { BEING_SENT, type HeldItem, heldIn, heldName, type HeldWork } from './held'
 import type { Held, Summary } from './identity'
 import { keptKey } from './key'
 import { reviewBranch, type Sent } from './send'
@@ -555,6 +555,127 @@ describe('sending what is held', () => {
     // Assert
     expect(opened).toMatchObject({ outcome: 'sent', branch: 'inka/iwata', pull: { number: 1, opened: true } })
     expect(github.pulls).toHaveLength(1)
+  })
+
+  test('what is being sent cannot be undone meanwhile, and can again once a sending committed nothing', async () => {
+    // Arrange: one judgement held on a pull request's branch; an undo tried while the commit is being made.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const { source, store } = await openAsIwata(github, '/owner/repo/pull/1')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    const name = heldName('github.com/owner/repo/pull/1', 'iwata')
+    const id = ((await heldIn(store, name)) as HeldWork).items[0]?.id as string
+    let undone: string | null | undefined
+    const request = github.request
+    Object.defineProperty(source, 'request', {
+      value: (async (url, init) => {
+        if (init?.method === 'POST' && String(url).endsWith('/git/commits') && undone === undefined) {
+          undone = await source.undo(id)
+        }
+        return request(url, init)
+      }) satisfies typeof request,
+    })
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: the undo was refused, and what was sent is on GitHub and forgotten.
+    expect(undone).toContain(BEING_SENT)
+    expect(sent.outcome).toBe('sent')
+    expect(await heldIn(store, name)).toBeUndefined()
+  })
+
+  test('a sending that committed nothing leaves its work undoable', async () => {
+    // Arrange: the branch moves before the sending, so nothing is committed.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const { source, store } = await openAsIwata(github, '/owner/repo/pull/1')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    github.commitFiles('feature', fixture(), 'moved')
+    const name = heldName('github.com/owner/repo/pull/1', 'iwata')
+    const id = ((await heldIn(store, name)) as HeldWork).items[0]?.id as string
+
+    // Act
+    const sent = await source.send()
+    const undone = await source.undo(id)
+
+    // Assert
+    expect(sent).toEqual({ outcome: 'moved' })
+    expect(undone).toBeNull()
+    expect(await heldIn(store, name)).toBeUndefined()
+  })
+
+  test('a record file that is a symbolic link on the branch is neither written through nor replaced', async () => {
+    // Arrange: `records/iwata.jsonl` a link on the pull request's branch.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    const linked = github.linkOn('feature', 'records/iwata.jsonl', '../elsewhere.jsonl')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const { source } = await openAsIwata(github, '/owner/repo/pull/1')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: nothing committed, the link left as it was.
+    expect(sent.outcome).toBe('failed')
+    expect((sent as { message: string }).message).toContain('symbolic link')
+    expect(github.refs.get('feature')).toBe(linked)
+  })
+
+  test('the reviewer’s open pull request is found under a later name when an earlier name is free', async () => {
+    // Arrange: `inka/iwata` gone with its closed pull request; `inka/iwata-2` open into `main`.
+    const github = repositoryWithMain()
+    github.pulls.push({ number: 1, head: 'inka/iwata', base: 'main', title: 'review: iwata', state: 'closed' })
+    github.commitFiles('inka/iwata-2', fixture(), 'review')
+    github.pulls.push({ number: 2, head: 'inka/iwata-2', base: 'main', title: 'review: iwata', state: 'open' })
+    const depth = github.depthOf('inka/iwata-2')
+    const { source } = await openAsIwata(github, '/owner/repo/tree/main')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: added to the pull request open, no second one, `inka/iwata` not made.
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata-2', pull: { number: 2, opened: false } })
+    expect(github.depthOf('inka/iwata-2')).toBe(depth + 1)
+    expect(github.refs.has('inka/iwata')).toBe(false)
+    expect(github.pulls).toHaveLength(2)
+  })
+
+  test('a defeater already sent, which the browser could not forget, is sent again without a second commit', async () => {
+    // Arrange: a raise held on a pull request's branch; the storage fails once the commit is made.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const inner = memoryStore()
+    let failing = false
+    const store: Store = {
+      ...inner,
+      put: (name, value) => (failing ? Promise.reject(new Error('the storage aborted')) : inner.put(name, value)),
+      delete: (name) => (failing ? Promise.reject(new Error('the storage aborted')) : inner.delete(name)),
+    }
+    const { source } = await openAsIwata(github, '/owner/repo/pull/1', store)
+    const shown = await page()
+    await judge(shown, judgeable(shown), RAISE)
+    failing = true
+    const first = await source.send()
+    expect(first.outcome).toBe('sent')
+    const depth = github.depthOf('feature')
+
+    // Act: read again, as the page does after a sending, and send the same work again.
+    await page()
+    const again = await source.send()
+
+    // Assert: sent, with no second commit.
+    expect(again.outcome).toBe('sent')
+    expect(github.depthOf('feature')).toBe(depth)
   })
 
   test('commits nothing when the branch moves between the reading and the update', async () => {

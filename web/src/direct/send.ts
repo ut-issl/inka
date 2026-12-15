@@ -160,6 +160,15 @@ class Writer {
     }
   }
 
+  /** The open pull requests into `base`, from branches of this repository. */
+  async openInto(base: string): Promise<PullJson[]> {
+    const pulls = await this.call<PullJson[]>(
+      'GET',
+      `/pulls?state=open&base=${encodeURIComponent(base)}&per_page=100`,
+    )
+    return pulls.filter((pull) => pull.head.repo?.full_name === `${this.owner}/${this.repo}`)
+  }
+
   /** The pull requests from `head`, open or of every state, into `base` when given. */
   pullsFrom(head: string, state: 'open' | 'all', base?: string): Promise<PullJson[]> {
     const into = base === undefined ? '' : `&base=${encodeURIComponent(base)}`
@@ -175,7 +184,7 @@ class Writer {
    * @throws An `Error` when GitHub listed the tree only in part: a file left
    *   out of it would be taken for absent, and replaced.
    */
-  async treeOf(sha: string): Promise<{ tree: string; blobs: Map<string, string> }> {
+  async treeOf(sha: string): Promise<{ tree: string; blobs: Map<string, string>; links: Set<string> }> {
     const commit = await this.call<{ tree: { sha: string } }>('GET', `/git/commits/${sha}`)
     const listed = await this.call<{
       tree: { path: string; mode: string; type: string; sha: string }[]
@@ -185,10 +194,13 @@ class Writer {
       throw new Error(`the tree of ${sha} is too large for GitHub to list whole; nothing can be sent onto it`)
     }
     const blobs = new Map<string, string>()
+    const links = new Set<string>()
     for (const entry of listed.tree) {
-      if (entry.type === 'blob' && entry.mode !== LINK) blobs.set(entry.path, entry.sha)
+      if (entry.type !== 'blob') continue
+      if (entry.mode === LINK) links.add(entry.path)
+      else blobs.set(entry.path, entry.sha)
     }
-    return { tree: commit.tree.sha, blobs }
+    return { tree: commit.tree.sha, blobs, links }
   }
 
   async blob(sha: string): Promise<Uint8Array> {
@@ -220,17 +232,26 @@ interface Onto {
 }
 
 /**
- * The reviewer's branch for sending from `base`: the first name whose
- * branch has an open pull request into `base`, or is not there, or was made
- * by a sending whose pull request was never opened. A name held by a branch
- * left by a pull request merged or closed is passed over, never replaced.
+ * The reviewer's branch for sending from `base`. An open pull request into
+ * `base` from any of the reviewer's names is looked for first, among all of
+ * them: work added later goes into it, not into a second one. Without one,
+ * the first name whose branch is not there, or was made by a sending whose
+ * pull request was never opened. A name held by a branch left by a pull
+ * request merged or closed is passed over, never replaced.
  */
 async function reviewerOnto(github: Writer, reviewer: string, base: string, isDefault: boolean): Promise<Onto> {
-  for (let attempt = 1; attempt <= NAMES_TRIED; attempt += 1) {
-    const name = reviewBranch(reviewer, isDefault ? undefined : base, attempt)
-    const open = (await github.pullsFrom(name, 'open', base))[0]
+  const names = Array.from({ length: NAMES_TRIED }, (_, at) =>
+    reviewBranch(reviewer, isDefault ? undefined : base, at + 1),
+  )
+  const open = await github.openInto(base)
+  for (const name of names) {
+    const pull = open.find((candidate) => candidate.head.ref === name)
+    if (pull === undefined) continue
     const tip = await github.tipOf(name)
-    if (open !== undefined && tip !== undefined) return { name, tip, open }
+    if (tip !== undefined) return { name, tip, open: pull }
+  }
+  for (const name of names) {
+    const tip = await github.tipOf(name)
     if (tip === undefined) return { name }
     if ((await github.pullsFrom(name, 'all')).length === 0) return { name, tip }
   }
@@ -253,7 +274,13 @@ async function filesOf(
   const encoder = new TextEncoder()
   const merged = new Map(before)
   for (const item of items) {
-    for (const [path, was] of Object.entries(item.basis)) {
+    // An item whose whole files are already what it holds was published by
+    // an earlier sending the browser could not forget: its basis is gone, and
+    // its record lines are not added twice below.
+    const files = Object.entries(item.files)
+    const published =
+      files.length > 0 && files.every(([path, content]) => sameBytes(merged.get(path), fromBase64(content)))
+    for (const [path, was] of published ? [] : Object.entries(item.basis)) {
       // A stored view is named by its content: the same name holds the same view.
       if (path.startsWith('records/views/')) continue
       const now = merged.get(path)
@@ -339,6 +366,10 @@ async function commitOn(
     for (const path of Object.keys(item.basis)) touched.add(path)
   }
   for (const path of touched) {
+    // A link is not written through, nor replaced by a file.
+    if (base.links.has(`${prefix}${path}`)) {
+      throw new Error(`\`${path}\` is a symbolic link on ${onto}; inka writes no record or view through one`)
+    }
     const sha = base.blobs.get(`${prefix}${path}`)
     if (sha !== undefined) before.set(path, await github.blob(sha))
   }

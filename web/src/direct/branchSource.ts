@@ -43,9 +43,11 @@ import {
   type HeldWork,
   hold,
   itemOf,
+  markSending,
   overwriting,
   sideOn,
   undo,
+  unmarkSending,
   withHeld,
 } from './held'
 import type { Held } from './identity'
@@ -108,6 +110,12 @@ export class BranchSource implements ProjectSource {
     private readonly recording: Recording | null = null,
     private readonly told: (state: HeldState) => void = () => {},
   ) {}
+
+  /** The time now, in milliseconds since the epoch: replaced in tests. */
+  clock: () => number = () => Date.now()
+
+  /** This source's name on the sendings it marks: another tab's sending is another source's. */
+  private readonly identity = crypto.randomUUID()
 
   /**
    * The branch as of its tip now, with the work held in the browser put in
@@ -263,15 +271,24 @@ export class BranchSource implements ProjectSource {
     const name = this.name(this.last)
     let guard: { generation: number; locking?: Locking | undefined }
     let work: HeldWork | undefined
+    let marked: HeldWork | undefined | null
     try {
       guard = { generation: await generationOf(recording.store), locking: recording.locking }
-      work = await heldIn(recording.store, name)
+      // What is sent is marked in the same step it is read: no tab can undo it meanwhile.
+      marked = await markSending(recording.store, guard, name, this.identity, this.clock())
     } catch (error) {
+      if (error instanceof LoggedOut) return { outcome: 'failed', message: LOGGED_OUT_UNDO }
       return { outcome: 'failed', message: error instanceof Error ? error.message : String(error) }
     }
-    if (work === undefined) return { outcome: 'failed', message: 'nothing is held' }
+    if (marked === undefined) return { outcome: 'failed', message: 'nothing is held' }
+    if (marked === null) return { outcome: 'failed', message: 'this work is being sent from another tab already' }
+    work = marked
     const sent = await send(this.last, work, recording.held.summary.reviewer, this.request)
-    if (sent.outcome !== 'sent' && sent.outcome !== 'unopened') return sent
+    if (sent.outcome !== 'sent' && sent.outcome !== 'unopened') {
+      // Nothing was committed: the work can be undone again.
+      await unmarkSending(recording.store, guard, name).catch(() => undefined)
+      return sent
+    }
     // On GitHub now: forgotten, or, when the browser cannot forget them,
     // not published again (a record line already on the branch is not
     // added again), and forgotten at the next reading.
@@ -307,7 +324,7 @@ export class BranchSource implements ProjectSource {
     if (this.recording === null || this.last === null) return null
     try {
       const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
-      const next = await undo(this.recording.store, guard, this.name(this.last), id)
+      const next = await undo(this.recording.store, guard, this.name(this.last), id, this.clock())
       const kept = new Set((next?.items ?? []).map((held) => held.id))
       this.affected = this.affected.filter((held) => kept.has(held.id))
       this.told({ work: next, affected: this.affected })

@@ -455,7 +455,8 @@ export function HeldPanel({
               {item.target === null ? '' : ` on ${item.target}`}
               {affected.has(item.id) ? ' (changed on the branch)' : ''}
             </span>{' '}
-            <button type="button" onClick={() => onUndo(item)}>
+            {/* What is being sent cannot be taken back from GitHub by undoing it. */}
+            <button type="button" onClick={() => onUndo(item)} disabled={sending}>
               Undo
             </button>
           </li>

@@ -546,7 +546,10 @@ with GitHub.
     reviewer, until they are sent: a pull request and the branch it is from share what is held. Nothing is
     written to GitHub before.
   - Undoing a held judgement undoes the ones held after it too, which may rest on it: a judgement of a defeater
-    a raise wrote.
+    a raise wrote. What a sending in any tab is sending cannot be undone until that sending ends; when it
+    committed nothing, it can be undone again.
+  - A record file or a stored view that is a symbolic link on the branch committed onto is not written through,
+    nor replaced by a file: nothing is sent.
   - A page computed before another tab of the same browser held work decides nothing: it is read again.
   - When the branch moved since the work was held, the page names the held judgements whose target's content,
     or side, is not what was judged, and those whose files — a stored view, an argument file a raise wrote — the branch

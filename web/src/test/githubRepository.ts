@@ -81,6 +81,23 @@ export class Repository {
     return `${kind}-${this.next}`
   }
 
+  /**
+   * Makes a commit on `branch` that turns `path` into a symbolic link to
+   * `target`, its other files kept.
+   */
+  linkOn(branch: string, path: string, target: string): string {
+    const tip = this.refs.get(branch) as string
+    const kept = (this.trees.get(this.commits.get(tip)?.tree as string) ?? []).filter((entry) => entry.path !== path)
+    const sha = this.id('blob')
+    this.blobs.set(sha, new TextEncoder().encode(target))
+    const tree = this.id('tree')
+    this.trees.set(tree, [...kept, { path, mode: '120000', type: 'blob', sha }])
+    const commit = this.id('commit')
+    this.commits.set(commit, { tree, parents: [tip], message: `link ${path}` })
+    this.refs.set(branch, commit)
+    return commit
+  }
+
   /** Makes a commit on `branch` of `files`, after its tip when it has one. */
   commitFiles(branch: string, files: Map<string, Uint8Array>, message = 'commit'): string {
     const entries: Entry[] = []

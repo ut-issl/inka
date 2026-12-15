@@ -60,7 +60,25 @@ export interface HeldWork {
   /** The commit the first item was decided on. */
   readonly base: string
   readonly items: readonly HeldItem[]
+  /**
+   * The items a sending in some tab is sending, and until when (milliseconds
+   * since the epoch) that holds: they cannot be undone meanwhile. A mark past
+   * its time is of a sending that never finished, and no longer holds.
+   */
+  readonly sending?: { readonly ids: readonly string[]; readonly until: number; readonly by: string }
 }
+
+/** How long a sending holds its items against undoing, in milliseconds. */
+export const SENDING_FOR = 120_000
+
+/** The ids a sending holds against undoing at `now`, but one of `except`'s own. */
+function sendingAt(work: HeldWork, now: number, except?: string): Set<string> {
+  const mark = work.sending
+  return new Set(mark !== undefined && mark.until > now && mark.by !== except ? mark.ids : [])
+}
+
+/** Why an item cannot be undone: it, or an item held after it, is being sent. */
+export const BEING_SENT = 'it is being sent; wait for the sending to finish'
 
 /** The name held work is kept under: per project — a branch and directory — and approver. */
 export function heldName(project: string, approver: string): string {
@@ -252,7 +270,8 @@ export function hold(
     const work = await heldIn(store, name)
     const now = (work?.items ?? []).map((held) => held.id)
     if (now.length !== expected.length || now.some((id, at) => id !== expected[at])) return null
-    const next: HeldWork = { base: work?.base ?? base, items: [...(work?.items ?? []), item] }
+    // A sending's mark stays on what it is sending.
+    const next: HeldWork = { ...work, base: work?.base ?? base, items: [...(work?.items ?? []), item] }
     await store.put(name, next)
     return next
   })
@@ -262,20 +281,74 @@ export function hold(
  * Undoes the item `id` and every item held after it, which may rest on it.
  * Returns what is held then.
  */
-export function undo(store: Store, guard: HeldGuard, name: string, id: string): Promise<HeldWork | undefined> {
+export function undo(
+  store: Store,
+  guard: HeldGuard,
+  name: string,
+  id: string,
+  now: number = Date.now(),
+): Promise<HeldWork | undefined> {
   return guarded(store, guard, async () => {
     const work = await heldIn(store, name)
     if (work === undefined) return undefined
     const at = work.items.findIndex((item) => item.id === id)
     if (at < 0) return work
+    // What a sending is sending stays: undoing it would not take it back from GitHub.
+    const sending = sendingAt(work, now)
+    if (work.items.slice(at).some((item) => sending.has(item.id))) throw new Error(BEING_SENT)
     const items = work.items.slice(0, at)
     if (items.length === 0) {
       await store.delete(name)
       return undefined
     }
-    const next: HeldWork = { base: work.base, items }
+    const next: HeldWork = { ...work, items }
     await store.put(name, next)
     return next
+  })
+}
+
+/**
+ * Marks what is held for `name` as being sent by `by`, until `now` +
+ * {@link SENDING_FOR}, and returns it: the work the sending sends, read in
+ * the same step. `null` when a sending of another source holds it already;
+ * `by`'s own earlier mark — of a sending whose work could not be forgotten —
+ * does not stop it.
+ *
+ * A mark the storage refuses to write does not stop the sending either: the
+ * storage that refuses it refuses an undo too, and work already on GitHub,
+ * not forgotten, must be sendable again so that it is not lost.
+ */
+export function markSending(
+  store: Store,
+  guard: HeldGuard,
+  name: string,
+  by: string,
+  now: number = Date.now(),
+): Promise<HeldWork | undefined | null> {
+  return guarded(store, guard, async () => {
+    const work = await heldIn(store, name)
+    if (work === undefined) return undefined
+    if (sendingAt(work, now, by).size > 0) return null
+    const next: HeldWork = {
+      ...work,
+      sending: { ids: work.items.map((item) => item.id), until: now + SENDING_FOR, by },
+    }
+    try {
+      await store.put(name, next)
+    } catch {
+      return work
+    }
+    return next
+  })
+}
+
+/** Ends the mark of a sending on what is held for `name`: the items can be undone again. */
+export function unmarkSending(store: Store, guard: HeldGuard, name: string): Promise<void> {
+  return guarded(store, guard, async () => {
+    const work = await heldIn(store, name)
+    if (work?.sending === undefined) return
+    const { sending: _ended, ...rest } = work
+    await store.put(name, rest)
   })
 }
 
@@ -307,8 +380,9 @@ export function forgetSent(store: Store, guard: HeldGuard, name: string, ids: re
     if (work === undefined) return
     const sent = new Set(ids)
     const items = work.items.filter((item) => !sent.has(item.id))
+    // Forgetting ends the sending's mark too.
     if (items.length === 0) await store.delete(name)
-    else if (items.length !== work.items.length) await store.put(name, { base: work.base, items })
+    else await store.put(name, { base: work.base, items })
   })
 }
 
