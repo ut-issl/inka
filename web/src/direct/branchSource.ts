@@ -247,11 +247,17 @@ export class BranchSource implements ProjectSource {
   async send(): Promise<Sent> {
     if (this.recording === null || this.last === null) return { outcome: 'failed', message: 'log in to send' }
     const name = this.name(this.last)
+    const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
     const work = await heldIn(this.recording.store, name)
     if (work === undefined) return { outcome: 'failed', message: 'nothing is held' }
     const sent = await send(this.last, work, this.recording.held.summary.reviewer, this.request)
     if (sent.outcome === 'sent') {
-      await forget(this.recording.store, name)
+      try {
+        await forget(this.recording.store, guard, name)
+      } catch (error) {
+        // A logout meanwhile already cleared what was held.
+        if (!(error instanceof LoggedOut)) throw error
+      }
       this.told({ work: undefined, affected: [] })
     }
     return sent
