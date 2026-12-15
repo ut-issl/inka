@@ -35,9 +35,9 @@ migrations_dir = "migrations"
 GITHUB_CLIENT_ID = "Iv23lirQJG9e0Es6oCQU"
 # The client id of inka's Google login client, an OAuth client of the type
 # "TVs and Limited Input devices" (docs/en/design/issuer.md, "Login with
-# Google"). It is public. Empty until the client is made: a Google login is
-# then refused as not set up, and nothing else changes.
-GOOGLE_CLIENT_ID = ""
+# Google"). It is public. Left empty, a Google login is refused as not set up,
+# and nothing else changes.
+GOOGLE_CLIENT_ID = "549600884389-c9a7ncrrn2k8h68lt9tfn1dophld2dh8.apps.googleusercontent.com"
 
 # The rate limits per client address, over 60 seconds. The address is the
 # key of the count, held in memory by Cloudflare's rate limiter for the

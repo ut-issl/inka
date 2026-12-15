@@ -151,8 +151,8 @@ Google でのログインの証明書は、メールアドレスをプリンシ�
 アカウントの持ち主は、Google でログインしたときだけ、その鍵を一覧し、止められる。更新はどちらの提供者でも同じで
 ある。
 
-メンテナが Google のクライアントを作るまで ([準備](#準備) の手順 9)、`wrangler.toml` の `GOOGLE_CLIENT_ID` は
-空である。そのあいだ `POST /google/device`、`POST /google/token` と、Google でのログインを使うすべてのリクエストは
+`wrangler.toml` の `GOOGLE_CLIENT_ID` が空か、シークレット `GOOGLE_CLIENT_SECRET` がないあいだ ([準備](#準備) の
+手順 9)、`POST /google/device`、`POST /google/token` と、Google でのログインを使うすべてのリクエストは
 503 `unavailable` を返し、ほかは何も変わらない。読めない client id やシークレットも同じに扱う。
 
 ## 証明書
@@ -332,7 +332,7 @@ Worker は次のシークレットと、設定を 1 つ持つ。
 - `GITHUB_CLIENT_SECRET`: inka の GitHub のログイン用アプリ の client secret。
 - `GITHUB_CLIENT_ID`: シークレットではなく `wrangler.toml` の変数。app の client id で、公開してよい。
 - `GOOGLE_CLIENT_SECRET`: なくてもよい。inka の Google のログイン用クライアントの client secret。`wrangler.toml` の
-  変数 `GOOGLE_CLIENT_ID` がその client id で、クライアントを作るまでは空である ([Google でのログイン](#google-でのログイン))。
+  変数 `GOOGLE_CLIENT_ID` がその client id である ([Google でのログイン](#google-でのログイン))。
 - `RENEWABLE_ISSUER_KEYS` と `UNRENEWABLE_ISSUER_KEYS` (省いてよい): `POST /renew` が証明書を更新する以前の発行者の
   鍵と、決して更新しない鍵 ([更新](#更新))。中身は公開鍵で、`GET /issuer-key` が示す。シークレットにしているのは、
   `issuer-keys.yaml` がデプロイなしで変えられるようにするためで、ワークフローは `GET /issuer-key` から読み戻す。
