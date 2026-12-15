@@ -16,8 +16,13 @@ import type { Core } from '../model/core'
 import type { DirectConfig } from './config'
 import { IssuerError, post } from './issuer'
 import { type BrowserKey, keptKey, newKey } from './key'
-import { NAMES, type Store } from './store'
-import { type TokenKeeper } from './tokens'
+import { generationOf, IDENTITY_LOCK, NAMES, stillLoggedIn, type Store } from './store'
+import { type Locking, type TokenKeeper, webLocks } from './tokens'
+
+/** The time now, in Unix seconds. */
+export type Clock = () => number
+
+const nowSeconds: Clock = () => Date.now() / 1000
 
 /** The sshsig namespace of the proof that asks for a certificate. */
 export const REQUEST_NAMESPACE = 'certificate-request@inka-project.org'
@@ -109,6 +114,11 @@ async function certify(
  * Makes a key if the browser has none, asks for its certificate with the
  * login the tokens hold, and keeps it. A key the owner stopped is replaced
  * by a new one, certified in the same login.
+ *
+ * One tab at a time does this (`IDENTITY_LOCK`), so that two logins finishing
+ * at once in two tabs do not keep one tab's key with the other's
+ * certificate: the second finds the first's key and has that certified. A
+ * logout meanwhile makes it keep nothing.
  */
 export async function issue(
   config: DirectConfig,
@@ -116,20 +126,29 @@ export async function issue(
   store: Store,
   tokens: TokenKeeper,
   fetcher: typeof fetch = fetch,
+  locking: Locking = webLocks,
 ): Promise<Held> {
-  let key = (await keptKey(store)) ?? (await newKey(store))
+  const generation = await generationOf(store)
+  // The token first: renewing it takes the lock this holds below.
   const token = await tokens.access()
-  let certificate: string
-  try {
-    certificate = await certify(config, core, key, token, fetcher)
-  } catch (error) {
-    if (!(error instanceof IssuerError && error.code === 'key_stopped')) throw error
-    await store.delete(NAMES.certificate)
-    key = await newKey(store)
-    certificate = await certify(config, core, key, token, fetcher)
-  }
-  await store.put(NAMES.certificate, certificate)
-  return held(core, certificate)
+  return locking(IDENTITY_LOCK, async () => {
+    await stillLoggedIn(store, generation)
+    let key = await keptKey(store)
+    if (key === undefined) key = await newKey(store)
+    let certificate: string
+    try {
+      certificate = await certify(config, core, key, token, fetcher)
+    } catch (error) {
+      if (!(error instanceof IssuerError && error.code === 'key_stopped')) throw error
+      await stillLoggedIn(store, generation)
+      await store.delete(NAMES.certificate)
+      key = await newKey(store)
+      certificate = await certify(config, core, key, token, fetcher)
+    }
+    await stillLoggedIn(store, generation)
+    await store.put(NAMES.certificate, certificate)
+    return held(core, certificate)
+  })
 }
 
 /** What the browser's certificate needs, at `now` (Unix seconds). */
@@ -150,6 +169,11 @@ export function due(summary: Summary, now: number): Due {
  * Renews the certificate when fewer than 7 days of it are left, with the
  * browser's key alone. An expired one past the login's 90 days, or one the
  * issuer will not renew, is dropped: the user logs in again.
+ *
+ * One tab at a time renews (`IDENTITY_LOCK`); a tab that waited finds the
+ * certificate another tab renewed and uses it. Whether what is held is still
+ * valid is asked of `clock` again once the issuer has answered, since the
+ * answer can come after the certificate's end.
  */
 export async function renewIfDue(
   config: DirectConfig,
@@ -157,48 +181,67 @@ export async function renewIfDue(
   store: Store,
   current: Held,
   fetcher: typeof fetch = fetch,
-  now: number = Date.now() / 1000,
+  clock: Clock = nowSeconds,
+  locking: Locking = webLocks,
 ): Promise<Held | undefined> {
-  const need = due(current.summary, now)
-  if (need === 'none') return current
-  const key = await keptKey(store)
-  if (need === 'login' || key === undefined) {
-    await store.delete(NAMES.certificate)
-    return undefined
-  }
-  try {
-    const value = await challenge(config, fetcher)
-    const answer = await post<{ certificate: string }>(
-      config.issuer,
-      '/renew',
-      {
-        certificate: current.certificate,
-        challenge: value,
-        signature: await proof(core, key, RENEWAL_NAMESPACE, value),
-      },
-      fetcher,
-    )
-    await store.put(NAMES.certificate, answer.certificate)
-    return held(core, answer.certificate)
-  } catch (error) {
-    // Refused: past the login's days, or the key was stopped. A
-    // certificate still valid is used to its end; then the user logs in.
-    if (error instanceof IssuerError && error.status >= 400 && error.status < 500) {
-      if (now >= current.summary.valid_before) {
-        await store.delete(NAMES.certificate)
-        return undefined
-      }
-      return current
+  if (due(current.summary, clock()) === 'none') return current
+  const generation = await generationOf(store)
+  return locking(IDENTITY_LOCK, async () => {
+    await stillLoggedIn(store, generation)
+    // Another tab may have renewed it while this one waited.
+    const latest = (await heldCertificate(core, store)) ?? current
+    const need = due(latest.summary, clock())
+    if (need === 'none') return latest
+    const key = await keptKey(store)
+    if (need === 'login' || key === undefined) {
+      await store.delete(NAMES.certificate)
+      return undefined
     }
-    // Unreachable: what is held is used while it is valid.
-    return now < current.summary.valid_before ? current : undefined
-  }
+    let renewed: string
+    try {
+      const value = await challenge(config, fetcher)
+      const answer = await post<{ certificate: string }>(
+        config.issuer,
+        '/renew',
+        {
+          certificate: latest.certificate,
+          challenge: value,
+          signature: await proof(core, key, RENEWAL_NAMESPACE, value),
+        },
+        fetcher,
+      )
+      renewed = answer.certificate
+    } catch {
+      // Refused (past the login's days, or the key was stopped), or the
+      // issuer could not be reached: what is held is used to its end, asked
+      // of the clock now that the answer has come; then the user logs in.
+      if (clock() < latest.summary.valid_before) return latest
+      await stillLoggedIn(store, generation)
+      await store.delete(NAMES.certificate)
+      return undefined
+    }
+    await stillLoggedIn(store, generation)
+    await store.put(NAMES.certificate, renewed)
+    return held(core, renewed)
+  })
 }
+
+/** What logging out did. */
+export interface LogOutResult {
+  /** Why the key could not be stopped, when it was to be and was not; the browser is cleared all the same. */
+  stopFailure?: string
+}
+
+/** The channel a tab tells the others of a logout on. */
+export const LOGOUT_CHANNEL = 'inka-logout'
 
 /**
  * Logs out: deletes the tokens, the key, its certificate and the work not
- * sent. With `stop`, for a device that is not the user's, the key is first
- * stopped at the issuer, so that no certificate is given to it again.
+ * sent, and starts a new generation of the login, so that an operation
+ * another tab started before does not keep what it gets afterwards. With
+ * `stop`, for a device that is not the user's, the key is first stopped at
+ * the issuer, so that no certificate is given to it again; the browser is
+ * cleared even when that fails, and the failure is returned.
  */
 export async function logOut(
   config: DirectConfig,
@@ -207,15 +250,36 @@ export async function logOut(
   stop: boolean,
   current: Held | undefined,
   fetcher: typeof fetch = fetch,
-): Promise<void> {
+  locking: Locking = webLocks,
+  announce: () => void = tellOtherTabs,
+): Promise<LogOutResult> {
+  const result: LogOutResult = {}
   if (stop && current !== undefined) {
-    const token = await tokens.access()
-    await post(
-      config.issuer,
-      '/stop',
-      { login: login(token), key_fingerprint: current.summary.key_fingerprint },
-      fetcher,
-    )
+    try {
+      const token = await tokens.access()
+      await post(
+        config.issuer,
+        '/stop',
+        { login: login(token), key_fingerprint: current.summary.key_fingerprint },
+        fetcher,
+      )
+    } catch (error) {
+      result.stopFailure = error instanceof Error ? error.message : String(error)
+    }
   }
-  await store.clear()
+  await locking(IDENTITY_LOCK, async () => {
+    const next = (await generationOf(store)) + 1
+    await store.clear()
+    await store.put(NAMES.generation, next)
+  })
+  announce()
+  return result
+}
+
+/** Tells the other tabs of this origin that the user logged out. */
+function tellOtherTabs(): void {
+  if (typeof BroadcastChannel === 'undefined') return
+  const channel = new BroadcastChannel(LOGOUT_CHANNEL)
+  channel.postMessage('logged-out')
+  channel.close()
 }

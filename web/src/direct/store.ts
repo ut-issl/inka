@@ -21,7 +21,38 @@ export const NAMES = {
   tokens: 'tokens',
   key: 'key',
   certificate: 'certificate',
+  /**
+   * The login's generation: one more at each logout. An operation that
+   * started before a logout finds another generation when it comes to write,
+   * and writes nothing, so a logout is not undone by a tab still at work.
+   */
+  generation: 'generation',
 } as const
+
+/** The name of the Web Lock every write of the login is made under, in every tab. */
+export const IDENTITY_LOCK = 'inka-identity'
+
+/** A logout came between the start of an operation and its write. */
+export class LoggedOut extends Error {
+  constructor() {
+    super('you logged out meanwhile; log in again')
+    this.name = 'LoggedOut'
+  }
+}
+
+/** The login's generation now. */
+export async function generationOf(store: Store): Promise<number> {
+  return (await store.get<number>(NAMES.generation)) ?? 0
+}
+
+/**
+ * Throws `LoggedOut` when the generation is no longer `generation`. Called
+ * under `IDENTITY_LOCK`, right before a write, which then cannot follow a
+ * logout.
+ */
+export async function stillLoggedIn(store: Store, generation: number): Promise<void> {
+  if ((await generationOf(store)) !== generation) throw new LoggedOut()
+}
 
 /** The prefix of the names of held work (#450), which logging out deletes with the rest. */
 export const HELD_PREFIX = 'held:'
@@ -68,6 +99,12 @@ function within<T>(mode: IDBTransactionMode, act: (objects: IDBObjectStore) => I
         transaction.onerror = () => {
           database.close()
           reject(transaction.error ?? new Error('the browser storage refused'))
+        }
+        // A write can fail as it commits, after its request succeeded: the
+        // transaction is then aborted with no error on the request.
+        transaction.onabort = () => {
+          database.close()
+          reject(transaction.error ?? new Error('the browser storage gave up the write'))
         }
       }),
   )

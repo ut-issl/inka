@@ -4,8 +4,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { render, screen } from '@testing-library/react'
-import { beforeAll, expect, test } from 'vitest'
+import { fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import { type Core, provideCore } from '../model/core'
@@ -54,4 +54,25 @@ test('a user signed in sees who they record as, and the ways out', async () => {
   expect(await screen.findByText(/Recording as ✓ .*<iwata> in the browser/)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Log out' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: /not my device/ })).toBeInTheDocument()
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  window.history.replaceState(null, '', '/')
+})
+
+test('a login that cannot start says why', async () => {
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+    throw new Error('the storage is full')
+  })
+  render(<DirectApp config={CONFIG} store={memoryStore()} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Log in with GitHub' }))
+  expect(await screen.findByText(/The login could not start: the storage is full/)).toBeInTheDocument()
+})
+
+test('a failure where no review app is set up offers no login', async () => {
+  window.history.replaceState(null, '', '/auth/callback?code=c&state=s')
+  render(<DirectApp config={{ ...CONFIG, githubClientId: '' }} store={memoryStore()} />)
+  expect(await screen.findByText(/not started from this tab/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Log in with GitHub' })).not.toBeInTheDocument()
 })

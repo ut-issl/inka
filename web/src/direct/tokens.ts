@@ -10,7 +10,7 @@
  */
 
 import { IssuerError, post } from './issuer'
-import { NAMES, type Store } from './store'
+import { generationOf, IDENTITY_LOCK, NAMES, stillLoggedIn, type Store } from './store'
 
 /** The tokens as they are kept: each with the instant it expires at, in milliseconds. */
 export interface Tokens {
@@ -74,6 +74,7 @@ export class TokenKeeper {
 
   /** Exchanges the code GitHub redirected with, and keeps the tokens. */
   async exchange(code: string, verifier: string): Promise<Tokens> {
+    const generation = await generationOf(this.store)
     const exchanged = await post<Exchanged>(
       this.issuer,
       '/github/web/token',
@@ -81,8 +82,16 @@ export class TokenKeeper {
       this.fetcher,
     )
     const tokens = kept(exchanged, this.clock())
-    await this.store.put(NAMES.tokens, tokens)
+    await this.keep(generation, tokens)
     return tokens
+  }
+
+  /** Keeps `tokens`, unless a logout came since `generation` was read. */
+  private keep(generation: number, tokens: Tokens): Promise<void> {
+    return this.locking(IDENTITY_LOCK, async () => {
+      await stillLoggedIn(this.store, generation)
+      await this.store.put(NAMES.tokens, tokens)
+    })
   }
 
   /**
@@ -91,6 +100,7 @@ export class TokenKeeper {
    * if it has not expired, unless another tab has renewed it already.
    */
   async access(refused?: string): Promise<string> {
+    const generation = await generationOf(this.store)
     const tokens = await this.kept()
     if (tokens === undefined) throw new LoginNeeded('not logged in')
     if (tokens.access !== refused && tokens.accessExpiresAt - RENEW_BEFORE_MS > this.clock()) {
@@ -121,7 +131,7 @@ export class TokenKeeper {
         throw error
       }
       const renewed = kept(exchanged, this.clock())
-      await this.store.put(NAMES.tokens, renewed)
+      await this.keep(generation, renewed)
       return renewed.access
     })
   }

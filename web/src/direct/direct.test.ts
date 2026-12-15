@@ -12,9 +12,9 @@ import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import type { Core } from '../model/core'
 import { directConfig, parseConfig, type DirectConfig } from './config'
 import { due, issue, logOut, renewIfDue, type Summary } from './identity'
-import { finishLogin, openingState } from './login'
+import { finishLogin, openingState, returnToOf } from './login'
 import { authorizeUrl, challengeOf, keepPending, takePending } from './pkce'
-import { memoryStore, NAMES, type Store } from './store'
+import { generationOf, LoggedOut, memoryStore, NAMES, type Store } from './store'
 import { LoginNeeded, TokenKeeper, type Locking } from './tokens'
 
 function repositoryRoot(): string {
@@ -68,6 +68,38 @@ const tokensAnswer = (access: string, refresh: string) => () =>
 /** Runs at once, as a browser without Web Locks does. */
 const noLock: Locking = (_name, act) => act()
 
+/** Runs one act at a time for each name, as Web Locks do across the tabs of an origin. */
+function oneAtATime(): Locking {
+  const tails = new Map<string, Promise<unknown>>()
+  return <T>(name: string, act: () => Promise<T>): Promise<T> => {
+    const run = (tails.get(name) ?? Promise.resolve()).then(act, act)
+    tails.set(
+      name,
+      run.catch(() => undefined),
+    )
+    return run
+  }
+}
+
+/** A promise and the function that settles it. */
+function gate(): { opened: Promise<void>; open: () => void } {
+  let open!: () => void
+  const opened = new Promise<void>((resolve) => {
+    open = resolve
+  })
+  return { opened, open }
+}
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+const freshTokens = () => ({
+  access: 'ghu_1',
+  accessExpiresAt: Date.now() + 3_600_000,
+  refresh: 'ghr_1',
+  refreshExpiresAt: Date.now() + 3_600_000,
+})
+
 /** The key of the seed of 32 bytes `seed`, kept in `store` as the browser keeps one. */
 async function keepKeyOf(store: Store, seed: number): Promise<void> {
   const pkcs8 = new Uint8Array([
@@ -97,6 +129,15 @@ describe('the settings', () => {
     expect(await directConfig(html)).toBeNull()
     const missing = (async () => new Response('', { status: 404 })) as unknown as typeof fetch
     expect(await directConfig(missing)).toBeNull()
+  })
+
+  test('are taken as not there when their body breaks off, so that a page is shown', async () => {
+    const broken = (async () => ({
+      ok: true,
+      headers: new Headers({ 'Content-Type': 'application/json' }),
+      text: () => Promise.reject(new Error('the connection was reset')),
+    })) as unknown as typeof fetch
+    expect(await directConfig(broken)).toBeNull()
   })
 })
 
@@ -296,7 +337,7 @@ describe('the certificate', () => {
       '/renew': () => [200, { certificate: CERTIFICATE }],
     })
     const current = { certificate: 'old', summary: summary(now + day, '2026-12-01') }
-    const renewed = await renewIfDue(CONFIG, core, store, current, fetcher, now)
+    const renewed = await renewIfDue(CONFIG, core, store, current, fetcher, () => now)
     expect(renewed?.certificate).toBe(CERTIFICATE)
     const body = asked[1]?.body as Record<string, unknown>
     expect(asked[1]?.path).toBe('/renew')
@@ -314,9 +355,9 @@ describe('the certificate', () => {
       '/renew': () => [403, { error: 'key_stopped', message: 'stopped' }],
     })
     const current = { certificate: 'old', summary: summary(now + day, '2026-12-01') }
-    expect(await renewIfDue(CONFIG, core, store, current, fetcher, now)).toBe(current)
+    expect(await renewIfDue(CONFIG, core, store, current, fetcher, () => now)).toBe(current)
     const expired = { certificate: 'old', summary: summary(now - 1, '2026-12-01') }
-    expect(await renewIfDue(CONFIG, core, store, expired, fetcher, now)).toBeUndefined()
+    expect(await renewIfDue(CONFIG, core, store, expired, fetcher, () => now)).toBeUndefined()
     expect(await store.get(NAMES.certificate)).toBeUndefined()
   })
 })
@@ -383,5 +424,124 @@ describe('the page as it opens', () => {
     await store.delete(NAMES.certificate)
     await store.put(NAMES.tokens, { access: 'a', accessExpiresAt: 0, refresh: 'r', refreshExpiresAt: 0 })
     expect((await openingState(CONFIG, core, store, tokens, fetcher)).status).toBe('login-again')
+  })
+})
+
+describe('the login across tabs and logouts', () => {
+  test('comes back to the start, not to a callback that was used, with or without its query', () => {
+    expect(returnToOf('/auth/callback')).toBe('/')
+    expect(returnToOf('/auth/callback?code=OLD&state=OLD')).toBe('/')
+    expect(returnToOf('/o/r/tree/main?x=1')).toBe('/o/r/tree/main?x=1')
+  })
+
+  test('two tabs that finish a login at once keep one key, and its certificate', async () => {
+    const store = memoryStore()
+    await store.put(NAMES.tokens, freshTokens())
+    const keys: unknown[] = []
+    const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/challenge') return json(200, { challenge: 'ab'.repeat(32), expires_at: 1 })
+      keys.push((JSON.parse(String(init?.body)) as { public_key: string }).public_key)
+      return json(200, { certificate: CERTIFICATE })
+    }) as typeof fetch
+    const locking = oneAtATime()
+    const tab = () => issue(CONFIG, core, store, new TokenKeeper(store, CONFIG.issuer, fetcher, noLock), fetcher, locking)
+    await Promise.all([tab(), tab()])
+    // The second tab found the first's key: both asked for the same one.
+    expect(keys).toHaveLength(2)
+    expect(keys[0]).toBe(keys[1])
+  })
+
+  test('a logout while another tab exchanges a code keeps none of the tokens it gets', async () => {
+    const store = memoryStore()
+    const asked = gate()
+    const answered = gate()
+    const fetcher = (async () => {
+      asked.open()
+      await answered.opened
+      return json(200, {
+        access_token: 'ghu_late',
+        expires_in: 28_800,
+        refresh_token: 'ghr_late',
+        refresh_token_expires_in: 15_811_200,
+      })
+    }) as typeof fetch
+    const exchanging = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock).exchange('CODE', 'v'.repeat(43))
+    await asked.opened
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    await logOut(CONFIG, store, tokens, false, undefined, fetcher, noLock, () => undefined)
+    answered.open()
+    await expect(exchanging).rejects.toBeInstanceOf(LoggedOut)
+    expect(await store.get(NAMES.tokens)).toBeUndefined()
+  })
+
+  test('a logout while another tab has the key certified keeps no key or certificate', async () => {
+    const store = memoryStore()
+    await store.put(NAMES.tokens, freshTokens())
+    const asked = gate()
+    const answered = gate()
+    const fetcher = (async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/challenge') return json(200, { challenge: 'ab'.repeat(32), expires_at: 1 })
+      asked.open()
+      await answered.opened
+      return json(200, { certificate: CERTIFICATE })
+    }) as typeof fetch
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    const issuing = issue(CONFIG, core, store, tokens, fetcher, noLock)
+    await asked.opened
+    await logOut(CONFIG, store, tokens, false, undefined, fetcher, noLock, () => undefined)
+    answered.open()
+    await expect(issuing).rejects.toBeInstanceOf(LoggedOut)
+    expect(await store.get(NAMES.certificate)).toBeUndefined()
+    expect(await generationOf(store)).toBe(1)
+  })
+
+  test("clears the browser when the key of a device that is not the user's cannot be stopped", async () => {
+    const store = memoryStore()
+    await store.put(NAMES.tokens, freshTokens())
+    await store.put(NAMES.certificate, CERTIFICATE)
+    await store.put('held:o/r/main/iwata', ['a judgement'])
+    const { fetcher } = issuer({ '/stop': () => [503, { error: 'unavailable', message: 'the issuer is down' }] })
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    const held = { certificate: CERTIFICATE, summary: JSON.parse(core.certificateSummary(CERTIFICATE)) as Summary }
+    let told = 0
+    const result = await logOut(CONFIG, store, tokens, true, held, fetcher, noLock, () => {
+      told += 1
+    })
+    expect(result.stopFailure).toMatch(/issuer is down/)
+    for (const name of [NAMES.tokens, NAMES.certificate, 'held:o/r/main/iwata']) {
+      expect(await store.get(name)).toBeUndefined()
+    }
+    expect(told).toBe(1)
+  })
+
+  test('a renewal that fails past the end of the certificate drops it, by the clock after the answer', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    await store.put(NAMES.certificate, 'old')
+    const start = 1_797_292_800
+    let time = start
+    const fetcher = (async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/challenge') return json(200, { challenge: 'ef'.repeat(32), expires_at: 1 })
+      time = start + 2
+      return json(503, { error: 'unavailable', message: 'down' })
+    }) as typeof fetch
+    const current = {
+      certificate: 'old',
+      summary: {
+        reviewer: 'iwata',
+        display_name: 'Iwata',
+        provider: 'github',
+        account: '1001',
+        key_fingerprint: 'SHA256:x',
+        valid_after: 0,
+        valid_before: start + 1,
+        logged_in: '2026-12-01',
+      },
+    }
+    expect(await renewIfDue(CONFIG, core, store, current, fetcher, () => time, noLock)).toBeUndefined()
+    expect(await store.get(NAMES.certificate)).toBeUndefined()
   })
 })

@@ -5,7 +5,7 @@
 
 import type { Core } from '../model/core'
 import type { DirectConfig } from './config'
-import { type Held, heldCertificate, issue, renewIfDue } from './identity'
+import { type Clock, type Held, heldCertificate, issue, renewIfDue } from './identity'
 import { authorizeUrl, CALLBACK_PATH, challengeOf, keepPending, randomText, takePending } from './pkce'
 import type { Store } from './store'
 import type { TokenKeeper } from './tokens'
@@ -30,8 +30,17 @@ export async function beginLogin(
 ): Promise<void> {
   const verifier = randomText()
   const state = randomText(16)
-  keepPending({ verifier, state, returnTo: here === CALLBACK_PATH ? '/' : here }, storage)
+  keepPending({ verifier, state, returnTo: returnToOf(here) }, storage)
   go(authorizeUrl(config, await challengeOf(verifier), state))
+}
+
+/**
+ * Where to come back to after a login started at `here`: `/` from the
+ * callback itself, with or without its query, which a finished or failed
+ * login has already used.
+ */
+export function returnToOf(here: string): string {
+  return new URL(here, 'https://app.invalid').pathname === CALLBACK_PATH ? '/' : here
 }
 
 /** Whether `url` is GitHub's redirect back after a login. */
@@ -79,7 +88,7 @@ export async function openingState(
   store: Store,
   tokens: TokenKeeper,
   fetcher: typeof fetch = fetch,
-  now: number = Date.now() / 1000,
+  clock?: Clock,
 ): Promise<LoginState> {
   if (config.githubClientId === '') return { status: 'unavailable' }
   const current = await heldCertificate(core, store)
@@ -89,7 +98,7 @@ export async function openingState(
       ? { status: 'visitor' }
       : { status: 'login-again', reason: 'the browser holds no certificate' }
   }
-  const renewed = await renewIfDue(config, core, store, current, fetcher, now)
+  const renewed = await renewIfDue(config, core, store, current, fetcher, clock)
   if (renewed === undefined) {
     return { status: 'login-again', reason: 'the certificate has expired' }
   }

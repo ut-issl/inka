@@ -55,5 +55,11 @@ export async function directConfig(fetcher: typeof fetch = fetch): Promise<Direc
   }
   if (!response.ok) return null
   if (!(response.headers.get('Content-Type') ?? '').includes('application/json')) return null
-  return parseConfig(await response.text())
+  try {
+    return parseConfig(await response.text())
+  } catch {
+    // The body broke off: as if there were no settings, and the page is the
+    // one `inka serve` gives, rather than none at all.
+    return null
+  }
 }

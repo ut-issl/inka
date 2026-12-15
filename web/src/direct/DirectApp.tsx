@@ -11,7 +11,7 @@ import { useCallback, useEffect, useState } from 'react'
 
 import { core } from '../model/core'
 import type { DirectConfig } from './config'
-import { logOut } from './identity'
+import { LOGOUT_CHANNEL, logOut } from './identity'
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState } from './login'
 import { browserStore, type Store } from './store'
 import { TokenKeeper } from './tokens'
@@ -22,7 +22,12 @@ interface Props {
   store?: Store
 }
 
-type Shown = LoginState | { status: 'opening' } | { status: 'failed'; message: string }
+type Shown =
+  | LoginState
+  | { status: 'opening' }
+  | { status: 'failed'; message: string }
+  /** Logged out; when the key was to be stopped and could not be, why. */
+  | { status: 'logged-out'; stopFailure?: string | undefined }
 
 export function DirectApp({ config, store: given }: Props) {
   const [store] = useState(() => given ?? browserStore())
@@ -49,15 +54,35 @@ export function DirectApp({ config, store: given }: Props) {
     void open()
   }, [open])
 
+  // A logout in another tab of the origin ends the login in this one too.
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return
+    const channel = new BroadcastChannel(LOGOUT_CHANNEL)
+    channel.onmessage = () => setShown({ status: 'logged-out' })
+    return () => channel.close()
+  }, [])
+
   const logIn = () => {
-    void beginLogin(config)
+    beginLogin(config).catch((error: unknown) => {
+      setShown({
+        status: 'failed',
+        message: `The login could not start: ${error instanceof Error ? error.message : String(error)}`,
+      })
+    })
   }
+
+  /** A login button, offered only when the application has a review app to log in with. */
+  const loginButton = config.githubClientId === '' ? null : (
+    <button type="button" onClick={logIn}>
+      Log in with GitHub
+    </button>
+  )
 
   const leave = async (stop: boolean) => {
     const current = shown.status === 'signed-in' ? shown.held : undefined
     try {
-      await logOut(config, store, tokens, stop, current)
-      setShown({ status: 'visitor' })
+      const { stopFailure } = await logOut(config, store, tokens, stop, current)
+      setShown({ status: 'logged-out', stopFailure })
     } catch (error) {
       setShown({
         status: 'failed',
@@ -75,12 +100,16 @@ export function DirectApp({ config, store: given }: Props) {
           Logging in from the browser is not set up yet. This page is read-only.
         </p>
       )}
-      {shown.status === 'visitor' && (
+      {(shown.status === 'visitor' || shown.status === 'logged-out') && (
         <section aria-label="Login">
+          {shown.status === 'logged-out' && shown.stopFailure !== undefined && (
+            <p className="notice notice--error" role="alert">
+              You are logged out, and this browser holds nothing of the login any more, but the key could not
+              be stopped: {shown.stopFailure}. Stop it from another device with <code>inka auth --stop</code>.
+            </p>
+          )}
           <p className="notice">This page is read-only. Log in with GitHub to record your judgements.</p>
-          <button type="button" onClick={logIn}>
-            Log in with GitHub
-          </button>
+          {loginButton}
         </section>
       )}
       {shown.status === 'login-again' && (
@@ -88,9 +117,7 @@ export function DirectApp({ config, store: given }: Props) {
           <p className="notice" role="alert">
             Your login is over ({shown.reason}). Log in with GitHub again to record.
           </p>
-          <button type="button" onClick={logIn}>
-            Log in with GitHub
-          </button>
+          {loginButton}
         </section>
       )}
       {shown.status === 'signed-in' && (
@@ -112,9 +139,7 @@ export function DirectApp({ config, store: given }: Props) {
       {shown.status === 'failed' && (
         <div className="notice notice--error" role="alert">
           <p>{shown.message}</p>
-          <button type="button" onClick={logIn}>
-            Log in with GitHub
-          </button>
+          {loginButton}
         </div>
       )}
     </main>

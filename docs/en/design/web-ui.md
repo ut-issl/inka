@@ -471,11 +471,14 @@ with GitHub.
   `inka auth`. The key signs raw bytes, and the core builds what it signs and wraps the signature
   (`spec.md`, One core), so its records are those a device's key signs. The certificate is renewed when a page
   opens with fewer than 7 days of it left, while the login is fewer than 90 days old; past that, the user logs in
-  again. A key its owner stopped is replaced by a new one at the next login. Every record the application writes
-  is signed, with the front end `in the browser`.
+  again. A key its owner stopped is replaced by a new one at the next login. One tab at a time makes the key, has
+  it certified and renews the certificate (a Web Lock), so two tabs never keep one's key with the other's
+  certificate. Every record the application writes is signed, with the front end `in the browser`.
 - **Read-only until logged in, and a way out.** A visitor who has not logged in gets a read-only page. Logging out
   deletes the tokens, the key, its certificate and what is held, from the browser; on a device that is not the
-  user's, the key is stopped at the issuer first (`issuer.md`, Stopping a key).
+  user's, the key is stopped at the issuer first (`issuer.md`, Stopping a key). The browser is cleared even when
+  the key cannot be stopped, and the page says so. A logout also ends what other tabs were doing for the login:
+  a token or certificate one of them receives afterwards is not kept, and those tabs show the page logged out.
 - **Read live.** The page reads the repository and branch named in the URL as they are when it is opened, from
   the API, with the user's own token. The content of the argument is sent neither to where the application is
   served from nor to the login function.
