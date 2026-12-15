@@ -18,6 +18,8 @@ export interface Store {
   putAll(values: Record<string, unknown>, remove?: readonly string[]): Promise<void>
   /** Deletes everything and puts `values` in its place, all or none. */
   clearTo(values: Record<string, unknown>): Promise<void>
+  /** The names a value is kept under. */
+  names(): Promise<string[]>
 }
 
 /** The names the application keeps its values under. */
@@ -86,6 +88,7 @@ export function memoryStore(): Store {
       values.clear()
       for (const [name, value] of Object.entries(given)) values.set(name, value)
     },
+    names: async () => [...values.keys()],
   }
 }
 
@@ -154,6 +157,10 @@ export function browserStore(): Store {
         return putEach(objects, values)
       })
     },
+    names: async () =>
+      (await within('readonly', (objects) => objects.getAllKeys())).filter(
+        (name): name is string => typeof name === 'string',
+      ),
   }
 }
 

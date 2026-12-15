@@ -4,7 +4,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
@@ -314,6 +314,33 @@ test('what is held is listed with a way to undo each, and the ones the branch ch
   expect(undone).toEqual(['a'])
 })
 
+test('logging out asks first about work held for another branch, which this page never counted', async () => {
+  const store = memoryStore()
+  const certificate = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
+  await store.put(NAMES.certificate, certificate)
+  await store.put(NAMES.key, { privateKey: null, publicKey: new Uint8Array(32) })
+  // Work held on another branch, from another page or tab.
+  await store.put('held:github.com/owner/repo/tree/feature:iwata', {
+    base: 'tip',
+    items: [{ id: 'a', made: '2026-12-16T00:00:00Z', what: 'decision', target: 'fiat:one', viewHash: null, label: 'accept', appends: {}, files: {}, basis: {} }],
+  })
+  const asked: string[] = []
+  const confirm = window.confirm
+  window.confirm = (message?: string) => {
+    asked.push(message ?? '')
+    return false
+  }
+  try {
+    render(<DirectApp config={CONFIG} store={store} />)
+    ;(await screen.findByRole('button', { name: 'Log out' })).click()
+    await waitFor(() => expect(asked).toHaveLength(1))
+    expect(asked[0]).toMatch(/1 judgement is held in this browser and not sent/)
+    expect(await store.get('held:github.com/owner/repo/tree/feature:iwata')).toBeDefined()
+  } finally {
+    window.confirm = confirm
+  }
+})
+
 test('logging out with work held asks first, and keeps it when the user says no', async () => {
   const store = memoryStore()
   const certificate = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
@@ -328,7 +355,7 @@ test('logging out with work held asks first, and keeps it when the user says no'
   try {
     render(<DirectApp config={CONFIG} store={store} heldCount={1} />)
     ;(await screen.findByRole('button', { name: 'Log out' })).click()
-    await Promise.resolve()
+    await waitFor(() => expect(asked).toHaveLength(1))
     expect(asked[0]).toMatch(/1 judgement is held in this browser and not sent/)
     expect(await store.get(NAMES.certificate)).toBe(certificate)
   } finally {

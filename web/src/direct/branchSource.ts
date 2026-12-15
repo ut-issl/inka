@@ -87,6 +87,8 @@ export class BranchSource implements ProjectSource {
   private last: BranchRead | null = null
   /** How many readings were started; the last one started decides. */
   private turns = 0
+  /** The held judgements the last reading found affected. */
+  private affected: HeldItem[] = []
 
   constructor(
     private readonly opened: Opened,
@@ -115,6 +117,7 @@ export class BranchSource implements ProjectSource {
       const overwritten = await overwriting(branchRead.files, items)
       affected = items.filter((item) => changed.includes(item) || overwritten.includes(item))
     }
+    this.affected = affected
     this.told({ work, affected })
     if (items.length === 0) return branchRead
     const read: HeldRead = {
@@ -191,32 +194,36 @@ export class BranchSource implements ProjectSource {
     request?: DecisionRequest,
   ): Promise<DecisionResponse | null> {
     if (this.recording === null) return { outcome: 'failed', message: 'log in to record' }
+    const recording = this.recording
     const branchRead = 'branchRead' in read ? (read as HeldRead).branchRead : (read as BranchRead)
     const name = this.name(branchRead)
-    // The login this judgement is made under: a logout in another tab before
-    // it is held leaves nothing held.
-    const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
-    const work = await heldIn(this.recording.store, name)
-    if (stateOf(branchRead.tip.commit, work?.items ?? []) !== stateOf(branchRead.tip.commit, itemsOf(read))) {
-      return { outcome: 'changed' }
-    }
-    const key = await this.recording.key()
-    if (key === undefined) return { outcome: 'failed', message: 'the browser holds no key; log in again' }
-    let item: HeldItem
+    const expected = itemsOf(read).map((item) => item.id)
+    // Never throws: what the browser's storage refused is a failed outcome,
+    // so a page, or a session start, can try again once the storage
+    // answers.
     try {
-      item = await itemOf(await this.coreOf(branchRead), key, read.files, writes, request, now())
-    } catch (error) {
-      return { outcome: 'failed', message: error instanceof Error ? error.message : String(error) }
-    }
-    let next: HeldWork
-    try {
-      next = await hold(this.recording.store, guard, name, branchRead.tip.commit, item)
+      // The login this judgement is made under: a logout in another tab
+      // before it is held leaves nothing held.
+      const guard = { generation: await generationOf(recording.store), locking: recording.locking }
+      const work = await heldIn(recording.store, name)
+      if (!sameIds(work?.items ?? [], expected)) return { outcome: 'changed' }
+      const key = await recording.key()
+      if (key === undefined) return { outcome: 'failed', message: 'the browser holds no key; log in again' }
+      const item = await itemOf(await this.coreOf(branchRead), key, read.files, writes, request, now())
+      // Signed outside the lock; held under it only if what is held is
+      // still what the judgement was made on.
+      const next = await hold(recording.store, guard, name, branchRead.tip.commit, item, expected)
+      if (next === null) return { outcome: 'changed' }
+      // The judgements already affected stay so: the new one was made on
+      // the branch as read now.
+      const kept = new Set(next.items.map((held) => held.id))
+      this.affected = this.affected.filter((held) => kept.has(held.id))
+      this.told({ work: next, affected: this.affected })
+      return null
     } catch (error) {
       if (error instanceof LoggedOut) return { outcome: 'failed', message: LOGGED_OUT }
-      throw error
+      return { outcome: 'failed', message: error instanceof Error ? error.message : String(error) }
     }
-    this.told({ work: next, affected: [] })
-    return null
   }
 
   /** Undoes the held item `id`, and every item held after it. */
@@ -247,6 +254,11 @@ export const LOGGED_OUT = 'logged out meanwhile: nothing was held; log in again 
 /** The items put in a reading, none for the branch alone. */
 function itemsOf(read: ProjectRead): readonly HeldItem[] {
   return 'items' in read ? (read as HeldRead).items : []
+}
+
+/** Whether `items` are the items `ids` names, in order. */
+function sameIds(items: readonly HeldItem[], ids: readonly string[]): boolean {
+  return items.length === ids.length && items.every((item, at) => item.id === ids[at])
 }
 
 /** The state of a reading: the commit, and the work held on it. */

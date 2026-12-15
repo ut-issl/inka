@@ -18,7 +18,7 @@ import { projectChanged, readFrom } from '../model/project'
 import { BranchSource, type Checked, type HeldState, type Recording } from './branchSource'
 import type { DirectConfig } from './config'
 import { anonymous, HEADERS, type Opened, openedBy, type Requesting } from './github'
-import type { HeldItem } from './held'
+import { type HeldItem, heldEverywhere } from './held'
 import { type Held, LOGGED_IN, LOGIN_CHANGED, LoginChanged, LOGOUT_CHANNEL, logOut } from './identity'
 import { keptKey } from './key'
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
@@ -178,16 +178,22 @@ export function DirectApp({ config, store: given, heldCount: initialHeld = 0 }: 
 
   const leave = async (stop: boolean) => {
     const current = shown.status === 'signed-in' ? shown.held : undefined
-    // What is held and not sent goes with the logout: said first.
-    if (
-      heldCount > 0 &&
-      !window.confirm(
-        `${heldCount} judgement${heldCount === 1 ? ' is' : 's are'} held in this browser and not sent. ` +
-          'Logging out deletes them. Log out?',
-      )
-    ) {
-      return
+    // What is held and not sent goes with the logout, for every branch and
+    // in every tab: said first. What this page counted is the least there
+    // is; the store says the rest. A store that cannot be counted is asked
+    // about all the same.
+    let count: number | null
+    try {
+      count = Math.max(heldCount, await heldEverywhere(store))
+    } catch {
+      count = null
     }
+    const question =
+      count === null
+        ? 'Work held in this browser and not sent may be lost: logging out deletes it. Log out?'
+        : `${count} judgement${count === 1 ? ' is' : 's are'} held in this browser and not sent. ` +
+          'Logging out deletes them. Log out?'
+    if (count !== 0 && !window.confirm(question)) return
     try {
       const { stopFailure } = await logOut(
         config,

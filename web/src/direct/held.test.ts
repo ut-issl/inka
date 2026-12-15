@@ -19,7 +19,7 @@ import { computePage, decide, forgetProject, readFrom } from '../model/project'
 import { filesUnder, Repository } from '../test/githubRepository'
 import { BranchSource, type HeldState, LOGGED_OUT } from './branchSource'
 import { openedBy } from './github'
-import { heldIn, heldName, withHeld } from './held'
+import { type HeldItem, heldIn, heldName, withHeld } from './held'
 import type { Held, Summary } from './identity'
 import { keptKey } from './key'
 import { generationOf, memoryStore, NAMES, type Store } from './store'
@@ -265,6 +265,81 @@ describe('a judgement held in the browser', () => {
 
     // Assert
     expect(outcome.outcome).toBe('changed')
+  })
+
+  test('is refused as changed when another tab held work between the check and the hold', async () => {
+    // Arrange: the judgement passes the check; another tab holds an item
+    // before this one takes the lock to hold (both signed outside it).
+    const github = repositoryOf('review-loop')
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    const name = heldName('github.com/owner/repo/tree/main', 'iwata')
+    const intruder: HeldItem = { id: 'other-tab', made: '2026-12-16T00:00:00Z', what: 'decision', target: 'x', viewHash: null, label: 'accept', appends: {}, files: {}, basis: {} }
+    let first = true
+    const otherTabFirst: Locking = async (_name, act) => {
+      if (first) {
+        first = false
+        const work = await heldIn(store, name)
+        await store.put(name, { base: work?.base ?? 'tip', items: [...(work?.items ?? []), intruder] })
+      }
+      return act()
+    }
+    await openAsIwata(github, store, otherTabFirst)
+    const shown = await page()
+
+    // Act
+    const outcome = await accept(shown, offered(shown))
+
+    // Assert: changed, and only the other tab's item is held.
+    expect(outcome.outcome).toBe('changed')
+    expect((await heldIn(store, name))?.items.map((item) => item.id)).toEqual(['other-tab'])
+  })
+
+  test('that the browser storage refuses is a failed outcome, and holds once the storage answers', async () => {
+    // Arrange: a store whose writes of held work fail until it is fixed.
+    const github = repositoryOf('review-loop')
+    const store = memoryStore()
+    let broken = true
+    const failing: Store = {
+      ...store,
+      put: (name, value) =>
+        broken && name.startsWith('held:') ? Promise.reject(new Error('the storage is full')) : store.put(name, value),
+    }
+    await openAsIwata(github, failing)
+    const shown = await page()
+    const node = offered(shown)
+
+    // Act
+    const refused = await accept(shown, node)
+    broken = false
+    const again = await page()
+    const kept = await accept(again, offered(again))
+
+    // Assert: an answer, not a rejection, then a judgement held.
+    expect(refused).toEqual({ outcome: 'failed', message: 'the storage is full' })
+    expect(kept.outcome).toBe('recorded')
+  })
+
+  test('keeps the judgements already affected by a branch edit said, when another one is held', async () => {
+    // Arrange: a judgement held, its node edited on the branch, the page read again.
+    const github = repositoryOf('review-loop')
+    const { told } = await openAsIwata(github)
+    const shown = await page()
+    const node = offered(shown)
+    await accept(shown, node)
+    const files = github.filesOf('main')
+    const path = `argument/${node.file.split('/').at(-1) as string}`
+    const text = new TextDecoder().decode(files.get(path))
+    files.set(path, new TextEncoder().encode(text.replace(node.local.description ?? '', `${node.local.description ?? ''} Edited.`)))
+    github.commitFiles('main', files, 'edit')
+    const after = await page()
+    expect((told.at(-1) as HeldState).affected.map((item) => item.target)).toEqual([node.id])
+
+    // Act: another judgement held.
+    await accept(after, offered(after, [node.id]))
+
+    // Assert: the first one is still said to be affected.
+    expect((told.at(-1) as HeldState).affected.map((item) => item.target)).toEqual([node.id])
   })
 })
 

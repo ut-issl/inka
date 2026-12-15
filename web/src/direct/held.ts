@@ -209,10 +209,25 @@ function guarded<T>(store: Store, guard: HeldGuard, write: () => Promise<T>): Pr
   })
 }
 
-/** Keeps `item` after what is held, on `base` when nothing was held yet. */
-export function hold(store: Store, guard: HeldGuard, name: string, base: string, item: HeldItem): Promise<HeldWork> {
+/**
+ * Keeps `item` after what is held, on `base` when nothing was held yet, if
+ * what is held is still `expected`, the items `item` was computed with.
+ * Returns `null`, holding nothing, when another tab held or undid work
+ * meanwhile: the check and the write are one step under the lock, so two
+ * tabs cannot both hold on what they read.
+ */
+export function hold(
+  store: Store,
+  guard: HeldGuard,
+  name: string,
+  base: string,
+  item: HeldItem,
+  expected: readonly string[],
+): Promise<HeldWork | null> {
   return guarded(store, guard, async () => {
     const work = await heldIn(store, name)
+    const now = (work?.items ?? []).map((held) => held.id)
+    if (now.length !== expected.length || now.some((id, at) => id !== expected[at])) return null
     const next: HeldWork = { base: work?.base ?? base, items: [...(work?.items ?? []), item] }
     await store.put(name, next)
     return next
@@ -238,6 +253,19 @@ export function undo(store: Store, guard: HeldGuard, name: string, id: string): 
     await store.put(name, next)
     return next
   })
+}
+
+/**
+ * The number of items held in `store`, for every branch and user: what a
+ * logout deletes, wherever the page that held it is.
+ */
+export async function heldEverywhere(store: Store): Promise<number> {
+  let count = 0
+  for (const name of await store.names()) {
+    if (!name.startsWith(HELD_PREFIX)) continue
+    count += (await store.get<HeldWork>(name))?.items.length ?? 0
+  }
+  return count
 }
 
 /** Forgets what is held for `name`: once it is sent, or given up. */

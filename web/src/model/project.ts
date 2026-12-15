@@ -190,7 +190,14 @@ export function startSession(reviewer: ReviewerSession): Promise<string | null> 
       const said = JSON.parse(answer.started) as { failed: { message: string } | null; more: boolean }
       let writes = answer.writes
       if (writes.size > 0 && source?.record !== undefined) {
-        const kept = await source.record(reviewer, read, writes)
+        let kept: DecisionResponse | null
+        try {
+          kept = await source.record(reviewer, read, writes)
+        } catch (error) {
+          // A source that should answer and throws instead leaves the start
+          // to be made again, not a rejected start remembered.
+          return message(error)
+        }
         if (kept !== null && kept.outcome === 'changed') continue
         if (kept !== null) return describe(kept)
       } else if (writes.size > 0) {

@@ -98,14 +98,15 @@ export function usePage(url: string): PageHandle {
   useEffect(() => {
     if (!ready) return
     window.addEventListener('focus', reload)
-    // So is what the page's own source changed: work held in the browser
-    // undone, or sent (#450).
-    window.addEventListener(PROJECT_CHANGED, reload)
-    return () => {
-      window.removeEventListener('focus', reload)
-      window.removeEventListener(PROJECT_CHANGED, reload)
-    }
+    return () => window.removeEventListener('focus', reload)
   }, [ready, reload])
+  // So is what the page's own source changed — work held in the browser
+  // undone, or sent (#450) — also while the page could not be read: the
+  // work held is still shown, and what was done to it is read then.
+  useEffect(() => {
+    window.addEventListener(PROJECT_CHANGED, reload)
+    return () => window.removeEventListener(PROJECT_CHANGED, reload)
+  }, [reload])
 
   return { state, reload, readFailure: failure.message, startFailure: notStarted, failedReads: failure.count }
 }
