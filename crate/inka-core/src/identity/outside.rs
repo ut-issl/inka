@@ -516,4 +516,28 @@ mod tests {
         // Not under a trusted issuer: refused.
         assert!(super::certificate_summary(&line, &crate::identity::Issuers::none()).is_err());
     }
+
+    #[test]
+    fn the_day_of_the_login_is_read_into_the_summary_and_its_json() {
+        // The page renews by this day: lost, renewal would stop quietly.
+        let key = device_key(13);
+        let grant = Grant {
+            reviewer: "iwata",
+            provider: Provider::GitHub,
+            account: "1001",
+            display_name: "Iwata Satoru",
+            valid_after: 10,
+            valid_before: 20,
+        };
+        let mut builder = grant.builder(key.public_key());
+        builder
+            .extension(crate::identity::LOGGED_IN_EXTENSION, "2026-12-01")
+            .expect("an extension");
+        let certificate = builder.sign(&test_issuer::current()).expect("signs");
+        let line = certificate.to_openssh().expect("a line");
+        let summary = super::certificate_summary(&line, &test_issuer::issuers()).expect("it holds");
+        assert_eq!(summary.logged_in.as_deref(), Some("2026-12-01"));
+        let json = serde_json::to_value(&summary).expect("it serializes");
+        assert_eq!(json["logged_in"], "2026-12-01");
+    }
 }

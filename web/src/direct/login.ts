@@ -20,6 +20,11 @@ export type LoginState =
   | { status: 'signed-in'; held: Held }
   /** The login is over (expired, or GitHub no longer takes it): log in again. */
   | { status: 'login-again'; reason: string }
+  /**
+   * The certificate held is not valid yet by this browser's clock, which is
+   * then behind: nothing is signed until it is. The certificate is kept.
+   */
+  | { status: 'clock-behind'; validAfter: number }
 
 /** Sends the user to GitHub to log in, and back to where they are afterwards. */
 export async function beginLogin(
@@ -102,5 +107,17 @@ export async function openingState(
   if (renewed === undefined) {
     return { status: 'login-again', reason: 'the certificate has expired' }
   }
-  return { status: 'signed-in', held: renewed }
+  return signedInAt(renewed, (clock ?? (() => Date.now() / 1000))())
+}
+
+/**
+ * Signed in with `held` at `now` (Unix seconds), or, when its certificate is
+ * not valid yet, the clock behind: the issuer dates a certificate five minutes
+ * back, so a browser behind it by more cannot use one it was just given.
+ */
+export function signedInAt(held: Held, now: number): LoginState {
+  if (now < held.summary.valid_after) {
+    return { status: 'clock-behind', validAfter: held.summary.valid_after }
+  }
+  return { status: 'signed-in', held }
 }

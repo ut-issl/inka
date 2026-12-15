@@ -479,6 +479,10 @@ with GitHub.
   user's, the key is stopped at the issuer first (`issuer.md`, Stopping a key). The browser is cleared even when
   the key cannot be stopped, and the page says so. A logout also ends what other tabs were doing for the login:
   a token or certificate one of them receives afterwards is not kept, and those tabs show the page logged out.
+  A request to the issuer gives up after 20 seconds, so a logout never waits longer than that on another tab.
+  Wherever the page is not signed in but may still hold something of a login — a login that failed or is over,
+  or no review app set up — it offers to clear the browser, which needs no login. A certificate not valid yet by
+  the browser's clock is kept, and the page says the clock seems behind instead of signing in.
 - **Read live.** The page reads the repository and branch named in the URL as they are when it is opened, from
   the API, with the user's own token. The content of the argument is sent neither to where the application is
   served from nor to the login function.

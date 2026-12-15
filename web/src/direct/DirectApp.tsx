@@ -7,12 +7,12 @@
  * A visitor who has not logged in gets a read-only page.
  */
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { core } from '../model/core'
 import type { DirectConfig } from './config'
 import { LOGOUT_CHANNEL, logOut } from './identity'
-import { beginLogin, finishLogin, isCallback, type LoginState, openingState } from './login'
+import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
 import { browserStore, type Store } from './store'
 import { TokenKeeper } from './tokens'
 
@@ -33,20 +33,29 @@ export function DirectApp({ config, store: given }: Props) {
   const [store] = useState(() => given ?? browserStore())
   const [tokens] = useState(() => new TokenKeeper(store, config.issuer))
   const [shown, setShown] = useState<Shown>({ status: 'opening' })
+  // Advanced by every logout, here or in another tab: an opening begun before
+  // one does not replace what the logout showed.
+  const logouts = useRef(0)
 
   const open = useCallback(async () => {
+    const epoch = logouts.current
+    const current = () => logouts.current === epoch
     try {
       const loaded = await core()
       const url = new URL(window.location.href)
       if (isCallback(url)) {
         const { returnTo, held } = await finishLogin(url, config, loaded, store, tokens)
+        if (!current()) return
         window.history.replaceState(null, '', returnTo)
-        setShown({ status: 'signed-in', held })
+        setShown(signedInAt(held, Date.now() / 1000))
         return
       }
-      setShown(await openingState(config, loaded, store, tokens))
+      const state = await openingState(config, loaded, store, tokens)
+      if (current()) setShown(state)
     } catch (error) {
-      setShown({ status: 'failed', message: error instanceof Error ? error.message : String(error) })
+      if (current()) {
+        setShown({ status: 'failed', message: error instanceof Error ? error.message : String(error) })
+      }
     }
   }, [config, store, tokens])
 
@@ -58,7 +67,10 @@ export function DirectApp({ config, store: given }: Props) {
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
     const channel = new BroadcastChannel(LOGOUT_CHANNEL)
-    channel.onmessage = () => setShown({ status: 'logged-out' })
+    channel.onmessage = () => {
+      logouts.current += 1
+      setShown({ status: 'logged-out' })
+    }
     return () => channel.close()
   }, [])
 
@@ -82,6 +94,7 @@ export function DirectApp({ config, store: given }: Props) {
     const current = shown.status === 'signed-in' ? shown.held : undefined
     try {
       const { stopFailure } = await logOut(config, store, tokens, stop, current)
+      logouts.current += 1
       setShown({ status: 'logged-out', stopFailure })
     } catch (error) {
       setShown({
@@ -91,14 +104,26 @@ export function DirectApp({ config, store: given }: Props) {
     }
   }
 
+  /**
+   * Clears what this browser holds of a login — tokens, key, certificate, work
+   * not sent — without a login or a valid certificate: offered wherever the
+   * page is not signed in but may still hold some of it.
+   */
+  const clearButton = (
+    <button type="button" onClick={() => void leave(false)}>
+      Clear this browser&apos;s login
+    </button>
+  )
+
   return (
     <main className="direct">
       <h1>inka</h1>
       {shown.status === 'opening' && <p className="notice">Opening…</p>}
       {shown.status === 'unavailable' && (
-        <p className="notice">
-          Logging in from the browser is not set up yet. This page is read-only.
-        </p>
+        <section aria-label="Login">
+          <p className="notice">Logging in from the browser is not set up yet. This page is read-only.</p>
+          {clearButton}
+        </section>
       )}
       {(shown.status === 'visitor' || shown.status === 'logged-out') && (
         <section aria-label="Login">
@@ -118,6 +143,17 @@ export function DirectApp({ config, store: given }: Props) {
             Your login is over ({shown.reason}). Log in with GitHub again to record.
           </p>
           {loginButton}
+          {clearButton}
+        </section>
+      )}
+      {shown.status === 'clock-behind' && (
+        <section aria-label="Login">
+          <p className="notice" role="alert">
+            This browser&apos;s clock seems to be behind: the certificate it holds is valid only from{' '}
+            {new Date(shown.validAfter * 1000).toISOString()}. Set the clock right and open the page again; nothing
+            is signed until then.
+          </p>
+          {clearButton}
         </section>
       )}
       {shown.status === 'signed-in' && (
@@ -140,6 +176,7 @@ export function DirectApp({ config, store: given }: Props) {
         <div className="notice notice--error" role="alert">
           <p>{shown.message}</p>
           {loginButton}
+          {clearButton}
         </div>
       )}
     </main>

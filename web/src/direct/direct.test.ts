@@ -6,13 +6,14 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { beforeAll, describe, expect, test } from 'vitest'
+import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import type { Core } from '../model/core'
 import { directConfig, parseConfig, type DirectConfig } from './config'
-import { due, issue, logOut, renewIfDue, type Summary } from './identity'
-import { finishLogin, openingState, returnToOf } from './login'
+import { due, issue, logOut, renewIfDue, type Held, type Summary } from './identity'
+import { ISSUER_TIMEOUT_MS, IssuerError, post } from './issuer'
+import { finishLogin, openingState, returnToOf, signedInAt } from './login'
 import { authorizeUrl, challengeOf, keepPending, takePending } from './pkce'
 import { generationOf, LoggedOut, memoryStore, NAMES, type Store } from './store'
 import { LoginNeeded, TokenKeeper, type Locking } from './tokens'
@@ -497,6 +498,38 @@ describe('the login across tabs and logouts', () => {
     expect(await generationOf(store)).toBe(1)
   })
 
+  test('a logout waits for a stalled issuance only until the issuer request times out', async () => {
+    vi.useFakeTimers()
+    const store = memoryStore()
+    await store.put(NAMES.tokens, freshTokens())
+    const asked = gate()
+    // The issuer hands out a challenge, then never answers the certificate.
+    const fetcher = (async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname
+      if (path === '/challenge') return json(200, { challenge: 'ab'.repeat(32), expires_at: 1 })
+      asked.open()
+      return new Promise<Response>(() => undefined)
+    }) as typeof fetch
+    const locking = oneAtATime()
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    const issuing = issue(CONFIG, core, store, tokens, fetcher, locking)
+    issuing.catch(() => undefined)
+    await asked.opened
+    let loggedOut = false
+    const leaving = logOut(CONFIG, store, tokens, false, undefined, fetcher, locking, () => undefined).then(() => {
+      loggedOut = true
+    })
+    await vi.advanceTimersByTimeAsync(ISSUER_TIMEOUT_MS - 1)
+    expect(loggedOut).toBe(false)
+    await vi.advanceTimersByTimeAsync(2)
+    await leaving
+    expect(loggedOut).toBe(true)
+    await expect(issuing).rejects.toBeInstanceOf(IssuerError)
+    expect(await store.get(NAMES.tokens)).toBeUndefined()
+    expect(await store.get(NAMES.certificate)).toBeUndefined()
+    vi.useRealTimers()
+  })
+
   test("clears the browser when the key of a device that is not the user's cannot be stopped", async () => {
     const store = memoryStore()
     await store.put(NAMES.tokens, freshTokens())
@@ -543,5 +576,54 @@ describe('the login across tabs and logouts', () => {
     }
     expect(await renewIfDue(CONFIG, core, store, current, fetcher, () => time, noLock)).toBeUndefined()
     expect(await store.get(NAMES.certificate)).toBeUndefined()
+  })
+})
+
+describe('a request to the issuer', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  test('gives up after its deadline, waiting for an answer or for its body', async () => {
+    vi.useFakeTimers()
+    const silent = (async () => new Promise<Response>(() => undefined)) as typeof fetch
+    const asking = post('https://issuer.invalid', '/challenge', {}, silent, 1000)
+    const asked = expect(asking).rejects.toMatchObject({ code: 'timeout' })
+    await vi.advanceTimersByTimeAsync(1001)
+    await asked
+    const stalled = (async () =>
+      ({ ok: true, status: 200, json: () => new Promise(() => undefined) }) as unknown as Response) as typeof fetch
+    const reading = post('https://issuer.invalid', '/challenge', {}, stalled, 1000)
+    const read = expect(reading).rejects.toMatchObject({ code: 'timeout' })
+    await vi.advanceTimersByTimeAsync(1001)
+    await read
+  })
+
+  test('answers within the deadline as before', async () => {
+    const quick = (async () => new Response(JSON.stringify({ challenge: 'c' }), { status: 200 })) as typeof fetch
+    expect(await post<{ challenge: string }>('https://issuer.invalid', '/challenge', {}, quick, 1000)).toEqual({
+      challenge: 'c',
+    })
+  })
+})
+
+describe('a certificate not valid yet by the browser', () => {
+  const held = (validAfter: number): Held => ({
+    certificate: 'c',
+    summary: {
+      reviewer: 'iwata',
+      display_name: 'Iwata Satoru',
+      provider: 'github',
+      account: '1001',
+      key_fingerprint: 'SHA256:x',
+      valid_after: validAfter,
+      valid_before: validAfter + 30 * 86_400,
+      logged_in: '2026-12-01',
+    },
+  })
+
+  test('says the clock is behind instead of signing in, and signs in once it holds', () => {
+    expect(signedInAt(held(1000), 999)).toEqual({ status: 'clock-behind', validAfter: 1000 })
+    expect(signedInAt(held(1000), 1000).status).toBe('signed-in')
   })
 })

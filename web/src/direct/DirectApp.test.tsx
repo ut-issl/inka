@@ -76,3 +76,66 @@ test('a failure where no review app is set up offers no login', async () => {
   expect(await screen.findByText(/not started from this tab/)).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Log in with GitHub' })).not.toBeInTheDocument()
 })
+
+test('a login that is over can still be cleared from the browser, without logging in', async () => {
+  const store = memoryStore()
+  await store.put(NAMES.tokens, { access: 'a', accessExpiresAt: 0, refresh: 'r', refreshExpiresAt: 0 })
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/Your login is over/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: "Clear this browser's login" }))
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  expect(await store.get(NAMES.tokens)).toBeUndefined()
+})
+
+test('a failed login and a page with no review app offer to clear the browser too', async () => {
+  window.history.replaceState(null, '', '/auth/callback?code=c&state=s')
+  const store = memoryStore()
+  await store.put(NAMES.tokens, { access: 'a', accessExpiresAt: 0, refresh: 'r', refreshExpiresAt: 0 })
+  const { unmount } = render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/not started from this tab/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: "Clear this browser's login" })).toBeInTheDocument()
+  unmount()
+  window.history.replaceState(null, '', '/')
+  render(<DirectApp config={{ ...CONFIG, githubClientId: '' }} store={store} />)
+  fireEvent.click(await screen.findByRole('button', { name: "Clear this browser's login" }))
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  expect(await store.get(NAMES.tokens)).toBeUndefined()
+})
+
+test('an opening that ends after another tab logged out does not show the old login', async () => {
+  const channels: BroadcastChannel[] = []
+  const Real = globalThis.BroadcastChannel
+  class Recorded extends Real {
+    constructor(name: string) {
+      super(name)
+      channels.push(this)
+    }
+  }
+  vi.stubGlobal('BroadcastChannel', Recorded)
+  const store = memoryStore()
+  const certificate = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
+  await store.put(NAMES.certificate, certificate)
+  await store.put(NAMES.key, { privateKey: null, publicKey: new Uint8Array(32) })
+  // The opening is held at its first read of the store until the logout came.
+  let release!: () => void
+  const blocked = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const get = store.get.bind(store)
+  let first = true
+  store.get = (async (name: string) => {
+    if (first) {
+      first = false
+      await blocked
+    }
+    return get(name)
+  }) as typeof store.get
+  render(<DirectApp config={CONFIG} store={store} />)
+  await vi.waitFor(() => expect(channels.length).toBeGreaterThan(0))
+  channels[0]!.onmessage?.(new MessageEvent('message', { data: 'logged-out' }))
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  release()
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(screen.queryByText(/Recording as ✓/)).not.toBeInTheDocument()
+  vi.unstubAllGlobals()
+})
