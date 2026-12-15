@@ -27,8 +27,8 @@ export class BranchSource implements ProjectSource {
   ) {}
 
   /** The branch as of its tip now. */
-  async read(_signal?: AbortSignal): Promise<BranchRead> {
-    const read = await readBranch(this.opened, await this.core(), this.request, this.last)
+  async read(signal?: AbortSignal): Promise<BranchRead> {
+    const read = await readBranch(this.opened, await this.core(), this.request, this.last, signal)
     this.last = read
     return read
   }

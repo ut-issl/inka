@@ -38,7 +38,13 @@ export type Opened =
 
 /** What the path of the application's URL opens, or `null` for none. */
 export function openedBy(pathname: string): Opened | null {
-  const parts = pathname.split('/').filter((part) => part !== '').map(decodeURIComponent)
+  let parts: string[]
+  try {
+    parts = pathname.split('/').filter((part) => part !== '').map(decodeURIComponent)
+  } catch {
+    // A malformed escape, such as `%zz`, names nothing.
+    return null
+  }
   const [owner, repo, kind, ...rest] = parts
   const name = /^[A-Za-z0-9._-]+$/
   if (owner === undefined || repo === undefined || !name.test(owner) || !name.test(repo)) return null
@@ -104,7 +110,8 @@ const AT_ONCE = 8
  * core computes with.
  *
  * `previous`, the reading before, is handed back when the branch is still
- * at the commit it read: only the branch is asked for then.
+ * at the commit it read: only the branch is asked for then. Once `signal`
+ * is aborted, nothing more is asked of GitHub and the reading rejects.
  *
  * @throws {ReadError} saying what could not be read: a repository or branch
  * that is not there or that this account cannot read, a project directory
@@ -116,13 +123,16 @@ export async function readBranch(
   core: Core,
   request: Requesting,
   previous: BranchRead | null = null,
+  signal?: AbortSignal,
 ): Promise<BranchRead> {
   const api = new Api(opened.owner, opened.repo, request)
+  signal?.throwIfAborted()
   const located = await locate(opened, api)
   // A commit does not change: the tip read last time is handed back.
   if (previous !== null && previous.tip.commit === located.commit && previous.branch.dir === located.branch.dir) {
     return previous
   }
+  signal?.throwIfAborted()
   const tip = await api.tip(located.commit)
   const prefix = located.branch.dir === '' ? '' : `${located.branch.dir}/`
   const inProject = tip.entries
@@ -134,10 +144,17 @@ export async function readBranch(
     const where = located.branch.dir === '' ? 'the root of the repository' : `\`${located.branch.dir}\``
     throw new ReadError(`there is no inka.toml at ${where} on \`${located.branch.branch}\``)
   }
+  signal?.throwIfAborted()
   const manifestBytes = await api.blob(manifest.sha)
-  const wanted = core.wantedFiles(manifestBytes, [...byPath.keys()])
+  let wanted: string[]
+  try {
+    wanted = core.wantedFiles(manifestBytes, [...byPath.keys()])
+  } catch (error) {
+    throw new ReadError(`inka.toml: ${error instanceof Error ? error.message : String(error)}`)
+  }
   const files = new Map<string, Uint8Array>()
   for (let start = 0; start < wanted.length; start += AT_ONCE) {
+    signal?.throwIfAborted()
     const batch = wanted.slice(start, start + AT_ONCE)
     const read = await Promise.all(
       batch.map(async (path) => {
@@ -149,8 +166,23 @@ export async function readBranch(
     for (const [path, bytes] of read) files.set(path, bytes)
   }
   const { branch } = located
-  const project = `github.com/${branch.owner}/${branch.repo}/${branch.branch}${prefix === '' ? '' : `/${branch.dir}`}`
+  const project = projectId(branch)
   return { project, files, state: tip.commit, branch, tip }
+}
+
+/**
+ * What names the project a reading is of, for what the page remembers of
+ * it: a pull request by its number, whichever branch or fork it is from;
+ * a branch by its name, written apart from the directory of the project,
+ * so that the branch `a/b` and the branch `a` with the directory `b` are
+ * two projects. It stays the same from one reading of the source to the
+ * next.
+ */
+export function projectId(branch: Branch): string {
+  const repository = `github.com/${branch.owner}/${branch.repo}`
+  if (branch.pull !== undefined) return `${repository}/pull/${branch.pull}`
+  const dir = branch.dir === '' ? '' : `/${branch.dir}`
+  return `${repository}/tree/${encodeURIComponent(branch.branch)}${dir}`
 }
 
 /** The mode of a symbolic link in a git tree. */

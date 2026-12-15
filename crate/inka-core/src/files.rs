@@ -418,8 +418,13 @@ fn bound(
 /// when it stays inside the project and is in `paths`; an absolute one names
 /// a file on someone's disk and is left out. The listing holds no links: a
 /// tree lists a link as what it is, and the caller leaves it out.
-#[must_use]
-pub fn wanted(manifest: Option<&[u8]>, paths: &[String]) -> Vec<String> {
+///
+/// # Errors
+///
+/// Returns [`SnapshotError`] for a name whose `..` follows a name that is
+/// no directory of the listing: by name it would lead to another file than
+/// the disk of a checkout leads to.
+pub fn wanted(manifest: Option<&[u8]>, paths: &[String]) -> Result<Vec<String>, SnapshotError> {
     let views = format!(
         "{}/{}/",
         crate::records::RECORDS_DIR,
@@ -449,10 +454,17 @@ pub fn wanted(manifest: Option<&[u8]>, paths: &[String]) -> Vec<String> {
         .cloned()
         .collect();
     let listed: std::collections::BTreeSet<&str> = paths.iter().map(String::as_str).collect();
+    // The directories of the listing: every directory a listed file is in.
+    // A link is not listed, so a name a link holds is no directory here.
+    let directories: std::collections::BTreeSet<&str> = paths
+        .iter()
+        .flat_map(|path| path.match_indices('/').map(move |(at, _)| &path[..at]))
+        .collect();
     for file in named_files(manifest) {
         if file.is_absolute() {
             continue;
         }
+        unwound_by_name(&file, &directories)?;
         let Some(resolved) = resolved(&file) else {
             continue;
         };
@@ -463,7 +475,41 @@ pub fn wanted(manifest: Option<&[u8]>, paths: &[String]) -> Vec<String> {
             kept.insert(name);
         }
     }
-    kept.into_iter().collect()
+    Ok(kept.into_iter().collect())
+}
+
+/// Checks that each `..` of `file`, a name the manifest gives relative to
+/// the project, follows a directory of the listing, so that resolving `..`
+/// by name leads where the disk leads. What comes before a `..` and is not
+/// such a directory — a link, which a listing leaves out, or a name that is
+/// not there — is refused, as [`snapshot`] refuses a name that leads on the
+/// disk to another file than by name.
+fn unwound_by_name(
+    file: &Path,
+    directories: &std::collections::BTreeSet<&str>,
+) -> Result<(), SnapshotError> {
+    let mut names: Vec<&str> = Vec::new();
+    for component in file.components() {
+        match component {
+            Component::Normal(name) => names.push(name.to_str().unwrap_or("\u{fffd}")),
+            Component::ParentDir => {
+                if !names.is_empty() && !directories.contains(names.join("/").as_str()) {
+                    return Err(SnapshotError::of(
+                        file,
+                        format!(
+                            "cannot be read by name: `{}` comes before `..` and is no directory of \
+                             the branch, a link or a name that is not there; name the file \
+                             without `..`",
+                            names.join("/")
+                        ),
+                    ));
+                }
+                names.pop();
+            }
+            Component::CurDir | Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    Ok(())
 }
 
 /// Whether every file the manifest of the project names still leads on the

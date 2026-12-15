@@ -1259,7 +1259,77 @@ fn toml_string(text: &str) -> String {
 fn wanted_of(dir: &Path) -> Vec<String> {
     let all = files_of(dir);
     let paths: Vec<String> = all.keys().cloned().collect();
-    files::wanted(all.get("inka.toml").map(Vec::as_slice), &paths)
+    files::wanted(all.get("inka.toml").map(Vec::as_slice), &paths).expect("the names resolve")
+}
+
+/// What a listing of `paths` wants, with the manifest `manifest`.
+fn wanted_from(manifest: &str, paths: &[&str]) -> Result<Vec<String>, files::SnapshotError> {
+    let paths: Vec<String> = paths.iter().map(|path| (*path).to_owned()).collect();
+    files::wanted(Some(manifest.as_bytes()), &paths)
+}
+
+#[test]
+fn a_listing_wants_the_root_policies_and_every_argument_file_below_the_argument() {
+    // Arrange: a policy at the root and one below it, and an argument file
+    // in a directory of the argument.
+    let paths = [
+        "inka.toml",
+        "root.inkapolicy",
+        "nested/inner.inkapolicy",
+        "argument/top.inka",
+        "argument/nested/example.inka",
+        "argument/notes.txt",
+    ];
+
+    // Act
+    let wanted = wanted_from("", &paths).expect("nothing to refuse");
+
+    // Assert: exactly the root policy and the argument files.
+    assert_eq!(
+        wanted,
+        [
+            "argument/nested/example.inka",
+            "argument/top.inka",
+            "inka.toml",
+            "root.inkapolicy",
+        ]
+    );
+}
+
+#[test]
+fn a_listing_refuses_a_parent_after_a_name_that_is_no_directory_of_it() {
+    // Arrange: `alias` is a link, which a listing leaves out, and `missing`
+    // is not there; `argument/..` is a directory of the listing.
+    let paths = [
+        "inka.toml",
+        "values.toml",
+        "argument/a.inka",
+        "nested/deeper/x.txt",
+    ];
+    let dogfood =
+        fs::read_to_string(fixture("dogfood").join("inka.toml")).expect("the manifest reads");
+    let manifest = |name: &str| {
+        dogfood.replace(
+            r#"files = ["values.toml"]"#,
+            &format!(r#"files = ["{name}"]"#),
+        )
+    };
+
+    // Act & Assert
+    for name in [
+        "alias/../values.toml",
+        "missing/../values.toml",
+        "nested/deeper/x.txt/../../values.toml",
+    ] {
+        let error = wanted_from(&manifest(name), &paths).expect_err(name);
+        assert!(
+            error.to_string().contains("name the file without `..`"),
+            "{name}: {error}"
+        );
+    }
+    let wanted =
+        wanted_from(&manifest("argument/../values.toml"), &paths).expect("a directory before `..`");
+    assert!(wanted.contains(&"values.toml".to_owned()));
 }
 
 #[test]

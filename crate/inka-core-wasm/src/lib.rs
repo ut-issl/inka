@@ -490,13 +490,14 @@ pub fn replay_record_v2(text: &str) -> Result<(), JsValue> {
 ///
 /// # Errors
 ///
-/// Throws a `TypeError` when a path is not a string.
+/// Throws a `TypeError` when a path is not a string, and an `Error` saying
+/// why for a name of the manifest whose `..` follows a name that is no
+/// directory of the listing.
 #[wasm_bindgen(js_name = wantedFiles)]
-#[must_use]
 #[expect(
     clippy::needless_pass_by_value,
     reason = "wasm-bindgen takes an optional byte argument as an owned `Option<Vec<u8>>`"
 )]
-pub fn wanted_files(manifest: Option<Vec<u8>>, paths: Vec<String>) -> Vec<String> {
-    files::wanted(manifest.as_deref(), &paths)
+pub fn wanted_files(manifest: Option<Vec<u8>>, paths: Vec<String>) -> Result<Vec<String>, JsError> {
+    files::wanted(manifest.as_deref(), &paths).map_err(|error| JsError::new(&error.to_string()))
 }
