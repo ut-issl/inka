@@ -42,8 +42,8 @@ GOOGLE_CLIENT_ID = "549600884389-c9a7ncrrn2k8h68lt9tfn1dophld2dh8.apps.googleuse
 # directly in a browser logs in with and reads and writes repositories through
 # (docs/en/design/issuer.md, "Login from the browser"). It is public. Left
 # empty, a login from the browser is refused as not set up, and nothing else
-# changes.
-GITHUB_WEB_CLIENT_ID = ""
+# changes. Its callback is https://app.inka-project.org/auth/callback.
+GITHUB_WEB_CLIENT_ID = "Iv23lilMzSr2270RBS6U"
 # The origin the application opened directly is served from: the one origin
 # whose pages may call the issuer, and where GitHub redirects after a login.
 APP_ORIGIN = "https://app.inka-project.org"
