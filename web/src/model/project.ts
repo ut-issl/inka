@@ -29,7 +29,7 @@ import type { Page } from '../generated/Page'
 import type { Preview } from '../generated/Preview'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Session } from '../generated/Session'
-import { core } from './core'
+import { type Core, core } from './core'
 
 /** One reading of the project, as `GET /api/files` answers it. */
 export interface ProjectRead {
@@ -70,6 +70,11 @@ export interface ProjectSource {
   read(signal?: AbortSignal): Promise<ProjectRead>
   /** Who records, asked once. */
   session(): Promise<Session>
+  /**
+   * The core `read` is computed with, when it is not the bundle's: the core
+   * of the version of inka the project names.
+   */
+  coreOf?(read: ProjectRead): Promise<Core>
 }
 
 let source: ProjectSource | null = null
@@ -142,7 +147,7 @@ export function startSession(reviewer: ReviewerSession): Promise<string | null> 
       let answer: { started: string; writes: Map<string, Uint8Array> }
       try {
         read = await readProject()
-        answer = (await core()).start(
+        answer = (await coreFor(read)).start(
           read.files,
           reviewer.approver,
           now(),
@@ -231,7 +236,8 @@ export async function computePage(choice: string | undefined, signal?: AbortSign
   if (who.reviewer !== null) {
     startFailure = await startSession(who.reviewer)
   }
-  const [read, computing] = await Promise.all([readProject(signal), core()])
+  const read = await readProject(signal)
+  const computing = await coreFor(read)
   const reviewer = who.reviewer
   const text = computing.page(
     read.files,
@@ -282,7 +288,7 @@ export async function decide(
   if (read === undefined) return failed('the page on screen was not read from the project')
   let decided: { response: string; writes: Map<string, Uint8Array> }
   try {
-    decided = (await core()).decide(
+    decided = (await coreFor(read)).decide(
       read.files,
       reviewer.approver,
       JSON.stringify(request),
@@ -313,7 +319,7 @@ export async function preview(written: string, shown: object): Promise<Preview> 
   const read = readOf.get(shown)
   if (read === undefined) return failed('the page on screen was not read from the project')
   try {
-    return JSON.parse((await core()).preview(read.files, written)) as Preview
+    return JSON.parse((await coreFor(read)).preview(read.files, written)) as Preview
   } catch (error) {
     return failed(message(error))
   }
@@ -402,6 +408,11 @@ async function write(
         note: 'Part of the write may be in the project. Read it again, and look at what it holds, before deciding anything more.',
       }
     : failed(why)
+}
+
+/** The core `read` is computed with: the source's, or the bundle's. */
+function coreFor(read: ProjectRead): Promise<Core> {
+  return source?.coreOf?.(read) ?? core()
 }
 
 /** Whether `path` is a record file of the store, not a stored view. */

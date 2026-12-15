@@ -15,3 +15,7 @@
 /issuer-keys
   Cache-Control: no-store
   Content-Type: text/plain; charset=utf-8
+
+# The core of a released version, which never changes once a release is made.
+/core/*
+  Cache-Control: public, max-age=31536000, immutable

@@ -13,13 +13,16 @@
  * ({@link checkHistory}). What the check finds is told to the listener the
  * page gives; the page is shown all the same, as `inka serve` shows it.
  *
+ * The page is computed with the core of the version of inka the project
+ * names, as that inka computes it ({@link BranchSource.coreOf}).
+ *
  * Recording from the browser comes with #450: until then the session is
  * one that does not record, and the page is read-only.
  */
 
 import type { Session } from '../generated/Session'
-import type { Core } from '../model/core'
-import type { ProjectSource } from '../model/project'
+import { type Core, coreOfVersion } from '../model/core'
+import type { ProjectRead, ProjectSource } from '../model/project'
 import { type BranchRead, checkHistory, type Opened, readBranch, type Requesting } from './github'
 
 /** What the check of one step found on a tip: the things missing, or why it could not be made. */
@@ -36,6 +39,7 @@ export class BranchSource implements ProjectSource {
     private readonly request: Requesting,
     /** Told what the check of the tip last read found; `null` while it is being made. */
     private readonly checked: (checked: Checked | null) => void = () => {},
+    private readonly ofVersion: (version: string | undefined) => Promise<Core> = coreOfVersion,
   ) {}
 
   /** The branch as of its tip now. */
@@ -64,6 +68,18 @@ export class BranchSource implements ProjectSource {
       )
     }
     return read
+  }
+
+  /**
+   * The core of the version of inka the project names in `[project]
+   * inka-version`, served by version on the application's origin
+   * ({@link coreOfVersion}).
+   */
+  async coreOf(read: ProjectRead): Promise<Core> {
+    const bundled = await this.core()
+    const manifest = read.files.get('inka.toml')
+    const version = manifest === undefined ? undefined : bundled.projectVersion(manifest)
+    return this.ofVersion(version)
   }
 
   /** No one records from the browser yet. */

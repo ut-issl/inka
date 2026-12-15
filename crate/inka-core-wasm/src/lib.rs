@@ -553,3 +553,21 @@ fn committed_of(value: &JsValue) -> Result<files::Committed, JsValue> {
         .collect::<Result<Vec<_>, _>>()?;
     Ok(files::Committed { files, links })
 }
+
+/// The version of inka this core is built from, as in `0.1.2`: the
+/// version a project's `[project] inka-version` names when it is computed
+/// with this core.
+#[wasm_bindgen(js_name = coreVersion)]
+#[must_use]
+pub fn core_version() -> String {
+    env!("CARGO_PKG_VERSION").to_owned()
+}
+
+/// The version of inka the manifest `manifest`, the bytes of `inka.toml`,
+/// names in `[project] inka-version`, read as inka reads it before anything
+/// else of the manifest; none when it names none written as a version.
+#[wasm_bindgen(js_name = projectVersion)]
+#[must_use]
+pub fn project_version(manifest: &[u8]) -> Option<String> {
+    inka_core::manifest::declared_version(std::str::from_utf8(manifest).ok()?)
+}
