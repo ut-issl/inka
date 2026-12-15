@@ -17,12 +17,13 @@ import type { Snapshot } from '../generated/Snapshot'
 import { type Core, provideCore } from '../model/core'
 import { computePage, decide, forgetProject, readFrom } from '../model/project'
 import { filesUnder, Repository } from '../test/githubRepository'
-import { BranchSource, type HeldState } from './branchSource'
+import { BranchSource, type HeldState, LOGGED_OUT } from './branchSource'
 import { openedBy } from './github'
 import { heldIn, heldName, withHeld } from './held'
 import type { Held, Summary } from './identity'
 import { keptKey } from './key'
-import { memoryStore, NAMES, type Store } from './store'
+import { generationOf, memoryStore, NAMES, type Store } from './store'
+import type { Locking } from './tokens'
 
 function repositoryRoot(): string {
   let dir = process.cwd()
@@ -83,7 +84,11 @@ interface Opened {
 }
 
 /** The branch `main` of `github` opened by iwata, logged in, with what is held told to `told`. */
-async function openAsIwata(github: Repository, store: Store = memoryStore()): Promise<Opened> {
+async function openAsIwata(
+  github: Repository,
+  store: Store = memoryStore(),
+  locking: Locking | undefined = undefined,
+): Promise<Opened> {
   if ((await keptKey(store)) === undefined) await keepKeyOf(store, 3)
   const told: HeldState[] = []
   const source = new BranchSource(
@@ -92,7 +97,7 @@ async function openAsIwata(github: Repository, store: Store = memoryStore()): Pr
     github.request,
     () => {},
     () => Promise.resolve(core),
-    { held: iwata(), store, key: () => keptKey(store) },
+    { held: iwata(), store, key: () => keptKey(store), locking },
     (state) => told.push(state),
   )
   readFrom(source)
@@ -260,5 +265,66 @@ describe('a judgement held in the browser', () => {
 
     // Assert
     expect(outcome.outcome).toBe('changed')
+  })
+})
+
+describe('a logout in another tab', () => {
+  /**
+   * Locking in which, the first time the lock of the login is asked for,
+   * another tab logs out first: it clears the store and starts a new
+   * generation of the login under the lock, as `logOut` does.
+   */
+  function loggedOutFirst(store: Store): Locking {
+    let done = false
+    return async (_name, act) => {
+      if (!done) {
+        done = true
+        const next = (await generationOf(store)) + 1
+        await store.clear()
+        await store.put(NAMES.generation, next)
+      }
+      return act()
+    }
+  }
+
+  test('while a judgement is being held leaves nothing held after it', async () => {
+    // Arrange: the judgement starts under the login; another tab logs out before it is held.
+    const github = repositoryOf('review-loop')
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    await openAsIwata(github, store, loggedOutFirst(store))
+    const shown = await page()
+
+    // Act
+    const outcome = await accept(shown, offered(shown))
+
+    // Assert: nothing held, and the page is told it was a logout.
+    expect(outcome).toEqual({ outcome: 'failed', message: LOGGED_OUT })
+    expect(await heldIn(store, heldName('github.com/owner/repo/main', 'iwata'))).toBeUndefined()
+    expect(await keptKey(store)).toBeUndefined()
+  })
+
+  test('while an undo runs does not bring the cleared work back', async () => {
+    // Arrange: two judgements held, then an undo whose lock another tab's logout takes first.
+    const github = repositoryOf('review-loop')
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    await openAsIwata(github, store)
+    let shown = await page()
+    const first = offered(shown)
+    await accept(shown, first)
+    shown = await page()
+    await accept(shown, offered(shown, [first.id]))
+    const name = heldName('github.com/owner/repo/main', 'iwata')
+    const held = (await heldIn(store, name))?.items ?? []
+    expect(held.length).toBeGreaterThanOrEqual(2)
+    const { source } = await openAsIwata(github, store, loggedOutFirst(store))
+    await page()
+
+    // Act
+    await source.undo((held[held.length - 1] as { id: string }).id)
+
+    // Assert: what the logout cleared stays cleared.
+    expect(await heldIn(store, name)).toBeUndefined()
   })
 })

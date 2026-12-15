@@ -23,7 +23,8 @@ import type { DecisionRequest } from '../generated/DecisionRequest'
 import type { Page } from '../generated/Page'
 import type { Core } from '../model/core'
 import type { BrowserKey } from './key'
-import { HELD_PREFIX, type Store } from './store'
+import { HELD_PREFIX, IDENTITY_LOCK, type Store, stillLoggedIn } from './store'
+import { type Locking, webLocks } from './tokens'
 
 /** One decision, or one start of a session, as it is held. */
 export interface HeldItem {
@@ -189,42 +190,67 @@ export async function heldIn(store: Store, name: string): Promise<HeldWork | und
   return work === undefined || work.items.length === 0 ? undefined : work
 }
 
+/**
+ * The login a write of held work belongs to: the generation it started under,
+ * and how to hold the lock of the login. A write runs under that lock and
+ * writes nothing when a logout came since: it throws `LoggedOut`, and the
+ * logout, which clears held work under the same lock, is not undone.
+ */
+export interface HeldGuard {
+  readonly generation: number
+  readonly locking?: Locking | undefined
+}
+
+/** Runs `write` under the lock of the login, if the login is still `guard`'s. */
+function guarded<T>(store: Store, guard: HeldGuard, write: () => Promise<T>): Promise<T> {
+  return (guard.locking ?? webLocks)(IDENTITY_LOCK, async () => {
+    await stillLoggedIn(store, guard.generation)
+    return write()
+  })
+}
+
 /** Keeps `item` after what is held, on `base` when nothing was held yet. */
-export async function hold(store: Store, name: string, base: string, item: HeldItem): Promise<HeldWork> {
-  const work = await heldIn(store, name)
-  const next: HeldWork = { base: work?.base ?? base, items: [...(work?.items ?? []), item] }
-  await store.put(name, next)
-  return next
+export function hold(store: Store, guard: HeldGuard, name: string, base: string, item: HeldItem): Promise<HeldWork> {
+  return guarded(store, guard, async () => {
+    const work = await heldIn(store, name)
+    const next: HeldWork = { base: work?.base ?? base, items: [...(work?.items ?? []), item] }
+    await store.put(name, next)
+    return next
+  })
 }
 
 /**
  * Undoes the item `id` and every item held after it, which may rest on it.
  * Returns what is held then.
  */
-export async function undo(store: Store, name: string, id: string): Promise<HeldWork | undefined> {
-  const work = await heldIn(store, name)
-  if (work === undefined) return undefined
-  const at = work.items.findIndex((item) => item.id === id)
-  if (at < 0) return work
-  const items = work.items.slice(0, at)
-  if (items.length === 0) {
-    await store.delete(name)
-    return undefined
-  }
-  const next: HeldWork = { base: work.base, items }
-  await store.put(name, next)
-  return next
+export function undo(store: Store, guard: HeldGuard, name: string, id: string): Promise<HeldWork | undefined> {
+  return guarded(store, guard, async () => {
+    const work = await heldIn(store, name)
+    if (work === undefined) return undefined
+    const at = work.items.findIndex((item) => item.id === id)
+    if (at < 0) return work
+    const items = work.items.slice(0, at)
+    if (items.length === 0) {
+      await store.delete(name)
+      return undefined
+    }
+    const next: HeldWork = { base: work.base, items }
+    await store.put(name, next)
+    return next
+  })
 }
 
 /** Forgets what is held for `name`: once it is sent, or given up. */
-export async function forget(store: Store, name: string): Promise<void> {
-  await store.delete(name)
+export function forget(store: Store, guard: HeldGuard, name: string): Promise<void> {
+  return guarded(store, guard, () => store.delete(name))
 }
 
 /** Keeps held work on `base` as it is: after the branch moved and the page read it again. */
-export async function rebase(store: Store, name: string, base: string): Promise<void> {
-  const work = await heldIn(store, name)
-  if (work !== undefined && work.base !== base) await store.put(name, { ...work, base })
+export function rebase(store: Store, guard: HeldGuard, name: string, base: string): Promise<void> {
+  return guarded(store, guard, async () => {
+    const work = await heldIn(store, name)
+    if (work !== undefined && work.base !== base) await store.put(name, { ...work, base })
+  })
 }
 
 /** The SHA-256 of `bytes`, in hexadecimal. */

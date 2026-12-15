@@ -46,7 +46,8 @@ import {
 } from './held'
 import type { Held } from './identity'
 import type { BrowserKey } from './key'
-import type { Store } from './store'
+import { generationOf, LoggedOut, type Store } from './store'
+import type { Locking } from './tokens'
 
 /** What the check of one step found on a tip: the things missing, or why it could not be made. */
 export type Checked = { missing: string[] } | { unchecked: string }
@@ -59,6 +60,8 @@ export interface Recording {
   readonly store: Store
   /** The browser's key. */
   readonly key: () => Promise<BrowserKey | undefined>
+  /** How to hold the lock of the login; Web Locks when not given. */
+  readonly locking?: Locking | undefined
 }
 
 /** What is held for the page, as the page shows it. */
@@ -190,6 +193,9 @@ export class BranchSource implements ProjectSource {
     if (this.recording === null) return { outcome: 'failed', message: 'log in to record' }
     const branchRead = 'branchRead' in read ? (read as HeldRead).branchRead : (read as BranchRead)
     const name = this.name(branchRead)
+    // The login this judgement is made under: a logout in another tab before
+    // it is held leaves nothing held.
+    const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
     const work = await heldIn(this.recording.store, name)
     if (stateOf(branchRead.tip.commit, work?.items ?? []) !== stateOf(branchRead.tip.commit, itemsOf(read))) {
       return { outcome: 'changed' }
@@ -202,7 +208,13 @@ export class BranchSource implements ProjectSource {
     } catch (error) {
       return { outcome: 'failed', message: error instanceof Error ? error.message : String(error) }
     }
-    const next = await hold(this.recording.store, name, branchRead.tip.commit, item)
+    let next: HeldWork
+    try {
+      next = await hold(this.recording.store, guard, name, branchRead.tip.commit, item)
+    } catch (error) {
+      if (error instanceof LoggedOut) return { outcome: 'failed', message: LOGGED_OUT }
+      throw error
+    }
     this.told({ work: next, affected: [] })
     return null
   }
@@ -210,7 +222,12 @@ export class BranchSource implements ProjectSource {
   /** Undoes the held item `id`, and every item held after it. */
   async undo(id: string): Promise<void> {
     if (this.recording === null || this.last === null) return
-    await undo(this.recording.store, this.name(this.last), id)
+    const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
+    try {
+      await undo(this.recording.store, guard, this.name(this.last), id)
+    } catch (error) {
+      if (!(error instanceof LoggedOut)) throw error
+    }
   }
 
   /** The name the work for this branch and this user is held under. */
@@ -223,6 +240,9 @@ export class BranchSource implements ProjectSource {
     return this.last
   }
 }
+
+/** Why nothing was held: the user logged out, here or in another tab, meanwhile. */
+export const LOGGED_OUT = 'logged out meanwhile: nothing was held; log in again to record'
 
 /** The items put in a reading, none for the branch alone. */
 function itemsOf(read: ProjectRead): readonly HeldItem[] {
