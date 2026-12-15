@@ -163,6 +163,15 @@ fn values_and_evidence_named_through_a_parent_are_read_as_on_the_disk() {
     // Assert: the same page, and the one the fixture gives as it is, so the
     // values and the evidence were read.
     assert_eq!(json_of(&of_files), json_of(&on_disk));
+    // The snapshot a page is handed has them too, under the names the core
+    // resolves them to.
+    let snapshot =
+        files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("the project reads");
+    assert!(snapshot.contains_key("values.toml"));
+    assert!(snapshot.contains_key("evidence/test-evidence.json"));
+    let of_snapshot = files::page(&snapshot, None, Issuers::shipped(), &QueueChoice::default())
+        .expect("paths inside the project");
+    assert_eq!(json_of(&of_snapshot), json_of(&on_disk));
     let as_it_is = wire::page_chosen(
         &fixture("dogfood"),
         None,
@@ -909,4 +918,338 @@ fn a_start_under_a_certificate_alone_signed_by_the_key_is_what_the_device_writes
     assert_eq!(again.holds, []);
     assert!(!again.more);
     assert_eq!(again.writes, Files::new());
+}
+
+#[test]
+fn the_snapshot_of_a_fixture_gives_the_page_of_the_disk_and_its_state_travels_back() {
+    use inka_core::storage::{ReadState, Storage, WorkingTree};
+
+    for name in FIXTURES {
+        let dir = fixture(name);
+        let tree = WorkingTree::new(&dir);
+        let snapshot = files::snapshot(&tree, &dir).expect("the project reads");
+        assert!(snapshot.contains_key("inka.toml"), "{name}");
+        let of_snapshot = json_of(
+            &files::page(
+                &snapshot,
+                Some(Reviewing::unsigned("e2e")),
+                Issuers::shipped(),
+                &QueueChoice::default(),
+            )
+            .expect("inside"),
+        );
+        let on_disk = json_of(&wire::page_chosen(
+            &dir,
+            Some(Reviewing::unsigned("e2e")),
+            Issuers::shipped(),
+            &QueueChoice::default(),
+        ));
+        assert_eq!(of_snapshot, on_disk, "{name}");
+
+        let state = tree.state();
+        assert!(!state.is_empty(), "{name}");
+        let wire = state.to_wire(&dir);
+        let text = serde_json::to_string(&wire).expect("a state serializes");
+        let back = ReadState::from_wire(
+            &serde_json::from_str(&text).expect("a state deserializes"),
+            &dir,
+        )
+        .expect("a state of the project");
+        assert_eq!(back, state, "{name}");
+    }
+}
+
+#[test]
+fn a_state_that_names_a_path_outside_the_project_or_no_digest_is_refused() {
+    use inka_core::storage::{ReadState, WireState};
+
+    let dir = fixture("aocs");
+    for wire in [
+        r#"{"files":{"../inka.toml":null},"directories":{}}"#,
+        r#"{"files":{"inka.toml":"abc"},"directories":{}}"#,
+        r#"{"files":{},"directories":{"records":[{"name":"../x","kind":"file"}]}}"#,
+        r#"{"files":{},"directories":{"records":[{"name":"x","kind":"socket"}]}}"#,
+    ] {
+        let wire: WireState = serde_json::from_str(wire).expect("the form of a state");
+        assert!(ReadState::from_wire(&wire, &dir).is_err(), "{wire:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_snapshot_hands_over_nothing_a_link_takes_outside_and_enters_a_directory_once() {
+    use std::os::unix::fs::symlink;
+
+    // Arrange: a file outside the project, linked from the argument; a
+    // `.git` file linked likewise; and a directory linked to itself.
+    let dir = copy_of("aocs");
+    let outside = tempfile::tempdir().expect("a temp dir");
+    fs::write(outside.path().join("secret.inka"), "fiat secret {}\n").expect("written");
+    symlink(
+        outside.path().join("secret.inka"),
+        dir.path().join("argument/secret.inka"),
+    )
+    .expect("a link");
+    fs::create_dir_all(dir.path().join(".git")).expect("a .git directory");
+    fs::write(dir.path().join(".git/config.inka"), "fiat config {}\n").expect("written");
+    symlink(
+        dir.path().join(".git/config.inka"),
+        dir.path().join("argument/config.inka"),
+    )
+    .expect("a link");
+    symlink(
+        dir.path().join("argument"),
+        dir.path().join("argument/again"),
+    )
+    .expect("a link");
+
+    // Act
+    let snapshot =
+        files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("the project reads");
+
+    // Assert
+    assert!(!snapshot.contains_key("argument/secret.inka"));
+    assert!(!snapshot.contains_key("argument/config.inka"));
+    assert!(
+        snapshot
+            .keys()
+            .all(|name| !name.starts_with("argument/again/")),
+        "{:?}",
+        snapshot.keys().collect::<Vec<_>>()
+    );
+    assert!(snapshot.keys().any(|name| name.starts_with("argument/")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_of_the_project_that_cannot_be_read_fails_the_snapshot() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = copy_of("aocs");
+    let argument = fs::read_dir(dir.path().join("argument"))
+        .expect("the argument lists")
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .find(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "inka")
+        })
+        .expect("an argument file");
+    fs::set_permissions(&argument, fs::Permissions::from_mode(0o000)).expect("permissions");
+    if fs::read(&argument).is_ok() {
+        // Run as a user every file is readable to: nothing to test.
+        return;
+    }
+
+    let snapshot = files::snapshot(&WorkingTree::new(dir.path()), dir.path());
+
+    fs::set_permissions(&argument, fs::Permissions::from_mode(0o644)).expect("permissions");
+    let failure = snapshot.expect_err("a file that is there and cannot be read");
+    assert!(
+        Path::new(&failure.path)
+            .extension()
+            .is_some_and(|e| e == "inka"),
+        "{failure}"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_name_that_is_not_utf_8_makes_a_state_no_write_is_made_from() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    use inka_core::storage::{ReadState, Storage, WireStateError};
+
+    let dir = copy_of("aocs");
+    fs::write(dir.path().join(OsStr::from_bytes(b"name-\xff.txt")), "").expect("written");
+    let tree = WorkingTree::new(dir.path());
+    files::snapshot(&tree, dir.path()).expect("the project reads");
+
+    let wire = tree.state().to_wire(dir.path());
+    assert!(wire.unrepresentable.is_some(), "{wire:?}");
+    assert!(matches!(
+        ReadState::from_wire(&wire, dir.path()),
+        Err(WireStateError::Unrepresentable(_))
+    ));
+}
+
+#[test]
+fn a_listing_covers_the_creation_of_a_file_and_not_the_replacement_of_one() {
+    use inka_core::storage::{ReadState, WireEntry, WireState};
+
+    let root = Path::new("/project");
+    let mut wire = WireState::default();
+    wire.directories.insert(
+        "records/views".to_owned(),
+        Some(vec![WireEntry {
+            name: "seen.json".to_owned(),
+            kind: "file".to_owned(),
+        }]),
+    );
+    wire.files
+        .insert("records/views/read.json".to_owned(), Some("0".repeat(64)));
+    let state = ReadState::from_wire(&wire, root).expect("a state");
+
+    let views = root.join("records/views");
+    // Listed and absent: made there, which the listing would show.
+    assert!(state.covers(&views.join("new.json")));
+    // Read: its bytes are what the write is conditional on.
+    assert!(state.covers(&views.join("read.json")));
+    // Listed as there, its bytes never read: not covered.
+    assert!(!state.covers(&views.join("seen.json")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_pipe_named_as_an_argument_file_fails_the_snapshot_without_waiting() {
+    let dir = copy_of("aocs");
+    let pipe = dir.path().join("argument/pipe.inka");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&pipe)
+        .status()
+        .expect("mkfifo runs");
+    assert!(made.success());
+
+    let failure = files::snapshot(&WorkingTree::new(dir.path()), dir.path())
+        .expect_err("a pipe that is there is not left out");
+
+    assert!(failure.path.ends_with("pipe.inka"), "{failure}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_directory_a_scan_entered_through_a_link_is_still_scanned_by_another() {
+    use std::os::unix::fs::symlink;
+
+    let dir = copy_of("review-loop");
+    let plain = files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("reads");
+    symlink(
+        dir.path().join("records"),
+        dir.path().join("argument/archive"),
+    )
+    .expect("a link");
+
+    let linked = files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("reads");
+
+    let records = |files: &Files| {
+        files
+            .keys()
+            .filter(|name| name.starts_with("records/"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_ne!(records(&plain), Vec::<String>::new());
+    assert_eq!(records(&linked), records(&plain));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_named_file_a_link_takes_elsewhere_before_dot_dot_fails_the_snapshot() {
+    use std::os::unix::fs::symlink;
+
+    let dir = copy_of("aocs");
+    fs::create_dir_all(dir.path().join("nested/deeper")).expect("made");
+    fs::write(dir.path().join("nested/values.toml"), "other = \"x\"\n").expect("written");
+    symlink(dir.path().join("nested/deeper"), dir.path().join("alias")).expect("a link");
+    let manifest = fs::read_to_string(dir.path().join("inka.toml")).expect("read");
+    fs::write(
+        dir.path().join("inka.toml"),
+        manifest.replace(
+            "files = [\"values.toml\"]",
+            "files = [\"alias/../values.toml\"]",
+        ),
+    )
+    .expect("written");
+
+    let failure = files::snapshot(&WorkingTree::new(dir.path()), dir.path())
+        .expect_err("the page would read another file than the core");
+
+    assert!(failure.path.ends_with("alias/../values.toml"), "{failure}");
+
+    // Through a plain directory, `..` leads where it does by name.
+    fs::write(
+        dir.path().join("inka.toml"),
+        manifest.replace(
+            "files = [\"values.toml\"]",
+            "files = [\"argument/../values.toml\"]",
+        ),
+    )
+    .expect("written");
+    let snapshot = files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("reads");
+    assert!(snapshot.contains_key("values.toml"));
+}
+
+#[test]
+fn a_named_file_inside_the_project_by_an_absolute_path_fails_the_snapshot() {
+    let dir = copy_of("aocs");
+    let manifest = fs::read_to_string(dir.path().join("inka.toml")).expect("read");
+    let absolute = dir.path().join("values.toml");
+    fs::write(
+        dir.path().join("inka.toml"),
+        manifest.replace(
+            "files = [\"values.toml\"]",
+            &format!("files = [{}]", toml_string(&absolute.display().to_string())),
+        ),
+    )
+    .expect("written");
+
+    let failure = files::snapshot(&WorkingTree::new(dir.path()), dir.path())
+        .expect_err("the page cannot name a file by an absolute path");
+
+    assert!(
+        failure.message.contains("relative to the project"),
+        "{failure}"
+    );
+
+    // One outside the project is left out, as before.
+    let outside = tempfile::tempdir().expect("a directory");
+    fs::write(outside.path().join("values.toml"), "x = \"1\"\n").expect("written");
+    fs::write(
+        dir.path().join("inka.toml"),
+        manifest.replace(
+            "files = [\"values.toml\"]",
+            &format!(
+                "files = [{}]",
+                toml_string(&outside.path().join("values.toml").display().to_string())
+            ),
+        ),
+    )
+    .expect("written");
+    let snapshot = files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("reads");
+    assert!(!snapshot.keys().any(|name| name.ends_with("values.toml")));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_name_a_link_takes_elsewhere_after_the_snapshot_is_no_longer_bound() {
+    use std::os::unix::fs::symlink;
+
+    let dir = copy_of("aocs");
+    fs::create_dir_all(dir.path().join("nested/deeper")).expect("made");
+    fs::write(dir.path().join("nested/values.toml"), "other = \"x\"\n").expect("written");
+    fs::create_dir(dir.path().join("alias")).expect("made");
+    let manifest = fs::read_to_string(dir.path().join("inka.toml")).expect("read");
+    fs::write(
+        dir.path().join("inka.toml"),
+        manifest.replace(
+            "files = [\"values.toml\"]",
+            "files = [\"alias/../values.toml\"]",
+        ),
+    )
+    .expect("written");
+    files::snapshot(&WorkingTree::new(dir.path()), dir.path()).expect("reads");
+    assert!(files::names_still_bound(dir.path()).is_ok());
+
+    // The directory becomes a link to a deeper one: `..` now leads to
+    // another values file on the disk than the page read.
+    fs::remove_dir(dir.path().join("alias")).expect("removed");
+    symlink(dir.path().join("nested/deeper"), dir.path().join("alias")).expect("a link");
+
+    assert!(files::names_still_bound(dir.path()).is_err());
+}
+
+/// `text` as a TOML basic string.
+fn toml_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }

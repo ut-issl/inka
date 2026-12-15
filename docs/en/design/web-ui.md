@@ -38,7 +38,56 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
 - The `inka serve` server reads and writes the working tree and signs with the key on the device, and nothing
   else: it computes no page and decides nothing about what may be recorded. A write request from the page
   carries the state of the files the page computed from, and the server checks that this state is unchanged
-  and writes, atomically; it compares bytes and computes no hash of a view (`spec.md`, Front ends).
+  and writes, atomically; to decide that, it compares bytes and computes no hash of a view (`spec.md`,
+  Front ends). Apart from deciding, the write route validates what it is sent: a stored view is held to the
+  hash its file name is, which the server computes from the view's content.
+  Its routes for a page that computes:
+  - `GET /api/files`: the files the core reads — `inka.toml`, the policy files beside it, the `*.inka` files
+    under `argument/`, the values and evidence files the manifest names, and the records and stored views —
+    in one snapshot, with the state of that reading: the digest of every file read and the entries of every
+    directory listed. What a link takes outside the project or into `.git` is left out, a directory is
+    entered once however many links lead to it, a name the manifest gives through `..` is read where it
+    leads inside the project, and a file that is there and cannot be read, or is not a regular file, fails
+    the snapshot rather than leaving it short. A name the manifest gives fails the snapshot too when the page
+    could not read the file the core reads by it: an absolute path to a file inside the project, which is to
+    be named relative to the project instead; and a name with `..` after a link, which the disk resolves
+    after the link and the page by name, so that the two lead to different files — name that file without
+    `..`. A write checks the names again, and is answered as a change when one no longer leads where it did.
+    A reading that cannot be told to the page whole, such as a name that is not UTF-8, is marked so, and no
+    write is made from it.
+  - `GET /api/files/<path>`: one file inside the project, such as the image of a figure, and with
+    `?sha256=<digest>` only while its bytes have that digest. Nothing outside the project's directory, once
+    links are followed, and nothing in `.git` is served. A PNG, JPEG, GIF or WebP image, by its bytes, is
+    answered to be shown, under a policy that lets it load and run nothing (`default-src 'none'; sandbox`);
+    any other file is answered as a download, never as a page, a script or an SVG.
+  - `POST /api/sign`, on a server that signs: the records the page wrote for the session, signed with the key
+    on the device. A record is held to its form, not decided on: it is the session reviewer's, made in
+    `inka serve`, stamped within five minutes of the server's clock, and unsigned or addressed to this key —
+    written with its `key_id` and `cert` and `-` for `sig`, as the core in the page writes it for a session
+    that signs.
+  - `POST /api/write`, on a recording server: what a decision wrote, with the state of the snapshot it was
+    computed from, written in one step if that state still holds and with nothing written otherwise. Only
+    what a decision writes is written:
+    - records of the session appended to the reviewer's file — signed with the device's key on a server that
+      signs — sent as the lines appended, not as the file, so that a write stays small however long the
+      file grows; a last record with no line ending gets one before them;
+    - stored views, whole, each held to the hash its name is, as the core stores them; one that is there and
+      is that view is kept as it is, and one that is there and is not is replaced only when the snapshot
+      read its bytes;
+    - an argument file with one defeater written into it and nothing else changed: the server holds the new
+      text to the old one with the defeater written in as the core writes it — a `fiat` block added after
+      one block, and its id added to that block's `defeaters:` — and decides nothing about the argument. The
+      reviewer's hold on the new defeater, `raised in review`, is in the same write, as a raise writes the
+      two in one step; a defeater sent without it is refused.
+
+    Every file is written where its path leads inside the project, through no link and into no `.git`. A
+    file is read without waiting on it: a pipe in the place of a file is refused, and one the snapshot read
+    as a file has changed. A file the snapshot read that is gone, or is no longer a file, makes the write a
+    change, which the page reads the project again for; and a record file the snapshot saw only as missing
+    is appended to only while it is still missing.
+
+  The routes that write sit behind the same checks as a decision: the server's own name, its own page, its
+  session token.
 - The data the core hands the TypeScript code has one definition, in Rust. The TypeScript types are generated
   from it; the bundle holds no hand-written copy that could drift.
 - Nothing keeps state of its own about the argument. Every page is derived from the project's files as they are

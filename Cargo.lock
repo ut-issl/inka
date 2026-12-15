@@ -1194,6 +1194,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha2",
  "ssh-key",
  "tempfile",
  "termtree 1.0.0",

@@ -113,7 +113,7 @@ describe('App', () => {
     ]
     let answerSession: () => void = () => {}
     const session = new Promise<Response>((settle) => {
-      answerSession = () => settle(Response.json({ reviewer: { approver: 'iwata', display_name: null, token: 't' } }))
+      answerSession = () => settle(Response.json({ reviewer: { approver: 'iwata', display_name: null, token: 't', certificate: null } }))
     })
     vi.stubGlobal(
       'fetch',

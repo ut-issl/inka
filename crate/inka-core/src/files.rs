@@ -25,7 +25,7 @@ use crate::queue::QueueChoice;
 use crate::record::Timestamp;
 use crate::record::v2::Frontend;
 use crate::review::{self, StartStep};
-use crate::storage::InMemory;
+use crate::storage::{EntryKind, InMemory, ReadText};
 use crate::wire::{self, DecisionRequest, DecisionResponse, Page, Preview, PreviewRequest};
 
 /// The directory the files are placed under in the storage. It is never
@@ -252,6 +252,363 @@ fn written_since(
         .filter(|(path, content)| before.get(path) != Some(content))
         .filter_map(|(path, content)| Some((relative(&path)?, content)))
         .collect()
+}
+
+/// The files of the project at `project_dir` the core reads to present it
+/// and decide on it, read through `reader`: what a page that computes is
+/// handed. A storage that notes what is read through it — a working tree —
+/// holds, after this, the state a write of what the page computed is
+/// conditional on.
+///
+/// They are the files `inka.toml` names, and those in the places the layout
+/// of a project fixes:
+///
+/// - `inka.toml`, and every `*.inkapolicy` directly in the project's
+///   directory, which is listed;
+/// - every `*.inka` under `argument/`;
+/// - the values files and the evidence files the manifest names, when they
+///   are inside the project;
+/// - every `*.jsonl` directly in the store of records and every `*.json` in
+///   its `views/`.
+///
+/// What is not there is left out: the page then says what is missing, as
+/// it does for the project on the disk. What is there and cannot be read
+/// fails the snapshot ([`SnapshotError`]), so that a page never computes
+/// from part of the project as if it were the whole. No other file of the
+/// project is handed over.
+///
+/// What is handed over is inside the project on the disk: a file or a
+/// directory that a link takes outside the project's directory, or into a
+/// `.git` directory, is left out as if it were not there; a directory is
+/// entered once, however many links lead to it; and a file that is there
+/// but is not a regular one — a pipe, a device — is not opened, and fails
+/// the snapshot. A name the manifest gives through `..` is read where it
+/// leads inside the project, under the name it resolves to.
+///
+/// # Errors
+///
+/// Returns [`SnapshotError`] for a file or a directory that is there and
+/// cannot be read.
+pub fn snapshot(reader: &dyn ReadText, project_dir: &Path) -> Result<Files, SnapshotError> {
+    let bounds = Bounds::of(project_dir)?;
+    let mut files = Files::new();
+    let manifest_path = project_dir.join("inka.toml");
+    // The manifest is read once: what it names is what the page gets with it.
+    let manifest = take(reader, &bounds, project_dir, &manifest_path, &mut files)?;
+    for entry in listed(reader, project_dir)? {
+        // A name that is there and is no regular file — a pipe — is taken
+        // too, and fails the snapshot; one that leads nowhere is left out.
+        if matches!(entry.kind, EntryKind::File | EntryKind::Other)
+            && entry
+                .path
+                .extension()
+                .is_some_and(|extension| extension == "inkapolicy")
+        {
+            take(reader, &bounds, project_dir, &entry.path, &mut files)?;
+        }
+    }
+    // Each scan keeps its own directories entered: one scan entering a
+    // directory looking for one kind of file says nothing of another's.
+    let walk = |dir: &Path, extension: &str, deep: bool, files: &mut Files| {
+        walk(
+            reader,
+            &bounds,
+            project_dir,
+            dir,
+            extension,
+            deep,
+            &mut std::collections::HashSet::new(),
+            files,
+        )
+    };
+    walk(&project_dir.join("argument"), "inka", true, &mut files)?;
+    let store = crate::records::store_dir(project_dir, crate::manifest::Format::V2);
+    walk(&store, "jsonl", false, &mut files)?;
+    walk(
+        &store.join(crate::records::VIEWS_DIR),
+        "json",
+        false,
+        &mut files,
+    )?;
+    for file in named_files(manifest.as_deref()) {
+        if let Some(by_name) = bound(&bounds, project_dir, &file)? {
+            take(reader, &bounds, project_dir, &by_name, &mut files)?;
+        }
+    }
+    Ok(files)
+}
+
+/// The values and evidence files the manifest `bytes` names, as written in
+/// it; none when it does not read.
+fn named_files(bytes: Option<&[u8]>) -> Vec<PathBuf> {
+    bytes
+        .and_then(|bytes| std::str::from_utf8(bytes).ok())
+        .and_then(|text| crate::manifest::parse_manifest(text).ok())
+        .map(|manifest| {
+            let evidence = manifest.evidence.map(|section| section.files);
+            manifest
+                .values
+                .files
+                .into_iter()
+                .chain(evidence.into_iter().flatten())
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default()
+}
+
+/// The path a page reads the file the manifest names as `file` at, when it
+/// reads it at all: `None` for a name that leads outside the project.
+///
+/// # Errors
+///
+/// A name the page would read another file by than the core does on the
+/// disk fails: an absolute path to a file inside the project, which the
+/// page cannot name; and a name whose `..` follows a link, which the disk
+/// resolves after the link and the page by name.
+fn bound(
+    bounds: &Bounds,
+    project_dir: &Path,
+    file: &Path,
+) -> Result<Option<PathBuf>, SnapshotError> {
+    let written = file;
+    if written.is_absolute() {
+        if let Placed::Inside(_) = bounds.place(written)? {
+            return Err(SnapshotError::of(
+                written,
+                "is named by an absolute path, which a page cannot read the project's files by; \
+                 name the file relative to the project",
+            ));
+        }
+        return Ok(None);
+    }
+    let Some(resolved) = resolved(written) else {
+        return Ok(None);
+    };
+    // The page resolves `..` by name; the disk resolves it after the links
+    // before it. A name that leads to another file on the disk than by name
+    // would hand the page a file the core does not read.
+    let by_name = project_dir.join(&resolved);
+    if let Placed::Inside(named) = bounds.place(&by_name)? {
+        let same = matches!(
+            bounds.place(&project_dir.join(file))?,
+            Placed::Inside(on_disk) if on_disk == named
+        );
+        if !same {
+            return Err(SnapshotError::of(
+                &project_dir.join(file),
+                format!(
+                    "does not lead on the disk to the file a page reads it as, {}: a link comes \
+                     before `..`; name the file without `..`",
+                    resolved.display()
+                ),
+            ));
+        }
+    }
+    Ok(Some(by_name))
+}
+
+/// Whether every file the manifest of the project names still leads on the
+/// disk where a page reads it: what a snapshot checked when the page read
+/// the project, checked again before a write made on that reading. The
+/// read state holds the bytes of each file, not the way a name with `..`
+/// leads to it; a link changed since could make the core read another file
+/// than the one the page computed with.
+///
+/// # Errors
+///
+/// Returns [`SnapshotError`] for a name that no longer leads where a page
+/// reads it, or a manifest or file that cannot be inspected.
+pub fn names_still_bound(project_dir: &Path) -> Result<(), SnapshotError> {
+    let bounds = Bounds::of(project_dir)?;
+    let manifest = crate::storage::read_regular(&project_dir.join("inka.toml"), true).ok();
+    for file in named_files(manifest.as_deref()) {
+        bound(&bounds, project_dir, &file)?;
+    }
+    Ok(())
+}
+
+/// Why a snapshot of the project could not be taken.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{path} cannot be read: {message}")]
+pub struct SnapshotError {
+    /// The file or directory, as the project's directory joined with it.
+    pub path: String,
+    /// What reading it said.
+    pub message: String,
+}
+
+impl SnapshotError {
+    fn of(path: &Path, message: impl std::fmt::Display) -> Self {
+        Self {
+            path: path.display().to_string(),
+            message: message.to_string(),
+        }
+    }
+}
+
+/// The project's directory as the disk resolves it, which everything a
+/// snapshot hands over must lie under.
+struct Bounds {
+    root: PathBuf,
+}
+
+/// Where a path of a snapshot leads on the disk.
+enum Placed {
+    /// Inside the project, at this real path.
+    Inside(PathBuf),
+    /// Not there, or not inside the project: left out.
+    Out,
+}
+
+impl Bounds {
+    fn of(project_dir: &Path) -> Result<Self, SnapshotError> {
+        let root = std::fs::canonicalize(project_dir)
+            .map_err(|failure| SnapshotError::of(project_dir, failure))?;
+        Ok(Self { root })
+    }
+
+    /// Where `path` leads: inside the project, once links are followed, and
+    /// in no `.git` directory; or out.
+    fn place(&self, path: &Path) -> Result<Placed, SnapshotError> {
+        let real = match std::fs::canonicalize(path) {
+            Ok(real) => real,
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(Placed::Out);
+            }
+            Err(failure) => return Err(SnapshotError::of(path, failure)),
+        };
+        let inside = real.strip_prefix(&self.root).is_ok_and(|below| {
+            below.components().all(|component| match component {
+                Component::Normal(name) => !name.eq_ignore_ascii_case(".git"),
+                _ => false,
+            })
+        });
+        Ok(if inside {
+            Placed::Inside(real)
+        } else {
+            Placed::Out
+        })
+    }
+}
+
+/// Reads the file at `path` into `files` under its name, when it is there
+/// and inside the project; its bytes, or `None` when it is left out.
+fn take(
+    reader: &dyn ReadText,
+    bounds: &Bounds,
+    project_dir: &Path,
+    path: &Path,
+    files: &mut Files,
+) -> Result<Option<Vec<u8>>, SnapshotError> {
+    let Some(name) = named(project_dir, path) else {
+        return Ok(None);
+    };
+    let Placed::Inside(real) = bounds.place(path)? else {
+        return Ok(None);
+    };
+    let metadata = std::fs::metadata(&real).map_err(|failure| SnapshotError::of(path, failure))?;
+    if !metadata.is_file() {
+        return Err(SnapshotError::of(path, "not a regular file"));
+    }
+    match reader.read(path) {
+        Ok(content) => {
+            files.insert(name, content.clone());
+            Ok(Some(content))
+        }
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(failure) => Err(SnapshotError::of(path, failure)),
+    }
+}
+
+/// The entries of `dir`; none when it is not there.
+fn listed(reader: &dyn ReadText, dir: &Path) -> Result<Vec<crate::storage::Entry>, SnapshotError> {
+    match reader.list(dir) {
+        Ok(entries) => Ok(entries),
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(failure) => Err(SnapshotError::of(dir, failure)),
+    }
+}
+
+/// Reads every file named `*.<extension>` in `dir`, and under it when
+/// `deep`, into `files`. A directory is entered once, by the real path it
+/// leads to, and only inside the project.
+#[allow(clippy::too_many_arguments)]
+fn walk(
+    reader: &dyn ReadText,
+    bounds: &Bounds,
+    project_dir: &Path,
+    dir: &Path,
+    extension: &str,
+    deep: bool,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    files: &mut Files,
+) -> Result<(), SnapshotError> {
+    let Placed::Inside(real) = bounds.place(dir)? else {
+        return Ok(());
+    };
+    if !visited.insert(real) {
+        return Ok(());
+    }
+    let mut entries = listed(reader, dir)?;
+    entries.sort();
+    for entry in entries {
+        match entry.kind {
+            // A name that is there and is no regular file is taken, and
+            // fails the snapshot; one that leads nowhere is left out.
+            EntryKind::File | EntryKind::Other
+                if entry
+                    .path
+                    .extension()
+                    .is_some_and(|found| found == extension) =>
+            {
+                take(reader, bounds, project_dir, &entry.path, files)?;
+            }
+            EntryKind::Directory if deep => walk(
+                reader,
+                bounds,
+                project_dir,
+                &entry.path,
+                extension,
+                deep,
+                visited,
+                files,
+            )?,
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// `path`, relative to the project, with `.` and `..` resolved by name;
+/// `None` when it is absolute or `..` leads above the project.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let mut names: Vec<&std::ffi::OsStr> = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(name) => names.push(name),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                names.pop()?;
+            }
+            Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    (!names.is_empty()).then(|| names.iter().collect())
+}
+
+/// The path of `path` relative to `project_dir`, written with `/`, when it
+/// names a file inside the project by plain names.
+fn named(project_dir: &Path, path: &Path) -> Option<String> {
+    let below = path.strip_prefix(project_dir).ok()?;
+    let names: Option<Vec<&str>> = below
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .collect();
+    let names = names?;
+    (!names.is_empty()).then(|| names.join("/"))
 }
 
 /// An [`InMemory`] storage holding `files` under [`ROOT`].
