@@ -90,7 +90,38 @@ describe('the core of the version a project names', () => {
   test('is not asked for when what is named is not a version', async () => {
     const fetcher = origin(null)
     await expect(coreOfVersion('../../evil', fetcher, loader().importer)).rejects.toThrow(/is not a version/)
+    await expect(coreOfVersion('0.1.2-a/../../x', fetcher, loader().importer)).rejects.toThrow(/is not a version/)
+    await expect(coreOfVersion('01.2.3', fetcher, loader().importer)).rejects.toThrow(/is not a version/)
     expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  test('is asked for under a pre-release tag with hyphens, as the manifest accepts it', async () => {
+    const { importer, asked } = loader()
+    await coreOfVersion('1.2.3-rc-1', origin('1.2.3-rc-1'), importer)
+    expect(asked).toEqual(['/core/1.2.3-rc-1/inka_core_wasm.js'])
+  })
+
+  test('is imported again under a fresh URL after its glue failed to import', async () => {
+    // Arrange: the first import fails, as a load the page's module map keeps
+    // as failed would.
+    const asked: string[] = []
+    let fail = true
+    const importer: Importing = (url) => {
+      asked.push(url)
+      if (fail) {
+        fail = false
+        return Promise.reject(new TypeError('Failed to fetch dynamically imported module'))
+      }
+      return Promise.resolve({ default: () => Promise.resolve(), url } as never)
+    }
+
+    // Act
+    await expect(coreOfVersion('0.0.21', origin('0.0.21'), importer)).rejects.toThrow(/dynamically imported/)
+    const loaded = await coreOfVersion('0.0.21', origin('0.0.21'), importer)
+
+    // Assert
+    expect(loaded).not.toBe(bundled)
+    expect(asked).toEqual(['/core/0.0.21/inka_core_wasm.js', '/core/0.0.21/inka_core_wasm.js?attempt=1'])
   })
 
   test('is read from `[project] inka-version`', () => {

@@ -90,8 +90,20 @@ export function provideCore(instantiated: Core): void {
 /** Where the cores of released versions are served, on the application's origin. */
 export const CORES = '/core/'
 
-/** A version as `[project] inka-version` writes it, and nothing a path could be made of. */
-const VERSION = /^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$/
+/**
+ * A version as `[project] inka-version` writes it, by the rule of the core's
+ * manifest: three numbers without leading zeros, and an optional pre-release
+ * tag of letters, digits, dots and hyphens. No `/` can be in it, so it makes
+ * one segment of a path and nothing else.
+ */
+const VERSION = /^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z.-]+)?$/
+
+/**
+ * The versions whose glue failed to import, with the number of attempts. A
+ * browser may keep a module load that failed in the page's module map, so a
+ * retry imports the glue under a URL that load has not recorded.
+ */
+const failedImports = new Map<string, number>()
 
 /** The cores of other versions, loaded once each. */
 const versioned = new Map<string, Promise<Core>>()
@@ -147,7 +159,15 @@ export async function coreOfVersion(
             `the application computes with the core of the version a project names, as that inka does`,
         )
       }
-      const glue = await importer(`${base}inka_core_wasm.js`)
+      const attempt = failedImports.get(version) ?? 0
+      const glueUrl = attempt === 0 ? `${base}inka_core_wasm.js` : `${base}inka_core_wasm.js?attempt=${attempt}`
+      let glue: Awaited<ReturnType<Importing>>
+      try {
+        glue = await importer(glueUrl)
+      } catch (error) {
+        failedImports.set(version, attempt + 1)
+        throw error
+      }
       await glue.default({ module_or_path: await (wasmResponse as Response).arrayBuffer() })
       return glue as unknown as Core
     })()
@@ -163,4 +183,5 @@ export async function coreOfVersion(
 /** Forgets the cores of other versions: for tests, which start afresh. */
 export function forgetVersions(): void {
   versioned.clear()
+  failedImports.clear()
 }

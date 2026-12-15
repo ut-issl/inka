@@ -16,6 +16,7 @@
   Cache-Control: no-store
   Content-Type: text/plain; charset=utf-8
 
-# The core of a released version, which never changes once a release is made.
-/core/*
-  Cache-Control: public, max-age=31536000, immutable
+# The cores under /core/ keep the default caching, revalidated on use, and are
+# not marked immutable: a core that is not served yet is answered by the
+# application's page (the single-page fallback, which a header rule cannot
+# tell apart), and that answer must not be kept once the core is published.
