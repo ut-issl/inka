@@ -15,6 +15,11 @@
 //!   [`inka_core::files::decide`] gives it. A fixture with no such target
 //!   has no decision.
 //!
+//! - `<fixture>/decide-keyed/…`: the same decision made by a session that
+//!   holds the key of [`certificate`] itself, so its records are signed: what
+//!   a key held outside the core, signing the drafts of `decide-signed`, must
+//!   make byte for byte. The key is `device_key(3)`, of the seed of 32 bytes
+//!   `3`.
 //! - `<fixture>/page-iwata-signed.json`: the page of the session that signs
 //!   under [`certificate`], whose line is in `certificate`;
 //! - `<fixture>/page-chosen.json`: the page of `e2e` with the queue as
@@ -90,6 +95,20 @@ fn certificate() -> String {
     .issue(key.public_key(), &test_issuer::current());
     certificate.set_comment("");
     certificate.to_openssh().expect("a certificate line")
+}
+
+/// The device of [`SIGNER`] that holds the key of [`certificate`] itself,
+/// held valid at [`TIMESTAMP`].
+fn keyed() -> Device {
+    Device::new(
+        test_issuer::device_key(3),
+        inka_core::identity::certificate_of(&certificate(), Issuers::shipped())
+            .expect("the certificate holds"),
+        Issuers::shipped(),
+        // 2026-12-15T09:00:00Z.
+        1_797_325_200,
+    )
+    .expect("valid")
 }
 
 /// The device of [`SIGNER`] that holds the certificate alone, held valid
@@ -312,6 +331,12 @@ fn main() {
                 &request.to_string(),
                 &dir.join("decide-signed"),
                 Some(&certified),
+            );
+            decide(
+                &files,
+                &request.to_string(),
+                &dir.join("decide-keyed"),
+                Some(&keyed()),
             );
             let mut outdated = request;
             outdated["view_hash"] = json!(format!("sha256:{}", "0".repeat(64)));

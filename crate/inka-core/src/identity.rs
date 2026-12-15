@@ -22,6 +22,8 @@
 //! record's own `timestamp` is what is held against the certificate's
 //! validity.
 
+pub mod outside;
+
 use std::fmt;
 use std::sync::LazyLock;
 
