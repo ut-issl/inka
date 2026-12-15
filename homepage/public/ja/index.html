@@ -17,7 +17,7 @@
       <p>
         inka は、承認の責任を明らかにする構造化された論証のツールです。保証の論証をテキストで書いて git で管理し、
         言語サーバーで確かめ、主張ごとに名前のあるレビューする人が受け入れるか保留します。レビューする人は、
-        GitHub でログインして証明された端末の鍵で、判断に署名できます。Google でのログインは追加しているところです。
+        GitHub か Google でログインして証明された端末の鍵で、判断に署名できます。
       </p>
       <ul>
         <li><a href="https://github.com/ut-issl/inka">GitHub のソースコードと Issue</a></li>
@@ -29,8 +29,7 @@
       <h2>inka auth でのログイン</h2>
       <p>
         <code>inka auth</code> は、inka project の issuer があなたの端末の鍵を証明できるよう、あなたの GitHub
-        アカウントにログインします。issuer が Google でのログインを始めれば、<code>inka auth --provider google</code>
-        で Google アカウントにもログインできます。issuer が読むのは、そのアカウントで
+        アカウントにログインします。<code>inka auth --provider google</code> なら Google アカウントにログインします。issuer が読むのは、そのアカウントで
         あなたが誰かだけ(Google では、アカウントの識別子と確認済みのメールアドレス)で、証明書を作るためだけに
         使い、変換した形のほかは何も保存しません。受け取るもの、保存するものは<a
         href="/ja/privacy/">プライバシーポリシー</a>に、利用の条件は<a href="/ja/terms/">利用規約</a>に
