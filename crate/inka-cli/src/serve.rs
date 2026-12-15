@@ -38,8 +38,11 @@
 //!   server;
 //! - a write carries the state of the snapshot the decision was computed
 //!   from, and is made only if that state still holds, the check and the
-//!   write being one step: a decision on content edited since, or beside a
-//!   record another reviewer added since, writes nothing.
+//!   write being one step among inka's own writes, which take the project's
+//!   lock: a decision on content edited since, or beside a record another
+//!   reviewer added since, writes nothing. An editor's save takes no lock, so
+//!   one that lands between the check and the write, to a file the write
+//!   does not replace, is not seen.
 //!
 //! A read-only server on a loopback address also answers only under its own
 //! names, since what it serves is the argument; one that listens beyond this
@@ -2699,18 +2702,13 @@ mod tests {
         )
     }
 
-    /// Whether a decision with these `Host` and `Origin` headers gets past
-    /// the guard; a stale hash is refused later, with 409, not 403.
+    /// Whether a write with these `Host` and `Origin` headers gets past the
+    /// guard. It is sent to the write route itself, not through the page,
+    /// so the router's guard is what answers; the body is not a write, and
+    /// is refused after the guard, with another status than 403.
     async fn passes_guard(app: Router, host: &str, origin: &str) -> bool {
         let headers = [("host", host), ("origin", origin), (TOKEN_HEADER, TOKEN)];
-        let response = send(
-            app,
-            Method::POST,
-            DECISIONS_PATH,
-            &headers,
-            Some(&acceptance("leaf", "sha256:00")),
-        )
-        .await;
+        let response = raw(app, Method::POST, WRITE_PATH, &headers, Some("{}")).await;
         response.status() != StatusCode::FORBIDDEN
     }
 
@@ -2737,6 +2735,39 @@ mod tests {
         assert!(passes_guard(app.clone(), "localhost:80", "http://localhost").await);
         assert!(!passes_guard(app.clone(), "127.0.0.1:8080", "http://127.0.0.1:8080").await);
         assert!(!passes_guard(app, "evil.example", "http://evil.example").await);
+    }
+
+    #[tokio::test]
+    async fn a_write_as_large_as_the_limit_reaches_the_route_and_a_larger_one_does_not() {
+        // A body of `len` bytes that is JSON but no write.
+        fn body(len: usize) -> String {
+            let pad = len - r#"{"pad":""}"#.len();
+            format!(r#"{{"pad":"{}"}}"#, "a".repeat(pad))
+        }
+        let dir = project();
+        let app = recording(dir.path());
+
+        let within = raw(
+            app.clone(),
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&body(MAX_WRITE_BODY)),
+        )
+        .await;
+        let beyond = raw(
+            app,
+            Method::POST,
+            WRITE_PATH,
+            &OWN_PAGE,
+            Some(&body(MAX_WRITE_BODY + 1)),
+        )
+        .await;
+
+        // Read whole, it is refused as no write, not for its size.
+        assert_ne!(within.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        assert_ne!(within.status(), StatusCode::FORBIDDEN);
+        assert_eq!(beyond.status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
     #[tokio::test]

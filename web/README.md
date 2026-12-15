@@ -17,8 +17,10 @@ vendored into the bundle, with the Inter typeface, so text measures the same on 
 `inka serve` ([#43](https://github.com/ut-issl/inka/issues/43)) serves the built
 files and the project's files; the page is computed in the browser by the inka core built as Wasm
 (`crate/inka-core-wasm`), and the server only reads, signs and writes. Nothing here parses or mutates the
-argument: the one write the UI can reach is what the core's decision wrote — a record, or a defeater with its
-hold — on a server that records.
+argument: on a server that records, the UI writes only what the core wrote. Opening a recording page starts the
+session: when the project has a defeater no reviewer registered, or a place no hold of the reviewer covers, the
+core writes the registrations and the covering holds before any decision. A decision then writes its record, or
+a defeater with its hold.
 
 ## Getting started
 

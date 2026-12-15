@@ -618,7 +618,8 @@ pub enum WriteError {
         #[source]
         source: io::Error,
         /// The files that hold what this write gave them and could not be
-        /// put back.
+        /// put back, and a staging file of the write that could not be
+        /// removed after it failed.
         left: Vec<PathBuf>,
         /// The files that were written, were then changed by something that
         /// is not this write, and were left as they were found.
@@ -1853,6 +1854,12 @@ fn put_one_back(written: &Replaced<'_, '_>, on: &dyn Replacing) -> PutBack {
 /// names what was not otherwise. The directories the write created are
 /// removed where they are empty, innermost first.
 fn put_back(replaced: &[Replaced<'_, '_>], error: WriteError, on: &dyn Replacing) -> WriteError {
+    // What the failing step left itself (a staging file it could not
+    // remove) is left all the same, after what is not put back here.
+    let own: Vec<PathBuf> = match &error {
+        WriteError::Left { left, .. } => left.clone(),
+        _ => Vec::new(),
+    };
     let mut left: Vec<PathBuf> = Vec::new();
     let mut changed: Vec<PathBuf> = Vec::new();
     let mut unread: Vec<PathBuf> = Vec::new();
@@ -1893,6 +1900,7 @@ fn put_back(replaced: &[Replaced<'_, '_>], error: WriteError, on: &dyn Replacing
         return error;
     }
     left.reverse();
+    left.extend(own);
     changed.reverse();
     unread.reverse();
     let (path, source) = match error {
@@ -1987,6 +1995,9 @@ fn replace(file: &FileWrite<'_>, destination: &Path) -> Result<Vec<PathBuf>, Wri
         }
     }
 
+    // A staging file that could not be removed after a failure holds what
+    // this write gave it, and is named as left.
+    let mut leftover: Option<PathBuf> = None;
     let written = stage(destination).and_then(|(temporary, mut out)| {
         let written = (|| {
             out.write_all(file.content)?;
@@ -1996,7 +2007,11 @@ fn replace(file: &FileWrite<'_>, destination: &Path) -> Result<Vec<PathBuf>, Wri
         })();
         if written.is_err() {
             // Created by this call, so nobody else's file is removed here.
-            let _ = fs::remove_file(&temporary);
+            match fs::remove_file(&temporary) {
+                Ok(()) => {}
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => leftover = Some(temporary),
+            }
         }
         written
     });
@@ -2004,7 +2019,16 @@ fn replace(file: &FileWrite<'_>, destination: &Path) -> Result<Vec<PathBuf>, Wri
         Ok(()) => Ok(created),
         Err(source) => {
             undo(&created);
-            Err(failed(file.path)(source))
+            match leftover {
+                None => Err(failed(file.path)(source)),
+                Some(temporary) => Err(WriteError::Left {
+                    path: file.path.to_owned(),
+                    source,
+                    left: vec![temporary],
+                    changed: Vec::new(),
+                    unread: Vec::new(),
+                }),
+            }
         }
     }
 }
@@ -3764,6 +3788,41 @@ mod tests {
             .iter()
             .map(|path| FileWrite { path, content })
             .collect()
+    }
+
+    #[test]
+    fn a_staging_file_the_failing_step_left_is_named_as_left() {
+        let staged = PathBuf::from("records/.iwata.jsonl.inka-stage-0");
+        let failing = || WriteError::Left {
+            path: PathBuf::from("records/iwata.jsonl"),
+            source: io::Error::from(io::ErrorKind::PermissionDenied),
+            left: vec![staged.clone()],
+            changed: Vec::new(),
+            unread: Vec::new(),
+        };
+
+        // Nothing written before it: the step's own leftover is the answer.
+        let alone = put_back(&[], failing(), &Disk);
+
+        let WriteError::Left { left, .. } = &alone else {
+            panic!("a leftover staging file is no clean failure: {alone:?}");
+        };
+        assert_eq!(left, std::slice::from_ref(&staged));
+        assert!(alone.to_string().contains(&staged.display().to_string()));
+    }
+
+    #[test]
+    fn a_failure_with_nothing_left_stays_a_clean_failure() {
+        let error = put_back(
+            &[],
+            WriteError::Io {
+                path: PathBuf::from("records/iwata.jsonl"),
+                source: io::Error::from(io::ErrorKind::PermissionDenied),
+            },
+            &Disk,
+        );
+
+        assert!(matches!(error, WriteError::Io { .. }), "{error:?}");
     }
 
     /// The files of the disk, with a replacement that fails where it is

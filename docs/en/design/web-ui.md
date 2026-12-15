@@ -83,6 +83,11 @@ Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/inka/ja/desig
     change, which the page reads the project again for; and a record file the snapshot saw only as missing
     is appended to only while it is still missing.
 
+    "In one step" holds among inka's own writes, which take the project's lock: no other write of inka lands
+    between the check of the state and the write. An editor saving a file takes no lock, so a save that lands
+    after the check and before the write, to a file the write does not replace, is not seen: the record is
+    written against what the snapshot read. A save before the check is seen, as a change.
+
   The routes that write sit behind the same checks as a decision: the server's own name, its own page, its
   session token.
 - The data the core hands the TypeScript code has one definition, in Rust. The TypeScript types are generated

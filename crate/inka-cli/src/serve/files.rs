@@ -522,7 +522,15 @@ fn written(
         .iter()
         .map(|(path, content)| FileWrite { path, content })
         .collect();
-    Ok(match WorkingTree::new(project_dir).write(&state, &files) {
+    Ok(outcome_of(WorkingTree::new(project_dir).write(&state, &files)))
+}
+
+/// What the page is told of a write: written, a change it reads the
+/// project again for, or a failure — `partial` when the write left files
+/// behind, a staging file it could not remove among them, which the
+/// message names.
+fn outcome_of(written: Result<(), WriteError>) -> WriteOutcome {
+    match written {
         Ok(()) => WriteOutcome::Written,
         Err(changed @ WriteError::Changed { .. }) => WriteOutcome::Changed {
             message: changed.to_string(),
@@ -531,7 +539,7 @@ fn written(
             partial: matches!(failure, WriteError::Left { .. }),
             message: failure.to_string(),
         },
-    })
+    }
 }
 
 /// Whether one of the records `lines` appends is the reviewer's hold on the
@@ -797,4 +805,41 @@ fn values_of(project_dir: &Path) -> Result<std::collections::HashMap<String, Str
         &WorkingTree::new(project_dir),
     )
     .map_err(|failure| failure.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_write_that_left_a_staging_file_is_a_partial_failure_that_names_it() {
+        let staged = PathBuf::from("records/.iwata.jsonl.inka-stage-0");
+
+        let outcome = outcome_of(Err(WriteError::Left {
+            path: PathBuf::from("records/iwata.jsonl"),
+            source: io::Error::from(io::ErrorKind::PermissionDenied),
+            left: vec![staged.clone()],
+            changed: Vec::new(),
+            unread: Vec::new(),
+        }));
+
+        let WriteOutcome::Failed { partial, message } = outcome else {
+            panic!("a failure: {outcome:?}");
+        };
+        assert!(partial);
+        assert!(message.contains(&staged.display().to_string()), "{message}");
+    }
+
+    #[test]
+    fn a_write_that_left_nothing_is_no_partial_failure() {
+        let outcome = outcome_of(Err(WriteError::Io {
+            path: PathBuf::from("records/iwata.jsonl"),
+            source: io::Error::from(io::ErrorKind::PermissionDenied),
+        }));
+
+        assert!(
+            matches!(outcome, WriteOutcome::Failed { partial: false, .. }),
+            "{outcome:?}"
+        );
+    }
 }
