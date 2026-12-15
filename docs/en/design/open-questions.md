@@ -60,9 +60,12 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
 - **Login with Google.** Login with GitHub was tried from a terminal and from
   a phone's browser, and the issuer — issuing, the log, stopping a key — is
   built for GitHub. Login with Google from a terminal is built (#470): its
-  device flow goes through the issuer, which holds the client secret. It has
-  not been tried with Google itself, since the issuer has no Google client
-  yet; it has been tried only against a stand-in.
+  device flow goes through the issuer, which holds the client secret. It was
+  tried with Google itself on 2026-12-15: the certificate names the verified
+  email address and `google:<sub>`, and a record signed under it verifies
+  offline and passes `inka eval --online`. Stopping a key of a Google account
+  is tested against a stand-in only. Login with Google from a phone's browser
+  (release 6) has not been tried.
 - **Replacing the issuer.** The issuer is the one the inka project runs. A
   project naming an issuer of its own, or GitHub's identity tokens for
   workflows standing in for certificates, are left for later; the certificate
