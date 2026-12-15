@@ -7,7 +7,7 @@
  * A visitor who has not logged in reads public repositories, read-only. A
  * user who logged in records: each judgement is signed with the browser's
  * key and held in the browser until it is sent ({@link HeldPanel}), and can
- * be undone before.
+ * be undone before. Sending makes one commit of it on GitHub ({@link send}).
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -19,6 +19,7 @@ import { BranchSource, type Checked, type HeldState, type Recording } from './br
 import type { DirectConfig } from './config'
 import { anonymous, HEADERS, type Opened, openedBy, type Requesting } from './github'
 import { type HeldItem, heldEverywhere } from './held'
+import type { Sent } from './send'
 import { type Held, LOGGED_IN, LOGIN_CHANGED, LoginChanged, LOGOUT_CHANNEL, logOut } from './identity'
 import { keptKey } from './key'
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
@@ -373,15 +374,36 @@ export function Branch({
     readFrom(source)
     setRegistered(source)
   }, [source])
+  const [sent, setSent] = useState<Sent | null>(null)
+  const [sending, setSending] = useState(false)
   const undo = async (item: HeldItem) => {
     const failure = await source.undo(item.id)
     setUndoFailure(failure)
     if (failure === null) projectChanged()
   }
+  const sendHeld = async () => {
+    setSending(true)
+    try {
+      setSent(await source.send())
+    } finally {
+      setSending(false)
+      // Sent, the work is on GitHub; moved, the branch is read again and the
+      // judgements whose target changed are named.
+      projectChanged()
+    }
+  }
   return (
     <>
       <HistoryNotice checked={checked} />
-      {recording !== null && <HeldPanel state={held} onUndo={(item) => void undo(item)} />}
+      {sent !== null && <SentNotice sent={sent} />}
+      {recording !== null && (
+        <HeldPanel
+          state={held}
+          onUndo={(item) => void undo(item)}
+          onSend={() => void sendHeld()}
+          sending={sending}
+        />
+      )}
       {undoFailure !== null && <p role="alert">{undoFailure}</p>}
       {registered === source && <App />}
     </>
@@ -398,7 +420,17 @@ function recordingOf(held: Held, store: Store): Recording {
  * undone with what was held after it, and those on targets whose content
  * changed on the branch since.
  */
-export function HeldPanel({ state, onUndo }: { state: HeldState; onUndo: (item: HeldItem) => void }) {
+export function HeldPanel({
+  state,
+  onUndo,
+  onSend = () => {},
+  sending = false,
+}: {
+  state: HeldState
+  onUndo: (item: HeldItem) => void
+  onSend?: () => void
+  sending?: boolean
+}) {
   const items = state.work?.items ?? []
   if (items.length === 0) return null
   const affected = new Set(state.affected.map((item) => item.id))
@@ -427,7 +459,42 @@ export function HeldPanel({ state, onUndo }: { state: HeldState; onUndo: (item: 
           </li>
         ))}
       </ul>
+      <button type="button" onClick={onSend} disabled={sending}>
+        {sending ? 'Sending…' : 'Send as one commit'}
+      </button>
     </section>
+  )
+}
+
+/** What became of the last sending. */
+export function SentNotice({ sent }: { sent: Sent }) {
+  if (sent.outcome === 'sent') {
+    return (
+      <p className="notice" role="status">
+        Sent as one commit onto <code>{sent.branch}</code>
+        {sent.pull === undefined ? (
+          '.'
+        ) : (
+          <>
+            {sent.pull.opened ? ', and a pull request was opened: ' : ', in its pull request: '}
+            <a href={sent.pull.url}>#{sent.pull.number}</a>.
+          </>
+        )}
+      </p>
+    )
+  }
+  if (sent.outcome === 'moved') {
+    return (
+      <p className="notice notice--stale" role="alert">
+        The branch moved since it was read: nothing was committed. It is read again; the held judgements on targets
+        whose content changed are marked.
+      </p>
+    )
+  }
+  return (
+    <p className="notice notice--error" role="alert">
+      Nothing was sent: {sent.message}.
+    </p>
   )
 }
 

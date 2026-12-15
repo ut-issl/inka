@@ -22,7 +22,8 @@
  * ({@link HeldItem}), not written anywhere. Each reading is the branch with
  * the held work put in, so a target judged leaves the queue. When the
  * branch moved since the work was held, the judgements on targets whose
- * content changed are told to the page ({@link HeldState}).
+ * content changed are told to the page ({@link HeldState}). Sending it all
+ * as one commit is {@link BranchSource.send}.
  */
 
 import type { DecisionRequest } from '../generated/DecisionRequest'
@@ -32,9 +33,11 @@ import type { Session } from '../generated/Session'
 import { type Core, coreOfVersion } from '../model/core'
 import type { ProjectRead, ProjectSource } from '../model/project'
 import { type BranchRead, branchId, checkHistory, type Opened, readBranch, type Requesting } from './github'
+import { send, type Sent } from './send'
 import {
   affectedOn,
   type HeldItem,
+  forget,
   heldIn,
   heldName,
   type HeldWork,
@@ -233,6 +236,25 @@ export class BranchSource implements ProjectSource {
       if (error instanceof LoggedOut) return { outcome: 'failed', message: LOGGED_OUT }
       return { outcome: 'failed', message: error instanceof Error ? error.message : String(error) }
     }
+  }
+
+  /**
+   * Sends the work held as one commit, on the branch as last read: the
+   * work is forgotten once it is on GitHub. `moved` when the branch advanced
+   * past what was read: nothing was committed, and reading again names the
+   * judgements whose target changed.
+   */
+  async send(): Promise<Sent> {
+    if (this.recording === null || this.last === null) return { outcome: 'failed', message: 'log in to send' }
+    const name = this.name(this.last)
+    const work = await heldIn(this.recording.store, name)
+    if (work === undefined) return { outcome: 'failed', message: 'nothing is held' }
+    const sent = await send(this.last, work, this.recording.held.summary.reviewer, this.request)
+    if (sent.outcome === 'sent') {
+      await forget(this.recording.store, name)
+      this.told({ work: undefined, affected: [] })
+    }
+    return sent
   }
 
   /**
