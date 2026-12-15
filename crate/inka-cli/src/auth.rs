@@ -422,9 +422,32 @@ fn display_name(given: &str) -> Option<&str> {
         .then_some(name)
 }
 
+/// The provider of the account `inka auth` logs in with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provider {
+    /// GitHub: its device flow, from inka to GitHub.
+    GitHub,
+    /// Google: its device flow, through the issuer, which holds the client
+    /// secret Google requires.
+    Google,
+}
+
+impl Provider {
+    /// The provider's spelling in what the issuer is sent.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Provider::GitHub => "github",
+            Provider::Google => "google",
+        }
+    }
+}
+
 /// What `inka auth` was asked.
 #[derive(Debug, Clone)]
 pub struct Request<'a> {
+    /// `--provider`.
+    pub provider: Provider,
     /// `--display-name`.
     pub display_name: Option<&'a str>,
     /// Where the issuer and GitHub are.
@@ -500,14 +523,17 @@ fn authenticate(
 
     let client = Client::new(AUTH_TIMEOUT);
     let line = {
-        let token = github_login(&client, request.endpoints, err)?;
-        match certificate(&client, request.endpoints, &key, &token, display_name) {
+        let login = Login {
+            provider: request.provider,
+            token: log_in(&client, request.endpoints, request.provider, err)?,
+        };
+        match certificate(&client, request.endpoints, &key, &login, display_name) {
             Ok(line) => line,
             // A stopped key is certified no more: it gives way to a new
             // one, certified under the same login.
             Err(NoCertificate::KeyStopped) => {
                 key = replace_stopped_key(dir, &key, err)?;
-                certificate(&client, request.endpoints, &key, &token, display_name)
+                certificate(&client, request.endpoints, &key, &login, display_name)
                     .map_err(NoCertificate::message)?
             }
             Err(NoCertificate::Other(message)) => return Err(message),
@@ -800,6 +826,108 @@ struct Polled {
     interval: Option<u64>,
 }
 
+/// A login: the provider and its access token, held in memory for as long
+/// as the command needs it, and cleared when it is dropped.
+struct Login {
+    provider: Provider,
+    token: Zeroizing<String>,
+}
+
+impl Login {
+    /// The `login` of a request to the issuer.
+    fn json(&self) -> serde_json::Value {
+        serde_json::json!({"provider": self.provider.name(), "access_token": self.token.as_str()})
+    }
+}
+
+/// Logs in with `provider`'s device flow: shows the code and the page on
+/// `err`, and polls until the user has entered it. The access token.
+fn log_in(
+    client: &Client,
+    endpoints: &Endpoints,
+    provider: Provider,
+    err: &mut impl Write,
+) -> Result<Zeroizing<String>, String> {
+    match provider {
+        Provider::GitHub => github_login(client, endpoints, err),
+        Provider::Google => google_login(client, endpoints, err),
+    }
+}
+
+/// The start of Google's device flow, as the issuer passes it on.
+#[derive(Deserialize)]
+struct GoogleDevice {
+    #[serde(deserialize_with = "secret")]
+    device_code: Zeroizing<String>,
+    user_code: String,
+    verification_url: String,
+    expires_in: u64,
+    #[serde(default = "five")]
+    interval: u64,
+}
+
+/// The access token of Google's device flow, as the issuer passes it on.
+#[derive(Deserialize)]
+struct GoogleToken {
+    #[serde(deserialize_with = "secret")]
+    access_token: Zeroizing<String>,
+}
+
+/// Logs in with Google's device flow, through the issuer: shows the code and
+/// the page on `err`, and polls the issuer until the user has entered it.
+/// The access token.
+fn google_login(
+    client: &Client,
+    endpoints: &Endpoints,
+    err: &mut impl Write,
+) -> Result<Zeroizing<String>, String> {
+    let issuer = |failure: Failure| match failure {
+        Failure::Refused { code, .. } if code == "unavailable" => {
+            "the issuer does not offer login with Google yet; log in with GitHub".to_owned()
+        }
+        other => format!("the issuer: {other}"),
+    };
+    let code: GoogleDevice = client
+        .issuer(endpoints, "/google/device", &serde_json::json!({}))
+        .map_err(issuer)?;
+    writeln!(
+        err,
+        "inka auth: open {} and enter the code {}",
+        code.verification_url, code.user_code
+    )
+    .and_then(|()| writeln!(err, "inka auth: waiting for the login on Google…"))
+    .and_then(|()| err.flush())
+    .map_err(|error| format!("the code to enter cannot be shown: {error}"))?;
+
+    let deadline = Instant::now() + Duration::from_secs(code.expires_in);
+    let mut interval = code.interval;
+    loop {
+        std::thread::sleep(Duration::from_secs(interval));
+        if Instant::now() >= deadline {
+            return Err(
+                "the code expired before the login; run `inka auth --provider google` again"
+                    .to_owned(),
+            );
+        }
+        let body = serde_json::json!({"device_code": code.device_code.as_str()});
+        match client.issuer::<GoogleToken>(endpoints, "/google/token", &body) {
+            Ok(token) => return Ok(token.access_token),
+            Err(Failure::Refused { code, message }) => match code.as_str() {
+                "authorization_pending" => {}
+                "slow_down" => interval += 5,
+                "expired_token" => {
+                    return Err("the code expired before the login; run \
+                                `inka auth --provider google` again"
+                        .to_owned());
+                }
+                "access_denied" => return Err("the login was cancelled on Google".to_owned()),
+                _ => return Err(issuer(Failure::Refused { code, message })),
+            },
+            Err(other) => return Err(issuer(other)),
+        }
+    }
+}
+
 /// Logs in with GitHub's device flow: shows the code and the page on `err`,
 /// and polls until the user has entered it. The access token.
 fn github_login(
@@ -870,13 +998,13 @@ fn github_login(
     }
 }
 
-/// Asks the issuer for a certificate of `key`, with the GitHub access token
-/// `token` and the display name `display_name`. The certificate line.
+/// Asks the issuer for a certificate of `key`, with `login` and the display
+/// name `display_name`. The certificate line.
 fn certificate(
     client: &Client,
     endpoints: &Endpoints,
     key: &PrivateKey,
-    token: &str,
+    login: &Login,
     display_name: Option<&str>,
 ) -> Result<String, NoCertificate> {
     let refused = |failure: Failure| match failure {
@@ -898,7 +1026,7 @@ fn certificate(
         "public_key": public_key,
         "challenge": challenge,
         "signature": blob(&sig).map_err(NoCertificate::Other)?,
-        "login": {"provider": "github", "access_token": token},
+        "login": login.json(),
     });
     if let Some(display_name) = display_name {
         body["display_name"] = serde_json::Value::from(display_name);
@@ -947,6 +1075,8 @@ impl Prompt for Terminal {
 /// What `inka auth --stop` was asked.
 #[derive(Debug, Clone)]
 pub struct StopRequest<'a> {
+    /// `--provider`: the provider of the account whose key is stopped.
+    pub provider: Provider,
     /// The fingerprint given to `--stop`, or `None` to choose from the list.
     pub fingerprint: Option<&'a str>,
     /// `--yes`: stop without asking to confirm.
@@ -1060,14 +1190,15 @@ fn stop_key(
     let this_device = dir.and_then(device_fingerprint);
 
     let client = Client::new(AUTH_TIMEOUT);
-    let token = github_login(&client, request.endpoints, err)?;
+    let login = Login {
+        provider: request.provider,
+        token: log_in(&client, request.endpoints, request.provider, err)?,
+    };
     let issuer = |failure: Failure| format!("the issuer: {failure}");
     let fingerprint = if let Some(fingerprint) = request.fingerprint {
         fingerprint.to_owned()
     } else {
-        let mut body = serde_json::json!({
-            "login": {"provider": "github", "access_token": token.as_str()},
-        });
+        let mut body = serde_json::json!({"login": login.json()});
         let listed: Result<Keys, Failure> = client.issuer(request.endpoints, "/keys", &body);
         clear_token(&mut body);
         let keys = listed.map_err(issuer)?.keys;
@@ -1081,12 +1212,12 @@ fn stop_key(
     }
 
     let mut body = serde_json::json!({
-        "login": {"provider": "github", "access_token": token.as_str()},
+        "login": login.json(),
         "key_fingerprint": fingerprint,
     });
     let stopped: Result<Stopped, Failure> = client.issuer(request.endpoints, "/stop", &body);
     clear_token(&mut body);
-    drop(token);
+    drop(login);
     let stopped = stopped.map_err(|failure| match failure {
         Failure::Refused { code, .. } if code == "unknown_key" => format!(
             "no key {fingerprint} was certified for the account you logged in with; \
@@ -1271,6 +1402,7 @@ pub fn renew_if_due(
         return found;
     }
     let expires = instant(valid_before);
+    let again = auth_command(device);
     let renewal = match device.logged_in().and_then(day_start) {
         None => Renewal::NoLoginDay,
         Some(start) if now >= start.saturating_add(LOGIN_DAYS * 86_400) => Renewal::LoginTooOld,
@@ -1284,15 +1416,15 @@ pub fn renew_if_due(
         Renewal::LoginTooOld => {
             warnings.push(format!(
                 "warning: the login of the certificate on this device is {LOGIN_DAYS} days old \
-                 or more, so it is not renewed, and it expires at {expires}; run `inka auth` to \
-                 log in again"
+                 or more, so it is not renewed, and it expires at {expires}; run {again} to log \
+                 in again"
             ));
             found
         }
         Renewal::NoLoginDay => {
             warnings.push(format!(
                 "warning: the certificate on this device does not say when you logged in, so it \
-                 is not renewed, and it expires at {expires}; run `inka auth` to log in again"
+                 is not renewed, and it expires at {expires}; run {again} to log in again"
             ));
             found
         }
@@ -1315,11 +1447,20 @@ pub fn renew_if_due(
             if valid_before.saturating_sub(after) < WARN_WITHIN_SECONDS {
                 warnings.push(format!(
                     "warning: the certificate on this device expires at {expires}, and it could \
-                     not be renewed: {why}; `inka auth` gets a new one"
+                     not be renewed: {why}; {again} gets a new one"
                 ));
             }
             found
         }
+    }
+}
+
+/// The command that logs in again with the provider of `device`'s
+/// certificate, so that the device goes on recording as the same reviewer.
+fn auth_command(device: &Device) -> &'static str {
+    match device.signer().provider() {
+        inka_core::identity::Provider::GitHub => "`inka auth`",
+        inka_core::identity::Provider::Google => "`inka auth --provider google`",
     }
 }
 
@@ -1737,6 +1878,7 @@ mod tests {
             let outcome = stop(
                 None,
                 &StopRequest {
+                    provider: Provider::GitHub,
                     fingerprint,
                     yes,
                     endpoints: &endpoints,
@@ -1902,6 +2044,7 @@ mod tests {
         let outcome = stop(
             Some(dir.path()),
             &StopRequest {
+                provider: Provider::GitHub,
                 fingerprint: None,
                 yes: false,
                 endpoints: &endpoints,

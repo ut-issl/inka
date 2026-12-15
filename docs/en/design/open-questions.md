@@ -59,7 +59,10 @@ settle each. Japanese version: [日本語版](https://www.space.t.u-tokyo.ac.jp/
   the issuer's public log lives and how it is read.
 - **Login with Google.** Login with GitHub was tried from a terminal and from
   a phone's browser, and the issuer — issuing, the log, stopping a key — is
-  built for GitHub. Login with Google has been tried from neither.
+  built for GitHub. Login with Google from a terminal is built (#470): its
+  device flow goes through the issuer, which holds the client secret. It has
+  not been tried with Google itself, since the issuer has no Google client
+  yet; it has been tried only against a stand-in.
 - **Replacing the issuer.** The issuer is the one the inka project runs. A
   project naming an issuer of its own, or GitHub's identity tokens for
   workflows standing in for certificates, are left for later; the certificate

@@ -647,6 +647,8 @@ fn secrets<'a>(slot: &'a str, a: Option<&'a str>, b: Option<&'a str>) -> Secrets
         account_hmac_key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         github_client_id: CLIENT_ID,
         github_client_secret: CLIENT_SECRET,
+        google_client_id: None,
+        google_client_secret: None,
         renewable_issuer_keys: None,
         unrenewable_issuer_keys: None,
     }

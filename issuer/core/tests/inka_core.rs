@@ -273,7 +273,7 @@ fn the_issuer_refuses_exactly_the_logins_inka_refuses_as_reviewer_names() {
     for login in logins {
         let account = Account {
             provider: inka_issuer::provider::Provider::GitHub,
-            number: 1,
+            id: "1".to_owned(),
             name: login.clone(),
             profile_name: None,
         };
@@ -283,6 +283,59 @@ fn the_issuer_refuses_exactly_the_logins_inka_refuses_as_reviewer_names() {
             "{login}"
         );
     }
+}
+
+#[test]
+fn a_google_address_the_issuer_takes_is_a_name_inka_takes() {
+    for address in [
+        "iwata@example.com",
+        "a.b+c_d-e@sub.example.co.jp",
+        "con@example.com",
+        "con.x@example.com",
+        "nul@x",
+        "COM1.a@b",
+        "x@con",
+        ".a@b",
+        "a@b.",
+        "a b@c",
+        "a'b@c",
+        "a@b@c",
+        "@b",
+        "a@",
+        "a",
+        "岩田@example.com",
+    ] {
+        let account = Account {
+            provider: inka_issuer::provider::Provider::Google,
+            id: "1".to_owned(),
+            name: address.to_owned(),
+            profile_name: None,
+        };
+        // What the issuer takes, inka takes; the issuer refuses more, as a
+        // name that is no address.
+        if request::reviewer_name(&account).is_ok() {
+            assert!(approver_name(address).is_ok(), "{address}");
+        }
+    }
+}
+
+#[test]
+fn a_google_address_is_short_enough_to_name_the_file_of_its_records() {
+    let address = |length: usize| {
+        let domain = "@example.com";
+        format!("{}{domain}", "a".repeat(length - domain.len()))
+    };
+    let account = |name: String| Account {
+        provider: inka_issuer::provider::Provider::Google,
+        id: "1".to_owned(),
+        name,
+        profile_name: None,
+    };
+    let longest = address(request::MAX_EMAIL_BYTES);
+    assert_eq!(format!("{longest}.jsonl").len(), 255);
+    assert!(request::reviewer_name(&account(longest)).is_ok());
+    assert!(request::reviewer_name(&account(address(request::MAX_EMAIL_BYTES + 1))).is_err());
+    assert!(request::reviewer_name(&account(address(254))).is_err());
 }
 
 #[test]

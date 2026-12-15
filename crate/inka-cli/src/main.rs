@@ -191,10 +191,15 @@ fn run_serve(
 /// terminal, and needs `--yes` when there is none.
 fn run_auth(args: cli::AuthArgs) -> io::Result<Outcome> {
     let cli::AuthArgs {
+        provider,
         display_name,
         stop,
         yes,
     } = args;
+    let provider = match provider {
+        cli::LoginProvider::Github => auth::Provider::GitHub,
+        cli::LoginProvider::Google => auth::Provider::Google,
+    };
     let display_name = display_name.as_deref();
     let mut err = io::stderr().lock();
     let endpoints = match auth::Endpoints::of_this_build() {
@@ -207,6 +212,7 @@ fn run_auth(args: cli::AuthArgs) -> io::Result<Outcome> {
     let mut out = io::stdout().lock();
     if let Some(fingerprint) = stop {
         let request = auth::StopRequest {
+            provider,
             fingerprint: fingerprint.as_deref(),
             yes,
             endpoints: &endpoints,
@@ -220,6 +226,7 @@ fn run_auth(args: cli::AuthArgs) -> io::Result<Outcome> {
         );
     }
     let request = auth::Request {
+        provider,
         display_name,
         endpoints: &endpoints,
     };

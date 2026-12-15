@@ -23,9 +23,15 @@ pub struct Cli {
 /// The arguments of `inka auth`.
 #[derive(Debug, clap::Args)]
 pub struct AuthArgs {
+    /// The provider of the account to log in with: a GitHub account, whose
+    /// login is the reviewer name, or a Google account, whose verified email
+    /// address is.
+    #[arg(long, value_enum, default_value = "github")]
+    pub provider: LoginProvider,
     /// The name shown beside the reviewer name in what this device signs;
     /// remembered on this device. Without it, the one remembered is used, or
-    /// else the profile name of the GitHub account.
+    /// else the profile name of the GitHub account, or the email address of
+    /// the Google account.
     #[arg(long, value_name = "NAME", conflicts_with = "stop")]
     pub display_name: Option<String>,
     /// Log in and stop a key certified for the account, such as that of a
@@ -41,6 +47,15 @@ pub struct AuthArgs {
     /// a terminal.
     #[arg(long, requires = "stop")]
     pub yes: bool,
+}
+
+/// The provider of the account `inka auth` logs in with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum LoginProvider {
+    /// A GitHub account.
+    Github,
+    /// A Google account.
+    Google,
 }
 
 /// A top-level `inka` subcommand.
@@ -60,9 +75,10 @@ pub enum Command {
         #[arg(long, value_delimiter = ',', num_args = 1.., default_value = "M0")]
         phases: Vec<String>,
     },
-    /// Log in with GitHub and receive a certificate for this device's key,
-    /// so that `inka review` and `inka serve` write signed records. The key
-    /// is made when the device has none, or when its key was stopped.
+    /// Log in with GitHub, or Google with --provider google, and receive a
+    /// certificate for this device's key, so that `inka review` and `inka
+    /// serve` write signed records. The key is made when the device has
+    /// none, or when its key was stopped.
     Auth(AuthArgs),
     /// Load a project and report every structural problem in its argument.
     Check {

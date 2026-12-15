@@ -32,7 +32,7 @@ pub use certificate::{Holder, IssuerKey, IssuerKeys, Slot};
 pub use error::Error;
 pub use keys::{CertifiedKey, MAX_KEYS_LISTED};
 pub use log::{Kind, LogRow};
-pub use provider::{GitHubApp, Http, HttpRequest, HttpResponse};
+pub use provider::{GitHubApp, GoogleApp, Http, HttpRequest, HttpResponse};
 pub use renewal::RenewalKeys;
 pub use route::Route;
 pub use service::{Clock, Context, Issuer, Limited, RateLimiter, Secrets};

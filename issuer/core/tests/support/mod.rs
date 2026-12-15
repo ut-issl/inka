@@ -492,3 +492,126 @@ impl Chunks for Endless {
         Ok(Some(vec![b'a'; self.size]))
     }
 }
+
+/// The client id of inka's Google client in the tests.
+pub const GOOGLE_CLIENT_ID: &str = "123456-inkatest.apps.googleusercontent.com";
+
+/// Its client secret.
+pub const GOOGLE_CLIENT_SECRET: &str = "GOCSPX-test-secret-never-stored";
+
+/// A stand-in for Google: its device endpoint answers `device`, its token
+/// endpoint answers the first of `tokens` that is left (the last one again
+/// once they run out), and `tokeninfo` answers `info`. Every request is
+/// kept.
+pub struct MockGoogle {
+    pub device: (u16, String),
+    pub tokens: RefCell<Vec<(u16, String)>>,
+    pub info: (u16, String),
+    pub requests: RefCell<Vec<Requested>>,
+}
+
+impl MockGoogle {
+    /// Google knowing the account `sub` with the address `email`, verified
+    /// or not, whose device flow is done at once.
+    pub fn account(sub: &str, email: &str, verified: bool) -> Self {
+        Self {
+            device: (
+                200,
+                serde_json::json!({
+                    "device_code": "AH-1Ng-device-code",
+                    "user_code": "GQVQ-JKEC",
+                    "verification_url": "https://www.google.com/device",
+                    "expires_in": 1800,
+                    "interval": 5,
+                })
+                .to_string(),
+            ),
+            tokens: RefCell::new(vec![(
+                200,
+                serde_json::json!({
+                    "access_token": GOOGLE_TOKEN,
+                    "expires_in": 3599,
+                    "scope": "openid https://www.googleapis.com/auth/userinfo.email",
+                    "token_type": "Bearer",
+                    "id_token": "eyJ.id.token",
+                    "refresh_token": "1//refresh-token",
+                })
+                .to_string(),
+            )]),
+            info: (
+                200,
+                serde_json::json!({
+                    "azp": GOOGLE_CLIENT_ID,
+                    "aud": GOOGLE_CLIENT_ID,
+                    "sub": sub,
+                    "scope": "openid https://www.googleapis.com/auth/userinfo.email",
+                    "exp": "1797156000",
+                    "expires_in": "3599",
+                    "email": email,
+                    "email_verified": if verified { "true" } else { "false" },
+                    "access_type": "online",
+                })
+                .to_string(),
+            ),
+            requests: RefCell::new(Vec::new()),
+        }
+    }
+
+    /// As it is, with the token endpoint answering `tokens` in turn.
+    pub fn polled(self, tokens: Vec<(u16, String)>) -> Self {
+        *self.tokens.borrow_mut() = tokens;
+        self
+    }
+
+    /// As it is, with `tokeninfo` answering `status` and `body`.
+    pub fn informing(mut self, status: u16, body: impl Into<String>) -> Self {
+        self.info = (status, body.into());
+        self
+    }
+
+    /// The requests made to `url`.
+    pub fn requests_to(&self, url: &str) -> Vec<Requested> {
+        self.requests
+            .borrow()
+            .iter()
+            .filter(|request| request.url == url)
+            .cloned()
+            .collect()
+    }
+}
+
+/// The access token the stand-in for Google gives.
+pub const GOOGLE_TOKEN: &str = "ya29.test-google-token";
+
+impl Http for MockGoogle {
+    async fn send(
+        &self,
+        request: HttpRequest<'_>,
+    ) -> Result<HttpResponse, inka_issuer::provider::HttpError> {
+        use inka_issuer::provider::{GOOGLE_DEVICE_URL, GOOGLE_TOKEN_URL, GOOGLE_TOKENINFO_URL};
+        self.requests.borrow_mut().push(Requested {
+            method: request.method.to_owned(),
+            url: request.url.to_owned(),
+            headers: request
+                .headers
+                .iter()
+                .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+                .collect(),
+            body: request.body.map(str::to_owned),
+        });
+        let (status, body) = match (request.method, request.url) {
+            ("POST", GOOGLE_DEVICE_URL) => self.device.clone(),
+            ("POST", GOOGLE_TOKEN_URL) => {
+                let mut tokens = self.tokens.borrow_mut();
+                if tokens.len() > 1 {
+                    tokens.remove(0)
+                } else {
+                    tokens.first().cloned().unwrap_or((500, String::new()))
+                }
+            }
+            ("POST", GOOGLE_TOKENINFO_URL) => self.info.clone(),
+            _ => (404, String::new()),
+        };
+        Ok(HttpResponse { status, body })
+    }
+}

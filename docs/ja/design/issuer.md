@@ -33,6 +33,8 @@
 | `POST /renew` | `{"certificate"}`: 渡した証明書に代わる新しい証明書。形は `POST /certificate` の応答と同じ。 |
 | `POST /keys` | `{"keys"}`: ログインしたアカウントで証明された鍵 ([鍵を止める](#鍵を止める))。 |
 | `POST /stop` | `{"row"}`: 鍵を止めた公開ログの行 ([鍵を止める](#鍵を止める))。 |
+| `POST /google/device` | Google のデバイスフローの開始を、そのまま返す ([Google でのログイン](#google-でのログイン))。 |
+| `POST /google/token` | 利用者がコードを入力し終えたら `{"access_token"}` ([Google でのログイン](#google-でのログイン))。 |
 | `GET /log?after=<seq>&limit=<n>` | `{"rows", "next_after"}`: `after` より後の行を順に `limit` 行まで。 |
 | `GET /log/certificate/<hash>` | そのハッシュの証明書の行。なければ 404。 |
 | `GET /log/key/<fingerprint>` | `{"rows"}`: そのフィンガープリントの鍵の行を順に。 |
@@ -110,23 +112,65 @@
   `{"slot", "public_key"}` で示す (`next` は `null` のこともある)。[更新](#更新) のリスト `renewable` と
   `not_renewable` も、OpenSSH の行の公開鍵で示す ([鍵](#鍵) を参照)。誰でも `crate/inka-core/issuer-keys` と
   見比べられる。
-- Google でのログイン (#470) は `login.provider` の別の値になる。手順 7 より後は同じである。
+- Google でのログインは、`login` に `{"provider": "google", "access_token": "<POST /google/token から>"}` を
+  入れる。`POST /certificate`、`POST /keys`、`POST /stop` のどれでも同じである。そのとき手順 6 から 8 は
+  [Google でのログイン](#google-でのログイン) のとおりで、ほかの手順は同じである。
+
+## Google でのログイン
+
+GitHub のアカウントを持たない人は Google でログインする (#470)。Google のデバイスフローは、GitHub のものと違って
+最後に client secret を要する。inka はシークレットを持たないので、発行者が inka の代わりにフローを進め、inka は
+発行者とだけ話す。
+
+1. `POST /google/device` (本文なし) は、Google の `https://oauth2.googleapis.com/device/code` に client id と
+   スコープ `openid email` を渡し、Google の応答
+   `{"device_code", "user_code", "verification_url", "expires_in", "interval"}` をそのまま返す。デバイスコードは
+   client secret がなければ何にも使えない。
+2. 利用者はページを開いてコードを入力する。その間 inka は、間隔をあけて `POST /google/token` に
+   `{"device_code": "…"}` (16 KiB まで) を送る。発行者は Google の `https://oauth2.googleapis.com/token` に
+   client id、client secret、デバイスコードを渡し、Google の答えに応じて返す。コードの入力までは 400
+   `authorization_pending`、問い合わせが多すぎれば 400 `slow_down` (inka はそのたびに 5 秒長く待つ)、利用者が
+   断れば 403 `access_denied`、コードが期限切れか Google のものでなければ 400 `expired_token`、それ以外は 502
+   `provider` である。入力が済めば `{"access_token"}`、つまりアクセストークンだけを返す。Google の ID トークンと
+   リフレッシュトークンは誰にも渡さず、どこにも残さない。
+3. inka は GitHub のときと同じく、アクセストークンを `login` に入れて送る。発行者は GitHub の手順 6 と 7 の代わりに、
+   Google の `https://oauth2.googleapis.com/tokeninfo` に TLS で尋ねる。トークンは URL ではなく本文に入れる。答えの
+   `aud` (`azp` があればそれも) が inka のクライアントでなければ、Google が受け付けないトークンと同じく 401
+   `login_refused` で断る。`sub` がアカウント ID で、10 進の数字でなければならない。`email` は Google が確かめた
+   もの (`email_verified`) でなければならず、そうでなければ 403 `email_not_verified` で断る。アカウントのほかの
+   情報は読まない。求めるスコープではプロフィール名も得られない。
+4. 手順 8 の代わりに、メールアドレスが inka のレビュアー名になれることを確かめる (422 `reviewer_name`)。`@` を
+   1 つ含み、ASCII の英字・数字と `.`、`_`、`-`、`+`、`@` からなる 249 文字以下で、`.` で始まらず終わらず、最初の
+   `.` より前が Windows のデバイス名でないもの。ほかの文字を含むアドレスは変えずに断る。249 文字までとするのは、
+   レビュアーのレコードのファイル名に `.jsonl` を足しても、ファイルシステムが受け付ける 255 バイトに収まるように
+   するためである (アドレス自体は 254 文字まである)。
+
+Google でのログインの証明書は、メールアドレスをプリンシパル (レビュアー名) に、`google:<sub>` を key id に持つ。
+表示名は渡されたもの、なければメールアドレスである。GitHub のログイン名は `@` を含められないので、Google の
+レビュアー名が GitHub のものと重なることはない。アカウントは `google:<sub>` として変換して保存するので、Google
+アカウントの持ち主は、Google でログインしたときだけ、その鍵を一覧し、止められる。更新はどちらの提供者でも同じで
+ある。
+
+メンテナが Google のクライアントを作るまで ([準備](#準備) の手順 9)、`wrangler.toml` の `GOOGLE_CLIENT_ID` は
+空である。そのあいだ `POST /google/device`、`POST /google/token` と、Google でのログインを使うすべてのリクエストは
+503 `unavailable` を返し、ほかは何も変わらない。読めない client id やシークレットも同じに扱う。
 
 ## 証明書
 
 デバイスの鍵の OpenSSH ユーザー証明書 (`spec.md` の Identity):
 
-- プリンシパルは GitHub のログイン名 1 つだけで、それがレビュアー名になる。
-- key id は `github:<アカウント番号>`。
+- プリンシパルはレビュアー名 1 つだけで、GitHub のログイン名か、Google アカウントの確かめられたメールアドレス
+  である。
+- key id は `github:<アカウント番号>` か `google:<sub>`。
 - 拡張 `display-name@inka-project.org` に表示名を入れる。渡されたもの、なければ GitHub のプロフィール名、それもなければ
-  ログイン名である。表示名は制御文字を含まない 1 から 100 文字で、前後の空白は落とす。渡されたものがそうでなければ
+  ログイン名である。Google では、渡されたもの、なければメールアドレスである。表示名は制御文字を含まない 1 から 100 文字で、前後の空白は落とす。渡されたものがそうでなければ
   断り、プロフィール名がそうでなければ使わない。
-- 拡張 `logged-in@inka-project.org` に、発行者が GitHub でログインを確かめた日 (UTC) を RFC 3339 の
+- 拡張 `logged-in@inka-project.org` に、発行者が提供者にログインを確かめた日 (UTC) を RFC 3339 の
   `full-date` (`YYYY-MM-DD`) で入れる。発行した時刻の日付である。更新ではそのまま引き継ぐので、証明書はいつも
   持ち主が最後にログインした日を示し、発行者はそれを知るために何も保存しなくてよい。
 - `valid after` は発行した時刻の 5 分前で、時計が少し遅れているデバイスでもすぐ使える。`valid before` は発行した
   時刻の 30 日後である。したがって有効期間は 30 日と 5 分で、発行からちょうど 30 日で有効でなくなる。発行した
-  時刻は GitHub がログインを確かめた後に読み、ログの行の日付も同じ時刻の日付 (UTC) にする。
+  時刻は提供者がログインを確かめた後に読み、ログの行の日付も同じ時刻の日付 (UTC) にする。
 - critical option も、ほかの拡張も持たない。nonce は乱数で、serial は 0。
 - 発行者の現在の鍵で署名する。
 
@@ -163,7 +207,7 @@ inka は `logged-in` 拡張があってもなくても証明書を検証する�
 ## 鍵を止める
 
 なくしたり盗まれたりしたデバイスの持ち主は、証明書の期限を待たずにその鍵を止める。証明書を求めるときと同じく
-GitHub でログインする。どのデバイスからでもよく、ログインのほかには何も求めない。鍵を持つデバイスこそ
+アカウントの提供者 (GitHub か Google) でログインする。どのデバイスからでもよく、ログインのほかには何も求めない。鍵を持つデバイスこそ
 なくしたものかもしれないからである。inka では `inka auth --stop` で行う (`cli.md` の `inka auth`)。発行者は
 自分のページを持たない。
 
@@ -178,9 +222,9 @@ GitHub でログインする。どのデバイスからでもよく、ログイ�
 
   止める鍵を示す `key_fingerprint` は `POST /stop` の本文だけに入れる。
 - 発行者はどちらにも次の順で答える。リクエストを接続元アドレスのレート制限にかけ (429 `rate_limited`)、本文を
-  `POST /certificate` と同じく読み (413 `too_large`。`key_fingerprint` がフィンガープリントでなければ、GitHub に
-  尋ねる前に 400 `bad_request`)、`POST /certificate` の手順 6 と 7 と同じく GitHub にログインを確かめる (401
-  `login_refused`、502 `provider`)。そのアカウントをテーブル `accounts` と同じく変換し、その値でテーブルにある鍵が、
+  `POST /certificate` と同じく読み (413 `too_large`。`key_fingerprint` がフィンガープリントでなければ、提供者に
+  尋ねる前に 400 `bad_request`)、`POST /certificate` の手順 6 と 7、または [Google でのログイン](#google-でのログイン)
+  と同じく提供者にログインを確かめる (401 `login_refused`、502 `provider`)。そのアカウントをテーブル `accounts` と同じく変換し、その値でテーブルにある鍵が、
   そのアカウントで証明された鍵である。
 - `POST /keys` は `{"keys": [{"key_fingerprint", "first_certified", "last_certified", "stopped"}, …]}` を、最初の
   証明書の順に返す。鍵ごとに、公開ログにある最初と最後の証明書の日付 (UTC) と、止められた日付 (なければ `null`)
@@ -235,7 +279,8 @@ GitHub でログインする。どのデバイスからでもよく、ログイ�
 - `challenges`: 渡してまだ使われていないチャレンジと、その期限。使われると消し、期限の切れたものはチャレンジを
   渡すたびにまとめて消す。
 - `log`: 公開ログ。
-- `accounts`: 鍵のフィンガープリントごとに、その鍵を証明したアカウントを変換したもの。`github:<アカウント番号>` の、
+- `accounts`: 鍵のフィンガープリントごとに、その鍵を証明したアカウントを変換したもの。key id
+  (`github:<アカウント番号>` か `google:<sub>`) の、
   シークレット `ACCOUNT_HMAC_KEY` による HMAC-SHA256 を小文字の 16 進で書いたもの。2 つのアカウントで証明された
   鍵は 2 行を持つ。デバイスをなくした人が後で自分のアカウントの鍵を探して止められるように残す。公開はしない。
 
@@ -255,7 +300,7 @@ GitHub でログインする。どのデバイスからでもよく、ログイ�
 | 対象 | 上限 |
 | --- | --- |
 | チャレンジ | 5 分以内に 1 回だけ使える |
-| `POST /certificate`、`POST /renew`、`POST /keys`、`POST /stop` の本文 | 16 KiB |
+| `POST /certificate`、`POST /renew`、`POST /keys`、`POST /stop`、`POST /google/token` の本文 | 16 KiB |
 | 表示名 | 制御文字を含まない 1 から 100 文字 |
 | `GET /log` | 既定 100 行、最大 500 行 |
 | `GET /log/key/` | 最大 1000 行 |
@@ -264,13 +309,15 @@ GitHub でログインする。どのデバイスからでもよく、ログイ�
 | `POST /certificate` | 1 アドレスにつき 1 分に 10 回 |
 | `POST /renew` | 1 アドレスにつき 1 分に 10 回 |
 | `POST /keys`、`POST /stop` | それぞれ 1 アドレスにつき 1 分に 10 回 |
+| `POST /google/device` | 1 アドレスにつき 1 分に 20 回 |
+| `POST /google/token` | 1 アドレスにつき 1 分に 120 回。1 つのログインは 5 秒以上おきに問い合わせる |
 | 証明書の更新 | `logged-in` の日の始まりから 90 日経たないうち |
 
 レート制限は `wrangler.toml` の Workers Rate Limiting のバインディング `CHALLENGE_LIMIT`、`CERTIFICATE_LIMIT`、
-`RENEWAL_LIMIT`、`KEYS_LIMIT`、`STOP_LIMIT` で、
+`RENEWAL_LIMIT`、`KEYS_LIMIT`、`STOP_LIMIT`、`GOOGLE_DEVICE_LIMIT`、`GOOGLE_TOKEN_LIMIT` で、
 接続元アドレスごとに 60 秒の間の回数を数える。1 つのアドレスの後ろにいる 1 部屋の人が一斉にログインしても足りる
 大きさにしてある。上限を超えたリクエストは `Retry-After: 60` 付きの 429 `rate_limited` になり、何も変えない。
-チャレンジは保存も使用もされず、GitHub にも尋ねない。レート制限そのものが失敗したときはリクエストを通す。
+チャレンジは保存も使用もされず、提供者にも尋ねない。レート制限そのものが失敗したときはリクエストを通す。
 その障害で全員が締め出されないようにするためである。
 
 ## 鍵
@@ -284,6 +331,8 @@ Worker は次のシークレットと、設定を 1 つ持つ。
 - `ACCOUNT_HMAC_KEY`: 32 バイトの乱数の base64。`openssl rand -base64 32` が書くもの。
 - `GITHUB_CLIENT_SECRET`: inka の GitHub のログイン用アプリ の client secret。
 - `GITHUB_CLIENT_ID`: シークレットではなく `wrangler.toml` の変数。app の client id で、公開してよい。
+- `GOOGLE_CLIENT_SECRET`: なくてもよい。inka の Google のログイン用クライアントの client secret。`wrangler.toml` の
+  変数 `GOOGLE_CLIENT_ID` がその client id で、クライアントを作るまでは空である ([Google でのログイン](#google-でのログイン))。
 - `RENEWABLE_ISSUER_KEYS` と `UNRENEWABLE_ISSUER_KEYS` (省いてよい): `POST /renew` が証明書を更新する以前の発行者の
   鍵と、決して更新しない鍵 ([更新](#更新))。中身は公開鍵で、`GET /issuer-key` が示す。シークレットにしているのは、
   `issuer-keys.yaml` がデプロイなしで変えられるようにするためで、ワークフローは `GET /issuer-key` から読み戻す。
@@ -403,6 +452,7 @@ Worker のデプロイは、同じく `main` で手で起動し、環境 `issuer
   必須レビュアーは inka をリリースできる人で、Cloudflare の API トークンを持つのはその環境だけである。
 - Worker を動かす Cloudflare アカウントのメンバーは、inka をリリースできる人だけである。
 - GitHub のログイン用アプリは組織 inka-project のもので、組織のオーナーが管理する。
+- Google のログイン用クライアントは、inka をリリースできる人がオーナーである Google Cloud のプロジェクトに属する。
 
 その全員が、GitHub (組織の設定で必須にする) でも Cloudflare (アカウントで必須にする) でも 2段階認証を使う。
 
@@ -438,3 +488,17 @@ inka をリリースできるメンテナが、次の順で 1 度だけ行う。
    `INKA_OAUTH_CLIENT_SECRET` を消す。続けて `setup` で実行する。
 8. **信頼。** `setup` のサマリーにある 2 つの公開鍵をプルリクエストで `crate/inka-core/issuer-keys` に加え、
    `GET /issuer-key` が同じ鍵を示すことを確かめて、inka をリリースする。
+9. **Google でのログイン。** ほかより後でよい。それまで Google でのログインは、準備されていないとして断られる。
+   1. Google Cloud のコンソールで、inka のログインだけに使うプロジェクトを作る (inka のものは *inka-login*)。
+      オーナーは inka をリリースできる人にする。
+   2. Google Auth Platform (OAuth 同意画面) で、対象を *External* にし、アプリ名 inka、ホームページ
+      `https://github.com/ut-issl/inka`、メンテナのサポート用アドレスを入れる。スコープは `openid` と
+      `.../auth/userinfo.email` だけを加える。どちらも機密性の高いスコープではないので、Google の審査は要らない。
+      アプリを公開する (*In production*)。*Testing* のままでは、登録したテストユーザーしかログインできない。
+   3. Clients で、種類 *TVs and Limited Input devices* の OAuth クライアントを作る。デバイスフローを使えるのは
+      この種類だけである。
+   4. その client id をプルリクエストで `issuer/wrangler.toml` の `GOOGLE_CLIENT_ID` に入れる。公開してよい。
+      client secret は環境 `issuer` のシークレット `INKA_GOOGLE_CLIENT_SECRET` に入れる。
+   5. プルリクエストをマージしたら `issuer-deploy.yaml` を実行し、続けて `issuer-keys.yaml` を
+      `google-client-secret` で実行して、もう要らない環境のシークレット `INKA_GOOGLE_CLIENT_SECRET` を消す。
+   6. `inka auth --provider google` でログインし、その証明書で署名したレコードが検証できることを確かめる。

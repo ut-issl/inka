@@ -34,6 +34,8 @@ status; a message names what was wrong, and quotes nothing of the request. No an
 | `POST /renew` | `{"certificate"}`: a new certificate in place of the one given, as `POST /certificate` answers. |
 | `POST /keys` | `{"keys"}`: the keys certified for the account that logs in ([Stopping a key](#stopping-a-key)). |
 | `POST /stop` | `{"row"}`: the row of the public log that stopped the key ([Stopping a key](#stopping-a-key)). |
+| `POST /google/device` | Google's start of a device flow, passed on ([Login with Google](#login-with-google)). |
+| `POST /google/token` | `{"access_token"}` once the user has entered the code ([Login with Google](#login-with-google)). |
 | `GET /log?after=<seq>&limit=<n>` | `{"rows", "next_after"}`: up to `limit` rows after `after`, in order. |
 | `GET /log/certificate/<hash>` | The row of the certificate of that hash, or 404. |
 | `GET /log/key/<fingerprint>` | `{"rows"}`: the rows of the key of that fingerprint, in order. |
@@ -113,24 +115,67 @@ status; a message names what was wrong, and quotes nothing of the request. No an
   each `{"slot", "public_key"}`, `next` possibly `null`; and the lists `renewable` and `not_renewable` of
   [Renewal](#renewal), public keys as OpenSSH lines (see [The keys](#the-keys)). Anyone can compare them with
   `crate/inka-core/issuer-keys`.
-- Logging in with Google (#470) will be another value of `login.provider`: everything after step 7 is the same.
+- A Google login is `{"provider": "google", "access_token": "<from POST /google/token>"}` in `login`, in
+  `POST /certificate`, `POST /keys` and `POST /stop` alike. Steps 6 to 8 are then those of
+  [Login with Google](#login-with-google); every other step is the same.
+
+## Login with Google
+
+A person without a GitHub account logs in with Google (#470). Google's device flow, unlike GitHub's, needs the
+client secret to finish, and inka holds no secret: so the issuer goes through the flow for inka, and inka talks to the
+issuer alone.
+
+1. `POST /google/device`, with no body, asks Google's `https://oauth2.googleapis.com/device/code` with the client id
+   and the scopes `openid email`, and answers what Google answers:
+   `{"device_code", "user_code", "verification_url", "expires_in", "interval"}`. The device code is good for nothing
+   without the client secret.
+2. The user opens the page and enters the code. Meanwhile inka polls `POST /google/token` with
+   `{"device_code": "…"}`, at the interval, at most 16 KiB. The issuer asks Google's
+   `https://oauth2.googleapis.com/token` with the client id, the client secret and the device code, and answers, as
+   Google says: 400 `authorization_pending` until the code is entered, 400 `slow_down` when inka polls too often
+   (inka then waits 5 seconds more each time), 403 `access_denied` when the user refused, 400 `expired_token` when
+   the code expired or is not Google's, and 502 `provider` for any other answer. Once the code is entered, it answers
+   `{"access_token"}`: the access token alone. Google's ID token and refresh token are passed on to no one, and kept
+   nowhere.
+3. inka sends the access token in `login`, as for GitHub. In place of GitHub's steps 6 and 7, the issuer asks
+   Google's `https://oauth2.googleapis.com/tokeninfo`, over TLS, with the token in the body and not the URL. The
+   answer must name inka's client as the token's `aud` (and as its `azp`, when it has one), or the login is refused
+   with 401 `login_refused`, as is a token Google does not take. Its `sub` is the account id, which must be decimal
+   digits; its `email` must be one Google verified (`email_verified`), or the login is refused with 403
+   `email_not_verified`. Nothing else of the account is read: the scopes give no profile name.
+4. In place of step 8, the address must be a reviewer name in inka (422 `reviewer_name`): one `@`, up to 249
+   characters of ASCII letters, digits, `.`, `_`, `-`, `+` and `@`, not starting or ending with `.`, and with no
+   device name of Windows before its first `.`. An address with another character is refused, not changed. The
+   bound of 249 leaves room for `.jsonl` in the name of the file of the reviewer's records, which a file system
+   takes up to 255 bytes; an address may be up to 254.
+
+The certificate of a Google login has the address as its principal, which is the reviewer name, and
+`google:<sub>` as its key id; the display name is the one given, or else the address. A GitHub login cannot contain
+`@`, so a reviewer name from Google never is one from GitHub. The account is stored, transformed, as
+`google:<sub>`, so the owner of a Google account lists and stops its keys with a Google login, and with no other.
+Renewal is the same for both providers.
+
+Until the maintainers have made the Google client ([Setting up](#setting-up), step 9), `GOOGLE_CLIENT_ID` in
+`wrangler.toml` is empty: then `POST /google/device`, `POST /google/token` and every request with a Google login
+answer 503 `unavailable`, and nothing else changes. A client id or secret that cannot be read is taken the same way.
 
 ## The certificate
 
 An OpenSSH user certificate of the device key (`spec.md`, Identity):
 
-- its one principal is the GitHub login, the reviewer name;
-- its key id is `github:<account number>`;
+- its one principal is the reviewer name: the GitHub login, or the verified address of the Google account;
+- its key id is `github:<account number>`, or `google:<sub>`;
 - its extension `display-name@inka-project.org` holds the display name: the one given, or else the GitHub profile
-  name, or else the login. A display name is 1 to 100 characters with no control character, with the whitespace
-  around it dropped; one given that is not is refused, and a profile name that is not is passed over;
-- its extension `logged-in@inka-project.org` holds the UTC day the issuer confirmed the login with GitHub, as an
+  name, or else the login; for Google, the one given or else the address. A display name is 1 to 100 characters with
+  no control character, with the whitespace around it dropped; one given that is not is refused, and a profile name
+  that is not is passed over;
+- its extension `logged-in@inka-project.org` holds the UTC day the issuer confirmed the login with the provider, as an
   RFC 3339 `full-date`, `YYYY-MM-DD`: the day of the moment of issue. A renewal carries it over unchanged, so the
   certificate always says when its holder last logged in, and the issuer need store nothing to know it;
 - its `valid after` is the moment of issue minus 5 minutes, so that a device whose clock is a little behind can use
   it at once, and its `valid before` is the moment of issue plus 30 days. It is so valid for 30 days and 5 minutes,
-  and stops being valid exactly 30 days after it was issued. The moment of issue is read after GitHub has confirmed
-  the login, and the day of the certificate's row in the log is the UTC day of that same moment;
+  and stops being valid exactly 30 days after it was issued. The moment of issue is read after the provider has
+  confirmed the login, and the day of the certificate's row in the log is the UTC day of that same moment;
 - it has no critical option and no other extension, a random nonce and the serial 0;
 - it is signed with the current issuer key.
 
@@ -167,10 +212,10 @@ renewal to 30 days after it, as at issue. It is logged as an issued certificate 
 
 ## Stopping a key
 
-The owner of a lost or stolen device stops its key without waiting for its certificate to expire. They log in with
-GitHub, as for a certificate, on any device: nothing but the login is asked, since the device that holds the key may
-be the one that was lost. inka does it with `inka auth --stop` (`cli.md`, `inka auth`); the issuer has no page of its
-own.
+The owner of a lost or stolen device stops its key without waiting for its certificate to expire. They log in with the
+provider of the account, GitHub or Google, as for a certificate, on any device: nothing but the login is asked, since
+the device that holds the key may be the one that was lost. inka does it with `inka auth --stop`
+(`cli.md`, `inka auth`); the issuer has no page of its own.
 
 - The body of `POST /keys` and of `POST /stop`, at most 16 KiB:
 
@@ -184,8 +229,9 @@ own.
   `key_fingerprint`, the key to stop, is in the body of `POST /stop` alone.
 - The issuer answers each in this order: it holds the request to the rate limit of its address (429
   `rate_limited`); reads the body as `POST /certificate` does (413 `too_large`; 400 `bad_request` for a
-  `key_fingerprint` that is not one, before GitHub is asked); and confirms the login with GitHub as `POST
-  /certificate` does in its steps 6 and 7 (401 `login_refused`, 502 `provider`). The account is then transformed as
+  `key_fingerprint` that is not one, before the provider is asked); and confirms the login with the provider as
+  `POST /certificate` does in its steps 6 and 7, or as [Login with Google](#login-with-google) does (401
+  `login_refused`, 502 `provider`). The account is then transformed as
   for the table `accounts`, and the keys certified for it are those the table holds for that value.
 - `POST /keys` answers `{"keys": [{"key_fingerprint", "first_certified", "last_certified", "stopped"}, …]}`, in the
   order of their first certificate: per key, the UTC days of its first and last certificates in the public log, and
@@ -243,10 +289,10 @@ they wait to be used. Its D1 database has these three tables, and nothing else:
 - `challenges`: each challenge handed out and not yet used, with its expiry. It is deleted when it is used, and
   every expired one is deleted each time a challenge is handed out.
 - `log`: the public log.
-- `accounts`: per key fingerprint, the account it was certified for, transformed: HMAC-SHA256 of
-  `github:<account number>` under the secret `ACCOUNT_HMAC_KEY`, in lowercase hexadecimal. A key certified for two
-  accounts has two rows. It is kept so that the owner of a lost device can later find the keys of their account and
-  stop one. It is not public.
+- `accounts`: per key fingerprint, the account it was certified for, transformed: HMAC-SHA256 of the key id,
+  `github:<account number>` or `google:<sub>`, under the secret `ACCOUNT_HMAC_KEY`, in lowercase hexadecimal. A key
+  certified for two accounts has two rows. It is kept so that the owner of a lost device can later find the keys of
+  their account and stop one. It is not public.
 
 The issuer neither stores nor logs an access token, login, account number, name, display name, email address,
 connection address or certificate. The Worker writes no log line, and `wrangler.toml` turns Workers Logs and Logpush
@@ -264,7 +310,7 @@ finds only these values.
 | What | Limit |
 | --- | --- |
 | A challenge | used once, within 5 minutes |
-| The body of `POST /certificate`, `POST /renew`, `POST /keys` or `POST /stop` | 16 KiB |
+| The body of `POST /certificate`, `POST /renew`, `POST /keys`, `POST /stop` or `POST /google/token` | 16 KiB |
 | A display name | 1 to 100 characters, no control character |
 | `GET /log` | 100 rows by default, 500 at most |
 | `GET /log/key/` | 1000 rows at most |
@@ -273,13 +319,16 @@ finds only these values.
 | `POST /certificate` | 10 per minute per address |
 | `POST /renew` | 10 per minute per address |
 | `POST /keys`, `POST /stop` | 10 per minute per address, each |
+| `POST /google/device` | 20 per minute per address |
+| `POST /google/token` | 120 per minute per address: one login polls every 5 seconds or more |
 | Renewing a certificate | while its `logged-in` day began less than 90 days ago |
 
 The rate limits are the Workers Rate Limiting bindings `CHALLENGE_LIMIT`, `CERTIFICATE_LIMIT`, `RENEWAL_LIMIT`,
-`KEYS_LIMIT` and `STOP_LIMIT` of `wrangler.toml`, counted per client address over 60 seconds. They are generous enough
-for a room of people behind one address to log in at once. A request over the limit gets 429 `rate_limited` with
-`Retry-After: 60`, and changes nothing: no challenge is stored or used, and GitHub is not asked. Should the rate limiter
-itself fail, requests are let through, so that its outage does not keep everyone out.
+`KEYS_LIMIT`, `STOP_LIMIT`, `GOOGLE_DEVICE_LIMIT` and `GOOGLE_TOKEN_LIMIT` of `wrangler.toml`, counted per client
+address over 60 seconds. They are generous enough for a room of people behind one address to log in at once. A request
+over the limit gets 429 `rate_limited` with `Retry-After: 60`, and changes nothing: no challenge is stored or used, and
+no provider is asked. Should the rate limiter itself fail, requests are let through, so that its outage does not keep
+everyone out.
 
 ## The keys
 
@@ -292,6 +341,8 @@ The Worker holds these secrets, and one setting:
 - `ACCOUNT_HMAC_KEY`: 32 random bytes in base64, as `openssl rand -base64 32` writes them.
 - `GITHUB_CLIENT_SECRET`: the client secret of inka's GitHub login app.
 - `GITHUB_CLIENT_ID`, a variable in `wrangler.toml` and not a secret: the app's client id, which is public.
+- `GOOGLE_CLIENT_SECRET`, optional: the client secret of inka's Google login client. `GOOGLE_CLIENT_ID`, a variable in
+  `wrangler.toml`, is its client id, empty until the client is made ([Login with Google](#login-with-google)).
 - `RENEWABLE_ISSUER_KEYS` and `UNRENEWABLE_ISSUER_KEYS`, optional: the earlier issuer keys whose certificates
   `POST /renew` renews, and the keys whose certificates it never renews ([Renewal](#renewal)). They hold public keys,
   and `GET /issuer-key` shows them; they are secrets so that `issuer-keys.yaml` can change them without a deploy,
@@ -417,7 +468,8 @@ settings are those who can release inka:
 - the keys and the deploys go through `issuer-keys.yaml` and `issuer-deploy.yaml`, which run only in the environment
   `issuer`, whose required reviewers are those who can release inka, and which holds the only Cloudflare API token;
 - the Cloudflare account that runs the Worker has as members only those who can release inka;
-- the GitHub login app belongs to the organization inka-project, and is managed by its owners.
+- the GitHub login app belongs to the organization inka-project, and is managed by its owners;
+- the Google login client belongs to a Google Cloud project whose owners are those who can release inka.
 
 All of them use two-factor authentication, on GitHub (which the organization requires in its settings) and on
 Cloudflare (which the account requires).
@@ -456,3 +508,18 @@ Done once by a maintainer who can release inka, in this order:
    `INKA_OAUTH_CLIENT_SECRET`, which is no longer needed. Run it again with `setup`.
 8. **Trust.** Add both public keys of the `setup` summary to `crate/inka-core/issuer-keys` by a pull request, check
    that `GET /issuer-key` shows the same keys, and release inka.
+9. **Login with Google.** It can come after the rest; until then a Google login is refused as not set up.
+   1. In the Google Cloud console, create a project for inka's login only (inka's is *inka-login*), owned by those
+      who can release inka.
+   2. Under Google Auth Platform (the OAuth consent screen), choose the audience *External*, with the app name
+      inka, the homepage `https://github.com/ut-issl/inka` and a maintainer's support address. Add the scopes
+      `openid` and `.../auth/userinfo.email`, and no other: these are not sensitive scopes, so no verification by
+      Google is needed. Publish the app (*In production*); in *Testing*, only the test users listed could log in.
+   3. Under Clients, create an OAuth client of the type *TVs and Limited Input devices*, the one type that has the
+      device flow.
+   4. Put its client id into `issuer/wrangler.toml` as `GOOGLE_CLIENT_ID` by a pull request; it is public. Store its
+      client secret as the environment secret `INKA_GOOGLE_CLIENT_SECRET` of the environment `issuer`.
+   5. Once the pull request is merged, run `issuer-deploy.yaml`; then run `issuer-keys.yaml` with
+      `google-client-secret`, and delete the environment secret `INKA_GOOGLE_CLIENT_SECRET`, which is no longer
+      needed.
+   6. Log in with `inka auth --provider google`, and check that a record signed under the certificate verifies.
