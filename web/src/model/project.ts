@@ -20,6 +20,10 @@
  * the hold a session places on each defeater of the source that is not
  * registered and on each place a hold does not reach ({@link startSession}),
  * and what that wrote is signed and written as a decision's records are.
+ *
+ * A source the page reads from in place of `inka serve` may keep what is
+ * decided itself ({@link ProjectSource.record}): the application opened
+ * directly signs with the browser's key and holds the work in the browser.
  */
 
 import { FILES_URL, SESSION_URL, SIGN_URL, WRITE_URL } from '../config'
@@ -75,6 +79,22 @@ export interface ProjectSource {
    * of the version of inka the project names.
    */
   coreOf?(read: ProjectRead): Promise<Core>
+  /**
+   * Keeps what a decision or the start of a session wrote, in place of
+   * signing and writing it through `inka serve`: the application opened
+   * directly signs with the browser's key and holds the work in the
+   * browser until it is sent (#450). `writes` are the files as the core
+   * wrote them on `read`; `request` is the decision, absent for the start
+   * of a session. `null` when everything was kept, and the outcome that
+   * says otherwise when not: `changed` when what `read` was computed from
+   * is no longer what the source holds.
+   */
+  record?(
+    reviewer: ReviewerSession,
+    read: ProjectRead,
+    writes: Map<string, Uint8Array>,
+    request?: DecisionRequest,
+  ): Promise<DecisionResponse | null>
 }
 
 let source: ProjectSource | null = null
@@ -86,6 +106,17 @@ let source: ProjectSource | null = null
 export function readFrom(given: ProjectSource): void {
   source = given
   forgetProject()
+}
+
+/**
+ * The event the page reads the project again on, besides coming back to the
+ * window: the source says so when what it holds changed by itself.
+ */
+export const PROJECT_CHANGED = 'inka:project-changed'
+
+/** Has the page read the project again: what the source holds changed. */
+export function projectChanged(): void {
+  window.dispatchEvent(new Event(PROJECT_CHANGED))
 }
 
 /** The snapshot the page computed last was computed from, if one was read. */
@@ -158,7 +189,11 @@ export function startSession(reviewer: ReviewerSession): Promise<string | null> 
       }
       const said = JSON.parse(answer.started) as { failed: { message: string } | null; more: boolean }
       let writes = answer.writes
-      if (writes.size > 0) {
+      if (writes.size > 0 && source?.record !== undefined) {
+        const kept = await source.record(reviewer, read, writes)
+        if (kept !== null && kept.outcome === 'changed') continue
+        if (kept !== null) return describe(kept)
+      } else if (writes.size > 0) {
         if (reviewer.certificate !== null) {
           const signed = await signRecords(reviewer, read, writes)
           if (!(signed instanceof Map)) return describe(signed)
@@ -300,6 +335,7 @@ export async function decide(
   }
   const response = JSON.parse(decided.response) as DecisionResponse
   if (response.outcome !== 'recorded' || decided.writes.size === 0) return response
+  if (source?.record !== undefined) return (await source.record(reviewer, read, decided.writes, request)) ?? response
   let writes = decided.writes
   if (reviewer.certificate !== null) {
     const signed = await signRecords(reviewer, read, writes)

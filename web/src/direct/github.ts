@@ -55,11 +55,15 @@ export function openedBy(pathname: string): Opened | null {
   return null
 }
 
-/** Makes a request of GitHub's API: with the review app's token when someone is logged in. */
-export type Requesting = (url: string) => Promise<Response>
+/**
+ * Makes a request of GitHub's API: with the review app's token when someone
+ * is logged in. A read is a GET of `url`; a write gives `init`, its method
+ * and its JSON body.
+ */
+export type Requesting = (url: string, init?: RequestInit) => Promise<Response>
 
 /** A request of GitHub's API without a token: what a visitor can read, a public repository. */
-export const anonymous: Requesting = (url) => fetch(url, { headers: HEADERS })
+export const anonymous: Requesting = (url, init) => fetch(url, { ...init, headers: HEADERS })
 
 /** The headers every request of GitHub's API carries. */
 export const HEADERS = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }

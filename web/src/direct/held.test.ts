@@ -1,0 +1,264 @@
+// Work held in the browser by the application opened directly: a judgement
+// is signed with the browser's key and kept in the browser, the page is
+// computed with it put in, and it can be undone before it is sent. GitHub is
+// a repository in memory, the core the test build of `crate/inka-core-wasm`,
+// which trusts the test issuer keys.
+
+import { existsSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+
+import { afterEach, beforeAll, describe, expect, test } from 'vitest'
+
+import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
+import type { DecisionResponse } from '../generated/DecisionResponse'
+import type { NodeData } from '../generated/NodeData'
+import type { Page } from '../generated/Page'
+import type { Snapshot } from '../generated/Snapshot'
+import { type Core, provideCore } from '../model/core'
+import { computePage, decide, forgetProject, readFrom } from '../model/project'
+import { filesUnder, Repository } from '../test/githubRepository'
+import { BranchSource, type HeldState } from './branchSource'
+import { openedBy } from './github'
+import { heldIn, heldName, withHeld } from './held'
+import type { Held, Summary } from './identity'
+import { keptKey } from './key'
+import { memoryStore, NAMES, type Store } from './store'
+
+function repositoryRoot(): string {
+  let dir = process.cwd()
+  while (!existsSync(join(dir, 'crate/inka-core-wasm'))) {
+    const above = dirname(dir)
+    if (above === dir) throw new Error('the tests run inside the repository')
+    dir = above
+  }
+  return dir
+}
+
+const repository = repositoryRoot()
+/** A certificate a test issuer key gave the key of the seed of 32 bytes `3`, for `iwata`. */
+const CERTIFICATE = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
+
+let core: Core
+beforeAll(() => {
+  wasm.initSync({
+    module: readFileSync(join(repository, 'crate/inka-core-wasm/pkg-test/inka_core_wasm_bg.wasm')),
+  })
+  core = wasm as unknown as Core
+  provideCore(core)
+})
+
+afterEach(() => {
+  forgetProject()
+})
+
+/** The key of the seed of 32 bytes `seed`, kept in `store` as the browser keeps one. */
+async function keepKeyOf(store: Store, seed: number): Promise<void> {
+  const pkcs8 = new Uint8Array([
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+    ...new Array<number>(32).fill(seed),
+  ])
+  const privateKey = await crypto.subtle.importKey('pkcs8', pkcs8, { name: 'Ed25519' }, false, ['sign'])
+  const exportable = await crypto.subtle.importKey('pkcs8', pkcs8, { name: 'Ed25519' }, true, ['sign'])
+  const jwk = await crypto.subtle.exportKey('jwk', exportable)
+  const publicKey = new Uint8Array(Buffer.from(jwk.x as string, 'base64url'))
+  await store.put(NAMES.key, { privateKey, publicKey })
+}
+
+/** The certificate of `iwata` as the browser holds it. */
+function iwata(): Held {
+  return { certificate: CERTIFICATE, summary: JSON.parse(core.certificateSummary(CERTIFICATE)) as Summary }
+}
+
+/** A repository whose `main` holds the fixture `name`. */
+function repositoryOf(name: string): Repository {
+  const made = new Repository()
+  made.commitFiles('main', filesUnder(join(repository, 'tests/fixtures', name)))
+  return made
+}
+
+interface Opened {
+  source: BranchSource
+  store: Store
+  told: HeldState[]
+}
+
+/** The branch `main` of `github` opened by iwata, logged in, with what is held told to `told`. */
+async function openAsIwata(github: Repository, store: Store = memoryStore()): Promise<Opened> {
+  if ((await keptKey(store)) === undefined) await keepKeyOf(store, 3)
+  const told: HeldState[] = []
+  const source = new BranchSource(
+    openedBy('/owner/repo/tree/main') as never,
+    () => Promise.resolve(core),
+    github.request,
+    () => {},
+    () => Promise.resolve(core),
+    { held: iwata(), store, key: () => keptKey(store) },
+    (state) => told.push(state),
+  )
+  readFrom(source)
+  return { source, store, told }
+}
+
+/** The page computed now, as an argument. */
+async function page(): Promise<Snapshot> {
+  const computed: Page = await computePage(undefined)
+  if (computed.kind !== 'argument') throw new Error(`the page was rejected: ${JSON.stringify(computed)}`)
+  return computed
+}
+
+/** A node the queue offers iwata to accept, other than those `except` names. */
+function offered(shown: Snapshot, except: string[] = []): NodeData {
+  const node = shown.nodes.find(
+    (candidate) =>
+      candidate.review !== null &&
+      (except.length > 0 || candidate.review.state === 'not_accepted') &&
+      !except.includes(candidate.id) &&
+      candidate.view_hash !== null &&
+      candidate.side !== null,
+  )
+  if (node === undefined) throw new Error('no node to accept')
+  return node
+}
+
+async function accept(shown: Snapshot, node: NodeData): Promise<DecisionResponse> {
+  return decide(
+    { approver: 'iwata', display_name: null, token: '', certificate: CERTIFICATE },
+    {
+      target: node.id,
+      view_hash: node.view_hash,
+      ...(node.side === null ? {} : { side: node.side }),
+      decision: { label: 'accept', comment: null },
+    },
+    shown,
+  )
+}
+
+describe('a judgement held in the browser', () => {
+  test('takes the target out of the queue, and is in the browser, not on the branch', async () => {
+    // Arrange
+    const github = repositoryOf('review-loop')
+    const { store } = await openAsIwata(github)
+    const shown = await page()
+    const node = offered(shown)
+    const before = github.asked.filter((request) => request.method !== 'GET').length
+
+    // Act
+    const outcome = await accept(shown, node)
+    const after = await page()
+
+    // Assert: recorded, the node is no longer one to accept, and nothing was written to GitHub.
+    expect(outcome.outcome).toBe('recorded')
+    expect(after.nodes.find((candidate) => candidate.id === node.id)?.review?.state).not.toBe('not_accepted')
+    expect(github.asked.filter((request) => request.method !== 'GET').length).toBe(before)
+    const work = await heldIn(store, heldName('github.com/owner/repo/main', 'iwata'))
+    const decisions = work?.items.filter((item) => item.what === 'decision') ?? []
+    expect(decisions).toHaveLength(1)
+    expect(decisions[0]?.target).toBe(node.id)
+    expect(github.filesOf('main').get('records/iwata.jsonl')).toBeUndefined()
+  })
+
+  test('is signed with the browser key: the core reads it as iwata’s, under the certificate', async () => {
+    // Arrange
+    const github = repositoryOf('review-loop')
+    const { store } = await openAsIwata(github)
+    const shown = await page()
+    await accept(shown, offered(shown))
+
+    // Act: the branch with the held work put in, read by the core without the browser.
+    const work = await heldIn(store, heldName('github.com/owner/repo/main', 'iwata'))
+    const merged = withHeld(github.filesOf('main'), work?.items ?? [])
+    const record = new TextDecoder()
+      .decode(merged.get('records/iwata.jsonl'))
+      .split('\n')
+      .filter((line) => line.includes('"accept"'))
+      .at(-1) as string
+
+    // Assert: signed (no placeholder signature left), and the page as computed natively counts it.
+    expect(record).toContain('"cert":"ssh-ed25519-cert-v01@openssh.com ')
+    expect(record).not.toContain('"sig":"-"')
+    const computed = JSON.parse(core.page(merged, undefined, CERTIFICATE)) as Page
+    expect(computed.kind).toBe('argument')
+  })
+
+  test('can be undone before it is sent, with what was held after it, and leaves no trace', async () => {
+    // Arrange: two judgements held.
+    const github = repositoryOf('review-loop')
+    const { source, store } = await openAsIwata(github)
+    const first = await page()
+    const firstNode = offered(first)
+    await accept(first, firstNode)
+    const second = await page()
+    await accept(second, offered(second, [firstNode.id]))
+    const name = heldName('github.com/owner/repo/main', 'iwata')
+    const held = (await heldIn(store, name))?.items ?? []
+    const decisions = held.filter((item) => item.what === 'decision')
+    expect(decisions).toHaveLength(2)
+
+    // Act: the first judgement undone.
+    await source.undo((decisions[0] as { id: string }).id)
+    const after = await page()
+
+    // Assert: both judgements are gone from what is held, the node is offered again, and GitHub was never written.
+    const left = (await heldIn(store, name))?.items.filter((item) => item.what === 'decision') ?? []
+    expect(left).toEqual([])
+    expect(after.nodes.find((candidate) => candidate.id === firstNode.id)?.review?.state).toBe('not_accepted')
+    expect(github.asked.every((request) => request.method === 'GET')).toBe(true)
+  })
+
+  test('outlives the page: a new page in the same browser reads it back', async () => {
+    // Arrange
+    const github = repositoryOf('review-loop')
+    const store = memoryStore()
+    await openAsIwata(github, store)
+    const shown = await page()
+    const node = offered(shown)
+    await accept(shown, node)
+    forgetProject()
+
+    // Act: the page opened afresh in the same browser.
+    await openAsIwata(github, store)
+    const again = await page()
+
+    // Assert
+    expect(again.nodes.find((candidate) => candidate.id === node.id)?.review?.state).not.toBe('not_accepted')
+  })
+
+  test('names the judgements on targets whose content changed when the branch moved', async () => {
+    // Arrange: a judgement held, then the judged node edited on the branch.
+    const github = repositoryOf('review-loop')
+    const { told } = await openAsIwata(github)
+    const shown = await page()
+    const node = offered(shown)
+    await accept(shown, node)
+    const files = github.filesOf('main')
+    const path = `argument/${node.file.split('/').at(-1) as string}`
+    const text = new TextDecoder().decode(files.get(path))
+    const edited = text.replace(node.local.description ?? '', `${node.local.description ?? ''} Edited on the branch.`)
+    expect(edited).not.toBe(text)
+    files.set(path, new TextEncoder().encode(edited))
+    github.commitFiles('main', files, 'edit')
+
+    // Act
+    await page()
+
+    // Assert
+    const last = told.at(-1) as HeldState
+    expect(last.affected.map((item) => item.target)).toEqual([node.id])
+  })
+
+  test('is refused as changed when another tab held work meanwhile', async () => {
+    // Arrange: a page computed, then another judgement held from another page of the same browser.
+    const github = repositoryOf('review-loop')
+    const store = memoryStore()
+    await openAsIwata(github, store)
+    const stale = await page()
+    const other = await page()
+    await accept(other, offered(other))
+
+    // Act: the stale page decides.
+    const outcome = await accept(stale, offered(stale))
+
+    // Assert
+    expect(outcome.outcome).toBe('changed')
+  })
+})

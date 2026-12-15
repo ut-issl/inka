@@ -537,12 +537,20 @@ with GitHub.
   the store of records of the tip and of each parent read from GitHub; a blob read once is not read again. What is
   missing is said above the page in the words of `inka eval`, and the page is shown all the same, as `inka serve`
   shows a working tree whatever its history holds. A parent that cannot be read is said too.
-- **Read-only until recording comes.** Until sending (below) is built, the application opened directly records
-  nothing, logged in or not: the session of the page is one that does not record.
 - **Held until sent.** Judgements made and defeaters written are held in the browser until they are sent, as
   signed records, the local views stored with them, and changes to the argument — what the lines not yet
   committed are locally. The page shows the state with them included, and what is not yet sent can be undone.
   The holds that register defeaters when a session starts are held with them.
+  - The core decides as under `inka serve`, on the branch with what is held put in; the records it drafts are
+    signed with the browser's key, and kept in the browser's storage, per branch, project directory and
+    reviewer, until they are sent. Nothing is written to GitHub before.
+  - Undoing a held judgement undoes the ones held after it too, which may rest on it: a judgement of a defeater
+    a raise wrote.
+  - A page computed before another tab of the same browser held work decides nothing: it is read again.
+  - When the branch moved since the work was held, the page names the held judgements whose target's content is
+    not what was judged, and those whose files — a stored view, an argument file a raise wrote — the branch
+    changed meanwhile.
+  - Logging out with work held asks first, since it deletes it.
 - **Sending is a commit.** Sending makes one commit of what is held, with the user's own token: onto the
   branch, when a pull request's branch was open; onto a new branch with a pull request, when `main` was open.
   The checks of the repository run as they would for a push.

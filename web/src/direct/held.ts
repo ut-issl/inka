@@ -1,0 +1,254 @@
+/**
+ * The work the application opened directly holds in the browser until it is
+ * sent: what each decision and each start of a session wrote, signed with the
+ * browser's key, kept in the browser's storage per project and approver.
+ *
+ * - A record file is held as the lines a decision appended to it, signed: the
+ *   core drafts them with the certificate and no signature, and the key fills
+ *   the signature in ({@link Core.recordToSign}, {@link Core.recordWithSignature}).
+ * - Every other file a decision wrote — a stored local view, the argument
+ *   file a raise wrote a defeater into — is held whole, with the digest of
+ *   what the file held when it was decided on.
+ * - The page is computed on the branch with the held work put in
+ *   ({@link withHeld}): a target judged leaves the queue, and the records
+ *   are in the browser, not on the branch.
+ * - An item can be undone before it is sent. The items held after it may
+ *   rest on it — a judgement of a defeater a raise wrote — so they are
+ *   undone with it.
+ *
+ * Sending makes one commit of all of it (#450, `send.ts`).
+ */
+
+import type { DecisionRequest } from '../generated/DecisionRequest'
+import type { Page } from '../generated/Page'
+import type { Core } from '../model/core'
+import type { BrowserKey } from './key'
+import { HELD_PREFIX, type Store } from './store'
+
+/** One decision, or one start of a session, as it is held. */
+export interface HeldItem {
+  /** Names the item, to undo it by. */
+  readonly id: string
+  /** When it was held, as a record spells an instant. */
+  readonly made: string
+  /** A decision on the page, or the holds a session placed as it started. */
+  readonly what: 'decision' | 'start'
+  /** The node the decision was on, when it was on one. */
+  readonly target: string | null
+  /** The view hash of `target` that was on screen. */
+  readonly viewHash: string | null
+  /** The decision's label, as the page names it: `accept`, `hold`, `raise`, … */
+  readonly label: string
+  /** By record file, the signed lines appended to it. */
+  readonly appends: Record<string, string[]>
+  /** By path, every other file written, whole, in base64. */
+  readonly files: Record<string, string>
+  /** By path of `files`, the digest of what the file held when decided on; `null` when it was not there. */
+  readonly basis: Record<string, string | null>
+}
+
+/** The work held for one project and one approver. */
+export interface HeldWork {
+  /** The commit the first item was decided on. */
+  readonly base: string
+  readonly items: readonly HeldItem[]
+}
+
+/** The name held work is kept under: per project — a branch and directory — and approver. */
+export function heldName(project: string, approver: string): string {
+  return `${HELD_PREFIX}${project}:${approver}`
+}
+
+/** A record file of the store, not a stored view. */
+export function isRecordFile(path: string): boolean {
+  return path.startsWith('records/') && !path.startsWith('records/views/') && path.endsWith('.jsonl')
+}
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+
+/** `files` with the held `items` put in, in the order they were held. */
+export function withHeld(files: Map<string, Uint8Array>, items: readonly HeldItem[]): Map<string, Uint8Array> {
+  const merged = new Map(files)
+  for (const item of items) {
+    for (const [path, lines] of Object.entries(item.appends)) {
+      const before = decoder.decode(merged.get(path) ?? new Uint8Array())
+      const separated = before === '' || before.endsWith('\n') ? before : `${before}\n`
+      // A Uint8Array of this realm, which the core checks the files against.
+      merged.set(path, new Uint8Array(encoder.encode(separated + lines.map((line) => `${line}\n`).join(''))))
+    }
+    for (const [path, content] of Object.entries(item.files)) merged.set(path, fromBase64(content))
+  }
+  return merged
+}
+
+/** What a decision named and on what, for the list of what is held. */
+export function labelOf(request: DecisionRequest | undefined): string {
+  if (request === undefined) return 'start of the session'
+  return request.decision.label
+}
+
+/**
+ * The item that keeps `writes`, the files the core wrote on `read` (the
+ * branch with the work held before put in): the lines appended to record
+ * files, signed by `key`, and every other file whole.
+ *
+ * @throws An `Error` when a record file was not only appended to.
+ */
+export async function itemOf(
+  core: Core,
+  key: BrowserKey,
+  read: Map<string, Uint8Array>,
+  writes: Map<string, Uint8Array>,
+  request: DecisionRequest | undefined,
+  made: string,
+): Promise<HeldItem> {
+  const appends: Record<string, string[]> = {}
+  const files: Record<string, string> = {}
+  const basis: Record<string, string | null> = {}
+  for (const [path, content] of writes) {
+    if (isRecordFile(path)) {
+      const before = decoder.decode(read.get(path) ?? new Uint8Array())
+      const after = decoder.decode(content)
+      if (!after.startsWith(before)) throw new Error(`the decision rewrote \`${path}\``)
+      const drafted = after.slice(before.length).split('\n').filter((line) => line !== '')
+      const signed: string[] = []
+      for (const line of drafted) {
+        signed.push(core.recordWithSignature(line, await key.sign(core.recordToSign(line))))
+      }
+      appends[path] = signed
+    } else {
+      files[path] = toBase64(content)
+      const was = read.get(path)
+      basis[path] = was === undefined ? null : await digest(was)
+    }
+  }
+  return {
+    id: randomId(),
+    made,
+    what: request === undefined ? 'start' : 'decision',
+    target: request?.target ?? null,
+    viewHash: request?.view_hash ?? null,
+    label: labelOf(request),
+    appends,
+    files,
+    basis,
+  }
+}
+
+/**
+ * The held judgements whose target's content changed on `tip`, the files of
+ * a commit the branch moved to: each item is checked on the tip with the
+ * items before it put in, as it was decided on the branch with them. A
+ * judgement whose target is gone is among them.
+ */
+export function affectedOn(
+  core: Core,
+  tip: Map<string, Uint8Array>,
+  items: readonly HeldItem[],
+  certificate: string,
+): HeldItem[] {
+  const affected: HeldItem[] = []
+  for (let index = 0; index < items.length; index += 1) {
+    const item = items[index] as HeldItem
+    if (item.target === null || item.viewHash === null) continue
+    const page = JSON.parse(core.page(withHeld(tip, items.slice(0, index)), undefined, certificate)) as Page
+    const node = page.kind === 'argument' ? page.nodes.find((candidate) => candidate.id === item.target) : undefined
+    if (node === undefined || node.view_hash !== item.viewHash) affected.push(item)
+  }
+  return affected
+}
+
+/**
+ * Of `items`, those whose whole files were changed on the branch since they
+ * were decided: a stored view or an argument file the tip holds otherwise
+ * than the item's basis. Sending them would overwrite what someone else
+ * committed, so they are among the affected.
+ */
+export async function overwriting(tip: Map<string, Uint8Array>, items: readonly HeldItem[]): Promise<HeldItem[]> {
+  const found: HeldItem[] = []
+  let merged = new Map(tip)
+  for (const item of items) {
+    for (const [path, was] of Object.entries(item.basis)) {
+      const now = merged.get(path)
+      const nowDigest = now === undefined ? null : await digest(now)
+      // A stored view is named by its content: the same name holds the same view.
+      if (nowDigest !== was && !path.startsWith('records/views/')) {
+        found.push(item)
+        break
+      }
+    }
+    merged = withHeld(merged, [item])
+  }
+  return found
+}
+
+/** The work held in `store` for `name`, if any. */
+export async function heldIn(store: Store, name: string): Promise<HeldWork | undefined> {
+  const work = await store.get<HeldWork>(name)
+  return work === undefined || work.items.length === 0 ? undefined : work
+}
+
+/** Keeps `item` after what is held, on `base` when nothing was held yet. */
+export async function hold(store: Store, name: string, base: string, item: HeldItem): Promise<HeldWork> {
+  const work = await heldIn(store, name)
+  const next: HeldWork = { base: work?.base ?? base, items: [...(work?.items ?? []), item] }
+  await store.put(name, next)
+  return next
+}
+
+/**
+ * Undoes the item `id` and every item held after it, which may rest on it.
+ * Returns what is held then.
+ */
+export async function undo(store: Store, name: string, id: string): Promise<HeldWork | undefined> {
+  const work = await heldIn(store, name)
+  if (work === undefined) return undefined
+  const at = work.items.findIndex((item) => item.id === id)
+  if (at < 0) return work
+  const items = work.items.slice(0, at)
+  if (items.length === 0) {
+    await store.delete(name)
+    return undefined
+  }
+  const next: HeldWork = { base: work.base, items }
+  await store.put(name, next)
+  return next
+}
+
+/** Forgets what is held for `name`: once it is sent, or given up. */
+export async function forget(store: Store, name: string): Promise<void> {
+  await store.delete(name)
+}
+
+/** Keeps held work on `base` as it is: after the branch moved and the page read it again. */
+export async function rebase(store: Store, name: string, base: string): Promise<void> {
+  const work = await heldIn(store, name)
+  if (work !== undefined && work.base !== base) await store.put(name, { ...work, base })
+}
+
+/** The SHA-256 of `bytes`, in hexadecimal. */
+export async function digest(bytes: Uint8Array): Promise<string> {
+  const hash = new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array(bytes)))
+  return [...hash].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+function randomId(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(12))
+  return [...bytes].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+export function fromBase64(text: string): Uint8Array {
+  const binary = atob(text)
+  const bytes = new Uint8Array(binary.length)
+  for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index)
+  return bytes
+}
+
+export function toBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let start = 0; start < bytes.length; start += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(start, start + 0x8000))
+  }
+  return btoa(binary)
+}

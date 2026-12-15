@@ -16,17 +16,69 @@
  * The page is computed with the core of the version of inka the project
  * names, as that inka computes it ({@link BranchSource.coreOf}).
  *
- * Recording from the browser comes with #450: until then the session is
- * one that does not record, and the page is read-only.
+ * A user who logged in records ({@link Recording}): the session is the
+ * one of the browser's certificate, and what a decision or the start of a
+ * session writes is signed with the browser's key and held in the browser
+ * ({@link HeldItem}), not written anywhere. Each reading is the branch with
+ * the held work put in, so a target judged leaves the queue. When the
+ * branch moved since the work was held, the judgements on targets whose
+ * content changed are told to the page ({@link HeldState}).
  */
 
+import type { DecisionRequest } from '../generated/DecisionRequest'
+import type { DecisionResponse } from '../generated/DecisionResponse'
+import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Session } from '../generated/Session'
 import { type Core, coreOfVersion } from '../model/core'
 import type { ProjectRead, ProjectSource } from '../model/project'
 import { type BranchRead, checkHistory, type Opened, readBranch, type Requesting } from './github'
+import {
+  affectedOn,
+  type HeldItem,
+  heldIn,
+  heldName,
+  type HeldWork,
+  hold,
+  itemOf,
+  overwriting,
+  undo,
+  withHeld,
+} from './held'
+import type { Held } from './identity'
+import type { BrowserKey } from './key'
+import type { Store } from './store'
 
 /** What the check of one step found on a tip: the things missing, or why it could not be made. */
 export type Checked = { missing: string[] } | { unchecked: string }
+
+/** What records, when a user logged in: who, and where the work is held. */
+export interface Recording {
+  /** The browser's certificate. */
+  readonly held: Held
+  /** The browser's store, which holds the work. */
+  readonly store: Store
+  /** The browser's key. */
+  readonly key: () => Promise<BrowserKey | undefined>
+}
+
+/** What is held for the page, as the page shows it. */
+export interface HeldState {
+  /** The work held, when there is some. */
+  readonly work: HeldWork | undefined
+  /**
+   * The held judgements on targets whose content changed on the branch since
+   * they were made, or whose files the branch changed meanwhile.
+   */
+  readonly affected: readonly HeldItem[]
+}
+
+/** A reading of the branch with the held work put in. */
+export interface HeldRead extends BranchRead {
+  /** The reading of the branch alone. */
+  readonly branchRead: BranchRead
+  /** The work put in. */
+  readonly items: readonly HeldItem[]
+}
 
 export class BranchSource implements ProjectSource {
   private last: BranchRead | null = null
@@ -40,10 +92,40 @@ export class BranchSource implements ProjectSource {
     /** Told what the check of the tip last read found; `null` while it is being made. */
     private readonly checked: (checked: Checked | null) => void = () => {},
     private readonly ofVersion: (version: string | undefined) => Promise<Core> = coreOfVersion,
+    private readonly recording: Recording | null = null,
+    private readonly told: (state: HeldState) => void = () => {},
   ) {}
 
-  /** The branch as of its tip now. */
+  /**
+   * The branch as of its tip now, with the work held in the browser put in
+   * when someone records.
+   */
   async read(signal?: AbortSignal): Promise<BranchRead> {
+    const branchRead = await this.readBranch(signal)
+    if (this.recording === null) return branchRead
+    const work = await heldIn(this.recording.store, this.name(branchRead))
+    const items = work?.items ?? []
+    let affected: HeldItem[] = []
+    if (work !== undefined && work.base !== branchRead.tip.commit) {
+      const core = await this.coreOf(branchRead)
+      const changed = affectedOn(core, branchRead.files, items, this.recording.held.certificate)
+      const overwritten = await overwriting(branchRead.files, items)
+      affected = items.filter((item) => changed.includes(item) || overwritten.includes(item))
+    }
+    this.told({ work, affected })
+    if (items.length === 0) return branchRead
+    const read: HeldRead = {
+      ...branchRead,
+      files: withHeld(branchRead.files, items),
+      state: stateOf(branchRead.tip.commit, items),
+      branchRead,
+      items,
+    }
+    return read
+  }
+
+  /** The branch alone, as of its tip now. */
+  async readBranch(signal?: AbortSignal): Promise<BranchRead> {
     const turn = ++this.turns
     const core = await this.core()
     const read = await readBranch(this.opened, core, this.request, this.last, signal)
@@ -82,13 +164,77 @@ export class BranchSource implements ProjectSource {
     return this.ofVersion(version)
   }
 
-  /** No one records from the browser yet. */
+  /**
+   * The session of the browser's certificate when a user logged in; none,
+   * and a read-only page, for a visitor.
+   */
   session(): Promise<Session> {
-    return Promise.resolve({ reviewer: null })
+    if (this.recording === null) return Promise.resolve({ reviewer: null })
+    const { summary, certificate } = this.recording.held
+    return Promise.resolve({
+      reviewer: { approver: summary.reviewer, display_name: summary.display_name, token: '', certificate },
+    })
+  }
+
+  /**
+   * Holds what `writes` wrote on `read`, signed with the browser's key, in
+   * place of writing it: `changed` when the work held is no longer what
+   * `read` was computed with — another tab held or sent work meanwhile.
+   */
+  async record(
+    _reviewer: ReviewerSession,
+    read: ProjectRead,
+    writes: Map<string, Uint8Array>,
+    request?: DecisionRequest,
+  ): Promise<DecisionResponse | null> {
+    if (this.recording === null) return { outcome: 'failed', message: 'log in to record' }
+    const branchRead = 'branchRead' in read ? (read as HeldRead).branchRead : (read as BranchRead)
+    const name = this.name(branchRead)
+    const work = await heldIn(this.recording.store, name)
+    if (stateOf(branchRead.tip.commit, work?.items ?? []) !== stateOf(branchRead.tip.commit, itemsOf(read))) {
+      return { outcome: 'changed' }
+    }
+    const key = await this.recording.key()
+    if (key === undefined) return { outcome: 'failed', message: 'the browser holds no key; log in again' }
+    let item: HeldItem
+    try {
+      item = await itemOf(await this.coreOf(branchRead), key, read.files, writes, request, now())
+    } catch (error) {
+      return { outcome: 'failed', message: error instanceof Error ? error.message : String(error) }
+    }
+    const next = await hold(this.recording.store, name, branchRead.tip.commit, item)
+    this.told({ work: next, affected: [] })
+    return null
+  }
+
+  /** Undoes the held item `id`, and every item held after it. */
+  async undo(id: string): Promise<void> {
+    if (this.recording === null || this.last === null) return
+    await undo(this.recording.store, this.name(this.last), id)
+  }
+
+  /** The name the work for this branch and this user is held under. */
+  name(read: BranchRead): string {
+    return heldName(read.project, this.recording?.held.summary.reviewer ?? '')
   }
 
   /** The last reading, when there was one. */
   lastRead(): BranchRead | null {
     return this.last
   }
+}
+
+/** The items put in a reading, none for the branch alone. */
+function itemsOf(read: ProjectRead): readonly HeldItem[] {
+  return 'items' in read ? (read as HeldRead).items : []
+}
+
+/** The state of a reading: the commit, and the work held on it. */
+function stateOf(commit: string, items: readonly HeldItem[]): string {
+  return items.length === 0 ? commit : `${commit}+${items.map((item) => item.id).join(',')}`
+}
+
+/** The instant of a decision, in whole seconds, as a record spells it. */
+function now(): string {
+  return new Date().toISOString().replace(/\.\d+Z$/, 'Z')
 }

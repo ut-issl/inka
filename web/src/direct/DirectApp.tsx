@@ -4,20 +4,23 @@
  * way out, and the branch on GitHub the URL names, read through GitHub's
  * API and shown as `inka serve` shows a checkout of it ({@link BranchSource}).
  *
- * A visitor who has not logged in reads public repositories, read-only.
- * Recording from the browser comes with #450: until then the page is
- * read-only for everyone.
+ * A visitor who has not logged in reads public repositories, read-only. A
+ * user who logged in records: each judgement is signed with the browser's
+ * key and held in the browser until it is sent ({@link HeldPanel}), and can
+ * be undone before.
  */
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { App } from '../App'
 import { core } from '../model/core'
-import { readFrom } from '../model/project'
-import { BranchSource, type Checked } from './branchSource'
+import { projectChanged, readFrom } from '../model/project'
+import { BranchSource, type Checked, type HeldState, type Recording } from './branchSource'
 import type { DirectConfig } from './config'
 import { anonymous, HEADERS, type Opened, openedBy, type Requesting } from './github'
-import { LOGGED_IN, LOGIN_CHANGED, LoginChanged, LOGOUT_CHANNEL, logOut } from './identity'
+import type { HeldItem } from './held'
+import { type Held, LOGGED_IN, LOGIN_CHANGED, LoginChanged, LOGOUT_CHANNEL, logOut } from './identity'
+import { keptKey } from './key'
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
 import { browserStore, generationOf, type Store } from './store'
 import { hasWebLocks, TokenKeeper } from './tokens'
@@ -26,6 +29,8 @@ interface Props {
   config: DirectConfig
   /** The browser's store; a test hands one in memory. */
   store?: Store
+  /** How many judgements are held, before the page has read them: for a test. */
+  heldCount?: number
 }
 
 type Shown =
@@ -37,7 +42,7 @@ type Shown =
   /** Logged out; when the key was to be stopped and could not be, why. */
   | { status: 'logged-out'; stopFailure?: string | undefined }
 
-export function DirectApp({ config, store: given }: Props) {
+export function DirectApp({ config, store: given, heldCount: initialHeld = 0 }: Props) {
   const [store] = useState(() => given ?? browserStore())
   const [tokens] = useState(() => new TokenKeeper(store, config.issuer))
   const [shown, setShown] = useState<Shown>({ status: 'opening' })
@@ -169,8 +174,20 @@ export function DirectApp({ config, store: given }: Props) {
     </button>
   )
 
+  const [heldCount, setHeldCount] = useState(initialHeld)
+
   const leave = async (stop: boolean) => {
     const current = shown.status === 'signed-in' ? shown.held : undefined
+    // What is held and not sent goes with the logout: said first.
+    if (
+      heldCount > 0 &&
+      !window.confirm(
+        `${heldCount} judgement${heldCount === 1 ? ' is' : 's are'} held in this browser and not sent. ` +
+          'Logging out deletes them. Log out?',
+      )
+    ) {
+      return
+    }
     try {
       const { stopFailure } = await logOut(
         config,
@@ -270,9 +287,6 @@ export function DirectApp({ config, store: given }: Props) {
           <p>
             Recording as ✓ {shown.held.summary.display_name} &lt;{shown.held.summary.reviewer}&gt; in the browser
           </p>
-          <p className="notice">
-            Recording from the browser comes next. Until then, the branches you open here are read-only.
-          </p>
           <button type="button" onClick={() => void leave(false)}>
             Log out
           </button>
@@ -293,6 +307,8 @@ export function DirectApp({ config, store: given }: Props) {
           key={shown.status}
           opened={opened}
           request={shown.status === 'signed-in' ? withToken(tokens) : anonymous}
+          recording={shown.status === 'signed-in' ? recordingOf(shown.held, store) : null}
+          onHeld={setHeldCount}
         />
       ) : null}
       {shown.status === 'failed' && (
@@ -311,19 +327,82 @@ export function DirectApp({ config, store: given }: Props) {
  * shows a checkout, with what the check of its record lines against its
  * parent commits found above it.
  */
-function Branch({ opened, request }: { opened: Opened; request: Requesting }) {
+function Branch({
+  opened,
+  request,
+  recording,
+  onHeld,
+}: {
+  opened: Opened
+  request: Requesting
+  recording: Recording | null
+  onHeld: (count: number) => void
+}) {
   const [checked, setChecked] = useState<Checked | null>(null)
+  const [held, setHeld] = useState<HeldState>({ work: undefined, affected: [] })
   // The source is set before the application first asks for a page.
-  const [set] = useState(() => {
-    readFrom(new BranchSource(opened, core, request, setChecked))
-    return true
+  const [source] = useState(() => {
+    const made = new BranchSource(opened, core, request, setChecked, undefined, recording, (state) => {
+      setHeld(state)
+      onHeld(state.work?.items.length ?? 0)
+    })
+    readFrom(made)
+    return made
   })
-  return set ? (
+  const undo = async (item: HeldItem) => {
+    await source.undo(item.id)
+    projectChanged()
+  }
+  return (
     <>
       <HistoryNotice checked={checked} />
+      {recording !== null && <HeldPanel state={held} onUndo={(item) => void undo(item)} />}
       <App />
     </>
-  ) : null
+  )
+}
+
+/** The certificate and the store a signed-in user records with. */
+function recordingOf(held: Held, store: Store): Recording {
+  return { held, store, key: () => keptKey(store) }
+}
+
+/**
+ * What is held in the browser and not sent: each judgement, which can be
+ * undone with what was held after it, and those on targets whose content
+ * changed on the branch since.
+ */
+export function HeldPanel({ state, onUndo }: { state: HeldState; onUndo: (item: HeldItem) => void }) {
+  const items = state.work?.items ?? []
+  if (items.length === 0) return null
+  const affected = new Set(state.affected.map((item) => item.id))
+  return (
+    <section className="notice" aria-label="Held judgements">
+      <p>
+        {items.length} judgement{items.length === 1 ? ' is' : 's are'} held in this browser, not on the branch yet.
+        Undoing one undoes those held after it too.
+      </p>
+      {affected.size > 0 && (
+        <p role="alert">
+          The branch moved since: the content of the targets marked changed is not what was judged.
+        </p>
+      )}
+      <ul>
+        {items.map((item) => (
+          <li key={item.id}>
+            <span>
+              {item.label}
+              {item.target === null ? '' : ` on ${item.target}`}
+              {affected.has(item.id) ? ' (changed on the branch)' : ''}
+            </span>{' '}
+            <button type="button" onClick={() => onUndo(item)}>
+              Undo
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
 }
 
 /** What the check of one step found, when it found something or could not be made. */
@@ -355,6 +434,15 @@ function HistoryNotice({ checked }: { checked: Checked | null }) {
 
 /** Requests of GitHub's API made with the review app's token held in this browser. */
 function withToken(tokens: TokenKeeper): Requesting {
-  return (url) =>
-    tokens.authorized((token) => fetch(url, { headers: { ...HEADERS, Authorization: `Bearer ${token}` } }))
+  return (url, init) =>
+    tokens.authorized((token) =>
+      fetch(url, {
+        ...init,
+        headers: {
+          ...HEADERS,
+          ...(init?.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          Authorization: `Bearer ${token}`,
+        },
+      }),
+    )
 }

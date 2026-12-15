@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import type { Finding } from '../generated/Finding'
 import type { Snapshot } from '../generated/Snapshot'
+import { PROJECT_CHANGED } from '../model/project'
 import { loadPage, startFailure } from '../model/source'
 import { viewOf, type ArgumentView } from '../model/view'
 
@@ -97,7 +98,13 @@ export function usePage(url: string): PageHandle {
   useEffect(() => {
     if (!ready) return
     window.addEventListener('focus', reload)
-    return () => window.removeEventListener('focus', reload)
+    // So is what the page's own source changed: work held in the browser
+    // undone, or sent (#450).
+    window.addEventListener(PROJECT_CHANGED, reload)
+    return () => {
+      window.removeEventListener('focus', reload)
+      window.removeEventListener(PROJECT_CHANGED, reload)
+    }
   }, [ready, reload])
 
   return { state, reload, readFailure: failure.message, startFailure: notStarted, failedReads: failure.count }

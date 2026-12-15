@@ -1,0 +1,244 @@
+// A repository on GitHub as its API serves it, in memory, for the tests of the
+// application opened directly: branches, commits, trees and blobs, and pull
+// requests. It answers the reads a branch is read with and the writes one
+// commit is sent with — blobs, a tree on a base tree, a commit, a branch
+// moved only forward — and keeps every request it was asked.
+
+import { readdirSync, readFileSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
+
+import { GITHUB_API, type Requesting } from '../direct/github'
+
+interface Entry {
+  path: string
+  mode: string
+  type: 'blob'
+  sha: string
+}
+
+interface Commit {
+  tree: string
+  parents: string[]
+  message: string
+}
+
+interface Pull {
+  number: number
+  head: string
+  base: string
+  title: string
+  state: 'open' | 'closed'
+}
+
+/** One request, as the repository was asked it. */
+export interface Asked {
+  method: string
+  url: string
+  body: unknown
+}
+
+/** Every file under `dir`, by its path relative to it. */
+export function filesUnder(dir: string): Map<string, Uint8Array> {
+  const files = new Map<string, Uint8Array>()
+  const walk = (at: string) => {
+    for (const name of readdirSync(at)) {
+      const path = join(at, name)
+      if (statSync(path).isDirectory()) walk(path)
+      else files.set(relative(dir, path).split('\\').join('/'), new Uint8Array(readFileSync(path)))
+    }
+  }
+  walk(dir)
+  return files
+}
+
+export class Repository {
+  readonly asked: Asked[] = []
+  readonly blobs = new Map<string, Uint8Array>()
+  readonly trees = new Map<string, Entry[]>()
+  readonly commits = new Map<string, Commit>()
+  readonly refs = new Map<string, string>()
+  readonly pulls: Pull[] = []
+  /** Whether the user may push to the repository. */
+  push = true
+  private next = 0
+
+  constructor(
+    readonly owner = 'owner',
+    readonly repo = 'repo',
+    readonly defaultBranch = 'main',
+  ) {}
+
+  private id(kind: string): string {
+    this.next += 1
+    return `${kind}-${this.next}`
+  }
+
+  /** Makes a commit on `branch` of `files`, after its tip when it has one. */
+  commitFiles(branch: string, files: Map<string, Uint8Array>, message = 'commit'): string {
+    const entries: Entry[] = []
+    for (const [path, bytes] of files) {
+      const sha = this.id('blob')
+      this.blobs.set(sha, bytes)
+      entries.push({ path, mode: '100644', type: 'blob', sha })
+    }
+    const tree = this.id('tree')
+    this.trees.set(tree, entries)
+    const parent = this.refs.get(branch)
+    const commit = this.id('commit')
+    this.commits.set(commit, { tree, parents: parent === undefined ? [] : [parent], message })
+    this.refs.set(branch, commit)
+    return commit
+  }
+
+  /** The files of the tip of `branch`. */
+  filesOf(branch: string): Map<string, Uint8Array> {
+    const commit = this.commits.get(this.refs.get(branch) ?? '')
+    const files = new Map<string, Uint8Array>()
+    for (const entry of this.trees.get(commit?.tree ?? '') ?? []) {
+      files.set(entry.path, this.blobs.get(entry.sha) as Uint8Array)
+    }
+    return files
+  }
+
+  /** How many commits `branch` has. */
+  depthOf(branch: string): number {
+    let depth = 0
+    let at = this.refs.get(branch)
+    while (at !== undefined) {
+      depth += 1
+      at = this.commits.get(at)?.parents[0]
+    }
+    return depth
+  }
+
+  /** Requests of the API, answered by this repository. */
+  readonly request: Requesting = async (url, init) => {
+    const method = init?.method ?? 'GET'
+    const body = init?.body === undefined || init.body === null ? undefined : JSON.parse(String(init.body))
+    this.asked.push({ method, url, body })
+    return this.answer(method, url, body)
+  }
+
+  private answer(method: string, url: string, body: unknown): Response {
+    const ok = (value: unknown, status = 200) =>
+      new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
+    const notFound = () => ok({ message: 'Not Found' }, 404)
+    const base = `${GITHUB_API}/repos/${this.owner}/${this.repo}`
+    if (!url.startsWith(base)) return notFound()
+    const path = url.slice(base.length)
+    const given = (body ?? {}) as Record<string, unknown>
+
+    if (method === 'GET' && path === '') {
+      return ok({ default_branch: this.defaultBranch, permissions: { push: this.push } })
+    }
+    if (method === 'GET' && path.startsWith('/git/matching-refs/heads/')) {
+      const first = decodeURIComponent(path.slice('/git/matching-refs/heads/'.length))
+      return ok(
+        [...this.refs]
+          .filter(([name]) => name.startsWith(first))
+          .map(([name, sha]) => ({ ref: `refs/heads/${name}`, object: { sha } })),
+      )
+    }
+    if (method === 'GET' && path.startsWith('/git/ref/heads/')) {
+      const sha = this.refs.get(decodeURIComponent(path.slice('/git/ref/heads/'.length)))
+      return sha === undefined ? notFound() : ok({ object: { sha } })
+    }
+    if (method === 'GET' && path.startsWith('/git/commits/')) {
+      const sha = path.slice('/git/commits/'.length)
+      const commit = this.commits.get(sha)
+      if (commit === undefined) return notFound()
+      return ok({ sha, tree: { sha: commit.tree }, parents: commit.parents.map((parent) => ({ sha: parent })) })
+    }
+    if (method === 'GET' && path.startsWith('/git/trees/')) {
+      const tree = this.trees.get(path.slice('/git/trees/'.length).replace(/\?recursive=1$/, ''))
+      return tree === undefined ? notFound() : ok({ tree, truncated: false })
+    }
+    if (method === 'GET' && path.startsWith('/git/blobs/')) {
+      const bytes = this.blobs.get(path.slice('/git/blobs/'.length))
+      if (bytes === undefined) return notFound()
+      return ok({ content: Buffer.from(bytes).toString('base64'), encoding: 'base64' })
+    }
+    if (method === 'POST' && path === '/git/blobs') {
+      if (!this.push) return ok({ message: 'Resource not accessible by integration' }, 403)
+      const sha = this.id('blob')
+      this.blobs.set(sha, new Uint8Array(Buffer.from(String(given.content), 'base64')))
+      return ok({ sha }, 201)
+    }
+    if (method === 'POST' && path === '/git/trees') {
+      const entries = new Map((this.trees.get(String(given.base_tree)) ?? []).map((entry) => [entry.path, entry]))
+      for (const item of given.tree as { path: string; mode: string; sha: string }[]) {
+        entries.set(item.path, { path: item.path, mode: item.mode, type: 'blob', sha: item.sha })
+      }
+      const sha = this.id('tree')
+      this.trees.set(sha, [...entries.values()])
+      return ok({ sha }, 201)
+    }
+    if (method === 'POST' && path === '/git/commits') {
+      const sha = this.id('commit')
+      this.commits.set(sha, {
+        tree: String(given.tree),
+        parents: given.parents as string[],
+        message: String(given.message),
+      })
+      return ok({ sha }, 201)
+    }
+    if (method === 'PATCH' && path.startsWith('/git/refs/heads/')) {
+      const name = decodeURIComponent(path.slice('/git/refs/heads/'.length))
+      const at = this.refs.get(name)
+      const to = String(given.sha)
+      if (at === undefined) return ok({ message: 'Reference does not exist' }, 422)
+      // Only forward, unless forced: the tip must be a parent of the new commit.
+      if (given.force !== true && !(this.commits.get(to)?.parents ?? []).includes(at)) {
+        return ok({ message: 'Update is not a fast forward' }, 422)
+      }
+      this.refs.set(name, to)
+      return ok({ ref: `refs/heads/${name}`, object: { sha: to } })
+    }
+    if (method === 'POST' && path === '/git/refs') {
+      const name = String(given.ref).replace(/^refs\/heads\//, '')
+      if (this.refs.has(name)) return ok({ message: 'Reference already exists' }, 422)
+      this.refs.set(name, String(given.sha))
+      return ok({ ref: given.ref, object: { sha: given.sha } }, 201)
+    }
+    if (method === 'GET' && path.startsWith('/pulls?')) {
+      const query = new URLSearchParams(path.slice('/pulls?'.length))
+      const head = (query.get('head') ?? '').replace(`${this.owner}:`, '')
+      return ok(
+        this.pulls
+          .filter((pull) => pull.state === 'open' && (head === '' || pull.head === head))
+          .map((pull) => this.pullJson(pull)),
+      )
+    }
+    if (method === 'GET' && path.startsWith('/pulls/')) {
+      const pull = this.pulls.find((candidate) => candidate.number === Number(path.slice('/pulls/'.length)))
+      return pull === undefined ? notFound() : ok(this.pullJson(pull))
+    }
+    if (method === 'POST' && path === '/pulls') {
+      const pull: Pull = {
+        number: this.pulls.length + 1,
+        head: String(given.head),
+        base: String(given.base),
+        title: String(given.title),
+        state: 'open',
+      }
+      this.pulls.push(pull)
+      return ok(this.pullJson(pull), 201)
+    }
+    return notFound()
+  }
+
+  private pullJson(pull: Pull) {
+    return {
+      number: pull.number,
+      title: pull.title,
+      state: pull.state,
+      html_url: `https://github.com/${this.owner}/${this.repo}/pull/${pull.number}`,
+      head: {
+        sha: this.refs.get(pull.head),
+        ref: pull.head,
+        repo: { full_name: `${this.owner}/${this.repo}` },
+      },
+      base: { ref: pull.base },
+    }
+  }
+}

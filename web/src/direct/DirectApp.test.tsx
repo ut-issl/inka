@@ -9,7 +9,7 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import { type Core, provideCore } from '../model/core'
-import { DirectApp } from './DirectApp'
+import { DirectApp, HeldPanel } from './DirectApp'
 import { keepPending } from './pkce'
 import { memoryStore, NAMES } from './store'
 
@@ -285,4 +285,53 @@ test('a logout asked for on a page that shows an older login ends nothing, and s
   fireEvent.click(await screen.findByRole('button', { name: 'Log out' }))
   expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
   expect(await store.get(NAMES.certificate)).toBeUndefined()
+})
+
+test('what is held is listed with a way to undo each, and the ones the branch changed are marked', () => {
+  const item = (id: string, target: string) => ({
+    id,
+    made: '2026-12-15T00:00:00Z',
+    what: 'decision' as const,
+    target,
+    viewHash: 'sha256:x',
+    label: 'accept',
+    appends: {},
+    files: {},
+    basis: {},
+  })
+  const first = item('a', 'fiat:one')
+  const second = item('b', 'fiat:two')
+  const undone: string[] = []
+  render(
+    <HeldPanel
+      state={{ work: { base: 'tip', items: [first, second] }, affected: [second] }}
+      onUndo={(held) => undone.push(held.id)}
+    />,
+  )
+  expect(screen.getByText(/2 judgements are held in this browser/)).toBeInTheDocument()
+  expect(screen.getByText(/accept on fiat:two \(changed on the branch\)/)).toBeInTheDocument()
+  screen.getAllByRole('button', { name: 'Undo' })[0]?.click()
+  expect(undone).toEqual(['a'])
+})
+
+test('logging out with work held asks first, and keeps it when the user says no', async () => {
+  const store = memoryStore()
+  const certificate = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
+  await store.put(NAMES.certificate, certificate)
+  await store.put(NAMES.key, { privateKey: null, publicKey: new Uint8Array(32) })
+  const asked: string[] = []
+  const confirm = window.confirm
+  window.confirm = (message?: string) => {
+    asked.push(message ?? '')
+    return false
+  }
+  try {
+    render(<DirectApp config={CONFIG} store={store} heldCount={1} />)
+    ;(await screen.findByRole('button', { name: 'Log out' })).click()
+    await Promise.resolve()
+    expect(asked[0]).toMatch(/1 judgement is held in this browser and not sent/)
+    expect(await store.get(NAMES.certificate)).toBe(certificate)
+  } finally {
+    window.confirm = confirm
+  }
 })
