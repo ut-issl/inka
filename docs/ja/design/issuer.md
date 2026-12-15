@@ -191,9 +191,10 @@ Pull requests (読み書き)、Metadata (読み取り) で、プロジェクト�
 (`web-ui.md`)。
 
 ページが発行者を呼べるのは、`wrangler.toml` の変数 `APP_ORIGIN` のオリジンからだけである。`Origin` がその
-オリジンにちょうど等しいリクエストへの応答には、そのオリジンの `Access-Control-Allow-Origin` と `Vary: Origin`
-をつける。そこからのプリフライト (`OPTIONS`) には、メソッド `GET, POST` とヘッダー `Content-Type` をつけて 204 で
-答える。ほかのオリジンのページにはどちらのヘッダーもつけないので、そのブラウザは応答を読ませない。資格情報は
+オリジンにちょうど等しいリクエストへの応答には、そのオリジンの `Access-Control-Allow-Origin` をつける。そこからの
+プリフライト (`OPTIONS`) には、メソッド `GET, POST` とヘッダー `Content-Type` をつけて 204 で答える。プリフライトを
+含むすべての応答に `Vary: Origin` をつける。ほかのオリジンのページには `Access-Control-Allow-Origin` をつけない
+ので、そのブラウザは応答を読ませない。資格情報は
 何も送らない。発行者は Cookie を使わず、ログインは本文で送る。
 
 `wrangler.toml` の `GITHUB_WEB_CLIENT_ID` が空か、シークレット `GITHUB_WEB_CLIENT_SECRET` か変数 `APP_ORIGIN`
