@@ -502,10 +502,11 @@ Worker built from that commit. A release of inka does not deploy the issuer.
 The privacy policy and the terms of service that cover the issuer are on the site
 `https://inka-project.org/privacy/` and `/terms/` (and `/ja/privacy/`, `/ja/terms/`), whose pages are in
 `homepage/public`. The site is a Worker of its own, `inka-site`, that serves those files and
-nothing else, deployed by the workflow `site-deploy.yaml` in the same way: by hand, on `main`, in the environment
-`issuer`. A change to what the issuer receives or stores changes the policy in the same pull request, and once it
-is merged, `site-deploy.yaml` is run as well as `issuer-deploy.yaml`, so that the published policy is that of the
-issuer deployed.
+nothing else, deployed by the workflow `site-deploy.yaml` by hand, on `main`, in the environment `site`, as the
+application opened directly is by `app-deploy.yaml`: the two static Workers are deployed with a token of their
+own, which has no access to the D1 database ([Setting up](#setting-up), step 11). A change to what the issuer
+receives or stores changes the policy in the same pull request, and once it is merged, `site-deploy.yaml` is run as
+well as `issuer-deploy.yaml`, so that the published policy is that of the issuer deployed.
 
 ## Who can change the issuer
 
@@ -515,7 +516,12 @@ settings are those who can release inka:
 
 - the code and `wrangler.toml` are changed only through pull requests to `main`, which is protected;
 - the keys and the deploys go through `issuer-keys.yaml` and `issuer-deploy.yaml`, which run only in the environment
-  `issuer`, whose required reviewers are those who can release inka, and which holds the only Cloudflare API token;
+  `issuer`, whose required reviewers are those who can release inka, and which holds the only Cloudflare API token
+  that reaches the D1 database;
+- the static Workers (the site and the application opened directly) are deployed in the environment `site`, whose
+  required reviewers are the same, with a token without D1. Cloudflare grants *Workers Scripts: Edit* for a whole
+  account, not for one Worker, so that token too could replace the issuer Worker's code; it cannot read or change
+  the public log, the keys of the accounts or the Worker's secrets;
 - the Cloudflare account that runs the Worker has as members only those who can release inka;
 - the GitHub login app belongs to the organization inka-project, and is managed by its owners;
 - the Google login client belongs to a Google Cloud project whose owners are those who can release inka.
@@ -585,3 +591,16 @@ Done once by a maintainer who can release inka, in this order:
     3. Once the pull request is merged, run `issuer-deploy.yaml`; then run `issuer-keys.yaml` with
        `github-web-client-secret`, and delete the environment secret `INKA_GITHUB_WEB_CLIENT_SECRET`, which is no
        longer needed.
+11. **The static Workers.** The site (`site-deploy.yaml`) and the application opened directly (`app-deploy.yaml`)
+    are deployed with a token of their own, not the issuer's, so that a deploy of static pages has no access to
+    the D1 database.
+    1. In the Cloudflare dashboard, under My Profile → API Tokens, create a token for that account only, with the
+       permissions *Workers Scripts: Edit* and, for the zone `inka-project.org`, *Workers Routes: Edit* and
+       *DNS: Edit* (a custom domain makes its own DNS record). Give it no other permission: no *D1*. Cloudflare
+       grants *Workers Scripts: Edit* for the whole account, so this token could still replace the issuer Worker's
+       code; it cannot read or change the D1 database, which holds the public log and the keys of the accounts.
+    2. In GitHub's Settings → Environments, create `site`, with the same required reviewers as `issuer` and its
+       deployment branches limited to `main`. Store the token as the environment secret
+       `CLOUDFLARE_STATIC_API_TOKEN`, and the Cloudflare account id as the environment variable
+       `CLOUDFLARE_ACCOUNT_ID`.
+    3. Run `site-deploy.yaml` and `app-deploy.yaml`.

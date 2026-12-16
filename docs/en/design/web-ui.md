@@ -471,21 +471,30 @@ with GitHub.
   `inka auth`. The key signs raw bytes, and the core builds what it signs and wraps the signature
   (`spec.md`, One core), so its records are those a device's key signs. The certificate is renewed when a page
   opens with fewer than 7 days of it left, while the login is fewer than 90 days old; past that, the user logs in
-  again. A key its owner stopped is replaced by a new one at the next login. One tab at a time makes the key, has
+  again. A key its owner stopped is replaced by a new one at the next login. A login of another GitHub account than
+  the one the key was certified for gets a new key too, and the old one is deleted, so that two accounts never share
+  a key, which either could stop; the browser asks GitHub whose the login is before the key is certified. One tab at
+  a time makes the key, has
   it certified and renews the certificate (a Web Lock), so two tabs never keep one's key with the other's
   certificate. Every record the application writes is signed, with the front end `in the browser`.
 - **Read-only until logged in, and a way out.** A visitor who has not logged in gets a read-only page. Logging out
-  deletes the tokens, the key, its certificate and what is held, from the browser; on a device that is not the
-  user's, the key is stopped at the issuer first (`issuer.md`, Stopping a key). The browser is cleared even when
+  deletes the tokens, the key, its certificate and what is held, from the browser, and starts the next generation
+  of the login in the same write; on a device that is not the user's, the key the browser holds is stopped at the
+  issuer first (`issuer.md`, Stopping a key), under the same lock as the deletion, so that no other tab replaces the
+  key between the two, and the page warns when the issuer's answer does not name that key. The browser is cleared even when
   the key cannot be stopped, and the page says so. A logout also ends what other tabs were doing for the login:
   a token or certificate one of them receives afterwards is not kept, and those tabs show the page logged out.
   A login started before a logout keeps nothing when GitHub sends the user back, and its code is not exchanged.
+  A login that finishes starts a generation of its own too: a login begun in another tab before it then keeps
+  nothing, a renewal of the older login's tokens does not replace the new ones, the certificate is asked for with
+  the token of the login that finished, and the other tabs show the new login.
   Each request to the issuer gives up after 20 seconds, so a logout waits on another tab at most 20 seconds for
   each request that tab makes holding the lock (a renewal makes two). A browser without Web Locks cannot keep a
   logout from being undone by another tab: the page says it is not supported and keeps nothing of a login. Every
   browser whose WebCrypto has Ed25519 has Web Locks.
   Wherever the page is not signed in but may still hold something of a login — a login that failed or is over,
-  or no review app set up — it offers to clear the browser, which needs no login. A certificate not valid yet by
+  or no review app set up — it offers to clear the browser, which needs no login, and leaves a callback page for the
+  start. A certificate is used up to its `valid_before`, which it is not valid at. A certificate not valid yet by
   the browser's clock is kept, and the page says the clock seems behind instead of signing in.
 - **Read live.** The page reads the repository and branch named in the URL as they are when it is opened, from
   the API, with the user's own token. The content of the argument is sent neither to where the application is

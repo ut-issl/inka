@@ -485,7 +485,9 @@ Worker のデプロイは、同じく `main` で手で起動し、環境 `issuer
 
 発行者についてのプライバシーポリシーと利用規約は、サイトの `https://inka-project.org/privacy/` と `/terms/`
 (と `/ja/privacy/`、`/ja/terms/`)にあり、そのページは `homepage/public` にある。サイトは発行者とは別の Worker `inka-site` で、それらのファイルだけを配る。
-デプロイは、同じくワークフロー `site-deploy.yaml` を `main` で手で起動し、環境 `issuer` で動かす。発行者が
+デプロイは、ワークフロー `site-deploy.yaml` を `main` で手で起動し、環境 `site` で動かす。ブラウザで直接開く
+アプリの `app-deploy.yaml` も同じである。この 2 つの静的な Worker は専用のトークンでデプロイし、そのトークンは D1
+のデータベースに届かない (「準備」の手順 11)。発行者が
 受け取るもの、保存するものを変えるときは、同じプルリクエストでポリシーも変え、マージしたあと
 `issuer-deploy.yaml` に加えて `site-deploy.yaml` も動かして、公開しているポリシーをデプロイした発行者のものに
 そろえる。
@@ -497,7 +499,12 @@ Worker のデプロイは、同じく `main` で手で起動し、環境 `issuer
 
 - コードと `wrangler.toml` は、保護された `main` へのプルリクエストでしか変えられない。
 - 鍵とデプロイは `issuer-keys.yaml` と `issuer-deploy.yaml` を通り、これらは環境 `issuer` でしか動かない。その環境の
-  必須レビュアーは inka をリリースできる人で、Cloudflare の API トークンを持つのはその環境だけである。
+  必須レビュアーは inka をリリースできる人で、D1 のデータベースに届く Cloudflare の API トークンを持つのはその環境
+  だけである。
+- 静的な Worker (サイトと、ブラウザで直接開くアプリ) は、必須レビュアーが同じ環境 `site` で、D1 の権限のない
+  トークンでデプロイする。Cloudflare は *Workers Scripts: Edit* を Worker ごとではなくアカウント全体に与えるので、
+  このトークンでも発行者の Worker のコードは置き換えられる。公開のログ、アカウントの鍵、Worker のシークレットは
+  読むことも変えることもできない。
 - Worker を動かす Cloudflare アカウントのメンバーは、inka をリリースできる人だけである。
 - GitHub のログイン用アプリは組織 inka-project のもので、組織のオーナーが管理する。
 - Google のログイン用クライアントは、inka をリリースできる人がオーナーである Google Cloud のプロジェクトに属する。
@@ -563,3 +570,14 @@ inka をリリースできるメンテナが、次の順で 1 度だけ行う。
     3. プルリクエストをマージしたら `issuer-deploy.yaml` を実行し、続けて `issuer-keys.yaml` を
        `github-web-client-secret` で実行して、もう要らない環境のシークレット `INKA_GITHUB_WEB_CLIENT_SECRET` を
        消す。
+11. **静的な Worker。** サイト (`site-deploy.yaml`) と、ブラウザで直接開くアプリ (`app-deploy.yaml`) は、発行者の
+    ものでない専用のトークンでデプロイする。静的なページのデプロイが D1 のデータベースに届かないようにするためである。
+    1. Cloudflare のダッシュボードの My Profile → API Tokens で、そのアカウントだけに使えるトークンを作る。権限は
+       *Workers Scripts: Edit* と、ゾーン `inka-project.org` の *Workers Routes: Edit*、*DNS: Edit* (カスタム
+       ドメインは自分の DNS レコードを作る) である。ほかの権限は与えない。*D1* も与えない。Cloudflare は
+       *Workers Scripts: Edit* をアカウント全体に与えるので、このトークンでも発行者の Worker のコードは置き換え
+       られる。公開のログとアカウントの鍵を持つ D1 のデータベースは、読むことも変えることもできない。
+    2. GitHub の Settings → Environments で `site` を作り、必須レビュアーは `issuer` と同じにし、デプロイできる
+       ブランチを `main` に限る。トークンを環境のシークレット `CLOUDFLARE_STATIC_API_TOKEN` に、Cloudflare の
+       アカウント ID を環境の変数 `CLOUDFLARE_ACCOUNT_ID` に入れる。
+    3. `site-deploy.yaml` と `app-deploy.yaml` を実行する。

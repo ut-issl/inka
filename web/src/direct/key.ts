@@ -47,3 +47,19 @@ export async function keptKey(store: Store): Promise<BrowserKey | undefined> {
   const kept = await store.get<Kept>(NAMES.key)
   return kept === undefined ? undefined : keyOf(kept)
 }
+
+/**
+ * The SHA-256 fingerprint of the ed25519 public key `publicKey` (32 bytes),
+ * `SHA256:<base64 without padding>`, as OpenSSH and the issuer write it.
+ */
+export async function fingerprintOf(publicKey: Uint8Array): Promise<string> {
+  const name = new TextEncoder().encode('ssh-ed25519')
+  const blob = new Uint8Array(4 + name.length + 4 + publicKey.length)
+  const view = new DataView(blob.buffer)
+  view.setUint32(0, name.length)
+  blob.set(name, 4)
+  view.setUint32(4 + name.length, publicKey.length)
+  blob.set(publicKey, 8 + name.length)
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', blob))
+  return `SHA256:${btoa(String.fromCharCode(...digest)).replace(/=+$/, '')}`
+}

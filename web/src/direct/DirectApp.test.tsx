@@ -165,3 +165,34 @@ test('a browser without Web Locks is told it cannot hold a login, and offered no
     if (locks) Object.defineProperty(navigator, 'locks', locks)
   }
 })
+
+test('clearing the browser on a callback that failed leaves the callback for the start', async () => {
+  window.history.replaceState(null, '', '/auth/callback?code=c&state=s')
+  render(<DirectApp config={CONFIG} store={memoryStore()} />)
+  expect(await screen.findByText(/not started from this tab/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: "Clear this browser's login" }))
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  expect(window.location.pathname + window.location.search).toBe('/')
+})
+
+test('a login another tab finished is shown here too', async () => {
+  const channels: BroadcastChannel[] = []
+  const Real = globalThis.BroadcastChannel
+  class Recorded extends Real {
+    constructor(name: string) {
+      super(name)
+      channels.push(this)
+    }
+  }
+  vi.stubGlobal('BroadcastChannel', Recorded)
+  const store = memoryStore()
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  // Another tab finishes a login: the browser now holds its certificate.
+  const certificate = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
+  await store.put(NAMES.certificate, certificate)
+  await store.put(NAMES.key, { privateKey: null, publicKey: new Uint8Array(32) })
+  channels[0]!.onmessage?.(new MessageEvent('message', { data: 'logged-in' }))
+  expect(await screen.findByText(/Recording as ✓ .*<iwata> in the browser/)).toBeInTheDocument()
+  vi.unstubAllGlobals()
+})

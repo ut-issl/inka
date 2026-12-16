@@ -62,9 +62,9 @@ export function isCallback(url: URL): boolean {
 /**
  * Finishes a login GitHub redirected back with: checks the state against the
  * one this tab kept, exchanges the code through the issuer, and has the
- * browser's key certified. Returns where to go back to. A logout since the
- * login started, in any tab, makes it keep nothing: the code is not even
- * exchanged.
+ * browser's key certified, with this login's token. Returns where to go
+ * back to. A logout or another login since the login started, in any tab,
+ * makes it keep nothing: the code is not even exchanged.
  *
  * @throws An `Error` saying why, when the redirect is not one this tab asked
  * for or GitHub refused.
@@ -86,8 +86,13 @@ export async function finishLogin(
   if (pending === null || code === null || state === null || state !== pending.state) {
     throw new Error('this login was not started from this tab; log in again')
   }
-  await tokens.exchange(code, pending.verifier, pending.generation)
-  const held = await issue(config, core, store, tokens, fetcher, undefined, pending.generation)
+  // The certificate is asked for with this login's own token, at its own
+  // generation: not with whatever tokens the browser holds by then.
+  const login = await tokens.exchange(code, pending.verifier, pending.generation)
+  const held = await issue(config, core, store, tokens, fetcher, undefined, {
+    token: login.tokens.access,
+    generation: login.generation,
+  })
   return { returnTo: pending.returnTo, held }
 }
 
@@ -119,13 +124,18 @@ export async function openingState(
 }
 
 /**
- * Signed in with `held` at `now` (Unix seconds), or, when its certificate is
- * not valid yet, the clock behind: the issuer dates a certificate five minutes
- * back, so a browser behind it by more cannot use one it was just given.
+ * Signed in with `held` at `now` (Unix seconds) while its certificate is
+ * valid, up to its `valid_before`, which it is not valid at; a login again
+ * from then on. When the certificate is not valid yet, the clock is behind:
+ * the issuer dates a certificate five minutes back, so a browser behind it by
+ * more cannot use one it was just given.
  */
 export function signedInAt(held: Held, now: number): LoginState {
   if (now < held.summary.valid_after) {
     return { status: 'clock-behind', validAfter: held.summary.valid_after }
+  }
+  if (now >= held.summary.valid_before) {
+    return { status: 'login-again', reason: 'the certificate has expired' }
   }
   return { status: 'signed-in', held }
 }

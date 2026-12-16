@@ -14,6 +14,10 @@ export interface Store {
   delete(name: string): Promise<void>
   /** Deletes everything. */
   clear(): Promise<void>
+  /** Puts each of `values` under its name, all or none. */
+  putAll(values: Record<string, unknown>): Promise<void>
+  /** Deletes everything and puts `values` in its place, all or none. */
+  clearTo(values: Record<string, unknown>): Promise<void>
 }
 
 /** The names the application keeps its values under. */
@@ -22,20 +26,23 @@ export const NAMES = {
   key: 'key',
   certificate: 'certificate',
   /**
-   * The login's generation: one more at each logout. An operation that
-   * started before a logout finds another generation when it comes to write,
-   * and writes nothing, so a logout is not undone by a tab still at work.
+   * The login's generation: one more at each logout and at each login. An
+   * operation that started before either finds another generation when it
+   * comes to write, and writes nothing, so a logout is not undone by a tab
+   * still at work, and what one login got does not mix with another's.
    */
   generation: 'generation',
+  /** The account the key was certified for, `<provider>:<account>`: another account's login gets a new key. */
+  keyAccount: 'key-account',
 } as const
 
 /** The name of the Web Lock every write of the login is made under, in every tab. */
 export const IDENTITY_LOCK = 'inka-identity'
 
-/** A logout came between the start of an operation and its write. */
+/** A logout, or another login, came between the start of an operation and its write. */
 export class LoggedOut extends Error {
   constructor() {
-    super('you logged out meanwhile; log in again')
+    super('you logged out or logged in again meanwhile; log in again')
     this.name = 'LoggedOut'
   }
 }
@@ -71,6 +78,13 @@ export function memoryStore(): Store {
     clear: async () => {
       values.clear()
     },
+    putAll: async (given) => {
+      for (const [name, value] of Object.entries(given)) values.set(name, value)
+    },
+    clearTo: async (given) => {
+      values.clear()
+      for (const [name, value] of Object.entries(given)) values.set(name, value)
+    },
   }
 }
 
@@ -86,6 +100,10 @@ function opened(): Promise<IDBDatabase> {
   })
 }
 
+/**
+ * Runs `act` in one transaction, which commits all of its requests or none;
+ * answers the result of the request `act` returns.
+ */
 function within<T>(mode: IDBTransactionMode, act: (objects: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   return opened().then(
     (database) =>
@@ -123,5 +141,21 @@ export function browserStore(): Store {
     clear: async () => {
       await within('readwrite', (objects) => objects.clear())
     },
+    putAll: async (values) => {
+      await within('readwrite', (objects) => putEach(objects, values))
+    },
+    clearTo: async (values) => {
+      await within('readwrite', (objects) => {
+        objects.clear()
+        return putEach(objects, values)
+      })
+    },
   }
+}
+
+/** Puts each of `values` in `objects`; answers the last request, or a count when there are none. */
+function putEach(objects: IDBObjectStore, values: Record<string, unknown>): IDBRequest {
+  let last: IDBRequest = objects.count()
+  for (const [name, value] of Object.entries(values)) last = objects.put(value, name)
+  return last
 }

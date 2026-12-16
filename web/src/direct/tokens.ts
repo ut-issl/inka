@@ -18,6 +18,13 @@ export interface Tokens {
   accessExpiresAt: number
   refresh: string
   refreshExpiresAt: number
+  /**
+   * The generation of the login the tokens are of (`NAMES.generation`),
+   * written with them: a renewal keeps what it gets only while it is still
+   * the generation, so a renewal of an older login does not replace a newer
+   * login's tokens.
+   */
+  generation?: number
 }
 
 /** The answer of `POST /github/web/token` and `POST /github/web/refresh`. */
@@ -68,12 +75,19 @@ export class LoginNeeded extends Error {
   }
 }
 
-const kept = (exchanged: Exchanged, now: number): Tokens => ({
+const kept = (exchanged: Exchanged, now: number, generation: number): Tokens => ({
   access: exchanged.access_token,
   accessExpiresAt: now + exchanged.expires_in * 1000,
   refresh: exchanged.refresh_token,
   refreshExpiresAt: now + exchanged.refresh_token_expires_in * 1000,
+  generation,
 })
+
+/** The tokens of a login just finished, and the generation of that login. */
+export interface NewLogin {
+  tokens: Tokens
+  generation: number
+}
 
 /** The tokens of one browser, renewed as they near their end. */
 export class TokenKeeper {
@@ -91,11 +105,13 @@ export class TokenKeeper {
   }
 
   /**
-   * Exchanges the code GitHub redirected with, and keeps the tokens.
-   * `generation` is the login's when the login started, the generation now
-   * when not given: after a logout since, the code is not exchanged.
+   * Exchanges the code GitHub redirected with, and keeps the tokens as those
+   * of a new login: the generation is one more, written with them. `generation`
+   * is the login's when the login started, the generation now when not given:
+   * after a logout or another login since, the code is not exchanged, and
+   * what it gets is not kept.
    */
-  async exchange(code: string, verifier: string, generation?: number): Promise<Tokens> {
+  async exchange(code: string, verifier: string, generation?: number): Promise<NewLogin> {
     const at = generation ?? (await generationOf(this.store))
     await stillLoggedIn(this.store, at)
     const exchanged = await post<Exchanged>(
@@ -104,15 +120,19 @@ export class TokenKeeper {
       { code, code_verifier: verifier },
       this.fetcher,
     )
-    const tokens = kept(exchanged, this.clock())
-    await this.keep(at, tokens)
-    return tokens
+    const next = at + 1
+    const tokens = kept(exchanged, this.clock(), next)
+    await this.locking(IDENTITY_LOCK, async () => {
+      await stillLoggedIn(this.store, at)
+      await this.store.putAll({ [NAMES.tokens]: tokens, [NAMES.generation]: next })
+    })
+    return { tokens, generation: next }
   }
 
-  /** Keeps `tokens`, unless a logout came since `generation` was read. */
-  private keep(generation: number, tokens: Tokens): Promise<void> {
+  /** Keeps renewed `tokens`, unless a logout or another login came since their generation. */
+  private keep(tokens: Tokens): Promise<void> {
     return this.locking(IDENTITY_LOCK, async () => {
-      await stillLoggedIn(this.store, generation)
+      await stillLoggedIn(this.store, tokens.generation ?? 0)
       await this.store.put(NAMES.tokens, tokens)
     })
   }
@@ -123,7 +143,6 @@ export class TokenKeeper {
    * if it has not expired, unless another tab has renewed it already.
    */
   async access(refused?: string): Promise<string> {
-    const generation = await generationOf(this.store)
     const tokens = await this.kept()
     if (tokens === undefined) throw new LoginNeeded('not logged in')
     if (tokens.access !== refused && tokens.accessExpiresAt - RENEW_BEFORE_MS > this.clock()) {
@@ -153,8 +172,9 @@ export class TokenKeeper {
         }
         throw error
       }
-      const renewed = kept(exchanged, this.clock())
-      await this.keep(generation, renewed)
+      // Renewed for the login the tokens read were of, not for whichever is the latest.
+      const renewed = kept(exchanged, this.clock(), now.generation ?? 0)
+      await this.keep(renewed)
       return renewed.access
     })
   }

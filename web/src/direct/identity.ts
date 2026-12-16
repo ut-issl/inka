@@ -14,8 +14,8 @@
 
 import type { Core } from '../model/core'
 import type { DirectConfig } from './config'
-import { IssuerError, post } from './issuer'
-import { type BrowserKey, keptKey, newKey } from './key'
+import { ISSUER_TIMEOUT_MS, IssuerError, post } from './issuer'
+import { type BrowserKey, fingerprintOf, keptKey, newKey } from './key'
 import { generationOf, IDENTITY_LOCK, NAMES, stillLoggedIn, type Store } from './store'
 import { type Locking, type TokenKeeper, webLocks } from './tokens'
 
@@ -110,16 +110,46 @@ async function certify(
   return answer.certificate
 }
 
+/** GitHub's API, which tells whose a token is. */
+export const GITHUB_API = 'https://api.github.com'
+
+/** The account `token` logs in as, `github:<account number>`, as a certificate's summary names it. */
+async function accountOf(token: string, fetcher: typeof fetch): Promise<string> {
+  let answer: Response
+  try {
+    answer = await fetcher(`${GITHUB_API}/user`, {
+      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(ISSUER_TIMEOUT_MS),
+    })
+  } catch {
+    throw new Error('GitHub could not be asked whose the login is')
+  }
+  if (!answer.ok) throw new Error(`GitHub did not say whose the login is (${answer.status})`)
+  const user = (await answer.json()) as { id?: unknown }
+  if (typeof user.id !== 'number') throw new Error('GitHub did not say whose the login is')
+  return `github:${user.id}`
+}
+
+/** The account a certificate is of, as `NAMES.keyAccount` keeps it. */
+const accountOfSummary = (summary: Summary) => `${summary.provider}:${summary.account}`
+
+/** The login a certificate is asked for with: its access token, and its generation. */
+export interface LoginOf {
+  token: string
+  generation: number
+}
+
 /**
  * Makes a key if the browser has none, asks for its certificate with the
- * login the tokens hold, and keeps it. A key the owner stopped is replaced
- * by a new one, certified in the same login.
+ * login `of` (the tokens kept, at the generation now, when not given), and
+ * keeps it. A key the owner stopped is replaced by a new one, certified in
+ * the same login; so is a key certified for another account than the
+ * login's, so that two accounts never share a key, which either could stop.
  *
  * One tab at a time does this (`IDENTITY_LOCK`), so that two logins finishing
  * at once in two tabs do not keep one tab's key with the other's
- * certificate: the second finds the first's key and has that certified. A
- * logout meanwhile makes it keep nothing; so does one since `generation`,
- * the login's when the login started, when it is given.
+ * certificate. A logout or another login since the login's generation makes
+ * it keep nothing.
  */
 export async function issue(
   config: DirectConfig,
@@ -128,16 +158,24 @@ export async function issue(
   tokens: TokenKeeper,
   fetcher: typeof fetch = fetch,
   locking: Locking = webLocks,
-  since?: number,
+  of?: LoginOf,
 ): Promise<Held> {
-  const generation = since ?? (await generationOf(store))
+  const generation = of?.generation ?? (await generationOf(store))
   await stillLoggedIn(store, generation)
   // The token first: renewing it takes the lock this holds below.
-  const token = await tokens.access()
+  const token = of?.token ?? (await tokens.access())
+  // Whose the login is, asked before the lock is taken, as the token is.
+  const account = await accountOf(token, fetcher)
   return locking(IDENTITY_LOCK, async () => {
     await stillLoggedIn(store, generation)
     let key = await keptKey(store)
-    if (key === undefined) key = await newKey(store)
+    const sameAccount = (await store.get<string>(NAMES.keyAccount)) === account
+    if (key === undefined || !sameAccount) {
+      // No key, a key of another account, or one whose account is not known.
+      await store.delete(NAMES.certificate)
+      await store.delete(NAMES.keyAccount)
+      key = await newKey(store)
+    }
     let certificate: string
     try {
       certificate = await certify(config, core, key, token, fetcher)
@@ -149,8 +187,9 @@ export async function issue(
       certificate = await certify(config, core, key, token, fetcher)
     }
     await stillLoggedIn(store, generation)
-    await store.put(NAMES.certificate, certificate)
-    return held(core, certificate)
+    const got = held(core, certificate)
+    await store.putAll({ [NAMES.certificate]: certificate, [NAMES.keyAccount]: accountOfSummary(got.summary) })
+    return got
   })
 }
 
@@ -235,16 +274,22 @@ export interface LogOutResult {
   stopFailure?: string
 }
 
-/** The channel a tab tells the others of a logout on. */
+/** The channel a tab tells the others of a logout, or of a login it finished, on. */
 export const LOGOUT_CHANNEL = 'inka-logout'
+
+/** The message of a login finished, on `LOGOUT_CHANNEL`; any other is a logout. */
+export const LOGGED_IN = 'logged-in'
 
 /**
  * Logs out: deletes the tokens, the key, its certificate and the work not
- * sent, and starts a new generation of the login, so that an operation
- * another tab started before does not keep what it gets afterwards. With
- * `stop`, for a device that is not the user's, the key is first stopped at
- * the issuer, so that no certificate is given to it again; the browser is
- * cleared even when that fails, and the failure is returned.
+ * sent, and starts a new generation of the login, in one write, so that an
+ * operation another tab started before does not keep what it gets
+ * afterwards. With `stop`, for a device that is not the user's, the key the
+ * browser holds is first stopped at the issuer, so that no certificate is
+ * given to it again: under the same lock as the deletion, so that no other
+ * tab replaces the key between the two, and the issuer's answer must name
+ * that key. The browser is cleared even when the stop fails, and the failure
+ * is returned.
  */
 export async function logOut(
   config: DirectConfig,
@@ -257,23 +302,37 @@ export async function logOut(
   announce: () => void = tellOtherTabs,
 ): Promise<LogOutResult> {
   const result: LogOutResult = {}
+  const failed = (error: unknown) => {
+    result.stopFailure = error instanceof Error ? error.message : String(error)
+  }
+  // The token first: renewing it takes the lock this holds below.
+  let token: string | undefined
   if (stop && current !== undefined) {
     try {
-      const token = await tokens.access()
-      await post(
-        config.issuer,
-        '/stop',
-        { login: login(token), key_fingerprint: current.summary.key_fingerprint },
-        fetcher,
-      )
+      token = await tokens.access()
     } catch (error) {
-      result.stopFailure = error instanceof Error ? error.message : String(error)
+      failed(error)
     }
   }
   await locking(IDENTITY_LOCK, async () => {
-    const next = (await generationOf(store)) + 1
-    await store.clear()
-    await store.put(NAMES.generation, next)
+    const key = token === undefined ? undefined : await keptKey(store)
+    if (token !== undefined && key !== undefined) {
+      try {
+        const fingerprint = await fingerprintOf(key.publicKey)
+        const answer = await post<{ row?: { key_fingerprint?: unknown } }>(
+          config.issuer,
+          '/stop',
+          { login: login(token), key_fingerprint: fingerprint },
+          fetcher,
+        )
+        if (answer.row?.key_fingerprint !== fingerprint) {
+          failed(new Error(`the issuer did not say it stopped this browser's key ${fingerprint}`))
+        }
+      } catch (error) {
+        failed(error)
+      }
+    }
+    await store.clearTo({ [NAMES.generation]: (await generationOf(store)) + 1 })
   })
   announce()
   return result

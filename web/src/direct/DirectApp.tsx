@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { core } from '../model/core'
 import type { DirectConfig } from './config'
-import { LOGOUT_CHANNEL, logOut } from './identity'
+import { LOGGED_IN, LOGOUT_CHANNEL, logOut } from './identity'
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
 import { browserStore, type Store } from './store'
 import { hasWebLocks, TokenKeeper } from './tokens'
@@ -55,6 +55,8 @@ export function DirectApp({ config, store: given }: Props) {
       const url = new URL(window.location.href)
       if (isCallback(url)) {
         const { returnTo, held } = await finishLogin(url, config, loaded, store, tokens)
+        // The other tabs show what the browser holds now: this login's account.
+        channel.current?.postMessage(LOGGED_IN)
         if (!current()) return
         window.history.replaceState(null, '', returnTo)
         setShown(signedInAt(held, Date.now() / 1000))
@@ -73,11 +75,19 @@ export function DirectApp({ config, store: given }: Props) {
     void open()
   }, [open])
 
-  // A logout in another tab of the origin ends the login in this one too.
+  // A logout in another tab of the origin ends the login in this one too; a
+  // login there replaces this one's, which shows the new one.
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
     const listening = new BroadcastChannel(LOGOUT_CHANNEL)
-    listening.onmessage = () => {
+    listening.onmessage = (event: MessageEvent) => {
+      if (event.data === LOGGED_IN) {
+        // A tab finishing its own login shows how that went instead.
+        if (isCallback(new URL(window.location.href))) return
+        logouts.current += 1
+        void open()
+        return
+      }
       logouts.current += 1
       setShown({ status: 'logged-out' })
     }
@@ -86,7 +96,7 @@ export function DirectApp({ config, store: given }: Props) {
       if (channel.current === listening) channel.current = null
       listening.close()
     }
-  }, [])
+  }, [open])
 
   const logIn = () => {
     beginLogin(config, store).catch((error: unknown) => {
@@ -111,6 +121,8 @@ export function DirectApp({ config, store: given }: Props) {
         channel.current?.postMessage('logged-out'),
       )
       logouts.current += 1
+      // A callback already used is no page to stay on once the browser is cleared.
+      if (isCallback(new URL(window.location.href))) window.history.replaceState(null, '', '/')
       setShown({ status: 'logged-out', stopFailure })
     } catch (error) {
       setShown({

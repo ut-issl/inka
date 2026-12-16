@@ -49,3 +49,51 @@ test('a write the browser aborts as it commits is refused, and the database clos
   await expect(browserStore().put('tokens', { access: 'a' })).rejects.toThrow(/disk is full/)
   expect(closed).toBe(true)
 })
+
+test('clearing to a value is one transaction, which the browser commits all or none of', async () => {
+  const transactions: string[][] = []
+  const database = {
+    transaction: () => {
+      const requests: string[] = []
+      transactions.push(requests)
+      const transaction: {
+        objectStore: () => unknown
+        oncomplete: (() => void) | null
+        onerror: (() => void) | null
+        onabort: (() => void) | null
+      } = {
+        objectStore: () => ({
+          clear: () => {
+            requests.push('clear')
+            return { result: undefined }
+          },
+          put: (value: unknown, name: string) => {
+            requests.push(`put ${name}=${JSON.stringify(value)}`)
+            return { result: name }
+          },
+          count: () => ({ result: 0 }),
+        }),
+        oncomplete: null,
+        onerror: null,
+        onabort: null,
+      }
+      queueMicrotask(() => transaction.oncomplete?.())
+      return transaction
+    },
+    close: () => undefined,
+  }
+  vi.stubGlobal('indexedDB', {
+    open: () => {
+      const request: { result: unknown; onsuccess: (() => void) | null; onerror: (() => void) | null } = {
+        result: database,
+        onsuccess: null,
+        onerror: null,
+      }
+      queueMicrotask(() => request.onsuccess?.())
+      return request
+    },
+  })
+  await browserStore().clearTo({ generation: 5 })
+  await browserStore().putAll({ tokens: 't', generation: 6 })
+  expect(transactions).toEqual([['clear', 'put generation=5'], ['put tokens="t"', 'put generation=6']])
+})
