@@ -109,7 +109,8 @@ export class FakeIndexedDB {
     }
     const objects = {
       get: (key: string) => asked(() => working.get(key)),
-      getAllKeys: () => asked(() => [...working.keys()]),
+      getAllKeys: () => asked(() => [...working.keys()].sort()),
+      getAll: () => asked(() => [...working.keys()].sort().map((key) => working.get(key))),
       count: () => asked(() => working.size),
       put: (value: unknown, key: string) => written(() => void working.set(key, value)),
       delete: (key: string) => written(() => void working.delete(key)),

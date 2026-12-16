@@ -47,6 +47,18 @@ test("a timestamp that is not an instant in the stored spelling is refused", () 
   );
 });
 
+test("a front end that is not a page's is refused", () => {
+  // The terminal's front ends are not the page's to name.
+  for (const frontend of ["review", "review-args", "nonsense"]) {
+    expect(() =>
+      core.decide(aocs(), "e2e", request, "2026-12-15T09:00:00Z", undefined, frontend),
+    ).toThrow(TypeError);
+    expect(() => core.start(aocs(), "e2e", "2026-12-15T09:00:00Z", undefined, frontend)).toThrow(
+      TypeError,
+    );
+  }
+});
+
 test("a project with no files is a page that says why, not a failure", () => {
   const page = JSON.parse(core.page(new Map(), undefined));
   expect(page.kind).toBe("rejected");

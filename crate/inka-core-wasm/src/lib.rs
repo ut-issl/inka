@@ -22,7 +22,7 @@ use inka_core::files::{self, Files};
 use inka_core::identity::{self, Device, Issuers, Signer, outside};
 use inka_core::queue::{QueueChoice, QueueOrder, StateFilter};
 use inka_core::record::Timestamp;
-use inka_core::record::v2::Record;
+use inka_core::record::v2::{Frontend, Record};
 use inka_core::wire::{DecisionRequest, PreviewRequest};
 use serde::Deserialize;
 use wasm_bindgen::JsCast;
@@ -216,10 +216,15 @@ pub fn preview(files: &FilesJs, text: &str) -> Result<String, JsValue> {
 /// and the certificate its signature will carry and `sig` `-`, for the
 /// key to sign where it is kept.
 ///
+/// `frontend` is the front end the records name: `"browser"` for the Web UI
+/// opened directly in a browser, `"serve"` or nothing for that of `inka
+/// serve`.
+///
 /// # Errors
 ///
 /// Throws a `TypeError` when `files` is not a `Map` of paths to
-/// `Uint8Array`s or `request` is not a decision, and an `Error` when a path
+/// `Uint8Array`s, `request` is not a decision or `frontend` is not one of a
+/// page, and an `Error` when a path
 /// does not name a file inside the project, `timestamp` is not an instant
 /// in the stored spelling, or the certificate does not hold at it.
 #[wasm_bindgen]
@@ -233,7 +238,9 @@ pub fn decide(
     request: &str,
     timestamp: &str,
     certificate: Option<String>,
+    frontend: Option<String>,
 ) -> Result<DecidedJs, JsValue> {
+    let frontend = frontend_of(frontend.as_deref())?;
     let files = files_of(files)?;
     let request: DecisionRequest = serde_json::from_str(request)
         .map_err(|failure| js_sys::TypeError::new(&format!("not a decision: {failure}")))?;
@@ -244,13 +251,14 @@ pub fn decide(
         None => None,
         Some(certificate) => Some(device_of(certificate, timestamp)?),
     };
-    let decided = files::decide(
+    let decided = files::decide_in(
         &files,
         approver,
         request,
         stamp,
         Issuers::shipped(),
         device.as_ref(),
+        frontend,
     )
     .map_err(|outside| error(&outside.to_string()))?;
     let response =
@@ -270,7 +278,7 @@ pub fn decide(
 /// under `certificate` registered something and is to start again once
 /// those records are signed and written — with the files written.
 /// Records are written as [`decide`] writes them, with or without
-/// `certificate`.
+/// `certificate`, and name `frontend` as [`decide`]'s do.
 ///
 /// # Errors
 ///
@@ -288,7 +296,9 @@ pub fn start(
     approver: &str,
     timestamp: &str,
     certificate: Option<String>,
+    frontend: Option<String>,
 ) -> Result<StartedJs, JsValue> {
+    let frontend = frontend_of(frontend.as_deref())?;
     let files = files_of(files)?;
     let stamp: Timestamp = timestamp
         .parse()
@@ -297,12 +307,13 @@ pub fn start(
         None => None,
         Some(certificate) => Some(device_of(certificate, timestamp)?),
     };
-    let started = files::start(
+    let started = files::start_in(
         &files,
         approver,
         &stamp,
         Issuers::shipped(),
         device.as_ref(),
+        frontend,
     )
     .map_err(|outside| error(&outside.to_string()))?;
     let said = serde_json::json!({
@@ -314,6 +325,21 @@ pub fn start(
     js_sys::Reflect::set(&answer, &"started".into(), &said.to_string().into())?;
     js_sys::Reflect::set(&answer, &"writes".into(), &writes_of(started.writes))?;
     Ok(answer.unchecked_into())
+}
+
+/// The front end a decision or a session start is made in, as the page names
+/// it: `"browser"` for the Web UI opened directly in a browser, `"serve"` —
+/// or nothing — for the Web UI of `inka serve`. The terminal's front ends are
+/// not the page's to name.
+fn frontend_of(named: Option<&str>) -> Result<Frontend, JsValue> {
+    match named {
+        None | Some("serve") => Ok(Frontend::Serve),
+        Some("browser") => Ok(Frontend::Browser),
+        Some(other) => Err(js_sys::TypeError::new(&format!(
+            "not a front end of a page: `{other}`; `browser` or `serve`"
+        ))
+        .into()),
+    }
 }
 
 /// The files written, as a `Map` from path to bytes.

@@ -23,7 +23,8 @@ import { FakeIndexedDB } from '../test/fakeIndexedDB'
 import { CONFIG, noLock, oneAtATime, Tab, World, type Asked } from '../test/loginWorld'
 import { reissued } from '../test/reissue'
 import { CERTIFICATE, testCore } from '../test/testCore'
-import { accountOfSummary, CoreTooOld, held, logOut, LogoutRefused } from './identity'
+import { countHeld } from './held'
+import { accountOfSummary, CoreTooOld, held, logOut, LogoutRefused, MoreHeld } from './identity'
 import { fingerprintOf } from './key'
 import { openingState } from './login'
 import { browserStore, LoginChanged, type Session, SESSION, SessionAt } from './store'
@@ -418,6 +419,56 @@ describe('L5: a logout deletes the login and starts a generation, in one write',
     expect(world.asked.some((asked) => asked.path === '/stop')).toBe(false)
   })
 
+  test('the work held for every branch and user goes with it, when the user was told how much', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    await a.hold()
+    await a.hold()
+    browser.values.set('held:another/branch:someone', { base: 'tip', items: [{ id: 'x' }] })
+    expect(countHeld(await browserStore().kept())).toBe(3)
+    expect(await a.logOut(false, 3)).toEqual({ generation: 2 })
+    expect([...browser.values.keys()]).toEqual([SESSION])
+  })
+
+  test('it deletes no more work than the user was told of: nothing is cleared, and the key is not stopped', async () => {
+    const [a, b] = [await tab('A'), await tab('B')]
+    await a.logIn(1001)
+    await b.load()
+    await a.hold()
+    const told = countHeld(await browserStore().kept())
+    // Another tab holds one more after the user was asked.
+    await b.hold()
+    const before = await session()
+    const refused = await a.logOut(true, told).catch((error: unknown) => error)
+    expect(refused).toBeInstanceOf(MoreHeld)
+    expect((refused as MoreHeld).held).toBe(2)
+    expect((refused as MoreHeld).stop).toBeUndefined()
+    expect(world.asked.some((asked) => asked.path === '/stop')).toBe(false)
+    expect(await session()).toEqual(before)
+    expect(countHeld(await browserStore().kept())).toBe(2)
+  })
+
+  test('work held while the issuer stops the key is not deleted either, and how the stop went is said', async () => {
+    const [a, b] = [await tab('A'), await tab('B')]
+    await a.logIn(1001)
+    await b.load()
+    await a.hold()
+    const before = await session()
+    const stop = holding('/stop', 'A')
+    const logout = a.logOut(true, 1).catch((error: unknown) => error)
+    await stop.arrived
+    // The count was right when the issuer was asked; one more is held before the write that clears.
+    await b.hold()
+    stop.release()
+    const refused = await logout
+    expect(refused).toBeInstanceOf(MoreHeld)
+    expect((refused as MoreHeld).held).toBe(2)
+    expect((refused as MoreHeld).stop).toEqual({})
+    expect(world.stopped.size).toBe(1)
+    expect(await session()).toEqual(before)
+    expect(countHeld(await browserStore().kept())).toBe(2)
+  })
+
   test('a logout the browser gives up as it commits deletes nothing', async () => {
     const a = await tab('A')
     await a.logIn(1001)
@@ -585,6 +636,46 @@ describe("L6: another account's login replaces the record, with a key of its own
     expect(await fingerprintOf(now.login!.key.publicKey)).not.toBe(stoppedKey)
     expect(world.asked.filter((asked) => asked.path === '/certificate')).toHaveLength(3)
     await expectWhole(now)
+  })
+})
+
+describe('H: the work held and not sent', () => {
+  test('H1: is held and undone only under the login the tab shows', async () => {
+    const [a, b] = [await tab('A'), await tab('B')]
+    await a.logIn(1001)
+    await b.load()
+    const first = await b.hold()
+    await a.logOut(false)
+    await a.logIn(1001)
+    // B still shows the login before the logout: it holds nothing, and undoes nothing.
+    await expect(b.hold()).rejects.toBeInstanceOf(LoginChanged)
+    await expect(b.undoLast()).rejects.toBeInstanceOf(LoginChanged)
+    expect(first).toBeDefined()
+    expect(countHeld(await browserStore().kept())).toBe(0)
+  })
+
+  test('H2: of two tabs that hold on what they both read, one holds and the other is told it changed', async () => {
+    const [a, b] = [await tab('A'), await tab('B')]
+    await a.logIn(1001)
+    await b.load()
+    const held = await Promise.all([a.hold(), b.hold()])
+    expect(held.filter((id) => id !== undefined)).toHaveLength(1)
+    expect(countHeld(await browserStore().kept())).toBe(1)
+  })
+
+  test("H3: another account's login leaves it as it is, under its own approver", async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    await a.hold()
+    const name = (await a.heldName())!
+    const before = (await browserStore().kept()).get(name)
+    await a.logIn(2002)
+    expect((await browserStore().kept()).get(name)).toEqual(before)
+    expect(await a.heldName()).not.toBe(name)
+    // What the new account holds is beside it, not in it.
+    await a.hold()
+    expect((await browserStore().kept()).get(name)).toEqual(before)
+    expect(countHeld(await browserStore().kept())).toBe(2)
   })
 })
 
@@ -794,7 +885,17 @@ function numbers(seed: number): () => number {
   }
 }
 
-const STEPS = ['login 1001', 'login 2002', 'renew tokens', 'renew certificate', 'log out', 'stop and log out'] as const
+const STEPS = [
+  'login 1001',
+  'login 2002',
+  'renew tokens',
+  'renew certificate',
+  'log out',
+  'stop and log out',
+  'hold',
+  'hold',
+  'undo',
+] as const
 
 /** What one run of two tabs did, for the test to see that the runs were not all alike. */
 interface Seen {
@@ -804,13 +905,17 @@ interface Seen {
   refusals: number
   failures: number
   closed: number
+  holds: number
+  undone: number
+  asked: number
 }
 
 /**
  * Two tabs of one browser each do a few steps; the requests they make are
  * answered one at a time in an order `seed` picks, and, with `faults`, some
  * fail and some are never answered because their tab was closed. After every
- * request, what the browser holds is held to L1, L2 and L5.
+ * request, what the browser holds is held to L1, L2 and L5, and the work held
+ * and not sent to H1: none of it was held under a login a later logout ended.
  */
 async function interleaved(seed: number, faults: boolean, seen: Seen): Promise<void> {
   const random = numbers(seed)
@@ -819,7 +924,7 @@ async function interleaved(seed: number, faults: boolean, seen: Seen): Promise<v
   // Certificates of 6 days are always due for a renewal.
   world.validDays = 6
   const tabs = await Promise.all(['A', 'B'].map((name) => tab(name, locking)))
-  const plans = tabs.map(() => Array.from({ length: 4 }, () => pick(STEPS)))
+  const plans = tabs.map(() => Array.from({ length: 6 }, () => pick(STEPS)))
   const waiting: { asked: Asked; answer: () => void; fail: (error: Error) => void }[] = []
   world.gate = (asked) =>
     new Promise<void>((answer, fail) => {
@@ -829,6 +934,14 @@ async function interleaved(seed: number, faults: boolean, seen: Seen): Promise<v
   const done = new Set<string>()
   // What the browser must hold at a generation, once a step said what it started.
   const started = new Map<number, string | null>()
+  // The generation each judgement was held under, by its id, and the ids a
+  // logout that succeeded was told it deletes.
+  const heldAt = new Map<string, number>()
+  // The ids held as the steps that ended say: held, not undone, not logged out of.
+  const ledger = new Set<string>()
+  // The account each judgement was held for, by its id.
+  const accountOf = new Map<string, string>()
+  const accountIn = (name: string | undefined) => (name ?? '').split(':').slice(-2).join(':')
 
   const step = async (of: Tab, what: (typeof STEPS)[number]) => {
     switch (what) {
@@ -846,10 +959,42 @@ async function interleaved(seed: number, faults: boolean, seen: Seen): Promise<v
       case 'renew certificate':
         if ((await of.renewCertificate()) !== undefined) seen.renewals += 1
         return
+      case 'hold': {
+        const under = of.generation
+        const account = accountIn(await of.heldName())
+        const id = await of.hold()
+        if (id === undefined) return
+        heldAt.set(id, under)
+        accountOf.set(id, account)
+        ledger.add(id)
+        seen.holds += 1
+        return
+      }
+      case 'undo': {
+        const account = accountIn(await of.heldName())
+        const left = await of.undoLast()
+        if (left === undefined) return
+        // Of the account's ids, only those left are held.
+        for (const id of [...ledger]) {
+          if (accountOf.get(id) === account && !left.includes(id)) ledger.delete(id)
+        }
+        seen.undone += 1
+        return
+      }
       default: {
-        const result = await of.logOut(what === 'stop and log out')
-        started.set(result.generation, null)
-        seen.logouts += 1
+        // The user is asked again each time more is held than they were told.
+        for (;;) {
+          try {
+            const result = await of.logOut(what === 'stop and log out')
+            started.set(result.generation, null)
+            ledger.clear()
+            seen.logouts += 1
+            return
+          } catch (error) {
+            if (!(error instanceof MoreHeld)) throw error
+            seen.asked += 1
+          }
+        }
       }
     }
   }
@@ -891,6 +1036,18 @@ async function interleaved(seed: number, faults: boolean, seen: Seen): Promise<v
     if (started.has(now.generation)) expect(now.login?.account ?? null).toBe(started.get(now.generation))
     // L4: no refresh token is spent twice.
     expect(world.respent).toBe(0)
+    // H1: nothing is held that was held under a generation a logout has ended since.
+    const logouts = [...started].filter(([, account]) => account === null).map(([at]) => at)
+    const lastLogout = logouts.filter((at) => at <= now.generation).reduce((a, b) => Math.max(a, b), 0)
+    for (const [name, value] of await browserStore().kept()) {
+      for (const item of (value as { items: { id: string }[] }).items) {
+        const under = heldAt.get(item.id)
+        if (under !== undefined) expect(under, `${item.id} under ${name}`).toBeGreaterThanOrEqual(lastLogout)
+        // H3: it is held under the account that was logged in when it was held.
+        const account = accountOf.get(item.id)
+        if (account !== undefined) expect(name.endsWith(`:${account}`)).toBe(true)
+      }
+    }
   }
 
   const idle = () => tabs.every((of) => done.has(of.name) || closed.has(of.name))
@@ -917,6 +1074,13 @@ async function interleaved(seed: number, faults: boolean, seen: Seen): Promise<v
     await check()
   }
   await check()
+  // With no tab closed in the middle of a step, what is held is what the steps say they left held.
+  if (closed.size === 0) {
+    const held = [...(await browserStore().kept()).values()].flatMap((value) =>
+      (value as { items: { id: string }[] }).items.map((item) => item.id),
+    )
+    expect(held.sort()).toEqual([...ledger].sort())
+  }
 }
 
 describe('the tabs of the tests', () => {
@@ -940,7 +1104,17 @@ describe('the tabs of the tests', () => {
 })
 
 describe('two tabs, their steps in many orders', () => {
-  const none = (): Seen => ({ logins: 0, logouts: 0, renewals: 0, refusals: 0, failures: 0, closed: 0 })
+  const none = (): Seen => ({
+    logins: 0,
+    logouts: 0,
+    renewals: 0,
+    refusals: 0,
+    failures: 0,
+    closed: 0,
+    holds: 0,
+    undone: 0,
+    asked: 0,
+  })
 
   test('L1, L2 and L5 hold after every step, whatever the order', async () => {
     const seen = none()
@@ -955,6 +1129,10 @@ describe('two tabs, their steps in many orders', () => {
     expect(seen.logouts).toBeGreaterThan(50)
     expect(seen.renewals).toBeGreaterThan(50)
     expect(seen.refusals).toBeGreaterThan(50)
+    // They held work, undid some, and a logout was asked again for work held meanwhile.
+    expect(seen.holds).toBeGreaterThan(50)
+    expect(seen.undone).toBeGreaterThan(5)
+    expect(seen.asked).toBeGreaterThan(0)
   }, 120_000)
 
   test('they hold too when a request fails, or its tab is closed before the answer', async () => {

@@ -4,9 +4,10 @@
  * way out, and the branch on GitHub the URL names, read through GitHub's
  * API and shown as `inka serve` shows a checkout of it ({@link BranchSource}).
  *
- * A visitor who has not logged in reads public repositories, read-only.
- * Recording from the browser comes with #450: until then the page is
- * read-only for everyone.
+ * A visitor who has not logged in reads public repositories, read-only. A
+ * user who logged in records: each judgement is signed with the browser's
+ * key and held in the browser until it is sent ({@link HeldPanel}), and can
+ * be undone before.
  *
  * A page shows the login it loaded, and acts on that login only. When the
  * login changes in another tab, the page does not follow it: it says so and
@@ -17,15 +18,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { App } from '../App'
 import { core } from '../model/core'
-import { readFrom } from '../model/project'
-import { BranchSource, type Checked } from './branchSource'
+import { projectChanged, readFrom } from '../model/project'
+import { BranchSource, type Checked, type HeldState, type Recording } from './branchSource'
 import type { DirectConfig } from './config'
 import { anonymous, HEADERS, type Opened, openedBy, type Requesting } from './github'
+import { type HeldItem, heldEverywhere } from './held'
 import {
   browser,
   CoreTooOld,
   logOut,
   LogoutRefused,
+  MoreHeld,
   network,
   seconds,
   SESSION_CHANNEL,
@@ -216,14 +219,36 @@ export function DirectApp({ config, store: given }: Props) {
     // One logout at a time: a second click while one runs does nothing.
     if (generation === undefined || view.busy !== undefined) return
     setView({ ...view, busy: 'leaving' })
+    // How a stop went that the issuer was asked for before the logout was
+    // refused for work held meanwhile: it is not asked for twice.
+    let stopped: Stop | undefined
     try {
-      const { generation: after, stopFailure } = await logOut(
-        network(config),
-        new SessionAt(store, generation),
-        stop,
-      )
-      channel.current?.postMessage(after)
-      setView({ shown: { status: 'logged-out', stopFailure }, generation: after })
+      for (;;) {
+        // What is held and not sent goes with the logout, for every branch
+        // and user, in every tab: said first, and the logout deletes no more
+        // than was said.
+        const held = await heldEverywhere(store)
+        if (held > 0 && !window.confirm(heldQuestion(held))) {
+          if (stopped === undefined) setView(view)
+          else setView({ shown: { status: 'failed', message: keptAfterStop(stopped) }, generation })
+          return
+        }
+        try {
+          const { generation: after, stopFailure } = await logOut(
+            network(config),
+            new SessionAt(store, generation),
+            stop && stopped === undefined,
+            held,
+          )
+          channel.current?.postMessage(after)
+          setView({ shown: { status: 'logged-out', stopFailure: stopFailure ?? stopped?.failure }, generation: after })
+          return
+        } catch (error) {
+          // Work was held after the question: asked again, with what is held now.
+          if (!(error instanceof MoreHeld)) throw error
+          stopped = error.stop ?? stopped
+        }
+      }
     } catch (error) {
       showFailure(setView, generation, 'Logging out failed: ')(error)
     }
@@ -248,6 +273,15 @@ export function DirectApp({ config, store: given }: Props) {
         ? withToken(new TokenKeeper(new SessionAt(store, view.generation), config.issuer))
         : anonymous,
     [shown.status, view.generation, store, config.issuer],
+  )
+  // What a judgement is signed and held with: the login this page shows.
+  const signedIn = shown.status === 'signed-in' ? shown.held : undefined
+  const recording = useMemo<Recording | null>(
+    () =>
+      signedIn !== undefined && view.generation !== undefined
+        ? { held: signedIn, session: new SessionAt(store, view.generation), changed: () => setView(CHANGED) }
+        : null,
+    [signedIn, view.generation, store],
   )
   // A page whose login changed shows nothing but the reload.
   const ready = shown.status !== 'opening' && shown.status !== 'failed' && shown.status !== 'changed'
@@ -355,9 +389,6 @@ export function DirectApp({ config, store: given }: Props) {
           <p>
             Recording as ✓ {shown.held.summary.display_name} &lt;{shown.held.summary.reviewer}&gt; in the browser
           </p>
-          <p className="notice">
-            Recording from the browser comes next. Until then, the branches you open here are read-only.
-          </p>
           <button type="button" onClick={() => void leave(false)} disabled={view.busy !== undefined}>
             Log out
           </button>
@@ -374,7 +405,7 @@ export function DirectApp({ config, store: given }: Props) {
         </p>
       ) : null}
       {opened !== null && ready ? (
-        <Branch key={shown.status} opened={opened} request={request} />
+        <Branch key={shown.status} opened={opened} request={request} recording={recording} />
       ) : null}
       {shown.status === 'failed' && (
         <div className="notice notice--error" role="alert">
@@ -387,24 +418,101 @@ export function DirectApp({ config, store: given }: Props) {
   )
 }
 
+/** What a logout asks before it deletes `held` judgements not sent. */
+function heldQuestion(held: number): string {
+  return (
+    `${held} judgement${held === 1 ? ' is' : 's are'} held in this browser and not sent. ` +
+    'Logging out deletes them. Log out?'
+  )
+}
+
+/** What the page says when a logout was given up after the issuer had been asked to stop the key. */
+function keptAfterStop(stop: Stop): string {
+  return stop.failure === undefined
+    ? 'You did not log out, and nothing was cleared from this browser, but the key was stopped at the issuer ' +
+        'already: no certificate is given to it again. Reload the page to go on.'
+    : `You did not log out, and nothing was cleared from this browser. The key could not be stopped: ${stop.failure}.`
+}
+
 /**
  * The branch `opened`, read through `request` and shown as `inka serve`
  * shows a checkout, with what the check of its record lines against its
- * parent commits found above it.
+ * parent commits found above it, and, for a user who records, what is held
+ * in the browser and not sent.
  */
-function Branch({ opened, request }: { opened: Opened; request: Requesting }) {
+export function Branch({
+  opened,
+  request,
+  recording,
+}: {
+  opened: Opened
+  request: Requesting
+  recording: Recording | null
+}) {
   const [checked, setChecked] = useState<Checked | null>(null)
-  // The source is set before the application first asks for a page.
-  const [set] = useState(() => {
-    readFrom(new BranchSource(opened, core, request, setChecked))
-    return true
-  })
-  return set ? (
+  const [held, setHeld] = useState<HeldState>({ work: undefined, affected: [] })
+  const [undoFailure, setUndoFailure] = useState<string | null>(null)
+  // Made without a side effect: React may call an initializer twice and keep
+  // the first result, so the instance kept is the one registered below.
+  const [source] = useState(() => new BranchSource(opened, core, request, setChecked, undefined, recording, setHeld))
+  // The application asks for its first page only once the source it reads
+  // through is the one kept here: it is not mounted before.
+  const [registered, setRegistered] = useState<BranchSource | null>(null)
+  useEffect(() => {
+    readFrom(source)
+    setRegistered(source)
+  }, [source])
+  const undo = async (item: HeldItem) => {
+    const failure = await source.undo(item.id)
+    setUndoFailure(failure)
+    if (failure === null) projectChanged()
+  }
+  return (
     <>
       <HistoryNotice checked={checked} />
-      <App />
+      {recording !== null && <HeldPanel state={held} onUndo={(item) => void undo(item)} />}
+      {undoFailure !== null && <p role="alert">{undoFailure}</p>}
+      {registered === source && <App />}
     </>
-  ) : null
+  )
+}
+
+/**
+ * What is held in the browser and not sent: each judgement, which can be
+ * undone with what was held after it, and those on targets whose content
+ * changed on the branch since.
+ */
+export function HeldPanel({ state, onUndo }: { state: HeldState; onUndo: (item: HeldItem) => void }) {
+  const items = state.work?.items ?? []
+  if (items.length === 0) return null
+  const affected = new Set(state.affected.map((item) => item.id))
+  return (
+    <section className="notice" aria-label="Held judgements">
+      <p>
+        {items.length} judgement{items.length === 1 ? ' is' : 's are'} held in this browser, not on the branch yet.
+        Undoing one undoes those held after it too.
+      </p>
+      {affected.size > 0 && (
+        <p role="alert">
+          The branch moved since: the content of the targets marked changed is not what was judged.
+        </p>
+      )}
+      <ul>
+        {items.map((item) => (
+          <li key={item.id}>
+            <span>
+              {item.label}
+              {item.target === null ? '' : ` on ${item.target}`}
+              {affected.has(item.id) ? ' (changed on the branch)' : ''}
+            </span>{' '}
+            <button type="button" onClick={() => onUndo(item)}>
+              Undo
+            </button>
+          </li>
+        ))}
+      </ul>
+    </section>
+  )
 }
 
 /** What the check of one step found, when it found something or could not be made. */
@@ -436,6 +544,15 @@ function HistoryNotice({ checked }: { checked: Checked | null }) {
 
 /** Requests of GitHub's API made with the review app's token held in this browser. */
 function withToken(tokens: TokenKeeper): Requesting {
-  return (url) =>
-    tokens.authorized((token) => fetch(url, { headers: { ...HEADERS, Authorization: `Bearer ${token}` } }))
+  return (url, init) =>
+    tokens.authorized((token) =>
+      fetch(url, {
+        ...init,
+        headers: {
+          ...HEADERS,
+          ...(init?.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          Authorization: `Bearer ${token}`,
+        },
+      }),
+    )
 }

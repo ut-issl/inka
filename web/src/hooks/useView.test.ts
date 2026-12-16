@@ -122,6 +122,22 @@ describe('useView', () => {
     await waitFor(() => expect(result.current.state.status).toBe('rejected'))
   })
 
+  test('reads again when the source changed, also while the page is rejected', async () => {
+    // Arrange: a page that does not check, as when the branch became invalid while work is held.
+    const findings = [{ severity: 'error', message: 'no objective block found', location: null }]
+    const fetcher = vi.fn(() => Promise.resolve(Response.json({ kind: 'rejected', findings })))
+    vi.stubGlobal('fetch', fetcher)
+    const { result } = renderHook(() => usePage('./api/page'))
+    await waitFor(() => expect(result.current.state.status).toBe('rejected'))
+    const before = fetcher.mock.calls.length
+
+    // Act: the source says what it holds changed (work undone).
+    window.dispatchEvent(new Event('inka:project-changed'))
+
+    // Assert
+    await waitFor(() => expect(fetcher.mock.calls.length).toBeGreaterThan(before))
+  })
+
   test('ignores a response that arrives after unmount', async () => {
     let settle: (response: Response) => void = () => {}
     vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>((resolve) => (settle = resolve))))

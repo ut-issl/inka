@@ -273,6 +273,97 @@ fn a_decision_on_the_files_writes_what_it_writes_on_the_disk() {
 }
 
 #[test]
+fn a_decision_made_in_the_browser_names_the_browser_and_writes_what_serve_writes_otherwise() {
+    // Arrange
+    let dir = copy_of("aocs");
+    let files = files_of(dir.path());
+    let page = json_of(
+        &files::page(
+            &files,
+            Some(Reviewing::unsigned("e2e")),
+            Issuers::shipped(),
+            &QueueChoice::default(),
+        )
+        .expect("inside"),
+    );
+    let request = acceptance_of(&page);
+
+    // Act
+    let served = files::decide(
+        &files,
+        "e2e",
+        request.clone(),
+        stamp(),
+        Issuers::shipped(),
+        None,
+    )
+    .expect("inside");
+    let browsed = files::decide_in(
+        &files,
+        "e2e",
+        request,
+        stamp(),
+        Issuers::shipped(),
+        None,
+        Frontend::Browser,
+    )
+    .expect("inside");
+
+    // Assert: the same file is written, and its new line differs only in
+    // the front end it names.
+    assert!(matches!(
+        browsed.response,
+        DecisionResponse::Recorded { .. }
+    ));
+    let paths = |decided: &files::Decided| decided.writes.keys().cloned().collect::<Vec<_>>();
+    assert_eq!(paths(&browsed), paths(&served));
+    let line = |decided: &files::Decided| -> Value {
+        let (_, content) = decided.writes.iter().next().expect("a file written");
+        let text = String::from_utf8(content.clone()).expect("UTF-8");
+        serde_json::from_str(text.lines().last().expect("a line")).expect("a record")
+    };
+    let (mut in_browser, mut in_serve) = (line(&browsed), line(&served));
+    assert_eq!(in_browser["frontend"], "browser");
+    assert_eq!(in_serve["frontend"], "serve");
+    for record in [&mut in_browser, &mut in_serve] {
+        let fields = record.as_object_mut().expect("an object");
+        fields.remove("frontend");
+        fields.remove("id");
+    }
+    assert_eq!(in_browser, in_serve);
+}
+
+#[test]
+fn a_session_started_in_the_browser_names_the_browser_in_its_holds() {
+    // Arrange
+    let dir = format_2_with_a_new_defeater();
+    let files = files_of(dir.path());
+
+    // Act
+    let started = files::start_in(
+        &files,
+        "e2e",
+        &stamp(),
+        Issuers::shipped(),
+        None,
+        Frontend::Browser,
+    )
+    .expect("paths inside the project");
+
+    // Assert
+    assert!(!started.holds.is_empty(), "a defeater to register");
+    for content in started.writes.values() {
+        let text = String::from_utf8(content.clone()).expect("UTF-8");
+        for line in text.lines().filter(|line| line.contains("\"frontend\"")) {
+            let record: Value = serde_json::from_str(line).expect("a record");
+            if record["timestamp"] == stamp().to_string() {
+                assert_eq!(record["frontend"], "browser", "{line}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_refused_decision_on_the_files_writes_nothing() {
     let files = files_of(&fixture("aocs"));
     let page = json_of(

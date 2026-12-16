@@ -55,11 +55,15 @@ export function openedBy(pathname: string): Opened | null {
   return null
 }
 
-/** Makes a request of GitHub's API: with the review app's token when someone is logged in. */
-export type Requesting = (url: string) => Promise<Response>
+/**
+ * Makes a request of GitHub's API: with the review app's token when someone
+ * is logged in. A read is a GET of `url`; a write gives `init`, its method
+ * and its JSON body.
+ */
+export type Requesting = (url: string, init?: RequestInit) => Promise<Response>
 
 /** A request of GitHub's API without a token: what a visitor can read, a public repository. */
-export const anonymous: Requesting = (url) => fetch(url, { headers: HEADERS })
+export const anonymous: Requesting = (url, init) => fetch(url, { ...init, headers: HEADERS })
 
 /** The headers every request of GitHub's API carries. */
 export const HEADERS = { Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }
@@ -181,6 +185,18 @@ export async function readBranch(
 export function projectId(branch: Branch): string {
   const repository = `github.com/${branch.owner}/${branch.repo}`
   if (branch.pull !== undefined) return `${repository}/pull/${branch.pull}`
+  const dir = branch.dir === '' ? '' : `/${branch.dir}`
+  return `${repository}/tree/${encodeURIComponent(branch.branch)}${dir}`
+}
+
+/**
+ * What names the branch a reading is of, for the work held on it: the
+ * repository the branch is in, the branch and the directory of the project.
+ * A pull request and the branch it is from name the same, so that what is
+ * held through one URL is held through the other.
+ */
+export function branchId(branch: Branch): string {
+  const repository = `github.com/${(branch.headRepo ?? `${branch.owner}/${branch.repo}`).toLowerCase()}`
   const dir = branch.dir === '' ? '' : `/${branch.dir}`
   return `${repository}/tree/${encodeURIComponent(branch.branch)}${dir}`
 }

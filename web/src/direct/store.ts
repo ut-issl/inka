@@ -7,11 +7,12 @@
  * key's certificate. It is written whole, in one IndexedDB transaction, so
  * the browser never holds part of a login, or parts of two.
  *
- * Every write goes through `commit`, which reads the generation and writes in
- * that same transaction, and writes nothing when the generation is not the
- * one the writer saw. A login and a logout each start a new generation, so
- * whatever was begun before one cannot write after it. No lock is needed for
- * that: the transaction is what makes it hold.
+ * Every write of the login goes through `commit`, and every write of work not
+ * sent through `keep`. Each reads the generation and writes in that same
+ * transaction, and writes nothing when the generation is not the one the
+ * writer saw. A login and a logout each start a new generation, so whatever
+ * was begun before one cannot write after it. No lock is needed for that: the
+ * transaction is what makes it hold.
  *
  * IndexedDB holds the record because it keeps a `CryptoKey` whose private
  * half cannot be read out as it is. A test is given the same store in memory.
@@ -54,7 +55,16 @@ export interface How {
   advance?: boolean
   /** Deletes everything else the store holds, the work not sent included: a logout. */
   clear?: boolean
+  /**
+   * Asked in the same transaction, with everything else the store holds: the
+   * error it answers is thrown, and nothing is written. A logout refuses with
+   * it to delete more work than the user was told of.
+   */
+  refuse?: (kept: ReadonlyMap<string, unknown>) => Error | undefined
 }
+
+/** What `keep` makes of the value kept under a name; `undefined` keeps nothing there. */
+export type Keeping<T> = (value: T | undefined) => T | undefined
 
 /** What a commit makes of the login held. */
 export type Change = (login: Login | null) => Login | null
@@ -71,6 +81,16 @@ export interface Store {
    * @throws `LoginChanged` when the generation is another, and writes nothing.
    */
   commit(expected: number, change: Change, how?: How): Promise<Session>
+  /** Everything the store holds beside the session, by name: the work not sent. */
+  kept(): Promise<Map<string, unknown>>
+  /**
+   * In one transaction: when the generation is `expected`, puts under `name`
+   * what `change` makes of the value kept there, or deletes it, and answers
+   * what is kept there then.
+   *
+   * @throws `LoginChanged` when the generation is another, and writes nothing.
+   */
+  keep<T>(expected: number, name: string, change: Keeping<T>): Promise<T | undefined>
 }
 
 /** The store as a page that showed the session of one generation sees it. */
@@ -95,6 +115,11 @@ export class SessionAt {
   commit(change: Change, how?: How): Promise<Session> {
     return this.store.commit(this.generation, change, how)
   }
+
+  /** `Store.keep` at this generation. */
+  keep<T>(name: string, change: Keeping<T>): Promise<T | undefined> {
+    return this.store.keep(this.generation, name, change)
+  }
 }
 
 /** The name the session is kept under. */
@@ -116,8 +141,16 @@ function sessionOf(value: unknown): Session {
  *
  * @throws `LoginChanged` when `stored` is not of the generation `expected`.
  */
-function next(stored: Session, expected: number, change: Change, how: How): Session {
+function next(
+  stored: Session,
+  expected: number,
+  change: Change,
+  how: How,
+  kept: () => ReadonlyMap<string, unknown>,
+): Session {
   if (stored.generation !== expected) throw new LoginChanged()
+  const refusal = how.refuse?.(kept())
+  if (refusal !== undefined) throw refusal
   const login = change(stored.login)
   if (login === stored.login && !how.advance && !how.clear) return stored
   return { generation: how.advance ? expected + 1 : expected, login }
@@ -129,6 +162,13 @@ export interface MemoryStore extends Store {
   values: Map<string, unknown>
   /** Makes the next commit that writes fail as it commits, with nothing written. */
   failNextCommit(error: Error): void
+}
+
+/** `values` without the session: what is kept beside it. */
+function beside(values: ReadonlyMap<string, unknown>): Map<string, unknown> {
+  const kept = new Map(values)
+  kept.delete(SESSION)
+  return kept
 }
 
 /** A store in memory, for the tests: a commit is one step, as a transaction is. */
@@ -144,7 +184,7 @@ export function memoryStore(): MemoryStore {
     commit: async (expected, change, how = {}) => {
       // No await between the read and the write: one step.
       const stored = sessionOf(values.get(SESSION))
-      const written = next(stored, expected, change, how)
+      const written = next(stored, expected, change, how, () => beside(values))
       if (written === stored) return stored
       if (failure !== undefined) {
         const error = failure
@@ -154,6 +194,22 @@ export function memoryStore(): MemoryStore {
       if (how.clear) values.clear()
       values.set(SESSION, written)
       return written
+    },
+    kept: async () => beside(values),
+    keep: async <T>(expected: number, name: string, change: Keeping<T>) => {
+      // No await between the read and the write: one step.
+      if (sessionOf(values.get(SESSION)).generation !== expected) throw new LoginChanged()
+      const before = values.get(name) as T | undefined
+      const after = change(before)
+      if (after === before) return before
+      if (failure !== undefined) {
+        const error = failure
+        failure = undefined
+        throw error
+      }
+      if (after === undefined) values.delete(name)
+      else values.set(name, after)
+      return after
     },
   }
 }
@@ -226,11 +282,10 @@ export function browserStore(): Store {
       }),
     commit: (expected, change, how = {}) =>
       within<Session>('readwrite', (objects, done, fail) => {
-        const read = objects.get(SESSION)
-        read.onsuccess = () => {
+        everything(objects, (values) => {
           try {
-            const stored = sessionOf(read.result)
-            const written = next(stored, expected, change, how)
+            const stored = sessionOf(values.get(SESSION))
+            const written = next(stored, expected, change, how, () => beside(values))
             if (written !== stored) {
               if (how.clear) objects.clear()
               objects.put(written, SESSION)
@@ -239,7 +294,44 @@ export function browserStore(): Store {
           } catch (error) {
             fail(error)
           }
+        })
+      }),
+    kept: () => within<Map<string, unknown>>('readonly', (objects, done) => everything(objects, (values) => done(beside(values)))),
+    keep: <T>(expected: number, name: string, change: Keeping<T>) =>
+      within<T | undefined>('readwrite', (objects, done, fail) => {
+        const session = objects.get(SESSION)
+        session.onsuccess = () => {
+          const read = objects.get(name)
+          read.onsuccess = () => {
+            try {
+              if (sessionOf(session.result).generation !== expected) throw new LoginChanged()
+              const before = read.result as T | undefined
+              const after = change(before)
+              if (after !== before) {
+                if (after === undefined) objects.delete(name)
+                else objects.put(after, name)
+              }
+              done(after)
+            } catch (error) {
+              fail(error)
+            }
+          }
         }
       }),
+  }
+}
+
+/** Reads every value of `objects`, by name, in the transaction they are of, and hands them to `then`. */
+function everything(objects: IDBObjectStore, then: (values: Map<string, unknown>) => void): void {
+  const names = objects.getAllKeys()
+  names.onsuccess = () => {
+    const values = objects.getAll()
+    values.onsuccess = () => {
+      const read = new Map<string, unknown>()
+      names.result.forEach((name, at) => {
+        if (typeof name === 'string') read.set(name, values.result[at])
+      })
+      then(read)
+    }
   }
 }

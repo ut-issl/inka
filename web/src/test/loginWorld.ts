@@ -6,6 +6,7 @@
 // Every request can be held, failed, or never answered, by `World.gate`, so
 // that a test decides the order in which the tabs' steps happen.
 
+import { countHeld, type HeldItem, heldIn, heldName, hold, undo } from '../direct/held'
 import type { Core } from '../model/core'
 import type { DirectConfig } from '../direct/config'
 import { type Browser, logOut, type LogOutResult, renewIfDue, type Held } from '../direct/identity'
@@ -237,6 +238,7 @@ export class Tab {
   readonly of: Browser
   /** Settles, by rejecting, when the tab is closed: a lock it holds is then given up. */
   private close: (reason: Error) => void = () => undefined
+  private heldCount = 0
   private readonly closed = new Promise<never>((_, reject) => {
     this.close = reject
   })
@@ -256,6 +258,8 @@ export class Tab {
     this.store = {
       session: () => whileOpen(() => store.session()),
       commit: (expected, change, how) => whileOpen(() => store.commit(expected, change, how)),
+      kept: () => whileOpen(() => store.kept()),
+      keep: (expected, name, change) => whileOpen(() => store.keep(expected, name, change)),
     }
     this.of = {
       config: CONFIG,
@@ -327,9 +331,55 @@ export class Tab {
     return renewIfDue(this.of, this.session)
   }
 
-  async logOut(stop = false): Promise<LogOutResult> {
-    const result = await logOut(this.of, this.session, stop)
+  /**
+   * Logs out as the page does: the user is told how much is held and not
+   * sent, `confirmed` when the test says how much they were told, and the
+   * logout deletes no more.
+   */
+  async logOut(stop = false, confirmed?: number): Promise<LogOutResult> {
+    const told = confirmed ?? countHeld(await this.store.kept())
+    const result = await logOut(this.of, this.session, stop, told)
     this.generation = result.generation
     return result
+  }
+
+  /** The name the work of the account logged in is held under; none when no one is. */
+  async heldName(): Promise<string | undefined> {
+    const login = await this.session.login()
+    return login === null ? undefined : heldName('github.com/owner/repo/tree/main', login.account)
+  }
+
+  /**
+   * Holds one more judgement under the login the tab shows, after what the
+   * tab read as held: its id, or nothing when no one is logged in or another
+   * tab held meanwhile.
+   */
+  async hold(): Promise<string | undefined> {
+    const name = await this.heldName()
+    if (name === undefined) return undefined
+    const before = (await heldIn(this.store, name))?.items.map((item) => item.id) ?? []
+    const id = `${this.name}-${++this.heldCount}-${this.generation}`
+    const item: HeldItem = {
+      id,
+      made: '2026-12-16T00:00:00Z',
+      what: 'decision',
+      target: null,
+      viewHash: null,
+      side: null,
+      label: 'accept',
+      appends: {},
+      files: {},
+      basis: {},
+    }
+    return (await hold(this.session, name, 'tip', item, before)) === null ? undefined : id
+  }
+
+  /** Undoes the judgement held last under the login the tab shows: the ids left held. */
+  async undoLast(): Promise<string[] | undefined> {
+    const name = await this.heldName()
+    if (name === undefined) return undefined
+    const last = (await heldIn(this.store, name))?.items.at(-1)
+    if (last === undefined) return undefined
+    return (await undo(this.session, name, last.id))?.items.map((item) => item.id) ?? []
   }
 }

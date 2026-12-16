@@ -116,9 +116,36 @@ pub fn decide(
     issuers: &Issuers,
     device: Option<&Device>,
 ) -> Result<Decided, OutsidePath> {
+    decide_in(
+        files,
+        approver,
+        request,
+        timestamp,
+        issuers,
+        device,
+        Frontend::Serve,
+    )
+}
+
+/// [`decide`], for a decision made in `frontend`: the records the decision
+/// writes name it. The Web UI opened directly in a browser gives
+/// [`Frontend::Browser`]; [`decide`] is the Web UI of `inka serve`.
+///
+/// # Errors
+///
+/// As [`decide`].
+pub fn decide_in(
+    files: &Files,
+    approver: &str,
+    request: DecisionRequest,
+    timestamp: Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
+    frontend: Frontend,
+) -> Result<Decided, OutsidePath> {
     let storage = storage(files)?;
     let before = storage.all();
-    let response = wire::decide_with(
+    let response = wire::decide_in(
         &storage,
         Path::new(ROOT),
         approver,
@@ -126,6 +153,7 @@ pub fn decide(
         timestamp,
         issuers,
         device,
+        frontend,
     );
     let writes = written_since(&storage, &before);
     Ok(Decided { response, writes })
@@ -187,6 +215,22 @@ pub fn start(
     issuers: &Issuers,
     device: Option<&Device>,
 ) -> Result<Started, OutsidePath> {
+    start_in(files, approver, timestamp, issuers, device, Frontend::Serve)
+}
+
+/// [`start`], for a session in `frontend`: the holds it places name it.
+///
+/// # Errors
+///
+/// As [`start`].
+pub fn start_in(
+    files: &Files,
+    approver: &str,
+    timestamp: &Timestamp,
+    issuers: &Issuers,
+    device: Option<&Device>,
+    frontend: Frontend,
+) -> Result<Started, OutsidePath> {
     let storage = storage(files)?;
     let before = storage.all();
     let pause = device.is_some_and(|device| !device.signs());
@@ -195,7 +239,7 @@ pub fn start(
         Path::new(ROOT),
         approver,
         device,
-        Frontend::Serve,
+        frontend,
         timestamp,
         issuers,
         pause,

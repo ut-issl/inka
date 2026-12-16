@@ -11,7 +11,7 @@ import { afterEach, beforeAll, beforeEach, expect, test, vi } from 'vitest'
 import { provideCore } from '../model/core'
 import { CONFIG, Tab, World } from '../test/loginWorld'
 import { CERTIFICATE, testCore } from '../test/testCore'
-import { DirectApp } from './DirectApp'
+import { DirectApp, HeldPanel } from './DirectApp'
 import { SESSION_CHANNEL } from './identity'
 import { keepPending } from './pkce'
 import { type MemoryStore, memoryStore, SESSION } from './store'
@@ -245,6 +245,89 @@ test('logging out clears the browser, tells the other tabs, and offers a login',
   expect(await store.session()).toEqual({ generation: 2, login: null })
   await waitFor(() => expect(told).toEqual([2]))
   expect(world.stopped.size).toBe(0)
+})
+
+/** A judgement held and not sent, as the browser keeps one. */
+const heldItem = (id: string, target: string) => ({
+  id,
+  made: '2026-12-15T00:00:00Z',
+  what: 'decision' as const,
+  target,
+  viewHash: 'sha256:x',
+  side: null,
+  label: 'accept',
+  appends: {},
+  files: {},
+  basis: {},
+})
+
+test('what is held is listed with a way to undo each, and the ones the branch changed are marked', () => {
+  const first = heldItem('a', 'fiat:one')
+  const second = heldItem('b', 'fiat:two')
+  const undone: string[] = []
+  render(
+    <HeldPanel
+      state={{ work: { base: 'tip', items: [first, second] }, affected: [second] }}
+      onUndo={(held) => undone.push(held.id)}
+    />,
+  )
+  expect(screen.getByText(/2 judgements are held in this browser/)).toBeInTheDocument()
+  expect(screen.getByText(/accept on fiat:two \(changed on the branch\)/)).toBeInTheDocument()
+  screen.getAllByRole('button', { name: 'Undo' })[0]?.click()
+  expect(undone).toEqual(['a'])
+})
+
+test('logging out with work held asks first, for every branch and user, and keeps it all when the user says no', async () => {
+  await signedIn()
+  // Held on a branch this page does not show, and by another account before.
+  store.values.set('held:github.com/owner/repo/tree/feature:github:1001', { base: 'tip', items: [heldItem('a', 'x')] })
+  store.values.set('held:github.com/owner/other/tree/main:github:2002', {
+    base: 'tip',
+    items: [heldItem('b', 'y'), heldItem('c', 'z')],
+  })
+  const before = new Map(store.values)
+  const asked: string[] = []
+  vi.spyOn(window, 'confirm').mockImplementation((message) => {
+    asked.push(String(message))
+    return false
+  })
+  fireEvent.click(screen.getByRole('button', { name: /not my device/ }))
+  await waitFor(() => expect(asked).toHaveLength(1))
+  expect(asked[0]).toMatch(/3 judgements are held in this browser and not sent/)
+  // Nothing was deleted, the key was not stopped, and the page is as it was.
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Log out' })).toBeEnabled())
+  expect(new Map(store.values)).toEqual(before)
+  expect(world.asked.some((request) => request.path === '/stop')).toBe(false)
+  expect(screen.getByText(/Recording as ✓/)).toBeInTheDocument()
+})
+
+test('logging out with work held deletes it once the user agrees to that much', async () => {
+  await signedIn()
+  store.values.set('held:github.com/owner/repo/tree/feature:github:1001', { base: 'tip', items: [heldItem('a', 'x')] })
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }))
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  expect([...store.values.keys()]).toEqual([SESSION])
+})
+
+test('work held after the user agreed is not deleted: the page asks again with what is held now', async () => {
+  await signedIn()
+  const name = 'held:github.com/owner/repo/tree/feature:github:1001'
+  store.values.set(name, { base: 'tip', items: [heldItem('a', 'x')] })
+  const asked: string[] = []
+  vi.spyOn(window, 'confirm').mockImplementation((message) => {
+    asked.push(String(message))
+    // Another tab holds one more just after the first question; the second question is declined.
+    if (asked.length === 1) store.values.set(name, { base: 'tip', items: [heldItem('a', 'x'), heldItem('b', 'y')] })
+    return asked.length === 1
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }))
+  await waitFor(() => expect(asked).toHaveLength(2))
+  expect(asked[0]).toMatch(/1 judgement is held/)
+  expect(asked[1]).toMatch(/2 judgements are held/)
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Log out' })).toBeEnabled())
+  expect((await store.session()).generation).toBe(1)
+  expect((store.values.get(name) as { items: unknown[] }).items).toHaveLength(2)
 })
 
 test('logging out of a device that is not mine stops its key, and says so when it could not', async () => {
