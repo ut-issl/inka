@@ -472,12 +472,13 @@ with GitHub.
   (`spec.md`, One core), so its records are those a device's key signs. The certificate is renewed when a page
   opens with fewer than 7 days of it left, while the login is fewer than 90 days old; past that, the user logs in
   again. A renewed certificate the page's core does not trust (one under an issuer key newer than the bundle
-  deployed) does not replace the one held, which is used to its end. A key its owner stopped is replaced by a new
-  one at the next login. A login of another GitHub account than
-  the one the key was certified for gets a new key too, and the old one is deleted, so that two accounts never share
-  a key, which either could stop; the browser asks GitHub whose the login is before the key is certified. One tab at
-  a time makes the key, has
-  it certified and renews the certificate (a Web Lock), so two tabs never keep one's key with the other's
+  deployed) does not replace the one held, which is used to its end. A page that meets a certificate under an
+  issuer key newer than its core (a tab opened before the application was deployed with that key) says to reload
+  it, and deletes nothing: the reloaded page has the core that trusts the key. A key its owner stopped is
+  replaced by a new one at the next login. A login of another GitHub account than the one the key was certified
+  for gets a new key too, and the old one is deleted, so that two accounts never share a key, which either could
+  stop; the browser asks GitHub whose the login is before the key is certified. One tab at a time makes the key,
+  has it certified and renews the certificate (a Web Lock), so two tabs never keep one's key with the other's
   certificate. Every record the application writes is signed, with the front end `in the browser`.
 - **Read-only until logged in, and a way out.** A visitor who has not logged in gets a read-only page. Logging out
   deletes the tokens, the key, its certificate and what is held, from the browser, and starts the next generation
@@ -534,8 +535,19 @@ with GitHub.
   1. Revoke the static token in Cloudflare and put a new one in the environment `site`, so that whoever
      deployed with it cannot deploy again.
   2. Since that token could also replace the issuer Worker and change its secrets (`issuer.md`, Who can change the
-     issuer), check the issuer Worker's deployments and secrets in Cloudflare; if they changed, deploy the issuer
-     again from `main` with `issuer-deploy.yaml` and put its secrets again with `issuer-keys.yaml`.
+     issuer), check the issuer Worker's deployments and secrets in Cloudflare. If they changed, or it cannot be
+     ruled out, a Worker so replaced could have read every secret bound to the issuer, and deploying the issuer
+     from `main` with `issuer-deploy.yaml` makes no secret it read unknown again. Then:
+     - replace the issuer key at once with `issuer-keys.yaml` and `emergency`, as `issuer.md` says under When the
+       current key may be known to others: a key read out signs certificates that verify offline, and the check
+       against the public log does not make up for a key still signing;
+     - deploy the issuer from `main` with `issuer-deploy.yaml`;
+     - make new client secrets for the logins the Worker holds (`GITHUB_CLIENT_SECRET`, `GITHUB_WEB_CLIENT_SECRET`
+       and, when set, `GOOGLE_CLIENT_SECRET`) and put them with `issuer-keys.yaml`, as `issuer.md` (Setting up)
+       does;
+     - `ACCOUNT_HMAC_KEY` cannot be replaced without losing the accounts of the keys already certified. With it
+       and the table `accounts`, which such a Worker could read too, whoever has them can find the account of each
+       key by trying account numbers; the report of the incident says so.
   3. Deploy a good bundle again.
   4. Revoke the review app's user tokens (GitHub lets the app's owners revoke them, and each user can revoke the
      app's authorization in their settings).

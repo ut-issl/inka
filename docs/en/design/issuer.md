@@ -450,14 +450,21 @@ followed by one that trusts the new key before the issuer signs with it:
 4. Give people time to update: an inka older than the release does not trust what the new key signs.
 5. Run `issuer-keys.yaml` with `promote`, giving the public key as `next-public-key`. The run checks that the
    Worker's next key is that key, that the latest release ships it and that the application opened directly serves
-   it among its issuer keys, lists the old key in `RENEWABLE_ISSUER_KEYS`, then makes the new key current.
-6. Check that `GET /issuer-key` shows it as `current`, and the old key in `renewable`. The old key stays in the other
+   it among its issuer keys, lists the old key in `RENEWABLE_ISSUER_KEYS`, then makes the new key current. The
+   check of the application is not skipped, even when only the command line is in use: the application opened
+   directly is part of what inka deploys, and while it is unreachable or serves older keys, `promote` is refused and
+   the old key keeps signing; deploy it with `app-deploy.yaml` and run `promote` again. `emergency` does not check
+   it.
+6. Tell the users of the application opened directly to reload its tabs: a tab opened before the deploy of step 3
+   keeps the core it loaded, which does not trust the new key. Such a tab says to reload when it meets a
+   certificate under the new key, and deletes nothing.
+7. Check that `GET /issuer-key` shows it as `current`, and the old key in `renewable`. The old key stays in the other
    slot as `next`, and signs nothing; the certificates it signed are renewed under the new key, so no one logs in
    again for the change. To make a new next key, run `make-next` with `replace-next-public-key` set to that old key, as
    `GET /issuer-key` shows it: `make-next` does not overwrite a next key that is not named.
 
 A key that was ever current stays in `crate/inka-core/issuer-keys` for good: records certified under it must keep
-verifying, and inka trusts only the keys of that file. The key that `make-next` replaces in step 6 is such a key.
+verifying, and inka trusts only the keys of that file. The key that `make-next` replaces in step 7 is such a key.
 Only a next key that was never promoted may be removed from the file, when `make-next` replaces it before any
 `promote`: it never signed, and a release that shipped it shipped a key that will never be used.
 
@@ -493,7 +500,9 @@ any certificate is relied on. Since that release ships the next key too, the fir
    update, their inka does not trust the certificates the issuer gives. Once the pull request is merged, run
    `app-deploy.yaml` at once too: until it is deployed, the application opened directly does not trust them either,
    and a browser renewing its certificate keeps the one it holds, which it uses to its end. Deploying an older
-   bundle again does not help, since the issuer signs with the new key only.
+   bundle again does not help, since the issuer signs with the new key only. Then tell the users to reload the
+   application's tabs: a tab opened before the deploy keeps its core, and says to reload when it meets a
+   certificate under the new key.
 3. Keep the old key in `issuer-keys`, so that records certified under it still verify. Decide, in an issue, what to
    do about certificates under it: those the issuer logged were issued by the issuer, and one under the old key that
    is not in the public log was not.

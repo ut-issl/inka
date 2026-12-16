@@ -4,6 +4,9 @@
 // (`inka_core::identity::test_issuer`, whose private keys are public on
 // purpose). The test build of the core trusts it as it trusts the original.
 
+/** The extension of the day of the login, as `inka_core::identity::LOGGED_IN_EXTENSION` names it. */
+const LOGGED_IN = 'logged-in@inka-project.org'
+
 /** The seeds of the test issuer keys, as `test_issuer` has them. */
 const ISSUER_SEEDS = [0x15, 0x16]
 
@@ -41,11 +44,63 @@ export function keyOfLine(line: string): Uint8Array {
   return blob.subarray(blob.length - 32)
 }
 
+/** What else a certificate given again changes. */
+export interface Reissue {
+  /** Its validity, in Unix seconds: from, and up to. */
+  validity?: [number, number]
+  /** The day of the login (`YYYY-MM-DD`), in the extension `logged-in@inka-project.org`. */
+  loggedIn?: string
+  /**
+   * The seed of the issuer key that signs it instead: one the test build of
+   * the core does not trust, as a key the issuer started signing with after
+   * a page was loaded.
+   */
+  signerSeed?: number
+}
+
+/** The extensions `extensions` (their encoding) with `name` set to `value`, in the order of their names. */
+function withExtension(extensions: Uint8Array, name: string, value: string): Uint8Array<ArrayBuffer> {
+  const view = new DataView(extensions.buffer, extensions.byteOffset, extensions.byteLength)
+  const entries = new Map<string, Uint8Array>()
+  let at = 0
+  const field = () => {
+    const length = view.getUint32(at)
+    const bytes = extensions.subarray(at + 4, at + 4 + length)
+    at += 4 + length
+    return bytes
+  }
+  while (at < extensions.length) {
+    const key = new TextDecoder().decode(field())
+    entries.set(key, field())
+  }
+  entries.set(name, sshString(new TextEncoder().encode(value)))
+  return concat(
+    [...entries.keys()]
+      .sort()
+      .flatMap((key) => [sshString(new TextEncoder().encode(key)), sshString(entries.get(key)!)]),
+  )
+}
+
+/** The 16 bytes of a validity from `after` up to `before`. */
+function validityOf([after, before]: [number, number]): Uint8Array<ArrayBuffer> {
+  const bytes = new Uint8Array(16)
+  const view = new DataView(bytes.buffer)
+  view.setBigUint64(0, BigInt(after))
+  view.setBigUint64(8, BigInt(before))
+  return bytes
+}
+
 /**
  * `certificate` (a line `ssh-ed25519-cert-v01@openssh.com <base64>`) given
- * again to the key `publicKey` (32 bytes), with the key id `keyId`.
+ * again to the key `publicKey` (32 bytes), with the key id `keyId`, and what
+ * `changes` says.
  */
-export async function reissued(certificate: string, publicKey: Uint8Array, keyId: string): Promise<string> {
+export async function reissued(
+  certificate: string,
+  publicKey: Uint8Array,
+  keyId: string,
+  changes: Reissue = {},
+): Promise<string> {
   const [kind, base64] = certificate.trim().split(/\s+/) as [string, string]
   const bytes = new Uint8Array(Buffer.from(base64, 'base64'))
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
@@ -74,6 +129,7 @@ export async function reissued(certificate: string, publicKey: Uint8Array, keyId
   const reserved = field()
   const signatureKey = field()
   const signer = await (async () => {
+    if (changes.signerSeed !== undefined) return issuerKey(changes.signerSeed)
     for (const seed of ISSUER_SEEDS) {
       const key = await issuerKey(seed)
       const blob = sshString(key.publicKey)
@@ -89,11 +145,15 @@ export async function reissued(certificate: string, publicKey: Uint8Array, keyId
     certType,
     sshString(new TextEncoder().encode(keyId)),
     sshString(principals),
-    validity,
+    changes.validity === undefined ? validity : validityOf(changes.validity),
     sshString(critical),
-    sshString(extensions),
+    sshString(changes.loggedIn === undefined ? extensions : withExtension(extensions, LOGGED_IN, changes.loggedIn)),
     sshString(reserved),
-    sshString(signatureKey),
+    sshString(
+      changes.signerSeed === undefined
+        ? signatureKey
+        : concat([sshString(new TextEncoder().encode('ssh-ed25519')), sshString(signer.publicKey)]),
+    ),
   ])
   const signature = new Uint8Array(await crypto.subtle.sign({ name: 'Ed25519' }, signer.privateKey, signed))
   const whole = concat([

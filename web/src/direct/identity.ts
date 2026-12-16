@@ -75,14 +75,37 @@ function held(core: Core, certificate: string): Held {
   return { certificate, summary: JSON.parse(core.certificateSummary(certificate)) as Summary }
 }
 
-/** The certificate the browser holds, if any. */
+/**
+ * The page's core is older than a certificate the browser holds or was just
+ * given: one under an issuer key the core does not trust yet, which the
+ * issuer started signing with after this page was loaded. Nothing is
+ * deleted; reloading the page loads the core that trusts the key.
+ */
+export class CoreTooOld extends Error {
+  constructor() {
+    super('the certificate is under an issuer key newer than this page; reload the page')
+    this.name = 'CoreTooOld'
+  }
+}
+
+/** Whether `error`, of the core reading a certificate, says no issuer key it trusts signed it. */
+const untrustedIssuer = (error: unknown) =>
+  error instanceof Error && error.message.includes('under any of the issuer keys inka trusts')
+
+/**
+ * The certificate the browser holds, if any.
+ *
+ * @throws `CoreTooOld` when it is under an issuer key this page's core does
+ * not trust: a newer page does, and the certificate is kept for it.
+ */
 export async function heldCertificate(core: Core, store: Store): Promise<Held | undefined> {
   const certificate = await store.get<string>(NAMES.certificate)
   if (certificate === undefined) return undefined
   try {
     return held(core, certificate)
-  } catch {
-    // One no issuer inka ships stands behind: as if none.
+  } catch (error) {
+    if (untrustedIssuer(error)) throw new CoreTooOld()
+    // One that does not even read as a certificate: as if none.
     return undefined
   }
 }
@@ -187,7 +210,15 @@ export async function issue(
       certificate = await certify(config, core, key, token, fetcher)
     }
     await stillLoggedIn(store, generation)
-    const got = held(core, certificate)
+    let got: Held
+    try {
+      got = held(core, certificate)
+    } catch (error) {
+      // Under an issuer key newer than this page: a reload asks again with
+      // the core that trusts it; this certificate is not kept unread.
+      if (untrustedIssuer(error)) throw new CoreTooOld()
+      throw error
+    }
     await store.putAll({ [NAMES.certificate]: certificate, [NAMES.keyAccount]: accountOfSummary(got.summary) })
     return got
   })
@@ -211,7 +242,9 @@ export function due(summary: Summary, now: number): Due {
  * Renews the certificate when fewer than 7 days of it are left, with the
  * browser's key alone. An expired one past the login's 90 days, or one the
  * issuer will not renew, is dropped: the user logs in again. A renewed one
- * the page's core does not trust is not kept in place of what is held.
+ * the page's core does not trust is not kept in place of what is held; once
+ * what is held has ended, `CoreTooOld` is thrown when that renewed one is
+ * under an issuer key newer than the page, which a reload then trusts.
  *
  * One tab at a time renews (`IDENTITY_LOCK`); a tab that waited finds the
  * certificate another tab renewed and uses it, and one that finds none, which
@@ -277,8 +310,11 @@ export async function renewIfDue(
     let got: Held
     try {
       got = held(core, renewed)
-    } catch {
+    } catch (error) {
       if (clock() < latest.summary.valid_before) return latest
+      // Under an issuer key newer than this page: the page is reloaded to
+      // have the core that trusts it; what is held is not deleted for that.
+      if (untrustedIssuer(error)) throw new CoreTooOld()
       await stillLoggedIn(store, generation)
       await store.delete(NAMES.certificate)
       return undefined

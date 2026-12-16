@@ -11,7 +11,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { core } from '../model/core'
 import type { DirectConfig } from './config'
-import { LOGGED_IN, LOGIN_CHANGED, LoginChanged, LOGOUT_CHANNEL, logOut } from './identity'
+import { CoreTooOld, LOGGED_IN, LOGIN_CHANGED, LoginChanged, LOGOUT_CHANNEL, logOut } from './identity'
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
 import { browserStore, generationOf, type Store } from './store'
 import { hasWebLocks, TokenKeeper } from './tokens'
@@ -34,7 +34,14 @@ type Shown =
 export function DirectApp({ config, store: given }: Props) {
   const [store] = useState(() => given ?? browserStore())
   const [tokens] = useState(() => new TokenKeeper(store, config.issuer))
-  const [shown, setShown] = useState<Shown>({ status: 'opening' })
+  // What the page shows, with the generation of the login it shows: one
+  // state, so that a button acts on the login of the view it is part of,
+  // never on one an opening still under way has read since.
+  const [view, setView] = useState<{ shown: Shown; generation?: number | undefined }>({
+    shown: { status: 'opening' },
+  })
+  const shown = view.shown
+  const setShown = (next: Shown) => setView((before) => ({ shown: next, generation: before.generation }))
   // Advanced by every logout, here or in another tab: an opening begun before
   // one does not replace what the logout showed.
   const logouts = useRef(0)
@@ -42,77 +49,99 @@ export function DirectApp({ config, store: given }: Props) {
   // and a channel is not given what it sent itself, so that a logout here is
   // not taken for one in another tab, which would show nothing of how it went.
   const channel = useRef<BroadcastChannel | null>(null)
-  // Whether this page is finishing the login GitHub sent it back with.
+  // Whether this page is finishing the login GitHub sent it back with, from
+  // before its core is loaded until that has settled.
   const callbackActive = useRef(false)
-  // Whether another tab logged in while this page finished its own login:
-  // what the browser holds is opened once that has settled.
-  const deferred = useRef(false)
-  // The generation of the login the page shows: a logout asked for here ends
-  // that login only, not one another tab has started since.
-  const shownGeneration = useRef<number | undefined>(undefined)
+  // A login another tab finished while this page finished its own: the
+  // count of logouts when it was told, so that it is opened once this page's
+  // login has settled, unless a logout came after it.
+  const deferred = useRef<number | undefined>(undefined)
 
   const open = useCallback(async () => {
     const epoch = logouts.current
     const current = () => logouts.current === epoch
     if (!hasWebLocks()) {
-      setShown({ status: 'unsupported' })
+      setView({ shown: { status: 'unsupported' } })
       return
     }
+    const onCallback = isCallback(new URL(window.location.href))
+    // The generation of the login what follows is about: read before it
+    // starts, and, for a callback, the new login's once its tokens are kept.
+    // A failure shows that generation, never one read afterwards, which may
+    // be another tab's newer login.
+    let started: number | undefined
+    if (onCallback) {
+      // Before the core is awaited: a login told by another tab meanwhile
+      // waits for this one.
+      callbackActive.current = true
+      deferred.current = undefined
+    }
+    // A login told by another tab while this page finished its own, and no
+    // logout after it: what the browser holds is opened instead.
+    const reopenDeferred = () => {
+      if (deferred.current === undefined || deferred.current !== logouts.current) return false
+      deferred.current = undefined
+      logouts.current += 1
+      void open()
+      return true
+    }
     try {
+      started = await generationOf(store)
       const loaded = await core()
-      const url = new URL(window.location.href)
-      if (isCallback(url)) {
-        callbackActive.current = true
-        deferred.current = false
-        // A login another tab finished meanwhile, told to this page while it
-        // finished its own: what the browser holds is opened instead, once
-        // the callback is used up, unless a logout came since.
-        const reopenDeferred = () => {
-          if (!deferred.current || !current()) return false
-          logouts.current += 1
-          void open()
-          return true
-        }
+      if (onCallback) {
+        const url = new URL(window.location.href)
         let finished: Awaited<ReturnType<typeof finishLogin>>
         try {
-          finished = await finishLogin(url, config, loaded, store, tokens, undefined, undefined, () =>
+          finished = await finishLogin(url, config, loaded, store, tokens, undefined, undefined, (generation) => {
+            started = generation
             // The other tabs stop showing the login before, whose certificate is gone.
-            channel.current?.postMessage(LOGIN_CHANGED),
-          )
-        } catch (error) {
+            channel.current?.postMessage(LOGIN_CHANGED)
+          })
+        } finally {
           // The callback is used up, whether or not the login finished: a
           // reload, or a login in another tab, opens what the browser holds
           // instead of exchanging its code again.
-          window.history.replaceState(null, '', '/')
-          callbackActive.current = false
-          if (reopenDeferred()) return
-          throw error
-        } finally {
           callbackActive.current = false
         }
         // The other tabs show what the browser holds now: this login's account.
         channel.current?.postMessage(LOGGED_IN)
-        if (!current()) return
-        window.history.replaceState(null, '', finished.returnTo)
+        window.history.replaceState(null, '', current() ? finished.returnTo : '/')
         if (reopenDeferred()) return
-        shownGeneration.current = finished.generation
-        setShown(signedInAt(finished.held, Date.now() / 1000))
+        if (!current()) return
+        setView({ shown: signedInAt(finished.held, Date.now() / 1000), generation: finished.generation })
         return
       }
-      // Read before what is shown: were a login to come between, the page
-      // shows the newer one with an older generation, and a logout asked for
-      // there is refused and the page opened again, never the other way.
-      const generation = await generationOf(store)
+      // The generation is read before what is shown: were a login to come
+      // between, the page shows the newer one with an older generation, and
+      // a logout asked for there is refused and the page opened again, never
+      // the other way.
       const state = await openingState(config, loaded, store, tokens)
-      if (current()) {
-        shownGeneration.current = generation
-        setShown(state)
-      }
+      if (current()) setView({ shown: state, generation: started })
     } catch (error) {
-      if (current()) {
-        shownGeneration.current = await generationOf(store).catch(() => undefined)
-        if (current()) setShown({ status: 'failed', message: error instanceof Error ? error.message : String(error) })
+      if (onCallback) {
+        callbackActive.current = false
+        if (isCallback(new URL(window.location.href))) window.history.replaceState(null, '', '/')
+        if (reopenDeferred()) return
       }
+      if (!current()) return
+      if (error instanceof CoreTooOld) {
+        setView({ shown: { status: 'reload' }, generation: started })
+        return
+      }
+      // The failure is shown with the login it is about; when another tab
+      // has logged in or out since, that login is shown instead, and when the
+      // login is not known, nothing is offered to clear.
+      const now = await generationOf(store).catch(() => undefined)
+      if (!current()) return
+      if (started !== undefined && now !== undefined && now !== started) {
+        logouts.current += 1
+        void open()
+        return
+      }
+      setView({
+        shown: { status: 'failed', message: error instanceof Error ? error.message : String(error) },
+        generation: now === undefined ? undefined : started,
+      })
     }
   }, [config, store, tokens])
 
@@ -130,7 +159,7 @@ export function DirectApp({ config, store: given }: Props) {
         // A tab finishing its own login opens what the browser holds once
         // that has settled; until then it shows how its own login goes.
         if (callbackActive.current) {
-          deferred.current = true
+          deferred.current = logouts.current
           return
         }
         logouts.current += 1
@@ -138,7 +167,7 @@ export function DirectApp({ config, store: given }: Props) {
         return
       }
       logouts.current += 1
-      setShown({ status: 'logged-out' })
+      setView({ shown: { status: 'logged-out' } })
     }
     channel.current = listening
     return () => {
@@ -165,6 +194,13 @@ export function DirectApp({ config, store: given }: Props) {
 
   const leave = async (stop: boolean) => {
     const current = shown.status === 'signed-in' ? shown.held : undefined
+    // The login of the view the button is part of: unknown, nothing is ended.
+    const generation = view.generation
+    if (generation === undefined) {
+      logouts.current += 1
+      void open()
+      return
+    }
     try {
       const { stopFailure } = await logOut(
         config,
@@ -175,12 +211,12 @@ export function DirectApp({ config, store: given }: Props) {
         undefined,
         undefined,
         () => channel.current?.postMessage('logged-out'),
-        shownGeneration.current,
+        generation,
       )
       logouts.current += 1
       // A callback already used is no page to stay on once the browser is cleared.
       if (isCallback(new URL(window.location.href))) window.history.replaceState(null, '', '/')
-      setShown({ status: 'logged-out', stopFailure })
+      setView({ shown: { status: 'logged-out', stopFailure } })
     } catch (error) {
       if (error instanceof LoginChanged) {
         // Another tab logged in or out since this page showed its login:
@@ -256,6 +292,14 @@ export function DirectApp({ config, store: given }: Props) {
           {clearButton}
         </section>
       )}
+      {shown.status === 'reload' && (
+        <section aria-label="Login">
+          <p className="notice" role="alert">
+            The certificate this browser holds is signed with an issuer key newer than this page. Reload the page to
+            use it; nothing was deleted.
+          </p>
+        </section>
+      )}
       {shown.status === 'signed-in' && (
         <section aria-label="Session">
           <p>
@@ -276,7 +320,7 @@ export function DirectApp({ config, store: given }: Props) {
         <div className="notice notice--error" role="alert">
           <p>{shown.message}</p>
           {loginButton}
-          {clearButton}
+          {view.generation !== undefined && clearButton}
         </div>
       )}
     </main>

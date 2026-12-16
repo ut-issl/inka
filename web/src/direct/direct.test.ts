@@ -11,13 +11,13 @@ import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import type { Core } from '../model/core'
 import { CONFIG_TIMEOUT_MS, directConfig, parseConfig, type DirectConfig } from './config'
-import { due, issue, LoginChanged, logOut, renewIfDue, type Held, type Summary } from './identity'
+import { CoreTooOld, due, issue, LoginChanged, logOut, renewIfDue, type Held, type Summary } from './identity'
 import { ISSUER_TIMEOUT_MS, IssuerError, post } from './issuer'
 import { fingerprintOf } from './key'
 import { beginLogin, finishLogin, openingState, returnToOf, signedInAt } from './login'
 import { authorizeUrl, challengeOf, keepPending, takePending } from './pkce'
 import { generationOf, LoggedOut, memoryStore, NAMES, type Store } from './store'
-import { keyOfLine, reissued } from '../test/reissue'
+import { keyOfLine, type Reissue, reissued } from '../test/reissue'
 import { LoginNeeded, NoWebLocks, TokenKeeper, webLocks, type Locking } from './tokens'
 
 function repositoryRoot(): string {
@@ -85,6 +85,9 @@ const certifying =
     200,
     { certificate: await reissued(CERTIFICATE, keyOfLine((body as { public_key: string }).public_key), account) },
   ]
+
+/** The public key the browser keeps. */
+const publicKeyOf = async (store: Store) => (await store.get<{ publicKey: Uint8Array }>(NAMES.key))!.publicKey
 
 /** Whether the certificate kept is of the key kept, so that the two can be used together. */
 async function certificateOfKeptKey(store: Store): Promise<boolean> {
@@ -590,15 +593,23 @@ describe('the login across tabs and logouts', () => {
   test('a renewal finds no certificate a newer login removed, and renews none beside its tokens', async () => {
     const store = memoryStore()
     await keepKeyOf(store, 3, 'github:1001')
-    // The page read this certificate, nearly over; then another tab's login
-    // kept its tokens and removed it, and its own certificate is not had yet.
-    const current = { certificate: CERTIFICATE, summary: JSON.parse(core.certificateSummary(CERTIFICATE)) as Summary }
+    // The page read this certificate, renewable and nearly over; then another
+    // tab's login kept its tokens and removed it, and its own certificate is
+    // not had yet.
+    const now = Math.floor(Date.now() / 1000)
+    const renewable = await reissued(CERTIFICATE, await publicKeyOf(store), 'github:1001', {
+      validity: [now - 86_400, now + 86_400],
+      loggedIn: new Date(now * 1000).toISOString().slice(0, 10),
+    })
+    const current = { certificate: renewable, summary: JSON.parse(core.certificateSummary(renewable)) as Summary }
     await store.putAll({ [NAMES.tokens]: { ...freshTokens(), generation: 1 }, [NAMES.generation]: 1 })
     const { fetcher, asked } = issuer({
       '/challenge': () => [200, { challenge: 'ef'.repeat(32), expires_at: 1 }],
-      '/renew': () => [200, { certificate: CERTIFICATE }],
+      '/renew': () => [200, { certificate: renewable }],
     })
     const soon = current.summary.valid_before - 60
+    // What is checked is the renewal, not a login over.
+    expect(due(current.summary, soon)).toBe('renewal')
     expect(await renewIfDue(CONFIG, core, store, current, fetcher, () => soon, noLock)).toBeUndefined()
     expect(asked).toEqual([])
     expect(await store.get(NAMES.certificate)).toBeUndefined()
@@ -612,15 +623,18 @@ describe('the login across tabs and logouts', () => {
       const path = new URL(String(input)).pathname
       if (path === '/user') return USER_1001()
       if (path === '/challenge') return json(200, { challenge: 'ab'.repeat(32), expires_at: 1 })
+      const [status, body] = await certifying()(JSON.parse(String(init?.body)))
       keys.push((JSON.parse(String(init?.body)) as { public_key: string }).public_key)
-      return json(200, { certificate: CERTIFICATE })
+      return json(status, body)
     }) as typeof fetch
     const locking = oneAtATime()
     const tab = () => issue(CONFIG, core, store, new TokenKeeper(store, CONFIG.issuer, fetcher, noLock), fetcher, locking)
     await Promise.all([tab(), tab()])
-    // The second tab found the first's key: both asked for the same one.
+    // The second tab found the first's key: both asked for the same one, and
+    // the certificate kept is of the key kept.
     expect(keys).toHaveLength(2)
     expect(keys[0]).toBe(keys[1])
+    expect(await certificateOfKeptKey(store)).toBe(true)
   })
 
   test('a browser without Web Locks writes nothing of the login', async () => {
@@ -823,12 +837,56 @@ describe('a certificate not valid yet by the browser', () => {
   })
 })
 
+describe('a certificate under an issuer key newer than the page', () => {
+  /** The test certificate, given again under an issuer key the test core does not trust. */
+  const newerIssuer = async (store: Store, changes: Reissue = {}) =>
+    reissued(CERTIFICATE, await publicKeyOf(store), 'github:1001', { signerSeed: 0x17, ...changes })
+
+  test('opens as a page to reload, and nothing is deleted', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3, 'github:1001')
+    const certificate = await newerIssuer(store)
+    await store.putAll({ [NAMES.certificate]: certificate, [NAMES.tokens]: freshTokens() })
+    const tokens = new TokenKeeper(store, CONFIG.issuer, issuer({}).fetcher, noLock)
+    expect(await openingState(CONFIG, core, store, tokens, issuer({}).fetcher)).toEqual({ status: 'reload' })
+    expect(await store.get(NAMES.certificate)).toBe(certificate)
+  })
+
+  test('given at a renewal once what is held has ended, asks for a reload and deletes nothing', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3, 'github:1001')
+    const now = Math.floor(Date.now() / 1000)
+    const day = new Date(now * 1000).toISOString().slice(0, 10)
+    const held = await reissued(CERTIFICATE, await publicKeyOf(store), 'github:1001', {
+      validity: [now - 86_400, now + 60],
+      loggedIn: day,
+    })
+    const renewed = await newerIssuer(store, { validity: [now - 60, now + 30 * 86_400], loggedIn: day })
+    await store.put(NAMES.certificate, held)
+    const current = { certificate: held, summary: JSON.parse(core.certificateSummary(held)) as Summary }
+    const { fetcher } = issuer({
+      '/challenge': () => [200, { challenge: 'ef'.repeat(32), expires_at: 1 }],
+      '/renew': () => [200, { certificate: renewed }],
+    })
+    // Asked before the end: what is held is used to its end.
+    let clock = now
+    expect(await renewIfDue(CONFIG, core, store, current, fetcher, () => clock, noLock)).toEqual(current)
+    // Answered after it: the page is reloaded to trust the new key.
+    const ticking = () => {
+      const at = clock
+      clock = now + 120
+      return at
+    }
+    await expect(renewIfDue(CONFIG, core, store, current, fetcher, ticking, noLock)).rejects.toBeInstanceOf(CoreTooOld)
+    expect(await store.get(NAMES.certificate)).toBe(held)
+  })
+})
+
 describe('one login at a time', () => {
   const answers = {
     '/challenge': () => [200, { challenge: 'ab'.repeat(32), expires_at: 1 }] as [number, unknown],
     '/certificate': certifying(),
   }
-  const publicKeyOf = async (store: Store) => (await store.get<{ publicKey: Uint8Array }>(NAMES.key))!.publicKey
 
   test('a login of the account the key was certified for keeps the key', async () => {
     const store = memoryStore()

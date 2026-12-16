@@ -5,7 +5,7 @@
 
 import type { Core } from '../model/core'
 import type { DirectConfig } from './config'
-import { type Clock, type Held, heldCertificate, issue, renewIfDue } from './identity'
+import { type Clock, CoreTooOld, type Held, heldCertificate, issue, renewIfDue } from './identity'
 import { authorizeUrl, CALLBACK_PATH, challengeOf, keepPending, randomText, takePending } from './pkce'
 import { generationOf, type Store } from './store'
 import type { TokenKeeper } from './tokens'
@@ -25,6 +25,12 @@ export type LoginState =
    * then behind: nothing is signed until it is. The certificate is kept.
    */
   | { status: 'clock-behind'; validAfter: number }
+  /**
+   * The browser holds a certificate under an issuer key newer than the core
+   * this page loaded: the page is older than the certificate, and the user
+   * reloads it to have the core that trusts that key. Nothing is deleted.
+   */
+  | { status: 'reload' }
 
 /**
  * Sends the user to GitHub to log in, and back to where they are afterwards.
@@ -68,9 +74,11 @@ export function isCallback(url: URL): boolean {
  * browser's key certified, with this login's token. Returns where to go
  * back to, and the generation of the login. A logout or another login since
  * the login started, in any tab, makes it keep nothing: the code is not even
- * exchanged. `exchanged` is told once the new tokens are kept, and the
- * certificate of the login before is gone with it, so that the other tabs
- * stop showing that login before this one has its certificate.
+ * exchanged. `exchanged` is told, with the generation of the new login,
+ * once its tokens are kept, and the certificate of the login before is gone
+ * with it, so that the other tabs stop showing that login before this one
+ * has its certificate, and so that this page knows which login it shows
+ * should the certificate not be had.
  *
  * @throws An `Error` saying why, when the redirect is not one this tab asked
  * for or GitHub refused.
@@ -83,7 +91,7 @@ export async function finishLogin(
   tokens: TokenKeeper,
   fetcher: typeof fetch = fetch,
   storage: Storage = sessionStorage,
-  exchanged: () => void = () => undefined,
+  exchanged: (generation: number) => void = () => undefined,
 ): Promise<{ returnTo: string; held: Held; generation: number }> {
   const pending = takePending(storage)
   const refused = url.searchParams.get('error')
@@ -96,7 +104,7 @@ export async function finishLogin(
   // The certificate is asked for with this login's own token, at its own
   // generation: not with whatever tokens the browser holds by then.
   const login = await tokens.exchange(code, pending.verifier, pending.generation)
-  exchanged()
+  exchanged(login.generation)
   const held = await issue(config, core, store, tokens, fetcher, undefined, {
     token: login.tokens.access,
     generation: login.generation,
@@ -117,14 +125,24 @@ export async function openingState(
   clock?: Clock,
 ): Promise<LoginState> {
   if (config.githubClientId === '') return { status: 'unavailable' }
-  const current = await heldCertificate(core, store)
-  const kept = await tokens.kept()
-  if (current === undefined) {
-    return kept === undefined
-      ? { status: 'visitor' }
-      : { status: 'login-again', reason: 'the browser holds no certificate' }
+  let current: Held | undefined
+  let renewed: Held | undefined
+  try {
+    current = await heldCertificate(core, store)
+    const kept = await tokens.kept()
+    if (current === undefined) {
+      return kept === undefined
+        ? { status: 'visitor' }
+        : { status: 'login-again', reason: 'the browser holds no certificate' }
+    }
+    renewed = await renewIfDue(config, core, store, current, fetcher, clock)
+  } catch (error) {
+    // A certificate under an issuer key this page's core does not know yet:
+    // the page is older than the issuer's key; a reload loads the core that
+    // trusts it.
+    if (error instanceof CoreTooOld) return { status: 'reload' }
+    throw error
   }
-  const renewed = await renewIfDue(config, core, store, current, fetcher, clock)
   if (renewed === undefined) {
     return { status: 'login-again', reason: 'the certificate has expired' }
   }
