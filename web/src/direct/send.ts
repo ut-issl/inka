@@ -72,9 +72,10 @@ export type Sent =
    */
   | { outcome: 'sent'; commit: string; branch: string; pull?: Pull; already?: true; warning?: string }
   /**
-   * The commit is on the reviewer's branch `branch`, made for the branch
-   * `base`, but its pull request could not be opened, for the reason given:
-   * the reviewer opens it on GitHub, at `compare`. The page does not open it
+   * The commit is on `branch` — the reviewer's branch made for the branch
+   * `base`, or the branch of a pull request into `base` closed meanwhile —
+   * but no pull request known to be open carries it, for the reason given:
+   * the reviewer opens one on GitHub, at `compare`. The page does not open it
    * later, and a later sending does not add to `branch` while no pull request
    * from it into `base` is open.
    */
@@ -155,7 +156,8 @@ export function messageOf(reviewer: string, items: readonly HeldItem[]): string 
   return `review: ${count} by ${reviewer}, from the browser\n\n${lines.join('\n')}\n`
 }
 
-class Refused extends Error {
+/** GitHub refused a request, with the HTTP status it answered. */
+export class Refused extends Error {
   constructor(
     readonly status: number,
     message: string,
@@ -166,6 +168,9 @@ class Refused extends Error {
 
 /** GitHub gave no answer to a request, or none that could be read: a write may have been made. */
 class Unanswered extends Error {}
+
+/** What stops a sending before the update of a branch: nothing was published. */
+class NotSent extends Error {}
 
 /** The update of a branch GitHub did not answer, and the branch could not be read again. */
 class Uncertain extends Error {}
@@ -184,6 +189,26 @@ interface PullJson {
   html_url: string
   state: string
   head: { ref: string; sha: string; repo: { full_name: string } | null }
+  base: { ref: string }
+}
+
+/** Whether `a` and `b` name the same repository: GitHub reads owners and names regardless of case. */
+function sameRepository(a: string | undefined, b: string): boolean {
+  return a !== undefined && a.toLowerCase() === b.toLowerCase()
+}
+
+/**
+ * Whether the pull request `pull`, as GitHub has it now, is open from the
+ * branch `head` of `repository` into `base`: what a sending onto an existing
+ * branch goes into.
+ */
+function stillOpen(pull: PullJson, head: string, base: string, repository: string): boolean {
+  return (
+    pull.state === 'open' &&
+    pull.head.ref === head &&
+    pull.base.ref === base &&
+    sameRepository(pull.head.repo?.full_name, repository)
+  )
 }
 
 /** `promise`, or `Unanswered` once `within` milliseconds pass without it settling. */
@@ -582,12 +607,17 @@ class Sender {
  * not hold the commit.
  *
  * @throws An `Error` when GitHub could not say: not answering, or not
- *   knowing the commit, which it says also of a repository the token can no
- *   longer read.
+ *   knowing the commit or the branch, which it says also of a repository the
+ *   token can no longer read.
  */
 async function holds(github: Writer, branch: string, commit: string): Promise<boolean> {
   const tip = await github.tipOf(branch)
-  if (tip === undefined) return false
+  if (tip === undefined) {
+    // A "not found" says the branch is not there only while the repository
+    // can be read: GitHub says the same of what it hides.
+    await github.call('GET', '')
+    return false
+  }
   if (tip === commit) return true
   const compared = await github.call<{ status: string }>(
     'GET',
@@ -602,7 +632,10 @@ async function holds(github: Writer, branch: string, commit: string): Promise<bo
  * refuses is renewed with the lock released, and the update made again under
  * it, its check made again. When GitHub does not answer, the branch is read
  * again: the update was made if the branch holds `commit`, at its tip or
- * under commits added on it since.
+ * under commits added on it since. Just before the update, under the same
+ * lock, the repository's default branch is read again — it may have been
+ * changed since the sending began — and `onto` refused if it is the default
+ * branch now; and `still`, when given, checks what else must hold.
  *
  * @returns The writer it was made with, or `null` when `publishing` declined it.
  * @throws `Refused` when GitHub refused it otherwise; `Uncertain` when it is
@@ -614,6 +647,7 @@ async function publish(
   publishing: Publishing,
   what: Publication,
   write: (writer: Writer) => Promise<unknown>,
+  still?: (writer: Writer) => Promise<void>,
 ): Promise<BoundWriter | null> {
   const { onto, commit } = what
   // Whatever chose the branch, the default branch takes no commit directly.
@@ -623,6 +657,19 @@ async function publish(
   for (let attempt = 1; ; attempt += 1) {
     const using = sender.locked
     const published = await publishing(async () => {
+      try {
+        const now = await using.writer.call<{ default_branch: string }>('GET', '')
+        if (onto === now.default_branch) {
+          throw new NotSent(`${onto} is the default branch now; nothing is committed to it directly, and nothing was sent`)
+        }
+        await still?.(using.writer)
+      } catch (error) {
+        if (error instanceof Refused && error.status === 401 && attempt === 1) return { renew: true } as const
+        if (error instanceof Unanswered) {
+          throw new NotSent(`${onto} could not be checked before it was updated (${error.message}); nothing was sent`)
+        }
+        throw error
+      }
       try {
         await write(using.writer)
         return { made: true } as const
@@ -808,7 +855,7 @@ export async function send(
       own = undefined
     } else if (pull !== undefined) {
       const named = await github.call<PullJson>('GET', `/pulls/${pull}`)
-      const ours = named.head.ref === branch && named.head.repo?.full_name === `${owner}/${repo}`
+      const ours = named.head.ref === branch && sameRepository(named.head.repo?.full_name, `${owner}/${repo}`)
       if (named.state === 'open' && ours) own = named
     } else {
       own = (await github.pullsFrom(branch, 'open'))[0]
@@ -892,6 +939,62 @@ async function refusedMove(github: Writer, branch: string, from: string, error: 
   return { outcome: 'failed', message: `GitHub refused to move ${branch}: ${error.message}` }
 }
 
+/**
+ * A check, made under the lock just before the update of `head`, that the
+ * pull request `pull` is still open from it into the branch it was open into:
+ * the update of a branch checks its tip, not its pull request, which may have
+ * been closed meanwhile.
+ */
+function openStill(pull: PullJson, head: string, repository: string): (writer: Writer) => Promise<void> {
+  return async (writer) => {
+    const now = await writer.call<PullJson>('GET', `/pulls/${pull.number}`)
+    if (!stillOpen(now, head, pull.base.ref, repository)) {
+      throw new NotSent(`the pull request #${pull.number} was closed while the work was being sent; nothing was sent`)
+    }
+  }
+}
+
+/**
+ * What a sending onto `head`, whose pull request `pull` was open, says once
+ * `commit` is on it: `sent` in that pull request while GitHub says it is
+ * still open; otherwise — closed since, or GitHub could not say — the commit
+ * is on `head` without an open pull request known to carry it, which the
+ * reviewer opens on GitHub.
+ */
+async function sentInto(
+  github: Writer,
+  pull: PullJson,
+  head: string,
+  commit: string,
+  repository: { owner: string; repo: string },
+): Promise<Sent> {
+  const { owner, repo } = repository
+  const base = pull.base.ref
+  let now: PullJson
+  try {
+    now = await github.call<PullJson>('GET', `/pulls/${pull.number}`)
+  } catch (error) {
+    return {
+      outcome: 'unopened',
+      commit,
+      branch: head,
+      base,
+      compare: compareUrl(owner, repo, base, head),
+      message: `GitHub did not say whether the pull request #${pull.number} from ${head} is still open (${reason(error)})`,
+      unconfirmed: true,
+    }
+  }
+  if (stillOpen(now, head, base, `${owner}/${repo}`)) return { outcome: 'sent', commit, branch: head, pull: pullOf(now, false) }
+  return {
+    outcome: 'unopened',
+    commit,
+    branch: head,
+    base,
+    compare: compareUrl(owner, repo, base, head),
+    message: `the pull request #${pull.number} from ${head} was closed while the work was being sent`,
+  }
+}
+
 /** Onto the branch of the open pull request `own`, the branch read. */
 async function direct(
   github: Writer,
@@ -912,15 +1015,20 @@ async function direct(
     return { outcome: 'sent', commit: from, branch, pull, already: true }
   }
   try {
-    const published = await publish(github, sender, publishing, { onto: branch, base: branch, commit }, (writer) =>
-      writer.move(sender.repositoryId, branch, from, commit),
+    const published = await publish(
+      github,
+      sender,
+      publishing,
+      { onto: branch, base: branch, commit },
+      (writer) => writer.move(sender.repositoryId, branch, from, commit),
+      openStill(own, branch, `${read.branch.owner}/${read.branch.repo}`),
     )
     if (published === null) return { outcome: 'failed', message: UNDONE_WHILE_SENDING }
   } catch (error) {
     if (error instanceof Refused && error.status === 422) return await refusedMove(github, branch, from, error)
     throw error
   }
-  return { outcome: 'sent', commit, branch, pull }
+  return await sentInto(github, own, branch, commit, read.branch)
 }
 
 /** Onto the reviewer's branch for the branch read, and its pull request. */
@@ -954,11 +1062,19 @@ async function viaReviewer(
               writer.call('POST', '/git/refs', { ref: `refs/heads/${onto.name}`, sha: commit })
             : // Moved only from the tip looked at.
               writer.move(sender.repositoryId, onto.name, onto.tip, commit),
+        // Work added to an open pull request goes in only while it is open.
+        onto.open === undefined ? undefined : openStill(onto.open, onto.name, `${read.branch.owner}/${read.branch.repo}`),
       )
       if (published === null) return { outcome: 'failed', message: UNDONE_WHILE_SENDING }
     } catch (error) {
       if (!(error instanceof Refused) || error.status !== 422) throw error
-      // Another sending made or moved the reviewer's branch meanwhile: look again, once.
+      // Another sending made or moved the reviewer's branch meanwhile — its
+      // name is taken, or its tip is not the one looked at: look again, once.
+      // Refused otherwise, as by a rule of the repository, looking again
+      // would not help: the work stays held, with GitHub's reason.
+      if ((await github.tipOf(onto.name)) === onto.tip) {
+        return { outcome: 'failed', message: `GitHub refused to update ${onto.name}: ${error.message}` }
+      }
       if (!retried) return await viaReviewer(github, sender, read, work, reviewer, isDefault, true, publishing)
       return { outcome: 'moved' }
     }
@@ -978,11 +1094,28 @@ async function viaReviewer(
     // Everything held is already on the branch read: nothing to send.
     return { outcome: 'sent', commit: read.tip.commit, branch, already: true }
   }
-  if (onto.open !== undefined) return { outcome: 'sent', commit, branch: onto.name, pull: pullOf(onto.open, false) }
+  if (onto.open !== undefined) return await sentInto(github, onto.open, onto.name, commit, read.branch)
   // As the login the sending began under, with its token.
   const opened = await opening(github, sender, onto.name, branch, reviewer, commit)
   if ('pull' in opened) return { outcome: 'sent', commit, branch: onto.name, pull: pullOf(opened.pull, true) }
   const { owner, repo } = read.branch
+  // Without a pull request, the work is on GitHub only while the branch
+  // made holds it: another writer may have replaced the branch meanwhile.
+  let there: boolean
+  try {
+    there = await holds(github, onto.name, commit)
+  } catch (error) {
+    throw new Uncertain(
+      `the pull request from ${onto.name} was not opened (${opened.message}), and ${onto.name} could not be read ` +
+        `again (${reason(error)}): the work may be on it; read the branch before undoing anything`,
+    )
+  }
+  if (!there) {
+    return {
+      outcome: 'failed',
+      message: `${onto.name} was replaced on GitHub before its pull request was opened, and does not hold the work: nothing was sent`,
+    }
+  }
   return {
     outcome: 'unopened',
     commit,

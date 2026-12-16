@@ -63,18 +63,8 @@ export async function stillLoggedIn(store: Store, generation: number): Promise<v
   if ((await generationOf(store)) !== generation) throw new LoggedOut()
 }
 
-/**
- * The prefix of the names of held work (#450), which logging out deletes with
- * the rest. It names the format of what is kept: a sending's claim and what
- * it may have published are kept with the work, and a page that knows
- * neither would rewrite the work without them, or undo what may be on
- * GitHub. A page of an earlier format reads and writes only names of its
- * own prefix, so it never sees this work; the next format takes a new one.
- */
-export const HELD_PREFIX = 'held/2:'
-
-/** The prefixes of held work of every format, the current one first: what a logout counts. */
-export const HELD_PREFIXES = [HELD_PREFIX, 'held:'] as const
+/** The prefix of the names of held work (#450), which logging out deletes with the rest. */
+export const HELD_PREFIX = 'held:'
 
 /** A store in memory, for the tests. */
 export function memoryStore(): Store {

@@ -26,7 +26,7 @@ import type { Side } from '../generated/Side'
 import type { Core } from '../model/core'
 import type { BrowserKey } from './key'
 import type { Publication } from './send'
-import { HELD_PREFIX, HELD_PREFIXES, IDENTITY_LOCK, type Store, stillLoggedIn } from './store'
+import { HELD_PREFIX, IDENTITY_LOCK, type Store, stillLoggedIn } from './store'
 import { type Locking, webLocks } from './tokens'
 
 /** One decision, or one start of a session, as it is held. */
@@ -455,30 +455,37 @@ export function unmarkSending(store: Store, guard: HeldGuard, name: string, by: 
 }
 
 /**
- * Settles what an earlier sending kept it might publish, `published`, now
- * that GitHub said whether its commit `landed`: the items it published are
- * forgotten, and otherwise they can be undone and sent again. Does nothing
- * when what is kept is no longer `published`, or while a sending of a source
- * other than `by`, the one settling, holds its mark on the work at `now`: that
- * sending may publish after GitHub was asked, and settles its own.
+ * Settles what an earlier sending kept it might publish, `published`, by
+ * asking GitHub whether its commit landed — `landed`, run under the lock of
+ * the login, so no update of a branch, which runs under it too, is pending
+ * while GitHub is asked: the items it published are forgotten, and otherwise
+ * they can be undone and sent again. `landed` gives `undefined` to leave it
+ * for a later reading. Does nothing, asking nothing, when what is kept is no
+ * longer `published`, or while a sending of a source other than `by`, the
+ * one settling, holds its mark on the work at `now()`, read under the lock:
+ * that sending may still publish, and settles its own.
+ *
+ * @throws What `landed` throws, settling nothing: GitHub could not say.
  */
 export function settle(
   store: Store,
   guard: HeldGuard,
   name: string,
   published: NonNullable<HeldWork['published']>,
-  landed: boolean,
+  landed: () => Promise<boolean | undefined>,
   by: string,
-  now: number = Date.now(),
+  now: () => number = Date.now,
 ): Promise<HeldWork | undefined> {
   return guarded(store, guard, async () => {
     const work = await heldIn(store, name)
     if (work === undefined) return undefined
-    if (sendingAt(work, now, by).size > 0) return work
+    if (sendingAt(work, now(), by).size > 0) return work
     const kept = work.published
     if (kept === undefined || kept.commit !== published.commit || kept.by !== published.by) return work
+    const there = await landed()
+    if (there === undefined) return work
     const { published: _settled, ...rest } = work
-    const sent = new Set(landed ? kept.ids : [])
+    const sent = new Set(there ? kept.ids : [])
     const items = rest.items.filter((item) => !sent.has(item.id))
     if (items.length === 0) {
       await store.delete(name)
@@ -505,7 +512,7 @@ export function asLoginOf<T>(store: Store, guard: HeldGuard, act: () => Promise<
 export async function heldEverywhere(store: Store): Promise<number> {
   let count = 0
   for (const name of await store.names()) {
-    if (!HELD_PREFIXES.some((prefix) => name.startsWith(prefix))) continue
+    if (!name.startsWith(HELD_PREFIX)) continue
     count += (await store.get<HeldWork>(name))?.items.length ?? 0
   }
   return count

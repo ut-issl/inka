@@ -26,7 +26,6 @@ import {
   MAY_BE_SENT,
   type HeldItem,
   heldIn,
-  heldEverywhere,
   heldName,
   type HeldWork,
   markSending,
@@ -41,7 +40,7 @@ import {
 import type { Held, Summary } from './identity'
 import { keptKey } from './key'
 import { compareUrl, reviewBranch, UNDONE_WHILE_SENDING } from './send'
-import { HELD_PREFIX, IDENTITY_LOCK, memoryStore, NAMES, type Store } from './store'
+import { IDENTITY_LOCK, memoryStore, NAMES, type Store } from './store'
 import type { Locking } from './tokens'
 
 function repositoryRoot(): string {
@@ -199,7 +198,9 @@ describe('sending what is held', () => {
     expect(records.split('\n').filter((line) => line !== '').length).toBeGreaterThanOrEqual(2)
     expect(records).not.toContain('"sig":"-"')
     expect([...files.keys()].some((path) => path.startsWith('records/views/') && !fixture().has(path))).toBe(true)
-    expect([...files.values()].some((bytes) => decoder.decode(bytes).includes('sent_from_the_browser'))).toBe(true)
+    // The argument file itself declares the defeater, not only the hold that names it.
+    expect(decoder.decode(files.get('argument/mission.inka'))).toContain('sent_from_the_browser')
+    expect(decoder.decode(fixture().get('argument/mission.inka'))).not.toContain('sent_from_the_browser')
     expect(await heldIn(store, heldName('github.com/owner/repo/tree/feature', 'iwata'))).toBeUndefined()
     expect(github.pulls).toHaveLength(1)
   })
@@ -569,9 +570,9 @@ describe('sending what is held', () => {
 
     // Assert
     expect(sent).toMatchObject({ outcome: 'sent', branch: 'inka/iwata', pull: { number: 1, opened: false } })
-    const text = [...github.filesOf('inka/iwata').values()].map((bytes) => decoder.decode(bytes)).join('\n')
-    expect(text).toContain('sent_from_the_browser')
-    expect(text).toContain('a_second_defeater')
+    const argument = decoder.decode(github.filesOf('inka/iwata').get('argument/mission.inka'))
+    expect(argument).toContain('sent_from_the_browser')
+    expect(argument).toContain('a_second_defeater')
   })
 
   test('nothing is published onto the reviewer’s branch when the branch read moves meanwhile', async () => {
@@ -1312,11 +1313,15 @@ describe('sending what is held', () => {
     const written = github.asked
       .filter((asked) => asked.method === 'POST' && asked.url.endsWith('/git/trees'))
       .flatMap((asked) => (asked.body as { tree: { path: string }[] }).tree.map((entry) => entry.path))
-    expect(written.length).toBeGreaterThan(0)
-    for (const path of written) {
-      const mode = tree.find((entry) => entry.path === path)?.mode
-      expect(mode).toBe(fixture().has(path) ? '100755' : '100644')
-    }
+    const modeOf = (path: string) => tree.find((entry) => entry.path === path)?.mode
+    // The argument file, held as executable, is rewritten with the defeater and keeps its mode.
+    expect(written).toContain('argument/mission.inka')
+    expect(modeOf('argument/mission.inka')).toBe('100755')
+    // A new file, the stored view, is a plain one.
+    const view = written.find((path) => path.startsWith('records/views/') && !fixture().has(path))
+    expect(view).toBeDefined()
+    expect(modeOf(view as string)).toBe('100644')
+    for (const path of written) expect(modeOf(path)).toBe(fixture().has(path) ? '100755' : '100644')
   })
 
   test('nothing more is staged once a logout comes while the commit is being made', async () => {
@@ -1518,7 +1523,7 @@ describe('sending what is held', () => {
     // Arrange: an old sending's mark ran out, a new sending took the items, and keeps what it publishes.
     const store = memoryStore()
     const guard = { generation: 0, locking: <T>(_: string, run: () => Promise<T>) => run() }
-    const name = 'held/2:lease'
+    const name = 'held:lease'
     const items = [{ id: 'a' }] as unknown as HeldItem[]
     await store.put(name, { base: 'base', items } satisfies HeldWork)
     await markSending(store, guard, name, 'old', 0)
@@ -1548,7 +1553,7 @@ describe('sending what is held', () => {
     // Arrange: a publication kept by a sending whose mark ran out; a new mark on the work.
     const store = memoryStore()
     const guard = { generation: 0, locking: <T>(_: string, run: () => Promise<T>) => run() }
-    const name = 'held/2:foreign'
+    const name = 'held:foreign'
     const items = [{ id: 'a' }] as unknown as HeldItem[]
     const theirs = { onto: 'inka/iwata', base: 'main', commit: 'c-theirs', ids: ['a'], by: 'theirs' }
     await store.put(name, {
@@ -1568,11 +1573,213 @@ describe('sending what is held', () => {
     expect((await heldIn(store, name))?.sending?.until).toBe(10)
   })
 
+  test('a reviewer’s branch made without an answer, which GitHub then hides, is not taken as unsent', async () => {
+    // Arrange: the branch is made, its answer lost, and the repository then no longer readable.
+    const github = repositoryWithMain()
+    const request: Requesting = async (url, init) => {
+      if (init?.method === 'POST' && String(url).endsWith('/git/refs')) {
+        await github.request(url, init)
+        github.hidden = true
+        throw new TypeError('Failed to fetch')
+      }
+      return github.request(url, init)
+    }
+    const { source, store } = await openAsIwata(github, '/owner/repo/tree/main', memoryStore(), request)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    const name = heldName('github.com/owner/repo/tree/main', 'iwata')
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: uncertain, and what it may have published is kept.
+    expect(sent).toMatchObject({ outcome: 'failed', uncertain: true })
+    expect((await heldIn(store, name))?.published?.onto).toBe(reviewBranch('iwata'))
+  })
+
+  test('a branch made the default branch while the commit is made takes no commit', async () => {
+    // Arrange: a pull request from `feature`; `feature` becomes the default branch as the commit is made.
+    const github = repositoryWithMain()
+    const featureTip = github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const request: Requesting = async (url, init) => {
+      if (init?.method === 'POST' && String(url).endsWith('/git/commits')) github.defaultBranch = 'feature'
+      return github.request(url, init)
+    }
+    const { source, store } = await openAsIwata(github, '/owner/repo/pull/1', memoryStore(), request)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: nothing on `feature`; the work still held.
+    expect(sent).toMatchObject({ outcome: 'failed', message: expect.stringContaining('is the default branch now') })
+    expect(github.refs.get('feature')).toBe(featureTip)
+    expect((await heldIn(store, heldName('github.com/owner/repo/tree/feature', 'iwata')))?.items).toHaveLength(1)
+  })
+
+  test('the branch of a pull request closed while the commit is made is not moved', async () => {
+    // Arrange: pull request 1 from `feature`, closed as the commit is made.
+    const github = repositoryWithMain()
+    const featureTip = github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const request: Requesting = async (url, init) => {
+      if (init?.method === 'POST' && String(url).endsWith('/git/commits')) {
+        ;(github.pulls[0] as { state: string }).state = 'closed'
+      }
+      return github.request(url, init)
+    }
+    const { source, store } = await openAsIwata(github, '/owner/repo/pull/1', memoryStore(), request)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert
+    expect(sent).toMatchObject({ outcome: 'failed', message: expect.stringContaining('was closed') })
+    expect(github.refs.get('feature')).toBe(featureTip)
+    expect((await heldIn(store, heldName('github.com/owner/repo/tree/feature', 'iwata')))?.items).toHaveLength(1)
+  })
+
+  test('a pull request closed right after its branch was moved is not reported as carrying the work', async () => {
+    // Arrange: pull request 1 from `feature`, closed just after the branch is moved.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const request: Requesting = async (url, init) => {
+      const answer = await github.request(url, init)
+      if (String(url).endsWith('/graphql')) (github.pulls[0] as { state: string }).state = 'closed'
+      return answer
+    }
+    const { source, store } = await openAsIwata(github, '/owner/repo/pull/1', memoryStore(), request)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: on `feature`, with GitHub's page for opening a pull request; no longer held.
+    expect(sent).toMatchObject({
+      outcome: 'unopened',
+      branch: 'feature',
+      base: 'main',
+      compare: 'https://github.com/owner/repo/compare/main...feature?expand=1',
+      message: expect.stringContaining('was closed'),
+    })
+    expect(await heldIn(store, heldName('github.com/owner/repo/tree/feature', 'iwata'))).toBeUndefined()
+  })
+
+  test('a reviewer’s branch GitHub refuses to update, unchanged, is not said to have moved', async () => {
+    // Arrange: a first sending opened the reviewer's pull request; then the repository refuses updates of branches.
+    const github = repositoryWithMain()
+    const store = memoryStore()
+    const first = await openAsIwata(github, '/owner/repo/tree/main', store)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    expect((await first.source.send()).outcome).toBe('sent')
+    forgetProject()
+    const second = await openAsIwata(github, '/owner/repo/tree/main', store)
+    const later = await page()
+    await judge(later, judgeable(later), { label: 'hold', comment: 'not yet: the margin is not shown' })
+    const tip = github.refs.get(reviewBranch('iwata'))
+    github.refuseRefs = true
+
+    // Act
+    const sent = await second.source.send()
+
+    // Assert: GitHub's reason, the branch where it was, the work still held.
+    expect(sent).toMatchObject({ outcome: 'failed', message: expect.stringContaining('Repository rule violations') })
+    expect(github.refs.get(reviewBranch('iwata'))).toBe(tip)
+    expect((await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata')))?.items).toHaveLength(1)
+  })
+
+  test('a reviewer’s branch replaced while its pull request could not be opened is not reported as unopened', async () => {
+    // Arrange: opening the pull request is refused, and someone replaces the new branch meanwhile.
+    const github = repositoryWithMain()
+    github.refusePulls = true
+    const request: Requesting = async (url, init) => {
+      if (init?.method === 'POST' && String(url).endsWith('/pulls')) {
+        github.refs.set(reviewBranch('iwata'), github.commitFiles('elsewhere', fixture(), 'theirs'))
+      }
+      return github.request(url, init)
+    }
+    const { source, store } = await openAsIwata(github, '/owner/repo/tree/main', memoryStore(), request)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: failed; the work is still held, sendable again.
+    expect(sent).toMatchObject({ outcome: 'failed', message: expect.stringContaining('was replaced') })
+    const work = await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))
+    expect(work?.items).toHaveLength(1)
+    expect(work?.published).toBeUndefined()
+  })
+
+  test('a pull request whose repository GitHub spells otherwise takes the commit on its own branch', async () => {
+    // Arrange: GitHub names the repository in capitals in the pull request.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    github.spelledAs = 'OWNER/REPO'
+    const { source } = await openAsIwata(github, '/owner/repo/pull/1')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert
+    expect(sent).toMatchObject({ outcome: 'sent', branch: 'feature', pull: { number: 1, opened: false } })
+  })
+
+  test('what a sending may publish is settled with GitHub asked under the lock of the login', async () => {
+    // Arrange: a publication kept, and no live mark on it.
+    const store = memoryStore()
+    let locked = false
+    const guard = {
+      generation: 0,
+      locking: async <T>(_: string, run: () => Promise<T>) => {
+        locked = true
+        try {
+          return await run()
+        } finally {
+          locked = false
+        }
+      },
+    }
+    const name = 'held:asked'
+    const items = [{ id: 'a' }] as unknown as HeldItem[]
+    const published = { onto: 'inka/iwata', base: 'main', commit: 'c', ids: ['a'], by: 'other' }
+    await store.put(name, { base: 'base', items, published } satisfies HeldWork)
+    let askedLocked: boolean | undefined
+
+    // Act
+    await settle(
+      store,
+      guard,
+      name,
+      published,
+      async () => {
+        askedLocked = locked
+        return true
+      },
+      'reader',
+    )
+
+    // Assert: GitHub asked inside the lock; the work found there is forgotten.
+    expect(askedLocked).toBe(true)
+    expect(await heldIn(store, name)).toBeUndefined()
+  })
+
   test('what a sending may publish is not settled while another sending holds its mark on the work', async () => {
     // Arrange: a publication kept, and a live mark of another sending.
     const store = memoryStore()
     const guard = { generation: 0, locking: <T>(_: string, run: () => Promise<T>) => run() }
-    const name = 'held/2:settle'
+    const name = 'held:settle'
     const items = [{ id: 'a' }] as unknown as HeldItem[]
     const published = { onto: 'inka/iwata', base: 'main', commit: 'c', ids: ['a'], by: 'other' }
     await store.put(name, {
@@ -1583,27 +1790,12 @@ describe('sending what is held', () => {
     } satisfies HeldWork)
 
     // Act: a reading that found the commit absent settles while the mark holds, then after it ran out.
-    await settle(store, guard, name, published, false, 'reader', 50)
+    await settle(store, guard, name, published, async () => false, 'reader', () => 50)
     const during = (await heldIn(store, name))?.published
-    await settle(store, guard, name, published, false, 'reader', 150)
+    await settle(store, guard, name, published, async () => false, 'reader', () => 150)
 
     // Assert
     expect(during).toEqual(published)
     expect((await heldIn(store, name))?.published).toBeUndefined()
-  })
-
-  test('held work of an earlier format is out of sight of this one, and counted by a logout', async () => {
-    // Arrange
-    const store = memoryStore()
-    const items = [{ id: 'a' }] as unknown as HeldItem[]
-    await store.put(`held:github.com/owner/repo/tree/main:iwata`, { base: 'base', items } satisfies HeldWork)
-
-    // Act
-    const name = heldName('github.com/owner/repo/tree/main', 'iwata')
-
-    // Assert
-    expect(name.startsWith(HELD_PREFIX)).toBe(true)
-    expect(await heldIn(store, name)).toBeUndefined()
-    expect(await heldEverywhere(store)).toBe(1)
   })
 })

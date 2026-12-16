@@ -76,6 +76,13 @@ export class Repository {
   readonly truncated = new Set<string>()
   /** Whether opening a pull request is refused. */
   refusePulls = false
+  /** Whether every update or creation of a branch is refused, as a rule of the repository can. */
+  refuseRefs = false
+  /**
+   * How GitHub spells the repository's full name in what it answers, when
+   * not as the page was opened: owners and names are read regardless of case.
+   */
+  spelledAs: string | undefined = undefined
   /**
    * How many pull requests a listing not narrowed to one head answers with,
    * as GitHub answers one page of them.
@@ -86,7 +93,8 @@ export class Repository {
   constructor(
     readonly owner = 'owner',
     readonly repo = 'repo',
-    readonly defaultBranch = 'main',
+    /** The default branch, which a test may change, as an administrator can. */
+    public defaultBranch = 'main',
   ) {}
 
   private id(kind: string): string {
@@ -240,6 +248,7 @@ export class Repository {
       return ok({ ref: `refs/heads/${name}`, object: { sha: to } })
     }
     if (method === 'POST' && path === '/git/refs') {
+      if (this.refuseRefs) return ok({ message: 'Repository rule violations found' }, 422)
       const name = String(given.ref).replace(/^refs\/heads\//, '')
       if (this.refs.has(name)) return ok({ message: 'Reference already exists' }, 422)
       this.refs.set(name, String(given.sha))
@@ -316,6 +325,7 @@ export class Repository {
     if (!query.includes('updateRefs')) return ok({ errors: [{ message: 'unknown query' }] })
     const { repositoryId, refUpdates } = variables.input
     if (repositoryId !== this.nodeId) return ok({ errors: [{ message: 'Could not resolve to a node' }] })
+    if (this.refuseRefs) return ok({ errors: [{ message: 'Repository rule violations found' }] })
     for (const update of refUpdates) {
       const name = update.name.replace(/^refs\/heads\//, '')
       const at = this.refs.get(name)
@@ -353,7 +363,7 @@ export class Repository {
       head: {
         sha: this.refs.get(pull.head),
         ref: pull.head,
-        repo: { full_name: `${this.owner}/${this.repo}` },
+        repo: { full_name: this.spelledAs ?? `${this.owner}/${this.repo}` },
       },
       base: { ref: pull.base },
     }

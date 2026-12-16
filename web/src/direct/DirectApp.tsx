@@ -18,7 +18,7 @@ import { projectChanged, readFrom } from '../model/project'
 import { BranchSource, type Checked, type HeldState, type Recording } from './branchSource'
 import type { DirectConfig } from './config'
 import { anonymous, HEADERS, type Opened, openedBy, type Requesting } from './github'
-import { type HeldItem, heldEverywhere } from './held'
+import { type HeldItem, type HeldWork, heldEverywhere } from './held'
 import type { Sent } from './send'
 import { type Held, LOGGED_IN, LOGIN_CHANGED, LoginChanged, LOGOUT_CHANNEL, logOut } from './identity'
 import { keptKey } from './key'
@@ -360,7 +360,10 @@ export function Branch({
 }) {
   const [checked, setChecked] = useState<Checked | null>(null)
   const [held, setHeld] = useState<HeldState>({ work: undefined, affected: [] })
-  const [undoFailure, setUndoFailure] = useState<string | null>(null)
+  // Why the undo of an item failed, shown while that item is still held:
+  // once it is no longer held — sent meanwhile — there is nothing to undo.
+  const [undoFailure, setUndoFailure] = useState<{ id: string; message: string } | null>(null)
+  const undoAlert = undoFailureShown(undoFailure, held.work)
   // Made without a side effect: React may call an initializer twice and keep
   // the first result, so the instance kept is the one registered below.
   const [source] = useState(
@@ -381,7 +384,7 @@ export function Branch({
   const [sending, setSending] = useState(false)
   const undo = async (item: HeldItem) => {
     const failure = await source.undo(item.id)
-    setUndoFailure(failure)
+    setUndoFailure(failure === null ? null : { id: item.id, message: failure })
     if (failure === null) projectChanged()
   }
   const sendHeld = async () => {
@@ -409,10 +412,23 @@ export function Branch({
           sending={sending}
         />
       )}
-      {undoFailure !== null && <p role="alert">{undoFailure}</p>}
+      {undoAlert !== null && <p role="alert">{undoAlert}</p>}
       {registered === source && <App />}
     </>
   )
+}
+
+/**
+ * Why the undo of an item failed, while that item is still held in `work`:
+ * `null` once it is not — sent since, by another tab's sending or this one's
+ * — when there is nothing left to undo.
+ */
+export function undoFailureShown(
+  failure: { id: string; message: string } | null,
+  work: HeldWork | undefined,
+): string | null {
+  if (failure === null) return null
+  return work?.items.some((item) => item.id === failure.id) === true ? failure.message : null
 }
 
 /** The certificate and the store a signed-in user records with. */

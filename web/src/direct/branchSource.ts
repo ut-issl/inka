@@ -33,7 +33,7 @@ import type { Session } from '../generated/Session'
 import { type Core, coreOfVersion } from '../model/core'
 import type { ProjectRead, ProjectSource } from '../model/project'
 import { type BranchRead, branchId, checkHistory, type Opened, readBranch, type Requesting } from './github'
-import { LOCKED_WITHIN_MS, landed, send, type Sent } from './send'
+import { LOCKED_WITHIN_MS, landed, Refused, send, type Sent } from './send'
 import {
   affectedOn,
   asLoginOf,
@@ -136,9 +136,6 @@ export class BranchSource implements ProjectSource {
 
   /** The names of the work this source is sending now: what they may publish is not settled meanwhile. */
   private readonly inFlight = new Set<string>()
-
-  /** How many sendings this source started: a settling asked across one settles nothing. */
-  private started = 0
 
   /** The login a write of held work is made under: the one this source records for. */
   private async guard(recording: Recording): Promise<{ generation: number; locking?: Locking | undefined }> {
@@ -297,7 +294,6 @@ export class BranchSource implements ProjectSource {
     const name = this.name(read)
     if (this.inFlight.has(name)) return { outcome: 'failed', message: 'this work is being sent already' }
     this.inFlight.add(name)
-    this.started += 1
     try {
       return await this.sending(recording, read, name)
     } finally {
@@ -387,35 +383,46 @@ export class BranchSource implements ProjectSource {
    * not. `null` when there is none, or it is settled, or a sending is still
    * running — in another tab, or in this one, unless `beforeSending`, asked
    * by the sending about to start; otherwise why it is not settled: GitHub
-   * could not say. A sending's publication is settled only once it is no
-   * longer running: GitHub asked before its update could say the commit is
-   * not there, and the update come after.
+   * could not say. GitHub is asked under the lock of the login, where every
+   * update of a branch is made: no update is pending while it is asked, so a
+   * commit it says is not there is not put there after.
    */
   private async settled(read: BranchRead, beforeSending = false): Promise<string | null> {
     if (this.recording === null) return null
     const recording = this.recording
     const name = this.name(read)
     if (!beforeSending && this.inFlight.has(name)) return null
-    const started = this.started
     const work = await heldIn(recording.store, name)
     const published = work?.published
     if (work === undefined || published === undefined) return null
-    // A sending still running in another tab settles its own.
-    const running = work.sending !== undefined && work.sending.until > this.clock() && work.sending.by !== this.identity
-    if (running) return null
-    let there: boolean
-    try {
-      there = await landed(read, published, this.request)
-    } catch (error) {
-      return `${MAY_BE_SENT} (${error instanceof Error ? error.message : String(error)})`
+    const why = (error: unknown) => `${MAY_BE_SENT} (${error instanceof Error ? error.message : String(error)})`
+    for (let attempt = 1; ; attempt += 1) {
+      let token: string | undefined
+      try {
+        // The token is taken, and renewed, before the lock: renewing takes it too.
+        const bound = await this.request.bind?.()
+        token = bound?.token
+        const asking = bound?.request ?? this.request
+        await settle(
+          recording.store,
+          await this.guard(recording),
+          name,
+          published,
+          // A sending of this source that started meanwhile settles its own.
+          async () => (!beforeSending && this.inFlight.has(name) ? undefined : landed(read, published, asking)),
+          this.identity,
+          this.clock,
+        )
+        return null
+      } catch (error) {
+        if (error instanceof LoggedOut) return null
+        if (error instanceof Refused && error.status === 401 && attempt === 1 && token !== undefined) {
+          await this.request.bind?.(token).catch(() => undefined)
+          continue
+        }
+        return why(error)
+      }
     }
-    // A sending of this source that started, or ran, while GitHub was asked
-    // may have published since: its record is left for a later reading.
-    if (!beforeSending && (this.started !== started || this.inFlight.has(name))) return null
-    // Under the lock, a sending of another tab that took the work since is
-    // not settled for: it may have published after GitHub was asked.
-    await settle(recording.store, await this.guard(recording), name, published, there, this.identity, this.clock())
-    return null
   }
 
   /**

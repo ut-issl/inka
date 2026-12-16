@@ -552,8 +552,6 @@ with GitHub.
     still held and the sending's claim has not run out, checked in one step with the move, so nothing undone
     meanwhile is published, and a sending whose claim ran out — another tab may have taken the items since —
     publishes nothing. A claim that ran out is not renewed.
-  - Held work is kept under names of its format. A page of an earlier format, open in another tab or served
-    again after a rollback, does not see it, so it cannot undo work a sending claimed or may have published.
   - What a page records and sends is the work of the login it shows: after another login, in any tab, the
     page sends nothing of the login before, with neither login's token, and reads its own again.
   - A record file or a stored view that is a symbolic link on the branch committed onto is not written through,
@@ -564,10 +562,13 @@ with GitHub.
     changed meanwhile.
   - Logging out with work held asks first, since it deletes it.
 - **Sending is a commit.** Sending makes one commit of what is held, with the user's own token: onto the
-  branch, when a pull request's branch was open; otherwise, when `main` or another branch no pull request is
-  open from was open, onto the reviewer's branch for the branch read — the one with an open pull request into
-  the branch read when there is one, or else a new one, with such a pull request opened for it.
-  The checks of the repository run as they would for a push.
+  branch, when the branch of a pull request open from it was open and it is not the default branch;
+  otherwise — the default branch, or another branch no pull request is open from — onto the reviewer's branch
+  for the branch read — the one with an open pull request into the branch read when there is one, or else a
+  new one, with such a pull request opened for it. Which checks of the repository run is up to its workflows'
+  triggers: a commit onto a pull request's branch is a push to it, and the reviewer's pull request starts the
+  checks that run on pull requests once it is opened. A reviewer's branch whose pull request could not be
+  opened starts no checks that run on pull requests.
   - The commit is made through GitHub's Git Data API: the held files as blobs, a tree on the tree of the
     commit's parent, and the commit. Its parent is the tip of the branch it moves: the tip read, or the tip of
     the reviewer's branch a later sending adds to. A file the parent holds keeps its mode, such as an
@@ -615,13 +616,31 @@ with GitHub.
     began under and with its token: after a logout, or a logout and another login, the pull request is not
     opened. The token is renewed only outside that lock: a token GitHub refuses is renewed with the lock
     released, and the move made again after its check. Every request of a sending gives up after 20 seconds,
-    its answer read whole included, and so does taking the token: a sending GitHub does not answer ends, and
-    lets its items go, before it moves any branch.
+    its answer read whole included, and so does taking the token. A sending GitHub stops answering before
+    the move of a branch ends, publishes nothing, and lets its items go; one GitHub does not answer during the
+    move is settled by reading the branch again, as below, and may keep its items claimed.
   - When GitHub does not answer the move of a branch, or its answer cannot be read, the branch is read again:
     the work is sent if the branch holds the commit — at its tip, or under commits added on it since — and not
     sent if not. When the branch cannot be read either,
     the page says it is not known whether the work was sent, and the work stays claimed by the sending until
-    the claim runs out. The branch is read again under the same 20-second limit.
+    the claim runs out. The branch is read again under the same 20-second limit. GitHub says a branch is not
+    there also when the token can no longer read the repository: a branch found missing is taken as not
+    moved only while the repository can be read, and otherwise it is not known.
+  - Just before a branch is moved, under the same lock, the repository's default branch is read again, since
+    it may have changed while the commit was made: a branch that is the default branch now is not moved, and
+    nothing is sent. A branch is moved into an open pull request — the pull request of the branch read, or
+    the reviewer's — only while GitHub says, just before the move, that it is still open from that branch
+    into the same base; closed meanwhile, nothing is sent and the work stays held. Closed right after the
+    move, or when GitHub cannot say, the page names the branch the commit is on and links to GitHub's page
+    for opening a pull request from it, and does not say the work is in the closed one. Repositories are
+    compared regardless of case, as GitHub reads owners and names.
+  - When GitHub refuses the move or the making of the reviewer's branch, the sending looks again, once, only
+    if that branch moved or its name was taken meanwhile. A branch GitHub refuses to move where it still is —
+    by a rule of the repository, for one — is not said to have moved: nothing is sent, the work stays held,
+    and the page gives GitHub's reason.
+  - When the reviewer's pull request could not be opened, the reviewer's branch is read again before the page
+    says the commit is on it: replaced meanwhile, it does not hold the work, nothing is sent, and the work
+    stays held; when it cannot be read, it is not known whether the work was sent.
   - A tree GitHub lists only in part is not sent onto, since a file left out of the listing would be replaced.
     Nothing is published onto a reviewer's branch when the branch read moved while the commit was made.
   - The branch of a pull request from a fork is not sent onto: the page says to send from a branch of the
@@ -638,7 +657,9 @@ with GitHub.
     such commit or branch also when the token can no longer read the repository: that is taken for "not
     there" only while the repository can be read, and otherwise GitHub cannot say. A sending still running,
     in this tab or another, is not asked about: GitHub asked before its move could say the commit is not
-    there, and the move come after. A record line already on
+    there, and the move come after. GitHub is asked under the lock of the login, where every move of a
+    branch is made, and the claim of a sending is checked under it too: no move is pending while GitHub is
+    asked. A record line already on
     the branch committed onto is not added again, and a sending that would change nothing makes no commit,
     after reading the branch again to find it still at the tip read.
 - **Not onto a branch that moved.** If the branch is no longer at the commit that was read — advanced past it,

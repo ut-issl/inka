@@ -9,8 +9,9 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import { type Core, provideCore } from '../model/core'
-import { DirectApp, HeldPanel, SentNotice } from './DirectApp'
+import { DirectApp, HeldPanel, SentNotice, undoFailureShown } from './DirectApp'
 import { keepPending } from './pkce'
+import type { HeldWork } from './held'
 import { memoryStore, NAMES } from './store'
 
 function repositoryRoot(): string {
@@ -384,4 +385,14 @@ test('a pull request not opened says a later sending skips its branch only while
     />,
   )
   expect(screen.getByRole('alert').textContent).toContain('while no pull request from it into main is open')
+})
+
+test('why an undo failed is shown while its item is held, and no longer once the item was sent', () => {
+  const failure = { id: 'a', message: 'nothing was undone: it is being sent' }
+  const held = { base: 'base', items: [{ id: 'a' }, { id: 'b' }] } as unknown as HeldWork
+
+  expect(undoFailureShown(failure, held)).toBe(failure.message)
+  expect(undoFailureShown(failure, { ...held, items: held.items.filter((item) => item.id !== 'a') })).toBeNull()
+  expect(undoFailureShown(failure, undefined)).toBeNull()
+  expect(undoFailureShown(null, held)).toBeNull()
 })
