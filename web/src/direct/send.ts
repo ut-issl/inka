@@ -4,10 +4,11 @@
  *
  * - The commit is made on the tip that was read: its tree is that tip's tree
  *   with the held files put in, its parent that tip. The branch is then moved
- *   to it only forward (`force: false`): if the branch has advanced past the
- *   commit that was read, GitHub refuses, nothing is committed, and the page
- *   reads the branch again and names the held judgements whose target
- *   changed ({@link BranchSource.read}).
+ *   to it only from that tip, in one step: GitHub's `updateRefs` with the tip
+ *   as the branch's value before (`beforeOid`), never forced. If the branch
+ *   is anywhere else by then — advanced, or moved back — GitHub refuses,
+ *   nothing is committed, and the page reads the branch again and names the
+ *   held judgements whose target changed ({@link BranchSource.read}).
  * - Only the head branch of a pull request that is open now takes the commit
  *   itself, whether it was opened as the pull request or as the branch.
  * - Any other branch — `main`, a branch no pull request is open from, the
@@ -33,7 +34,12 @@
  *   links to GitHub's page for opening the pull request, and never opens it
  *   later.
  * - Every write is made with the token of the login the sending began
- *   under, never with a successor's ({@link Sender}).
+ *   under, never with a successor's, each under the lock of the login once
+ *   it is checked that the login has not ended ({@link Sender}). Every
+ *   request is bounded in time, taking the token included.
+ * - A pull request opened is taken as carrying the work only when its head
+ *   is the commit, or holds it ({@link carrying}); one GitHub did not answer
+ *   the opening of is looked up, never opened twice ({@link opening}).
  * - What a sending may publish is kept in the browser before the branch is
  *   moved ({@link Publishing}): work the browser could not forget after it
  *   was sent is not sent again, also after a reload, until GitHub says where
@@ -46,6 +52,7 @@
 import { type Bound, GITHUB_API, HEADERS, LINK, type Requesting } from './github'
 import type { BranchRead } from './github'
 import { digest, fromBase64, type HeldItem, type HeldWork, toBase64 } from './held'
+import { LoggedOut } from './store'
 
 /** Where a commit went, in a pull request when one carries it. */
 export interface Pull {
@@ -71,7 +78,19 @@ export type Sent =
    * later, and a later sending does not add to `branch` while no pull request
    * from it into `base` is open.
    */
-  | { outcome: 'unopened'; commit: string; branch: string; base: string; compare: string; message: string }
+  | {
+      outcome: 'unopened'
+      commit: string
+      branch: string
+      base: string
+      compare: string
+      message: string
+      /**
+       * GitHub did not say whether the pull request was opened, and the pull
+       * requests from `branch` could not be listed to find out: it may be open.
+       */
+      unconfirmed?: true
+    }
   /** The branch advanced past the commit read: nothing was committed. */
   | { outcome: 'moved' }
   /**
@@ -164,8 +183,26 @@ interface PullJson {
   number: number
   html_url: string
   state: string
-  head: { ref: string; repo: { full_name: string } | null }
+  head: { ref: string; sha: string; repo: { full_name: string } | null }
 }
+
+/** `promise`, or `Unanswered` once `within` milliseconds pass without it settling. */
+async function inTime<T>(promise: Promise<T>, within: number, what: string, abort?: () => void): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      abort?.()
+      reject(new Unanswered(`${what} did not answer within ${within / 1000} seconds`))
+    }, within)
+  })
+  promise.catch(() => undefined)
+  try {
+    return await Promise.race([promise, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 
 /** The part of GitHub's API one repository is written through. */
 class Writer {
@@ -173,34 +210,21 @@ class Writer {
     private readonly owner: string,
     private readonly repo: string,
     private readonly request: Requesting,
-    /** How long a request may take, its answer read whole included; unbounded when not given. */
-    private readonly within?: number,
-    /** How long a request of a writer {@link bound} to a token may take. */
-    private readonly lockedWithin = LOCKED_WITHIN_MS,
+    /** How long a request may take, its answer read whole included. */
+    private readonly within = LOCKED_WITHIN_MS,
   ) {}
 
   /**
    * This writer bound to the login's token now, renewed first when it is
-   * `refused`, each request bounded by {@link LOCKED_WITHIN_MS}: what runs
-   * under the lock of the login. A request without a login is bound as it is.
+   * `refused`: what a sending writes with. A request without a login is bound
+   * as it is. Taking the token is bounded too, by the same time.
    */
   async bound(refused?: string): Promise<{ writer: Writer; token?: string }> {
-    const bound: Bound | undefined = await this.request.bind?.(refused)
-    const writer = new Writer(this.owner, this.repo, bound?.request ?? this.request, this.lockedWithin, this.lockedWithin)
+    const binding = this.request.bind?.(refused)
+    const bound: Bound | undefined =
+      binding === undefined ? undefined : await inTime(Promise.resolve(binding), this.within, 'the login')
+    const writer = new Writer(this.owner, this.repo, bound?.request ?? this.request, this.within)
     return bound === undefined ? { writer } : { writer, token: bound.token }
-  }
-
-  /** This writer with no bound on how long a request may take: what stages a commit. */
-  unbounded(): Writer {
-    return new Writer(this.owner, this.repo, this.request, undefined, this.lockedWithin)
-  }
-
-  /**
-   * This writer with each request bounded by {@link LOCKED_WITHIN_MS}, the
-   * token's renewal and the answer read whole included.
-   */
-  bounded(): Writer {
-    return new Writer(this.owner, this.repo, this.request, this.lockedWithin, this.lockedWithin)
   }
 
   /**
@@ -209,35 +233,50 @@ class Writer {
    * @throws `Refused` when GitHub refused it, `Unanswered` when no answer
    *   came, or none that could be read, in time.
    */
-  async call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const within = this.within
-    if (within === undefined) return this.answer<T>(method, path, body)
-    const controller = new AbortController()
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const late = new Promise<never>((_, reject) => {
-      timer = setTimeout(() => {
-        controller.abort()
-        reject(new Unanswered(`GitHub did not answer within ${within / 1000} seconds`))
-      }, within)
+  call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return this.at<T>(`${GITHUB_API}/repos/${this.owner}/${this.repo}${path}`, method, body)
+  }
+
+  /**
+   * Moves the branch `name` from `from` to `to` in one step, never forced:
+   * GitHub's `updateRefs`, which makes the move only while the branch is at
+   * `from` (`beforeOid`). The REST API's update moves a branch to any commit
+   * its tip is an ancestor of, wherever the tip is by then.
+   *
+   * @throws `Refused` when GitHub refused it — also when the branch is not at
+   *   `from` — and `Unanswered` as {@link call} does.
+   */
+  async move(repositoryId: string, name: string, from: string, to: string): Promise<void> {
+    const answer = await this.at<{ errors?: { message?: string }[] }>(`${GITHUB_API}/graphql`, 'POST', {
+      query: 'mutation($input: UpdateRefsInput!) { updateRefs(input: $input) { clientMutationId } }',
+      variables: {
+        input: {
+          repositoryId,
+          refUpdates: [{ name: `refs/heads/${name}`, beforeOid: from, afterOid: to, force: false }],
+        },
+      },
     })
-    const answered = this.answer<T>(method, path, body, controller.signal)
-    answered.catch(() => undefined)
-    try {
-      return await Promise.race([answered, late])
-    } finally {
-      clearTimeout(timer)
+    const errors = answer.errors ?? []
+    if (errors.length > 0) {
+      throw new Refused(422, errors.map((error) => error.message ?? 'refused').join('; '))
     }
   }
 
-  private async answer<T>(method: string, path: string, body: unknown, signal?: AbortSignal): Promise<T> {
-    const url = `${GITHUB_API}/repos/${this.owner}/${this.repo}${path}`
+  private at<T>(url: string, method: string, body: unknown): Promise<T> {
+    const controller = new AbortController()
+    return inTime(this.answer<T>(url, method, body, controller.signal), this.within, 'GitHub', () =>
+      controller.abort(),
+    )
+  }
+
+  private async answer<T>(url: string, method: string, body: unknown, signal: AbortSignal): Promise<T> {
     const init: RequestInit =
       body === undefined
-        ? { method, headers: HEADERS }
-        : { method, headers: { ...HEADERS, 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+        ? { method, headers: HEADERS, signal }
+        : { method, headers: { ...HEADERS, 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal }
     let response: Response
     try {
-      response = await this.request(url, signal === undefined ? init : { ...init, signal })
+      response = await this.request(url, init)
     } catch (error) {
       throw new Unanswered(`GitHub could not be reached (${reason(error)})`)
     }
@@ -273,12 +312,15 @@ class Writer {
   }
 
   /**
-   * The tree of the commit `sha`, and the blobs of its files by path.
+   * The tree of the commit `sha`, the blobs of its files by path, and the
+   * mode of each, such as `100755` for an executable file.
    *
    * @throws An `Error` when GitHub listed the tree only in part: a file left
    *   out of it would be taken for absent, and replaced.
    */
-  async treeOf(sha: string): Promise<{ tree: string; blobs: Map<string, string>; links: Set<string> }> {
+  async treeOf(
+    sha: string,
+  ): Promise<{ tree: string; blobs: Map<string, string>; modes: Map<string, string>; links: Set<string> }> {
     const commit = await this.call<{ tree: { sha: string } }>('GET', `/git/commits/${sha}`)
     const listed = await this.call<{
       tree: { path: string; mode: string; type: string; sha: string }[]
@@ -288,13 +330,18 @@ class Writer {
       throw new Error(`the tree of ${sha} is too large for GitHub to list whole; nothing can be sent onto it`)
     }
     const blobs = new Map<string, string>()
+    const modes = new Map<string, string>()
     const links = new Set<string>()
     for (const entry of listed.tree) {
       if (entry.type !== 'blob') continue
-      if (entry.mode === LINK) links.add(entry.path)
-      else blobs.set(entry.path, entry.sha)
+      if (entry.mode === LINK) {
+        links.add(entry.path)
+        continue
+      }
+      blobs.set(entry.path, entry.sha)
+      modes.set(entry.path, entry.mode)
     }
-    return { tree: commit.tree.sha, blobs, links }
+    return { tree: commit.tree.sha, blobs, modes, links }
   }
 
   async blob(sha: string): Promise<Uint8Array> {
@@ -373,31 +420,54 @@ async function filesOf(
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
   const merged = new Map(before)
+  // A record file appended to is decoded and split once, and encoded once,
+  // when it is read whole again or at the end: its lines in item order.
+  const appending = new Map<string, { text: string; seen: Set<string>; added: string[] }>()
+  const flush = (path: string) => {
+    const file = appending.get(path)
+    if (file === undefined) return
+    appending.delete(path)
+    if (file.added.length === 0) return
+    const separated = file.text === '' || file.text.endsWith('\n') ? file.text : `${file.text}\n`
+    merged.set(path, encoder.encode(separated + file.added.map((line) => `${line}\n`).join('')))
+  }
+  const now = (path: string) => {
+    flush(path)
+    return merged.get(path)
+  }
   for (const item of items) {
     // An item whose whole files are already what it holds was published by
     // an earlier sending the browser could not forget: its basis is gone, and
     // its record lines are not added twice below.
     const files = Object.entries(item.files)
-    const published =
-      files.length > 0 && files.every(([path, content]) => sameBytes(merged.get(path), fromBase64(content)))
+    const published = files.length > 0 && files.every(([path, content]) => sameBytes(now(path), fromBase64(content)))
     for (const [path, was] of published ? [] : Object.entries(item.basis)) {
       // A stored view is named by its content: the same name holds the same view.
       if (path.startsWith('records/views/')) continue
-      const now = merged.get(path)
-      if ((now === undefined ? null : await digest(now)) !== was) {
+      const bytes = now(path)
+      if ((bytes === undefined ? null : await digest(bytes)) !== was) {
         throw new Error(`\`${path}\` was changed on ${onto} since it was judged; read the branch again`)
       }
     }
     for (const [path, lines] of Object.entries(item.appends)) {
-      const text = decoder.decode(merged.get(path) ?? new Uint8Array())
-      const there = new Set(text.split('\n'))
-      const added = lines.filter((line) => !there.has(line))
-      if (added.length === 0) continue
-      const separated = text === '' || text.endsWith('\n') ? text : `${text}\n`
-      merged.set(path, encoder.encode(separated + added.map((line) => `${line}\n`).join('')))
+      let file = appending.get(path)
+      if (file === undefined) {
+        const text = decoder.decode(merged.get(path) ?? new Uint8Array())
+        file = { text, seen: new Set(text.split('\n')), added: [] }
+        appending.set(path, file)
+      }
+      for (const line of lines) {
+        if (file.seen.has(line)) continue
+        file.seen.add(line)
+        file.added.push(line)
+      }
     }
-    for (const [path, content] of Object.entries(item.files)) merged.set(path, fromBase64(content))
+    for (const [path, content] of Object.entries(item.files)) {
+      appending.delete(path)
+      merged.set(path, fromBase64(content))
+    }
   }
+  for (const path of [...appending.keys()]) flush(path)
   return merged
 }
 
@@ -456,19 +526,20 @@ type BoundWriter = { writer: Writer; token?: string }
 /**
  * The login a sending began under, and its token: every write of the sending
  * — a blob, a tree, a commit, the move of a branch, a pull request — is made
- * with that token, never with the token of a login made since.
+ * with that token, never with the token of a login made since, and each under
+ * the lock of the login, after checking that the login has not ended.
  */
 class Sender {
-  /** Requests with the login's token, each bounded: what runs under the lock of the login. */
+  /** Requests with the login's token, each bounded. */
   locked!: BoundWriter
-  /** Requests with the same token, unbounded: what stages a commit. */
-  writer!: Writer
 
   constructor(
     private readonly github: Writer,
     readonly asLogin: AsLogin,
     /** The repository's default branch, which takes no commit directly. */
     readonly defaultBranch: string,
+    /** The repository's node ID, which GitHub's GraphQL API names it by. */
+    readonly repositoryId: string,
   ) {}
 
   /**
@@ -480,19 +551,49 @@ class Sender {
     const locked = await this.github.bound(refused)
     await this.asLogin(async () => undefined)
     this.locked = locked
-    this.writer = locked.writer.unbounded()
   }
 
-  /** `act` with the login's token, its token renewed once when GitHub refuses it. */
-  async staging<T>(act: (writer: Writer) => Promise<T>): Promise<T> {
-    try {
-      return await act(this.writer)
-    } catch (error) {
-      if (!(error instanceof Refused) || error.status !== 401) throw error
-      await this.bind(this.locked.token)
-      return act(this.writer)
+  /**
+   * `write` with the login's token, under the lock of the login while the
+   * login has not ended: `LoggedOut`, writing nothing, once it has. A token
+   * GitHub refuses is renewed with the lock released, and `write` made again
+   * under it, its check made again.
+   */
+  async writing<T>(write: (writer: Writer) => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt += 1) {
+      const using = this.locked
+      const done = await this.asLogin(async () => {
+        try {
+          return { made: await write(using.writer) }
+        } catch (error) {
+          if (error instanceof Refused && error.status === 401 && attempt === 1) return { renew: true } as const
+          throw error
+        }
+      })
+      if ('made' in done) return done.made
+      await this.bind(using.token)
     }
   }
+}
+
+/**
+ * Whether the commit `commit` is on the branch `branch`: its tip, or an
+ * ancestor of it. `false` when the branch is not there, or its history does
+ * not hold the commit.
+ *
+ * @throws An `Error` when GitHub could not say: not answering, or not
+ *   knowing the commit, which it says also of a repository the token can no
+ *   longer read.
+ */
+async function holds(github: Writer, branch: string, commit: string): Promise<boolean> {
+  const tip = await github.tipOf(branch)
+  if (tip === undefined) return false
+  if (tip === commit) return true
+  const compared = await github.call<{ status: string }>(
+    'GET',
+    `/compare/${encodeURIComponent(commit)}...${encodeURIComponent(tip)}`,
+  )
+  return compared.status === 'identical' || compared.status === 'ahead'
 }
 
 /**
@@ -500,7 +601,8 @@ class Sender {
  * `publishing`, with a token bound before the lock is taken: a token GitHub
  * refuses is renewed with the lock released, and the update made again under
  * it, its check made again. When GitHub does not answer, the branch is read
- * again: the update was made if it is at `commit`.
+ * again: the update was made if the branch holds `commit`, at its tip or
+ * under commits added on it since.
  *
  * @returns The writer it was made with, or `null` when `publishing` declined it.
  * @throws `Refused` when GitHub refused it otherwise; `Uncertain` when it is
@@ -539,8 +641,9 @@ async function publish(
     }
     let there: boolean
     try {
-      // Bounded too: a reading that never ends would leave the sending running.
-      there = (await github.bounded().tipOf(onto)) === commit
+      // The branch may have moved on past the commit since: it is there
+      // then too. Bounded, as every request is.
+      there = await holds(github, onto, commit)
     } catch (error) {
       throw new Uncertain(
         `GitHub did not answer the update of ${onto} (${done.unanswered.message}), and ${onto} could not be read ` +
@@ -555,36 +658,93 @@ async function publish(
 }
 
 /**
- * Opens the pull request `review: <reviewer>` from `head` into `base` as the
- * login the sending began under ({@link AsLogin}), with its token.
+ * The pull request `pull`, opened from the reviewer's branch the sending just
+ * made, if it carries `commit`: its head is the commit, or holds it. Another
+ * writer of the repository can replace the branch between its making and the
+ * opening of the pull request, which then shows that writer's commits.
+ *
+ * @throws An `Error` saying so when it does not carry the commit, and
+ *   `Uncertain` when GitHub could not say.
  */
-async function openAsLogin(sender: Sender, head: string, base: string, reviewer: string): Promise<PullJson> {
-  for (let attempt = 1; ; attempt += 1) {
-    const writer = sender.locked.writer
-    const opened = await sender.asLogin(async () => {
-      try {
-        return { pull: await writer.openPull(head, base, reviewer) }
-      } catch (error) {
-        if (error instanceof Refused && error.status === 401 && attempt === 1) return { renew: true } as const
-        throw error
-      }
-    })
-    if ('pull' in opened) return opened.pull
-    await sender.bind(sender.locked.token)
+async function carrying(github: Writer, pull: PullJson, commit: string, head: string): Promise<PullJson> {
+  let carried: boolean
+  try {
+    carried =
+      pull.head.sha === commit ||
+      ['identical', 'ahead'].includes(
+        (
+          await github.call<{ status: string }>(
+            'GET',
+            `/compare/${encodeURIComponent(commit)}...${encodeURIComponent(pull.head.sha)}`,
+          )
+        ).status,
+      )
+  } catch (error) {
+    throw new Uncertain(
+      `the pull request #${pull.number} from ${head} was opened, but GitHub could not say whether it carries the ` +
+        `commit sent (${reason(error)}): read the branch before undoing anything`,
+    )
   }
+  if (carried) return pull
+  throw new Error(
+    `${head} was replaced on GitHub before its pull request was opened: the pull request #${pull.number} does not ` +
+      'carry the work, so nothing was sent; close it on GitHub',
+  )
+}
+
+/**
+ * Opens the pull request `review: <reviewer>` from `head` into `base` as the
+ * login the sending began under ({@link AsLogin}), with its token, and checks
+ * that it carries `commit` ({@link carrying}). When GitHub gives no answer,
+ * or refuses, the pull requests from `head` into `base` are looked up — the
+ * opening is never made twice: a pull request found there is the one opened.
+ *
+ * @returns The pull request, or why it is not open: `unconfirmed` when the
+ *   lookup could not be made either.
+ */
+async function opening(
+  github: Writer,
+  sender: Sender,
+  head: string,
+  base: string,
+  reviewer: string,
+  commit: string,
+): Promise<{ pull: PullJson } | { message: string; unconfirmed?: true }> {
+  let opened: PullJson
+  try {
+    opened = await sender.writing((writer) => writer.openPull(head, base, reviewer))
+  } catch (error) {
+    // Refused before anything was asked of GitHub: the login has ended.
+    if (error instanceof LoggedOut) return { message: reason(error) }
+    let found: PullJson | undefined
+    try {
+      found = (await github.pullsFrom(head, 'open', base))[0]
+    } catch (lookup) {
+      return {
+        message: `GitHub did not say whether the pull request was opened (${reason(error)}), and the pull requests from ${head} could not be listed (${reason(lookup)})`,
+        unconfirmed: true,
+      }
+    }
+    if (found === undefined) return { message: reason(error) }
+    opened = found
+  }
+  return { pull: await carrying(github, opened, commit, head) }
 }
 
 /**
  * Whether the commit of `published` is on GitHub: on the branch it was put
  * onto, or on the branch read, which a pull request from it was merged into.
- * `false` when GitHub knows neither the commit there nor the branch.
+ * `false` only when GitHub, with the repository readable, knows the commit on
+ * neither: GitHub says it knows no commit and no branch also when the token
+ * can no longer read the repository, which tells nothing.
  *
- * @throws An `Error` when GitHub could not be asked, or did not answer in
- *   time: it is not known then.
+ * @throws An `Error` when GitHub could not be asked, did not answer in time,
+ *   or no longer lets the repository be read: it is not known then.
  */
 export async function landed(read: BranchRead, published: Publication, request: Requesting): Promise<boolean> {
   const { owner, repo } = read.branch
   const github = new Writer(owner, repo, request, LOCKED_WITHIN_MS)
+  let unknown = false
   for (const branch of new Set([published.onto, published.base])) {
     try {
       const compared = await github.call<{ status: string }>(
@@ -594,8 +754,12 @@ export async function landed(read: BranchRead, published: Publication, request: 
       if (compared.status === 'identical' || compared.status === 'ahead') return true
     } catch (error) {
       if (!(error instanceof Refused) || error.status !== 404) throw error
+      unknown = true
     }
   }
+  // A "not found" says the commit or the branch is not there only while the
+  // repository can be read: GitHub says the same of what it hides.
+  if (unknown) await github.call('GET', '')
   return false
 }
 
@@ -606,7 +770,7 @@ export const UNDONE_WHILE_SENDING = 'some of the work was undone while it was be
  * Sends `work`, held on `read` — the latest reading of the branch alone — as
  * one commit, as `reviewer`. Never throws: what could not be done is a
  * `failed` outcome, and nothing is committed then. Every update of a branch
- * goes through `publishing`.
+ * goes through `publishing`. Every request is bounded by `within`.
  */
 export async function send(
   read: BranchRead,
@@ -616,7 +780,7 @@ export async function send(
   { publishing = PUBLISH_FREELY, asLogin = AS_ANY_LOGIN, within = LOCKED_WITHIN_MS }: Authority = {},
 ): Promise<Sent> {
   const { owner, repo, branch, pull, headRepo } = read.branch
-  const github = new Writer(owner, repo, request, undefined, within)
+  const github = new Writer(owner, repo, request, within)
   try {
     if (headRepo !== undefined) {
       return {
@@ -624,7 +788,11 @@ export async function send(
         message: `the branch of this pull request is in ${headRepo}; send from a branch of ${owner}/${repo}`,
       }
     }
-    const repository = await github.call<{ default_branch: string; permissions?: { push?: boolean } }>('GET', '')
+    const repository = await github.call<{
+      default_branch: string
+      node_id: string
+      permissions?: { push?: boolean }
+    }>('GET', '')
     if (repository.permissions?.push === false) {
       return { outcome: 'failed', message: `this account cannot push to ${owner}/${repo}` }
     }
@@ -646,7 +814,7 @@ export async function send(
       own = (await github.pullsFrom(branch, 'open'))[0]
     }
     // Every write is made with the token of the login the sending began under.
-    const sender = new Sender(github, asLogin, repository.default_branch)
+    const sender = new Sender(github, asLogin, repository.default_branch, repository.node_id)
     await sender.bind()
     if (own !== undefined) return await direct(github, sender, read, work, reviewer, own, publishing)
     return await viaReviewer(github, sender, read, work, reviewer, isDefault, false, publishing)
@@ -656,9 +824,20 @@ export async function send(
   }
 }
 
-/** The commit of `items` on `parent`, or `undefined` when it would change nothing. */
+/** The mode a file written at `path` keeps: its own when the parent holds it, a plain file's when new. */
+function modeOf(modes: Map<string, string>, path: string): string {
+  const mode = modes.get(path)
+  return mode === '100644' || mode === '100755' ? mode : '100644'
+}
+
+/**
+ * The commit of `items` on `parent`, or `undefined` when it would change
+ * nothing. What is read is read with `github`; every blob, tree and commit
+ * is written as the login the sending began under ({@link Sender.writing}).
+ */
 async function commitOn(
   github: Writer,
+  sender: Sender,
   read: BranchRead,
   items: readonly HeldItem[],
   reviewer: string,
@@ -684,20 +863,33 @@ async function commitOn(
   const entries: { path: string; mode: string; type: string; sha: string }[] = []
   for (const [path, bytes] of after) {
     if (sameBytes(before.get(path), bytes)) continue
-    const blob = await github.call<{ sha: string }>('POST', '/git/blobs', {
-      content: toBase64(bytes),
-      encoding: 'base64',
-    })
-    entries.push({ path: `${prefix}${path}`, mode: '100644', type: 'blob', sha: blob.sha })
+    const blob = await sender.writing((writer) =>
+      writer.call<{ sha: string }>('POST', '/git/blobs', { content: toBase64(bytes), encoding: 'base64' }),
+    )
+    const at = `${prefix}${path}`
+    entries.push({ path: at, mode: modeOf(base.modes, at), type: 'blob', sha: blob.sha })
   }
   if (entries.length === 0) return undefined
-  const tree = await github.call<{ sha: string }>('POST', '/git/trees', { base_tree: base.tree, tree: entries })
-  const commit = await github.call<{ sha: string }>('POST', '/git/commits', {
-    message: messageOf(reviewer, items),
-    tree: tree.sha,
-    parents: [parent],
-  })
+  const tree = await sender.writing((writer) =>
+    writer.call<{ sha: string }>('POST', '/git/trees', { base_tree: base.tree, tree: entries }),
+  )
+  const commit = await sender.writing((writer) =>
+    writer.call<{ sha: string }>('POST', '/git/commits', {
+      message: messageOf(reviewer, items),
+      tree: tree.sha,
+      parents: [parent],
+    }),
+  )
   return commit.sha
+}
+
+/**
+ * What a move of `branch` from `from` that GitHub refused says: `moved` when
+ * the branch is no longer at `from`, and otherwise why GitHub refused.
+ */
+async function refusedMove(github: Writer, branch: string, from: string, error: Refused): Promise<Sent> {
+  if ((await github.tipOf(branch)) !== from) return { outcome: 'moved' }
+  return { outcome: 'failed', message: `GitHub refused to move ${branch}: ${error.message}` }
 }
 
 /** Onto the branch of the open pull request `own`, the branch read. */
@@ -711,20 +903,21 @@ async function direct(
   publishing: Publishing,
 ): Promise<Sent> {
   const { branch } = read.branch
-  const commit = await sender.staging((writer) => commitOn(writer, read, work.items, reviewer, read.tip.commit, branch))
+  const from = read.tip.commit
+  const commit = await commitOn(github, sender, read, work.items, reviewer, from, branch)
   const pull = pullOf(own, false)
   if (commit === undefined) {
     // Nothing to commit: the tip read holds it all, if the branch is still there.
-    if ((await github.tipOf(branch)) !== read.tip.commit) return { outcome: 'moved' }
-    return { outcome: 'sent', commit: read.tip.commit, branch, pull, already: true }
+    if ((await github.tipOf(branch)) !== from) return { outcome: 'moved' }
+    return { outcome: 'sent', commit: from, branch, pull, already: true }
   }
   try {
     const published = await publish(github, sender, publishing, { onto: branch, base: branch, commit }, (writer) =>
-      writer.call('PATCH', `/git/refs/heads/${encodeURIComponent(branch)}`, { sha: commit, force: false }),
+      writer.move(sender.repositoryId, branch, from, commit),
     )
     if (published === null) return { outcome: 'failed', message: UNDONE_WHILE_SENDING }
   } catch (error) {
-    if (error instanceof Refused && error.status === 422) return { outcome: 'moved' }
+    if (error instanceof Refused && error.status === 422) return await refusedMove(github, branch, from, error)
     throw error
   }
   return { outcome: 'sent', commit, branch, pull }
@@ -744,7 +937,7 @@ async function viaReviewer(
   const { branch } = read.branch
   const onto = await reviewerOnto(github, reviewer, branch, isDefault, sender.defaultBranch)
   const parent = onto.tip ?? read.tip.commit
-  const commit = await sender.staging((writer) => commitOn(writer, read, work.items, reviewer, parent, onto.name))
+  const commit = await commitOn(github, sender, read, work.items, reviewer, parent, onto.name)
   // The branch read must not have moved while the commit was made: the
   // reviewer's branch is not the branch read, so its update would not tell.
   if ((await github.tipOf(branch)) !== read.tip.commit) return { outcome: 'moved' }
@@ -759,7 +952,8 @@ async function viaReviewer(
           onto.tip === undefined
             ? // Made only if it is not there: never over another sending's branch.
               writer.call('POST', '/git/refs', { ref: `refs/heads/${onto.name}`, sha: commit })
-            : writer.call('PATCH', `/git/refs/heads/${encodeURIComponent(onto.name)}`, { sha: commit, force: false }),
+            : // Moved only from the tip looked at.
+              writer.move(sender.repositoryId, onto.name, onto.tip, commit),
       )
       if (published === null) return { outcome: 'failed', message: UNDONE_WHILE_SENDING }
     } catch (error) {
@@ -785,19 +979,17 @@ async function viaReviewer(
     return { outcome: 'sent', commit: read.tip.commit, branch, already: true }
   }
   if (onto.open !== undefined) return { outcome: 'sent', commit, branch: onto.name, pull: pullOf(onto.open, false) }
-  try {
-    // As the login the sending began under, with its token.
-    const made = await openAsLogin(sender, onto.name, branch, reviewer)
-    return { outcome: 'sent', commit, branch: onto.name, pull: pullOf(made, true) }
-  } catch (error) {
-    const { owner, repo } = read.branch
-    return {
-      outcome: 'unopened',
-      commit,
-      branch: onto.name,
-      base: branch,
-      compare: compareUrl(owner, repo, branch, onto.name),
-      message: reason(error),
-    }
+  // As the login the sending began under, with its token.
+  const opened = await opening(github, sender, onto.name, branch, reviewer, commit)
+  if ('pull' in opened) return { outcome: 'sent', commit, branch: onto.name, pull: pullOf(opened.pull, true) }
+  const { owner, repo } = read.branch
+  return {
+    outcome: 'unopened',
+    commit,
+    branch: onto.name,
+    base: branch,
+    compare: compareUrl(owner, repo, branch, onto.name),
+    message: opened.message,
+    ...(opened.unconfirmed === true ? { unconfirmed: true as const } : {}),
   }
 }

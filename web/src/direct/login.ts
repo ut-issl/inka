@@ -16,8 +16,12 @@ export type LoginState =
   | { status: 'unavailable' }
   /** Not logged in: the page is read-only. */
   | { status: 'visitor' }
-  /** Logged in, with a certificate that signs what the user records. */
-  | { status: 'signed-in'; held: Held }
+  /**
+   * Logged in, with a certificate that signs what the user records, as the
+   * login of `generation` when it is known: what the page records and sends
+   * is refused once another login or a logout came since.
+   */
+  | { status: 'signed-in'; held: Held; generation?: number }
   /** The login is over (expired, or GitHub no longer takes it): log in again. */
   | { status: 'login-again'; reason: string }
   /**
@@ -117,6 +121,9 @@ export async function openingState(
   clock?: Clock,
 ): Promise<LoginState> {
   if (config.githubClientId === '') return { status: 'unavailable' }
+  // Read before the certificate: a login made in between is refused later,
+  // never taken for this one.
+  const generation = await generationOf(store)
   const current = await heldCertificate(core, store)
   const kept = await tokens.kept()
   if (current === undefined) {
@@ -128,7 +135,7 @@ export async function openingState(
   if (renewed === undefined) {
     return { status: 'login-again', reason: 'the certificate has expired' }
   }
-  return signedInAt(renewed, (clock ?? (() => Date.now() / 1000))())
+  return signedInAt(renewed, (clock ?? (() => Date.now() / 1000))(), generation)
 }
 
 /**
@@ -138,12 +145,12 @@ export async function openingState(
  * the issuer dates a certificate five minutes back, so a browser behind it by
  * more cannot use one it was just given.
  */
-export function signedInAt(held: Held, now: number): LoginState {
+export function signedInAt(held: Held, now: number, generation?: number): LoginState {
   if (now < held.summary.valid_after) {
     return { status: 'clock-behind', validAfter: held.summary.valid_after }
   }
   if (now >= held.summary.valid_before) {
     return { status: 'login-again', reason: 'the certificate has expired' }
   }
-  return { status: 'signed-in', held }
+  return generation === undefined ? { status: 'signed-in', held } : { status: 'signed-in', held, generation }
 }

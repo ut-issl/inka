@@ -26,7 +26,7 @@ import type { Side } from '../generated/Side'
 import type { Core } from '../model/core'
 import type { BrowserKey } from './key'
 import type { Publication } from './send'
-import { HELD_PREFIX, IDENTITY_LOCK, type Store, stillLoggedIn } from './store'
+import { HELD_PREFIX, HELD_PREFIXES, IDENTITY_LOCK, type Store, stillLoggedIn } from './store'
 import { type Locking, webLocks } from './tokens'
 
 /** One decision, or one start of a session, as it is held. */
@@ -88,6 +88,17 @@ function sendingAt(work: HeldWork, now: number, except?: string): Set<string> {
 
 /** Why an item cannot be undone: it, or an item held after it, is being sent. */
 export const BEING_SENT = 'it is being sent; wait for the sending to finish'
+
+/**
+ * Why a sending published nothing: its claim on the work ran out before the
+ * branch was to be moved, so another tab may be sending it, or may send it.
+ */
+export const CLAIM_LOST =
+  "the sending's claim on the work ran out before it was published, so nothing was published; send again"
+
+/** Why a sending published nothing: what another sending may have published is not yet settled. */
+export const OTHERS_PUBLICATION =
+  'another sending may have put this work on GitHub, and that is not settled yet; nothing was published'
 
 /** Why held work is not sent, nor an item undone: an earlier sending may have put it on GitHub. */
 export const MAY_BE_SENT =
@@ -358,7 +369,8 @@ export function markSending(
  * Extends `by`'s mark on what is held for `name` to `now` + {@link SENDING_FOR}:
  * a sending renews it while it runs, so a slow sending keeps its items for
  * its whole life, and an abandoned one, which renews nothing, lets them go.
- * Does nothing when the mark is no longer `by`'s.
+ * Does nothing when the mark is no longer `by`'s, or has run out: a mark that
+ * ran out is not taken back, since another tab may have acted on its end.
  */
 export function renewSending(
   store: Store,
@@ -369,7 +381,7 @@ export function renewSending(
 ): Promise<void> {
   return guarded(store, guard, async () => {
     const work = await heldIn(store, name)
-    if (work?.sending === undefined || work.sending.by !== by) return
+    if (work?.sending === undefined || work.sending.by !== by || work.sending.until <= now) return
     await store.put(name, { ...work, sending: { ...work.sending, until: now + SENDING_FOR } })
   })
 }
@@ -378,10 +390,17 @@ export function renewSending(
  * Runs `update`, the update of a branch that publishes the items `ids` as
  * `what`, under the lock of the login, if every one of them is still held:
  * `null`, running nothing, when one was undone meanwhile. An undo takes the
- * same lock, so none can come between the check and the update. What the
- * update may publish is kept first ({@link HeldWork.published}).
+ * same lock, so none can come between the check and the update. The update
+ * runs only while `by`'s mark of a sending is on the work at `now`: a sending
+ * whose mark ran out — another tab may have taken the work since — publishes
+ * nothing, and neither does one that finds what another sending may have
+ * published. What the update may publish is kept first
+ * ({@link HeldWork.published}): `by`'s own record of an earlier attempt of
+ * the same sending, refused, is replaced.
  *
- * @throws An `Error`, running nothing, when the storage refuses to keep it.
+ * @throws An `Error`, running nothing, when the mark is no longer `by`'s
+ *   ({@link CLAIM_LOST}), when another sending's publication is kept
+ *   ({@link OTHERS_PUBLICATION}), or when the storage refuses to keep it.
  */
 export function publishingHeld<T>(
   store: Store,
@@ -391,11 +410,16 @@ export function publishingHeld<T>(
   by: string,
   update: () => Promise<T>,
   what: Publication,
+  now: () => number = Date.now,
 ): Promise<{ readonly done: T } | null> {
   return guarded(store, guard, async () => {
     const work = await heldIn(store, name)
     const held = new Set((work?.items ?? []).map((item) => item.id))
     if (work === undefined || ids.some((id) => !held.has(id))) return null
+    if (work.sending === undefined || work.sending.by !== by || work.sending.until <= now()) {
+      throw new Error(CLAIM_LOST)
+    }
+    if (work.published !== undefined && work.published.by !== by) throw new Error(OTHERS_PUBLICATION)
     try {
       await store.put(name, { ...work, published: { ...what, ids, by } })
     } catch (error) {
@@ -434,7 +458,9 @@ export function unmarkSending(store: Store, guard: HeldGuard, name: string, by: 
  * Settles what an earlier sending kept it might publish, `published`, now
  * that GitHub said whether its commit `landed`: the items it published are
  * forgotten, and otherwise they can be undone and sent again. Does nothing
- * when what is kept is no longer `published`.
+ * when what is kept is no longer `published`, or while a sending of a source
+ * other than `by`, the one settling, holds its mark on the work at `now`: that
+ * sending may publish after GitHub was asked, and settles its own.
  */
 export function settle(
   store: Store,
@@ -442,10 +468,13 @@ export function settle(
   name: string,
   published: NonNullable<HeldWork['published']>,
   landed: boolean,
+  by: string,
+  now: number = Date.now(),
 ): Promise<HeldWork | undefined> {
   return guarded(store, guard, async () => {
     const work = await heldIn(store, name)
     if (work === undefined) return undefined
+    if (sendingAt(work, now, by).size > 0) return work
     const kept = work.published
     if (kept === undefined || kept.commit !== published.commit || kept.by !== published.by) return work
     const { published: _settled, ...rest } = work
@@ -476,7 +505,7 @@ export function asLoginOf<T>(store: Store, guard: HeldGuard, act: () => Promise<
 export async function heldEverywhere(store: Store): Promise<number> {
   let count = 0
   for (const name of await store.names()) {
-    if (!name.startsWith(HELD_PREFIX)) continue
+    if (!HELD_PREFIXES.some((prefix) => name.startsWith(prefix))) continue
     count += (await store.get<HeldWork>(name))?.items.length ?? 0
   }
   return count

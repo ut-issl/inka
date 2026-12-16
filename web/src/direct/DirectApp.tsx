@@ -108,7 +108,7 @@ export function DirectApp({ config, store: given, heldCount: initialHeld = 0 }: 
         window.history.replaceState(null, '', finished.returnTo)
         if (reopenDeferred()) return
         shownGeneration.current = finished.generation
-        setShown(signedInAt(finished.held, Date.now() / 1000))
+        setShown(signedInAt(finished.held, Date.now() / 1000, finished.generation))
         return
       }
       // Read before what is shown: were a login to come between, the page
@@ -321,10 +321,13 @@ export function DirectApp({ config, store: given, heldCount: initialHeld = 0 }: 
       ) : null}
       {opened !== null && ready ? (
         <Branch
-          key={shown.status}
+          // A source records for one login: another login, or the same
+          // account logged in again, makes a new one, so that no source
+          // sends the work of a login the page no longer shows.
+          key={shown.status === 'signed-in' ? `signed-in:${shown.generation ?? ''}:${shown.held.certificate}` : shown.status}
           opened={opened}
           request={shown.status === 'signed-in' ? withToken(tokens) : anonymous}
-          recording={shown.status === 'signed-in' ? recordingOf(shown.held, store) : null}
+          recording={shown.status === 'signed-in' ? recordingOf(shown.held, store, shown.generation) : null}
           onHeld={setHeldCount}
         />
       ) : null}
@@ -413,8 +416,8 @@ export function Branch({
 }
 
 /** The certificate and the store a signed-in user records with. */
-function recordingOf(held: Held, store: Store): Recording {
-  return { held, store, key: () => keptKey(store) }
+function recordingOf(held: Held, store: Store, generation: number | undefined): Recording {
+  return { held, store, key: () => keptKey(store), generation }
 }
 
 /**
@@ -499,6 +502,19 @@ export function SentNotice({ sent }: { sent: Sent }) {
           </p>
         )}
       </>
+    )
+  }
+  if (sent.outcome === 'unopened' && sent.unconfirmed === true) {
+    return (
+      <p className="notice notice--stale" role="alert">
+        The commit is on <code>{sent.branch}</code>, but it is not known whether its pull request into{' '}
+        <code>{sent.base}</code> was opened: {sent.message}. Look on GitHub for a pull request from{' '}
+        <code>{sent.branch}</code>; if there is none,{' '}
+        <a href={sent.compare}>
+          open one from <code>{sent.branch}</code>
+        </a>
+        .
+      </p>
     )
   }
   if (sent.outcome === 'unopened') {

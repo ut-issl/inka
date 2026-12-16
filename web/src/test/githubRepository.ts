@@ -2,7 +2,8 @@
 // application opened directly: branches, commits, trees and blobs, and pull
 // requests. It answers the reads a branch is read with and the writes one
 // commit is sent with — blobs, a tree on a base tree, a commit, a branch
-// moved only forward — and keeps every request it was asked.
+// moved only from the tip it is at (GraphQL's `updateRefs`) — and keeps every
+// request it was asked.
 
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -62,6 +63,13 @@ export class Repository {
   push = true
   /** Whether GitHub cannot be reached: every request is refused. */
   failing = false
+  /**
+   * Whether the token can no longer read the repository: GitHub then
+   * answers every request of it "Not Found", as it does to hide one.
+   */
+  hidden = false
+  /** The paths `commitFiles` makes executable (`100755`). */
+  readonly executable = new Set<string>()
   /** Called as each request is answered: a test acts in the middle of a reading. */
   onRequest: () => void = () => {}
   /** The trees GitHub lists only in part, as it does a tree too large. */
@@ -109,7 +117,7 @@ export class Repository {
     for (const [path, bytes] of files) {
       const sha = this.id('blob')
       this.blobs.set(sha, bytes)
-      entries.push({ path, mode: '100644', type: 'blob', sha })
+      entries.push({ path, mode: this.executable.has(path) ? '100755' : '100644', type: 'blob', sha })
     }
     const tree = this.id('tree')
     this.trees.set(tree, entries)
@@ -155,13 +163,15 @@ export class Repository {
     const ok = (value: unknown, status = 200) =>
       new Response(JSON.stringify(value), { status, headers: { 'Content-Type': 'application/json' } })
     const notFound = () => ok({ message: 'Not Found' }, 404)
+    if (this.hidden) return notFound()
+    if (method === 'POST' && url === `${GITHUB_API}/graphql`) return this.graphql(body)
     const base = `${GITHUB_API}/repos/${this.owner}/${this.repo}`
     if (!url.startsWith(base)) return notFound()
     const path = url.slice(base.length)
     const given = (body ?? {}) as Record<string, unknown>
 
     if (method === 'GET' && path === '') {
-      return ok({ default_branch: this.defaultBranch, permissions: { push: this.push } })
+      return ok({ default_branch: this.defaultBranch, node_id: this.nodeId, permissions: { push: this.push } })
     }
     if (method === 'GET' && path.startsWith('/git/matching-refs/heads/')) {
       const first = decodeURIComponent(path.slice('/git/matching-refs/heads/'.length))
@@ -221,8 +231,9 @@ export class Repository {
       const at = this.refs.get(name)
       const to = String(given.sha)
       if (at === undefined) return ok({ message: 'Reference does not exist' }, 422)
-      // Only forward, unless forced: the tip must be a parent of the new commit.
-      if (given.force !== true && !(this.commits.get(to)?.parents ?? []).includes(at)) {
+      // Only forward, unless forced: the tip must be in the new commit's
+      // history, wherever in it, as GitHub checks a fast forward.
+      if (given.force !== true && !this.descends(to, at)) {
         return ok({ message: 'Update is not a fast forward' }, 422)
       }
       this.refs.set(name, to)
@@ -236,7 +247,7 @@ export class Repository {
     }
     if (method === 'GET' && path.startsWith('/compare/')) {
       const [from, to] = path.slice('/compare/'.length).split('...').map(decodeURIComponent)
-      const tip = this.refs.get(to ?? '')
+      const tip = this.refs.get(to ?? '') ?? (this.commits.has(to ?? '') ? to : undefined)
       if (!this.commits.has(from ?? '') || tip === undefined) return notFound()
       if (tip === from) return ok({ status: 'identical' })
       const seen = new Set<string>()
@@ -280,6 +291,57 @@ export class Repository {
       return ok(this.pullJson(pull), 201)
     }
     return notFound()
+  }
+
+  /** The repository's node ID, as GitHub's GraphQL API names it. */
+  readonly nodeId = 'R_repository'
+
+  /**
+   * GitHub's GraphQL API, of which the mutation `updateRefs` alone: each ref
+   * moved only from its `beforeOid`, and only forward unless forced, all or
+   * none. A refusal is an answer with `errors`, as GitHub gives it.
+   */
+  private graphql(body: unknown): Response {
+    const ok = (value: unknown) =>
+      new Response(JSON.stringify(value), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const { query, variables } = body as {
+      query: string
+      variables: {
+        input: {
+          repositoryId: string
+          refUpdates: { name: string; beforeOid?: string; afterOid: string; force?: boolean }[]
+        }
+      }
+    }
+    if (!query.includes('updateRefs')) return ok({ errors: [{ message: 'unknown query' }] })
+    const { repositoryId, refUpdates } = variables.input
+    if (repositoryId !== this.nodeId) return ok({ errors: [{ message: 'Could not resolve to a node' }] })
+    for (const update of refUpdates) {
+      const name = update.name.replace(/^refs\/heads\//, '')
+      const at = this.refs.get(name)
+      if (update.beforeOid !== undefined && at !== update.beforeOid) {
+        return ok({ errors: [{ message: `A ref update was rejected: ${update.name} is not at ${update.beforeOid}` }] })
+      }
+      if (at !== undefined && update.force !== true && !this.descends(update.afterOid, at)) {
+        return ok({ errors: [{ message: 'Update is not a fast forward' }] })
+      }
+    }
+    for (const update of refUpdates) this.refs.set(update.name.replace(/^refs\/heads\//, ''), update.afterOid)
+    return ok({ data: { updateRefs: { clientMutationId: null } } })
+  }
+
+  /** Whether the commit `from` is `ancestor`, or has it in its history. */
+  private descends(from: string, ancestor: string): boolean {
+    const seen = new Set<string>()
+    const queue = [from]
+    while (queue.length > 0) {
+      const at = queue.pop() as string
+      if (at === ancestor) return true
+      if (seen.has(at)) continue
+      seen.add(at)
+      queue.push(...(this.commits.get(at)?.parents ?? []))
+    }
+    return false
   }
 
   private pullJson(pull: Pull) {

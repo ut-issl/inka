@@ -74,6 +74,13 @@ export interface Recording {
   readonly key: () => Promise<BrowserKey | undefined>
   /** How to hold the lock of the login; Web Locks when not given. */
   readonly locking?: Locking | undefined
+  /**
+   * The generation of the login this source records for, the one the page
+   * shows: every write of held work, and every sending, is refused once
+   * another login or a logout came since. The generation at each write when
+   * not given.
+   */
+  readonly generation?: number | undefined
 }
 
 /** What is held for the page, as the page shows it. */
@@ -126,6 +133,20 @@ export class BranchSource implements ProjectSource {
 
   /** This source's name on the sendings it marks: another tab's sending is another source's. */
   private readonly identity = crypto.randomUUID()
+
+  /** The names of the work this source is sending now: what they may publish is not settled meanwhile. */
+  private readonly inFlight = new Set<string>()
+
+  /** How many sendings this source started: a settling asked across one settles nothing. */
+  private started = 0
+
+  /** The login a write of held work is made under: the one this source records for. */
+  private async guard(recording: Recording): Promise<{ generation: number; locking?: Locking | undefined }> {
+    return {
+      generation: recording.generation ?? (await generationOf(recording.store)),
+      locking: recording.locking,
+    }
+  }
 
   /**
    * The branch as of its tip now, with the work held in the browser put in
@@ -235,7 +256,7 @@ export class BranchSource implements ProjectSource {
     try {
       // The login this judgement is made under: a logout in another tab
       // before it is held leaves nothing held.
-      const guard = { generation: await generationOf(recording.store), locking: recording.locking }
+      const guard = await this.guard(recording)
       const work = await heldIn(recording.store, name)
       if (!sameIds(work?.items ?? [], expected)) return { outcome: 'changed' }
       const key = await recording.key()
@@ -268,17 +289,31 @@ export class BranchSource implements ProjectSource {
    * whose target changed.
    */
   async send(): Promise<Sent> {
-    if (this.recording === null || this.last === null) return { outcome: 'failed', message: 'log in to send' }
+    // The branch as read when Send was pressed: a reading made meanwhile
+    // does not change what is sent, nor onto which tip.
+    const read = this.last
+    if (this.recording === null || read === null) return { outcome: 'failed', message: 'log in to send' }
     const recording = this.recording
-    const name = this.name(this.last)
+    const name = this.name(read)
+    if (this.inFlight.has(name)) return { outcome: 'failed', message: 'this work is being sent already' }
+    this.inFlight.add(name)
+    this.started += 1
+    try {
+      return await this.sending(recording, read, name)
+    } finally {
+      this.inFlight.delete(name)
+    }
+  }
+
+  private async sending(recording: Recording, read: BranchRead, name: string): Promise<Sent> {
     let guard: { generation: number; locking?: Locking | undefined }
     let work: HeldWork | undefined
     let marked: HeldWork | undefined | null
     try {
       // Work an earlier sending may have put on GitHub is not sent again.
-      const unsettled = await this.settled(this.last)
+      const unsettled = await this.settled(read, true)
       if (unsettled !== null) return { outcome: 'failed', message: unsettled }
-      guard = { generation: await generationOf(recording.store), locking: recording.locking }
+      guard = await this.guard(recording)
       // What is sent is marked in the same step it is read: no tab can undo
       // it meanwhile; a mark the storage refuses stops the sending.
       marked = await markSending(recording.store, guard, name, this.identity, this.clock())
@@ -298,8 +333,9 @@ export class BranchSource implements ProjectSource {
     let sent: Sent
     try {
       const login = guard
-      sent = await send(this.last, work, recording.held.summary.reviewer, this.request, {
-        publishing: (update, what) => publishingHeld(recording.store, login, name, sentIds, this.identity, update, what),
+      sent = await send(read, work, recording.held.summary.reviewer, this.request, {
+        publishing: (update, what) =>
+          publishingHeld(recording.store, login, name, sentIds, this.identity, update, what, this.clock),
         // The pull request is opened as the login the sending began under.
         asLogin: (act) => asLoginOf(recording.store, login, act),
         within: this.lockedWithin,
@@ -348,14 +384,19 @@ export class BranchSource implements ProjectSource {
   /**
    * Settles work an earlier sending may have put on GitHub, on the branch
    * `read` is of: forgotten when its commit is there, sendable again when
-   * not. `null` when there is none, or it is settled, or a sending of another
-   * tab is still running; otherwise why it is not settled: GitHub could not
-   * say.
+   * not. `null` when there is none, or it is settled, or a sending is still
+   * running — in another tab, or in this one, unless `beforeSending`, asked
+   * by the sending about to start; otherwise why it is not settled: GitHub
+   * could not say. A sending's publication is settled only once it is no
+   * longer running: GitHub asked before its update could say the commit is
+   * not there, and the update come after.
    */
-  private async settled(read: BranchRead): Promise<string | null> {
+  private async settled(read: BranchRead, beforeSending = false): Promise<string | null> {
     if (this.recording === null) return null
     const recording = this.recording
     const name = this.name(read)
+    if (!beforeSending && this.inFlight.has(name)) return null
+    const started = this.started
     const work = await heldIn(recording.store, name)
     const published = work?.published
     if (work === undefined || published === undefined) return null
@@ -368,8 +409,12 @@ export class BranchSource implements ProjectSource {
     } catch (error) {
       return `${MAY_BE_SENT} (${error instanceof Error ? error.message : String(error)})`
     }
-    const guard = { generation: await generationOf(recording.store), locking: recording.locking }
-    await settle(recording.store, guard, name, published, there)
+    // A sending of this source that started, or ran, while GitHub was asked
+    // may have published since: its record is left for a later reading.
+    if (!beforeSending && (this.started !== started || this.inFlight.has(name))) return null
+    // Under the lock, a sending of another tab that took the work since is
+    // not settled for: it may have published after GitHub was asked.
+    await settle(recording.store, await this.guard(recording), name, published, there, this.identity, this.clock())
     return null
   }
 
@@ -382,7 +427,7 @@ export class BranchSource implements ProjectSource {
   async undo(id: string): Promise<string | null> {
     if (this.recording === null || this.last === null) return null
     try {
-      const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
+      const guard = await this.guard(this.recording)
       const next = await undo(this.recording.store, guard, this.name(this.last), id, this.clock())
       const kept = new Set((next?.items ?? []).map((held) => held.id))
       this.affected = this.affected.filter((held) => kept.has(held.id))

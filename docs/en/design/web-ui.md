@@ -549,7 +549,13 @@ with GitHub.
     a raise wrote. What a sending in any tab is sending cannot be undone until that sending ends; when it
     committed nothing, it can be undone again. A sending renews its claim on its items while it runs, and a
     sending abandoned midway lets them go two minutes later. The branch is moved only if every item sent is
-    still held, checked in one step with the move, so nothing undone meanwhile is published.
+    still held and the sending's claim has not run out, checked in one step with the move, so nothing undone
+    meanwhile is published, and a sending whose claim ran out — another tab may have taken the items since —
+    publishes nothing. A claim that ran out is not renewed.
+  - Held work is kept under names of its format. A page of an earlier format, open in another tab or served
+    again after a rollback, does not see it, so it cannot undo work a sending claimed or may have published.
+  - What a page records and sends is the work of the login it shows: after another login, in any tab, the
+    page sends nothing of the login before, with neither login's token, and reads its own again.
   - A record file or a stored view that is a symbolic link on the branch committed onto is not written through,
     nor replaced by a file: nothing is sent.
   - A page computed before another tab of the same browser held work decides nothing: it is read again.
@@ -563,10 +569,16 @@ with GitHub.
   the branch read when there is one, or else a new one, with such a pull request opened for it.
   The checks of the repository run as they would for a push.
   - The commit is made through GitHub's Git Data API: the held files as blobs, a tree on the tree of the
-    commit's parent, the commit, and the branch moved to it only forward. Its parent is the tip of the branch
-    it moves: the tip read, or the tip of the reviewer's branch a later sending adds to. Every write — a blob,
-    a tree, the commit, the move of a branch, the pull request — is made with the token of the login the
-    sending began under: after a logout, or a logout and another login, nothing more is written.
+    commit's parent, and the commit. Its parent is the tip of the branch it moves: the tip read, or the tip of
+    the reviewer's branch a later sending adds to. A file the parent holds keeps its mode, such as an
+    executable one's; a new file is a plain one. The branch is then moved to the commit only from that tip,
+    in one step, and never forced: GitHub's GraphQL `updateRefs`, with the tip as the branch's value before
+    the move. A branch that is anywhere else by then — advanced, or moved back to an earlier commit — is not
+    moved. GitHub's REST update of a branch cannot be bound to the tip it moves from. Every write — a blob, a
+    tree, the commit, the move of a branch, the pull request — is made with the token of the login the
+    sending began under, each under the lock of the login once it is checked that the login has not ended:
+    after a logout, or a logout and another login, nothing more is written, also in the middle of making the
+    commit.
   - Only the head branch of a pull request open at the sending takes the commit itself, whether it was opened
     as the pull request or as the branch, and never the default branch, also when a pull request is open from
     it. Any other branch — also that of a pull request closed since — is never committed to: the commit goes
@@ -587,6 +599,14 @@ with GitHub.
     one has made its branch and not yet opened its pull request, the other takes the next name. GitHub cannot
     make a branch and open its pull request in one step, so this is not prevented. Both pull requests carry
     valid judgements: merge both, or close one.
+  - When GitHub does not answer the opening of the pull request, or refuses it, the open pull requests from
+    the reviewer's branch into the branch read are looked up, and the opening is never asked again: one found
+    is the pull request opened. When they cannot be listed either, the page says it is not known whether the
+    pull request was opened, and links to GitHub's page for opening it if there is none.
+  - The pull request opened is checked to carry the commit: its head is the commit, or holds it. Another
+    writer of the repository can replace the reviewer's branch between its making and the opening; a pull
+    request that then shows that writer's commits is not taken as sent: nothing is sent, the work stays held,
+    and the page names the pull request, to close on GitHub.
   - When the commit is on the reviewer's branch but its pull request could not be opened, the sending ends
     there: the page names the branch and links to GitHub's page for opening the pull request from it. The page
     never opens that pull request later, and a later sending does not add to that branch while no pull
@@ -594,10 +614,12 @@ with GitHub.
   - The branch is moved, and the pull request opened, under the lock of the login, as the login the sending
     began under and with its token: after a logout, or a logout and another login, the pull request is not
     opened. The token is renewed only outside that lock: a token GitHub refuses is renewed with the lock
-    released, and the move made again after its check. Each request under the lock gives up after 20 seconds,
-    its answer read whole included.
+    released, and the move made again after its check. Every request of a sending gives up after 20 seconds,
+    its answer read whole included, and so does taking the token: a sending GitHub does not answer ends, and
+    lets its items go, before it moves any branch.
   - When GitHub does not answer the move of a branch, or its answer cannot be read, the branch is read again:
-    the work is sent if the branch holds the commit, and not sent if not. When the branch cannot be read either,
+    the work is sent if the branch holds the commit — at its tip, or under commits added on it since — and not
+    sent if not. When the branch cannot be read either,
     the page says it is not known whether the work was sent, and the work stays claimed by the sending until
     the claim runs out. The branch is read again under the same 20-second limit.
   - A tree GitHub lists only in part is not sent onto, since a file left out of the listing would be replaced.
@@ -612,12 +634,16 @@ with GitHub.
     commit was made. When the browser could not forget the items sent, they stay listed, kept as possibly
     published, also after a reload: they are neither sent again nor undone until GitHub says whether the
     commit is on the branch it was put onto or on the branch read. A reading asks, and forgets the items
-    that are there; a sending asks first, and sends nothing while GitHub cannot say. A record line already on
+    that are there; a sending asks first, and sends nothing while GitHub cannot say. GitHub says it knows no
+    such commit or branch also when the token can no longer read the repository: that is taken for "not
+    there" only while the repository can be read, and otherwise GitHub cannot say. A sending still running,
+    in this tab or another, is not asked about: GitHub asked before its move could say the commit is not
+    there, and the move come after. A record line already on
     the branch committed onto is not added again, and a sending that would change nothing makes no commit,
     after reading the branch again to find it still at the tip read.
-- **Not onto a branch that moved.** If the branch has advanced past the commit that was read, nothing is
-  committed: the page reads the latest content and shows which held judgements are on targets whose content
-  changed.
+- **Not onto a branch that moved.** If the branch is no longer at the commit that was read — advanced past it,
+  or moved back — nothing is committed: the page reads the latest content and shows which held judgements are on
+  targets whose content changed.
 - **One open pull request per reviewer and branch.** Of the pull requests made by sending from a branch, at
   most one per reviewer is open for each branch, but for two devices sending at the same moment; a later
   sending from that branch adds a commit to it. Records

@@ -22,7 +22,7 @@ import { openedBy } from './github'
 import { affectedOn, type HeldItem, heldIn, heldName, withHeld } from './held'
 import type { Held, Summary } from './identity'
 import { keptKey } from './key'
-import { generationOf, memoryStore, NAMES, type Store } from './store'
+import { generationOf, HELD_PREFIX, memoryStore, NAMES, type Store } from './store'
 import type { Locking } from './tokens'
 
 function repositoryRoot(): string {
@@ -419,7 +419,7 @@ describe('a judgement held in the browser', () => {
     const failing: Store = {
       ...store,
       put: (name, value) =>
-        broken && name.startsWith('held:') ? Promise.reject(new Error('the storage is full')) : store.put(name, value),
+        broken && name.startsWith(HELD_PREFIX) ? Promise.reject(new Error('the storage is full')) : store.put(name, value),
     }
     await openAsIwata(github, failing)
     const shown = await page()
