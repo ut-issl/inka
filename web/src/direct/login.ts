@@ -7,7 +7,7 @@ import type { Core } from '../model/core'
 import type { DirectConfig } from './config'
 import { type Clock, type Held, heldCertificate, issue, renewIfDue } from './identity'
 import { authorizeUrl, CALLBACK_PATH, challengeOf, keepPending, randomText, takePending } from './pkce'
-import type { Store } from './store'
+import { generationOf, type Store } from './store'
 import type { TokenKeeper } from './tokens'
 
 /** What the page holds of the login. */
@@ -26,16 +26,22 @@ export type LoginState =
    */
   | { status: 'clock-behind'; validAfter: number }
 
-/** Sends the user to GitHub to log in, and back to where they are afterwards. */
+/**
+ * Sends the user to GitHub to log in, and back to where they are afterwards.
+ * The login's generation now is kept with it: a logout before GitHub sends
+ * the user back ends this login too.
+ */
 export async function beginLogin(
   config: DirectConfig,
+  store: Store,
   go: (url: string) => void = (url) => window.location.assign(url),
   storage: Storage = sessionStorage,
   here: string = window.location.pathname + window.location.search,
 ): Promise<void> {
   const verifier = randomText()
   const state = randomText(16)
-  keepPending({ verifier, state, returnTo: returnToOf(here) }, storage)
+  const generation = await generationOf(store)
+  keepPending({ verifier, state, returnTo: returnToOf(here), generation }, storage)
   go(authorizeUrl(config, await challengeOf(verifier), state))
 }
 
@@ -56,7 +62,9 @@ export function isCallback(url: URL): boolean {
 /**
  * Finishes a login GitHub redirected back with: checks the state against the
  * one this tab kept, exchanges the code through the issuer, and has the
- * browser's key certified. Returns where to go back to.
+ * browser's key certified. Returns where to go back to. A logout since the
+ * login started, in any tab, makes it keep nothing: the code is not even
+ * exchanged.
  *
  * @throws An `Error` saying why, when the redirect is not one this tab asked
  * for or GitHub refused.
@@ -78,8 +86,8 @@ export async function finishLogin(
   if (pending === null || code === null || state === null || state !== pending.state) {
     throw new Error('this login was not started from this tab; log in again')
   }
-  await tokens.exchange(code, pending.verifier)
-  const held = await issue(config, core, store, tokens, fetcher)
+  await tokens.exchange(code, pending.verifier, pending.generation)
+  const held = await issue(config, core, store, tokens, fetcher, undefined, pending.generation)
   return { returnTo: pending.returnTo, held }
 }
 

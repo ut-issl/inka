@@ -118,7 +118,8 @@ async function certify(
  * One tab at a time does this (`IDENTITY_LOCK`), so that two logins finishing
  * at once in two tabs do not keep one tab's key with the other's
  * certificate: the second finds the first's key and has that certified. A
- * logout meanwhile makes it keep nothing.
+ * logout meanwhile makes it keep nothing; so does one since `generation`,
+ * the login's when the login started, when it is given.
  */
 export async function issue(
   config: DirectConfig,
@@ -127,8 +128,10 @@ export async function issue(
   tokens: TokenKeeper,
   fetcher: typeof fetch = fetch,
   locking: Locking = webLocks,
+  since?: number,
 ): Promise<Held> {
-  const generation = await generationOf(store)
+  const generation = since ?? (await generationOf(store))
+  await stillLoggedIn(store, generation)
   // The token first: renewing it takes the lock this holds below.
   const token = await tokens.access()
   return locking(IDENTITY_LOCK, async () => {

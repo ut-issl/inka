@@ -46,6 +46,11 @@ export interface Pending {
   state: string
   /** Where the user was, to go back to once logged in. */
   returnTo: string
+  /**
+   * The login's generation when the login started: a logout since, in any
+   * tab, makes the login keep nothing when GitHub sends the user back.
+   */
+  generation: number
 }
 
 const PENDING = 'inka-login'
@@ -62,8 +67,18 @@ export function takePending(storage: Storage = sessionStorage): Pending | null {
   if (text === null) return null
   try {
     const value = JSON.parse(text) as Partial<Pending>
-    if (typeof value.verifier === 'string' && typeof value.state === 'string' && typeof value.returnTo === 'string') {
-      return { verifier: value.verifier, state: value.state, returnTo: value.returnTo }
+    if (
+      typeof value.verifier === 'string' &&
+      typeof value.state === 'string' &&
+      typeof value.returnTo === 'string' &&
+      Number.isInteger(value.generation)
+    ) {
+      return {
+        verifier: value.verifier,
+        state: value.state,
+        returnTo: value.returnTo,
+        generation: value.generation as number,
+      }
     }
   } catch {
     // Not one: as if none.

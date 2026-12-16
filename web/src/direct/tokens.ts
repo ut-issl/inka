@@ -34,13 +34,31 @@ export const RENEW_BEFORE_MS = 5 * 60 * 1000
 /** The name of the Web Lock the tab that renews holds. */
 export const LOCK = 'inka-tokens'
 
-/** Runs `act` holding the lock `name`, where the browser has Web Locks; otherwise at once. */
+/** Runs `act` holding the lock `name`. */
 export type Locking = <T>(name: string, act: () => Promise<T>) => Promise<T>
 
+/** Whether the browser has Web Locks, which the login needs. */
+export function hasWebLocks(): boolean {
+  return typeof navigator !== 'undefined' && navigator.locks !== undefined
+}
+
+/**
+ * The browser has no Web Locks: without them, a write another tab began
+ * before a logout could land after it, so the login writes nothing. Every
+ * browser whose WebCrypto has Ed25519, which the key needs, has them.
+ */
+export class NoWebLocks extends Error {
+  constructor() {
+    super('this browser has no Web Locks, which the login needs; use a current browser')
+    this.name = 'NoWebLocks'
+  }
+}
+
+/** The browser's Web Locks; refused with `NoWebLocks` where there are none. */
 export const webLocks: Locking = (name, act) =>
-  typeof navigator !== 'undefined' && navigator.locks
+  hasWebLocks()
     ? (navigator.locks.request(name, act) as Promise<Awaited<ReturnType<typeof act>>>)
-    : act()
+    : Promise.reject(new NoWebLocks())
 
 /** The login is over: the user must log in again. */
 export class LoginNeeded extends Error {
@@ -72,9 +90,14 @@ export class TokenKeeper {
     return this.store.get<Tokens>(NAMES.tokens)
   }
 
-  /** Exchanges the code GitHub redirected with, and keeps the tokens. */
-  async exchange(code: string, verifier: string): Promise<Tokens> {
-    const generation = await generationOf(this.store)
+  /**
+   * Exchanges the code GitHub redirected with, and keeps the tokens.
+   * `generation` is the login's when the login started, the generation now
+   * when not given: after a logout since, the code is not exchanged.
+   */
+  async exchange(code: string, verifier: string, generation?: number): Promise<Tokens> {
+    const at = generation ?? (await generationOf(this.store))
+    await stillLoggedIn(this.store, at)
     const exchanged = await post<Exchanged>(
       this.issuer,
       '/github/web/token',
@@ -82,7 +105,7 @@ export class TokenKeeper {
       this.fetcher,
     )
     const tokens = kept(exchanged, this.clock())
-    await this.keep(generation, tokens)
+    await this.keep(at, tokens)
     return tokens
   }
 

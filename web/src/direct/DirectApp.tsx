@@ -14,7 +14,7 @@ import type { DirectConfig } from './config'
 import { LOGOUT_CHANNEL, logOut } from './identity'
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
 import { browserStore, type Store } from './store'
-import { TokenKeeper } from './tokens'
+import { hasWebLocks, TokenKeeper } from './tokens'
 
 interface Props {
   config: DirectConfig
@@ -25,6 +25,8 @@ interface Props {
 type Shown =
   | LoginState
   | { status: 'opening' }
+  /** The browser lacks what the login needs (Web Locks): the page is read-only. */
+  | { status: 'unsupported' }
   | { status: 'failed'; message: string }
   /** Logged out; when the key was to be stopped and could not be, why. */
   | { status: 'logged-out'; stopFailure?: string | undefined }
@@ -36,10 +38,18 @@ export function DirectApp({ config, store: given }: Props) {
   // Advanced by every logout, here or in another tab: an opening begun before
   // one does not replace what the logout showed.
   const logouts = useRef(0)
+  // This page's channel of logouts: it announces this page's own logout too,
+  // and a channel is not given what it sent itself, so that a logout here is
+  // not taken for one in another tab, which would show nothing of how it went.
+  const channel = useRef<BroadcastChannel | null>(null)
 
   const open = useCallback(async () => {
     const epoch = logouts.current
     const current = () => logouts.current === epoch
+    if (!hasWebLocks()) {
+      setShown({ status: 'unsupported' })
+      return
+    }
     try {
       const loaded = await core()
       const url = new URL(window.location.href)
@@ -66,16 +76,20 @@ export function DirectApp({ config, store: given }: Props) {
   // A logout in another tab of the origin ends the login in this one too.
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return
-    const channel = new BroadcastChannel(LOGOUT_CHANNEL)
-    channel.onmessage = () => {
+    const listening = new BroadcastChannel(LOGOUT_CHANNEL)
+    listening.onmessage = () => {
       logouts.current += 1
       setShown({ status: 'logged-out' })
     }
-    return () => channel.close()
+    channel.current = listening
+    return () => {
+      if (channel.current === listening) channel.current = null
+      listening.close()
+    }
   }, [])
 
   const logIn = () => {
-    beginLogin(config).catch((error: unknown) => {
+    beginLogin(config, store).catch((error: unknown) => {
       setShown({
         status: 'failed',
         message: `The login could not start: ${error instanceof Error ? error.message : String(error)}`,
@@ -93,7 +107,9 @@ export function DirectApp({ config, store: given }: Props) {
   const leave = async (stop: boolean) => {
     const current = shown.status === 'signed-in' ? shown.held : undefined
     try {
-      const { stopFailure } = await logOut(config, store, tokens, stop, current)
+      const { stopFailure } = await logOut(config, store, tokens, stop, current, undefined, undefined, () =>
+        channel.current?.postMessage('logged-out'),
+      )
       logouts.current += 1
       setShown({ status: 'logged-out', stopFailure })
     } catch (error) {
@@ -119,6 +135,14 @@ export function DirectApp({ config, store: given }: Props) {
     <main className="direct">
       <h1>inka</h1>
       {shown.status === 'opening' && <p className="notice">Opening…</p>}
+      {shown.status === 'unsupported' && (
+        <section aria-label="Login">
+          <p className="notice" role="alert">
+            This browser cannot hold a login: it lacks Web Locks, which keep a logout from being undone by another
+            tab. This page is read-only; open it in a current browser to log in.
+          </p>
+        </section>
+      )}
       {shown.status === 'unavailable' && (
         <section aria-label="Login">
           <p className="notice">Logging in from the browser is not set up yet. This page is read-only.</p>

@@ -43,13 +43,40 @@ export function parseConfig(text: string): DirectConfig | null {
 }
 
 /**
+ * How long reading the settings may take, the body read in full: the page
+ * waits for them before showing anything.
+ */
+export const CONFIG_TIMEOUT_MS = 10_000
+
+/**
  * The settings of the application opened directly, or `null` when the page
  * is not it: under `inka serve`, or wherever `app-config.json` is not there.
+ * Settings not read within `timeoutMs` are taken as not there, so that a
+ * page is shown rather than none at all.
  */
-export async function directConfig(fetcher: typeof fetch = fetch): Promise<DirectConfig | null> {
+export async function directConfig(
+  fetcher: typeof fetch = fetch,
+  timeoutMs: number = CONFIG_TIMEOUT_MS,
+): Promise<DirectConfig | null> {
+  const controller = new AbortController()
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<null>((resolve) => {
+    timer = setTimeout(() => {
+      controller.abort()
+      resolve(null)
+    }, timeoutMs)
+  })
+  try {
+    return await Promise.race([readConfig(fetcher, controller.signal), deadline])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function readConfig(fetcher: typeof fetch, signal: AbortSignal): Promise<DirectConfig | null> {
   let response: Response
   try {
-    response = await fetcher(CONFIG_URL, { cache: 'no-store' })
+    response = await fetcher(CONFIG_URL, { cache: 'no-store', signal })
   } catch {
     return null
   }

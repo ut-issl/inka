@@ -139,3 +139,29 @@ test('an opening that ends after another tab logged out does not show the old lo
   expect(screen.queryByText(/Recording as ✓/)).not.toBeInTheDocument()
   vi.unstubAllGlobals()
 })
+
+test("this page's own logout does not hide that the key could not be stopped", async () => {
+  const store = memoryStore()
+  const certificate = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
+  await store.put(NAMES.certificate, certificate)
+  await store.put(NAMES.key, { privateKey: null, publicKey: new Uint8Array(32) })
+  render(<DirectApp config={CONFIG} store={store} />)
+  // No tokens are held, so the key cannot be stopped.
+  fireEvent.click(await screen.findByRole('button', { name: /not my device/ }))
+  expect(await screen.findByText(/the key could not be stopped/)).toBeInTheDocument()
+  // The page's announcement of its own logout reaches its listener, if at all, after this.
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(screen.getByText(/the key could not be stopped/)).toBeInTheDocument()
+})
+
+test('a browser without Web Locks is told it cannot hold a login, and offered none', async () => {
+  const locks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+  Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+  try {
+    render(<DirectApp config={CONFIG} store={memoryStore()} />)
+    expect(await screen.findByText(/This browser cannot hold a login/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Log in with GitHub' })).not.toBeInTheDocument()
+  } finally {
+    if (locks) Object.defineProperty(navigator, 'locks', locks)
+  }
+})

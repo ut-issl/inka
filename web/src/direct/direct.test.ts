@@ -10,13 +10,13 @@ import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import type { Core } from '../model/core'
-import { directConfig, parseConfig, type DirectConfig } from './config'
+import { CONFIG_TIMEOUT_MS, directConfig, parseConfig, type DirectConfig } from './config'
 import { due, issue, logOut, renewIfDue, type Held, type Summary } from './identity'
 import { ISSUER_TIMEOUT_MS, IssuerError, post } from './issuer'
-import { finishLogin, openingState, returnToOf, signedInAt } from './login'
+import { beginLogin, finishLogin, openingState, returnToOf, signedInAt } from './login'
 import { authorizeUrl, challengeOf, keepPending, takePending } from './pkce'
 import { generationOf, LoggedOut, memoryStore, NAMES, type Store } from './store'
-import { LoginNeeded, TokenKeeper, type Locking } from './tokens'
+import { LoginNeeded, NoWebLocks, TokenKeeper, webLocks, type Locking } from './tokens'
 
 function repositoryRoot(): string {
   let dir = process.cwd()
@@ -140,6 +140,34 @@ describe('the settings', () => {
     })) as unknown as typeof fetch
     expect(await directConfig(broken)).toBeNull()
   })
+
+  test('are taken as not there when they are not read in time, body and all, so that a page is shown', async () => {
+    vi.useFakeTimers()
+    try {
+      let aborted = false
+      const stalled = ((_input: RequestInfo | URL, init?: RequestInit) => {
+        init?.signal?.addEventListener('abort', () => {
+          aborted = true
+        })
+        return new Promise<Response>(() => undefined)
+      }) as typeof fetch
+      const reading = directConfig(stalled)
+      await vi.advanceTimersByTimeAsync(CONFIG_TIMEOUT_MS)
+      expect(await reading).toBeNull()
+      expect(aborted).toBe(true)
+
+      const slowBody = (async () => ({
+        ok: true,
+        headers: new Headers({ 'Content-Type': 'application/json' }),
+        text: () => new Promise<string>(() => undefined),
+      })) as unknown as typeof fetch
+      const body = directConfig(slowBody)
+      await vi.advanceTimersByTimeAsync(CONFIG_TIMEOUT_MS)
+      expect(await body).toBeNull()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 describe('the login', () => {
@@ -160,18 +188,64 @@ describe('the login', () => {
 
   test('is finished once, by the tab that started it, with its state', async () => {
     const storage = window.sessionStorage
-    keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/a/b' }, storage)
-    expect(takePending(storage)).toEqual({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/a/b' })
+    keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/a/b', generation: 0 }, storage)
+    expect(takePending(storage)).toEqual({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/a/b', generation: 0 })
     expect(takePending(storage)).toBeNull()
 
     const store = memoryStore()
     const { fetcher, asked } = issuer({})
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
-    keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/' }, storage)
+    keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/', generation: 0 }, storage)
     await expect(
       finishLogin(new URL('https://app.example/auth/callback?code=c&state=OTHER'), CONFIG, core, store, tokens, fetcher, storage),
     ).rejects.toThrow(/not started from this tab/)
     expect(asked).toEqual([])
+  })
+
+  test('keeps the generation of the login with the login it starts', async () => {
+    const store = memoryStore()
+    await store.put(NAMES.generation, 2)
+    const storage = window.sessionStorage
+    let went = ''
+    await beginLogin(CONFIG, store, (url) => {
+      went = url
+    }, storage, '/o/r/tree/main')
+    expect(went).toMatch(/^https:\/\/github\.com\/login\/oauth\/authorize\?/)
+    expect(takePending(storage)).toMatchObject({ returnTo: '/o/r/tree/main', generation: 2 })
+  })
+
+  test('a login started before a logout in another tab keeps nothing, and its code is not exchanged', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3)
+    const { fetcher, asked } = issuer({
+      '/github/web/token': tokensAnswer('ghu_1', 'ghr_1'),
+      '/challenge': () => [200, { challenge: 'ab'.repeat(32), expires_at: 1 }],
+      '/certificate': () => [200, { certificate: CERTIFICATE }],
+    })
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/', generation: 0 }, window.sessionStorage)
+    // Another tab logs out while this one is at GitHub.
+    await logOut(CONFIG, store, tokens, false, undefined, fetcher, noLock, () => undefined)
+    await expect(
+      finishLogin(new URL('https://app.example/auth/callback?code=CODE&state=S'), CONFIG, core, store, tokens, fetcher),
+    ).rejects.toBeInstanceOf(LoggedOut)
+    expect(asked).toEqual([])
+    expect(await store.get(NAMES.tokens)).toBeUndefined()
+    expect(await store.get(NAMES.certificate)).toBeUndefined()
+  })
+
+  test('a login started before a logout keeps no key or certificate though its tokens came first', async () => {
+    const store = memoryStore()
+    await store.put(NAMES.tokens, freshTokens())
+    await store.put(NAMES.generation, 1)
+    const { fetcher, asked } = issuer({
+      '/challenge': () => [200, { challenge: 'ab'.repeat(32), expires_at: 1 }],
+      '/certificate': () => [200, { certificate: CERTIFICATE }],
+    })
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    await expect(issue(CONFIG, core, store, tokens, fetcher, noLock, 0)).rejects.toBeInstanceOf(LoggedOut)
+    expect(asked).toEqual([])
+    expect(await store.get(NAMES.certificate)).toBeUndefined()
   })
 
   test('exchanges the code, has the browser key certified, and keeps both', async () => {
@@ -183,7 +257,7 @@ describe('the login', () => {
       '/certificate': () => [200, { certificate: CERTIFICATE }],
     })
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
-    keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/o/r/tree/main' }, window.sessionStorage)
+    keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/o/r/tree/main', generation: 0 }, window.sessionStorage)
     const { returnTo, held } = await finishLogin(
       new URL('https://app.example/auth/callback?code=CODE&state=S'),
       CONFIG,
@@ -451,6 +525,22 @@ describe('the login across tabs and logouts', () => {
     // The second tab found the first's key: both asked for the same one.
     expect(keys).toHaveLength(2)
     expect(keys[0]).toBe(keys[1])
+  })
+
+  test('a browser without Web Locks writes nothing of the login', async () => {
+    const locks = Object.getOwnPropertyDescriptor(navigator, 'locks')
+    Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
+    try {
+      const store = memoryStore()
+      const { fetcher, asked } = issuer({ '/github/web/token': tokensAnswer('ghu_1', 'ghr_1') })
+      await expect(new TokenKeeper(store, CONFIG.issuer, fetcher, webLocks).exchange('CODE', 'v')).rejects.toBeInstanceOf(
+        NoWebLocks,
+      )
+      expect(asked.map(({ path }) => path)).toEqual(['/github/web/token'])
+      expect(await store.get(NAMES.tokens)).toBeUndefined()
+    } finally {
+      if (locks) Object.defineProperty(navigator, 'locks', locks)
+    }
   })
 
   test('a logout while another tab exchanges a code keeps none of the tokens it gets', async () => {
