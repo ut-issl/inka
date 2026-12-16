@@ -31,7 +31,7 @@ import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Session } from '../generated/Session'
 import { type Core, coreOfVersion } from '../model/core'
 import type { ProjectRead, ProjectSource } from '../model/project'
-import { type BranchRead, checkHistory, type Opened, readBranch, type Requesting } from './github'
+import { type BranchRead, branchId, checkHistory, type Opened, readBranch, type Requesting } from './github'
 import {
   affectedOn,
   type HeldItem,
@@ -41,6 +41,7 @@ import {
   hold,
   itemOf,
   overwriting,
+  sideOn,
   undo,
   withHeld,
 } from './held'
@@ -214,7 +215,10 @@ export class BranchSource implements ProjectSource {
       if (!sameIds(work?.items ?? [], expected)) return { outcome: 'changed' }
       const key = await recording.key()
       if (key === undefined) return { outcome: 'failed', message: 'the browser holds no key; log in again' }
-      const item = await itemOf(await this.coreOf(branchRead), key, read.files, writes, request, now())
+      const core = await this.coreOf(branchRead)
+      const target = request?.target ?? null
+      const side = target === null ? null : sideOn(core, read.files, target, recording.held.certificate)
+      const item = await itemOf(core, key, read.files, writes, request, now(), side)
       // Signed outside the lock; held under it only if what is held is
       // still what the judgement was made on.
       const next = await hold(recording.store, guard, name, branchRead.tip.commit, item, expected)
@@ -252,9 +256,12 @@ export class BranchSource implements ProjectSource {
     }
   }
 
-  /** The name the work for this branch and this user is held under. */
+  /**
+   * The name the work for this branch and this user is held under: by the
+   * branch, so that a pull request and its branch share it.
+   */
   name(read: BranchRead): string {
-    return heldName(read.project, this.recording?.held.summary.reviewer ?? '')
+    return heldName(branchId(read.branch), this.recording?.held.summary.reviewer ?? '')
   }
 
   /** The last reading, when there was one. */

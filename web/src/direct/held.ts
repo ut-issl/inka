@@ -20,7 +20,9 @@
  */
 
 import type { DecisionRequest } from '../generated/DecisionRequest'
+import type { NodeData } from '../generated/NodeData'
 import type { Page } from '../generated/Page'
+import type { Side } from '../generated/Side'
 import type { Core } from '../model/core'
 import type { BrowserKey } from './key'
 import { HELD_PREFIX, IDENTITY_LOCK, type Store, stillLoggedIn } from './store'
@@ -38,6 +40,11 @@ export interface HeldItem {
   readonly target: string | null
   /** The view hash of `target` that was on screen. */
   readonly viewHash: string | null
+  /**
+   * The side `target` was on when it was decided on: the view hash does not
+   * cover it, and a node moved from one side to the other is judged anew.
+   */
+  readonly side: Side | null
   /** The decision's label, as the page names it: `accept`, `hold`, `raise`, … */
   readonly label: string
   /** By record file, the signed lines appended to it. */
@@ -103,6 +110,7 @@ export async function itemOf(
   writes: Map<string, Uint8Array>,
   request: DecisionRequest | undefined,
   made: string,
+  side: Side | null = null,
 ): Promise<HeldItem> {
   const appends: Record<string, string[]> = {}
   const files: Record<string, string> = {}
@@ -130,6 +138,7 @@ export async function itemOf(
     what: request === undefined ? 'start' : 'decision',
     target: request?.target ?? null,
     viewHash: request?.view_hash ?? null,
+    side,
     label: labelOf(request),
     appends,
     files,
@@ -138,7 +147,7 @@ export async function itemOf(
 }
 
 /**
- * The held judgements whose target's content changed on `tip`, the files of
+ * The held judgements whose target's content, or side, changed on `tip`, the files of
  * a commit the branch moved to: each item is checked on the tip with the
  * items before it put in, as it was decided on the branch with them. A
  * judgement whose target is gone is among them.
@@ -153,11 +162,26 @@ export function affectedOn(
   for (let index = 0; index < items.length; index += 1) {
     const item = items[index] as HeldItem
     if (item.target === null || item.viewHash === null) continue
-    const page = JSON.parse(core.page(withHeld(tip, items.slice(0, index)), undefined, certificate)) as Page
-    const node = page.kind === 'argument' ? page.nodes.find((candidate) => candidate.id === item.target) : undefined
-    if (node === undefined || node.view_hash !== item.viewHash) affected.push(item)
+    const node = nodeOn(core, withHeld(tip, items.slice(0, index)), item.target, certificate)
+    if (node === undefined || node.view_hash !== item.viewHash || node.side !== item.side) affected.push(item)
   }
   return affected
+}
+
+/** The node `target` of the page computed on `files`, when it is there. */
+function nodeOn(
+  core: Core,
+  files: Map<string, Uint8Array>,
+  target: string,
+  certificate: string,
+): NodeData | undefined {
+  const page = JSON.parse(core.page(files, undefined, certificate)) as Page
+  return page.kind === 'argument' ? page.nodes.find((candidate) => candidate.id === target) : undefined
+}
+
+/** The side `target` is on in the page computed on `files`; `null` when it is on neither or not there. */
+export function sideOn(core: Core, files: Map<string, Uint8Array>, target: string, certificate: string): Side | null {
+  return nodeOn(core, files, target, certificate)?.side ?? null
 }
 
 /**

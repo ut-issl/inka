@@ -19,7 +19,7 @@ import { computePage, decide, forgetProject, readFrom } from '../model/project'
 import { filesUnder, Repository } from '../test/githubRepository'
 import { BranchSource, type HeldState, LOGGED_OUT } from './branchSource'
 import { openedBy } from './github'
-import { type HeldItem, heldIn, heldName, withHeld } from './held'
+import { affectedOn, type HeldItem, heldIn, heldName, withHeld } from './held'
 import type { Held, Summary } from './identity'
 import { keptKey } from './key'
 import { generationOf, memoryStore, NAMES, type Store } from './store'
@@ -74,6 +74,23 @@ function iwata(): Held {
 function repositoryOf(name: string): Repository {
   const made = new Repository()
   made.commitFiles('main', filesUnder(join(repository, 'tests/fixtures', name)))
+  return made
+}
+
+/**
+ * `format-2` with a defeater no record registers, as the native fixture
+ * `format-2-new-defeater` is: a session that starts on it registers the
+ * defeater, so the start writes records.
+ */
+function repositoryWithNewDefeater(): Repository {
+  const files = filesUnder(join(repository, 'web/e2e/fixtures/format-2'))
+  const path = 'argument/review.inka'
+  const text = new TextDecoder().decode(files.get(path))
+  const more = `${text.replace('defeaters: doubt\n', 'defeaters: doubt, worry\n')}\nfiat worry {\n    \`\`\`\n    The ground may not last.\n    \`\`\`\n}\n`
+  if (more === text) throw new Error('the root of format-2 has one defeater')
+  files.set(path, new TextEncoder().encode(more))
+  const made = new Repository()
+  made.commitFiles('main', files)
   return made
 }
 
@@ -159,6 +176,7 @@ describe('a judgement held in the browser', () => {
     const decisions = work?.items.filter((item) => item.what === 'decision') ?? []
     expect(decisions).toHaveLength(1)
     expect(decisions[0]?.target).toBe(node.id)
+    expect(decisions[0]?.side).toBe(node.side)
     expect(github.filesOf('main').get('records/iwata.jsonl')).toBeUndefined()
   })
 
@@ -186,19 +204,35 @@ describe('a judgement held in the browser', () => {
   })
 
   test('names the browser as the front end it was made in, as the session start does', async () => {
-    // Arrange
-    const github = repositoryOf('review-loop')
+    // Arrange: a defeater no record registers, which the start of the session registers.
+    const github = repositoryWithNewDefeater()
     const { store } = await openAsIwata(github)
     const shown = await page()
 
-    // Act
-    await accept(shown, offered(shown))
+    // Act: a hold on the root, which the holds already on it allow.
+    const node = shown.nodes.find((candidate) => candidate.id === 'root') as NodeData
+    const outcome = await decide(
+      { approver: 'iwata', display_name: null, token: '', certificate: CERTIFICATE },
+      {
+        target: node.id,
+        view_hash: node.view_hash,
+        ...(node.side === null ? {} : { side: node.side }),
+        decision: { label: 'hold', comment: 'why' },
+      },
+      shown,
+    )
+    expect(outcome.outcome).toBe('recorded')
 
-    // Assert: every record held, the decision's and the start's, says "browser".
+    // Assert: the start of the session and the decision both held records,
+    // and every one of them says "browser".
     const work = await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))
-    const lines = (work?.items ?? []).flatMap((item) => Object.values(item.appends).flat())
-    expect(lines.length).toBeGreaterThan(0)
-    for (const line of lines) {
+    const linesOf = (what: 'start' | 'decision') =>
+      (work?.items ?? []).filter((item) => item.what === what).flatMap((item) => Object.values(item.appends).flat())
+    const started = linesOf('start')
+    const decided = linesOf('decision')
+    expect(started.length).toBeGreaterThan(0)
+    expect(decided.length).toBeGreaterThan(0)
+    for (const line of [...started, ...decided]) {
       expect((JSON.parse(line) as { frontend: string }).frontend).toBe('browser')
     }
   })
@@ -356,7 +390,7 @@ describe('a judgement held in the browser', () => {
     const store = memoryStore()
     await keepKeyOf(store, 3)
     const name = heldName('github.com/owner/repo/tree/main', 'iwata')
-    const intruder: HeldItem = { id: 'other-tab', made: '2026-12-16T00:00:00Z', what: 'decision', target: 'x', viewHash: null, label: 'accept', appends: {}, files: {}, basis: {} }
+    const intruder: HeldItem = { id: 'other-tab', made: '2026-12-16T00:00:00Z', what: 'decision', target: 'x', viewHash: null, side: null, label: 'accept', appends: {}, files: {}, basis: {} }
     let first = true
     const otherTabFirst: Locking = async (_name, act) => {
       if (first) {
@@ -417,11 +451,46 @@ describe('a judgement held in the browser', () => {
     const after = await page()
     expect((told.at(-1) as HeldState).affected.map((item) => item.target)).toEqual([node.id])
 
-    // Act: another judgement held.
-    await accept(after, offered(after, [node.id]))
+    const toldBefore = told.length
 
-    // Assert: the first one is still said to be affected.
-    expect((told.at(-1) as HeldState).affected.map((item) => item.target)).toEqual([node.id])
+    // Act: another judgement held.
+    const second = offered(after, [node.id])
+    const outcome = await accept(after, second)
+
+    // Assert: the second one is held and said so, and the first one is still said to be affected.
+    expect(outcome.outcome).toBe('recorded')
+    expect(told.length).toBeGreaterThan(toldBefore)
+    const last = told.at(-1) as HeldState
+    expect(last.work?.items.some((item) => item.what === 'decision' && item.target === second.id)).toBe(true)
+    expect(last.affected.map((item) => item.target)).toEqual([node.id])
+  })
+})
+
+describe('the held judgements a branch edit affects', () => {
+  /** A core whose every page has the node `x` with the view hash `h`, on `side`. */
+  const coreWith = (side: 'pro' | 'con' | null) =>
+    ({ page: () => JSON.stringify({ kind: 'argument', nodes: [{ id: 'x', view_hash: 'h', side }] }) }) as unknown as Core
+  const item: HeldItem = {
+    id: 'a',
+    made: '2026-12-16T00:00:00Z',
+    what: 'decision',
+    target: 'x',
+    viewHash: 'h',
+    side: 'pro',
+    label: 'accept',
+    appends: {},
+    files: {},
+    basis: {},
+  }
+
+  test('include one whose target moved to the other side, its content the same', () => {
+    expect(affectedOn(coreWith('con'), new Map(), [item], CERTIFICATE)).toEqual([item])
+    expect(affectedOn(coreWith(null), new Map(), [item], CERTIFICATE)).toEqual([item])
+  })
+
+  test('leave out one whose target is as it was, and one with no target', () => {
+    const targetless: HeldItem = { ...item, id: 'b', what: 'start', target: null, viewHash: null, side: null }
+    expect(affectedOn(coreWith('pro'), new Map(), [item, targetless], CERTIFICATE)).toEqual([])
   })
 })
 

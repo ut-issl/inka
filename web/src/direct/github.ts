@@ -189,6 +189,18 @@ export function projectId(branch: Branch): string {
   return `${repository}/tree/${encodeURIComponent(branch.branch)}${dir}`
 }
 
+/**
+ * What names the branch a reading is of, for the work held on it: the
+ * repository the branch is in, the branch and the directory of the project.
+ * A pull request and the branch it is from name the same, so that what is
+ * held through one URL is held through the other.
+ */
+export function branchId(branch: Branch): string {
+  const repository = `github.com/${(branch.headRepo ?? `${branch.owner}/${branch.repo}`).toLowerCase()}`
+  const dir = branch.dir === '' ? '' : `/${branch.dir}`
+  return `${repository}/tree/${encodeURIComponent(branch.branch)}${dir}`
+}
+
 /** The mode of a symbolic link in a git tree. */
 export const LINK = '120000'
 

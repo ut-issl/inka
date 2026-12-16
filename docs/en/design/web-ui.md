@@ -543,12 +543,13 @@ with GitHub.
   The holds that register defeaters when a session starts are held with them.
   - The core decides as under `inka serve`, on the branch with what is held put in; the records it drafts are
     signed with the browser's key, and kept in the browser's storage, per branch, project directory and
-    reviewer, until they are sent. Nothing is written to GitHub before.
+    reviewer, until they are sent: a pull request and the branch it is from share what is held. Nothing is
+    written to GitHub before.
   - Undoing a held judgement undoes the ones held after it too, which may rest on it: a judgement of a defeater
     a raise wrote.
   - A page computed before another tab of the same browser held work decides nothing: it is read again.
-  - When the branch moved since the work was held, the page names the held judgements whose target's content is
-    not what was judged, and those whose files — a stored view, an argument file a raise wrote — the branch
+  - When the branch moved since the work was held, the page names the held judgements whose target's content,
+    or side, is not what was judged, and those whose files — a stored view, an argument file a raise wrote — the branch
     changed meanwhile.
   - Logging out with work held asks first, since it deletes it.
 - **Sending is a commit.** Sending makes one commit of what is held, with the user's own token: onto the

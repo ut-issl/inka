@@ -346,7 +346,9 @@ export class LoginChanged extends Error {
  * judgement after the user was asked: the count is taken again under the
  * lock every write of held work takes, just before clearing, and if more is
  * held than was agreed to nothing is cleared (`moreHeld`). The question is
- * not asked under the lock, which would stop the other tabs' writes.
+ * not asked under the lock, which would stop the other tabs' writes. The
+ * count is taken before the key is stopped, so that a key is not stopped
+ * for a logout that does not happen.
  *
  * `shown` is the generation of the login the page showed when the user
  * asked: when the login is another by then (a login or logout in another
@@ -366,62 +368,64 @@ export async function logOut(
   announce: () => void = tellOtherTabs,
   shown?: number,
 ): Promise<LogOutResult> {
-  const result: LogOutResult = {}
-  const failed = (error: unknown) => {
-    result.stopFailure = error instanceof Error ? error.message : String(error)
-  }
-  // The token, and whose it is, first: renewing it takes the lock this
-  // holds below, and asking GitHub is not done under it.
+  // The access token, and whose it is, are got before the lock is taken:
+  // getting the token can renew the tokens, which takes the same lock, and
+  // GitHub is not asked under it.
   let token: string | undefined
   let account: string | undefined
+  let tokenFailure: string | undefined
   if (stop && current !== undefined) {
     try {
       token = await tokens.access()
       account = await accountOf(token, fetcher)
     } catch (error) {
       token = undefined
-      failed(error)
+      tokenFailure = error instanceof Error ? error.message : String(error)
     }
   }
+  const result: LogOutResult = {}
   const cleared = await locking(IDENTITY_LOCK, async () => {
     if (shown !== undefined && (await generationOf(store)) !== shown) throw new LoginChanged()
-    // More held than the user agreed to delete: nothing is stopped or cleared.
     if (confirmed !== null) {
       const held = await heldEverywhere(store)
       if (held > confirmed) {
+        // Nothing is done, the key is not stopped either: the user is asked again.
         result.moreHeld = held
         return false
       }
     }
-    const key = token === undefined ? undefined : await keptKey(store)
-    // Only the account the key was certified for may stop it: the tokens may
-    // be of another login that has not replaced the key yet. The issuer would
-    // refuse; the stop is not asked for, and the user is told before anything
-    // is taken for stopped.
-    const owner = await store.get<string>(NAMES.keyAccount)
-    if (token !== undefined && key !== undefined && owner !== account) {
-      failed(
-        new Error(
+    if (stop && current !== undefined) {
+      // The key the browser holds now, which no other tab can replace while
+      // this holds the lock: the one cleared below.
+      const key = await keptKey(store)
+      // Only the account the key was certified for may stop it: the tokens
+      // may be of another login that has not replaced the key yet. The
+      // issuer would refuse; the stop is not asked for, and the user is told.
+      const owner = await store.get<string>(NAMES.keyAccount)
+      if (token === undefined) {
+        result.stopFailure = tokenFailure ?? 'no access token'
+      } else if (key !== undefined && owner !== account) {
+        result.stopFailure =
           `the login is of ${account ?? 'an unknown account'}, not of ${owner ?? 'the account'} the key was certified for; ` +
-            'log in as that account, or stop the key with inka auth --stop',
-        ),
-      )
-    } else if (token !== undefined && key === undefined) {
-      failed(new Error('the browser held no key to stop any more (another tab logged out meanwhile); the issuer was not asked'))
-    } else if (token !== undefined && key !== undefined) {
-      try {
-        const fingerprint = await fingerprintOf(key.publicKey)
-        const answer = await post<{ row?: { key_fingerprint?: unknown } }>(
-          config.issuer,
-          '/stop',
-          { login: login(token), key_fingerprint: fingerprint },
-          fetcher,
-        )
-        if (answer.row?.key_fingerprint !== fingerprint) {
-          failed(new Error(`the issuer did not say it stopped this browser's key ${fingerprint}`))
+          'log in as that account, or stop the key with inka auth --stop'
+      } else if (key === undefined) {
+        result.stopFailure =
+          'the browser held no key to stop any more (another tab logged out meanwhile); the issuer was not asked'
+      } else {
+        try {
+          const fingerprint = await fingerprintOf(key.publicKey)
+          const answer = await post<{ row?: { key_fingerprint?: unknown } }>(
+            config.issuer,
+            '/stop',
+            { login: login(token), key_fingerprint: fingerprint },
+            fetcher,
+          )
+          if (answer.row?.key_fingerprint !== fingerprint) {
+            result.stopFailure = `the issuer did not say it stopped this browser's key ${fingerprint}`
+          }
+        } catch (error) {
+          result.stopFailure = error instanceof Error ? error.message : String(error)
         }
-      } catch (error) {
-        failed(error)
       }
     }
     await store.clearTo({ [NAMES.generation]: (await generationOf(store)) + 1 })

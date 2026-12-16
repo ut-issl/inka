@@ -294,6 +294,7 @@ test('what is held is listed with a way to undo each, and the ones the branch ch
     what: 'decision' as const,
     target,
     viewHash: 'sha256:x',
+    side: null,
     label: 'accept',
     appends: {},
     files: {},
@@ -322,7 +323,7 @@ test('logging out asks first about work held for another branch, which this page
   // Work held on another branch, from another page or tab.
   await store.put('held:github.com/owner/repo/tree/feature:iwata', {
     base: 'tip',
-    items: [{ id: 'a', made: '2026-12-16T00:00:00Z', what: 'decision', target: 'fiat:one', viewHash: null, label: 'accept', appends: {}, files: {}, basis: {} }],
+    items: [{ id: 'a', made: '2026-12-16T00:00:00Z', what: 'decision', target: 'fiat:one', viewHash: null, side: null, label: 'accept', appends: {}, files: {}, basis: {} }],
   })
   const asked: string[] = []
   const confirm = window.confirm

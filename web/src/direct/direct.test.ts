@@ -545,6 +545,30 @@ describe('logging out', () => {
     expect(await store.get('held:o/r/main/iwata')).toBeUndefined()
   })
 
+  test('does not stop the key when more is held than the user agreed to delete', async () => {
+    // Arrange: a device that is not the user's, and a judgement held since the user was asked.
+    const store = memoryStore()
+    await store.put(NAMES.tokens, {
+      access: 'ghu_1',
+      accessExpiresAt: Date.now() + 3_600_000,
+      refresh: 'ghr_1',
+      refreshExpiresAt: Date.now() + 3_600_000,
+    })
+    await store.put('held:o/r/main/iwata', { base: 'c1', items: [{ id: 'a' }] })
+    const { fetcher, asked } = issuer({ '/stop': () => [200, { row: {} }] })
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    const held = { certificate: CERTIFICATE, summary: JSON.parse(core.certificateSummary(CERTIFICATE)) as Summary }
+
+    // Act
+    const result = await logOut(CONFIG, store, tokens, true, held, 0, fetcher, noLock, () => undefined)
+
+    // Assert: the user is asked again, and the key is not stopped yet.
+    expect(result.moreHeld).toBe(1)
+    expect(result.stopFailure).toBeUndefined()
+    expect(asked.filter((request) => request.path === '/stop')).toEqual([])
+    expect(await store.get(NAMES.tokens)).toBeDefined()
+  })
+
   test("on a device that is not the user's, stops the key first", async () => {
     const store = memoryStore()
     await keepKeyOf(store, 3, 'github:1001')
