@@ -52,6 +52,8 @@ export interface HeldItem {
   readonly files: Record<string, string>
   /** By path of `files`, the digest of what the file held when decided on; `null` when it was not there. */
   readonly basis: Record<string, string | null>
+  /** The commit the branch was at when the item was decided on. */
+  readonly base?: string
 }
 
 /** The work held for one project and one approver. */
@@ -85,17 +87,32 @@ const decoder = new TextDecoder()
 /** `files` with the held `items` put in, in the order they were held. */
 export function withHeld(files: Map<string, Uint8Array>, items: readonly HeldItem[]): Map<string, Uint8Array> {
   const merged = new Map(files)
-  for (const item of items) {
-    for (const [path, lines] of Object.entries(item.appends)) {
-      const before = decoder.decode(merged.get(path) ?? new Uint8Array())
-      const separated = before === '' || before.endsWith('\n') ? before : `${before}\n`
-      // A Uint8Array of this realm, which the core checks the files against.
-      merged.set(path, new Uint8Array(encoder.encode(separated + lines.map((line) => `${line}\n`).join(''))))
-    }
-    for (const [path, content] of Object.entries(item.files)) merged.set(path, fromBase64(content))
-  }
+  for (const item of items) putIn(merged, item)
   return merged
 }
+
+/** Puts the held `item` into `merged`, which is changed. */
+function putIn(merged: Map<string, Uint8Array>, item: HeldItem): void {
+  for (const [path, lines] of Object.entries(item.appends)) {
+    const before = decoder.decode(merged.get(path) ?? new Uint8Array())
+    const separated = before === '' || before.endsWith('\n') ? before : `${before}\n`
+    // A Uint8Array of this realm, which the core checks the files against.
+    merged.set(path, new Uint8Array(encoder.encode(separated + lines.map((line) => `${line}\n`).join(''))))
+  }
+  for (const [path, content] of Object.entries(item.files)) merged.set(path, fromBase64(content))
+}
+
+/** What the browser names itself in the records made in it. */
+export const BROWSER = 'browser'
+
+/**
+ * Why nothing is held: the core the project names drafted a record that
+ * does not name the browser as where it was made. A core older than
+ * recording from the browser ignores that it is told so, and its records
+ * would say they were made under `inka serve`.
+ */
+export const CORE_CANNOT_RECORD =
+  "this project's version of inka cannot record from the browser: its records would not say they were made in it"
 
 /** What a decision named and on what, for the list of what is held. */
 export function labelOf(request: DecisionRequest | undefined): string {
@@ -128,6 +145,10 @@ export async function itemOf(
       const after = decoder.decode(content)
       if (!after.startsWith(before)) throw new Error(`the decision rewrote \`${path}\``)
       const drafted = after.slice(before.length).split('\n').filter((line) => line !== '')
+      // Checked before anything is signed: a record is signed as it says it was made.
+      for (const line of drafted) {
+        if ((JSON.parse(line) as { frontend?: unknown }).frontend !== BROWSER) throw new Error(CORE_CANNOT_RECORD)
+      }
       const signed: string[] = []
       for (const line of drafted) {
         signed.push(core.recordWithSignature(line, await key.sign(core.recordToSign(line))))
@@ -166,11 +187,15 @@ export function affectedOn(
   certificate: string,
 ): HeldItem[] {
   const affected: HeldItem[] = []
-  for (let index = 0; index < items.length; index += 1) {
-    const item = items[index] as HeldItem
-    if (item.target === null || item.viewHash === null) continue
-    const node = nodeOn(core, withHeld(tip, items.slice(0, index)), item.target, certificate)
-    if (node === undefined || node.view_hash !== item.viewHash || node.side !== item.side) affected.push(item)
+  // One copy of the tip, which is left as it is, with each item put in once
+  // it has been checked: the next is checked on what it was decided on.
+  const merged = new Map(tip)
+  for (const item of items) {
+    if (item.target !== null && item.viewHash !== null) {
+      const node = nodeOn(core, merged, item.target, certificate)
+      if (node === undefined || node.view_hash !== item.viewHash || node.side !== item.side) affected.push(item)
+    }
+    putIn(merged, item)
   }
   return affected
 }
@@ -199,7 +224,7 @@ export function sideOn(core: Core, files: Map<string, Uint8Array>, target: strin
  */
 export async function overwriting(tip: Map<string, Uint8Array>, items: readonly HeldItem[]): Promise<HeldItem[]> {
   const found: HeldItem[] = []
-  let merged = new Map(tip)
+  const merged = new Map(tip)
   for (const item of items) {
     for (const [path, was] of Object.entries(item.basis)) {
       const now = merged.get(path)
@@ -210,7 +235,7 @@ export async function overwriting(tip: Map<string, Uint8Array>, items: readonly 
         break
       }
     }
-    merged = withHeld(merged, [item])
+    putIn(merged, item)
   }
   return found
 }

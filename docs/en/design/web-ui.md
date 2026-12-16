@@ -525,9 +525,16 @@ with GitHub.
     a raise wrote. What a session registered as it started is held as an item too, and can be undone: the
     session then starts again at the next reading, and registers again what is missing.
   - A page computed before another tab of the same browser held work decides nothing: it is read again.
-  - When the branch moved since the work was held, the page names the held judgements whose target's content,
-    or side, is not what was judged, and those whose files — a stored view, an argument file a raise wrote — the branch
-    changed meanwhile.
+  - When the branch is at another commit than one a held item was decided on, the page names the held
+    judgements whose target's content, or side, is not what was judged, and those whose files — a stored view,
+    an argument file a raise wrote — the branch changed meanwhile. Each item keeps the commit it was decided on:
+    a branch that is back where the first was decided is still checked for the later ones.
+  - A record is signed and held only when the core that drafted it names the browser as where it was made. A
+    project that names a version of inka from before recording in the browser is read, and a judgement on it is
+    refused with that reason: its records would say they were made under `inka serve`.
+  - A pull request whose branch GitHub names no repository for (a fork that was deleted) is read, and nothing is
+    recorded on it: there is no branch to hold the work under, and it is not held under the repository the pull
+    request is made to, where a branch of the same name may be.
   - Logging out with work held asks first, since it deletes it. What holds of the work held, whatever the tabs
     of the browser do, is under [The work held in the browser](#the-work-held-in-the-browser).
 - **Sending is a commit.** Sending makes one commit of what is held, with the user's own token: onto the
@@ -651,7 +658,13 @@ What is not prevented:
 ### The work held in the browser
 
 What the application opened directly holds of work not sent, under the premises of
-[The login in the browser](#the-login-in-the-browser).
+[The login in the browser](#the-login-in-the-browser), and this one:
+
+- **P6. Every page that can clear the store counts what it clears.** The login, the work held and sending are
+  served together for the first time, so no page was ever served that clears the store without counting the work
+  held (H4). A later change to what the store holds must keep that true of the pages served before it: it raises
+  the version of the IndexedDB database, whose upgrade closes the older pages' connections, so that they can no
+  longer open the store. That is a rule for that change; nothing enforces it now.
 
 What holds:
 

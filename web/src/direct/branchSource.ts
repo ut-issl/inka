@@ -111,10 +111,17 @@ export class BranchSource implements ProjectSource {
   async read(signal?: AbortSignal): Promise<BranchRead> {
     const branchRead = await this.readBranch(signal)
     if (this.recording === null) return branchRead
+    // A branch nothing names holds no work: the page is the branch alone.
+    if (branchRead.branch.headUnknown === true) {
+      if (signal?.aborted !== true && branchRead === this.last) this.told({ work: undefined, affected: [] })
+      return branchRead
+    }
     const work = await heldIn(this.recording.session.store, this.name(branchRead))
     const items = work?.items ?? []
     let affected: HeldItem[] = []
-    if (work !== undefined && work.base !== branchRead.tip.commit) {
+    // Checked whenever an item was decided on another commit than the tip,
+    // each by its own: the branch may be back where the first was decided.
+    if (items.some((item) => item.base !== branchRead.tip.commit)) {
       const core = await this.coreOf(branchRead)
       const changed = affectedOn(core, branchRead.files, items, this.recording.held.certificate)
       const overwritten = await overwriting(branchRead.files, items)
@@ -202,6 +209,7 @@ export class BranchSource implements ProjectSource {
     if (this.recording === null) return { outcome: 'failed', message: 'log in to record' }
     const recording = this.recording
     const branchRead = 'branchRead' in read ? (read as HeldRead).branchRead : (read as BranchRead)
+    if (branchRead.branch.headUnknown === true) return { outcome: 'failed', message: HEAD_UNKNOWN }
     const name = this.name(branchRead)
     const expected = itemsOf(read).map((item) => item.id)
     // Never throws: what the browser's storage refused is a failed outcome,
@@ -218,7 +226,7 @@ export class BranchSource implements ProjectSource {
       const core = await this.coreOf(branchRead)
       const target = request?.target ?? null
       const side = target === null ? null : sideOn(core, read.files, target, recording.held.certificate)
-      const item = await itemOf(core, key, read.files, writes, request, now(), side)
+      const item = { ...(await itemOf(core, key, read.files, writes, request, now(), side)), base: branchRead.tip.commit }
       // Held, in one write, only if the login is still the one shown and
       // what is held is still what the judgement was made on.
       const next = await hold(recording.session, name, branchRead.tip.commit, item, expected)
@@ -247,6 +255,7 @@ export class BranchSource implements ProjectSource {
   async undo(id: string): Promise<string | null> {
     if (this.recording === null) return 'nothing was undone: log in to record'
     if (this.last === null) return 'nothing was undone: the branch has not been read yet'
+    if (this.last.branch.headUnknown === true) return `nothing was undone: ${HEAD_UNKNOWN}`
     try {
       const next = await undo(this.recording.session, this.name(this.last), id)
       // What the start of the session placed may be among what was undone:
@@ -279,6 +288,13 @@ export class BranchSource implements ProjectSource {
     return this.last
   }
 }
+
+/**
+ * Why nothing is recorded on a pull request whose branch GitHub names no
+ * repository for: there is no branch to hold the work under, or to send it to.
+ */
+export const HEAD_UNKNOWN =
+  'the repository this pull request is from is not there any more: it can be read here, and nothing can be recorded on it'
 
 /** Why nothing was undone: the login changed in another tab meanwhile. */
 export const LOGIN_CHANGED_UNDO = 'the login changed in another tab: nothing was undone; reload the page'

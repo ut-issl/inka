@@ -22,9 +22,9 @@ import type { Snapshot } from '../generated/Snapshot'
 import { type Core, provideCore } from '../model/core'
 import { computePage, decide, forgetProject, readFrom } from '../model/project'
 import { filesUnder, Repository } from '../test/githubRepository'
-import { BranchSource, type HeldState, LOGIN_CHANGED, LOGIN_CHANGED_UNDO } from './branchSource'
+import { BranchSource, HEAD_UNKNOWN, type HeldState, LOGIN_CHANGED, LOGIN_CHANGED_UNDO } from './branchSource'
 import { openedBy } from './github'
-import { affectedOn, type HeldItem, heldIn, heldName, withHeld } from './held'
+import { affectedOn, CORE_CANNOT_RECORD, countHeld, type HeldItem, heldIn, heldName, withHeld } from './held'
 import { accountOfSummary, type Held, type Summary } from './identity'
 import type { KeptKey } from './key'
 import { type Keeping, type Login, type MemoryStore, memoryStore, SessionAt, type Store } from './store'
@@ -145,16 +145,18 @@ async function openAsIwata(
   github: Repository,
   store: Store = memoryStore(),
   through: Store = store,
+  path = '/owner/repo/tree/main',
+  ofVersion: Core = core,
 ): Promise<Opened> {
   if ((await store.session()).login === null) await logIn(store, 'github:1001', 3)
   const told: HeldState[] = []
   let changes = 0
   const source = new BranchSource(
-    openedBy('/owner/repo/tree/main') as never,
+    openedBy(path) as never,
     () => Promise.resolve(core),
     github.request,
     () => {},
-    () => Promise.resolve(core),
+    () => Promise.resolve(ofVersion),
     {
       held: iwata(),
       session: new SessionAt(through, (await store.session()).generation),
@@ -527,6 +529,84 @@ describe('a judgement held in the browser', () => {
     expect(kept.outcome).toBe('recorded')
   })
 
+  test('names a judgement made on a later commit when the branch is back at the commit of the first', async () => {
+    // Arrange: one judgement held at commit A; the branch moves to B, where another node is edited and
+    // judged as edited; then the branch is back at A.
+    const github = repositoryOf('review-loop')
+    const { told } = await openAsIwata(github)
+    const atA = github.refs.get('main') as string
+    const shown = await page()
+    const first = offered(shown)
+    await accept(shown, first)
+    const files = github.filesOf('main')
+    const second = offered(await page(), [first.id])
+    const path = `argument/${second.file.split('/').at(-1) as string}`
+    const text = new TextDecoder().decode(files.get(path))
+    const edited = text.replace(second.local.description ?? '', `${second.local.description ?? ''} Edited at B.`)
+    expect(edited).not.toBe(text)
+    files.set(path, new TextEncoder().encode(edited))
+    github.commitFiles('main', files, 'B')
+    const atB = await page()
+    const secondAtB = atB.nodes.find((candidate) => candidate.id === second.id) as NodeData
+    expect((await accept(atB, secondAtB)).outcome).toBe('recorded')
+
+    // Act
+    github.refs.set('main', atA)
+    await page()
+
+    // Assert: the judgement made at B is on content the branch no longer has.
+    expect((told.at(-1) as HeldState).affected.map((item) => item.target)).toEqual([second.id])
+  })
+
+  test('nothing is recorded on a pull request whose repository GitHub no longer names, and no work is put in', async () => {
+    // Arrange: work held for `main` of the repository; a pull request of the same head name, its repository gone.
+    const github = repositoryOf('review-loop')
+    github.pulls.push({ number: 7, head: 'main', base: 'main', title: 'from a fork', state: 'open', headGone: true })
+    const store = memoryStore()
+    const generation = await logIn(store, 'github:1001', 3)
+    const other: HeldItem = { id: 'for-main', made: '2026-12-16T00:00:00Z', what: 'decision', target: null, viewHash: null, side: null, label: 'accept', appends: {}, files: {}, basis: {} }
+    await store.keep(generation, iwataName(), () => ({ base: 'tip', items: [other] }))
+    const before = await store.kept()
+    const { source, told } = await openAsIwata(github, store, store, '/owner/repo/pull/7')
+    const shown = await page()
+
+    // Act
+    const outcome = await accept(shown, offered(shown))
+    const undone = await source.undo('for-main')
+
+    // Assert: read, with nothing of `main`'s put in; nothing held, nothing undone.
+    expect(outcome).toEqual({ outcome: 'failed', message: HEAD_UNKNOWN })
+    expect(undone).toContain(HEAD_UNKNOWN)
+    expect(told.at(-1)).toEqual({ work: undefined, affected: [] })
+    expect(await store.kept()).toEqual(before)
+    expect(countHeld(await store.kept())).toBe(1)
+  })
+
+  test('a core that does not name the browser in what it drafts holds nothing, and nothing is signed', async () => {
+    // Arrange: the core the project names is one from before recording in the browser: it takes no front end.
+    const older = new Proxy(core, {
+      get: (target, name) =>
+        name === 'decide' || name === 'start'
+          ? (...given: unknown[]) =>
+              (target[name as 'decide'] as (...of: unknown[]) => unknown)(...given.slice(0, -1))
+          : name === 'recordToSign'
+            ? () => {
+                throw new Error('a record was to be signed')
+              }
+            : target[name as keyof Core],
+    })
+    const github = repositoryOf('review-loop')
+    const { store } = await openAsIwata(github, memoryStore(), undefined, undefined, older)
+    const shown = await page()
+
+    // Act
+    const outcome = await accept(shown, offered(shown))
+
+    // Assert
+    expect(outcome).toEqual({ outcome: 'failed', message: CORE_CANNOT_RECORD })
+    expect(countHeld(await store.kept())).toBe(0)
+  })
+
   test('keeps the judgements already affected by a branch edit said, when another one is held', async () => {
     // Arrange: a judgement held, its node edited on the branch, the page read again.
     const github = repositoryOf('review-loop')
@@ -577,6 +657,21 @@ describe('the held judgements a branch edit affects', () => {
   test('include one whose target moved to the other side, its content the same', () => {
     expect(affectedOn(coreWith('con'), new Map(), [item], CERTIFICATE)).toEqual([item])
     expect(affectedOn(coreWith(null), new Map(), [item], CERTIFICATE)).toEqual([item])
+  })
+
+  test('check each on the tip with those before it put in, those without a target too, and leave the tip as it is', () => {
+    // A core whose node `x` reads `h2` once the file `marker` is there.
+    const reading = {
+      page: (files: Map<string, Uint8Array>) =>
+        JSON.stringify({ kind: 'argument', nodes: [{ id: 'x', view_hash: files.has('marker') ? 'h2' : 'h', side: 'pro' }] }),
+    } as unknown as Core
+    const marker: HeldItem = { ...item, id: 'm', what: 'start', target: null, viewHash: null, side: null, files: { marker: 'AA==' } }
+    const onMarker: HeldItem = { ...item, id: 'b', viewHash: 'h2' }
+    const tip = new Map<string, Uint8Array>([['other', new Uint8Array([1])]])
+    // Decided after the marker was held: as judged. Before it: not what was judged.
+    expect(affectedOn(reading, tip, [marker, onMarker], CERTIFICATE)).toEqual([])
+    expect(affectedOn(reading, tip, [onMarker, marker], CERTIFICATE)).toEqual([onMarker])
+    expect([...tip.keys()]).toEqual(['other'])
   })
 
   test('leave out one whose target is as it was, and one with no target', () => {

@@ -28,6 +28,8 @@ interface Pull {
   base: string
   title: string
   state: 'open' | 'closed'
+  /** The repository the head branch was in is gone: GitHub names none. */
+  headGone?: boolean
 }
 
 /** One request, as the repository was asked it. */
@@ -242,7 +244,7 @@ export class Repository {
       head: {
         sha: this.refs.get(pull.head),
         ref: pull.head,
-        repo: { full_name: `${this.owner}/${this.repo}` },
+        repo: pull.headGone === true ? null : { full_name: `${this.owner}/${this.repo}` },
       },
       base: { ref: pull.base },
     }

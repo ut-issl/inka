@@ -80,6 +80,12 @@ export interface Branch {
   pull?: number
   /** For a pull request from a fork, the repository its branch is in. */
   headRepo?: string
+  /**
+   * For a pull request, that GitHub does not say which repository its branch
+   * is in (a fork that was deleted): the branch is then named by nothing
+   * work could be held under.
+   */
+  headUnknown?: true
 }
 
 /** One entry of the tree of a commit. */
@@ -224,6 +230,7 @@ async function locate(opened: Opened, api: Api): Promise<{ commit: string; branc
         dir: '',
         pull: opened.number,
         ...(fromFork ? { headRepo } : {}),
+        ...(headRepo === undefined ? { headUnknown: true as const } : {}),
       },
     }
   }
