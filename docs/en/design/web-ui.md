@@ -520,6 +520,20 @@ with GitHub.
 - **One open pull request per reviewer.** Of the pull requests made by sending from `main`, at most one per
   reviewer is open; a later sending adds a commit to it. Records are appended to one file per reviewer, so two
   such pull requests would always conflict.
+- **What the code served there could do (a known risk).** The origin `app.inka-project.org` holds the user's
+  GitHub tokens of the review app and can have the browser's key sign. Code served from it — by a deploy of a
+  changed bundle, or with the static token — could read those tokens and sign as the user: it could do on GitHub
+  whatever the review app's permissions (contents and pull requests, read and write) allow on the repositories
+  where the app is installed and the user has access, not only the one the page shows, and record judgements in
+  the user's name. What limits it: the Content-Security-Policy lets the page run only its own scripts and talk only
+  to its origin, GitHub's API and the issuer; the application is deployed only by hand, from `main`, in the
+  environment `site`, whose deploys its required reviewers approve; and it is deployed with a token of its own,
+  without the D1 permission (`issuer.md`, Who can change the issuer). Deploying a good bundle again ends the
+  exposure from then on, but revokes no token and undoes nothing done with them. If a bundle that was not
+  reviewed was served: deploy a good bundle again; revoke the review app's user tokens (GitHub lets the app's
+  owners revoke them, and each user can revoke the app's authorization in their settings); and stop the keys of
+  the browsers that may have been reached, so that no certificate is given to them again (`issuer.md`, Stopping a
+  key).
 - **Provided by the inka project.** The inka project provides one set of the application, the login function
   and the GitHub App, and a project uses that set. Running a set of one's own is not offered: the login
   function is the issuer of certificates, and eval trusts only the issuer keys that ship with inka, so the
