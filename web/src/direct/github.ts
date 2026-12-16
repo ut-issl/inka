@@ -60,7 +60,26 @@ export function openedBy(pathname: string): Opened | null {
  * is logged in. A read is a GET of `url`; a write gives `init`, its method
  * and its JSON body.
  */
-export type Requesting = (url: string, init?: RequestInit) => Promise<Response>
+export type Requesting = ((url: string, init?: RequestInit) => Promise<Response>) & {
+  /**
+   * Binds the requests to the token of the login as it is now, when someone
+   * is logged in: what runs under the lock of the login, where renewing a
+   * token, which takes that lock to keep the new one, would wait forever.
+   */
+  readonly bind?: Binding
+}
+
+/** Requests made with one token, which nothing renews, and that token. */
+export interface Bound {
+  readonly request: Requesting
+  readonly token: string
+}
+
+/**
+ * Binds requests to the login's token now: renewed first when it is near its
+ * end, or when it is `refused`, a token GitHub just refused.
+ */
+export type Binding = (refused?: string) => Promise<Bound>
 
 /** A request of GitHub's API without a token: what a visitor can read, a public repository. */
 export const anonymous: Requesting = (url, init) => fetch(url, { ...init, headers: HEADERS })

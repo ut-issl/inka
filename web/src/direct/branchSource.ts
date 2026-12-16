@@ -33,9 +33,11 @@ import type { Session } from '../generated/Session'
 import { type Core, coreOfVersion } from '../model/core'
 import type { ProjectRead, ProjectSource } from '../model/project'
 import { type BranchRead, branchId, checkHistory, type Opened, readBranch, type Requesting } from './github'
-import { openReviewPull, send, type Sent } from './send'
+import { LOCKED_WITHIN_MS, openReviewPull, send, type Sent } from './send'
 import {
   affectedOn,
+  asLoginOf,
+  type HeldGuard,
   type HeldItem,
   forgetSent,
   heldIn,
@@ -102,6 +104,8 @@ export class BranchSource implements ProjectSource {
   private unforgotten: { name: string; ids: readonly string[] } | null = null
   /** The held judgements the last reading found affected. */
   private affected: HeldItem[] = []
+  /** The login of the last sending whose pull request could not be opened. */
+  private sentAs: HeldGuard | null = null
 
   constructor(
     private readonly opened: Opened,
@@ -120,6 +124,9 @@ export class BranchSource implements ProjectSource {
   /** How often a sending renews its mark while it runs, in milliseconds: replaced in tests. */
   renewEvery: number = SENDING_FOR / 4
 
+  /** How long a request to GitHub under the lock of the login may take, in milliseconds: replaced in tests. */
+  lockedWithin: number = LOCKED_WITHIN_MS
+
   /** This source's name on the sendings it marks: another tab's sending is another source's. */
   private readonly identity = crypto.randomUUID()
 
@@ -134,7 +141,7 @@ export class BranchSource implements ProjectSource {
       const { name, ids } = this.unforgotten
       try {
         const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
-        await forgetSent(this.recording.store, guard, name, ids)
+        await forgetSent(this.recording.store, guard, name, ids, this.identity)
         this.unforgotten = null
       } catch {
         // Still not: they stay listed, and a sending does not publish them twice.
@@ -297,15 +304,24 @@ export class BranchSource implements ProjectSource {
     }, this.renewEvery)
     let sent: Sent
     try {
-      sent = await send(this.last, work, recording.held.summary.reviewer, this.request, (update) =>
-        publishingHeld(recording.store, guard, name, sentIds, update),
-      )
+      const login = guard
+      sent = await send(this.last, work, recording.held.summary.reviewer, this.request, {
+        publishing: (update) => publishingHeld(recording.store, login, name, sentIds, update),
+        // The pull request is opened as the login the sending began under.
+        asLogin: (act) => asLoginOf(recording.store, login, act),
+        within: this.lockedWithin,
+      })
     } finally {
       clearInterval(renewing)
     }
+    if (sent.outcome === 'unopened') this.sentAs = guard
+    if (sent.outcome === 'failed' && sent.uncertain === true) {
+      // The work may be on GitHub: the mark is left to run out, not ended now.
+      return sent
+    }
     if (sent.outcome !== 'sent' && sent.outcome !== 'unopened') {
       // Nothing was committed: the work can be undone again.
-      await unmarkSending(recording.store, guard, name).catch(() => undefined)
+      await unmarkSending(recording.store, guard, name, this.identity).catch(() => undefined)
       return sent
     }
     // On GitHub now: forgotten, or, when the browser cannot forget them,
@@ -313,7 +329,7 @@ export class BranchSource implements ProjectSource {
     // added again), and forgotten at the next reading.
     const ids = work.items.map((item) => item.id)
     try {
-      await forgetSent(recording.store, guard, name, ids)
+      await forgetSent(recording.store, guard, name, ids, this.identity)
       this.told({ work: await heldIn(recording.store, name), affected: [] })
     } catch (error) {
       if (!(error instanceof LoggedOut)) {
@@ -330,7 +346,12 @@ export class BranchSource implements ProjectSource {
   /** Opens the pull request a sending could not open, its commit already on the reviewer's branch. */
   async openPull(unopened: Extract<Sent, { outcome: 'unopened' }>): Promise<Sent> {
     if (this.recording === null || this.last === null) return { outcome: 'failed', message: 'log in to send' }
-    return openReviewPull(this.last, unopened, this.recording.held.summary.reviewer, this.request)
+    const recording = this.recording
+    // As the login the sending began under: none, when it has ended since.
+    const login = this.sentAs ?? { generation: await generationOf(recording.store), locking: recording.locking }
+    return openReviewPull(this.last, unopened, recording.held.summary.reviewer, this.request, (act) =>
+      asLoginOf(recording.store, login, act),
+    )
   }
 
   /**

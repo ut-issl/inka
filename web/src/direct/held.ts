@@ -382,14 +382,26 @@ export function publishingHeld<T>(
   })
 }
 
-/** Ends the mark of a sending on what is held for `name`: the items can be undone again. */
-export function unmarkSending(store: Store, guard: HeldGuard, name: string): Promise<void> {
+/**
+ * Ends `by`'s mark of a sending on what is held for `name`: the items can be
+ * undone again. A mark another sending took since `by`'s ran out stays: its
+ * items are still being sent.
+ */
+export function unmarkSending(store: Store, guard: HeldGuard, name: string, by: string): Promise<void> {
   return guarded(store, guard, async () => {
     const work = await heldIn(store, name)
-    if (work?.sending === undefined) return
+    if (work?.sending === undefined || work.sending.by !== by) return
     const { sending: _ended, ...rest } = work
     await store.put(name, rest)
   })
+}
+
+/**
+ * Runs `act` under the lock of the login, if the login is still `guard`'s:
+ * `LoggedOut`, running nothing, when it has ended.
+ */
+export function asLoginOf<T>(store: Store, guard: HeldGuard, act: () => Promise<T>): Promise<T> {
+  return guarded(store, guard, act)
 }
 
 /**
@@ -411,18 +423,29 @@ export function forget(store: Store, guard: HeldGuard, name: string): Promise<vo
 }
 
 /**
- * Forgets the items `ids` held for `name`, once they are sent: what another
- * tab held while they were being sent stays held.
+ * Forgets the items `ids` held for `name`, once `by`'s sending sent them:
+ * what another tab held while they were being sent stays held, and so does
+ * the mark of another sending that took the rest since `by`'s ran out.
  */
-export function forgetSent(store: Store, guard: HeldGuard, name: string, ids: readonly string[]): Promise<void> {
+export function forgetSent(
+  store: Store,
+  guard: HeldGuard,
+  name: string,
+  ids: readonly string[],
+  by: string,
+): Promise<void> {
   return guarded(store, guard, async () => {
     const work = await heldIn(store, name)
     if (work === undefined) return
     const sent = new Set(ids)
     const items = work.items.filter((item) => !sent.has(item.id))
-    // Forgetting ends the sending's mark too.
-    if (items.length === 0) await store.delete(name)
-    else await store.put(name, { base: work.base, items })
+    if (items.length === 0) {
+      await store.delete(name)
+      return
+    }
+    // Forgetting ends `by`'s own mark, not another sending's.
+    const { sending, ...rest } = work
+    await store.put(name, sending === undefined || sending.by === by ? { ...rest, items } : { ...rest, items, sending })
   })
 }
 

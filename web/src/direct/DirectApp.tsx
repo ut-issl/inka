@@ -520,6 +520,13 @@ export function SentNotice({
       </p>
     )
   }
+  if (sent.uncertain === true) {
+    return (
+      <p className="notice notice--error" role="alert">
+        It is not known whether the work was sent: {sent.message}.
+      </p>
+    )
+  }
   return (
     <p className="notice notice--error" role="alert">
       Nothing was sent: {sent.message}.
@@ -556,15 +563,21 @@ function HistoryNotice({ checked }: { checked: Checked | null }) {
 
 /** Requests of GitHub's API made with the review app's token held in this browser. */
 function withToken(tokens: TokenKeeper): Requesting {
-  return (url, init) =>
-    tokens.authorized((token) =>
-      fetch(url, {
-        ...init,
-        headers: {
-          ...HEADERS,
-          ...(init?.body === undefined ? {} : { 'Content-Type': 'application/json' }),
-          Authorization: `Bearer ${token}`,
-        },
-      }),
-    )
+  const made = (token: string): Requesting => (url, init) =>
+    fetch(url, {
+      ...init,
+      headers: {
+        ...HEADERS,
+        ...(init?.body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        Authorization: `Bearer ${token}`,
+      },
+    })
+  const request: Requesting = (url, init) => tokens.authorized((token) => made(token)(url, init))
+  // Bound to one token, renewed only here, before the lock of the login is taken.
+  return Object.assign(request, {
+    bind: async (refused?: string) => {
+      const token = await tokens.access(refused)
+      return { request: made(token), token }
+    },
+  })
 }
