@@ -259,6 +259,38 @@ describe.each([
     expect(await session()).toEqual(after)
   })
 
+  test.each([
+    ['a logout', (b: Tab) => b.logOut()],
+    ['another login', (b: Tab) => b.logIn(2002)],
+  ])('a renewal that fails after %s does not answer with the certificate read before', async (_what, change) => {
+    const [a, b] = [await tab('A', locking), await tab('B', locking)]
+    await a.logIn(1001)
+    await b.load()
+    world.now += 25 * DAY_MS
+    // The renewal waits, and then fails, as when the issuer cannot be reached: there is nothing to write.
+    let arrive!: () => void
+    let fail!: () => void
+    const arrived = new Promise<void>((resolve) => {
+      arrive = resolve
+    })
+    const failed = new Promise<void>((resolve) => {
+      fail = resolve
+    })
+    world.gate = async (asked) => {
+      if (asked.path !== '/renew') return
+      arrive()
+      await failed
+      throw new TypeError('the network is down')
+    }
+    const renewal = a.renewCertificate()
+    await arrived
+    await change(b)
+    const after = await session()
+    fail()
+    await expect(renewal).rejects.toBeInstanceOf(LoginChanged)
+    expect(await session()).toEqual(after)
+  })
+
   test('renewed tokens and a renewed certificate, written at once, do not undo each other', async () => {
     const [a, b] = [await tab('A', locking), await tab('B', locking)]
     await a.logIn(1001)
@@ -813,6 +845,26 @@ async function interleaved(seed: number, faults: boolean, seen: Seen): Promise<v
   }
   await check()
 }
+
+describe('the tabs of the tests', () => {
+  test('a tab that was closed reads and writes nothing afterwards, whatever it was doing', async () => {
+    const [a, b] = [await tab('A'), await tab('B')]
+    await a.logIn(1001)
+    await b.load()
+    const before = await session()
+    // It is closed while the issuer is asked to stop the key; the answer comes afterwards, as that of a
+    // request that only timed out would, and the logout would go on to clear the browser.
+    const held = holding('/stop', 'A')
+    void a.logOut(true).catch(() => undefined)
+    await held.arrived
+    a.closeNow()
+    held.release()
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    expect(await session()).toEqual(before)
+    // The other tab goes on.
+    expect((await b.renewTokens()).startsWith('ghu_')).toBe(true)
+  })
+})
 
 describe('two tabs, their steps in many orders', () => {
   const none = (): Seen => ({ logins: 0, logouts: 0, renewals: 0, refusals: 0, failures: 0, closed: 0 })

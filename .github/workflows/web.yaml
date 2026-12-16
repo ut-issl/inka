@@ -39,6 +39,9 @@ jobs:
           files_yaml: |
             web:
               - 'web/**'
+              # The settings and the headers the application opened directly
+              # is built with (`npm run build:app`).
+              - 'app/**'
               # The page computes with the core built as Wasm, and the
               # end-to-end tests run against `inka serve`.
               - 'crate/inka-core/**'

@@ -223,6 +223,9 @@ export const noLock: Locking = (_name, act) => act()
 export class Tab {
   /** The generation of the login the tab shows. */
   generation = 0
+  /** The browser's store as this tab reaches it: not at all once the tab is closed. */
+  readonly store: Store
+  private gone = false
   readonly storage = new TabStorage()
   readonly of: Browser
   /** Settles, by rejecting, when the tab is closed: a lock it holds is then given up. */
@@ -234,11 +237,19 @@ export class Tab {
   constructor(
     readonly name: string,
     readonly world: World,
-    readonly store: Store,
+    store: Store,
     core: Core,
     locking: Locking = oneAtATime(),
   ) {
     this.closed.catch(() => undefined)
+    // A closed tab runs no more: what it was doing may still be waiting (for
+    // a request that then times out, say), and must reach no store afterwards.
+    const whileOpen = <T>(act: () => Promise<T>): Promise<T> =>
+      this.gone ? new Promise<T>(() => undefined) : act()
+    this.store = {
+      session: () => whileOpen(() => store.session()),
+      commit: (expected, change, how) => whileOpen(() => store.commit(expected, change, how)),
+    }
     this.of = {
       config: CONFIG,
       core,
@@ -251,6 +262,7 @@ export class Tab {
 
   /** Closes the tab: what it was doing never goes on, and its locks are given up. */
   closeNow(): void {
+    this.gone = true
     this.close(new Error(`the tab ${this.name} was closed`))
   }
 

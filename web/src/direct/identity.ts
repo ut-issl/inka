@@ -207,6 +207,9 @@ export async function renewIfDue(of: Browser, session: SessionAt): Promise<Held 
       throw new Error('the issuer renewed another certificate')
     }
   } catch {
+    // Not when the login changed while the issuer was asked: the certificate
+    // read before is then another login's, or no one's.
+    await session.login()
     return toItsEnd()
   }
   // Only the certificate is changed, in the login held when it is written.

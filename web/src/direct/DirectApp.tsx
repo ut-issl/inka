@@ -37,9 +37,11 @@ type Shown =
   | { status: 'logged-out'; stopFailure?: string | undefined }
   /**
    * The login changed in another tab: nothing is offered but a reload. When
-   * this page had asked the issuer to stop the key by then, how that went.
+   * this page had asked the issuer to stop a key, how that went, and whether
+   * this page's logout cleared the browser afterwards: the tab that asked
+   * goes on saying so.
    */
-  | { status: 'changed'; stop?: Stop | undefined }
+  | { status: 'changed'; stop?: Stop | undefined; cleared?: boolean }
 
 /** What the page shows, with the generation of the login it is about; none while that is not known. */
 interface View {
@@ -55,6 +57,18 @@ interface View {
 const CHANGED: View = { shown: { status: 'changed' } }
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error))
+
+/**
+ * What a page shows once it is told of a newer login: a reload, and, when it
+ * had logged out and could not stop the key, that warning still.
+ */
+function changedFrom(before: View): View {
+  const { shown } = before
+  if (shown.status === 'logged-out' && shown.stopFailure !== undefined) {
+    return { shown: { status: 'changed', stop: { failure: shown.stopFailure }, cleared: true } }
+  }
+  return CHANGED
+}
 
 /** Shows a failure of something done for the login `generation`: a changed login asks for a reload. */
 const showFailure =
@@ -83,14 +97,16 @@ export function DirectApp({ config, store: given }: Props) {
       const show = (next: View) => {
         if (live()) setView(next)
       }
-      // Asked once, as the page opens, before any login is offered.
-      if (!hasWebLocks() || !(await hasEd25519())) {
-        show({ shown: { status: 'unsupported' } })
-        return
-      }
       let generation: number | undefined
       try {
         generation = (await store.session()).generation
+        // Asked once, as the page opens, before any login is offered. What
+        // the browser may hold from before can still be cleared: that needs
+        // neither.
+        if (!hasWebLocks() || !(await hasEd25519())) {
+          show({ shown: { status: 'unsupported' }, generation })
+          return
+        }
         const of = browser(config, await core())
         if (!live()) return
         const url = new URL(window.location.href)
@@ -139,7 +155,7 @@ export function DirectApp({ config, store: given }: Props) {
         before.generation !== undefined &&
         typeof told === 'number' &&
         told > before.generation
-          ? CHANGED
+          ? changedFrom(before)
           : before,
       )
     }
@@ -222,6 +238,7 @@ export function DirectApp({ config, store: given }: Props) {
             ed25519 keys in WebCrypto, which sign what you record. This page is read-only; open it in a current
             browser to log in.
           </p>
+          {clearButton}
         </section>
       )}
       {shown.status === 'changed' && (
@@ -234,6 +251,11 @@ export function DirectApp({ config, store: given }: Props) {
               <p className="notice" role="status">
                 Nothing was cleared from this browser, but the key was stopped at the issuer before the login
                 changed: no certificate is given to it again.
+              </p>
+            ) : shown.cleared ? (
+              <p className="notice notice--error" role="alert">
+                You logged out here, and this browser was cleared of that login, but its key could not be stopped:{' '}
+                {shown.stop.failure}. Stop it from another device with <code>inka auth --stop</code>.
               </p>
             ) : (
               <p className="notice notice--error" role="alert">

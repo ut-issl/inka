@@ -515,7 +515,8 @@ It rests on these premises:
   sign.
 - **P4. A current browser.** The login needs WebCrypto with Ed25519 and Web Locks. Every browser that has the
   first has the second. The page asks the browser for both as it opens, before any login is offered; a browser
-  without either gets a read-only page that says so.
+  without either gets a read-only page that says so, and that still offers to clear what the browser holds
+  of a login from before, which needs neither.
 - **P5. One fault at a time.** What is handled is one request that fails, is not answered within its deadline
   (20 seconds for a request to the issuer) or is never answered, and a tab closed part way. Two faults together,
   and what another device does, are not prevented; what then happens is said below.
@@ -559,7 +560,8 @@ What holds:
 Logging out of a device that is not the user's first asks the issuer to stop the login's key, by its
 fingerprint, with the login's own token, and then logs out (L5). The browser is cleared even when the key could
 not be stopped (the issuer cannot be reached or refuses, or its answer does not name that key), and the page
-says so, and that `inka auth --stop` stops it from another device.
+says so, and that `inka auth --stop` stops it from another device. The tab that asked goes on saying so: when
+another tab logs in afterwards, it shows the reload with that warning still.
 
 What the user sees when something fails:
 
@@ -577,7 +579,8 @@ What the user sees when something fails:
   whatever else the address says, and uses nothing up: a login the tab did start can still be finished. An
   error from GitHub is shown only for the tab's own login.
 - A certificate that cannot be renewed, because the issuer cannot be reached or refuses, or because the renewed
-  one does not hold for the core, is used to its end, and replaced by nothing. A certificate is used up to its
+  one does not hold for the core, is used to its end, and replaced by nothing, while the login is still the one
+  the tab shows; when it changed meanwhile, the tab asks for a reload. A certificate is used up to its
   `valid_before`, which it is not valid at.
 - A certificate not valid yet by the browser's clock is kept, and the page says the clock seems behind instead
   of signing in.

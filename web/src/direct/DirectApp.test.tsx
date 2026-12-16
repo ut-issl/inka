@@ -73,26 +73,39 @@ test('a user signed in sees who they record as, and the ways out', async () => {
   expect(actions()).toEqual(['Log out', "Log out and stop this device's key (not my device)"])
 })
 
-test('a browser without Web Locks is told so, and offered no login', async () => {
+test('a browser without Web Locks is told so, offered no login, and can still be cleared', async () => {
+  await (await otherTab()).logIn(1001)
+  store.values.set('held:work', ['a judgement'])
   const locks = Object.getOwnPropertyDescriptor(navigator, 'locks')
   Object.defineProperty(navigator, 'locks', { configurable: true, value: undefined })
   try {
     render(<DirectApp config={CONFIG} store={store} />)
     expect(await screen.findByText(/lacks Web Locks/)).toBeInTheDocument()
-    expect(actions()).toEqual([])
+    expect(actions()).toEqual(["Clear this browser's login"])
+    // Clearing needs no lock.
+    fireEvent.click(screen.getByRole('button', { name: "Clear this browser's login" }))
+    expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+    expect([...store.values.keys()]).toEqual([SESSION])
+    expect(await store.session()).toEqual({ generation: 2, login: null })
   } finally {
     if (locks) Object.defineProperty(navigator, 'locks', locks)
   }
 })
 
-test('a browser whose WebCrypto makes no ed25519 key is told so, and offered no login', async () => {
-  // Even with a login held from before.
+test('a browser whose WebCrypto makes no ed25519 key is told so, offered no login, and can still be cleared', async () => {
+  // With a login held from before.
   await (await otherTab()).logIn(1001)
   vi.spyOn(crypto.subtle, 'generateKey').mockRejectedValue(new DOMException('Ed25519', 'NotSupportedError'))
   render(<DirectApp config={CONFIG} store={store} />)
   expect(await screen.findByText(/ed25519 keys in WebCrypto/)).toBeInTheDocument()
-  expect(actions()).toEqual([])
+  expect(actions()).toEqual(["Clear this browser's login"])
   // Asked once, as the page opened, and of the browser alone.
+  expect(crypto.subtle.generateKey).toHaveBeenCalledTimes(1)
+  expect(world.asked.filter((asked) => asked.tab === 'page')).toEqual([])
+  fireEvent.click(screen.getByRole('button', { name: "Clear this browser's login" }))
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  expect(await store.session()).toEqual({ generation: 2, login: null })
+  // Clearing made no key and asked no one.
   expect(crypto.subtle.generateKey).toHaveBeenCalledTimes(1)
   expect(world.asked.filter((asked) => asked.tab === 'page')).toEqual([])
 })
@@ -252,6 +265,25 @@ test.each<[string, (world: World) => void, RegExp]>([
     expect(await store.session()).toEqual({ generation: 2, login: null })
   },
 )
+
+test('the tab that could not stop a key goes on saying so when another tab logs in afterwards', async () => {
+  await signedIn()
+  world.certified.clear()
+  fireEvent.click(screen.getByRole('button', { name: /not my device/ }))
+  expect(await screen.findByText(/but the key could not be stopped: not_your_key/)).toBeInTheDocument()
+  // Another tab logs in from the cleared browser, and says so.
+  const finished = await (await otherTab()).logIn(2002)
+  const after = await store.session()
+  other.postMessage(finished.generation)
+  expect(await screen.findByText(/The login changed in another tab/)).toBeInTheDocument()
+  expect(
+    screen.getByText(/this browser was cleared of that login, but its key could not be stopped: not_your_key/),
+  ).toBeInTheDocument()
+  expect(screen.getByText(/inka auth --stop/)).toBeInTheDocument()
+  expect(actions()).toEqual(['Reload'])
+  // The other tab's login is as it was.
+  expect(await store.session()).toEqual(after)
+})
 
 test('a login is started once: a second click keeps what the first kept to finish it', async () => {
   render(<DirectApp config={CONFIG} store={store} />)
