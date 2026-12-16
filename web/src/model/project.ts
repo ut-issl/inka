@@ -164,6 +164,15 @@ export function forgetProject(): void {
   started = null
 }
 
+/**
+ * Has the session started again the next time a page is computed: what its
+ * start placed was undone. A start places only what is not there, so one
+ * made again registers nothing twice.
+ */
+export function restartSession(): void {
+  started = null
+}
+
 /** What a start that wrote nothing, or wrote all it placed, says: nothing. */
 const STARTED = null
 

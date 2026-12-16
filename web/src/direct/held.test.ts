@@ -25,7 +25,7 @@ import { filesUnder, Repository } from '../test/githubRepository'
 import { BranchSource, type HeldState, LOGIN_CHANGED, LOGIN_CHANGED_UNDO } from './branchSource'
 import { openedBy } from './github'
 import { affectedOn, type HeldItem, heldIn, heldName, withHeld } from './held'
-import type { Held, Summary } from './identity'
+import { accountOfSummary, type Held, type Summary } from './identity'
 import type { KeptKey } from './key'
 import { type Keeping, type Login, type MemoryStore, memoryStore, SessionAt, type Store } from './store'
 
@@ -94,6 +94,14 @@ async function logOutOf(store: Store): Promise<void> {
 /** The certificate of `iwata` as the browser holds it. */
 function iwata(): Held {
   return { certificate: CERTIFICATE, summary: JSON.parse(core.certificateSummary(CERTIFICATE)) as Summary }
+}
+
+/**
+ * The name iwata's work for `main` is held under: by the account of the
+ * certificate, as the application names it, not by the name `iwata`.
+ */
+function iwataName(): string {
+  return heldName('github.com/owner/repo/tree/main', accountOfSummary(iwata().summary))
 }
 
 /** A repository whose `main` holds the fixture `name`. */
@@ -226,7 +234,7 @@ describe('a judgement held in the browser', () => {
     expect(outcome.outcome).toBe('recorded')
     expect(after.nodes.find((candidate) => candidate.id === node.id)?.review?.state).not.toBe('not_accepted')
     expect(github.asked.filter((request) => request.method !== 'GET').length).toBe(before)
-    const work = await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))
+    const work = await heldIn(store, iwataName())
     const decisions = work?.items.filter((item) => item.what === 'decision') ?? []
     expect(decisions).toHaveLength(1)
     expect(decisions[0]?.target).toBe(node.id)
@@ -242,7 +250,7 @@ describe('a judgement held in the browser', () => {
     await accept(shown, offered(shown))
 
     // Act: the branch with the held work put in, read by the core without the browser.
-    const work = await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))
+    const work = await heldIn(store, iwataName())
     const merged = withHeld(github.filesOf('main'), work?.items ?? [])
     const record = new TextDecoder()
       .decode(merged.get('records/iwata.jsonl'))
@@ -279,7 +287,7 @@ describe('a judgement held in the browser', () => {
 
     // Assert: the start of the session and the decision both held records,
     // and every one of them says "browser".
-    const work = await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))
+    const work = await heldIn(store, iwataName())
     const linesOf = (what: 'start' | 'decision') =>
       (work?.items ?? []).filter((item) => item.what === what).flatMap((item) => Object.values(item.appends).flat())
     const started = linesOf('start')
@@ -317,7 +325,7 @@ describe('a judgement held in the browser', () => {
     const { source } = await openAsIwata(github, store)
     const shown = await page()
     await accept(shown, offered(shown))
-    const name = heldName('github.com/owner/repo/tree/main', 'iwata')
+    const name = iwataName()
     const before = (await heldIn(store, name))?.items ?? []
     const target = before.find((item) => item.what === 'decision') as HeldItem
     store.failNextCommit(new Error('the storage is full'))
@@ -359,7 +367,7 @@ describe('a judgement held in the browser', () => {
     await accept(first, firstNode)
     const second = await page()
     await accept(second, offered(second, [firstNode.id]))
-    const name = heldName('github.com/owner/repo/tree/main', 'iwata')
+    const name = iwataName()
     const held = (await heldIn(store, name))?.items ?? []
     const decisions = held.filter((item) => item.what === 'decision')
     expect(decisions).toHaveLength(2)
@@ -438,7 +446,7 @@ describe('a judgement held in the browser', () => {
     const github = repositoryOf('review-loop')
     const store = memoryStore()
     const generation = await logIn(store, 'github:1001', 3)
-    const name = heldName('github.com/owner/repo/tree/main', 'iwata')
+    const name = iwataName()
     const intruder: HeldItem = { id: 'other-tab', made: '2026-12-16T00:00:00Z', what: 'decision', target: 'x', viewHash: null, side: null, label: 'accept', appends: {}, files: {}, basis: {} }
     const otherTabFirst = beforeFirstKeep(store, async () => {
       await store.keep(generation, name, () => ({ base: 'tip', items: [intruder] }))
@@ -452,6 +460,52 @@ describe('a judgement held in the browser', () => {
     // Assert: changed, and only the other tab's item is held.
     expect(outcome.outcome).toBe('changed')
     expect((await heldIn(store, name))?.items.map((item) => item.id)).toEqual(['other-tab'])
+  })
+
+  test('H2: is refused as changed when another tab undid what the page read and held as much instead', async () => {
+    // Arrange: one item held, which the page is computed with; before the page's write, another tab undoes
+    // it and holds another, so that as many are held as the page read.
+    const github = repositoryOf('review-loop')
+    const store = memoryStore()
+    const generation = await logIn(store, 'github:1001', 3)
+    const item = (id: string): HeldItem => ({ id, made: '2026-12-16T00:00:00Z', what: 'decision', target: null, viewHash: null, side: null, label: 'accept', appends: {}, files: {}, basis: {} })
+    await store.keep(generation, iwataName(), () => ({ base: 'tip', items: [item('x')] }))
+    const swapped = beforeFirstKeep(store, async () => {
+      await store.keep(generation, iwataName(), () => ({ base: 'tip', items: [item('y')] }))
+    })
+    await openAsIwata(github, store, swapped)
+    const shown = await page()
+
+    // Act
+    const outcome = await accept(shown, offered(shown))
+
+    // Assert: changed, and what the other tab held is as it left it.
+    expect(outcome.outcome).toBe('changed')
+    expect((await heldIn(store, iwataName()))?.items.map((held) => held.id)).toEqual(['y'])
+  })
+
+  test('an undo before the branch was read says so, and is not taken for done', async () => {
+    const github = repositoryOf('review-loop')
+    const { source } = await openAsIwata(github)
+    expect(await source.undo('anything')).toMatch(/nothing was undone: the branch has not been read yet/)
+  })
+
+  test('what the start of the session placed, once undone, is placed again at the next reading', async () => {
+    // Arrange: a defeater no record registers, which the start of the session registers and holds.
+    const github = repositoryWithNewDefeater()
+    const { source, store } = await openAsIwata(github)
+    await page()
+    const starts = async () => ((await heldIn(store, iwataName()))?.items ?? []).filter((item) => item.what === 'start')
+    const [start] = await starts()
+    expect(start).toBeDefined()
+
+    // Act: the start undone, as the page undoes it, and the page read again.
+    expect(await source.undo((start as HeldItem).id)).toBeNull()
+    expect(await starts()).toEqual([])
+    await page()
+
+    // Assert: registered again, once.
+    expect(await starts()).toHaveLength(1)
   })
 
   test('that the browser storage refuses is a failed outcome, and holds once the storage answers', async () => {
@@ -532,8 +586,6 @@ describe('the held judgements a branch edit affects', () => {
 })
 
 describe('H1: held work is written only under the login the page shows', () => {
-  const name = heldName('github.com/owner/repo/tree/main', 'iwata')
-
   test('a logout in another tab while a judgement is being held leaves nothing held after it', async () => {
     // Arrange: the judgement starts under the login; another tab logs out before it is held.
     const github = repositoryOf('review-loop')
@@ -547,7 +599,7 @@ describe('H1: held work is written only under the login the page shows', () => {
 
     // Assert: nothing held, and the page is told the login changed.
     expect(outcome).toEqual({ outcome: 'failed', message: LOGIN_CHANGED })
-    expect(await heldIn(store, name)).toBeUndefined()
+    expect(await heldIn(store, iwataName())).toBeUndefined()
     expect((await store.session()).login).toBeNull()
     expect(changes()).toBe(1)
   })
@@ -569,7 +621,7 @@ describe('H1: held work is written only under the login the page shows', () => {
 
     // Assert
     expect(outcome).toEqual({ outcome: 'failed', message: LOGIN_CHANGED })
-    expect(await heldIn(store, name)).toBeUndefined()
+    expect(await heldIn(store, iwataName())).toBeUndefined()
     expect(changes()).toBe(1)
   })
 
@@ -587,7 +639,7 @@ describe('H1: held work is written only under the login the page shows', () => {
 
     // Assert
     expect(outcome).toEqual({ outcome: 'failed', message: LOGIN_CHANGED })
-    expect(await heldIn(store, name)).toBeUndefined()
+    expect(await heldIn(store, iwataName())).toBeUndefined()
     expect(changes()).toBe(1)
   })
 
@@ -601,7 +653,7 @@ describe('H1: held work is written only under the login the page shows', () => {
     await accept(shown, first)
     shown = await page()
     await accept(shown, offered(shown, [first.id]))
-    const held = (await heldIn(store, name))?.items ?? []
+    const held = (await heldIn(store, iwataName()))?.items ?? []
     expect(held.length).toBeGreaterThanOrEqual(2)
     const { source, changes } = await openAsIwata(github, store, beforeFirstKeep(store, () => logOutOf(store)))
     await page()
@@ -611,7 +663,7 @@ describe('H1: held work is written only under the login the page shows', () => {
 
     // Assert: what the logout cleared stays cleared, and the page is told.
     expect(failure).toBe(LOGIN_CHANGED_UNDO)
-    expect(await heldIn(store, name)).toBeUndefined()
+    expect(await heldIn(store, iwataName())).toBeUndefined()
     expect(changes()).toBe(1)
   })
 })
@@ -624,7 +676,7 @@ describe("H3: what one account holds, another account's login leaves as it is", 
     await openAsIwata(github, store)
     const shown = await page()
     await accept(shown, offered(shown))
-    const name = heldName('github.com/owner/repo/tree/main', 'iwata')
+    const name = iwataName()
     const before = await heldIn(store, name)
     expect(before?.items.length).toBeGreaterThan(0)
 
@@ -633,7 +685,15 @@ describe("H3: what one account holds, another account's login leaves as it is", 
 
     // Assert: iwata's work is as it was, under iwata's name, and is no one else's.
     expect(await heldIn(store, name)).toEqual(before)
-    expect(heldName('github.com/owner/repo/tree/main', 'sato')).not.toBe(name)
-    expect(await heldIn(store, heldName('github.com/owner/repo/tree/main', 'sato'))).toBeUndefined()
+    expect(heldName('github.com/owner/repo/tree/main', 'github:2002')).not.toBe(name)
+    expect(await heldIn(store, heldName('github.com/owner/repo/tree/main', 'github:2002'))).toBeUndefined()
+  })
+
+  test('the work is held by the account, not by the name the certificate records under', () => {
+    // The account of the test certificate, as `<provider>:<account>`; its reviewer is `iwata`.
+    const account = accountOfSummary(iwata().summary)
+    expect(account).toMatch(/^[a-z-]+:\d+$/)
+    expect(iwataName()).toBe(`held:github.com/owner/repo/tree/main:${account}`)
+    expect(iwataName()).not.toContain('iwata')
   })
 })

@@ -271,7 +271,7 @@ test('what is held is listed with a way to undo each, and the ones the branch ch
       onUndo={(held) => undone.push(held.id)}
     />,
   )
-  expect(screen.getByText(/2 judgements are held in this browser/)).toBeInTheDocument()
+  expect(screen.getByText(/2 items are held in this browser/)).toBeInTheDocument()
   expect(screen.getByText(/accept on fiat:two \(changed on the branch\)/)).toBeInTheDocument()
   screen.getAllByRole('button', { name: 'Undo' })[0]?.click()
   expect(undone).toEqual(['a'])
@@ -293,7 +293,7 @@ test('logging out with work held asks first, for every branch and user, and keep
   })
   fireEvent.click(screen.getByRole('button', { name: /not my device/ }))
   await waitFor(() => expect(asked).toHaveLength(1))
-  expect(asked[0]).toMatch(/3 judgements are held in this browser and not sent/)
+  expect(asked[0]).toMatch(/3 items are held in this browser and not sent/)
   // Nothing was deleted, the key was not stopped, and the page is as it was.
   await waitFor(() => expect(screen.getByRole('button', { name: 'Log out' })).toBeEnabled())
   expect(new Map(store.values)).toEqual(before)
@@ -323,11 +323,112 @@ test('work held after the user agreed is not deleted: the page asks again with w
   })
   fireEvent.click(screen.getByRole('button', { name: 'Log out' }))
   await waitFor(() => expect(asked).toHaveLength(2))
-  expect(asked[0]).toMatch(/1 judgement is held/)
-  expect(asked[1]).toMatch(/2 judgements are held/)
+  expect(asked[0]).toMatch(/1 item is held/)
+  expect(asked[1]).toMatch(/2 items are held/)
   await waitFor(() => expect(screen.getByRole('button', { name: 'Log out' })).toBeEnabled())
   expect((await store.session()).generation).toBe(1)
   expect((store.values.get(name) as { items: unknown[] }).items).toHaveLength(2)
+})
+
+/** Holds the next request of `path` until `release`; `arrived` settles once it is asked. */
+function holdingRequest(path: string) {
+  let release!: () => void
+  let arrive!: () => void
+  const arrived = new Promise<void>((resolve) => {
+    arrive = resolve
+  })
+  const released = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const before = world.gate
+  world.gate = async (asked) => {
+    if (asked.path === path) {
+      world.gate = before
+      arrive()
+      await released
+    }
+    await before(asked)
+  }
+  return { arrived, release }
+}
+
+const FEATURE = 'held:github.com/owner/repo/tree/feature:github:1001'
+const stops = () => world.asked.filter((request) => request.path === '/stop')
+
+/**
+ * Clicks "not my device" with one item held, and has another tab hold one
+ * more while the issuer is asked to stop the key: the page asks a second
+ * time, which `again` answers.
+ */
+async function leaveWhileMoreIsHeld(again: boolean): Promise<string[]> {
+  store.values.set(FEATURE, { base: 'tip', items: [heldItem('a', 'x')] })
+  const asked: string[] = []
+  vi.spyOn(window, 'confirm').mockImplementation((message) => {
+    asked.push(String(message))
+    return asked.length === 1 || again
+  })
+  const stop = holdingRequest('/stop')
+  fireEvent.click(screen.getByRole('button', { name: /not my device/ }))
+  await stop.arrived
+  store.values.set(FEATURE, { base: 'tip', items: [heldItem('a', 'x'), heldItem('b', 'y')] })
+  stop.release()
+  await waitFor(() => expect(asked).toHaveLength(2))
+  expect(asked[1]).toMatch(/2 items are held/)
+  return asked
+}
+
+test('H4: work held while the key is being stopped is asked about again, and the key is stopped once', async () => {
+  await signedIn()
+  await leaveWhileMoreIsHeld(true)
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  expect(stops()).toHaveLength(1)
+  expect(world.stopped.size).toBe(1)
+  expect([...store.values.keys()]).toEqual([SESSION])
+  expect(screen.queryByText(/could not be stopped/)).not.toBeInTheDocument()
+})
+
+test('H4: a stop that failed before the second question is still said once the user has logged out', async () => {
+  await signedIn()
+  world.certified.clear()
+  await leaveWhileMoreIsHeld(true)
+  expect(await screen.findByText(/but the key could not be stopped: not_your_key/)).toBeInTheDocument()
+  expect(stops()).toHaveLength(1)
+  expect([...store.values.keys()]).toEqual([SESSION])
+})
+
+test('H4: keeping the work at the second question keeps the login, and says the key is stopped already', async () => {
+  await signedIn()
+  await leaveWhileMoreIsHeld(false)
+  expect(await screen.findByText(/the key was stopped at the issuer\s+already/)).toBeInTheDocument()
+  // The page is the signed-in one again, not a failure that offers a login.
+  expect(screen.getByText(/Recording as ✓/)).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Log out' })).toBeEnabled())
+  expect(screen.queryByRole('button', { name: 'Log in with GitHub' })).not.toBeInTheDocument()
+  expect(stops()).toHaveLength(1)
+  expect((await store.session()).generation).toBe(1)
+  expect((store.values.get(FEATURE) as { items: unknown[] }).items).toHaveLength(2)
+})
+
+test('H4: keeping the work after a stop that failed says the key could not be stopped', async () => {
+  await signedIn()
+  world.certified.clear()
+  await leaveWhileMoreIsHeld(false)
+  expect(await screen.findByText(/You did not log out.*The key could not be stopped: not_your_key/)).toBeInTheDocument()
+  expect(screen.getByText(/Recording as ✓/)).toBeInTheDocument()
+})
+
+test('L3: declining the question after the login changed in another tab shows the reload, not the old login', async () => {
+  await signedIn()
+  store.values.set(FEATURE, { base: 'tip', items: [heldItem('a', 'x')] })
+  vi.spyOn(window, 'confirm').mockImplementation(() => {
+    // While the question is open, another tab logs out and someone logs in: one generation each.
+    void store.commit(1, () => null, { advance: true }).then(() => store.commit(2, (login) => login, { advance: true }))
+    return false
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }))
+  expect(await screen.findByText(/The login changed in another tab/)).toBeInTheDocument()
+  expect(screen.queryByText(/Recording as ✓/)).not.toBeInTheDocument()
+  expect(actions()).toEqual(['Reload'])
 })
 
 test('logging out of a device that is not mine stops its key, and says so when it could not', async () => {

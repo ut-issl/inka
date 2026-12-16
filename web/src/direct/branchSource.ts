@@ -30,7 +30,7 @@ import type { DecisionResponse } from '../generated/DecisionResponse'
 import type { ReviewerSession } from '../generated/ReviewerSession'
 import type { Session } from '../generated/Session'
 import { type Core, coreOfVersion } from '../model/core'
-import type { ProjectRead, ProjectSource } from '../model/project'
+import { type ProjectRead, type ProjectSource, restartSession } from '../model/project'
 import { type BranchRead, branchId, checkHistory, type Opened, readBranch, type Requesting } from './github'
 import {
   affectedOn,
@@ -45,7 +45,7 @@ import {
   undo,
   withHeld,
 } from './held'
-import type { Held } from './identity'
+import { accountOfSummary, type Held } from './identity'
 import { browserKey } from './key'
 import { LoginChanged, type SessionAt } from './store'
 
@@ -245,9 +245,13 @@ export class BranchSource implements ProjectSource {
    * with what is held left as it was.
    */
   async undo(id: string): Promise<string | null> {
-    if (this.recording === null || this.last === null) return null
+    if (this.recording === null) return 'nothing was undone: log in to record'
+    if (this.last === null) return 'nothing was undone: the branch has not been read yet'
     try {
       const next = await undo(this.recording.session, this.name(this.last), id)
+      // What the start of the session placed may be among what was undone:
+      // the session starts again at the next reading, and places what is missing.
+      restartSession()
       const kept = new Set((next?.items ?? []).map((held) => held.id))
       this.affected = this.affected.filter((held) => kept.has(held.id))
       this.told({ work: next, affected: this.affected })
@@ -262,11 +266,12 @@ export class BranchSource implements ProjectSource {
   }
 
   /**
-   * The name the work for this branch and this user is held under: by the
-   * branch, so that a pull request and its branch share it.
+   * The name the work for this branch and this account is held under: by the
+   * branch, so that a pull request and its branch share it, and by the
+   * account of the certificate, not the name it records under.
    */
   name(read: BranchRead): string {
-    return heldName(branchId(read.branch), this.recording?.held.summary.reviewer ?? '')
+    return heldName(branchId(read.branch), this.recording === null ? '' : accountOfSummary(this.recording.held.summary))
   }
 
   /** The last reading, when there was one. */

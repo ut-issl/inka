@@ -64,9 +64,14 @@ export interface HeldWork {
 /** What the names held work is kept under begin with. */
 export const HELD_PREFIX = 'held:'
 
-/** The name held work is kept under: per project — a branch and directory — and approver. */
-export function heldName(project: string, approver: string): string {
-  return `${HELD_PREFIX}${project}:${approver}`
+/**
+ * The name held work is kept under: per project — a branch and directory —
+ * and account, `<provider>:<account>` as a certificate names it, such as
+ * `github:1001`. Not the reviewer's name, which an account can change and
+ * another can take.
+ */
+export function heldName(project: string, account: string): string {
+  return `${HELD_PREFIX}${project}:${account}`
 }
 
 /** A record file of the store, not a stored view. */

@@ -70,6 +70,11 @@ interface View {
    * them to GitHub to log in. Nothing more is offered until it has ended.
    */
   busy?: 'leaving' | 'starting'
+  /**
+   * What the page goes on saying beside what it shows: how a stop of the key
+   * went that the issuer was asked for before the user gave the logout up.
+   */
+  notice?: string
 }
 
 const CHANGED: View = { shown: { status: 'changed' } }
@@ -229,8 +234,15 @@ export function DirectApp({ config, store: given }: Props) {
         // than was said.
         const held = await heldEverywhere(store)
         if (held > 0 && !window.confirm(heldQuestion(held))) {
-          if (stopped === undefined) setView(view)
-          else setView({ shown: { status: 'failed', message: keptAfterStop(stopped) }, generation })
+          // The user keeps the login. The page shows it again only if it is
+          // still the browser's: a login that changed meanwhile asks for a reload.
+          if ((await store.session()).generation !== generation) {
+            setView({ shown: { status: 'changed', stop: stopped } })
+          } else if (stopped === undefined) {
+            setView({ shown, generation })
+          } else {
+            setView({ shown, generation, notice: keptAfterStop(stopped) })
+          }
           return
         }
         try {
@@ -279,12 +291,25 @@ export function DirectApp({ config, store: given }: Props) {
   const recording = useMemo<Recording | null>(
     () =>
       signedIn !== undefined && view.generation !== undefined
-        ? { held: signedIn, session: new SessionAt(store, view.generation), changed: () => setView(CHANGED) }
+        ? {
+            held: signedIn,
+            session: new SessionAt(store, view.generation),
+            // A logout this page is running, or has ended, says how it went: nothing replaces that.
+            changed: () =>
+              setView((before) =>
+                before.busy === 'leaving' || before.shown.status !== 'signed-in' ? before : CHANGED,
+              ),
+          }
         : null,
     [signedIn, view.generation, store],
   )
-  // A page whose login changed shows nothing but the reload.
-  const ready = shown.status !== 'opening' && shown.status !== 'failed' && shown.status !== 'changed'
+  // A page whose login changed shows nothing but the reload, and a page
+  // that is logging out offers nothing else: no judgement, no undo.
+  const ready =
+    shown.status !== 'opening' &&
+    shown.status !== 'failed' &&
+    shown.status !== 'changed' &&
+    view.busy !== 'leaving'
 
   return (
     <main className="direct">
@@ -293,6 +318,11 @@ export function DirectApp({ config, store: given }: Props) {
       {view.busy === 'leaving' && (
         <p className="notice" role="status">
           Logging out…
+        </p>
+      )}
+      {view.notice !== undefined && (
+        <p className="notice notice--error" role="alert">
+          {view.notice}
         </p>
       )}
       {shown.status === 'unsupported' && (
@@ -418,11 +448,14 @@ export function DirectApp({ config, store: given }: Props) {
   )
 }
 
-/** What a logout asks before it deletes `held` judgements not sent. */
+/**
+ * What a logout asks before it deletes `held` items not sent: judgements, and
+ * what sessions registered as they started.
+ */
 function heldQuestion(held: number): string {
   return (
-    `${held} judgement${held === 1 ? ' is' : 's are'} held in this browser and not sent. ` +
-    'Logging out deletes them. Log out?'
+    `${held} item${held === 1 ? ' is' : 's are'} held in this browser and not sent: judgements, and what a ` +
+    'session registered as it started. Logging out deletes them. Log out?'
   )
 }
 
@@ -430,7 +463,7 @@ function heldQuestion(held: number): string {
 function keptAfterStop(stop: Stop): string {
   return stop.failure === undefined
     ? 'You did not log out, and nothing was cleared from this browser, but the key was stopped at the issuer ' +
-        'already: no certificate is given to it again. Reload the page to go on.'
+        'already: no certificate is given to it again. What is held can still be sent while the certificate lasts.'
     : `You did not log out, and nothing was cleared from this browser. The key could not be stopped: ${stop.failure}.`
 }
 
@@ -489,8 +522,8 @@ export function HeldPanel({ state, onUndo }: { state: HeldState; onUndo: (item: 
   return (
     <section className="notice" aria-label="Held judgements">
       <p>
-        {items.length} judgement{items.length === 1 ? ' is' : 's are'} held in this browser, not on the branch yet.
-        Undoing one undoes those held after it too.
+        {items.length} item{items.length === 1 ? ' is' : 's are'} held in this browser, not on the branch yet:
+        judgements, and what the session registered as it started. Undoing one undoes those held after it too.
       </p>
       {affected.size > 0 && (
         <p role="alert">

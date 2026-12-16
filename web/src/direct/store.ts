@@ -282,7 +282,7 @@ export function browserStore(): Store {
       }),
     commit: (expected, change, how = {}) =>
       within<Session>('readwrite', (objects, done, fail) => {
-        everything(objects, (values) => {
+        const write = (values: Map<string, unknown>) => {
           try {
             const stored = sessionOf(values.get(SESSION))
             const written = next(stored, expected, change, how, () => beside(values))
@@ -294,7 +294,14 @@ export function browserStore(): Store {
           } catch (error) {
             fail(error)
           }
-        })
+        }
+        // Only a commit that may be refused for what is kept reads it all.
+        if (how.refuse !== undefined) {
+          everything(objects, write)
+          return
+        }
+        const read = objects.get(SESSION)
+        read.onsuccess = () => write(new Map([[SESSION, read.result as unknown]]))
       }),
     kept: () => within<Map<string, unknown>>('readonly', (objects, done) => everything(objects, (values) => done(beside(values)))),
     keep: <T>(expected: number, name: string, change: Keeping<T>) =>

@@ -654,6 +654,32 @@ describe('H: the work held and not sent', () => {
     expect(countHeld(await browserStore().kept())).toBe(0)
   })
 
+  test.each([
+    ['a logout', async (a: Tab) => void (await a.logOut(false, 1))],
+    ["another account's login", async (a: Tab) => void (await a.logIn(2002))],
+  ])('H1: %s between what a tab read and its write of held work: the write itself is refused', async (_what, change) => {
+    const [a, b] = [await tab('A'), await tab('B')]
+    await a.logIn(1001)
+    await b.load()
+    await b.hold()
+    // B has read the login and what is held, and is about to write.
+    for (const act of [() => b.hold(), () => b.undoLast()]) {
+      await b.load()
+      const paused = holding('local:pause', 'B')
+      const writing = act()
+      await paused.arrived
+      await change(a)
+      const before = await browserStore().kept()
+      paused.release()
+      await expect(writing).rejects.toBeInstanceOf(LoginChanged)
+      expect(await browserStore().kept()).toEqual(before)
+      // The login is A's again, with one item held, for the next write.
+      await a.logOut(false, countHeld(before))
+      await a.logIn(1001)
+      await a.hold()
+    }
+  })
+
   test('H2: of two tabs that hold on what they both read, one holds and the other is told it changed', async () => {
     const [a, b] = [await tab('A'), await tab('B')]
     await a.logIn(1001)
@@ -915,7 +941,10 @@ interface Seen {
  * answered one at a time in an order `seed` picks, and, with `faults`, some
  * fail and some are never answered because their tab was closed. After every
  * request, what the browser holds is held to L1, L2 and L5, and the work held
- * and not sent to H1: none of it was held under a login a later logout ended.
+ * and not sent to H1 (none of it was held under a login a later logout
+ * ended), H3 (each item is under its account) and H4 (no logout deleted more
+ * than it was told). A tab pauses between what it read and its write of held
+ * work, so the other tab can come between.
  */
 async function interleaved(seed: number, faults: boolean, seen: Seen): Promise<void> {
   const random = numbers(seed)
@@ -934,8 +963,7 @@ async function interleaved(seed: number, faults: boolean, seen: Seen): Promise<v
   const done = new Set<string>()
   // What the browser must hold at a generation, once a step said what it started.
   const started = new Map<number, string | null>()
-  // The generation each judgement was held under, by its id, and the ids a
-  // logout that succeeded was told it deletes.
+  // The generation each judgement was held under, by its id.
   const heldAt = new Map<string, number>()
   // The ids held as the steps that ended say: held, not undone, not logged out of.
   const ledger = new Set<string>()
@@ -1036,6 +1064,8 @@ async function interleaved(seed: number, faults: boolean, seen: Seen): Promise<v
     if (started.has(now.generation)) expect(now.login?.account ?? null).toBe(started.get(now.generation))
     // L4: no refresh token is spent twice.
     expect(world.respent).toBe(0)
+    // H4: no logout deleted more held items than it was told.
+    expect(world.broken).toEqual([])
     // H1: nothing is held that was held under a generation a logout has ended since.
     const logouts = [...started].filter(([, account]) => account === null).map(([at]) => at)
     const lastLogout = logouts.filter((at) => at <= now.generation).reduce((a, b) => Math.max(a, b), 0)
@@ -1116,7 +1146,7 @@ describe('two tabs, their steps in many orders', () => {
     asked: 0,
   })
 
-  test('L1, L2 and L5 hold after every step, whatever the order', async () => {
+  test('L1, L2, L5 and H1, H3, H4 hold after every step, whatever the order', async () => {
     const seen = none()
     for (let seed = 1; seed <= 200; seed += 1) {
       browser = new FakeIndexedDB()

@@ -519,10 +519,11 @@ with GitHub.
   The holds that register defeaters when a session starts are held with them.
   - The core decides as under `inka serve`, on the branch with what is held put in; the records it drafts are
     signed with the browser's key, and kept in the browser's storage, per branch, project directory and
-    reviewer, until they are sent: a pull request and the branch it is from share what is held. Nothing is
+    account, until they are sent: a pull request and the branch it is from share what is held. Nothing is
     written to GitHub before.
   - Undoing a held judgement undoes the ones held after it too, which may rest on it: a judgement of a defeater
-    a raise wrote.
+    a raise wrote. What a session registered as it started is held as an item too, and can be undone: the
+    session then starts again at the next reading, and registers again what is missing.
   - A page computed before another tab of the same browser held work decides nothing: it is read again.
   - When the branch moved since the work was held, the page names the held judgements whose target's content,
     or side, is not what was judged, and those whose files — a stored view, an argument file a raise wrote — the branch
@@ -662,20 +663,27 @@ What holds:
 - **H2. Held on what was read.** A judgement is held only if what is held is still what its page was computed
   with, checked in the transaction that holds it. Of two tabs that decide on the same reading, one holds, and
   the other is told the page changed and reads it again.
-- **H3. Kept per branch, directory and reviewer.** What one account holds is kept under that account. A login of
-  another account in the same browser, without a logout, leaves it as it is: the new account neither sees it nor
-  can send it, and it is there again when its account logs in. It stays in the browser until then.
+- **H3. Kept per branch, directory and account.** What one account holds is kept under that account, as its
+  certificate names it (`github:<id>`), not under the name it records as, which an account can change and another
+  can take. A login of another account in the same browser, without a logout, leaves it as it is: the new
+  account neither sees it nor can send it, and it is there again when its account logs in. It stays in the
+  browser until then.
 - **H4. A logout deletes it, and no more than was said.** Logging out, and clearing the browser, delete all the
   work held in the browser, for every branch and every account, in the write that ends the login (L5). The page
-  first says how many judgements that is and asks. The count is read again before the issuer is asked to stop a
-  key, and again inside the write that clears: when more is held than the user was told, nothing is cleared, no
-  key is stopped that had not been already, and the page asks again with what is held now.
+  first says how many items that is — judgements, and what sessions registered as they started — and asks. The
+  count is read again before the issuer is asked to stop a key, and again inside the write that clears: when more
+  is held than the user was told, nothing is cleared, no key is stopped that had not been already, and the page
+  asks again with what is held now. The issuer is asked to stop a key once, however often the page asks. While a
+  logout runs the page shows no branch: nothing is judged or undone until it has ended. A user who answers no
+  keeps the login, when it is still the browser's; when it changed meanwhile, the page asks for a reload (L3).
 
 What is not prevented:
 
 - Work held in another tab while the issuer is being asked to stop the key stops the logout after the key was
-  stopped. Nothing is cleared, and the page asks again; when the user then keeps the work, the page says that
-  the key is stopped already, or that it could not be.
+  stopped. Nothing is cleared, and the page asks again; when the user then keeps the work, the page shows the
+  login as before, and says that the key is stopped already, or that it could not be.
+- Undoing an item undoes every item held after it, those another tab of the same account held meanwhile
+  included.
 - What an account holds stays in a shared browser while another account uses it (H3), readable by the code
   served (P3), until someone logs out or clears the browser.
 
