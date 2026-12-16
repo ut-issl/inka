@@ -320,13 +320,15 @@ export function DirectApp({ config, store: given }: Props) {
       {shown.status === 'reload' && (
         <section aria-label="Login">
           <p className="notice" role="alert">
-            The issuer signs with a key newer than this page. Reload the page to go on; nothing was deleted. If
-            this shows again after a reload, the application has not been updated for the key yet: try again
-            later.
+            A certificate of your login is signed with an issuer key this page does not trust. Reload the page
+            to go on; nothing was deleted. If this shows again after a reload, log in with GitHub again, which
+            keeps what this browser holds; if that shows it too, the application has not been updated for the
+            issuer&apos;s key yet, so try again later.
           </p>
           <button type="button" onClick={() => window.location.reload()}>
             Reload
           </button>
+          {loginButton}
           {clearButton}
         </section>
       )}

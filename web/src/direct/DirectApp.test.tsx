@@ -183,8 +183,8 @@ test('a login the issuer signs with a key newer than the page asks for a reload,
   window.history.replaceState(null, '', `/auth/callback?code=${encodeURIComponent(world.code(1001))}&state=S`)
   world.signerSeed = 0x77
   render(<DirectApp config={CONFIG} store={store} />)
-  expect(await screen.findByText(/The issuer signs with a key newer than this page/)).toBeInTheDocument()
-  expect(actions()).toEqual(['Reload', "Clear this browser's login"])
+  expect(await screen.findByText(/signed with an issuer key this page does not trust/)).toBeInTheDocument()
+  expect(actions()).toEqual(['Reload', 'Log in with GitHub', "Clear this browser's login"])
   expect(await store.session()).toEqual({ generation: 0, login: null })
   expect(told).toEqual([])
 })
@@ -197,9 +197,43 @@ test('a certificate a newer page wrote asks for a reload, and nothing is deleted
   await store.commit(1, (now) => now && { ...now, certificate: newer })
   const before = await store.session()
   render(<DirectApp config={CONFIG} store={store} />)
-  expect(await screen.findByText(/The issuer signs with a key newer than this page/)).toBeInTheDocument()
-  expect(actions()).toEqual(['Reload', "Clear this browser's login"])
+  expect(await screen.findByText(/signed with an issuer key this page does not trust/)).toBeInTheDocument()
+  expect(actions()).toEqual(['Reload', 'Log in with GitHub', "Clear this browser's login"])
   expect(await store.session()).toEqual(before)
+})
+
+test('where a reload cannot mend the certificate held, a login again does, and deletes nothing', async () => {
+  await (await otherTab()).logIn(1001)
+  // The certificate held is one this page's core will never trust, whatever is reloaded.
+  world.signerSeed = 0x77
+  const bad = await world.renewed((await store.session()).login!.certificate)
+  await store.commit(1, (now) => now && { ...now, certificate: bad })
+  world.signerSeed = undefined
+  store.values.set('held:work', ['a judgement'])
+  const before = (await store.session()).login!
+  const page = render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/signed with an issuer key this page does not trust/)).toBeInTheDocument()
+  // The login starts from the login shown, as any does, and the browser is as it was.
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  fireEvent.click(screen.getByRole('button', { name: 'Log in with GitHub' }))
+  await waitFor(() => expect(window.sessionStorage.getItem('inka-login')).not.toBeNull())
+  const pending = JSON.parse(window.sessionStorage.getItem('inka-login')!) as { state: string; generation: number }
+  expect(pending.generation).toBe(1)
+  expect((await store.session()).login).toEqual(before)
+  page.unmount()
+  // GitHub sends the user back: the login of the same account replaces the record and keeps its key.
+  window.history.replaceState(
+    null,
+    '',
+    `/auth/callback?code=${encodeURIComponent(world.code(1001))}&state=${pending.state}`,
+  )
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/Recording as ✓ .*<iwata> in the browser/)).toBeInTheDocument()
+  const after = await store.session()
+  expect(after.generation).toBe(2)
+  expect(after.login?.key).toBe(before.key)
+  expect(after.login?.certificate).not.toBe(bad)
+  expect(store.values.get('held:work')).toEqual(['a judgement'])
 })
 
 test('logging out clears the browser, tells the other tabs, and offers a login', async () => {

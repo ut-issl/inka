@@ -6,6 +6,7 @@ Run with `python3 -m unittest discover -s scripts`.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 import unittest
@@ -66,6 +67,53 @@ class CommandLine(unittest.TestCase):
     def test_any_other_use_is_refused(self) -> None:
         done = subprocess.run([sys.executable, str(SCRIPT)], input="", text=True, capture_output=True, check=False)
         self.assertEqual(done.returncode, 2)
+
+
+class Current(unittest.TestCase):
+    """The key the issuer signs with is one the keys to be deployed list."""
+
+    @staticmethod
+    def answer(current: object) -> str:
+        return json.dumps({"current": current, "next": {"slot": "b", "public_key": NEXT}})
+
+    def test_the_key_the_issuer_signs_with_is_read_from_its_answer(self) -> None:
+        self.assertEqual(issuer_keys.current_of(self.answer({"slot": "a", "public_key": f"{OLD} comment"})), OLD)
+
+    def test_keys_that_list_the_current_key_pass(self) -> None:
+        listed, _ = issuer_keys.lists_current(KEYS, self.answer({"slot": "a", "public_key": OLD}))
+        self.assertTrue(listed)
+
+    def test_an_older_file_that_lacks_the_current_key_is_refused_though_it_lists_others(self) -> None:
+        listed, message = issuer_keys.lists_current(KEYS, self.answer({"slot": "b", "public_key": NEXT}))
+        self.assertFalse(listed)
+        self.assertIn(NEXT, message)
+
+    def test_a_next_key_alone_does_not_pass_for_the_current_one(self) -> None:
+        answer = json.dumps({"current": {"public_key": NEXT}, "next": {"public_key": OLD}})
+        self.assertFalse(issuer_keys.lists_current(KEYS, answer)[0])
+
+    def test_an_answer_that_names_no_current_key_is_refused(self) -> None:
+        for answer in ("", "<!doctype html>", "[]", "{}", self.answer(None), self.answer({"slot": "a"}), self.answer({"public_key": 1})):
+            self.assertFalse(issuer_keys.lists_current(KEYS, answer)[0], answer)
+
+    def test_an_issuer_that_cannot_be_asked_refuses(self) -> None:
+        done = subprocess.run(
+            [sys.executable, str(SCRIPT), "lists-current", "https://issuer.invalid/issuer-key"],
+            input=KEYS,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(done.returncode, 1)
+        self.assertIn("could not be asked", done.stdout)
+
+    def test_the_deploy_asks_before_it_deploys_and_of_the_keys_it_serves(self) -> None:
+        lines = APP_DEPLOY.read_text().splitlines()
+        asked = next(i for i, line in enumerate(lines) if "scripts/issuer_keys.py lists-current" in line)
+        deploy = next(i for i, line in enumerate(lines) if '"${WRANGLER}" deploy' in line)
+        self.assertLess(asked, deploy)
+        self.assertIn("https://issuer.inka-project.org/issuer-key", lines[asked])
+        self.assertIn("< app/public/issuer-keys", lines[asked])
 
 
 def case_of(workflow: str, operation: str) -> str:

@@ -612,6 +612,11 @@ This is about operating the hosted application; how it logs in is above.
 - **Deployed by hand, with a token of its own.** `app-deploy.yaml` builds the bundle from `main` and deploys it,
   run by hand in the environment `site`, whose required reviewers approve each deploy. It uses the Cloudflare
   token of the static Workers, which has no D1 permission (`issuer.md`, Setting up, step 11).
+- **Nothing is deployed that would not trust the issuer.** Before it deploys, the run asks the issuer which key
+  it signs with (`GET /issuer-key`) and refuses unless the issuer keys of the bundle list it; it refuses too
+  when the issuer cannot be asked. So deploying an older build again, to put something right, cannot serve a core
+  that refuses the certificates the issuer gives now. After an issuer key was replaced in an emergency, the
+  application is deployed once the pull request that adds the key is merged.
 - **What is served is checked after the deploy.** The run then asks the origin itself and fails unless `/` is
   answered with every header of `app/_headers`, the Content-Security-Policy among them, each with the value of
   the file, `/app-config.json` with the settings of `app/app-config.json`, and `/issuer-keys` with the issuer
@@ -624,8 +629,11 @@ This is about operating the hosted application; how it logs in is above.
 - **A page older than an issuer key says to reload.** A tab keeps the core it loaded. When it meets a certificate
   under an issuer key that core does not trust — one given at a login, one a renewal gave once the certificate
   held has ended, or one a newer tab wrote — it writes nothing, deletes nothing, and asks for a reload, which
-  loads the core the application serves now. It offers to clear the browser too, as elsewhere. Until the
-  application is deployed with the key, the reload shows the same notice again.
+  loads the core the application serves now. Beside the reload it offers a login with GitHub and, as
+  elsewhere, to clear the browser: when a reload shows the notice again, because the certificate held is one
+  no core the application serves will trust, a login replaces it and keeps the key and the work not sent,
+  where clearing would delete them. Until the application is deployed with the issuer's key, a reload or a
+  login shows the same notice again.
 
 Two things are accepted as they are:
 
@@ -640,25 +648,38 @@ Two things are accepted as they are:
   its own scripts and talk only to its origin, GitHub's API and the issuer; the deploy by hand from `main` with
   required reviewers; and the token of its own.
 
-If a bundle that was not reviewed was served, in this order:
+If a bundle that was not reviewed was served, in this order. Each step needs only what the steps before it put
+right:
 
 1. Revoke the static token in Cloudflare and put a new one in the environment `site`, so that whoever deployed
-   with it cannot deploy again.
+   with it cannot deploy again, the application or the issuer Worker.
 2. Check the issuer Worker's deployments and secrets in Cloudflare, since that token could change them. If they
-   changed, or it cannot be ruled out, a Worker so replaced could have read every secret bound to the issuer.
-   Then:
-   - replace the issuer key at once with `issuer-keys.yaml` and `emergency` (`issuer.md`, When the current key
-     may be known to others);
-   - deploy the issuer from `main` with `issuer-deploy.yaml`;
+   changed, or it cannot be ruled out, deploy the issuer from `main` with `issuer-deploy.yaml`, and check in
+   Cloudflare that the Worker's active deployment is the one that run made. Do this before any secret is put:
+   a secret put into a replaced Worker is given to its code.
+3. Deploy a good bundle with `app-deploy.yaml`. It asks the issuer, which now runs reviewed code, for the key it
+   signs with; that is still the key the bundle trusts.
+4. If step 2 found the issuer Worker changed, or could not rule it out, the replaced Worker could have read
+   every secret bound to the issuer. Now that reviewed code runs:
+   - replace the issuer key with `issuer-keys.yaml` and `emergency`, and follow what `issuer.md` says under When
+     the current key may be known to others: the new key is added to `crate/inka-core/issuer-keys` by a pull
+     request, inka is released, and `app-deploy.yaml` is run again once it is merged. Until then the application
+     does not trust the certificates the issuer gives, and `app-deploy.yaml` refuses to deploy a bundle without
+     the key;
    - make new client secrets for the logins the Worker holds (`GITHUB_CLIENT_SECRET`,
      `GITHUB_WEB_CLIENT_SECRET` and, when set, `GOOGLE_CLIENT_SECRET`) and put them with `issuer-keys.yaml`;
    - `ACCOUNT_HMAC_KEY` cannot be replaced without losing the accounts of the keys already certified; the report
      of the incident says that it, and the table `accounts`, may be known.
-3. Deploy a good bundle with `app-deploy.yaml`.
-4. Revoke the review app's user tokens (the app's owners can on GitHub, and each user can revoke the app's
-   authorization in their settings).
-5. Stop the keys of the browsers that may have been reached (`issuer.md`, Stopping a key).
-6. Tell the users to close the application's tabs or reload them.
+5. Revoke the review app's user tokens (the app's owners can on GitHub, and each user can revoke the app's
+   authorization in their settings). After step 3, so that a user who logs in again is given a token by a
+   reviewed bundle; after the new client secret of step 4, when there is one.
+6. Stop the keys of the browsers that may have been reached (`issuer.md`, Stopping a key), which the issuer of
+   step 2 records.
+7. Tell the users to close the application's tabs or reload them.
+
+Between steps 3 and 4 the issuer still signs with a key that may have been read. The bundle is put right first
+because that needs no pull request, and a key replaced first would leave the bundle that was not reviewed
+served until one is merged.
 
 Deploying a good bundle ends the exposure from then on. It revokes no token and undoes nothing done with them.
 A page that loaded the bundle before keeps running it until it is closed or reloaded. A stopped key gets no new

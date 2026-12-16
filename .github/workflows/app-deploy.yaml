@@ -1,8 +1,10 @@
 # Deploy the application opened directly in a browser, at
 # https://app.inka-project.org, from main: the web bundle built with an
 # absolute base, with app/_headers and app/app-config.json beside it, which
-# `npm run build:app` puts there. Once deployed, the origin itself is asked,
-# and the run fails unless it answers with those headers and settings.
+# `npm run build:app` puts there. Before it deploys, the issuer is asked
+# which key it signs with, and nothing is deployed unless the bundle's core
+# trusts that key. Once deployed, the origin itself is asked, and the run
+# fails unless it answers with those headers and settings.
 #
 # Run it with workflow_dispatch from the Actions tab, on main. It runs in the
 # environment `site`, which requires a maintainer's approval and holds the
@@ -76,6 +78,14 @@ jobs:
       - name: Put the issuer keys beside the bundle
         working-directory: app
         run: cp ../crate/inka-core/issuer-keys public/issuer-keys
+
+      # The core in the bundle trusts the issuer keys of this commit, and no
+      # others. An older build deployed again would refuse the certificates
+      # of a key the issuer was given since, so nothing is deployed unless the
+      # keys to be served list the key the issuer signs with now; nor when
+      # the issuer cannot be asked.
+      - name: Check the bundle trusts the key the issuer signs with
+        run: python3 scripts/issuer_keys.py lists-current https://issuer.inka-project.org/issuer-key < app/public/issuer-keys
 
       - name: Deploy the Worker
         working-directory: app
