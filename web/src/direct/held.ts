@@ -25,6 +25,7 @@ import type { Page } from '../generated/Page'
 import type { Side } from '../generated/Side'
 import type { Core } from '../model/core'
 import type { BrowserKey } from './key'
+import type { Publication } from './send'
 import { HELD_PREFIX, IDENTITY_LOCK, type Store, stillLoggedIn } from './store'
 import { type Locking, webLocks } from './tokens'
 
@@ -66,6 +67,14 @@ export interface HeldWork {
    * its time is of a sending that never finished, and no longer holds.
    */
   readonly sending?: { readonly ids: readonly string[]; readonly until: number; readonly by: string }
+  /**
+   * The items a sending of `by` may have put on GitHub: kept before its
+   * update of a branch, and dropped once that is known not to have been
+   * made, or with the items once they are forgotten. Until then they are
+   * neither sent again nor undone, also after a reload: whether they are on
+   * GitHub is asked of GitHub first ({@link settle}).
+   */
+  readonly published?: Publication & { readonly ids: readonly string[]; readonly by: string }
 }
 
 /** How long a sending holds its items against undoing, in milliseconds. */
@@ -79,6 +88,10 @@ function sendingAt(work: HeldWork, now: number, except?: string): Set<string> {
 
 /** Why an item cannot be undone: it, or an item held after it, is being sent. */
 export const BEING_SENT = 'it is being sent; wait for the sending to finish'
+
+/** Why held work is not sent, nor an item undone: an earlier sending may have put it on GitHub. */
+export const MAY_BE_SENT =
+  'an earlier sending may have put it on GitHub, and that could not be checked yet; read the branch again'
 
 /** The name held work is kept under: per project — a branch and directory — and approver. */
 export function heldName(project: string, approver: string): string {
@@ -296,6 +309,8 @@ export function undo(
     // What a sending is sending stays: undoing it would not take it back from GitHub.
     const sending = sendingAt(work, now)
     if (work.items.slice(at).some((item) => sending.has(item.id))) throw new Error(BEING_SENT)
+    const published = new Set(work.published?.ids ?? [])
+    if (work.items.slice(at).some((item) => published.has(item.id))) throw new Error(MAY_BE_SENT)
     const items = work.items.slice(0, at)
     if (items.length === 0) {
       await store.delete(name)
@@ -311,12 +326,12 @@ export function undo(
  * Marks what is held for `name` as being sent by `by`, until `now` +
  * {@link SENDING_FOR}, and returns it: the work the sending sends, read in
  * the same step. `null` when a sending of another source holds it already;
- * `by`'s own earlier mark — of a sending whose work could not be forgotten —
- * does not stop it.
+ * `by`'s own earlier mark does not stop it.
  *
- * A mark the storage refuses to write does not stop the sending either: the
- * storage that refuses it refuses an undo too, and work already on GitHub,
- * not forgotten, must be sendable again so that it is not lost.
+ * @throws An `Error` when an earlier sending may have put the work on GitHub
+ *   ({@link HeldWork.published}), or when the storage refuses the mark: a
+ *   sending starts only once its mark is kept, so that no undo can take what
+ *   it may publish.
  */
 export function markSending(
   store: Store,
@@ -329,15 +344,12 @@ export function markSending(
     const work = await heldIn(store, name)
     if (work === undefined) return undefined
     if (sendingAt(work, now, by).size > 0) return null
+    if (work.published !== undefined) throw new Error(MAY_BE_SENT)
     const next: HeldWork = {
       ...work,
       sending: { ids: work.items.map((item) => item.id), until: now + SENDING_FOR, by },
     }
-    try {
-      await store.put(name, next)
-    } catch {
-      return work
-    }
+    await store.put(name, next)
     return next
   })
 }
@@ -363,36 +375,89 @@ export function renewSending(
 }
 
 /**
- * Runs `update`, the update of a branch that publishes the items `ids`, under
- * the lock of the login, if every one of them is still held: `null`, running
- * nothing, when one was undone meanwhile. An undo takes the same lock, so
- * none can come between the check and the update.
+ * Runs `update`, the update of a branch that publishes the items `ids` as
+ * `what`, under the lock of the login, if every one of them is still held:
+ * `null`, running nothing, when one was undone meanwhile. An undo takes the
+ * same lock, so none can come between the check and the update. What the
+ * update may publish is kept first ({@link HeldWork.published}).
+ *
+ * @throws An `Error`, running nothing, when the storage refuses to keep it.
  */
 export function publishingHeld<T>(
   store: Store,
   guard: HeldGuard,
   name: string,
   ids: readonly string[],
+  by: string,
   update: () => Promise<T>,
+  what: Publication,
 ): Promise<{ readonly done: T } | null> {
   return guarded(store, guard, async () => {
-    const held = new Set(((await heldIn(store, name))?.items ?? []).map((item) => item.id))
-    if (ids.some((id) => !held.has(id))) return null
+    const work = await heldIn(store, name)
+    const held = new Set((work?.items ?? []).map((item) => item.id))
+    if (work === undefined || ids.some((id) => !held.has(id))) return null
+    try {
+      await store.put(name, { ...work, published: { ...what, ids, by } })
+    } catch (error) {
+      throw new Error(
+        `the browser could not keep what it was about to publish, so nothing was published (${
+          error instanceof Error ? error.message : String(error)
+        })`,
+      )
+    }
     return { done: await update() }
   })
 }
 
 /**
- * Ends `by`'s mark of a sending on what is held for `name`: the items can be
- * undone again. A mark another sending took since `by`'s ran out stays: its
+ * Ends `by`'s mark of a sending on what is held for `name`, and what it kept
+ * it might publish, once nothing was published: the items can be undone and
+ * sent again. A mark another sending took since `by`'s ran out stays: its
  * items are still being sent.
  */
 export function unmarkSending(store: Store, guard: HeldGuard, name: string, by: string): Promise<void> {
   return guarded(store, guard, async () => {
     const work = await heldIn(store, name)
-    if (work?.sending === undefined || work.sending.by !== by) return
-    const { sending: _ended, ...rest } = work
-    await store.put(name, rest)
+    if (work === undefined) return
+    const { sending, published, ...rest } = work
+    const own = (mark: { by: string } | undefined) => mark !== undefined && mark.by === by
+    if (!own(sending) && !own(published)) return
+    await store.put(name, {
+      ...rest,
+      ...(sending === undefined || own(sending) ? {} : { sending }),
+      ...(published === undefined || own(published) ? {} : { published }),
+    })
+  })
+}
+
+/**
+ * Settles what an earlier sending kept it might publish, `published`, now
+ * that GitHub said whether its commit `landed`: the items it published are
+ * forgotten, and otherwise they can be undone and sent again. Does nothing
+ * when what is kept is no longer `published`.
+ */
+export function settle(
+  store: Store,
+  guard: HeldGuard,
+  name: string,
+  published: NonNullable<HeldWork['published']>,
+  landed: boolean,
+): Promise<HeldWork | undefined> {
+  return guarded(store, guard, async () => {
+    const work = await heldIn(store, name)
+    if (work === undefined) return undefined
+    const kept = work.published
+    if (kept === undefined || kept.commit !== published.commit || kept.by !== published.by) return work
+    const { published: _settled, ...rest } = work
+    const sent = new Set(landed ? kept.ids : [])
+    const items = rest.items.filter((item) => !sent.has(item.id))
+    if (items.length === 0) {
+      await store.delete(name)
+      return undefined
+    }
+    const next: HeldWork = { ...rest, items }
+    await store.put(name, next)
+    return next
   })
 }
 
@@ -443,9 +508,14 @@ export function forgetSent(
       await store.delete(name)
       return
     }
-    // Forgetting ends `by`'s own mark, not another sending's.
-    const { sending, ...rest } = work
-    await store.put(name, sending === undefined || sending.by === by ? { ...rest, items } : { ...rest, items, sending })
+    // Forgetting ends `by`'s own marks, not another sending's.
+    const { sending, published, ...rest } = work
+    await store.put(name, {
+      ...rest,
+      items,
+      ...(sending === undefined || sending.by === by ? {} : { sending }),
+      ...(published === undefined || published.by === by ? {} : { published }),
+    })
   })
 }
 

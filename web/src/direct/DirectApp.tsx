@@ -475,7 +475,15 @@ export function SentNotice({ sent }: { sent: Sent }) {
     return (
       <>
         <p className="notice" role="status">
-          Sent as one commit onto <code>{sent.branch}</code>
+          {sent.already === true ? (
+            <>
+              Nothing new to commit: <code>{sent.branch}</code> already holds the work
+            </>
+          ) : (
+            <>
+              Sent as one commit onto <code>{sent.branch}</code>
+            </>
+          )}
           {sent.pull === undefined ? (
             '.'
           ) : (
@@ -501,7 +509,8 @@ export function SentNotice({ sent }: { sent: Sent }) {
         <a href={sent.compare}>
           open a pull request from <code>{sent.branch}</code>
         </a>
-        . A later sending does not add to that branch.
+        . A later sending does not add to that branch while no pull request from it into <code>{sent.base}</code> is
+        open.
       </p>
     )
   }

@@ -9,7 +9,7 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import { type Core, provideCore } from '../model/core'
-import { DirectApp, HeldPanel } from './DirectApp'
+import { DirectApp, HeldPanel, SentNotice } from './DirectApp'
 import { keepPending } from './pkce'
 import { memoryStore, NAMES } from './store'
 
@@ -362,4 +362,26 @@ test('logging out with work held asks first, and keeps it when the user says no'
   } finally {
     window.confirm = confirm
   }
+})
+
+test('a sending that needed no commit does not say one was made', () => {
+  render(<SentNotice sent={{ outcome: 'sent', commit: 'c', branch: 'feature', already: true }} />)
+  expect(screen.getByRole('status').textContent).toContain('Nothing new to commit')
+  expect(screen.getByRole('status').textContent).not.toContain('Sent as one commit')
+})
+
+test('a pull request not opened says a later sending skips its branch only while none is open from it', () => {
+  render(
+    <SentNotice
+      sent={{
+        outcome: 'unopened',
+        commit: 'c',
+        branch: 'inka/iwata',
+        base: 'main',
+        compare: 'https://github.com/o/r/compare/main...inka/iwata?expand=1',
+        message: 'refused',
+      }}
+    />,
+  )
+  expect(screen.getByRole('alert').textContent).toContain('while no pull request from it into main is open')
 })

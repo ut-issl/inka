@@ -17,21 +17,29 @@
  *   read is opened for it. While that pull request is open, a later sending
  *   from the same branch adds a commit to it: two would always conflict in
  *   the reviewer's record file.
+ * - The default branch takes no commit directly, by any way: not as the
+ *   branch read, and not as a reviewer's branch whose name it happens to hold.
  * - A branch is never replaced, nor taken up. A reviewer's name held by a
  *   branch with no open pull request into the branch read — left by a pull
  *   request merged or closed, made by someone else, or made by a sending
  *   whose pull request was not opened — is left as it is, and the next free
  *   name is taken (`…-2`, `…-3`); a reviewer's branch is made only if it is
  *   not there (`POST /git/refs`), so two devices of one reviewer cannot
- *   overwrite each other's commit.
+ *   overwrite each other's commit. Two devices sending at the same moment
+ *   can still open two pull requests: GitHub has no way to reserve a name
+ *   and open its pull request in one step. Both carry valid judgements.
  * - When the commit is on the reviewer's branch but its pull request could
  *   not be opened, the sending ends there: the page names the branch and
  *   links to GitHub's page for opening the pull request, and never opens it
  *   later.
+ * - Every write is made with the token of the login the sending began
+ *   under, never with a successor's ({@link Sender}).
+ * - What a sending may publish is kept in the browser before the branch is
+ *   moved ({@link Publishing}): work the browser could not forget after it
+ *   was sent is not sent again, also after a reload, until GitHub says where
+ *   it is ({@link landed}).
  * - A record line already on the branch committed onto is not added again,
- *   and a sending that would change nothing makes no commit: sending work
- *   again that was sent before, because the browser could not forget it,
- *   publishes nothing twice.
+ *   and a sending that would change nothing makes no commit.
  * - The repository's checks run on the commit as on any push.
  */
 
@@ -50,17 +58,18 @@ export interface Pull {
 /** What became of a sending. */
 export type Sent =
   /**
-   * The work is on `branch`, in the commit `commit` — the branch's tip when it
-   * already held all of it — and in the pull request `pull` when one carries it.
-   * `warning` when the browser could not forget the work afterwards: it is not
-   * published again.
+   * The work is on `branch`, in the commit `commit`, and in the pull request
+   * `pull` when one carries it. `already` when no commit was made: the
+   * branch's tip `commit` already held all of it. `warning` when the browser
+   * could not forget the work afterwards: it is not published again.
    */
-  | { outcome: 'sent'; commit: string; branch: string; pull?: Pull; warning?: string }
+  | { outcome: 'sent'; commit: string; branch: string; pull?: Pull; already?: true; warning?: string }
   /**
    * The commit is on the reviewer's branch `branch`, made for the branch
    * `base`, but its pull request could not be opened, for the reason given:
    * the reviewer opens it on GitHub, at `compare`. The page does not open it
-   * later, and a later sending does not add to `branch`.
+   * later, and a later sending does not add to `branch` while no pull request
+   * from it into `base` is open.
    */
   | { outcome: 'unopened'; commit: string; branch: string; base: string; compare: string; message: string }
   /** The branch advanced past the commit read: nothing was committed. */
@@ -177,8 +186,21 @@ class Writer {
    */
   async bound(refused?: string): Promise<{ writer: Writer; token?: string }> {
     const bound: Bound | undefined = await this.request.bind?.(refused)
-    const writer = new Writer(this.owner, this.repo, bound?.request ?? this.request, this.lockedWithin)
+    const writer = new Writer(this.owner, this.repo, bound?.request ?? this.request, this.lockedWithin, this.lockedWithin)
     return bound === undefined ? { writer } : { writer, token: bound.token }
+  }
+
+  /** This writer with no bound on how long a request may take: what stages a commit. */
+  unbounded(): Writer {
+    return new Writer(this.owner, this.repo, this.request, undefined, this.lockedWithin)
+  }
+
+  /**
+   * This writer with each request bounded by {@link LOCKED_WITHIN_MS}, the
+   * token's renewal and the answer read whole included.
+   */
+  bounded(): Writer {
+    return new Writer(this.owner, this.repo, this.request, this.lockedWithin, this.lockedWithin)
   }
 
   /**
@@ -311,10 +333,17 @@ interface Onto {
  * such a pull request is passed over, never replaced nor taken up: nothing
  * shows that its history is this reviewer's.
  */
-async function reviewerOnto(github: Writer, reviewer: string, base: string, isDefault: boolean): Promise<Onto> {
+async function reviewerOnto(
+  github: Writer,
+  reviewer: string,
+  base: string,
+  isDefault: boolean,
+  defaultBranch: string,
+): Promise<Onto> {
+  // The default branch is never a reviewer's branch, whatever name it has.
   const names = Array.from({ length: NAMES_TRIED }, (_, at) =>
     reviewBranch(reviewer, isDefault ? undefined : base, at + 1),
-  )
+  ).filter((name) => name !== defaultBranch)
   for (const name of names) {
     // Looked up by its own head and base: no page of the pull requests into
     // `base` can leave it out.
@@ -388,7 +417,18 @@ function pullOf(pull: PullJson, opened: boolean): Pull {
  * update are one step, under the lock of the login, so nothing undone
  * meanwhile is published.
  */
-export type Publishing = <T>(update: () => Promise<T>) => Promise<{ readonly done: T } | null>
+export type Publishing = <T>(update: () => Promise<T>, what: Publication) => Promise<{ readonly done: T } | null>
+
+/**
+ * What an update of a branch publishes: the commit `commit` onto the branch
+ * `onto`, for the branch read `base`. The browser keeps it before the update,
+ * so that work it may have published is known for that after a reload too.
+ */
+export interface Publication {
+  readonly onto: string
+  readonly base: string
+  readonly commit: string
+}
 
 const PUBLISH_FREELY: Publishing = async (update) => ({ done: await update() })
 
@@ -414,6 +454,48 @@ export interface Authority {
 type BoundWriter = { writer: Writer; token?: string }
 
 /**
+ * The login a sending began under, and its token: every write of the sending
+ * — a blob, a tree, a commit, the move of a branch, a pull request — is made
+ * with that token, never with the token of a login made since.
+ */
+class Sender {
+  /** Requests with the login's token, each bounded: what runs under the lock of the login. */
+  locked!: BoundWriter
+  /** Requests with the same token, unbounded: what stages a commit. */
+  writer!: Writer
+
+  constructor(
+    private readonly github: Writer,
+    readonly asLogin: AsLogin,
+    /** The repository's default branch, which takes no commit directly. */
+    readonly defaultBranch: string,
+  ) {}
+
+  /**
+   * Binds the login's token now, renewed first when `refused` is the token
+   * GitHub refused: refused, binding nothing, when the login the sending
+   * began under has ended since — the token taken is then a successor's.
+   */
+  async bind(refused?: string): Promise<void> {
+    const locked = await this.github.bound(refused)
+    await this.asLogin(async () => undefined)
+    this.locked = locked
+    this.writer = locked.writer.unbounded()
+  }
+
+  /** `act` with the login's token, its token renewed once when GitHub refuses it. */
+  async staging<T>(act: (writer: Writer) => Promise<T>): Promise<T> {
+    try {
+      return await act(this.writer)
+    } catch (error) {
+      if (!(error instanceof Refused) || error.status !== 401) throw error
+      await this.bind(this.locked.token)
+      return act(this.writer)
+    }
+  }
+}
+
+/**
  * Makes the update `write` of the branch `onto` to `commit` through
  * `publishing`, with a token bound before the lock is taken: a token GitHub
  * refuses is renewed with the lock released, and the update made again under
@@ -426,14 +508,18 @@ type BoundWriter = { writer: Writer; token?: string }
  */
 async function publish(
   github: Writer,
+  sender: Sender,
   publishing: Publishing,
-  onto: string,
-  commit: string,
+  what: Publication,
   write: (writer: Writer) => Promise<unknown>,
 ): Promise<BoundWriter | null> {
-  let bound = await github.bound()
+  const { onto, commit } = what
+  // Whatever chose the branch, the default branch takes no commit directly.
+  if (onto === sender.defaultBranch) {
+    throw new Error(`${onto} is the default branch; nothing is committed to it directly`)
+  }
   for (let attempt = 1; ; attempt += 1) {
-    const using = bound
+    const using = sender.locked
     const published = await publishing(async () => {
       try {
         await write(using.writer)
@@ -443,17 +529,18 @@ async function publish(
         if (error instanceof Unanswered) return { unanswered: error } as const
         throw error
       }
-    })
+    }, what)
     if (published === null) return null
     const done = published.done
     if ('made' in done) return using
     if ('renew' in done) {
-      bound = await github.bound(using.token)
+      await sender.bind(using.token)
       continue
     }
     let there: boolean
     try {
-      there = (await github.tipOf(onto)) === commit
+      // Bounded too: a reading that never ends would leave the sending running.
+      there = (await github.bounded().tipOf(onto)) === commit
     } catch (error) {
       throw new Uncertain(
         `GitHub did not answer the update of ${onto} (${done.unanswered.message}), and ${onto} could not be read ` +
@@ -469,21 +556,12 @@ async function publish(
 
 /**
  * Opens the pull request `review: <reviewer>` from `head` into `base` as the
- * login the sending began under ({@link AsLogin}), with `bound`, its token,
- * when given.
+ * login the sending began under ({@link AsLogin}), with its token.
  */
-async function openAsLogin(
-  github: Writer,
-  asLogin: AsLogin,
-  bound: BoundWriter | undefined,
-  head: string,
-  base: string,
-  reviewer: string,
-): Promise<PullJson> {
-  let using = bound ?? (await github.bound())
+async function openAsLogin(sender: Sender, head: string, base: string, reviewer: string): Promise<PullJson> {
   for (let attempt = 1; ; attempt += 1) {
-    const writer = using.writer
-    const opened = await asLogin(async () => {
+    const writer = sender.locked.writer
+    const opened = await sender.asLogin(async () => {
       try {
         return { pull: await writer.openPull(head, base, reviewer) }
       } catch (error) {
@@ -492,8 +570,33 @@ async function openAsLogin(
       }
     })
     if ('pull' in opened) return opened.pull
-    using = await github.bound(using.token)
+    await sender.bind(sender.locked.token)
   }
+}
+
+/**
+ * Whether the commit of `published` is on GitHub: on the branch it was put
+ * onto, or on the branch read, which a pull request from it was merged into.
+ * `false` when GitHub knows neither the commit there nor the branch.
+ *
+ * @throws An `Error` when GitHub could not be asked, or did not answer in
+ *   time: it is not known then.
+ */
+export async function landed(read: BranchRead, published: Publication, request: Requesting): Promise<boolean> {
+  const { owner, repo } = read.branch
+  const github = new Writer(owner, repo, request, LOCKED_WITHIN_MS)
+  for (const branch of new Set([published.onto, published.base])) {
+    try {
+      const compared = await github.call<{ status: string }>(
+        'GET',
+        `/compare/${encodeURIComponent(published.commit)}...${encodeURIComponent(branch)}`,
+      )
+      if (compared.status === 'identical' || compared.status === 'ahead') return true
+    } catch (error) {
+      if (!(error instanceof Refused) || error.status !== 404) throw error
+    }
+  }
+  return false
 }
 
 /** What a sending says when work it was sending was undone before it was published. */
@@ -542,8 +645,11 @@ export async function send(
     } else {
       own = (await github.pullsFrom(branch, 'open'))[0]
     }
-    if (own !== undefined) return await direct(github, read, work, reviewer, own, publishing)
-    return await viaReviewer(github, read, work, reviewer, isDefault, false, publishing, asLogin)
+    // Every write is made with the token of the login the sending began under.
+    const sender = new Sender(github, asLogin, repository.default_branch)
+    await sender.bind()
+    if (own !== undefined) return await direct(github, sender, read, work, reviewer, own, publishing)
+    return await viaReviewer(github, sender, read, work, reviewer, isDefault, false, publishing)
   } catch (error) {
     if (error instanceof Uncertain) return { outcome: 'failed', message: error.message, uncertain: true }
     return { outcome: 'failed', message: reason(error) }
@@ -597,6 +703,7 @@ async function commitOn(
 /** Onto the branch of the open pull request `own`, the branch read. */
 async function direct(
   github: Writer,
+  sender: Sender,
   read: BranchRead,
   work: HeldWork,
   reviewer: string,
@@ -604,11 +711,15 @@ async function direct(
   publishing: Publishing,
 ): Promise<Sent> {
   const { branch } = read.branch
-  const commit = await commitOn(github, read, work.items, reviewer, read.tip.commit, branch)
+  const commit = await sender.staging((writer) => commitOn(writer, read, work.items, reviewer, read.tip.commit, branch))
   const pull = pullOf(own, false)
-  if (commit === undefined) return { outcome: 'sent', commit: read.tip.commit, branch, pull }
+  if (commit === undefined) {
+    // Nothing to commit: the tip read holds it all, if the branch is still there.
+    if ((await github.tipOf(branch)) !== read.tip.commit) return { outcome: 'moved' }
+    return { outcome: 'sent', commit: read.tip.commit, branch, pull, already: true }
+  }
   try {
-    const published = await publish(github, publishing, branch, commit, (writer) =>
+    const published = await publish(github, sender, publishing, { onto: branch, base: branch, commit }, (writer) =>
       writer.call('PATCH', `/git/refs/heads/${encodeURIComponent(branch)}`, { sha: commit, force: false }),
     )
     if (published === null) return { outcome: 'failed', message: UNDONE_WHILE_SENDING }
@@ -622,54 +733,67 @@ async function direct(
 /** Onto the reviewer's branch for the branch read, and its pull request. */
 async function viaReviewer(
   github: Writer,
+  sender: Sender,
   read: BranchRead,
   work: HeldWork,
   reviewer: string,
   isDefault: boolean,
   retried: boolean,
   publishing: Publishing,
-  asLogin: AsLogin,
 ): Promise<Sent> {
   const { branch } = read.branch
-  const onto = await reviewerOnto(github, reviewer, branch, isDefault)
+  const onto = await reviewerOnto(github, reviewer, branch, isDefault, sender.defaultBranch)
   const parent = onto.tip ?? read.tip.commit
-  const commit = await commitOn(github, read, work.items, reviewer, parent, onto.name)
+  const commit = await sender.staging((writer) => commitOn(writer, read, work.items, reviewer, parent, onto.name))
   // The branch read must not have moved while the commit was made: the
   // reviewer's branch is not the branch read, so its update would not tell.
   if ((await github.tipOf(branch)) !== read.tip.commit) return { outcome: 'moved' }
-  let bound: BoundWriter | undefined
   if (commit !== undefined) {
     try {
-      const published = await publish(github, publishing, onto.name, commit, (writer) =>
-        onto.tip === undefined
-          ? // Made only if it is not there: never over another sending's branch.
-            writer.call('POST', '/git/refs', { ref: `refs/heads/${onto.name}`, sha: commit })
-          : writer.call('PATCH', `/git/refs/heads/${encodeURIComponent(onto.name)}`, { sha: commit, force: false }),
+      const published = await publish(
+        github,
+        sender,
+        publishing,
+        { onto: onto.name, base: branch, commit },
+        (writer) =>
+          onto.tip === undefined
+            ? // Made only if it is not there: never over another sending's branch.
+              writer.call('POST', '/git/refs', { ref: `refs/heads/${onto.name}`, sha: commit })
+            : writer.call('PATCH', `/git/refs/heads/${encodeURIComponent(onto.name)}`, { sha: commit, force: false }),
       )
       if (published === null) return { outcome: 'failed', message: UNDONE_WHILE_SENDING }
-      bound = published
     } catch (error) {
       if (!(error instanceof Refused) || error.status !== 422) throw error
       // Another sending made or moved the reviewer's branch meanwhile: look again, once.
-      if (!retried) return await viaReviewer(github, read, work, reviewer, isDefault, true, publishing, asLogin)
+      if (!retried) return await viaReviewer(github, sender, read, work, reviewer, isDefault, true, publishing)
       return { outcome: 'moved' }
     }
   }
-  const tip = commit ?? onto.tip ?? read.tip.commit
-  if (onto.open !== undefined) return { outcome: 'sent', commit: tip, branch: onto.name, pull: pullOf(onto.open, false) }
-  if (commit === undefined && onto.tip === undefined) {
+  if (commit === undefined) {
+    if (onto.open !== undefined) {
+      // Nothing to commit: the reviewer's branch holds it all, if it is still at the tip looked at.
+      if ((await github.tipOf(onto.name)) !== onto.tip) return { outcome: 'moved' }
+      return {
+        outcome: 'sent',
+        commit: onto.tip ?? read.tip.commit,
+        branch: onto.name,
+        pull: pullOf(onto.open, false),
+        already: true,
+      }
+    }
     // Everything held is already on the branch read: nothing to send.
-    return { outcome: 'sent', commit: tip, branch }
+    return { outcome: 'sent', commit: read.tip.commit, branch, already: true }
   }
+  if (onto.open !== undefined) return { outcome: 'sent', commit, branch: onto.name, pull: pullOf(onto.open, false) }
   try {
-    // As the login the sending began under, with the token it updated the branch with.
-    const made = await openAsLogin(github, asLogin, bound, onto.name, branch, reviewer)
-    return { outcome: 'sent', commit: tip, branch: onto.name, pull: pullOf(made, true) }
+    // As the login the sending began under, with its token.
+    const made = await openAsLogin(sender, onto.name, branch, reviewer)
+    return { outcome: 'sent', commit, branch: onto.name, pull: pullOf(made, true) }
   } catch (error) {
     const { owner, repo } = read.branch
     return {
       outcome: 'unopened',
-      commit: tip,
+      commit,
       branch: onto.name,
       base: branch,
       compare: compareUrl(owner, repo, branch, onto.name),

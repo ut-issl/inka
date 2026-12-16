@@ -22,6 +22,7 @@ import { openedBy, type Requesting } from './github'
 import {
   BEING_SENT,
   forgetSent,
+  MAY_BE_SENT,
   type HeldItem,
   heldIn,
   heldName,
@@ -36,6 +37,7 @@ import type { Held, Summary } from './identity'
 import { keptKey } from './key'
 import { compareUrl, reviewBranch, UNDONE_WHILE_SENDING } from './send'
 import { IDENTITY_LOCK, memoryStore, NAMES, type Store } from './store'
+import type { Locking } from './tokens'
 
 function repositoryRoot(): string {
   let dir = process.cwd()
@@ -89,12 +91,30 @@ function repositoryWithMain(): Repository {
   return made
 }
 
+/**
+ * A lock that runs what holds it one at a time, as Web Locks do: what asks
+ * for it while it is held waits, forever if the holder waits for it.
+ */
+function serializingLock(): Locking {
+  const tails = new Map<string, Promise<unknown>>()
+  return <T>(name: string, act: () => Promise<T>): Promise<T> => {
+    const before = tails.get(name) ?? Promise.resolve()
+    const result = before.then(act, act)
+    tails.set(
+      name,
+      result.catch(() => undefined),
+    )
+    return result
+  }
+}
+
 /** The page opened at `path` of `github` by iwata, logged in. */
 async function openAsIwata(
   github: Repository,
   path: string,
   store: Store = memoryStore(),
   request: Requesting = github.request,
+  locking?: Locking,
 ) {
   if ((await keptKey(store)) === undefined) await keepKeyOf(store, 3)
   const told: HeldState[] = []
@@ -104,7 +124,7 @@ async function openAsIwata(
     request,
     () => {},
     () => Promise.resolve(core),
-    { held: iwata(), store, key: () => keptKey(store) },
+    { held: iwata(), store, key: () => keptKey(store), locking },
     (state) => told.push(state),
   )
   readFrom(source)
@@ -311,7 +331,8 @@ describe('sending what is held', () => {
     const github = repositoryWithMain()
     github.commitFiles('feature', fixture(), 'feature')
     github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
-    const { source, store } = await openAsIwata(github, '/owner/repo/pull/1')
+    const opened = await openAsIwata(github, '/owner/repo/pull/1')
+    const { source, store } = opened
     const shown = await page()
     await judge(shown, judgeable(shown), ACCEPT)
     const name = heldName('github.com/owner/repo/tree/feature', 'iwata')
@@ -328,16 +349,21 @@ describe('sending what is held', () => {
       }) satisfies typeof request,
     })
 
+    // The other tab's item was found affected by a reading meanwhile.
+    Object.defineProperty(source, 'affected', { value: [other], writable: true })
+    const { told } = opened
+
     // Act
     const sent = await source.send()
 
-    // Assert
+    // Assert: it stays held, and keeps its known change.
     expect(sent.outcome).toBe('sent')
     expect((await heldIn(store, name))?.items.map((item) => item.id)).toEqual(['held-by-another-tab'])
+    expect(told.at(-1)?.affected.map((item) => item.id)).toEqual(['held-by-another-tab'])
   })
 
   test('a send whose work the browser cannot forget says so, and sending again publishes nothing twice', async () => {
-    // Arrange: a store whose writes fail once the commit is made.
+    // Arrange: a store whose writes fail once the branch is being moved.
     const github = repositoryWithMain()
     github.commitFiles('feature', fixture(), 'feature')
     github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
@@ -351,7 +377,9 @@ describe('sending what is held', () => {
     const { source } = await openAsIwata(github, '/owner/repo/pull/1', store)
     const shown = await page()
     await judge(shown, judgeable(shown), ACCEPT)
-    failing = true
+    github.onRequest = () => {
+      if (github.asked.at(-1)?.method === 'PATCH') failing = true
+    }
 
     // Act
     const sent = await source.send()
@@ -367,8 +395,8 @@ describe('sending what is held', () => {
     await page()
     const again = await source.send()
 
-    // Assert: no second commit, no line twice.
-    expect(again.outcome).toBe('sent')
+    // Assert: nothing sent again — no second commit, no line twice.
+    expect(again.outcome).toBe('failed')
     expect(github.depthOf('feature')).toBe(depth)
     expect(lines()).toBe(count)
 
@@ -702,17 +730,20 @@ describe('sending what is held', () => {
     const { source } = await openAsIwata(github, '/owner/repo/pull/1', store)
     const shown = await page()
     await judge(shown, judgeable(shown), RAISE)
-    failing = true
+    github.onRequest = () => {
+      if (github.asked.at(-1)?.method === 'PATCH') failing = true
+    }
     const first = await source.send()
     expect(first.outcome).toBe('sent')
     const depth = github.depthOf('feature')
 
-    // Act: read again, as the page does after a sending, and send the same work again.
+    // Act: the storage answers again; read again, as the page does after a sending, and send.
+    failing = false
     await page()
     const again = await source.send()
 
-    // Assert: sent, with no second commit.
-    expect(again.outcome).toBe('sent')
+    // Assert: the reading found the work on GitHub and forgot it; nothing is sent twice.
+    expect(again).toEqual({ outcome: 'failed', message: 'nothing is held' })
     expect(github.depthOf('feature')).toBe(depth)
   })
 
@@ -835,6 +866,7 @@ describe('sending what is held', () => {
     // branch; renewing it keeps the new one under the lock of the login, as
     // the tokens of the browser are kept.
     const github = repositoryWithMain()
+    const locking = serializingLock()
     let current = 'old'
     const made =
       (token: string): Requesting =>
@@ -847,14 +879,14 @@ describe('sending what is held', () => {
     const request: Requesting = Object.assign((url: string, init?: RequestInit) => made(current)(url, init), {
       bind: async (refused?: string) => {
         if (refused !== undefined && refused === current) {
-          await navigator.locks.request(IDENTITY_LOCK, async () => {
+          await locking(IDENTITY_LOCK, async () => {
             current = 'new'
           })
         }
         return { request: made(current), token: current }
       },
     })
-    const { source } = await openAsIwata(github, '/owner/repo/tree/main', memoryStore(), request)
+    const { source } = await openAsIwata(github, '/owner/repo/tree/main', memoryStore(), request, locking)
     const shown = await page()
     await judge(shown, judgeable(shown), ACCEPT)
 
@@ -979,5 +1011,229 @@ describe('sending what is held', () => {
     await expect(afterUnmark).rejects.toThrow(BEING_SENT)
     await expect(afterForget).rejects.toThrow(BEING_SENT)
     expect((await heldIn(store, name))?.sending?.by).toBe('new')
+  })
+
+  test('a default branch that holds a reviewer’s name is never committed to as the reviewer’s branch', async () => {
+    // Arrange: the default branch is named as iwata's branch for `feature`, and a pull request is open from it into `feature`.
+    const github = new Repository('owner', 'repo', reviewBranch('iwata', 'feature'))
+    github.commitFiles(reviewBranch('iwata', 'feature'), fixture())
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: reviewBranch('iwata', 'feature'), base: 'feature', title: 'x', state: 'open' })
+    const tipOfDefault = github.refs.get(reviewBranch('iwata', 'feature'))
+    const { source } = await openAsIwata(github, '/owner/repo/tree/feature')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: the default branch is left alone; the next name is taken.
+    expect(github.refs.get(reviewBranch('iwata', 'feature'))).toBe(tipOfDefault)
+    expect(sent).toMatchObject({ outcome: 'sent', branch: reviewBranch('iwata', 'feature', 2), pull: { opened: true } })
+  })
+
+  test('work on GitHub whose pull request was not opened, and that the browser could not forget, is not sent again after a reload', async () => {
+    // Arrange: the pull request cannot be opened, and the storage fails once the branch is being made.
+    const github = repositoryWithMain()
+    github.refusePulls = true
+    const inner = memoryStore()
+    let failing = false
+    const store: Store = {
+      ...inner,
+      put: (name, value) => (failing ? Promise.reject(new Error('the storage aborted')) : inner.put(name, value)),
+      delete: (name) => (failing ? Promise.reject(new Error('the storage aborted')) : inner.delete(name)),
+    }
+    const first = await openAsIwata(github, '/owner/repo/tree/main', store)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    github.onRequest = () => {
+      const last = github.asked.at(-1)
+      if (last?.method === 'POST' && last.url.endsWith('/refs')) failing = true
+    }
+    const sent = await first.source.send()
+    expect(sent).toMatchObject({ outcome: 'unopened', branch: reviewBranch('iwata') })
+    expect((sent as { message: string }).message).toContain('could not forget')
+    github.onRequest = () => {}
+    forgetProject()
+
+    // Act: the page is loaded again, its storage still failing, and the work sent again.
+    const reloaded = await openAsIwata(github, '/owner/repo/tree/main', store)
+    await page()
+    const again = await reloaded.source.send()
+
+    // Assert: nothing sent onto another reviewer's branch.
+    expect(again.outcome).toBe('failed')
+    expect(github.refs.has(reviewBranch('iwata', undefined, 2))).toBe(false)
+
+    // And once the storage answers and the first sending's mark ran out, a reading finds the work on GitHub and forgets it.
+    failing = false
+    forgetProject()
+    const later = await openAsIwata(github, '/owner/repo/tree/main', store)
+    later.source.clock = () => Date.now() + SENDING_FOR + 1
+    await page()
+    expect(await heldIn(store, heldName('github.com/owner/repo/tree/main', 'iwata'))).toBeUndefined()
+    expect(github.refs.has(reviewBranch('iwata', undefined, 2))).toBe(false)
+  })
+
+  test('work an earlier sending may have published cannot be undone until GitHub says where it is', async () => {
+    // Arrange: the storage fails as the branch is moved, so the work stays held, kept as possibly published.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const inner = memoryStore()
+    let failing = false
+    const store: Store = {
+      ...inner,
+      put: (name, value) => (failing ? Promise.reject(new Error('the storage aborted')) : inner.put(name, value)),
+      delete: (name) => (failing ? Promise.reject(new Error('the storage aborted')) : inner.delete(name)),
+    }
+    const { source } = await openAsIwata(github, '/owner/repo/pull/1', store)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    github.onRequest = () => {
+      if (github.asked.at(-1)?.method === 'PATCH') failing = true
+    }
+    await source.send()
+    failing = false
+    const id = (await heldIn(store, heldName('github.com/owner/repo/tree/feature', 'iwata')))?.items[0]?.id as string
+
+    // Act: once the sending's own mark ran out.
+    source.clock = () => Date.now() + SENDING_FOR + 1
+    const undone = await source.undo(id)
+
+    // Assert
+    expect(undone).toContain(MAY_BE_SENT)
+  })
+
+  test('a sending whose mark the storage refuses sends nothing', async () => {
+    // Arrange
+    const github = repositoryWithMain()
+    const inner = memoryStore()
+    let failing = false
+    const store: Store = {
+      ...inner,
+      put: (name, value) => (failing ? Promise.reject(new Error('the storage aborted')) : inner.put(name, value)),
+    }
+    const { source } = await openAsIwata(github, '/owner/repo/tree/main', store)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    failing = true
+
+    // Act
+    const sent = await source.send()
+
+    // Assert
+    expect(sent).toMatchObject({ outcome: 'failed', message: expect.stringContaining('the storage aborted') })
+    expect(github.asked.some((asked) => asked.method === 'POST')).toBe(false)
+  })
+
+  test('nothing is staged once the login the sending began under has ended', async () => {
+    // Arrange: a logout, and another login, come as the sending starts.
+    const github = repositoryWithMain()
+    const store = memoryStore()
+    const request: Requesting = async (url, init) => {
+      const answer = await github.request(url, init)
+      if ((init?.method ?? 'GET') === 'GET' && String(url).endsWith('/repos/owner/repo')) {
+        await store.put(NAMES.generation, 1)
+      }
+      return answer
+    }
+    const { source } = await openAsIwata(github, '/owner/repo/tree/main', store, request)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert: no blob, tree or commit made with the next login's token.
+    expect(sent.outcome).toBe('failed')
+    expect(github.asked.some((asked) => asked.method === 'POST')).toBe(false)
+  })
+
+  test('a sending with nothing new to commit says so, and finds a branch moved meanwhile', async () => {
+    // Arrange: the branch of a pull request already holds the held record lines.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const { source, store } = await openAsIwata(github, '/owner/repo/pull/1')
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+    const held = (await heldIn(store, heldName('github.com/owner/repo/tree/feature', 'iwata'))) as HeldWork
+    const files = github.filesOf('feature')
+    for (const [path, lines] of Object.entries((held.items[0] as HeldItem).appends)) {
+      const text = decoder.decode(files.get(path) ?? new Uint8Array())
+      files.set(path, new TextEncoder().encode(`${text}${lines.map((line) => `${line}\n`).join('')}`))
+    }
+    github.commitFiles('feature', files, 'the same lines')
+    await page()
+    let moved = false
+    github.onRequest = () => {
+      if (!moved && (github.asked.at(-1)?.url.includes('/blobs/') ?? false)) {
+        moved = true
+        github.commitFiles('feature', fixture(), 'racing')
+      }
+    }
+
+    // Act
+    const racing = await source.send()
+    github.onRequest = () => {}
+    github.commitFiles('feature', files, 'the same lines again')
+    await page()
+    const already = await source.send()
+
+    // Assert
+    expect(racing).toEqual({ outcome: 'moved' })
+    expect(already).toMatchObject({ outcome: 'sent', branch: 'feature', already: true })
+  })
+
+  test('the branch read again after an unanswered update is given up after the deadline too', async () => {
+    // Arrange: neither the update nor the reading afterwards is ever answered.
+    const github = repositoryWithMain()
+    let stalled = false
+    const request: Requesting = (url, init) => {
+      if (stalled) return new Promise<Response>(() => {})
+      if (init?.method === 'POST' && String(url).endsWith('/refs')) {
+        stalled = true
+        return new Promise<Response>(() => {})
+      }
+      return github.request(url, init)
+    }
+    const { source } = await openAsIwata(github, '/owner/repo/tree/main', memoryStore(), request)
+    source.lockedWithin = 50
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert
+    expect(sent).toMatchObject({ outcome: 'failed', uncertain: true })
+  })
+
+  test('what is still held failing to be read after a sending does not say the work was not forgotten', async () => {
+    // Arrange: reading the store fails just after the work sent was forgotten.
+    const github = repositoryWithMain()
+    github.commitFiles('feature', fixture(), 'feature')
+    github.pulls.push({ number: 1, head: 'feature', base: 'main', title: 'feature', state: 'open' })
+    const inner = memoryStore()
+    let forgotten = false
+    const store: Store = {
+      ...inner,
+      get: (name) => (forgotten ? Promise.reject(new Error('the storage aborted')) : inner.get(name)),
+      delete: async (name) => {
+        await inner.delete(name)
+        forgotten = true
+      },
+    }
+    const { source } = await openAsIwata(github, '/owner/repo/pull/1', store)
+    const shown = await page()
+    await judge(shown, judgeable(shown), ACCEPT)
+
+    // Act
+    const sent = await source.send()
+
+    // Assert
+    expect(sent).toMatchObject({ outcome: 'sent', warning: expect.stringContaining('was forgotten') })
+    expect(await inner.get(heldName('github.com/owner/repo/tree/feature', 'iwata'))).toBeUndefined()
   })
 })

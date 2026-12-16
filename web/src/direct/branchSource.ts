@@ -33,7 +33,7 @@ import type { Session } from '../generated/Session'
 import { type Core, coreOfVersion } from '../model/core'
 import type { ProjectRead, ProjectSource } from '../model/project'
 import { type BranchRead, branchId, checkHistory, type Opened, readBranch, type Requesting } from './github'
-import { LOCKED_WITHIN_MS, send, type Sent } from './send'
+import { LOCKED_WITHIN_MS, landed, send, type Sent } from './send'
 import {
   affectedOn,
   asLoginOf,
@@ -45,10 +45,12 @@ import {
   hold,
   itemOf,
   markSending,
+  MAY_BE_SENT,
   overwriting,
   publishingHeld,
   renewSending,
   SENDING_FOR,
+  settle,
   sideOn,
   undo,
   unmarkSending,
@@ -99,8 +101,6 @@ export class BranchSource implements ProjectSource {
   private last: BranchRead | null = null
   /** How many readings were started; the last one started decides. */
   private turns = 0
-  /** Items sent that the browser could not forget: forgotten at the next reading. */
-  private unforgotten: { name: string; ids: readonly string[] } | null = null
   /** The held judgements the last reading found affected. */
   private affected: HeldItem[] = []
 
@@ -134,16 +134,8 @@ export class BranchSource implements ProjectSource {
   async read(signal?: AbortSignal): Promise<BranchRead> {
     const branchRead = await this.readBranch(signal)
     if (this.recording === null) return branchRead
-    if (this.unforgotten !== null) {
-      const { name, ids } = this.unforgotten
-      try {
-        const guard = { generation: await generationOf(this.recording.store), locking: this.recording.locking }
-        await forgetSent(this.recording.store, guard, name, ids, this.identity)
-        this.unforgotten = null
-      } catch {
-        // Still not: they stay listed, and a sending does not publish them twice.
-      }
-    }
+    // Work an earlier sending may have put on GitHub: forgotten if it is there.
+    await this.settled(branchRead).catch(() => undefined)
     const work = await heldIn(this.recording.store, this.name(branchRead))
     const items = work?.items ?? []
     let affected: HeldItem[] = []
@@ -283,8 +275,12 @@ export class BranchSource implements ProjectSource {
     let work: HeldWork | undefined
     let marked: HeldWork | undefined | null
     try {
+      // Work an earlier sending may have put on GitHub is not sent again.
+      const unsettled = await this.settled(this.last)
+      if (unsettled !== null) return { outcome: 'failed', message: unsettled }
       guard = { generation: await generationOf(recording.store), locking: recording.locking }
-      // What is sent is marked in the same step it is read: no tab can undo it meanwhile.
+      // What is sent is marked in the same step it is read: no tab can undo
+      // it meanwhile; a mark the storage refuses stops the sending.
       marked = await markSending(recording.store, guard, name, this.identity, this.clock())
     } catch (error) {
       if (error instanceof LoggedOut) return { outcome: 'failed', message: LOGGED_OUT_UNDO }
@@ -303,7 +299,7 @@ export class BranchSource implements ProjectSource {
     try {
       const login = guard
       sent = await send(this.last, work, recording.held.summary.reviewer, this.request, {
-        publishing: (update) => publishingHeld(recording.store, login, name, sentIds, update),
+        publishing: (update, what) => publishingHeld(recording.store, login, name, sentIds, this.identity, update, what),
         // The pull request is opened as the login the sending began under.
         asLogin: (act) => asLoginOf(recording.store, login, act),
         within: this.lockedWithin,
@@ -321,22 +317,60 @@ export class BranchSource implements ProjectSource {
       return sent
     }
     // On GitHub now: forgotten, or, when the browser cannot forget them,
-    // not published again (a record line already on the branch is not
-    // added again), and forgotten at the next reading.
+    // kept as possibly published, so not sent again, and forgotten at the
+    // next reading once GitHub says they are there.
     const ids = work.items.map((item) => item.id)
+    const why = (error: unknown) => (error instanceof Error ? error.message : String(error))
+    let warning: string | undefined
     try {
       await forgetSent(recording.store, guard, name, ids, this.identity)
-      this.told({ work: await heldIn(recording.store, name), affected: [] })
     } catch (error) {
-      if (!(error instanceof LoggedOut)) {
-        this.unforgotten = { name, ids }
-        const warning =
-          'the browser could not forget the work sent, so it is still listed here; ' +
-          `it is on GitHub and is not sent again (${error instanceof Error ? error.message : String(error)})`
-        return sent.outcome === 'sent' ? { ...sent, warning } : { ...sent, message: `${sent.message}; ${warning}` }
+      if (error instanceof LoggedOut) return sent
+      warning =
+        'the browser could not forget the work sent, so it is still listed here; ' +
+        `it is on GitHub and is not sent again (${why(error)})`
+    }
+    if (warning === undefined) {
+      try {
+        const remaining = await heldIn(recording.store, name)
+        // What another tab held meanwhile keeps its known changes.
+        const kept = new Set((remaining?.items ?? []).map((held) => held.id))
+        this.affected = this.affected.filter((held) => kept.has(held.id))
+        this.told({ work: remaining, affected: this.affected })
+      } catch (error) {
+        warning = `the work sent was forgotten, but what is still held could not be read again (${why(error)})`
       }
     }
-    return sent
+    if (warning === undefined) return sent
+    return sent.outcome === 'sent' ? { ...sent, warning } : { ...sent, message: `${sent.message}; ${warning}` }
+  }
+
+  /**
+   * Settles work an earlier sending may have put on GitHub, on the branch
+   * `read` is of: forgotten when its commit is there, sendable again when
+   * not. `null` when there is none, or it is settled, or a sending of another
+   * tab is still running; otherwise why it is not settled: GitHub could not
+   * say.
+   */
+  private async settled(read: BranchRead): Promise<string | null> {
+    if (this.recording === null) return null
+    const recording = this.recording
+    const name = this.name(read)
+    const work = await heldIn(recording.store, name)
+    const published = work?.published
+    if (work === undefined || published === undefined) return null
+    // A sending still running in another tab settles its own.
+    const running = work.sending !== undefined && work.sending.until > this.clock() && work.sending.by !== this.identity
+    if (running) return null
+    let there: boolean
+    try {
+      there = await landed(read, published, this.request)
+    } catch (error) {
+      return `${MAY_BE_SENT} (${error instanceof Error ? error.message : String(error)})`
+    }
+    const guard = { generation: await generationOf(recording.store), locking: recording.locking }
+    await settle(recording.store, guard, name, published, there)
+    return null
   }
 
   /**

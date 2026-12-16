@@ -234,6 +234,22 @@ export class Repository {
       this.refs.set(name, String(given.sha))
       return ok({ ref: given.ref, object: { sha: given.sha } }, 201)
     }
+    if (method === 'GET' && path.startsWith('/compare/')) {
+      const [from, to] = path.slice('/compare/'.length).split('...').map(decodeURIComponent)
+      const tip = this.refs.get(to ?? '')
+      if (!this.commits.has(from ?? '') || tip === undefined) return notFound()
+      if (tip === from) return ok({ status: 'identical' })
+      const seen = new Set<string>()
+      const queue = [tip]
+      while (queue.length > 0) {
+        const at = queue.pop() as string
+        if (at === from) return ok({ status: 'ahead' })
+        if (seen.has(at)) continue
+        seen.add(at)
+        queue.push(...(this.commits.get(at)?.parents ?? []))
+      }
+      return ok({ status: 'diverged' })
+    }
     if (method === 'GET' && path.startsWith('/pulls?')) {
       const query = new URLSearchParams(path.slice('/pulls?'.length))
       const head = (query.get('head') ?? '').replace(`${this.owner}:`, '')
