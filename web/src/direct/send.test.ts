@@ -168,7 +168,7 @@ describe('sending what is held', () => {
     expect(records).not.toContain('"sig":"-"')
     expect([...files.keys()].some((path) => path.startsWith('records/views/') && !fixture().has(path))).toBe(true)
     expect([...files.values()].some((bytes) => decoder.decode(bytes).includes('sent_from_the_browser'))).toBe(true)
-    expect(await heldIn(store, heldName('github.com/owner/repo/feature', 'iwata'))).toBeUndefined()
+    expect(await heldIn(store, heldName('github.com/owner/repo/tree/feature', 'iwata'))).toBeUndefined()
     expect(github.pulls).toHaveLength(1)
   })
 
@@ -307,7 +307,7 @@ describe('sending what is held', () => {
     const { source, store } = await openAsIwata(github, '/owner/repo/pull/1')
     const shown = await page()
     await judge(shown, judgeable(shown), ACCEPT)
-    const name = heldName('github.com/owner/repo/pull/1', 'iwata')
+    const name = heldName('github.com/owner/repo/tree/feature', 'iwata')
     const held = (await heldIn(store, name)) as HeldWork
     const other: HeldItem = { ...(held.items[0] as HeldItem), id: 'held-by-another-tab' }
     const request = github.request
@@ -368,7 +368,7 @@ describe('sending what is held', () => {
     // And once the storage answers, the next reading forgets it.
     failing = false
     await page()
-    expect(await heldIn(store, heldName('github.com/owner/repo/pull/1', 'iwata'))).toBeUndefined()
+    expect(await heldIn(store, heldName('github.com/owner/repo/tree/feature', 'iwata'))).toBeUndefined()
   })
 
   test('the reviewer’s branches of two branches read never share a name', () => {
@@ -575,7 +575,7 @@ describe('sending what is held', () => {
     const { source, store } = await openAsIwata(github, '/owner/repo/pull/1')
     const shown = await page()
     await judge(shown, judgeable(shown), ACCEPT)
-    const name = heldName('github.com/owner/repo/pull/1', 'iwata')
+    const name = heldName('github.com/owner/repo/tree/feature', 'iwata')
     const id = ((await heldIn(store, name)) as HeldWork).items[0]?.id as string
     let undone: string | null | undefined
     const request = github.request
@@ -606,7 +606,7 @@ describe('sending what is held', () => {
     const shown = await page()
     await judge(shown, judgeable(shown), ACCEPT)
     github.commitFiles('feature', fixture(), 'moved')
-    const name = heldName('github.com/owner/repo/pull/1', 'iwata')
+    const name = heldName('github.com/owner/repo/tree/feature', 'iwata')
     const id = ((await heldIn(store, name)) as HeldWork).items[0]?.id as string
 
     // Act
@@ -764,7 +764,7 @@ describe('sending what is held', () => {
     const { source, store } = await openAsIwata(github, '/owner/repo/pull/1')
     const shown = await page()
     await judge(shown, judgeable(shown), ACCEPT)
-    const name = heldName('github.com/owner/repo/pull/1', 'iwata')
+    const name = heldName('github.com/owner/repo/tree/feature', 'iwata')
     const depth = github.depthOf('feature')
     const request = github.request
     Object.defineProperty(source, 'request', {
