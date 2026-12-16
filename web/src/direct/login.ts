@@ -46,12 +46,15 @@ export async function beginLogin(
 }
 
 /**
- * Where to come back to after a login started at `here`: `/` from the
- * callback itself, with or without its query, which a finished or failed
- * login has already used.
+ * Where to come back to after a login started at `here`: its path and query
+ * on this origin, never another host (a path that begins with `//` would
+ * name one); `/` from the callback itself, with or without its query, which
+ * a finished or failed login has already used.
  */
 export function returnToOf(here: string): string {
-  return new URL(here, 'https://app.invalid').pathname === CALLBACK_PATH ? '/' : here
+  const url = new URL(here, 'https://app.invalid')
+  if (url.pathname === CALLBACK_PATH) return '/'
+  return url.pathname.replace(/^\/+/, '/') + url.search
 }
 
 /** Whether `url` is GitHub's redirect back after a login. */
@@ -63,8 +66,11 @@ export function isCallback(url: URL): boolean {
  * Finishes a login GitHub redirected back with: checks the state against the
  * one this tab kept, exchanges the code through the issuer, and has the
  * browser's key certified, with this login's token. Returns where to go
- * back to. A logout or another login since the login started, in any tab,
- * makes it keep nothing: the code is not even exchanged.
+ * back to, and the generation of the login. A logout or another login since
+ * the login started, in any tab, makes it keep nothing: the code is not even
+ * exchanged. `exchanged` is told once the new tokens are kept, and the
+ * certificate of the login before is gone with it, so that the other tabs
+ * stop showing that login before this one has its certificate.
  *
  * @throws An `Error` saying why, when the redirect is not one this tab asked
  * for or GitHub refused.
@@ -77,7 +83,8 @@ export async function finishLogin(
   tokens: TokenKeeper,
   fetcher: typeof fetch = fetch,
   storage: Storage = sessionStorage,
-): Promise<{ returnTo: string; held: Held }> {
+  exchanged: () => void = () => undefined,
+): Promise<{ returnTo: string; held: Held; generation: number }> {
   const pending = takePending(storage)
   const refused = url.searchParams.get('error')
   if (refused !== null) throw new Error(`GitHub did not log you in: ${refused}`)
@@ -89,11 +96,12 @@ export async function finishLogin(
   // The certificate is asked for with this login's own token, at its own
   // generation: not with whatever tokens the browser holds by then.
   const login = await tokens.exchange(code, pending.verifier, pending.generation)
+  exchanged()
   const held = await issue(config, core, store, tokens, fetcher, undefined, {
     token: login.tokens.access,
     generation: login.generation,
   })
-  return { returnTo: pending.returnTo, held }
+  return { returnTo: pending.returnTo, held, generation: login.generation }
 }
 
 /**

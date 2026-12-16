@@ -10,6 +10,7 @@ import { afterEach, beforeAll, expect, test, vi } from 'vitest'
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import { type Core, provideCore } from '../model/core'
 import { DirectApp } from './DirectApp'
+import { keepPending } from './pkce'
 import { memoryStore, NAMES } from './store'
 
 function repositoryRoot(): string {
@@ -219,4 +220,69 @@ test('a login another tab finished is shown in a tab whose own callback failed, 
   channels[0]!.onmessage?.(new MessageEvent('message', { data: 'logged-in' }))
   expect(await screen.findByText(/Recording as ✓ .*<iwata> in the browser/)).toBeInTheDocument()
   vi.unstubAllGlobals()
+})
+
+test('a login another tab finished while this tab finished its own is shown once this one settles', async () => {
+  const channels: BroadcastChannel[] = []
+  const Real = globalThis.BroadcastChannel
+  class Recorded extends Real {
+    constructor(name: string) {
+      super(name)
+      channels.push(this)
+    }
+  }
+  vi.stubGlobal('BroadcastChannel', Recorded)
+  const store = memoryStore()
+  // This tab started its login at generation 0, and is at its callback.
+  keepPending({ verifier: 'v'.repeat(43), state: 's', returnTo: '/', generation: 0 }, window.sessionStorage)
+  window.history.replaceState(null, '', '/auth/callback?code=c&state=s')
+  let answer!: () => void
+  const answered = new Promise<void>((resolve) => {
+    answer = resolve
+  })
+  let asked!: () => void
+  const askedFor = new Promise<void>((resolve) => {
+    asked = resolve
+  })
+  vi.stubGlobal('fetch', async () => {
+    asked()
+    await answered
+    return new Response(
+      JSON.stringify({ access_token: 'ghu_c', expires_in: 28_800, refresh_token: 'ghr_c', refresh_token_expires_in: 1 }),
+      { status: 200, headers: { 'Content-Type': 'application/json' } },
+    )
+  })
+  render(<DirectApp config={CONFIG} store={store} />)
+  await askedFor
+  // Another tab finishes a login meanwhile: a newer generation, and its certificate.
+  const certificate = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
+  await store.putAll({ [NAMES.generation]: 1, [NAMES.certificate]: certificate })
+  await store.put(NAMES.key, { privateKey: null, publicKey: new Uint8Array(32) })
+  channels[0]!.onmessage?.(new MessageEvent('message', { data: 'logged-in' }))
+  // This tab's own login then keeps nothing; the page shows the other tab's.
+  answer()
+  expect(await screen.findByText(/Recording as ✓ .*<iwata> in the browser/)).toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(window.location.pathname).toBe('/')
+  vi.unstubAllGlobals()
+})
+
+test('a logout asked for on a page that shows an older login ends nothing, and shows the login there is', async () => {
+  const store = memoryStore()
+  const certificate = readFileSync(join(repository, 'web/src/test/iwata-test-certificate.txt'), 'utf8').trim()
+  await store.put(NAMES.certificate, certificate)
+  await store.put(NAMES.key, { privateKey: null, publicKey: new Uint8Array(32) })
+  render(<DirectApp config={CONFIG} store={store} />)
+  const logOutButton = await screen.findByRole('button', { name: 'Log out' })
+  // Another tab logs in, unseen by this page yet.
+  await store.put(NAMES.generation, 1)
+  fireEvent.click(logOutButton)
+  await new Promise((resolve) => setTimeout(resolve, 50))
+  expect(await screen.findByText(/Recording as ✓ .*<iwata> in the browser/)).toBeInTheDocument()
+  expect(await store.get(NAMES.certificate)).toBe(certificate)
+  expect(screen.queryByText(/Log in with GitHub to record your judgements/)).not.toBeInTheDocument()
+  // Asked again, on the page as it shows the login now, the logout ends it.
+  fireEvent.click(await screen.findByRole('button', { name: 'Log out' }))
+  expect(await screen.findByText(/Log in with GitHub to record your judgements/)).toBeInTheDocument()
+  expect(await store.get(NAMES.certificate)).toBeUndefined()
 })

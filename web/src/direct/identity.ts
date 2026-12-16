@@ -214,7 +214,8 @@ export function due(summary: Summary, now: number): Due {
  * the page's core does not trust is not kept in place of what is held.
  *
  * One tab at a time renews (`IDENTITY_LOCK`); a tab that waited finds the
- * certificate another tab renewed and uses it. Whether what is held is still
+ * certificate another tab renewed and uses it, and one that finds none, which
+ * a newer login removed, renews nothing. Whether what is held is still
  * valid is asked of `clock` again once the issuer has answered, since the
  * answer can come after the certificate's end.
  */
@@ -231,8 +232,15 @@ export async function renewIfDue(
   const generation = await generationOf(store)
   return locking(IDENTITY_LOCK, async () => {
     await stillLoggedIn(store, generation)
-    // Another tab may have renewed it while this one waited.
-    const latest = (await heldCertificate(core, store)) ?? current
+    // Another tab may have renewed it while this one waited: what is held now
+    // is renewed, never `current`. None held means a newer login removed it
+    // (its certificate is not had yet, or its issuance failed): the user logs
+    // in again, and the certificate of the login before is not renewed beside
+    // that login's tokens.
+    const stored = await store.get<string>(NAMES.certificate)
+    if (stored === undefined) return undefined
+    const latest = stored === current.certificate ? current : await heldCertificate(core, store)
+    if (latest === undefined) return undefined
     const need = due(latest.summary, clock())
     if (need === 'none') return latest
     const key = await keptKey(store)
@@ -290,8 +298,27 @@ export interface LogOutResult {
 /** The channel a tab tells the others of a logout, or of a login it finished, on. */
 export const LOGOUT_CHANNEL = 'inka-logout'
 
-/** The message of a login finished, on `LOGOUT_CHANNEL`; any other is a logout. */
+/** The message of a login finished, on `LOGOUT_CHANNEL`; any other but `LOGIN_CHANGED` is a logout. */
 export const LOGGED_IN = 'logged-in'
+
+/**
+ * The message, on `LOGOUT_CHANNEL`, of a login whose tokens are kept, which
+ * removed the certificate of the login before, and whose own certificate may
+ * not be had yet: a tab opens what the browser holds again, as on `LOGGED_IN`.
+ */
+export const LOGIN_CHANGED = 'login-changed'
+
+/**
+ * The login is not the one the page showed when the user asked to log out:
+ * another tab logged in or out since. Nothing was cleared or stopped; the page
+ * shows what the browser holds now, and the user asks again.
+ */
+export class LoginChanged extends Error {
+  constructor() {
+    super('the login changed in another tab since this page showed it; nothing was logged out')
+    this.name = 'LoginChanged'
+  }
+}
 
 /**
  * Logs out: deletes the tokens, the key, its certificate and the work not
@@ -303,7 +330,15 @@ export const LOGGED_IN = 'logged-in'
  * tab replaces the key between the two, and the issuer's answer must name
  * that key. The stop is asked for only with a login of the account the key
  * was certified for, which alone may stop it. The browser is cleared even
- * when the stop fails or is not asked for, and why is returned.
+ * when the stop fails or is not asked for, and why is returned; with `stop`
+ * and no key left to stop (another tab logged out meanwhile), that is
+ * returned too, since nothing confirms the key was stopped.
+ *
+ * `shown` is the generation of the login the page showed when the user
+ * asked: when the login is another by then (a login or logout in another
+ * tab), nothing is stopped or cleared, and `LoginChanged` is thrown, so that
+ * a page that still shows an older login does not end, or stop the key of, a
+ * newer one.
  */
 export async function logOut(
   config: DirectConfig,
@@ -314,6 +349,7 @@ export async function logOut(
   fetcher: typeof fetch = fetch,
   locking: Locking = webLocks,
   announce: () => void = tellOtherTabs,
+  shown?: number,
 ): Promise<LogOutResult> {
   const result: LogOutResult = {}
   const failed = (error: unknown) => {
@@ -333,6 +369,7 @@ export async function logOut(
     }
   }
   await locking(IDENTITY_LOCK, async () => {
+    if (shown !== undefined && (await generationOf(store)) !== shown) throw new LoginChanged()
     const key = token === undefined ? undefined : await keptKey(store)
     // Only the account the key was certified for may stop it: the tokens may
     // be of another login that has not replaced the key yet. The issuer would
@@ -346,6 +383,8 @@ export async function logOut(
             'log in as that account, or stop the key with inka auth --stop',
         ),
       )
+    } else if (token !== undefined && key === undefined) {
+      failed(new Error('the browser held no key to stop any more (another tab logged out meanwhile); the issuer was not asked'))
     } else if (token !== undefined && key !== undefined) {
       try {
         const fingerprint = await fingerprintOf(key.publicKey)

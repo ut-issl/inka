@@ -530,10 +530,24 @@ with GitHub.
   environment `site`, whose deploys its required reviewers approve; and it is deployed with a token of its own,
   without the D1 permission (`issuer.md`, Who can change the issuer). Deploying a good bundle again ends the
   exposure from then on, but revokes no token and undoes nothing done with them. If a bundle that was not
-  reviewed was served: deploy a good bundle again; revoke the review app's user tokens (GitHub lets the app's
-  owners revoke them, and each user can revoke the app's authorization in their settings); and stop the keys of
-  the browsers that may have been reached, so that no certificate is given to them again (`issuer.md`, Stopping a
-  key).
+  reviewed was served, in this order:
+  1. Revoke the static token in Cloudflare and put a new one in the environment `site`, so that whoever
+     deployed with it cannot deploy again.
+  2. Since that token could also replace the issuer Worker and change its secrets (`issuer.md`, Who can change the
+     issuer), check the issuer Worker's deployments and secrets in Cloudflare; if they changed, deploy the issuer
+     again from `main` with `issuer-deploy.yaml` and put its secrets again with `issuer-keys.yaml`.
+  3. Deploy a good bundle again.
+  4. Revoke the review app's user tokens (GitHub lets the app's owners revoke them, and each user can revoke the
+     app's authorization in their settings).
+  5. Stop the keys of the browsers that may have been reached, so that no certificate is given to them again
+     (`issuer.md`, Stopping a key).
+
+  A page that loaded the bundle before it was replaced keeps running it until it is closed or reloaded:
+  deploying again does not end it, and it can still have the browser's key sign. Stopping the key stops new
+  certificates for it, but a certificate it already holds still verifies offline until its end, at most 30 days,
+  so records signed with it in that time are judged by the public log: the check before a shared branch turns away
+  the records of a stopped key, and people decide on the others with `inka eval --signed-by` (`cli.md`). Tell the
+  users to close the application's tabs, or reload them.
 - **Provided by the inka project.** The inka project provides one set of the application, the login function
   and the GitHub App, and a project uses that set. Running a set of one's own is not offered: the login
   function is the issuer of certificates, and eval trusts only the issuer keys that ship with inka, so the

@@ -11,7 +11,7 @@ import { afterEach, beforeAll, describe, expect, test, vi } from 'vitest'
 import * as wasm from '../../../crate/inka-core-wasm/pkg-test/inka_core_wasm.js'
 import type { Core } from '../model/core'
 import { CONFIG_TIMEOUT_MS, directConfig, parseConfig, type DirectConfig } from './config'
-import { due, issue, logOut, renewIfDue, type Held, type Summary } from './identity'
+import { due, issue, LoginChanged, logOut, renewIfDue, type Held, type Summary } from './identity'
 import { ISSUER_TIMEOUT_MS, IssuerError, post } from './issuer'
 import { fingerprintOf } from './key'
 import { beginLogin, finishLogin, openingState, returnToOf, signedInAt } from './login'
@@ -56,7 +56,10 @@ const USER_1001 = () => json(200, { id: 1001, login: 'iwata' })
  * keeps what it was asked; GitHub's `GET /user` is answered with `user`,
  * the account of the test certificate unless given, and not kept.
  */
-function issuer(answers: Record<string, (body: unknown) => [number, unknown]>, user: () => Response = USER_1001) {
+function issuer(
+  answers: Record<string, (body: unknown) => [number, unknown] | Promise<[number, unknown]>>,
+  user: () => Response = USER_1001,
+) {
   const asked: { path: string; body: unknown }[] = []
   const fetcher = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input))
@@ -65,10 +68,31 @@ function issuer(answers: Record<string, (body: unknown) => [number, unknown]>, u
     const body = init?.body ? JSON.parse(String(init.body)) : undefined
     asked.push({ path, body })
     const answer = answers[path]
-    const [status, json] = answer ? answer(body) : [404, { error: 'not_found', message: 'no route' }]
+    const [status, json] = answer ? await answer(body) : [404, { error: 'not_found', message: 'no route' }]
     return new Response(JSON.stringify(json), { status, headers: { 'Content-Type': 'application/json' } })
   }) as typeof fetch
   return { fetcher, asked }
+}
+
+/**
+ * The issuer's answer to `POST /certificate`: the test certificate given
+ * again to the key asked for, for `account`, as the issuer certifies the
+ * key it is sent.
+ */
+const certifying =
+  (account = 'github:1001') =>
+  async (body: unknown): Promise<[number, unknown]> => [
+    200,
+    { certificate: await reissued(CERTIFICATE, keyOfLine((body as { public_key: string }).public_key), account) },
+  ]
+
+/** Whether the certificate kept is of the key kept, so that the two can be used together. */
+async function certificateOfKeptKey(store: Store): Promise<boolean> {
+  const certificate = await store.get<string>(NAMES.certificate)
+  const key = await store.get<{ publicKey: Uint8Array }>(NAMES.key)
+  if (certificate === undefined || key === undefined) return false
+  const summary = JSON.parse(core.certificateSummary(certificate)) as Summary
+  return summary.key_fingerprint === (await fingerprintOf(key.publicKey))
 }
 
 const tokensAnswer = (access: string, refresh: string) => () =>
@@ -269,18 +293,27 @@ describe('the login', () => {
     const { fetcher, asked } = issuer({
       '/github/web/token': tokensAnswer('ghu_1', 'ghr_1'),
       '/challenge': () => [200, { challenge: 'ab'.repeat(32), expires_at: 1 }],
-      '/certificate': () => [200, { certificate: CERTIFICATE }],
+      '/certificate': certifying(),
     })
     const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
     keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/o/r/tree/main', generation: 0 }, window.sessionStorage)
-    const { returnTo, held } = await finishLogin(
+    let told = 0
+    const { returnTo, held, generation } = await finishLogin(
       new URL('https://app.example/auth/callback?code=CODE&state=S'),
       CONFIG,
       core,
       store,
       tokens,
       fetcher,
+      window.sessionStorage,
+      () => {
+        // Told once the tokens are kept, before the certificate is asked for.
+        told += 1
+        expect(asked.map(({ path }) => path)).toEqual(['/github/web/token'])
+      },
     )
+    expect(told).toBe(1)
+    expect(generation).toBe(1)
     expect(returnTo).toBe('/o/r/tree/main')
     expect(held.summary.reviewer).toBe('iwata')
     expect(asked.map(({ path }) => path)).toEqual(['/github/web/token', '/challenge', '/certificate'])
@@ -291,21 +324,21 @@ describe('the login', () => {
     expect(request.public_key).toMatch(/^ssh-ed25519 /)
     // The sshsig is a real one: its binary form starts with the magic.
     expect(Buffer.from(String(request.signature), 'base64').subarray(0, 6).toString('latin1')).toBe('SSHSIG')
-    expect(await store.get(NAMES.certificate)).toBe(CERTIFICATE)
+    expect(await store.get(NAMES.certificate)).toBe(held.certificate)
+    expect(await certificateOfKeptKey(store)).toBe(true)
     expect((await store.get<{ access: string }>(NAMES.tokens))?.access).toBe('ghu_1')
   })
 
   test('replaces a key its owner stopped with a new one, in the same login', async () => {
     const store = memoryStore()
-    await keepKeyOf(store, 3)
+    // The key certified for the login's account, so that the login uses it first.
+    await keepKeyOf(store, 3, 'github:1001')
     const before = (await store.get<{ publicKey: Uint8Array }>(NAMES.key))!.publicKey
-    let asked = 0
-    const { fetcher } = issuer({
+    let count = 0
+    const { fetcher, asked } = issuer({
       '/challenge': () => [200, { challenge: 'cd'.repeat(32), expires_at: 1 }],
-      '/certificate': () =>
-        asked++ === 0
-          ? [403, { error: 'key_stopped', message: 'the key was stopped' }]
-          : [200, { certificate: CERTIFICATE }],
+      '/certificate': (body) =>
+        count++ === 0 ? [403, { error: 'key_stopped', message: 'the key was stopped' }] : certifying()(body),
     })
     await store.put(NAMES.tokens, {
       access: 'ghu_1',
@@ -316,7 +349,11 @@ describe('the login', () => {
     await issue(CONFIG, core, store, new TokenKeeper(store, CONFIG.issuer, fetcher, noLock), fetcher)
     const after = (await store.get<{ publicKey: Uint8Array }>(NAMES.key))!.publicKey
     expect(Buffer.from(after).equals(Buffer.from(before))).toBe(false)
-    expect(asked).toBe(2)
+    expect(count).toBe(2)
+    // The first request is for the key the browser held, the second for its replacement.
+    const keys = asked.filter(({ path }) => path === '/certificate').map(({ body }) => (body as { public_key: string }).public_key)
+    expect(keys).toEqual([core.publicKeyLine(before), core.publicKeyLine(after)])
+    expect(await certificateOfKeptKey(store)).toBe(true)
   })
 })
 
@@ -422,6 +459,7 @@ describe('the certificate', () => {
   test('is renewed with the browser key alone', async () => {
     const store = memoryStore()
     await keepKeyOf(store, 3)
+    await store.put(NAMES.certificate, 'old')
     const { fetcher, asked } = issuer({
       '/challenge': () => [200, { challenge: 'ef'.repeat(32), expires_at: 1 }],
       '/renew': () => [200, { certificate: CERTIFICATE }],
@@ -538,6 +576,32 @@ describe('the login across tabs and logouts', () => {
     expect(returnToOf('/auth/callback')).toBe('/')
     expect(returnToOf('/auth/callback?code=OLD&state=OLD')).toBe('/')
     expect(returnToOf('/o/r/tree/main?x=1')).toBe('/o/r/tree/main?x=1')
+  })
+
+  test('comes back to a path of this origin, never to another host a path beginning with // names', () => {
+    expect(returnToOf('//unknown')).toBe('/')
+    expect(returnToOf('//unknown/o/r?x=1')).toBe('/o/r?x=1')
+    expect(returnToOf('/.//evil.example/x')).toBe('/evil.example/x')
+    for (const here of ['//unknown', '/.//evil.example/x']) {
+      expect(new URL(returnToOf(here), 'https://app.example').origin).toBe('https://app.example')
+    }
+  })
+
+  test('a renewal finds no certificate a newer login removed, and renews none beside its tokens', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3, 'github:1001')
+    // The page read this certificate, nearly over; then another tab's login
+    // kept its tokens and removed it, and its own certificate is not had yet.
+    const current = { certificate: CERTIFICATE, summary: JSON.parse(core.certificateSummary(CERTIFICATE)) as Summary }
+    await store.putAll({ [NAMES.tokens]: { ...freshTokens(), generation: 1 }, [NAMES.generation]: 1 })
+    const { fetcher, asked } = issuer({
+      '/challenge': () => [200, { challenge: 'ef'.repeat(32), expires_at: 1 }],
+      '/renew': () => [200, { certificate: CERTIFICATE }],
+    })
+    const soon = current.summary.valid_before - 60
+    expect(await renewIfDue(CONFIG, core, store, current, fetcher, () => soon, noLock)).toBeUndefined()
+    expect(asked).toEqual([])
+    expect(await store.get(NAMES.certificate)).toBeUndefined()
   })
 
   test('two tabs that finish a login at once keep one key, and its certificate', async () => {
@@ -762,7 +826,7 @@ describe('a certificate not valid yet by the browser', () => {
 describe('one login at a time', () => {
   const answers = {
     '/challenge': () => [200, { challenge: 'ab'.repeat(32), expires_at: 1 }] as [number, unknown],
-    '/certificate': () => [200, { certificate: CERTIFICATE }] as [number, unknown],
+    '/certificate': certifying(),
   }
   const publicKeyOf = async (store: Store) => (await store.get<{ publicKey: Uint8Array }>(NAMES.key))!.publicKey
 
@@ -775,6 +839,7 @@ describe('one login at a time', () => {
     expect(await store.get(NAMES.keyAccount)).toBe('github:1001')
     await issue(CONFIG, core, store, tokens, fetcher, noLock, { token: 'ghu_2', generation: 0 })
     expect(Buffer.from(await publicKeyOf(store)).equals(Buffer.from(first))).toBe(true)
+    expect(await certificateOfKeptKey(store)).toBe(true)
   })
 
   test('a login of another account gets a new key, never the one certified for the first', async () => {
@@ -818,6 +883,7 @@ describe('one login at a time', () => {
       generation: 0,
     })
     expect(Buffer.from(await publicKeyOf(store)).equals(Buffer.from(before))).toBe(false)
+    expect(await certificateOfKeptKey(store)).toBe(true)
   })
 
   test('a login has its certificate asked for with its own token, not with the tokens kept', async () => {
@@ -972,6 +1038,45 @@ describe("stopping the key of a device that is not the user's", () => {
     expect(asked).toEqual([])
     expect(result.stopFailure).toMatch(/github:2002, not of github:1001/)
     expect(await store.get(NAMES.key)).toBeUndefined()
+  })
+
+  test('says the key could not be stopped when another tab cleared it first, and asks the issuer nothing', async () => {
+    const store = memoryStore()
+    await store.put(NAMES.tokens, freshTokens())
+    // Another tab logged out after this page showed its login: no key is left.
+    const { fetcher, asked } = issuer({ '/stop': acknowledging })
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    const result = await logOut(CONFIG, store, tokens, true, signedIn(), fetcher, noLock, () => undefined)
+    expect(asked).toEqual([])
+    expect(result.stopFailure).toMatch(/held no key to stop/)
+    expect(await store.get(NAMES.tokens)).toBeUndefined()
+  })
+
+  test('stops nothing and clears nothing when the login is not the one the page showed', async () => {
+    const store = memoryStore()
+    await keepKeyOf(store, 3, 'github:1001')
+    await store.put(NAMES.certificate, CERTIFICATE)
+    await store.put(NAMES.tokens, freshTokens())
+    // The page showed the login of generation 0; another tab's login made it 1.
+    await store.put(NAMES.generation, 1)
+    const { fetcher, asked } = issuer({ '/stop': acknowledging })
+    const tokens = new TokenKeeper(store, CONFIG.issuer, fetcher, noLock)
+    let told = 0
+    for (const stop of [true, false]) {
+      await expect(
+        logOut(CONFIG, store, tokens, stop, signedIn(), fetcher, noLock, () => {
+          told += 1
+        }, 0),
+      ).rejects.toBeInstanceOf(LoginChanged)
+    }
+    expect(asked).toEqual([])
+    expect(told).toBe(0)
+    expect(await store.get(NAMES.certificate)).toBe(CERTIFICATE)
+    expect(await store.get(NAMES.key)).toBeDefined()
+    expect(await generationOf(store)).toBe(1)
+    // The login the page shows is ended as before.
+    expect((await logOut(CONFIG, store, tokens, false, undefined, fetcher, noLock, () => undefined, 1)).stopFailure).toBeUndefined()
+    expect(await store.get(NAMES.certificate)).toBeUndefined()
   })
 
   test('no other tab replaces the key between its stop and the clearing', async () => {
