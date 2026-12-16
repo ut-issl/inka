@@ -150,10 +150,9 @@ export class TokenKeeper {
         throw error
       }
       const renewed = kept(exchanged, this.clock())
-      // In place of the tokens that were renewed, and of no others.
-      await this.session.commit((login) =>
-        login !== null && login.tokens.refresh === now.refresh ? { ...login, tokens: renewed } : login,
-      )
+      // Only the tokens are changed, in the login held when it is written:
+      // the lock makes this the one renewal of them at a time.
+      await this.session.commit((login) => login && { ...login, tokens: renewed })
       return renewed.access
     })
   }

@@ -13,7 +13,7 @@ import { post } from './issuer'
 import { fingerprintOf } from './key'
 import { beginLogin, finishLogin, returnToOf, signedInAt } from './login'
 import { authorizeUrl, challengeOf, keepPending, takePending } from './pkce'
-import { memoryStore } from './store'
+import { LoginChanged, memoryStore, SessionAt } from './store'
 import { NoWebLocks, webLocks } from './tokens'
 
 describe('the settings', () => {
@@ -88,7 +88,7 @@ describe('the redirect of the login', () => {
     })
   })
 
-  test('keeps, in the tab alone, where the user was and the generation of the login then', async () => {
+  test('keeps, in the tab alone, where the user was and the generation of the login the page shows', async () => {
     const store = memoryStore()
     await store.commit(0, () => null, { advance: true })
     await store.commit(1, () => null, { advance: true })
@@ -96,7 +96,7 @@ describe('the redirect of the login', () => {
     let went = ''
     await beginLogin(
       CONFIG,
-      store,
+      new SessionAt(store, 2),
       (url) => {
         went = url
       },
@@ -104,15 +104,44 @@ describe('the redirect of the login', () => {
       '/o/r/tree/main',
     )
     expect(went).toMatch(/^https:\/\/github\.com\/login\/oauth\/authorize\?/)
-    expect(takePending(storage)).toMatchObject({ returnTo: '/o/r/tree/main', generation: 2 })
+    const state = new URL(went).searchParams.get('state')
+    expect(takePending(state, storage)).toMatchObject({ returnTo: '/o/r/tree/main', generation: 2 })
+  })
+
+  test('L3: is not started from a page that shows another login than the browser holds', async () => {
+    const store = memoryStore()
+    await store.commit(0, () => null, { advance: true })
+    const storage = new TabStorage()
+    let went = ''
+    await expect(
+      beginLogin(
+        CONFIG,
+        new SessionAt(store, 0),
+        (url) => {
+          went = url
+        },
+        storage,
+        '/',
+      ),
+    ).rejects.toBeInstanceOf(LoginChanged)
+    // The user is not sent to GitHub, and nothing is kept to finish.
+    expect(went).toBe('')
+    expect(storage.length).toBe(0)
   })
 
   test('is finished once, by the tab that started it, with its state', async () => {
     const storage = new TabStorage()
-    keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/a/b', generation: 0 }, storage)
-    expect(takePending(storage)).toEqual({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/a/b', generation: 0 })
-    expect(takePending(storage)).toBeNull()
+    const pending = { verifier: 'v'.repeat(43), state: 'S', returnTo: '/a/b', generation: 0 }
+    keepPending(pending, storage)
+    // Another state, or none, is not this login's, and takes nothing out.
+    expect(takePending('OTHER', storage)).toBeNull()
+    expect(takePending(null, storage)).toBeNull()
+    expect(takePending('S', storage)).toEqual(pending)
+    expect(takePending('S', storage)).toBeNull()
+  })
 
+  test('a redirect that is not this login\'s uses nothing up, whatever it says', async () => {
+    const storage = new TabStorage()
     const asked: string[] = []
     const fetcher = (async (input: RequestInfo | URL) => {
       asked.push(String(input))
@@ -120,19 +149,38 @@ describe('the redirect of the login', () => {
     }) as typeof fetch
     const of = { config: CONFIG, core: testCore(), fetcher, now: Date.now, locking: webLocks }
     const store = memoryStore()
-    for (const query of ['code=c&state=OTHER', 'code=c', 'state=S', 'error=access_denied&state=S']) {
+    const pending = { verifier: 'v'.repeat(43), state: 'S', returnTo: '/', generation: 0 }
+    keepPending(pending, storage)
+    // Another state, no state, and an error GitHub is said to have sent with another state.
+    for (const query of ['code=c&state=OTHER', 'code=c', 'error=access_denied&state=OTHER', 'error=access_denied']) {
+      const refusal = finishLogin(new URL(`https://app.example/auth/callback?${query}`), of, store, storage)
+      await expect(refusal).rejects.toThrow(/not started from this tab/)
+      await expect(refusal).rejects.not.toThrow(/access_denied/)
+    }
+    // The login this tab started is still there to finish.
+    expect(takePending('S', storage)).toEqual(pending)
+    expect(asked).toEqual([])
+    expect(await store.session()).toEqual({ generation: 0, login: null })
+  })
+
+  test('a redirect of this login that GitHub refused, or that has no code, says so and uses the login up', async () => {
+    const storage = new TabStorage()
+    const of = { config: CONFIG, core: testCore(), fetcher: fetch, now: Date.now, locking: webLocks }
+    const store = memoryStore()
+    for (const [query, message] of [
+      ['error=access_denied&state=S', /GitHub did not log you in: access_denied/],
+      ['state=S', /GitHub sent no code back/],
+    ] as const) {
       keepPending({ verifier: 'v'.repeat(43), state: 'S', returnTo: '/', generation: 0 }, storage)
       await expect(
         finishLogin(new URL(`https://app.example/auth/callback?${query}`), of, store, storage),
-      ).rejects.toThrow(/not started from this tab|did not log you in/)
-      // Whatever the redirect was, the login this tab kept is used up.
-      expect(takePending(storage)).toBeNull()
+      ).rejects.toThrow(message)
+      expect(takePending('S', storage)).toBeNull()
     }
     // A redirect no tab asked for.
     await expect(
       finishLogin(new URL('https://app.example/auth/callback?code=c&state=S'), of, store, storage),
     ).rejects.toThrow(/not started from this tab/)
-    expect(asked).toEqual([])
     expect(await store.session()).toEqual({ generation: 0, login: null })
   })
 

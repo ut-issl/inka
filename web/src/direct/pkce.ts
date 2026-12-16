@@ -60,10 +60,19 @@ export function keepPending(pending: Pending, storage: Storage = sessionStorage)
   storage.setItem(PENDING, JSON.stringify(pending))
 }
 
-/** The login this tab started, taken out so that it is finished once. */
-export function takePending(storage: Storage = sessionStorage): Pending | null {
-  const text = storage.getItem(PENDING)
+/**
+ * The login this tab started, when `state` is its state, taken out so that
+ * it is finished once. A redirect with another state, or with none, is not
+ * this login's: it takes nothing out, and the login can still be finished.
+ */
+export function takePending(state: string | null, storage: Storage = sessionStorage): Pending | null {
+  const pending = pendingOf(storage.getItem(PENDING))
+  if (pending === null || pending.state !== state) return null
   storage.removeItem(PENDING)
+  return pending
+}
+
+function pendingOf(text: string | null): Pending | null {
   if (text === null) return null
   try {
     const value = JSON.parse(text) as Partial<Pending>

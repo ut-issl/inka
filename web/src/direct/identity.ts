@@ -200,12 +200,11 @@ export async function renewIfDue(of: Browser, session: SessionAt): Promise<Held 
   } catch {
     return toItsEnd()
   }
-  const written = await session.commit((now) =>
-    now !== null && now.certificate === latest.certificate ? { ...now, certificate: renewed.certificate } : now,
-  )
-  // Another tab renewed it meanwhile: its certificate is the one held.
-  if (written.login === null) return undefined
-  return written.login.certificate === renewed.certificate ? renewed : held(of.core, written.login.certificate)
+  // Only the certificate is changed, in the login held when it is written.
+  // Two tabs that renew at once each write a certificate that holds; the
+  // later one stays.
+  await session.commit((now) => now && { ...now, certificate: renewed.certificate })
+  return renewed
 }
 
 /** What logging out did. */

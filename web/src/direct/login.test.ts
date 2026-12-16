@@ -286,6 +286,8 @@ describe('L3: a tab acts on the login it loaded, and on no other', () => {
     await change(b)
     const after = await session()
     const asked = world.asked.length
+    await expect(a.begin()).rejects.toBeInstanceOf(LoginChanged)
+    expect(a.storage.length).toBe(0)
     await expect(a.tokens().access()).rejects.toBeInstanceOf(LoginChanged)
     await expect(a.renewTokens()).rejects.toBeInstanceOf(LoginChanged)
     await expect(a.renewCertificate()).rejects.toBeInstanceOf(LoginChanged)
@@ -576,6 +578,17 @@ describe('the page as it opens', () => {
     const state = await opening(a)
     expect(state).toMatchObject({ status: 'signed-in' })
     expect(state).not.toEqual({ status: 'signed-in', held: finished.held })
+  })
+
+  test('asks for a login again once the login to GitHub has expired, and deletes nothing', async () => {
+    const a = await tab('A')
+    await a.logIn(1001)
+    const before = await session()
+    world.now = before.login!.tokens.refreshExpiresAt
+    const asked = world.asked.length
+    expect(await opening(a)).toEqual({ status: 'login-again', reason: 'the login to GitHub has expired' })
+    expect(world.asked.length).toBe(asked)
+    expect(await session()).toEqual(before)
   })
 
   test('says the clock is behind when the certificate is not valid yet', async () => {

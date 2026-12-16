@@ -263,7 +263,7 @@ export class Tab {
     let state = ''
     await beginLogin(
       CONFIG,
-      this.store,
+      this.session,
       (url) => {
         state = new URL(url).searchParams.get('state') ?? ''
       },

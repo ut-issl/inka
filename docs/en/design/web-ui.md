@@ -510,7 +510,8 @@ It rests on these premises:
 - **P3. The code served is trusted.** Whatever `app.inka-project.org` serves can use the tokens and have the key
   sign.
 - **P4. A current browser.** The login needs WebCrypto with Ed25519 and Web Locks. Every browser that has the
-  first has the second; one without them gets a read-only page that says so.
+  first has the second. The page asks the browser for both as it opens, before any login is offered; a browser
+  without either gets a read-only page that says so.
 - **P5. One fault at a time.** What is handled is one request that fails, is not answered within its deadline
   (20 seconds for a request to the issuer) or is never answered, and a tab closed part way. Two faults together,
   and what another device does, are not prevented; what then happens is said below.
@@ -527,7 +528,8 @@ What holds:
   the writer saw. A login and a logout each start a generation. So a token or a certificate a tab receives after a
   logout or another login is not kept, and a login begun before one writes nothing; its code is not even
   exchanged when the change came before GitHub sent the user back. This rests on the transaction, not on a lock.
-- **L3. A tab shows the login it loaded.** A tab acts on that login and on no other. When the login changes in
+- **L3. A tab shows the login it loaded.** A tab acts on that login and on no other; a login it starts is
+  started from that login too, and is not started when the browser already holds another. When the login changes in
   another tab, which the tab is told, or finds when a write of its own is refused, it shows "The login changed in
   another tab. Reload this page to go on." with a reload button and no other action. It neither follows the
   change by itself nor reloads by itself.
@@ -535,9 +537,12 @@ What holds:
   old one, so the tab that renews holds a Web Lock, and a tab that waited for it uses the tokens the other got.
   A request a token is refused for is made once more with the latest token. The lock is only for this; L1, L2
   and L5 do not need it.
-- **L5. A logout is one write.** When the generation is the one the tab shows, it deletes the record and
-  everything else the origin keeps, the work not sent included, and starts the next generation, in one
-  transaction.
+- **L5. A logout is one write.** When the generation is the one the tab shows, it clears the application's
+  IndexedDB object store, which holds the record and the work not sent, and starts the next generation, in one
+  transaction. Nothing of a login is kept anywhere else: `localStorage` holds only the view state
+  ([What the browser remembers](#what-the-browser-remembers)), and `sessionStorage` holds only the verifier and
+  the state of a login on its way to GitHub and back, in its tab, which the callback uses once. A logout
+  touches neither. While a logout runs, the page offers nothing else.
 - **L6. Another account, another record.** A login of another account replaces the record whole, with a key of
   its own: the browser asks GitHub whose the login is before any key is certified, so a key is never certified
   for two accounts. A login of the same account keeps its key. A key its owner stopped is replaced by a new one
@@ -552,9 +557,17 @@ What the user sees when something fails:
 
 - A login that fails says why and offers the login again. A callback is used once: when it has finished or
   failed, the address is the page the user came from, or the start, so a reload opens what the browser holds.
-- A login that is over (the certificate has ended and cannot be renewed, or GitHub no longer takes the login)
-  asks for a login again. Nothing is deleted for that. Wherever the page is not signed in but the browser may
-  still hold a login, it offers to clear the browser, which needs no login.
+- A login that is over as the page opens, because the certificate has ended and cannot be renewed, or because
+  the refresh token has ended by the browser's clock, asks for a login again. Nothing is deleted for that.
+  Wherever the page is not signed in but the browser may still hold a login, it offers to clear the browser,
+  which needs no login.
+- That GitHub no longer takes the login (the user revoked the app, or the refresh token was spent elsewhere) is
+  not asked as the page opens: the page shows the login until a token is needed, and what needs the token then
+  says the login is over. In this application so far only stopping the key needs one, and says so in its
+  warning.
+- A callback that is not this tab's login, by its `state`, says the login was not started from this tab,
+  whatever else the address says, and uses nothing up: a login the tab did start can still be finished. An
+  error from GitHub is shown only for the tab's own login.
 - A certificate that cannot be renewed, because the issuer cannot be reached or refuses, or because the renewed
   one does not hold for the core, is used to its end, and replaced by nothing. A certificate is used up to its
   `valid_before`, which it is not valid at.
@@ -563,8 +576,9 @@ What the user sees when something fails:
 
 What is not prevented:
 
-- A tab closed in the middle of a renewal of the tokens, after GitHub took the refresh token and before the new
-  one was written, leaves a refresh token GitHub refuses: the login is over, and the user logs in again.
+- A renewal of the tokens whose answer is lost after GitHub took the refresh token leaves a refresh token
+  GitHub refuses: the request timed out or its answer never came, the browser gave up the write of the new
+  tokens, or the tab was closed before it. The login is over, and the user logs in again.
 - A tab that was still opening when another tab changed the login can show the login it read a moment before.
   Its first action is refused (L2), and it then asks for a reload (L3).
 - Logging out of a device that is not the user's in a tab whose login another tab has replaced meanwhile can

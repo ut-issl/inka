@@ -33,6 +33,19 @@ export function browserKey(kept: KeptKey): BrowserKey {
 }
 
 /**
+ * Whether the browser's WebCrypto makes ed25519 keys, which the login needs:
+ * asked by making one, which is kept nowhere.
+ */
+export async function hasEd25519(): Promise<boolean> {
+  try {
+    await crypto.subtle.generateKey(ED25519, false, ['sign', 'verify'])
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
  * Makes a new key, which cannot be read out. It is kept nowhere until a
  * login is written with it.
  */

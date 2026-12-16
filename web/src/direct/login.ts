@@ -38,20 +38,24 @@ export type LoginState =
 
 /**
  * Sends the user to GitHub to log in, and back to where they are afterwards.
- * The login's generation now is kept with it: a logout or another login
- * before GitHub sends the user back makes this one write nothing.
+ * The login starts from the one the page shows, `session`: its generation is
+ * kept with it, so a logout or another login before GitHub sends the user
+ * back makes this one write nothing.
+ *
+ * @throws `LoginChanged` when the login is already another than the page
+ * shows: the user is not sent to GitHub.
  */
 export async function beginLogin(
   config: DirectConfig,
-  store: Store,
+  session: SessionAt,
   go: (url: string) => void = (url) => window.location.assign(url),
   storage: Storage = sessionStorage,
   here: string = window.location.pathname + window.location.search,
 ): Promise<void> {
+  await session.login()
   const verifier = randomText()
   const state = randomText(16)
-  const { generation } = await store.session()
-  keepPending({ verifier, state, returnTo: returnToOf(here), generation }, storage)
+  keepPending({ verifier, state, returnTo: returnToOf(here), generation: session.generation }, storage)
   go(authorizeUrl(config, await challengeOf(verifier), state))
 }
 
@@ -102,14 +106,14 @@ export async function finishLogin(
   store: Store,
   storage: Storage = sessionStorage,
 ): Promise<Finished> {
-  const pending = takePending(storage)
+  // A redirect is this tab's login only by its state: any other, whatever it
+  // says, uses nothing up and is told nothing of.
+  const pending = takePending(url.searchParams.get('state'), storage)
+  if (pending === null) throw new Error('this login was not started from this tab; log in again')
   const refused = url.searchParams.get('error')
   if (refused !== null) throw new Error(`GitHub did not log you in: ${refused}`)
   const code = url.searchParams.get('code')
-  const state = url.searchParams.get('state')
-  if (pending === null || code === null || state === null || state !== pending.state) {
-    throw new Error('this login was not started from this tab; log in again')
-  }
+  if (code === null) throw new Error('GitHub sent no code back; log in again')
   // Refused by the store at once when the login changed since it started.
   const before = await store.commit(pending.generation, (login) => login)
   const tokens = await exchange(of.config.issuer, code, pending.verifier, of.fetcher, of.now())
@@ -145,7 +149,12 @@ export async function finishLogin(
  */
 export async function openingState(of: Browser, session: SessionAt): Promise<LoginState> {
   if (of.config.githubClientId === '') return { status: 'unavailable' }
-  if ((await session.login()) === null) return { status: 'visitor' }
+  const login = await session.login()
+  if (login === null) return { status: 'visitor' }
+  // Known without asking: the refresh token has ended, so no token can be had.
+  if (login.tokens.refreshExpiresAt <= of.now()) {
+    return { status: 'login-again', reason: 'the login to GitHub has expired' }
+  }
   const current = await renewIfDue(of, session)
   if (current === undefined) {
     return { status: 'login-again', reason: 'the certificate has expired or cannot be read' }

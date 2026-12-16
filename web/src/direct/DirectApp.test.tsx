@@ -85,6 +85,32 @@ test('a browser without Web Locks is told so, and offered no login', async () =>
   }
 })
 
+test('a browser whose WebCrypto makes no ed25519 key is told so, and offered no login', async () => {
+  // Even with a login held from before.
+  await (await otherTab()).logIn(1001)
+  vi.spyOn(crypto.subtle, 'generateKey').mockRejectedValue(new DOMException('Ed25519', 'NotSupportedError'))
+  render(<DirectApp config={CONFIG} store={store} />)
+  expect(await screen.findByText(/ed25519 keys in WebCrypto/)).toBeInTheDocument()
+  expect(actions()).toEqual([])
+  // Asked once, as the page opened, and of the browser alone.
+  expect(crypto.subtle.generateKey).toHaveBeenCalledTimes(1)
+  expect(world.asked.filter((asked) => asked.tab === 'page')).toEqual([])
+})
+
+test('L3: a login is not started from a page that shows another login than the browser holds', async () => {
+  render(<DirectApp config={CONFIG} store={store} />)
+  const button = await screen.findByRole('button', { name: 'Log in with GitHub' })
+  // Another tab logs in, and its message has not come yet.
+  await (await otherTab()).logIn(2002)
+  const after = await store.session()
+  fireEvent.click(button)
+  expect(await screen.findByText(/The login changed in another tab/)).toBeInTheDocument()
+  expect(actions()).toEqual(['Reload'])
+  // The user was not sent to GitHub: nothing was kept to finish, and the other login is as it was.
+  expect(window.sessionStorage.length).toBe(0)
+  expect(await store.session()).toEqual(after)
+})
+
 test('a login that cannot start says why', async () => {
   render(<DirectApp config={CONFIG} store={store} />)
   const button = await screen.findByRole('button', { name: 'Log in with GitHub' })
@@ -158,6 +184,35 @@ test('logging out of a device that is not mine stops its key, and says so when i
   // The page's own message does not come back to it and hide the warning.
   await waitFor(() => expect(told).toEqual([2]))
   expect(screen.getByText(/but the key could not be stopped/)).toBeInTheDocument()
+})
+
+test('a logout runs once: while it runs nothing more is offered, and its warning stays', async () => {
+  await signedIn()
+  world.certified.clear()
+  let release!: () => void
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  world.gate = async (asked) => {
+    if (asked.path === '/stop') await held
+  }
+  const stop = screen.getByRole('button', { name: /not my device/ })
+  fireEvent.click(stop)
+  expect(await screen.findByText('Logging out…')).toBeInTheDocument()
+  await waitFor(() => expect(world.asked.some((asked) => asked.path === '/stop')).toBe(true))
+  // Every way out is closed while the logout runs; clicking again does nothing.
+  for (const button of screen.getAllByRole('button')) expect(button).toBeDisabled()
+  fireEvent.click(stop)
+  fireEvent.click(screen.getByRole('button', { name: 'Log out' }))
+  release()
+  expect(await screen.findByText(/but the key could not be stopped: not_your_key/)).toBeInTheDocument()
+  await new Promise((resolve) => setTimeout(resolve, 30))
+  expect(world.asked.filter((asked) => asked.path === '/stop')).toHaveLength(1)
+  expect(screen.getByText(/but the key could not be stopped: not_your_key/)).toBeInTheDocument()
+  expect(screen.queryByText(/The login changed in another tab/)).not.toBeInTheDocument()
+  expect(screen.queryByText('Logging out…')).not.toBeInTheDocument()
+  expect(await store.session()).toEqual({ generation: 2, login: null })
+  expect(told).toEqual([2])
 })
 
 test('a login that is over can be cleared from the browser, without logging in', async () => {

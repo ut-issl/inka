@@ -17,6 +17,7 @@ import { core } from '../model/core'
 import type { DirectConfig } from './config'
 import { browser, logOut, seconds, SESSION_CHANNEL } from './identity'
 import { beginLogin, finishLogin, isCallback, type LoginState, openingState, signedInAt } from './login'
+import { hasEd25519 } from './key'
 import { browserStore, LoginChanged, SessionAt, type Store } from './store'
 import { hasWebLocks } from './tokens'
 
@@ -29,7 +30,7 @@ interface Props {
 type Shown =
   | LoginState
   | { status: 'opening' }
-  /** The browser lacks what the login needs (Web Locks): the page is read-only. */
+  /** The browser lacks what the login needs (Web Locks, or ed25519 in WebCrypto): the page is read-only. */
   | { status: 'unsupported' }
   | { status: 'failed'; message: string }
   /** Logged out; when the key was to be stopped and could not be, why. */
@@ -41,6 +42,8 @@ type Shown =
 interface View {
   shown: Shown
   generation?: number | undefined
+  /** A logout is under way: nothing more is offered until it has ended. */
+  leaving?: boolean
 }
 
 const CHANGED: View = { shown: { status: 'changed' } }
@@ -73,7 +76,8 @@ export function DirectApp({ config, store: given }: Props) {
       const show = (next: View) => {
         if (live()) setView(next)
       }
-      if (!hasWebLocks()) {
+      // Asked once, as the page opens, before any login is offered.
+      if (!hasWebLocks() || !(await hasEd25519())) {
         show({ shown: { status: 'unsupported' } })
         return
       }
@@ -130,13 +134,21 @@ export function DirectApp({ config, store: given }: Props) {
     }
   }, [])
 
+  /** Starts a login from the login this view shows: a page that shows an older one asks for a reload. */
   const logIn = () => {
-    beginLogin(config, store).catch(showFailure(setView, view.generation, 'The login could not start: '))
+    const generation = view.generation
+    if (generation === undefined) return
+    beginLogin(config, new SessionAt(store, generation)).catch(
+      showFailure(setView, generation, 'The login could not start: '),
+    )
   }
 
-  /** A login button, offered only when the application has a review app to log in with. */
-  const loginButton = config.githubClientId === '' ? null : (
-    <button type="button" onClick={logIn}>
+  /**
+   * A login button, offered only when the application has a review app to log
+   * in with, and the page knows which login it shows.
+   */
+  const loginButton = config.githubClientId === '' || view.generation === undefined ? null : (
+    <button type="button" onClick={logIn} disabled={view.leaving === true}>
       Log in with GitHub
     </button>
   )
@@ -144,7 +156,9 @@ export function DirectApp({ config, store: given }: Props) {
   /** Logs out of the login this view shows, stopping its key first with `stop`. */
   const leave = async (stop: boolean) => {
     const generation = view.generation
-    if (generation === undefined) return
+    // One logout at a time: a second click while one runs does nothing.
+    if (generation === undefined || view.leaving) return
+    setView({ ...view, leaving: true })
     try {
       const of = browser(config, await core())
       const { generation: after, stopFailure } = await logOut(of, new SessionAt(store, generation), stop)
@@ -161,7 +175,7 @@ export function DirectApp({ config, store: given }: Props) {
    * page is not signed in but may still hold some of it.
    */
   const clearButton = view.generation === undefined ? null : (
-    <button type="button" onClick={() => void leave(false)}>
+    <button type="button" onClick={() => void leave(false)} disabled={view.leaving === true}>
       Clear this browser&apos;s login
     </button>
   )
@@ -170,11 +184,17 @@ export function DirectApp({ config, store: given }: Props) {
     <main className="direct">
       <h1>inka</h1>
       {shown.status === 'opening' && <p className="notice">Opening…</p>}
+      {view.leaving && (
+        <p className="notice" role="status">
+          Logging out…
+        </p>
+      )}
       {shown.status === 'unsupported' && (
         <section aria-label="Login">
           <p className="notice" role="alert">
-            This browser cannot hold a login: it lacks Web Locks, which let one tab at a time renew the login. This
-            page is read-only; open it in a current browser to log in.
+            This browser cannot hold a login: it lacks Web Locks, which let one tab at a time renew the login, or
+            ed25519 keys in WebCrypto, which sign what you record. This page is read-only; open it in a current
+            browser to log in.
           </p>
         </section>
       )}
@@ -233,10 +253,10 @@ export function DirectApp({ config, store: given }: Props) {
           <p className="notice">
             Opening a branch on GitHub comes next. Until then, this page only says who you record as.
           </p>
-          <button type="button" onClick={() => void leave(false)}>
+          <button type="button" onClick={() => void leave(false)} disabled={view.leaving === true}>
             Log out
           </button>
-          <button type="button" onClick={() => void leave(true)}>
+          <button type="button" onClick={() => void leave(true)} disabled={view.leaving === true}>
             Log out and stop this device&apos;s key (not my device)
           </button>
         </section>

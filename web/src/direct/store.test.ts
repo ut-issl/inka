@@ -81,10 +81,14 @@ describe.each(stores)('the store %s', (_name, make) => {
   test('L2: a commit that changes nothing writes nothing, and still refuses another generation', async () => {
     const { store } = make()
     await store.commit(0, () => login('github:1001'), { advance: true })
+    const before = await store.session()
     const commits = browser.commits
-    const at = new SessionAt(store, 1)
-    expect((await at.login())?.account).toBe('github:1001')
+    expect(await store.commit(1, (held) => held)).toEqual(before)
     expect(browser.commits).toBe(commits)
+    expect(await store.session()).toEqual(before)
+    await expect(store.commit(0, (held) => held)).rejects.toBeInstanceOf(LoginChanged)
+    // A page reads the login it shows the same way: of its generation, or not at all.
+    expect((await new SessionAt(store, 1).login())?.account).toBe('github:1001')
     await expect(new SessionAt(store, 0).login()).rejects.toBeInstanceOf(LoginChanged)
   })
 
