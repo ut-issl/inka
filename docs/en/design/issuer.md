@@ -453,8 +453,9 @@ followed by one that trusts the new key before the issuer signs with it:
    it among its issuer keys, lists the old key in `RENEWABLE_ISSUER_KEYS`, then makes the new key current. The
    check of the application is not skipped, even when only the command line is in use: the application opened
    directly is part of what inka deploys, and while it is unreachable or serves older keys, `promote` is refused and
-   the old key keeps signing; deploy it with `app-deploy.yaml` and run `promote` again. `emergency` does not check
-   it.
+   the old key keeps signing; deploy it with `app-deploy.yaml` and run `promote` again. A `promote` and a deploy
+   of the application never run at once (the one waits for the other), so the keys the check read are those
+   served when the key is made current. `emergency` does not check it, and waits for no deploy.
 6. Tell the users of the application opened directly to reload its tabs: a tab opened before the deploy of step 3
    keeps the core it loaded, which does not trust the new key. Such a tab says to reload when it meets a
    certificate under the new key, and deletes nothing.

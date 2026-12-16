@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
-"""Ask whether a file of issuer keys lists a key, or the key the issuer signs with.
+"""Ask whether a file of issuer keys lists a key.
 
     python3 scripts/issuer_keys.py lists "ssh-ed25519 AAAA..." < issuer-keys
-    python3 scripts/issuer_keys.py lists-current https://issuer.inka-project.org/issuer-key < issuer-keys
 
 The file is `crate/inka-core/issuer-keys` as a release ships it, or as the
 application opened directly serves it at `/issuer-keys`: one OpenSSH public
@@ -16,21 +15,15 @@ it before an issuer key is promoted, of the latest release and of the
 application: the issuer does not sign with a key either of them does not
 trust yet (docs/en/design/issuer.md, Replacing the issuer key).
 
-`lists-current` asks the issuer, at the address of its `GET /issuer-key`,
-which key it signs with now, and exits 0 when the file lists that key. It
-exits 1 when the file does not, and also when the issuer cannot be asked or
-does not name a current key: what cannot be checked is not passed.
-`.github/workflows/app-deploy.yaml` asks it before it deploys, of the issuer
-keys the bundle's core was built with, so that deploying an older build of
-the application again cannot serve a core that refuses the certificates the
-issuer gives.
+`lists_current` says whether a file lists the key the issuer signs with now,
+from the answer of the issuer's `GET /issuer-key`. scripts/app_served.py
+asks it of the issuer keys the application serves, once it is deployed.
 """
 
 from __future__ import annotations
 
 import json
 import sys
-import urllib.request
 
 
 def key_of(line: str) -> str | None:
@@ -77,27 +70,11 @@ def lists_current(text: str, answer: str) -> tuple[bool, str]:
     return True, f"The issuer signs with {current}, which these issuer keys list."
 
 
-def ask(url: str) -> str:
-    """The answer of the issuer at `url`."""
-    request = urllib.request.Request(url, headers={"User-Agent": "inka-app-deploy"})
-    with urllib.request.urlopen(request, timeout=20) as answer:  # noqa: S310 (an https address given by the workflow)
-        return answer.read().decode()
-
-
 def main(argv: list[str]) -> int:
-    if len(argv) == 3 and argv[1] == "lists":
-        return 0 if lists(sys.stdin.read(), argv[2]) else 1
-    if len(argv) == 3 and argv[1] == "lists-current" and argv[2].startswith("https://"):
-        try:
-            answer = ask(argv[2])
-        except (OSError, ValueError) as error:
-            print(f"::error title=Issuer keys::The issuer could not be asked which key it signs with: {error}")
-            return 1
-        listed, message = lists_current(sys.stdin.read(), answer)
-        print(message if listed else f"::error title=Issuer keys::{message}")
-        return 0 if listed else 1
-    print(__doc__, file=sys.stderr)
-    return 2
+    if len(argv) != 3 or argv[1] != "lists":
+        print(__doc__, file=sys.stderr)
+        return 2
+    return 0 if lists(sys.stdin.read(), argv[2]) else 1
 
 
 if __name__ == "__main__":

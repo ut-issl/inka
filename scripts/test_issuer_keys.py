@@ -96,24 +96,13 @@ class Current(unittest.TestCase):
         for answer in ("", "<!doctype html>", "[]", "{}", self.answer(None), self.answer({"slot": "a"}), self.answer({"public_key": 1})):
             self.assertFalse(issuer_keys.lists_current(KEYS, answer)[0], answer)
 
-    def test_an_issuer_that_cannot_be_asked_refuses(self) -> None:
-        done = subprocess.run(
-            [sys.executable, str(SCRIPT), "lists-current", "https://issuer.invalid/issuer-key"],
-            input=KEYS,
-            text=True,
-            capture_output=True,
-            check=False,
-        )
-        self.assertEqual(done.returncode, 1)
-        self.assertIn("could not be asked", done.stdout)
-
-    def test_the_deploy_asks_before_it_deploys_and_of_the_keys_it_serves(self) -> None:
+    def test_nothing_refuses_a_deploy_of_the_application_for_the_issuer_key(self) -> None:
         lines = APP_DEPLOY.read_text().splitlines()
-        asked = next(i for i, line in enumerate(lines) if "scripts/issuer_keys.py lists-current" in line)
         deploy = next(i for i, line in enumerate(lines) if '"${WRANGLER}" deploy' in line)
-        self.assertLess(asked, deploy)
-        self.assertIn("https://issuer.inka-project.org/issuer-key", lines[asked])
-        self.assertIn("< app/public/issuer-keys", lines[asked])
+        before = "\n".join(line for line in lines[:deploy] if not line.lstrip().startswith("#"))
+        self.assertNotIn("issuer-key", before.replace("issuer-keys", ""))
+        self.assertNotIn("issuer_keys.py", before)
+        self.assertNotIn("app_served.py", before)
 
 
 def case_of(workflow: str, operation: str) -> str:
@@ -152,6 +141,16 @@ class Promotion(unittest.TestCase):
         emergency = case_of(self.workflow, "emergency")
         self.assertNotIn("issuer_keys.py", emergency)
         self.assertNotIn("APP_ISSUER_KEYS", emergency)
+
+    def test_a_promotion_and_a_deploy_of_the_application_never_run_at_once(self) -> None:
+        group = next(
+            line.split("group:", 1)[1].strip() for line in APP_DEPLOY.read_text().splitlines() if "group:" in line
+        )
+        job = self.workflow.split("\njobs:\n", 1)[1].split("    steps:", 1)[0]
+        self.assertIn(f"inputs.operation == 'promote' && '{group}'", job)
+        self.assertIn("cancel-in-progress: false", job)
+        # The other operations wait for no deploy of the application.
+        self.assertIn("|| format('issuer-keys-{0}', github.run_id)", job)
 
     def test_the_application_serves_the_keys_its_core_was_built_with(self) -> None:
         deploy = APP_DEPLOY.read_text()

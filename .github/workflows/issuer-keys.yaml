@@ -87,6 +87,15 @@ jobs:
     if: ${{ github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # `promote` reads the issuer keys the application serves and then makes
+    # the next key current: it takes app-deploy.yaml's group, so that no
+    # deploy of the application runs between the two. The other operations
+    # read nothing of the application and wait for no deploy of it, an
+    # emergency least of all; every operation still waits for the others in
+    # the workflow's own group above.
+    concurrency:
+      group: ${{ inputs.operation == 'promote' && 'app-deploy' || format('issuer-keys-{0}', github.run_id) }}
+      cancel-in-progress: false
     environment:
       name: issuer
       url: https://issuer.inka-project.org/issuer-key

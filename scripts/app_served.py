@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Check that the application opened directly is served as it was deployed.
 
-    python3 scripts/app_served.py https://app.inka-project.org
+    python3 scripts/app_served.py https://app.inka-project.org https://issuer.inka-project.org/issuer-key
 
 `.github/workflows/app-deploy.yaml` runs it after the deploy. It asks the
 origin itself, so that what is checked is what a browser is given, not what
@@ -13,11 +13,15 @@ the build put in a directory:
   with the headers of `/*` and its own;
 - `/issuer-keys` is answered with `crate/inka-core/issuer-keys`, the keys
   the core in the bundle was built with, with the headers of `/*` and its
-  own.
+  own;
+- those keys list the key the issuer signs with now, by its
+  `GET /issuer-key`: a core built without it refuses the certificates the
+  issuer gives. An issuer that cannot be asked, or names no key, fails this.
 
-A deploy takes a moment to be served everywhere, so a check that fails is
-made again, for up to a minute. It exits 0 when all three hold and 1 with
-what differs when they do not.
+Nothing here refuses a deploy: it has happened. A deploy takes a moment to
+be served everywhere, so a check that fails is made again, for up to a
+minute. It exits 0 when all four hold and 1 with what differs when they do
+not.
 """
 
 from __future__ import annotations
@@ -29,6 +33,8 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from pathlib import Path
+
+import issuer_keys
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -65,8 +71,12 @@ def headers_differ(wanted: dict[str, str], got: dict[str, str], where: str) -> l
     return problems
 
 
-def check(origin: str, app: Path, keys: Path, fetch: Callable[[str], Answer]) -> list[str]:
-    """What the origin serves otherwise than the files say; nothing when it is served as deployed."""
+def check(origin: str, issuer: str, app: Path, keys: Path, fetch: Callable[[str], Answer]) -> list[str]:
+    """
+    What the origin serves otherwise than the files say, or without the key
+    the issuer at `issuer` (its `GET /issuer-key`) signs with; nothing when
+    it is served as deployed and trusts the issuer.
+    """
     rules = rules_of((app / "_headers").read_text())
     every = rules.get("/*", {})
     if "content-security-policy" not in every:
@@ -96,6 +106,19 @@ def check(origin: str, app: Path, keys: Path, fetch: Callable[[str], Answer]) ->
     elif body != keys.read_bytes():
         problems.append("/issuer-keys: not crate/inka-core/issuer-keys")
     problems += headers_differ({**every, **rules.get("/issuer-keys", {})}, headers, "/issuer-keys")
+    served_keys = body.decode(errors="replace") if status == 200 else ""
+
+    try:
+        status, _, answer = fetch(issuer)
+    except OSError as error:
+        problems.append(f"{issuer}: the issuer could not be asked which key it signs with: {error}")
+        return problems
+    if status != 200:
+        problems.append(f"{issuer}: answered {status}")
+        return problems
+    listed, message = issuer_keys.lists_current(served_keys, answer.decode(errors="replace"))
+    if not listed:
+        problems.append(f"/issuer-keys: {message}")
     return problems
 
 
@@ -110,7 +133,7 @@ def fetch(url: str) -> Answer:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 2 or not argv[1].startswith("https://"):
+    if len(argv) != 3 or not all(given.startswith("https://") for given in argv[1:]):
         print(__doc__, file=sys.stderr)
         return 2
     origin = argv[1].rstrip("/")
@@ -119,11 +142,14 @@ def main(argv: list[str]) -> int:
         if attempt:
             time.sleep(10)
         try:
-            problems = check(origin, ROOT / "app", ROOT / "crate" / "inka-core" / "issuer-keys", fetch)
+            problems = check(origin, argv[2], ROOT / "app", ROOT / "crate" / "inka-core" / "issuer-keys", fetch)
         except (OSError, ValueError) as error:
             problems = [f"{origin} could not be checked: {error}"]
         if not problems:
-            print(f"{origin} is served with the headers of app/_headers, its settings and its issuer keys")
+            print(
+                f"{origin} is served with the headers of app/_headers, its settings and its issuer keys, "
+                "which list the key the issuer signs with"
+            )
             return 0
     for problem in problems:
         print(f"::error title=App deploy::{problem}")
